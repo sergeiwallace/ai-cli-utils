@@ -8,6 +8,7 @@ Usage::
     python3 scripts/select_tests.py plan -e push               full mode, no diff read
     python3 scripts/select_tests.py plan -a                    every tracked path as changed
     python3 scripts/select_tests.py plan -j plan.json -m summary.md
+    python3 scripts/select_tests.py miss-report -x junit-*.xml  classify a red full run's failures
 
 The changed set is ``git diff --name-status --no-renames BASE...TO``: the change's effect
 on the merge base, so a pull request's merge commit (``HEAD^1`` as base) gives exactly the
@@ -18,6 +19,13 @@ the rule, the changed path and the evidence (a file and line in a test, or a row
 ``config/test-selection.toml``). A path in ``[[full_triggers]]`` makes the plan ``full``. A
 path no rule maps and no ``[[no_test]]`` row declares makes the plan ``failed``: unknown
 impact is never run as everything and never skipped.
+
+``miss-report`` reads the JUnit XML of a failed full run on the default branch, re-plans the
+pushed commit's own diff (``TO^1..TO``, the squash-merged pull request) and classifies each
+failing test file: ``selected on the PR`` (the pull request ran it, so the failure is a flake
+or an environment difference), ``not selected`` (a selection miss: the report names the
+changed paths and the ``[[map]]`` row that would have selected it) or, for a scheduled run
+given ``--last-green`` with no change since then, ``environment drift``.
 
 Exit status: 0 for a ``selected`` or ``full`` plan, 1 for a ``failed`` plan, 2 for a usage,
 config or git error. The JSON plan goes to ``--json``, the Markdown summary to stdout and to
@@ -34,6 +42,7 @@ import re
 import subprocess
 import sys
 import tomllib
+import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -1309,14 +1318,18 @@ def markdown(plan: dict) -> str:
     return "\n".join(lines)
 
 
-def run_plan(args: argparse.Namespace) -> int:
+def repo_and_config(args: argparse.Namespace) -> tuple[Path, Config]:
     repo = Path(args.repo).resolve()
     config_path = Path(args.config) if args.config else repo / DEFAULT_CONFIG
     try:
         display = config_path.resolve().relative_to(repo).as_posix()
     except ValueError:
         display = str(config_path)
-    config = load_config(config_path, display)
+    return repo, load_config(config_path, display)
+
+
+def run_plan(args: argparse.Namespace) -> int:
+    repo, config = repo_and_config(args)
     plan = build_plan(repo, config, args.event, args.to, args.base, args.all_tracked)
     if args.json:
         Path(args.json).write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
@@ -1328,6 +1341,122 @@ def run_plan(args: argparse.Namespace) -> int:
         for item in plan["unmapped"]:
             print(f"select_tests: {item['message']}", file=sys.stderr)
         return 1
+    return 0
+
+
+def failing_files(junit: list[str], test_files: list[str]) -> tuple[list[str], list[str]]:
+    """The test files with a failed or errored case in the JUnit reports, and the class names no file matched."""
+    by_module = {}
+    for test in test_files:
+        for name in module_names(test, (".",)):
+            by_module[name] = test
+    files: set[str] = set()
+    unresolved: set[str] = set()
+    for report in junit:
+        try:
+            root = ElementTree.parse(report).getroot()
+        except (OSError, ElementTree.ParseError) as exc:
+            raise PlanError(f"cannot read the JUnit report {report}: {exc}") from exc
+        for case in root.iter("testcase"):
+            if case.find("failure") is None and case.find("error") is None:
+                continue
+            file = case.get("file", "").replace("\\", "/")
+            if file in test_files:
+                files.add(file)
+                continue
+            classname = case.get("classname", "")
+            parts = classname.split(".")
+            match = next(
+                (
+                    by_module[".".join(parts[:end])]
+                    for end in range(len(parts), 0, -1)
+                    if ".".join(parts[:end]) in by_module
+                ),
+                None,
+            )
+            if match is None:
+                unresolved.add(classname or case.get("name", ""))
+            else:
+                files.add(match)
+    return sorted(files), sorted(unresolved)
+
+
+def classify(plan: dict, failing: list[str]) -> list[dict]:
+    selected = {item["file"]: item["reasons"] for item in plan["selected"]}
+    changed = [item["path"] for item in plan["changed"]]
+    found = []
+    for file in failing:
+        if plan["mode"] == "full":
+            reasons = "; ".join(describe(r) for r in plan["full_reasons"])
+            found.append(
+                {"file": file, "class": "selected on the PR", "detail": f"the plan ran the full suite: {reasons}"}
+            )
+        elif plan["mode"] == "failed":
+            found.append(
+                {"file": file, "class": "plan failed", "detail": "the pull request's plan failed, so it ran nothing"}
+            )
+        elif file in selected:
+            reasons = "; ".join(describe(r) for r in selected[file])
+            found.append({"file": file, "class": "selected on the PR", "detail": reasons})
+        else:
+            paths = ", ".join(f'"{p}"' for p in changed)
+            found.append(
+                {
+                    "file": file,
+                    "class": "not selected",
+                    "changed_paths": changed,
+                    "detail": (
+                        f"no rule linked the changed paths ({', '.join(changed) or 'none'}) to it; "
+                        f'a [[map]] row with paths = [{paths}] and tests = ["{file}"] would have selected it'
+                    ),
+                }
+            )
+    return found
+
+
+def miss_markdown(report: dict) -> str:
+    lines = [f"## Selection miss report: {report['event']} run at {report['head'][:12]}", ""]
+    if not report["files"] and not report["unresolved"]:
+        lines.append("No failing test file was found in the JUnit reports.")
+    if report["files"]:
+        lines += ["| Failing test file | Classification | Detail |", "|---|---|---|"]
+        for item in report["files"]:
+            lines.append(f"| {item['file']} | {item['class']} | {cell(item['detail'])} |")
+    if report["unresolved"]:
+        lines += ["", "Failing cases no test file matched: " + ", ".join(report["unresolved"])]
+    lines.append("")
+    return "\n".join(lines)
+
+
+def run_miss_report(args: argparse.Namespace) -> int:
+    repo, config = repo_and_config(args)
+    head_sha = rev_parse(repo, args.to)
+    tests = sorted(p for p in Tree(repo, head_sha).paths if first_match(p, config.test_globs))
+    failing, unresolved = failing_files(args.junit, tests)
+    report: dict = {"schema_version": SCHEMA_VERSION, "event": args.event, "head": head_sha, "base": None}
+    green = rev_parse(repo, args.last_green) if args.last_green else None
+    if green is not None and not changed_paths(repo, green, head_sha):
+        report["base"] = green
+        report["files"] = [
+            {
+                "file": file,
+                "class": "environment drift",
+                "detail": f"nothing changed since the last green run at {green}",
+            }
+            for file in failing
+        ]
+    else:
+        base = green if green is not None else args.base
+        plan = build_plan(repo, config, config.selected_events[0], head_sha, base)
+        report["base"] = plan["base"]
+        report["files"] = classify(plan, failing)
+    report["unresolved"] = unresolved
+    if args.json:
+        Path(args.json).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    summary = miss_markdown(report)
+    if args.markdown:
+        Path(args.markdown).write_text(summary, encoding="utf-8")
+    print(summary)
     return 0
 
 
@@ -1346,6 +1475,17 @@ def parser() -> argparse.ArgumentParser:
         "-a", "--all-tracked", action="store_true", help="plan every tracked path at the head as if it changed"
     )
     plan.set_defaults(handler=run_plan)
+    miss = commands.add_parser("miss-report", help="classify the failing test files of a red full run")
+    miss.add_argument("-x", "--junit", nargs="+", required=True, help="the JUnit XML reports of the run")
+    miss.add_argument("-t", "--to", default="HEAD", help="the commit the run tested; default HEAD")
+    miss.add_argument("-b", "--base", help="the base of the change to re-plan; default the commit's first parent")
+    miss.add_argument("-e", "--event", default="push", help="the event of the red run; default push")
+    miss.add_argument("-g", "--last-green", help="the commit of the last green run, for a scheduled run")
+    miss.add_argument("-r", "--repo", default=".", help="the repository root; default the current directory")
+    miss.add_argument("-c", "--config", help=f"the selection config; default <repo>/{DEFAULT_CONFIG}")
+    miss.add_argument("-j", "--json", help="write the JSON report to this file")
+    miss.add_argument("-m", "--markdown", help="also write the Markdown report to this file")
+    miss.set_defaults(handler=run_miss_report)
     return root
 
 
