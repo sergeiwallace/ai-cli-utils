@@ -93,6 +93,8 @@ class Config:
     symbol_hubs: tuple[str, ...]
     shards: dict[str, tuple[int, int]]
     conftest: str = ""
+    caller_depth: int = 1
+    reference_roots: tuple[str, ...] = ()
 
 
 def glob_regex(pattern: str) -> re.Pattern[str]:
@@ -191,7 +193,11 @@ def load_config(path: Path, display: str) -> Config:
         symbol_hubs=tuple(hubs),
         shards=shards,
         conftest=tree.get("conftest", ""),
+        caller_depth=data.get("symbols", {}).get("caller_depth", 1),
+        reference_roots=_strings(data.get("symbols", {}), "reference_roots", "[symbols]"),
     )
+    if not isinstance(config.caller_depth, int) or config.caller_depth < 1:
+        raise PlanError("[symbols] caller_depth must be a positive integer")
     if not isinstance(config.conftest, str):
         raise PlanError("[tree] conftest must be a path")
     if not config.test_globs:
@@ -704,6 +710,7 @@ class Planner:
         self.failures: list[dict[str, str]] = []
         self._statements: dict[tuple[str, str], list[Statement] | None] = {}
         self._conftest_uses: dict[str, dict[str, int]] | None = None
+        self._references: dict[str, Site] | None = None
 
     def base_index(self) -> Index:
         if self._base_index is None:
@@ -839,19 +846,61 @@ class Planner:
     def definition_reasons(
         self, hub: str, stmt: Statement, detail: str, among: dict[str, Reason], callers: bool
     ) -> list[Reason]:
-        """Tests naming a definition or passing its command name; failing that, the same for its direct callers."""
+        """Tests naming a definition or passing its command name; failing that, its first tested callers."""
         name = stmt.names[0]
         found = self.naming(hub, name, among, detail) + self.command_reasons(hub, stmt, detail)
         if found or not callers:
             return found
+        return self.caller_walk(hub, stmt, detail, among)
+
+    def callers_of(self, hub: str, name: str) -> list[Statement]:
+        callers = {}
         for tree in (self.head.tree, self.base_tree):
             if tree is None:
                 continue
             for caller in self.module_statements(tree, hub) or []:
-                if caller.kind == "def" and name in caller.uses:
-                    note = f"{detail}; caller {caller.names[0]} named"
-                    found += self.naming(hub, caller.names[0], among, note) + self.command_reasons(hub, caller, note)
+                if caller.kind == "def" and name in caller.uses and caller.names[0] != name:
+                    callers.setdefault(caller.names[0], caller)
+        return list(callers.values())
+
+    def caller_walk(self, hub: str, stmt: Statement, detail: str, among: dict[str, Reason]) -> list[Reason]:
+        """Breadth-first up the callers inside the hub, each branch stopping at its first tested definition."""
+        found: list[Reason] = []
+        seen = {stmt.names[0]}
+        frontier = [(stmt, [stmt.names[0]])]
+        for _depth in range(self.config.caller_depth):
+            following = []
+            for current, chain in frontier:
+                for caller in self.callers_of(hub, current.names[0]):
+                    if caller.names[0] in seen:
+                        continue
+                    seen.add(caller.names[0])
+                    path = [*chain, caller.names[0]]
+                    note = f"{detail}; caller chain {' <- '.join(path)} named"
+                    hits = self.naming(hub, caller.names[0], among, note) + self.command_reasons(hub, caller, note)
+                    found += hits
+                    if not hits:
+                        following.append((caller, path))
+            frontier = following
         return found
+
+    def head_reference(self, name: str) -> Site | None:
+        """The first line naming ``name`` in a head file under the configured reference roots."""
+        if self._references is None:
+            roots = tuple(r.rstrip("/") + "/" for r in self.config.reference_roots)
+            paths = [p for p in self.head.tree.paths if p.startswith(roots)]
+            self.head.tree.load(paths)
+            references: dict[str, Site] = {}
+            for path in paths:
+                for number, line in enumerate(self.head.tree.lines(path), 1):
+                    for word in IDENTIFIER.findall(line):
+                        references.setdefault(word, (path, number))
+            self._references = references
+        return self._references.get(name)
+
+    def head_definitions(self, hub: str) -> set[str]:
+        stmts = self.module_statements(self.head.tree, hub) or []
+        return {stmt.names[0] for stmt in stmts if stmt.kind == "def"}
 
     def users_of(self, hub: str, name: str) -> list[Statement]:
         users = {}
@@ -876,8 +925,17 @@ class Planner:
                 "symbol": symbol,
                 "message": (
                     f"{hub}: symbol {symbol} changed ({where}) and no test names it, its command name or a "
-                    "direct caller. Add a test that reaches it."
+                    f"caller within {self.config.caller_depth} calls of it. Add a test that reaches it."
                 ),
+            }
+        )
+
+    def fail_deleted(self, hub: str, symbol: str, where: str, reference: str) -> None:
+        self.failures.append(
+            {
+                "path": hub,
+                "symbol": symbol,
+                "message": f"{hub}: symbol {symbol} was deleted ({where}) but {reference} still names it.",
             }
         )
 
@@ -897,7 +955,17 @@ class Planner:
         found: list[Reason] = []
         for stmt, low, high in changed:
             where = span(low, high)
-            if stmt.kind == "def":
+            if stmt.kind == "def" and stmt.names[0] not in self.head_definitions(hub):
+                reference = self.head_reference(stmt.names[0])
+                if reference is None:
+                    found.append(
+                        Reason(
+                            "deleted-unreferenced", hub, hub, f"symbol {stmt.label} deleted ({where}); nothing names it"
+                        )
+                    )
+                else:
+                    self.fail_deleted(hub, stmt.label, where, f"{reference[0]}:{reference[1]}")
+            elif stmt.kind == "def":
                 reasons = self.definition_reasons(hub, stmt, f"symbol {stmt.label} changed ({where})", among, True)
                 if not reasons:
                     self.fail_symbol(hub, stmt.label, where)

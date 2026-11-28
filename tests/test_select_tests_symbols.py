@@ -25,6 +25,10 @@ import_roots = ["src", "tests", "."]
 fixture_dirs = ["tests/fixtures"]
 conftest = "tests/conftest.py"
 
+[symbols]
+caller_depth = 3
+reference_roots = ["src", "tests"]
+
 [modes]
 full = ["push"]
 selected = ["pull_request"]
@@ -88,6 +92,38 @@ def cli():
 @cli.command("close-window")
 def shut():
     return helper()
+
+
+def deep_helper():
+    return 7
+
+
+def middle():
+    return deep_helper()
+
+
+def tested_top():
+    return middle()
+
+
+def obsolete():
+    return 5
+
+
+def retired():
+    return 6
+
+
+def level_two():
+    return untested_caller()
+
+
+def level_three():
+    return level_two()
+
+
+def tested_level_four():
+    return level_three()
 """
 
 FILES = {
@@ -95,6 +131,7 @@ FILES = {
     "src/myapp/__init__.py": "",
     "src/myapp/engine.py": "READY = True\n",
     "src/myapp/cli.py": HUB,
+    "src/myapp/extra.py": "from myapp.cli import retired\n\n\ndef use():\n    return retired()\n",
     "tests/conftest.py": (
         "from unittest.mock import patch\n\nfrom myapp.cli import PROBE\n\n\n"
         'def pytest_configure(config):\n    patch("myapp.cli.boot", return_value=PROBE)\n'
@@ -107,6 +144,10 @@ FILES = {
     "tests/test_limit.py": "import myapp.cli\n\n\ndef test_limit():\n    assert myapp.cli.LIMIT == 3\n",
     "tests/test_uses_orphan.py": "from myapp.cli import uses_orphan\n\n\ndef test_orphan():\n    assert uses_orphan()\n",
     "tests/test_plain_importer.py": "import myapp.cli\n\n\ndef test_imported():\n    assert myapp.cli\n",
+    "tests/test_top.py": "from myapp.cli import tested_top\n\n\ndef test_top():\n    assert tested_top()\n",
+    "tests/test_level_four.py": (
+        "from myapp.cli import tested_level_four\n\n\ndef test_four():\n    assert tested_level_four()\n"
+    ),
     "tests/test_unrelated.py": "def helper():\n    return 1\n\n\ndef test_helper():\n    assert helper()\n",
 }
 
@@ -116,6 +157,8 @@ HUB_IMPORTERS = {
     "tests/test_limit.py",
     "tests/test_uses_orphan.py",
     "tests/test_plain_importer.py",
+    "tests/test_top.py",
+    "tests/test_level_four.py",
 }
 
 
@@ -238,7 +281,7 @@ def test_given_a_changed_def_no_test_names_when_planned_then_tests_naming_its_ca
                 "rule": "symbol",
                 "changed_path": "src/myapp/cli.py",
                 "evidence": "tests/test_uses_orphan.py:1",
-                "detail": f"symbol orphan changed (line {line}); caller uses_orphan named",
+                "detail": f"symbol orphan changed (line {line}); caller chain orphan <- uses_orphan named",
             }
         ]
     }
@@ -310,3 +353,70 @@ def test_given_a_comment_only_change_in_a_hub_when_planned_then_nothing_is_selec
     assert [(item["path"], item["rules"], item["selects"]) for item in data["changed"]] == [
         ("src/myapp/cli.py", ["symbol"], 0)
     ]
+
+
+def test_given_a_deleted_def_nothing_names_when_planned_then_it_maps_with_a_deleted_unreferenced_reason(repo: Path):
+    change_hub(repo, "def obsolete():\n    return 5\n\n\n", "")
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    assert data["mode"] == "selected"
+    assert data["selected"] == []
+    assert data["unmapped"] == []
+    assert [(item["path"], item["rules"], item["selects"]) for item in data["changed"]] == [
+        ("src/myapp/cli.py", ["deleted-unreferenced"], 0)
+    ]
+
+
+def test_given_a_deleted_def_still_named_at_head_when_planned_then_it_fails_naming_the_symbol(repo: Path):
+    change_hub(repo, "def retired():\n    return 6\n\n\n", "")
+
+    code, data, result = plan(repo)
+
+    assert code == 1
+    assert data["mode"] == "failed"
+    assert [(item["path"], item["symbol"]) for item in data["unmapped"]] == [("src/myapp/cli.py", "retired")]
+    assert "src/myapp/extra.py:1 still names it" in data["unmapped"][0]["message"]
+    assert "retired" in result.stderr
+
+
+def test_given_an_untested_helper_whose_caller_is_untested_when_planned_then_tests_of_the_first_tested_ancestor_are_selected_with_the_chain(
+    repo: Path,
+):
+    change_hub(repo, "    return 7\n", "    return 70\n")
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    line = line_of("    return 7")
+    assert selected(data) == {
+        "tests/test_top.py": [
+            {
+                "rule": "symbol",
+                "changed_path": "src/myapp/cli.py",
+                "evidence": "tests/test_top.py:1",
+                "detail": f"symbol deep_helper changed (line {line}); caller chain deep_helper <- middle <- tested_top named",
+            }
+        ]
+    }
+
+
+def test_given_no_tested_ancestor_within_the_depth_cap_when_planned_then_it_fails_naming_the_symbol(repo: Path):
+    change_hub(repo, "    return 2\n", "    return 20\n")
+
+    code, data, result = plan(repo)
+
+    assert code == 1
+    assert data["mode"] == "failed"
+    assert data["selected"] == []
+    assert [(item["path"], item["symbol"]) for item in data["unmapped"]] == [("src/myapp/cli.py", "lonely_helper")]
+    assert "a caller within 3 calls of it" in data["unmapped"][0]["message"]
+
+    commit(repo, {"config/test-selection.toml": CONFIG.replace("caller_depth = 3", "caller_depth = 4")})
+    change_hub(repo, "    return 2\n", "    return 21\n")
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    assert list(selected(data)) == ["tests/test_level_four.py"]

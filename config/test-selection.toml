@@ -7,6 +7,10 @@ import_roots = ["src", "scripts", "tests", "."]
 fixture_dirs = ["tests/fixtures"]
 conftest = "tests/conftest.py"
 
+[symbols]
+caller_depth = 3
+reference_roots = ["src", "tests"]
+
 [modes]
 full = ["push", "schedule", "workflow_dispatch"]
 selected = ["pull_request"]
