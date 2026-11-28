@@ -572,6 +572,39 @@ other 5 still fail:
 | `6fbb4d95` | `_cmd_quota_watch_start`, `_cmd_quota_watch_status`, `_cmd_quota_watch_stop` | deleted: removed import bindings, as above |
 | `943c812c` | `_POSIX_SIGNAL_NAMES`, `_TRANSIENT_KILL_SIGNALS` | untested helper: new module constants whose only users are helpers no test names within 3 calls |
 
+##### Amendment: removed and annotation-only imports in a hub
+
+> **Decision:** ✅ Resolved by Opus driver (2026-11-28): map a name removed from a hub's imports when nothing names it through the hub, and map an import used only in annotations; keep failing a symbol that still reaches no test
+<!-- decision-record: chosen-option=(a)-amended; ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=driver -->
+
+Three rules settle the five remaining replay failures.
+
+- Removed import names. A name removed from a hub's import statements maps with a
+  `deleted-unreferenced` record and selects nothing, when nothing at the head names it through
+  the hub. This is the deleted-definition rule applied to import bindings: one still named
+  fails the plan, naming the line, because that is a real break.
+- Annotation-only imports. An import binding in a hub maps with an `annotation-only` record
+  and selects nothing when every use of it at the head is inside an annotation: a parameter,
+  return or variable annotation, a string annotation, or a `TYPE_CHECKING` block. The lint job's
+  pyright checks annotations, and tests do not. An import also used at runtime goes through the
+  bound-name rule as before.
+- Symbols that still reach no test, such as `943c812c`'s new constants, keep failing the plan.
+  That is the fail-safe working. The failure message names both remedies: a test that reaches
+  the symbol, or a declaration. A `[[map]]` row may now list the symbol under `symbols`, naming
+  the tests that cover it, and the listed symbol then maps to those tests instead of failing.
+
+"Names it through the hub" is scoped to references that can break: the hub's own head text, an
+attribute or dotted reference such as `main.name` or `ai_cli.main.name`, or an import of the
+name from the hub, in a file under `[symbols] reference_roots`. A same-named symbol defined in
+another module is not a reference to the hub's. In `927bd28b` the removed names moved to other
+modules and are still defined there, so without this scope they could not be mapped.
+Deleted definitions use the same check.
+
+Expected effect on the replay: four of the five resolve. `927bd28b` and `6fbb4d95` become
+removed import names that nothing names through the hub. `548f0a32` and `344529d4` become
+annotation-only imports. That leaves `943c812c`, which keeps failing as intended. The effect is
+to be re-measured alongside the 14-file test run.
+
 ---
 
 <a id="d-5"></a>
