@@ -976,8 +976,14 @@ Tests (`tests/test_pytest_select_plan.py`, using `pytester`):
 
 ### T-05: Run the shell suites
 
-The four `tests/hooks/test-*.sh` suites get one pytest entry point, so CI and the selector reach
+The `tests/hooks/test-*.sh` suites get one pytest entry point, so CI and the selector reach
 them (`changed-test` for the `.sh` file maps to the runner through a scanner row).
+
+Three shell suites remain, not the four counted above. The build found that
+`test-testgate-git-env-strip.sh` tested `.githooks/test-gate.sh`, which left this repository in
+`61a6ddb5` when the shared test gate moved to a hook installed outside it. That suite could never
+pass here, so it was deleted in its own commit, with the driver's approval on 2026-11-28. The
+shared gate's tests live with the gate.
 
 - AC-5.1: each tracked `tests/**/test-*.sh` runs under `bash` and its exit status is the test
   result; on Windows the MSYS2 `bash` runs it.
