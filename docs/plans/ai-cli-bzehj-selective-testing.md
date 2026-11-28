@@ -629,6 +629,24 @@ planner wrote. The push-time Con is mitigated by the tier split and budget: the 
 Linux selection is about 9 job-minutes on a 4-core runner, and tier 2 stops at the budget with
 an honest report. The externally installed `test-gate` collection pass is left as it is.
 
+##### Amendment: the local hook ships at the manual stage
+
+> **Decision:** ✅ Resolved by Opus driver (2026-11-28): ship the `selected-tests` hook at pre-commit's `manual` stage until the machines that serialise test runs have `SELECT_TESTS_WRAPPER` installed
+<!-- decision-record: chosen-option=(a)-amended; ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=driver -->
+
+The hook runs test bodies. The machines that work on this repository serialise test runs behind
+a host-wide lock, and none of them has a `SELECT_TESTS_WRAPPER` installed yet. At the pre-push
+stage, every push from every worktree would therefore run pytest outside that lock.
+
+So the hook ships at the `manual` stage, and runs only when invoked:
+`pre-commit run --hook-stage manual selected-tests`. It plans and judges exactly as described
+above. The host-side wrapper is filed as a follow-up. Once that wrapper is live on those
+machines, a one-line change moves the hook to the `pre-push` stage, and the test pinning the
+stage moves with it.
+
+Until then, a pull request's selection is first checked in CI. An unmapped path still fails
+the plan job there, naming the path.
+
 ---
 
 <a id="d-6"></a>
@@ -1042,6 +1060,8 @@ Tests (`tests/test_select_tests_run.py`, driving the hook entry in a temporary r
 - `test_given_a_wrapper_in_the_environment_when_the_hook_runs_then_pytest_starts_under_it`
 - `test_given_the_budget_spent_when_the_hook_runs_then_tier_two_stops_and_the_report_says_partial`
 - `test_given_a_failing_tier_one_test_when_the_hook_runs_then_the_push_is_refused`
+- `test_given_the_shipped_hook_config_when_read_then_selected_tests_runs_only_at_the_manual_stage`
+  (D-5 amendment)
 
 ### T-08: The miss report
 
@@ -1094,6 +1114,7 @@ Tests (`tests/test_ci_minutes.py`, on recorded API JSON):
 | The `-n auto` default oversubscribes a small local machine | The hook passes the configured worker count, default 2 |
 | Dolt-heavy files make one shard slow | Shard cap equals today's count; T-09 retunes from durations |
 | Name matching in hubs over-selects | Costs minutes, never misses; measured median 32 of 144 |
+| New `uses:` lines in the CI workflows pin a commit SHA with no `# vX` version comment, because the comment ratchet counts YAML comments | Renovate shows those pins as digests only; the pins stay exact, and a version comment can be added back if the ratchet's directive list learns to allow it |
 | Two path rules over-select: 17 test files build `Path(__file__)` paths to `src` (mostly for `PYTHONPATH`), so `joined-path` selects them on every `src/` change, and `name-convention` matches non-Python files (`.beads/config.yaml` selects `test_config*.py`) | Both cost minutes and never miss a test; T-09 measures their share of PR minutes and retunes the rules from that figure |
 
 <!-- /doc:region name="task_breakdown" -->
