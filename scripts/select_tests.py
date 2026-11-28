@@ -105,6 +105,7 @@ class Row:
     paths: tuple[str, ...]
     tests: tuple[str, ...]
     reason: str
+    symbols: tuple[str, ...] = ()
 
 
 @dataclass
@@ -184,7 +185,8 @@ def _rows(data: dict, table: str) -> tuple[Row, ...]:
         reason = raw.get("reason", "")
         if not isinstance(name, str) or not name or not isinstance(reason, str) or not reason:
             raise PlanError(f"{where} needs a name and a reason")
-        rows.append(Row(table, name, _strings(raw, "paths", where), _strings(raw, "tests", where), reason))
+        paths, tests = _strings(raw, "paths", where), _strings(raw, "tests", where)
+        rows.append(Row(table, name, paths, tests, reason, _strings(raw, "symbols", where)))
     return tuple(rows)
 
 
@@ -511,6 +513,7 @@ class Statement:
     end: int
     commands: tuple[str, ...] = ()
     uses: frozenset[str] = frozenset()
+    typing_only: bool = False
 
     @property
     def label(self) -> str:
@@ -549,6 +552,40 @@ def bound_names(node: ast.stmt) -> tuple[str, ...]:
     return tuple(n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name))
 
 
+def is_type_checking(test: ast.expr) -> bool:
+    return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
+        isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+    )
+
+
+def annotation_profile(module: ast.Module) -> tuple[set[str], set[str]]:
+    """Names used at runtime, and names used in annotations or a ``TYPE_CHECKING`` block, string annotations included."""
+    roots: list[ast.AST] = []
+    for node in ast.walk(module):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            arguments = node.args
+            every = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]
+            every += [arg for arg in (arguments.vararg, arguments.kwarg) if arg is not None]
+            roots += [arg.annotation for arg in every if arg.annotation is not None]
+            if node.returns is not None:
+                roots.append(node.returns)
+        elif isinstance(node, ast.AnnAssign):
+            roots.append(node.annotation)
+        elif isinstance(node, ast.If) and is_type_checking(node.test):
+            roots += node.body
+    inside: set[int] = set()
+    annotation: set[str] = set()
+    for root in roots:
+        for inner in ast.walk(root):
+            inside.add(id(inner))
+            if isinstance(inner, ast.Name):
+                annotation.add(inner.id)
+            elif isinstance(inner, ast.Constant) and isinstance(inner.value, str):
+                annotation.update(IDENTIFIER.findall(inner.value))
+    runtime = {n.id for n in ast.walk(module) if isinstance(n, ast.Name) and id(n) not in inside}
+    return runtime, annotation
+
+
 def statements(module: ast.Module) -> list[Statement]:
     found = []
     for node in module.body:
@@ -557,7 +594,16 @@ def statements(module: ast.Module) -> list[Statement]:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             uses = frozenset(n.id for n in ast.walk(node) if isinstance(n, ast.Name)) - {node.name}
             found.append(Statement("def", (node.name,), start, end, command_names(node), uses))
-        elif isinstance(node, ast.Import | ast.ImportFrom | ast.Assign | ast.AnnAssign | ast.AugAssign):
+        elif isinstance(node, ast.Import | ast.ImportFrom):
+            found.append(Statement("import", bound_names(node), start, end))
+        elif isinstance(node, ast.If) and is_type_checking(node.test) and not node.orelse:
+            imports = [inner for inner in node.body if isinstance(inner, ast.Import | ast.ImportFrom)]
+            if len(imports) == len(node.body):
+                names = tuple(name for inner in imports for name in bound_names(inner))
+                found.append(Statement("import", names, start, end, typing_only=True))
+            else:
+                found.append(Statement("other", (), start, end))
+        elif isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign):
             found.append(Statement("bind", bound_names(node), start, end))
         elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
             found.append(Statement("doc", (), start, end))
@@ -753,7 +799,8 @@ class Planner:
         self.failures: list[dict[str, str]] = []
         self._statements: dict[tuple[str, str], list[Statement] | None] = {}
         self._conftest_uses: dict[str, dict[str, int]] | None = None
-        self._references: dict[str, Site] | None = None
+        self._hub_references: dict[str, dict[str, Site]] = {}
+        self._annotation_profiles: dict[str, tuple[set[str], set[str]]] = {}
 
     def base_index(self) -> Index:
         if self._base_index is None:
@@ -927,23 +974,74 @@ class Planner:
             frontier = following
         return found
 
-    def head_reference(self, name: str) -> Site | None:
-        """The first line naming ``name`` in a head file under the configured reference roots."""
-        if self._references is None:
-            roots = tuple(r.rstrip("/") + "/" for r in self.config.reference_roots)
-            paths = [p for p in self.head.tree.paths if p.startswith(roots)]
-            self.head.tree.load(paths)
-            references: dict[str, Site] = {}
-            for path in paths:
-                for number, line in enumerate(self.head.tree.lines(path), 1):
-                    for word in IDENTIFIER.findall(line):
-                        references.setdefault(word, (path, number))
-            self._references = references
-        return self._references.get(name)
-
     def head_definitions(self, hub: str) -> set[str]:
         stmts = self.module_statements(self.head.tree, hub) or []
         return {stmt.names[0] for stmt in stmts if stmt.kind == "def"}
+
+    def head_bound(self, hub: str) -> set[str]:
+        stmts = self.module_statements(self.head.tree, hub) or []
+        return {name for stmt in stmts if stmt.kind in ("import", "bind", "def") for name in stmt.names}
+
+    def hub_reference(self, hub: str, name: str, outside_only: bool = False) -> Site | None:
+        """Where the head still names ``name`` through the hub: in the hub itself, or as the hub's attribute or import.
+
+        A file under the reference roots counts when it writes ``<hub>.name`` (``main.name``,
+        ``ai_cli.main.name``, a patch target) or imports ``name`` from the hub. A same-named
+        symbol in another module is not a reference to the hub's.
+        """
+        if hub not in self._hub_references:
+            references: dict[str, Site] = {}
+            hub_lines = self.head.tree.lines(hub)
+            for number, line in enumerate(hub_lines, 1):
+                for word in IDENTIFIER.findall(line):
+                    references.setdefault(f"self:{word}", (hub, number))
+            modules = set(self.own_names(self.head, hub))
+            last = {module.rsplit(".", 1)[-1] for module in modules}
+            attribute = (
+                re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(last))) + r")\.([A-Za-z_]\w*)") if last else None
+            )
+            roots = tuple(r.rstrip("/") + "/" for r in self.config.reference_roots)
+            paths = [p for p in self.head.tree.paths if p.startswith(roots) and p != hub]
+            self.head.tree.load(paths)
+            for path in paths:
+                text = self.head.tree.text(path) or ""
+                if attribute is None or not any(word in text for word in last):
+                    continue
+                for number, line in enumerate(self.head.tree.lines(path), 1):
+                    for match in attribute.finditer(line):
+                        references.setdefault(match.group(1), (path, number))
+                module = parse(text) if path.endswith(".py") else None
+                for node in ast.walk(module) if module is not None else []:
+                    if isinstance(node, ast.ImportFrom):
+                        base = imported_modules(node, self.head.package_of(path), self.head.known)
+                        if modules & set(base) or (node.module or "") in modules:
+                            for alias in node.names:
+                                references.setdefault(alias.name, (path, node.lineno))
+            self._hub_references[hub] = references
+        references = self._hub_references[hub]
+        return references.get(name) if outside_only else references.get(f"self:{name}") or references.get(name)
+
+    def annotation_only(self, hub: str, name: str) -> bool:
+        """An import binding whose every use in the hub's head is inside an annotation, and that nothing imports via the hub."""
+        if hub not in self._annotation_profiles:
+            module = parse(self.head.tree.text(hub) or "")
+            self._annotation_profiles[hub] = annotation_profile(module) if module is not None else (set(), set())
+        runtime, annotation = self._annotation_profiles[hub]
+        return name in annotation and name not in runtime and self.hub_reference(hub, name, outside_only=True) is None
+
+    def declared_symbol(self, hub: str, name: str, detail: str) -> list[Reason] | None:
+        """The [[map]] rows listing ``name`` under ``symbols`` for this hub, as reasons; None when no row does."""
+        rows = [row for row in self.config.maps if name in row.symbols and first_match(hub, row.paths)]
+        if not rows:
+            return None
+        found = []
+        for row in rows:
+            evidence = f"{self.config.path} [[map]] {row.name}: {name}"
+            tests = [test for test in self.head.test_files if first_match(test, row.tests)]
+            found += [Reason("map", hub, evidence, f"{detail}; {row.reason}", test) for test in tests]
+            if not tests:
+                found.append(Reason("map", hub, evidence, f"{detail}; {row.reason}"))
+        return found
 
     def users_of(self, hub: str, name: str) -> list[Statement]:
         users = {}
@@ -968,7 +1066,9 @@ class Planner:
                 "symbol": symbol,
                 "message": (
                     f"{hub}: symbol {symbol} changed ({where}) and no test names it, its command name or a "
-                    f"caller within {self.config.caller_depth} calls of it. Add a test that reaches it."
+                    f"caller within {self.config.caller_depth} calls of it. Add a test that reaches it, or "
+                    f"declare it in {self.config.path}: list it under symbols in a [[map]] row for {hub}, "
+                    "with the tests that cover it and a reason."
                 ),
             }
         )
@@ -981,6 +1081,21 @@ class Planner:
                 "message": f"{hub}: symbol {symbol} was deleted ({where}) but {reference} still names it.",
             }
         )
+
+    def deleted_reasons(self, hub: str, name: str, detail: str, where: str) -> list[Reason]:
+        reference = self.hub_reference(hub, name)
+        if reference is None:
+            return [Reason("deleted-unreferenced", hub, hub, f"{detail}; nothing names it through the hub")]
+        self.fail_deleted(hub, name, where, f"{reference[0]}:{reference[1]}")
+        return []
+
+    def undeclared(self, hub: str, name: str, detail: str, where: str) -> list[Reason]:
+        """A symbol no rule reached: mapped by a [[map]] row listing it, or a plan failure naming it."""
+        declared = self.declared_symbol(hub, name, detail)
+        if declared is None:
+            self.fail_symbol(hub, name, where)
+            return []
+        return declared
 
     def every_importer(self, hub: str, among: dict[str, Reason], detail: str) -> list[Reason]:
         return [Reason("symbol", hub, reason.evidence, detail, test) for test, reason in sorted(among.items())]
@@ -999,26 +1114,22 @@ class Planner:
         for stmt, low, high in changed:
             where = span(low, high)
             if stmt.kind == "def" and stmt.names[0] not in self.head_definitions(hub):
-                reference = self.head_reference(stmt.names[0])
-                if reference is None:
-                    found.append(
-                        Reason(
-                            "deleted-unreferenced", hub, hub, f"symbol {stmt.label} deleted ({where}); nothing names it"
-                        )
-                    )
-                else:
-                    self.fail_deleted(hub, stmt.label, where, f"{reference[0]}:{reference[1]}")
+                found += self.deleted_reasons(hub, stmt.label, f"symbol {stmt.label} deleted ({where})", where)
             elif stmt.kind == "def":
                 reasons = self.definition_reasons(hub, stmt, f"symbol {stmt.label} changed ({where})", among, True)
-                if not reasons:
-                    self.fail_symbol(hub, stmt.label, where)
-                found += reasons
-            elif stmt.kind == "bind":
+                found += reasons or self.undeclared(hub, stmt.label, f"symbol {stmt.label} changed ({where})", where)
+            elif stmt.kind in ("bind", "import"):
+                bound = self.head_bound(hub)
                 for name in stmt.names:
-                    reasons = self.bound_name_reasons(hub, name, f"name {name} changed ({where})", among)
-                    if not reasons:
-                        self.fail_symbol(hub, name, where)
-                    found += reasons
+                    detail = f"name {name} changed ({where})"
+                    if stmt.kind == "import" and name not in bound:
+                        found += self.deleted_reasons(hub, name, f"import of {name} removed ({where})", where)
+                    elif stmt.kind == "import" and self.annotation_only(hub, name):
+                        note = f"{detail}; used only in annotations, which the lint job's pyright checks"
+                        found.append(Reason("annotation-only", hub, hub, note))
+                    else:
+                        reasons = self.bound_name_reasons(hub, name, detail, among)
+                        found += reasons or self.undeclared(hub, name, detail, where)
             elif stmt.kind == "other":
                 found += self.every_importer(hub, among, f"module-level statement changed at line {stmt.start}")
         return found
@@ -1143,7 +1254,7 @@ class Planner:
         table = "map" if rule == "map" else "scanners"
         for row in rows:
             pattern = first_match(path, row.paths)
-            if pattern is None:
+            if pattern is None or row.symbols:
                 continue
             evidence = f"{self.config.path} [[{table}]] {row.name}: {pattern}"
             for test in self.head.test_files:

@@ -52,6 +52,10 @@ HUB = """\
 import click
 
 from myapp import engine
+from myapp.engine import LEGACY
+from myapp.engine import OLD_NAME
+from myapp.engine import Shape
+from myapp.engine import Kind
 
 PROBE = "probe"
 LIMIT = 3
@@ -124,14 +128,28 @@ def level_three():
 
 def tested_level_four():
     return level_three()
+
+
+def typed(value: "Shape") -> int:
+    return 1
+
+
+def typed_again(value: Shape) -> Shape:
+    return value
+
+
+def make_kind(value: Kind) -> Kind:
+    return Kind()
 """
 
 FILES = {
     "config/test-selection.toml": CONFIG,
     "src/myapp/__init__.py": "",
-    "src/myapp/engine.py": "READY = True\n",
+    "src/myapp/engine.py": (
+        "READY = True\nLEGACY = 1\nOLD_NAME = 3\n\n\nclass Shape:\n    pass\n\n\nclass Kind:\n    pass\n"
+    ),
     "src/myapp/cli.py": HUB,
-    "src/myapp/extra.py": "from myapp.cli import retired\n\n\ndef use():\n    return retired()\n",
+    "src/myapp/extra.py": "from myapp.cli import OLD_NAME, retired\n\n\ndef use():\n    return retired() + OLD_NAME\n",
     "tests/conftest.py": (
         "from unittest.mock import patch\n\nfrom myapp.cli import PROBE\n\n\n"
         'def pytest_configure(config):\n    patch("myapp.cli.boot", return_value=PROBE)\n'
@@ -148,6 +166,7 @@ FILES = {
     "tests/test_level_four.py": (
         "from myapp.cli import tested_level_four\n\n\ndef test_four():\n    assert tested_level_four()\n"
     ),
+    "tests/test_make_kind.py": "from myapp.cli import make_kind\n\n\ndef test_make_kind():\n    assert make_kind(None)\n",
     "tests/test_unrelated.py": "def helper():\n    return 1\n\n\ndef test_helper():\n    assert helper()\n",
 }
 
@@ -159,6 +178,7 @@ HUB_IMPORTERS = {
     "tests/test_plain_importer.py",
     "tests/test_top.py",
     "tests/test_level_four.py",
+    "tests/test_make_kind.py",
 }
 
 
@@ -420,3 +440,83 @@ def test_given_no_tested_ancestor_within_the_depth_cap_when_planned_then_it_fail
 
     assert code == 0, result.stderr
     assert list(selected(data)) == ["tests/test_level_four.py"]
+
+
+def test_given_a_removed_import_name_nothing_names_when_planned_then_it_maps_with_a_deleted_unreferenced_reason(
+    repo: Path,
+):
+    change_hub(repo, "from myapp.engine import LEGACY\n", "")
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    assert data["mode"] == "selected"
+    assert (data["selected"], data["unmapped"]) == ([], [])
+    assert [(item["path"], item["rules"], item["selects"]) for item in data["changed"]] == [
+        ("src/myapp/cli.py", ["deleted-unreferenced"], 0)
+    ]
+
+
+def test_given_a_removed_import_name_still_named_when_planned_then_it_fails_naming_it(repo: Path):
+    change_hub(repo, "from myapp.engine import OLD_NAME\n", "")
+
+    code, data, result = plan(repo)
+
+    assert code == 1
+    assert data["mode"] == "failed"
+    assert [(item["path"], item["symbol"]) for item in data["unmapped"]] == [("src/myapp/cli.py", "OLD_NAME")]
+    assert "src/myapp/extra.py:1 still names it" in data["unmapped"][0]["message"]
+    assert "OLD_NAME" in result.stderr
+
+
+def test_given_an_import_used_only_in_annotations_when_it_changes_then_it_maps_with_an_annotation_only_reason(
+    repo: Path,
+):
+    change_hub(repo, "from myapp.engine import Shape\n", "from myapp.engine import Shape as Shape\n")
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    assert data["mode"] == "selected"
+    assert (data["selected"], data["unmapped"]) == ([], [])
+    assert [(item["path"], item["rules"], item["selects"]) for item in data["changed"]] == [
+        ("src/myapp/cli.py", ["annotation-only"], 0)
+    ]
+
+
+def test_given_an_import_used_at_runtime_and_in_annotations_when_it_changes_then_its_users_are_walked(repo: Path):
+    change_hub(repo, "from myapp.engine import Kind\n", "from myapp.engine import Kind as Kind\n")
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    line = line_of("from myapp.engine import Kind")
+    assert data["unmapped"] == []
+    assert selected(data) == {
+        "tests/test_make_kind.py": [
+            {
+                "rule": "symbol",
+                "changed_path": "src/myapp/cli.py",
+                "evidence": "tests/test_make_kind.py:1",
+                "detail": f"name Kind changed (line {line}); used by make_kind",
+            }
+        ]
+    }
+
+
+def test_given_a_failing_symbol_listed_in_a_map_row_when_planned_then_the_row_maps_it(repo: Path):
+    declared = CONFIG + (
+        '\n[[map]]\nname = "lonely"\npaths = ["src/myapp/cli.py"]\ntests = ["tests/test_top.py"]\n'
+        'symbols = ["lonely_helper"]\nreason = "the top-level test exercises it"\n'
+    )
+    commit(repo, {"config/test-selection.toml": declared})
+    change_hub(repo, "    return 2\n", "    return 20\n")
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    assert data["unmapped"] == []
+    reasons = selected(data)["tests/test_top.py"]
+    assert [(r["rule"], r["evidence"]) for r in reasons] == [
+        ("map", "config/test-selection.toml [[map]] lonely: lonely_helper")
+    ]
