@@ -89,11 +89,13 @@ Coverage is uploaded only from full runs, so every figure is a whole-suite figur
 
 ### Before a push
 
-The `selected-tests` pre-push hook runs `select_tests.py run` locally. It plans the pushed
-commit and refuses the push on an unmapped path. When the pushed commit is `HEAD` and the tree is
-clean, it runs the changed test files every time and the rest of the selection within a
-600-second budget, reporting anything it left to CI. On a machine that serialises test runs,
-set `SELECT_TESTS_WRAPPER` to the command prefix that does it before the hook first runs there.
+The `selected-tests` hook runs `select_tests.py run` locally. For now it ships at pre-commit's
+`manual` stage, so it runs only when asked:
+`pre-commit run --hook-stage manual selected-tests`. It plans the commit, `HEAD` by default,
+and fails on an unmapped path. When that commit is `HEAD` and the tree is clean, it runs the
+changed test files every time and the rest of the selection within a 600-second budget,
+reporting anything it left to CI. It moves to the pre-push stage once machines that serialise
+test runs set `SELECT_TESTS_WRAPPER` to the command prefix that does it.
 
 ## Hosted first, with a self-hosted fallback
 

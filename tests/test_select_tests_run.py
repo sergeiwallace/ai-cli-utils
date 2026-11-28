@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 from process_wait import scaled
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -195,3 +196,12 @@ def test_given_a_failing_tier_one_test_when_the_hook_runs_then_the_push_is_refus
     assert result.returncode == 1
     assert "1 failed" in result.stdout
     assert "the push is refused" in result.stderr
+
+
+def test_given_the_shipped_hook_config_when_read_then_selected_tests_runs_only_at_the_manual_stage():
+    config = yaml.safe_load((REPOSITORY_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
+    hooks = [hook for repo in config["repos"] for hook in repo["hooks"] if hook["id"] == "selected-tests"]
+
+    assert len(hooks) == 1
+    assert hooks[0]["stages"] == ["manual"]
+    assert "scripts/select_tests.py run" in hooks[0]["entry"]
