@@ -546,8 +546,12 @@ never goes past the cap.
 Type-only import changes still go through the bound-name rule, which has no caller walk.
 
 Replay under the amendment: how many of the 13 still fail, and the median, 75th and 90th
-percentile of selected files, are to be measured after the hold. The replay was stopped at 37
-of 149 commits for a host-wide hold. For comparison, under the first version the
+percentile of selected files, are to be measured after the host hold; partial replay of 37 of
+149 commits so far. Partial count: 2 of the 13 failing commits fall within those 37.
+`d2e0d43e` now plans `selected`; its `_restart_launch_target` change reaches a tested
+ancestor. `548f0a32` still fails, on the type-only import `MutableMapping` only. Its
+`_switch_tmux_client` failure is gone. Of the 37 commits, 31 plan `selected`, 5 plan `full`
+and 1 fails. For comparison, under the first version the
 selected-mode commits had a median of 51 selected files, a 75th percentile of 93 and a 90th of
 178.5; 22 commits planned full and 13 failed.
 
