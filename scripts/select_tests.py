@@ -9,6 +9,7 @@ Usage::
     python3 scripts/select_tests.py plan -a                    every tracked path as changed
     python3 scripts/select_tests.py plan -j plan.json -m summary.md
     python3 scripts/select_tests.py miss-report -x junit-*.xml  classify a red full run's failures
+    python3 scripts/select_tests.py run -b origin/main           the pre-push hook: plan, then pytest
 
 The changed set is ``git diff --name-status --no-renames BASE...TO``: the change's effect
 on the merge base, so a pull request's merge commit (``HEAD^1`` as base) gives exactly the
@@ -27,6 +28,15 @@ or an environment difference), ``not selected`` (a selection miss: the report na
 changed paths and the ``[[map]]`` row that would have selected it) or, for a scheduled run
 given ``--last-green`` with no change since then, ``environment drift``.
 
+``run`` is the local pre-push gate. It plans the pushed commit against the base, and fails on
+an unmapped path. It runs test bodies only when the pushed commit is ``HEAD`` and the tracked
+tree is clean; otherwise it runs nothing and says why, since CI tests the pushed commit. Tier 1,
+the changed test files and the tests of changed helpers, always runs. Tier 2, the rest of the
+selection, runs in batches while the ``[local]`` wall-clock budget lasts, and the report names
+what ran and what was left to CI. A failing test refuses the push. ``SELECT_TESTS_WRAPPER``,
+when set, is a command prefix pytest starts under, for a machine that serialises test runs.
+The pushed commit defaults to pre-commit's ``PRE_COMMIT_TO_REF``, then ``HEAD``.
+
 Exit status: 0 for a ``selected`` or ``full`` plan, 1 for a ``failed`` plan, 2 for a usage,
 config or git error. The JSON plan goes to ``--json``, the Markdown summary to stdout and to
 ``--markdown``. Standard library only, so it runs on the Python 3.11 floor without a sync.
@@ -38,9 +48,14 @@ import argparse
 import ast
 import json
 import math
+import os
 import re
+import shlex
+import signal
 import subprocess
 import sys
+import tempfile
+import time
 import tomllib
 import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass, field
@@ -104,6 +119,9 @@ class Config:
     conftest: str = ""
     caller_depth: int = 1
     reference_roots: tuple[str, ...] = ()
+    local_budget: float = 600.0
+    local_workers: int = 2
+    local_batch: int = 10
 
 
 def glob_regex(pattern: str) -> re.Pattern[str]:
@@ -204,7 +222,16 @@ def load_config(path: Path, display: str) -> Config:
         conftest=tree.get("conftest", ""),
         caller_depth=data.get("symbols", {}).get("caller_depth", 1),
         reference_roots=_strings(data.get("symbols", {}), "reference_roots", "[symbols]"),
+        local_budget=data.get("local", {}).get("budget_seconds", 600.0),
+        local_workers=data.get("local", {}).get("workers", 2),
+        local_batch=data.get("local", {}).get("batch_files", 10),
     )
+    if not isinstance(config.local_budget, int | float) or config.local_budget < 0:
+        raise PlanError("[local] budget_seconds must be a number of seconds, 0 or more")
+    if not isinstance(config.local_workers, int) or config.local_workers < 0:
+        raise PlanError("[local] workers must be an integer, 0 or more")
+    if not isinstance(config.local_batch, int) or config.local_batch < 1:
+        raise PlanError("[local] batch_files must be a positive integer")
     if not isinstance(config.caller_depth, int) or config.caller_depth < 1:
         raise PlanError("[symbols] caller_depth must be a positive integer")
     if not isinstance(config.conftest, str):
@@ -1460,6 +1487,118 @@ def run_miss_report(args: argparse.Namespace) -> int:
     return 0
 
 
+TIER_ONE_RULES = {"changed-test", "test-helper"}
+WRAPPER_ENV = "SELECT_TESTS_WRAPPER"
+
+
+def stop_group(proc: subprocess.Popen) -> None:
+    """End a pytest run and everything it started: its process group on POSIX, its tree on Windows."""
+    if proc.poll() is not None:
+        return
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False)
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    proc.wait()
+
+
+def run_pytest(repo: Path, plan_path: Path, files: list[str], workers: int, timeout: float | None) -> int | None:
+    """Run pytest over ``files`` with the plan plugin; None when the timeout stopped it."""
+    wrapper = shlex.split(os.environ.get(WRAPPER_ENV, ""), posix=os.name != "nt")
+    wrapper = [part[1:-1] if len(part) > 1 and part[0] == part[-1] == '"' else part for part in wrapper]
+    command = [
+        *wrapper,
+        sys.executable,
+        "-m",
+        "pytest",
+        "-p",
+        "pytest_select_plan",
+        "--select-plan",
+        str(plan_path),
+        "-n",
+        str(workers),
+        *files,
+    ]
+    if sys.platform == "win32":
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        proc = subprocess.Popen(command, cwd=repo, creationflags=flags)
+    else:
+        proc = subprocess.Popen(command, cwd=repo, start_new_session=True)
+    try:
+        return proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None
+    finally:
+        stop_group(proc)
+
+
+def tracked_tree_is_clean(repo: Path) -> bool:
+    return not git(repo, "status", "--porcelain", "--untracked-files=no").strip()
+
+
+def run_local(args: argparse.Namespace) -> int:
+    repo, config = repo_and_config(args)
+    to = args.to or os.environ.get("PRE_COMMIT_TO_REF") or "HEAD"
+    head_sha = rev_parse(repo, to)
+    plan = build_plan(repo, config, config.selected_events[0], head_sha, args.base)
+    print(markdown(plan))
+    if plan["mode"] == "failed":
+        for item in plan["unmapped"]:
+            print(f"selected-tests: {item['message']}", file=sys.stderr)
+        print("selected-tests: the push is refused until every changed path maps.", file=sys.stderr)
+        return 1
+    if head_sha != rev_parse(repo, "HEAD"):
+        print(f"selected-tests: ran nothing: the pushed commit {head_sha[:12]} is not HEAD; CI tests it.")
+        return 0
+    if not tracked_tree_is_clean(repo):
+        print(
+            "selected-tests: ran nothing: the working tree has uncommitted changes to tracked files; CI tests the pushed commit."
+        )
+        return 0
+    tier_one = [i["file"] for i in plan["selected"] if TIER_ONE_RULES & {r["rule"] for r in i["reasons"]}]
+    tier_two = [i["file"] for i in plan["selected"] if i["file"] not in tier_one]
+    budget = config.local_budget if args.budget is None else args.budget
+    workers = config.local_workers if args.workers is None else args.workers
+    ran: list[str] = []
+    left: list[str] = []
+    failed = False
+    with tempfile.TemporaryDirectory(prefix="select-tests-") as scratch:
+        plan_path = Path(scratch) / "plan.json"
+        plan_path.write_text(json.dumps(plan), encoding="utf-8")
+        if tier_one:
+            failed = run_pytest(repo, plan_path, tier_one, workers, None) != 0
+            ran += tier_one
+        started = time.monotonic()
+        for start in range(0, len(tier_two), config.local_batch):
+            batch = tier_two[start : start + config.local_batch]
+            remaining = budget - (time.monotonic() - started)
+            if failed or remaining <= 0:
+                left += batch
+                continue
+            code = run_pytest(repo, plan_path, batch, workers, remaining)
+            if code is None:
+                left += batch
+                continue
+            failed = failed or code != 0
+            ran += batch
+    print(f"selected-tests: tier 1 ran {len(tier_one)} file(s): {', '.join(tier_one) or 'none'}")
+    print(f"selected-tests: tier 2 ran {len(ran) - len(tier_one)} of {len(tier_two)} file(s) within {budget:g} s")
+    if left:
+        print(f"selected-tests: partial: left to CI: {', '.join(left)}")
+    if plan["mode"] == "full":
+        print("selected-tests: the plan is full, so CI runs the whole suite on this push.")
+    if failed:
+        print("selected-tests: a selected test failed, so the push is refused.", file=sys.stderr)
+        return 1
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(prog="select_tests.py", description=(__doc__ or "").split("\n\n")[0])
     commands = root.add_subparsers(dest="command", required=True)
@@ -1486,6 +1625,14 @@ def parser() -> argparse.ArgumentParser:
     miss.add_argument("-j", "--json", help="write the JSON report to this file")
     miss.add_argument("-m", "--markdown", help="also write the Markdown report to this file")
     miss.set_defaults(handler=run_miss_report)
+    run = commands.add_parser("run", help="the pre-push gate: plan the pushed commit, then run its selection")
+    run.add_argument("-b", "--base", help="the base revision; default the pushed commit's first parent")
+    run.add_argument("-t", "--to", help="the pushed commit; default PRE_COMMIT_TO_REF, then HEAD")
+    run.add_argument("-B", "--budget", type=float, help="seconds for tier 2; default [local] budget_seconds")
+    run.add_argument("-n", "--workers", type=int, help="pytest-xdist workers; default [local] workers")
+    run.add_argument("-r", "--repo", default=".", help="the repository root; default the current directory")
+    run.add_argument("-c", "--config", help=f"the selection config; default <repo>/{DEFAULT_CONFIG}")
+    run.set_defaults(handler=run_local)
     return root
 
 

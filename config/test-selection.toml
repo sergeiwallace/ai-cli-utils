@@ -11,6 +11,11 @@ conftest = "tests/conftest.py"
 caller_depth = 3
 reference_roots = ["src", "tests"]
 
+[local]
+budget_seconds = 600
+workers = 2
+batch_files = 10
+
 [modes]
 full = ["push", "schedule", "workflow_dispatch"]
 selected = ["pull_request"]
