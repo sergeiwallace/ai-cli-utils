@@ -41,6 +41,10 @@ SCHEMA_VERSION = 1
 DEFAULT_CONFIG = "config/test-selection.toml"
 PATH_TOKEN = re.compile(r"[\w./\\-]+")
 DOTTED = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$")
+IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
+COMMAND_DECORATORS = {"command", "group"}
+CLICK_SUFFIXES = ("-command", "-cmd", "-group", "-grp")
 PATH_CALLS = {"Path", "PurePath", "PosixPath", "PurePosixPath", "WindowsPath", "PureWindowsPath"}
 
 
@@ -88,6 +92,7 @@ class Config:
     maps: tuple[Row, ...]
     symbol_hubs: tuple[str, ...]
     shards: dict[str, tuple[int, int]]
+    conftest: str = ""
 
 
 def glob_regex(pattern: str) -> re.Pattern[str]:
@@ -185,7 +190,10 @@ def load_config(path: Path, display: str) -> Config:
         maps=_rows(data, "map"),
         symbol_hubs=tuple(hubs),
         shards=shards,
+        conftest=tree.get("conftest", ""),
     )
+    if not isinstance(config.conftest, str):
+        raise PlanError("[tree] conftest must be a path")
     if not config.test_globs:
         raise PlanError("[tree] test_files must name at least one glob")
     if not config.shards:
@@ -444,6 +452,104 @@ def built_paths(nodes: list[ast.AST]) -> list[ast.expr]:
 Site = tuple[str, int]
 
 
+@dataclass(frozen=True)
+class Statement:
+    """One top-level statement of a module, as the symbol rules see it."""
+
+    kind: str
+    names: tuple[str, ...]
+    start: int
+    end: int
+    commands: tuple[str, ...] = ()
+    uses: frozenset[str] = frozenset()
+
+    @property
+    def label(self) -> str:
+        return ", ".join(self.names)
+
+
+def command_names(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> tuple[str, ...]:
+    """The command names a click ``command`` or ``group`` decorator gives a function."""
+    for decorator in node.decorator_list:
+        call = decorator if isinstance(decorator, ast.Call) else None
+        func = call.func if call is not None else decorator
+        if not isinstance(func, ast.Attribute) or func.attr not in COMMAND_DECORATORS:
+            continue
+        if call is not None:
+            if call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
+                return (call.args[0].value,)
+            for keyword in call.keywords:
+                if keyword.arg == "name" and isinstance(keyword.value, ast.Constant):
+                    return (str(keyword.value.value),)
+        default = node.name.lower().replace("_", "-")
+        stripped = [default[: -len(suffix)] for suffix in CLICK_SUFFIXES if default.endswith(suffix)]
+        return (default, *stripped)
+    return ()
+
+
+def bound_names(node: ast.stmt) -> tuple[str, ...]:
+    if isinstance(node, ast.Import):
+        return tuple(alias.asname or alias.name.split(".")[0] for alias in node.names)
+    if isinstance(node, ast.ImportFrom):
+        return tuple(alias.asname or alias.name for alias in node.names if alias.name != "*")
+    targets: list[ast.expr] = []
+    if isinstance(node, ast.Assign):
+        targets = node.targets
+    elif isinstance(node, ast.AnnAssign | ast.AugAssign):
+        targets = [node.target]
+    return tuple(n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name))
+
+
+def statements(module: ast.Module) -> list[Statement]:
+    found = []
+    for node in module.body:
+        start = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
+        end = node.end_lineno or node.lineno
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            uses = frozenset(n.id for n in ast.walk(node) if isinstance(n, ast.Name)) - {node.name}
+            found.append(Statement("def", (node.name,), start, end, command_names(node), uses))
+        elif isinstance(node, ast.Import | ast.ImportFrom | ast.Assign | ast.AnnAssign | ast.AugAssign):
+            found.append(Statement("bind", bound_names(node), start, end))
+        elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            found.append(Statement("doc", (), start, end))
+        else:
+            found.append(Statement("other", (), start, end))
+    return found
+
+
+def changed_lines(repo: Path, base: str, head: str, path: str) -> tuple[set[int], set[int]]:
+    """The line numbers a diff removes from the base side and adds on the head side."""
+    out = git(repo, "diff", "-U0", "--no-renames", "--no-color", base, head, "--", path).decode("utf-8", "replace")
+    old: set[int] = set()
+    new: set[int] = set()
+    for match in HUNK.finditer(out):
+        old_start, old_count = int(match[1]), int(match[2] or 1)
+        new_start, new_count = int(match[3]), int(match[4] or 1)
+        old.update(range(old_start, old_start + old_count))
+        new.update(range(new_start, new_start + new_count))
+    return old, new
+
+
+Touched = tuple[Statement, int, int]
+
+
+def touched(stmts: list[Statement], lines: list[str], changed: set[int]) -> list[Touched]:
+    """The statements holding a changed line that is neither blank nor a comment, with the changed range."""
+    significant = sorted(
+        n for n in changed if 0 < n <= len(lines) and lines[n - 1].strip() and not lines[n - 1].lstrip().startswith("#")
+    )
+    found = []
+    for stmt in stmts:
+        hit = [n for n in significant if stmt.start <= n <= stmt.end]
+        if hit:
+            found.append((stmt, hit[0], hit[-1]))
+    return found
+
+
+def span(low: int, high: int) -> str:
+    return f"line {low}" if low == high else f"lines {low}-{high}"
+
+
 @dataclass
 class Index:
     """What every test file and helper in one tree references, keyed for lookup by changed path."""
@@ -459,6 +565,8 @@ class Index:
     path_tokens: dict[str, list[Site]] = field(default_factory=dict)
     joined: dict[str, list[Site]] = field(default_factory=dict)
     basenames: dict[str, list[Site]] = field(default_factory=dict)
+    strings: dict[str, list[Site]] = field(default_factory=dict)
+    _words: dict[str, dict[str, int]] | None = None
     helper_set: set[str] = field(default_factory=set)
     source_importers: dict[str, list[tuple[str, int]]] | None = None
 
@@ -540,9 +648,21 @@ class Index:
             target = resolve_dotted(value, self.known)
             if target is not None:
                 self.string_refs.setdefault(target, []).append((path, line))
+        self.strings.setdefault(value, []).append((path, line))
         base = value.replace("\\", "/").rsplit("/", 1)[-1]
         if base:
             self.basenames.setdefault(base, []).append((path, line))
+
+    def words(self) -> dict[str, dict[str, int]]:
+        """Identifier -> test file -> the first line naming it."""
+        if self._words is None:
+            words: dict[str, dict[str, int]] = {}
+            for test in self.test_files:
+                for number, line in enumerate(self.tree.lines(test), 1):
+                    for word in IDENTIFIER.findall(line):
+                        words.setdefault(word, {}).setdefault(test, number)
+            self._words = words
+        return self._words
 
     def is_test(self, path: str) -> bool:
         return first_match(path, self.config.test_globs) is not None
@@ -581,6 +701,9 @@ class Planner:
         self.head = Index.build(head, config)
         self.base_tree = base
         self._base_index: Index | None = None
+        self.failures: list[dict[str, str]] = []
+        self._statements: dict[tuple[str, str], list[Statement] | None] = {}
+        self._conftest_uses: dict[str, dict[str, int]] | None = None
 
     def base_index(self) -> Index:
         if self._base_index is None:
@@ -593,7 +716,7 @@ class Planner:
         file, line = site
         return f"{file}:{line}", line_text(index.tree.lines(file), line)
 
-    def reasons(self, path: str, status: str) -> list[Reason]:
+    def reasons(self, path: str, status: str, as_if_changed: bool = False) -> list[Reason]:
         index = self.base_index() if status == "D" else self.head
         found: list[Reason] = []
         if index.is_test(path):
@@ -601,8 +724,9 @@ class Planner:
                 found.append(Reason("deleted-test", path, path, "the test file was deleted; nothing is left to run"))
             else:
                 found.append(Reason("changed-test", path, path, test=path))
-        found += self.module_reasons(index, path)
-        found += self.literal_reasons(index, path)
+        hub = path in self.config.symbol_hubs and status == "M"
+        found += self.hub_reasons(path, as_if_changed) if hub else self.module_reasons(index, path)
+        found += self.literal_reasons(index, path, convention=not hub)
         found += self.table_reasons(path, self.config.scanners, "scanner", index)
         found += self.table_reasons(path, self.config.maps, "map", index)
         return found
@@ -651,6 +775,9 @@ class Planner:
                             continue
                         seen.add(importer)
                         link = [*chain, next(iter(self.own_names(index, importer)), importer)]
+                        if importer in self.config.symbol_hubs:
+                            found += self.hub_import_reasons(index, path, importer, current, link)
+                            continue
                         hits = self.direct_reasons(index, importer, "import")
                         for hit in hits:
                             found.append(Reason("nearest-importer", path, hit.evidence, " <- ".join(link), hit.test))
@@ -659,7 +786,221 @@ class Planner:
             frontier = following
         return found
 
-    def literal_reasons(self, index: Index, path: str) -> list[Reason]:
+    def module_statements(self, tree: Tree, path: str) -> list[Statement] | None:
+        key = (tree.rev, path)
+        if key not in self._statements:
+            module = parse(tree.text(path) or "")
+            self._statements[key] = None if module is None else statements(module)
+        return self._statements[key]
+
+    def changed_statements(self, path: str) -> list[Touched] | None:
+        """The top-level statements a modified module's diff touches, on either side; None if a side does not parse."""
+        if self.base_tree is None:
+            return None
+        sides = (self.base_tree, self.head.tree)
+        found: list[Touched] = []
+        before = self.module_statements(self.base_tree, path)
+        after = self.module_statements(self.head.tree, path)
+        if before is None or after is None:
+            return None
+        lines = changed_lines(self.repo, self.base_tree.rev, self.head.tree.rev, path)
+        for tree, stmts, changed in zip(sides, (before, after), lines, strict=True):
+            found += touched(stmts, tree.lines(path), changed)
+        merged: dict[tuple, Touched] = {}
+        for item in found:
+            stmt = item[0]
+            merged[(stmt.kind, stmt.names) if stmt.names else (stmt.kind, stmt.start)] = item
+        return list(merged.values())
+
+    def importer_tests(self, path: str) -> dict[str, Reason]:
+        """Each test file importing the module at ``path``, with the first piece of evidence."""
+        tests: dict[str, Reason] = {}
+        for reason in self.direct_reasons(self.head, path, "import"):
+            if reason.test is not None:
+                tests.setdefault(reason.test, reason)
+        return tests
+
+    def naming(self, hub: str, name: str, among: dict[str, Reason], detail: str) -> list[Reason]:
+        found = []
+        for test, line in sorted(self.head.words().get(name, {}).items()):
+            if test in among:
+                found.append(Reason("symbol", hub, f"{test}:{line}", detail, test))
+        return found
+
+    def command_reasons(self, hub: str, stmt: Statement, detail: str) -> list[Reason]:
+        found = []
+        for command in stmt.commands:
+            for test, line in self.head.strings.get(command, []):
+                found.append(
+                    Reason("command-name", hub, f"{test}:{line}", f"command {command} changed; {detail}", test)
+                )
+        return found
+
+    def definition_reasons(
+        self, hub: str, stmt: Statement, detail: str, among: dict[str, Reason], callers: bool
+    ) -> list[Reason]:
+        """Tests naming a definition or passing its command name; failing that, the same for its direct callers."""
+        name = stmt.names[0]
+        found = self.naming(hub, name, among, detail) + self.command_reasons(hub, stmt, detail)
+        if found or not callers:
+            return found
+        for tree in (self.head.tree, self.base_tree):
+            if tree is None:
+                continue
+            for caller in self.module_statements(tree, hub) or []:
+                if caller.kind == "def" and name in caller.uses:
+                    note = f"{detail}; caller {caller.names[0]} named"
+                    found += self.naming(hub, caller.names[0], among, note) + self.command_reasons(hub, caller, note)
+        return found
+
+    def users_of(self, hub: str, name: str) -> list[Statement]:
+        users = {}
+        for tree in (self.head.tree, self.base_tree):
+            if tree is None:
+                continue
+            for stmt in self.module_statements(tree, hub) or []:
+                if stmt.kind == "def" and name in stmt.uses:
+                    users.setdefault(stmt.names[0], stmt)
+        return list(users.values())
+
+    def bound_name_reasons(self, hub: str, name: str, detail: str, among: dict[str, Reason]) -> list[Reason]:
+        found = self.naming(hub, name, among, detail)
+        for user in self.users_of(hub, name):
+            found += self.definition_reasons(hub, user, f"{detail}; used by {user.names[0]}", among, callers=False)
+        return found
+
+    def fail_symbol(self, hub: str, symbol: str, where: str) -> None:
+        self.failures.append(
+            {
+                "path": hub,
+                "symbol": symbol,
+                "message": (
+                    f"{hub}: symbol {symbol} changed ({where}) and no test names it, its command name or a "
+                    "direct caller. Add a test that reaches it."
+                ),
+            }
+        )
+
+    def every_importer(self, hub: str, among: dict[str, Reason], detail: str) -> list[Reason]:
+        return [Reason("symbol", hub, reason.evidence, detail, test) for test, reason in sorted(among.items())]
+
+    def hub_reasons(self, hub: str, as_if_changed: bool) -> list[Reason]:
+        """D-4: select by the top-level statements of a symbol hub that the diff touches."""
+        among = self.importer_tests(hub)
+        if as_if_changed:
+            return self.every_importer(hub, among, "every top-level statement treated as changed")
+        changed = self.changed_statements(hub)
+        if changed is None:
+            return self.every_importer(hub, among, "the module does not parse on one side")
+        if not [item for item in changed if item[0].kind != "doc"]:
+            return [Reason("symbol", hub, hub, "only comments, blank lines or the module docstring changed")]
+        found: list[Reason] = []
+        for stmt, low, high in changed:
+            where = span(low, high)
+            if stmt.kind == "def":
+                reasons = self.definition_reasons(hub, stmt, f"symbol {stmt.label} changed ({where})", among, True)
+                if not reasons:
+                    self.fail_symbol(hub, stmt.label, where)
+                found += reasons
+            elif stmt.kind == "bind":
+                for name in stmt.names:
+                    reasons = self.bound_name_reasons(hub, name, f"name {name} changed ({where})", among)
+                    if not reasons:
+                        self.fail_symbol(hub, name, where)
+                    found += reasons
+            elif stmt.kind == "other":
+                found += self.every_importer(hub, among, f"module-level statement changed at line {stmt.start}")
+        return found
+
+    def hub_import_reasons(self, index: Index, path: str, hub: str, module_path: str, link: list[str]) -> list[Reason]:
+        """The nearest-importer climb reaching a hub continues as the hub's names bound from the module."""
+        hub_module = parse(index.tree.text(hub) or "")
+        if hub_module is None:
+            return []
+        among = self.importer_tests(hub)
+        names = set(self.own_names(index, module_path))
+        chain = " <- ".join(link)
+        found: list[Reason] = []
+        for node in hub_module.body:
+            for inner in ast.walk(node):
+                if not isinstance(inner, ast.Import | ast.ImportFrom):
+                    continue
+                if not names & set(imported_modules(inner, index.package_of(hub), index.known)):
+                    continue
+                detail = f"{chain} (line {inner.lineno})"
+                if inner is node:
+                    for name in bound_names(inner):
+                        found += self.bound_name_reasons(hub, name, f"{detail}, name {name}", among)
+                else:
+                    stmt = next(
+                        (s for s in self.module_statements(index.tree, hub) or [] if s.start <= node.lineno <= s.end),
+                        None,
+                    )
+                    if stmt is not None and stmt.kind == "def":
+                        found += self.definition_reasons(hub, stmt, f"{detail}, inside {stmt.label}", among, True)
+        return [Reason("nearest-importer", path, r.evidence, r.detail, r.test) for r in found]
+
+    def conftest_uses(self) -> dict[str, dict[str, int]]:
+        """Module path -> the names the root conftest imports or patches from it -> the conftest line."""
+        if self._conftest_uses is not None:
+            return self._conftest_uses
+        uses: dict[str, dict[str, int]] = {}
+        conftest = self.config.conftest
+        module = parse(self.head.tree.text(conftest) or "") if conftest else None
+        known = self.head.known
+        aliases: dict[str, str] = {}
+
+        def record(dotted: str, line: int) -> None:
+            parts = dotted.split(".")
+            if parts[0] in aliases:
+                parts = [*aliases[parts[0]].split("."), *parts[1:]]
+            target = resolve_dotted(".".join(parts), known)
+            if target is not None and len(parts) > len(target.split(".")):
+                uses.setdefault(known[target], {}).setdefault(parts[len(target.split("."))], line)
+
+        for node in ast.walk(module) if module is not None else []:
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.asname and alias.name in known:
+                        aliases[alias.asname] = alias.name
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                for alias in node.names:
+                    sub = f"{node.module}.{alias.name}"
+                    if sub in known:
+                        aliases[alias.asname or alias.name] = sub
+                    elif node.module in known:
+                        uses.setdefault(known[node.module], {}).setdefault(alias.name, node.lineno)
+        for node in ast.walk(module) if module is not None else []:
+            if isinstance(node, ast.Attribute):
+                chain = []
+                current: ast.expr = node
+                while isinstance(current, ast.Attribute):
+                    chain.append(current.attr)
+                    current = current.value
+                if isinstance(current, ast.Name):
+                    record(".".join([current.id, *reversed(chain)]), node.lineno)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and DOTTED.match(node.value):
+                record(node.value, node.lineno)
+        self._conftest_uses = uses
+        return uses
+
+    def conftest_trigger(self, path: str, status: str) -> Reason | None:
+        """D-4: a change to a name the root conftest imports or patches is a full trigger."""
+        used = self.conftest_uses().get(path) if status == "M" else None
+        if not used:
+            return None
+        for stmt, low, high in self.changed_statements(path) or []:
+            for name in stmt.names:
+                if name in used:
+                    return Reason(
+                        "full-trigger",
+                        path,
+                        f"{self.config.conftest}:{used[name]}",
+                        f"{self.config.conftest} uses {name}, changed ({span(low, high)})",
+                    )
+        return None
+
+    def literal_reasons(self, index: Index, path: str, convention: bool = True) -> list[Reason]:
         found = []
         for site in index.path_tokens.get(path, []):
             if site[0] == path:
@@ -672,7 +1013,7 @@ class Planner:
             for site in index.joined.get(joined, []):
                 evidence, _ = self.site(index, site)
                 found.append(Reason("joined-path", path, evidence, joined, site[0]))
-        if not index.is_test(path):
+        if convention and not index.is_test(path):
             stem = PurePosixPath(path).stem
             for test in index.test_files:
                 name = PurePosixPath(test).name
@@ -819,11 +1160,13 @@ def build_plan(
     selected: dict[str, list[Reason]] = {}
     for status, path in changes:
         trigger = planner.full_trigger(path, status, all_tracked)
+        if trigger is None and not all_tracked:
+            trigger = planner.conftest_trigger(path, status)
         if trigger is not None:
             plan["full_reasons"].append(trigger.as_json())
             plan["changed"].append({"path": path, "status": status, "rules": ["full-trigger"], "selects": 0})
             continue
-        reasons = planner.reasons(path, status)
+        reasons = planner.reasons(path, status, all_tracked)
         fallback = planner.lint_only(path, status) if not reasons else None
         if not reasons and fallback is None:
             fallback = planner.no_test(path)
@@ -834,8 +1177,10 @@ def build_plan(
         if fallback is not None:
             entry["note"] = fallback.detail
         plan["changed"].append(entry)
-        if not reasons:
+        if not reasons and not planner.failures:
             plan["unmapped"].append({"path": path, "message": unmapped_message(path, config.path)})
+        plan["unmapped"] += planner.failures
+        planner.failures = []
         for reason in reasons:
             if reason.test in head_tests:
                 selected.setdefault(reason.test, [])

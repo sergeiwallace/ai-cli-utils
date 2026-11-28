@@ -5,6 +5,7 @@ test_files = ["tests/**/test_*.py"]
 helpers = ["tests/**/*.py"]
 import_roots = ["src", "scripts", "tests", "."]
 fixture_dirs = ["tests/fixtures"]
+conftest = "tests/conftest.py"
 
 [modes]
 full = ["push", "schedule", "workflow_dispatch"]
@@ -85,6 +86,11 @@ reason = "editor, blame, secret-scan and lint settings that no test reads"
 name = "demo-recordings"
 paths = ["demo/**"]
 reason = "demo recordings and the scripts that produced them"
+
+[[no_test]]
+name = "untested-maintenance-files"
+paths = ["scripts/export_conversations.py", "scripts/generate_iterm2_icons.py", "scripts/session-broker.py", "config/audit_risk_tiers.yaml"]
+reason = "maintenance scripts and a config no test runs or reads directly; only the repository-wide scanners read them"
 
 [[no_test]]
 name = "shell-suites"
