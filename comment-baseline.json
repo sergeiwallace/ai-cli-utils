@@ -143,7 +143,6 @@
   "tests/hooks/test-commit-msg.sh": 27,
   "tests/hooks/test-corrupt-index-guard.sh": 33,
   "tests/hooks/test-statusline-quota-cache.sh": 49,
-  "tests/hooks/test-testgate-git-env-strip.sh": 31,
   "tests/name_fleet.py": 14,
   "tests/process_ownership.py": 36,
   "tests/process_wait.py": 3,
