@@ -96,10 +96,11 @@ name = "untested-maintenance-files"
 paths = ["scripts/export_conversations.py", "scripts/generate_iterm2_icons.py", "scripts/session-broker.py", "config/audit_risk_tiers.yaml"]
 reason = "maintenance scripts and a config no test runs or reads directly; only the repository-wide scanners read them"
 
-[[no_test]]
+[[scanners]]
 name = "shell-suites"
-paths = ["tests/**/test-*.sh"]
-reason = "shell test suites that no workflow or pytest file runs yet"
+tests = ["tests/test_shell_suites.py"]
+paths = ["tests/**/test-*.sh", ".githooks/commit-msg", ".githooks/corrupt-index-guard.sh", "src/ai_cli/data/statusline-command.sh"]
+reason = "runs every tracked shell suite, and they test these hooks and this script"
 
 [[scanners]]
 name = "public-repo-hygiene"
