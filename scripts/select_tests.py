@@ -10,6 +10,7 @@ Usage::
     python3 scripts/select_tests.py plan -j plan.json -m summary.md
     python3 scripts/select_tests.py miss-report -x junit-*.xml  classify a red full run's failures
     python3 scripts/select_tests.py run -b origin/main           the pre-push hook: plan, then pytest
+    python3 scripts/select_tests.py verdict -p success -m selected -n 0 -s skipped -o linux
 
 The changed set is ``git diff --name-status --no-renames BASE...TO``: the change's effect
 on the merge base, so a pull request's merge commit (``HEAD^1`` as base) gives exactly the
@@ -27,6 +28,12 @@ failing test file: ``selected on the PR`` (the pull request ran it, so the failu
 or an environment difference), ``not selected`` (a selection miss: the report names the
 changed paths and the ``[[map]]`` row that would have selected it) or, for a scheduled run
 given ``--last-green`` with no change since then, ``environment drift``.
+
+With ``-o/--os`` and ``-g/--github-output``, ``plan`` also appends that OS's ``mode``,
+``shard_count`` and ``shards`` (a JSON list of ``INDEX/COUNT``) to a GitHub Actions output
+file, before it exits, a failed plan included. ``verdict`` is the required check's
+judgement: it passes only when the plan job succeeded and either every shard succeeded or the
+plan selected nothing for that OS.
 
 ``run`` is the local pre-push gate. It plans the pushed commit against the base, and fails on
 an unmapped path. It runs test bodies only when the pushed commit is ``HEAD`` and the tracked
@@ -1355,9 +1362,21 @@ def repo_and_config(args: argparse.Namespace) -> tuple[Path, Config]:
     return repo, load_config(config_path, display)
 
 
+def github_outputs(plan: dict, os_name: str) -> str:
+    shards = plan["shards"].get(os_name)
+    if shards is None:
+        raise PlanError(f"no [shards.{os_name}] table in the config, so there is no shard count for {os_name}")
+    return f"mode={plan['mode']}\nshard_count={shards['count']}\nshards={json.dumps(shards['shards'], separators=(',', ':'))}\n"
+
+
 def run_plan(args: argparse.Namespace) -> int:
     repo, config = repo_and_config(args)
+    if args.github_output and not args.os:
+        raise PlanError("--github-output needs --os, the OS whose shard count to write")
     plan = build_plan(repo, config, args.event, args.to, args.base, args.all_tracked)
+    if args.github_output:
+        with Path(args.github_output).open("a", encoding="utf-8") as out:
+            out.write(github_outputs(plan, args.os))
     if args.json:
         Path(args.json).write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
     summary = markdown(plan)
@@ -1487,6 +1506,47 @@ def run_miss_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def judge(plan_result: str, mode: str, shard_count: str, shards_result: str) -> tuple[bool, str]:
+    """D-7: pass only on a successful plan with every shard passed, or with nothing selected for this OS."""
+    if plan_result != "success":
+        return False, f"the plan job did not succeed (result: {plan_result or 'none'}), so nothing was judged"
+    if mode == "failed":
+        return False, "the plan failed, so no test ran"
+    if mode not in ("selected", "full"):
+        return False, f"the plan reported no mode it knows ({mode or 'none'})"
+    try:
+        count = int(shard_count)
+    except ValueError:
+        return False, f"the plan reported no shard count ({shard_count or 'none'})"
+    if count == 0:
+        if shards_result in ("skipped", ""):
+            return True, "the plan selected no test files for this OS, so no shard ran"
+        return False, f"the plan selected nothing for this OS, yet its shards reported {shards_result}"
+    if shards_result == "success":
+        return True, f"all {count} shard(s) passed"
+    if shards_result == "skipped":
+        return False, f"the plan selected tests for {count} shard(s), but the shards were skipped"
+    return False, f"a shard did not pass (result: {shards_result or 'none'})"
+
+
+def run_verdict(args: argparse.Namespace) -> int:
+    passed, reason = judge(args.plan_result, args.mode, args.shard_count, args.shards_result)
+    lines = [f"## {args.os} tests: {'passed' if passed else 'failed'}", "", reason, ""]
+    if args.plan and Path(args.plan).is_file():
+        try:
+            lines.append(markdown(json.loads(Path(args.plan).read_text(encoding="utf-8"))))
+        except (ValueError, KeyError) as exc:
+            lines.append(f"The plan file {args.plan} could not be read: {exc}")
+    elif args.plan:
+        lines.append(f"No plan file at {args.plan}; the plan job wrote none.")
+    report = "\n".join(lines) + "\n"
+    if args.summary:
+        with Path(args.summary).open("a", encoding="utf-8") as out:
+            out.write(report)
+    print(report)
+    return 0 if passed else 1
+
+
 TIER_ONE_RULES = {"changed-test", "test-helper"}
 WRAPPER_ENV = "SELECT_TESTS_WRAPPER"
 
@@ -1613,7 +1673,18 @@ def parser() -> argparse.ArgumentParser:
     plan.add_argument(
         "-a", "--all-tracked", action="store_true", help="plan every tracked path at the head as if it changed"
     )
+    plan.add_argument("-o", "--os", help="the OS whose outputs --github-output writes, such as linux")
+    plan.add_argument("-g", "--github-output", help="append mode, shard_count and shards to this output file")
     plan.set_defaults(handler=run_plan)
+    verdict = commands.add_parser("verdict", help="judge a required check from the plan and its shards")
+    verdict.add_argument("-p", "--plan-result", required=True, help="the plan job's result, such as success")
+    verdict.add_argument("-m", "--mode", default="", help="the plan's mode output")
+    verdict.add_argument("-n", "--shard-count", default="", help="the plan's shard_count output for this OS")
+    verdict.add_argument("-s", "--shards-result", default="", help="the shard jobs' combined result")
+    verdict.add_argument("-o", "--os", default="this OS", help="the OS the check covers, for the report")
+    verdict.add_argument("-j", "--plan", help="the plan JSON, whose table the report includes")
+    verdict.add_argument("-S", "--summary", help="also append the report to this file, the job summary")
+    verdict.set_defaults(handler=run_verdict)
     miss = commands.add_parser("miss-report", help="classify the failing test files of a red full run")
     miss.add_argument("-x", "--junit", nargs="+", required=True, help="the JUnit XML reports of the run")
     miss.add_argument("-t", "--to", default="HEAD", help="the commit the run tested; default HEAD")

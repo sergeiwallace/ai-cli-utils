@@ -311,6 +311,16 @@ match the pin, so this can't drift silently again.
 4. Open a PR against `main`
 5. Describe what changed and why in the PR description
 
+### When the test plan fails
+
+A pull request runs only the test files its change can affect. If CI's `plan` job, or the
+`selected-tests` pre-push hook, reports a path that no rule maps, either add a test that reads
+that path or declare it in `config/test-selection.toml`: a `[[no_test]]` row when no test can
+observe it, or a `[[map]]` row naming the tests that do, each with a `reason`. Land the
+declaration in the same pull request, so it is reviewed with the change.
+[The CI status doc](docs/procedures/github-actions-status.md#declaring-a-path) explains the
+plan summary and the rules.
+
 ## Changelog Fragments
 
 A change's changelog entry goes in its own new file, not in `CHANGELOG.md`. Every pull request

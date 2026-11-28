@@ -26,6 +26,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -51,9 +52,18 @@ WORKFLOW_OS_KEYS = {
 # four required check names (`lint`, `test`, `test-windows`, `test-macos`) must not
 # change.
 EXPECTED_JOBS = {
-    "ci.yml": {"lint": "ubuntu-latest", "test": "ubuntu-latest"},
-    "ci-windows.yml": {"test-windows-shard": "windows-latest", "test-windows": "ubuntu-latest"},
-    "ci-macos.yml": {"test-macos-shard": "macos-latest", "test-macos": "ubuntu-latest"},
+    "ci.yml": {
+        "lint": "ubuntu-latest",
+        "plan": "ubuntu-latest",
+        "test-linux-shard": "ubuntu-latest",
+        "test": "ubuntu-latest",
+    },
+    "ci-windows.yml": {
+        "plan": "ubuntu-latest",
+        "test-windows-shard": "windows-latest",
+        "test-windows": "ubuntu-latest",
+    },
+    "ci-macos.yml": {"plan": "ubuntu-latest", "test-macos-shard": "macos-latest", "test-macos": "ubuntu-latest"},
     "publish.yml": {"publish": "ubuntu-latest", "release": "ubuntu-latest"},
     "wiki.yml": {"build": "ubuntu-latest", "publish": "ubuntu-latest"},
 }
@@ -63,7 +73,13 @@ EXPECTED_JOBS = {
 SELF_HOSTED_OS_KEYS = {"linux", "macos", "release"}
 
 CI_WORKFLOWS = ("ci.yml", "ci-windows.yml", "ci-macos.yml")
-CI_TRIGGERS = {"push": {"branches": ["main"]}, "pull_request": None, "workflow_dispatch": None}
+CI_TRIGGERS = {
+    "push": {"branches": ["main"]},
+    "pull_request": None,
+    "workflow_dispatch": None,
+    "schedule": [{"cron": "17 3 * * *"}],
+}
+SELECTION_CONFIG = REPO / "config" / "test-selection.toml"
 
 
 def contract_expression(os_key: str, hosted: str) -> str:
@@ -596,36 +612,44 @@ def test_given_a_ci_workflow_when_read_then_it_triggers_on_the_same_events(workf
     assert data["permissions"] == {"contents": "read"}
 
 
-@pytest.mark.parametrize(
-    ("workflow", "summary", "shards", "count"),
-    [
-        ("ci-windows.yml", "test-windows", "test-windows-shard", 12),
-        ("ci-macos.yml", "test-macos", "test-macos-shard", 2),
-    ],
-)
+SUMMARIES = [
+    ("ci.yml", "test", "test-linux-shard", "linux", 1),
+    ("ci-windows.yml", "test-windows", "test-windows-shard", "windows", 12),
+    ("ci-macos.yml", "test-macos", "test-macos-shard", "macos", 2),
+]
+
+
+@pytest.mark.parametrize(("workflow", "summary", "shards", "os_key", "count"), SUMMARIES)
 def test_given_a_summary_job_when_read_then_it_runs_always_and_passes_only_when_every_shard_passed(
-    workflow: str, summary: str, shards: str, count: int
+    workflow: str, summary: str, shards: str, os_key: str, count: int
 ) -> None:
     jobs = load_workflows()[workflow]["jobs"]
     matrix = jobs[shards]["strategy"]["matrix"]["shard"]
-    final_run = jobs[summary]["steps"][-1]["run"]
+    layout = tomllib.loads(SELECTION_CONFIG.read_text(encoding="utf-8"))["shards"][os_key]
+    verdicts = [step["run"] for step in jobs[summary]["steps"] if "select_tests.py verdict" in step.get("run", "")]
 
-    assert matrix == list(range(1, count + 1))
+    assert matrix == "${{ fromJSON(needs.plan.outputs.shards) }}"
+    assert layout["max_shards"] == count
+    assert jobs[shards]["needs"] == "plan"
     assert jobs[summary].get("if") == "always()"
-    assert jobs[summary]["needs"] == shards
-    assert final_run == f'test "${{{{ needs.{shards}.result }}}}" = "success"'
+    assert jobs[summary]["needs"] == ["plan", shards]
+    assert len(verdicts) == 1
+    assert '-p "${{ needs.plan.result }}"' in verdicts[0]
+    assert '-n "${{ needs.plan.outputs.shard_count }}"' in verdicts[0]
+    assert f'-s "${{{{ needs.{shards}.result }}}}"' in verdicts[0]
+    assert f"-o {os_key}" in verdicts[0]
 
 
-@pytest.mark.parametrize(("workflow", "summary"), [("ci-windows.yml", "test-windows"), ("ci-macos.yml", "test-macos")])
+@pytest.mark.parametrize(("workflow", "summary", "shards"), [row[:3] for row in SUMMARIES])
 def test_given_a_rerouted_attempt_when_the_summary_job_is_routed_then_it_lands_on_its_shards_pool(
-    workflow: str, summary: str
+    workflow: str, summary: str, shards: str
 ) -> None:
     os_key = WORKFLOW_OS_KEYS[workflow]
     value, _ = variable_cases(os_key, "2")["exact-entry"]
     jobs = load_workflows()[workflow]["jobs"]
     context = make_context("2", "same-repo-pr", value)
 
-    assert evaluate(jobs[summary]["runs-on"], context) == evaluate(jobs[f"{summary}-shard"]["runs-on"], context) == POOL
+    assert evaluate(jobs[summary]["runs-on"], context) == evaluate(jobs[shards]["runs-on"], context) == POOL
 
 
 @pytest.mark.parametrize("workflow", CI_WORKFLOWS)
@@ -714,7 +738,7 @@ def test_given_a_self_hosted_runner_when_any_job_runs_then_no_step_needs_privile
 
 
 def test_given_the_test_job_when_routed_then_the_nats_image_is_empty_exactly_when_runs_on_is_self_hosted() -> None:
-    job = load_workflows()["ci.yml"]["jobs"]["test"]
+    job = load_workflows()["ci.yml"]["jobs"]["test-linux-shard"]
     rows = routing_table("linux")
 
     for label, context, routed in rows:
@@ -784,7 +808,7 @@ def _pytest_steps() -> list[tuple[str, str]]:
 
 
 def test_given_the_linux_and_macos_test_jobs_when_read_then_each_has_a_pytest_step() -> None:
-    assert {name for name, _ in _pytest_steps()} == {"ci.yml:test", "ci-macos.yml:test-macos-shard"}
+    assert {name for name, _ in _pytest_steps()} == {"ci.yml:test-linux-shard", "ci-macos.yml:test-macos-shard"}
 
 
 def _write_stub(directory: Path, name: str, body: str) -> None:
@@ -858,8 +882,14 @@ HOSTED_PARITY = {
         "uses": ["actions/checkout", "astral-sh/setup-uv"],
         "run": ["python scripts/lint_doc_alignment.py", "compileall"],
     },
-    ("ci.yml", "test"): {
-        "uses": ["actions/checkout", "astral-sh/setup-uv", "codecov/codecov-action"],
+    ("ci.yml", "test-linux-shard"): {
+        "uses": [
+            "actions/checkout",
+            "astral-sh/setup-uv",
+            "actions/download-artifact",
+            "actions/upload-artifact",
+            "codecov/codecov-action",
+        ],
         "run": ["sudo apt-get install -y tmux", "dolt-linux-amd64.tar.gz", "uv run pytest --cov=ai_cli"],
     },
     ("ci-windows.yml", "test-windows-shard"): {
@@ -869,17 +899,19 @@ HOSTED_PARITY = {
             "msys2/setup-msys2",
             "msys2/setup-msys2",
             "msys2/setup-msys2",
+            "actions/download-artifact",
+            "actions/upload-artifact",
         ],
         "run": [
             "Start-Sleep -Seconds 120",
             "Start-Sleep -Seconds 240",
             "dolt-windows-amd64.zip",
-            "--ci-shard=${{ matrix.shard }}/12",
+            "--ci-shard=${{ matrix.shard }} ",
         ],
     },
     ("ci-macos.yml", "test-macos-shard"): {
-        "uses": ["actions/checkout", "astral-sh/setup-uv"],
-        "run": ["brew install tmux", "dolt-darwin-arm64.tar.gz", "--ci-shard=${{ matrix.shard }}/2"],
+        "uses": ["actions/checkout", "astral-sh/setup-uv", "actions/download-artifact", "actions/upload-artifact"],
+        "run": ["brew install tmux", "dolt-darwin-arm64.tar.gz", "--ci-shard=${{ matrix.shard }} "],
     },
     ("publish.yml", "publish"): {
         "uses": ["actions/checkout", "astral-sh/setup-uv", "pypa/gh-action-pypi-publish"],
@@ -906,7 +938,7 @@ def test_given_a_hosted_runner_when_the_job_runs_then_it_keeps_its_existing_step
 
 
 def test_given_a_hosted_attempt_when_the_test_job_starts_then_its_nats_service_still_runs() -> None:
-    job = load_workflows()["ci.yml"]["jobs"]["test"]
+    job = load_workflows()["ci.yml"]["jobs"]["test-linux-shard"]
 
     assert evaluate(job["services"]["nats"]["image"], make_context("1", "same-repo-pr", None)) == "nats:latest"
     assert job["services"]["nats"]["ports"] == ["4222:4222"]

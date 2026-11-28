@@ -3,18 +3,23 @@
 > GitHub Actions CI is **active** on this repository and its results are a real verification
 > signal. It is not billing-blocked.
 >
-> Last updated: 2026-11-20
+> Last updated: 2026-11-28
 
 ## Current state
 
-CI is three workflows, one per operating system, and all three trigger on `push` to `main`, on
-`pull_request`, and manually via `workflow_dispatch`:
+CI is three workflows, one per operating system. All three trigger on `push` to `main`, on
+`pull_request`, daily at 03:17 UTC (`schedule`), and manually via `workflow_dispatch`:
 
 | Workflow | Jobs |
 |---|---|
-| `ci.yml` | `lint`, `test` |
-| `ci-windows.yml` | `test-windows (shard 1/12)` to `(shard 12/12)`, `test-windows` |
-| `ci-macos.yml` | `test-macos (shard 1/2)` and `(shard 2/2)`, `test-macos` |
+| `ci.yml` | `lint`, `plan`, `test (shard 1/1)`, `test` |
+| `ci-windows.yml` | `plan`, `test-windows (shard 1/12)` to `(shard 12/12)`, `test-windows` |
+| `ci-macos.yml` | `plan`, `test-macos (shard 1/2)` and `(shard 2/2)`, `test-macos` |
+
+A pull request runs only the test files its change can affect, on all three operating systems,
+and the shard counts shrink to fit the selection. Every push to `main`, the daily schedule and a
+manual dispatch run the full suite at the layout above. See
+[Selective testing on pull requests](#selective-testing-on-pull-requests).
 
 Every job's first attempt runs on a GitHub-hosted standard runner. A later attempt can run on a
 self-hosted runner when the maintainers' runner fleet authorizes it, as described in
@@ -23,6 +28,72 @@ authorization absent, every job runs where it always ran.
 
 A red CI check means the code or the workflow is broken. Read it. Do not dismiss it as
 infrastructure.
+
+## Selective testing on pull requests
+
+Each workflow starts with a `plan` job. It runs `scripts/select_tests.py plan`, which reads the
+pull request's merge commit (`HEAD^1..HEAD`) and maps each changed path to the test files that
+can observe it, using the rules and tables in `config/test-selection.toml`. The full design is
+in [the selective-testing plan](../plans/ai-cli-bzehj-selective-testing.md).
+
+The plan has one of three modes:
+
+- `selected`: the shards run only the selected files, through the `pytest_select_plan` plugin.
+  The shard count follows the number of selected files, capped at the full layout.
+- `full`: a path in `[[full_triggers]]` changed (the root conftest, a root pytest plugin, the
+  lock file, a CI workflow, the selector itself), or the event is a push, schedule or dispatch.
+  Every shard runs the whole suite.
+- `failed`: a changed path maps to no test and no table declares it. No shard runs.
+
+The required checks `test`, `test-windows` and `test-macos` are aggregator jobs that always run.
+Each passes only when the plan job succeeded and either every shard passed or the plan selected
+no file for that operating system. A failed plan, a skipped shard with a non-empty selection, or
+any failed shard turns the check red. `lint` also collects the whole suite with
+`pytest --collect-only`, so every test module still imports on every pull request.
+
+### Reading a plan summary
+
+The `plan` job's summary and each aggregator's summary show the same table: every selected
+file with each reason, the rule, the changed path and the evidence (a test file and line, or a
+config row). Below it, every changed path is listed with the rules that mapped it. A plan that
+selected nothing says so and gives each path's declared reason, for example
+"`.mailmap` is `no_test` (editor, blame, secret-scan and lint settings that no test reads)". A
+docs-only change usually selects `tests/test_public_repo_hygiene.py` and
+`tests/test_wiki_build.py`, because both read the docs.
+
+### Declaring a path
+
+A `failed` plan names each unmapped path. There are two remedies:
+
+- Add a test that reads the path, so a rule finds the evidence.
+- Declare it in `config/test-selection.toml`: a `[[no_test]]` row when no test can observe it,
+  or a `[[map]]` row naming the test files that do. Each row needs a `reason`.
+
+A test that walks a directory needs a `[[scanners]]` row naming the paths it reads;
+`tests/test_select_tests_repo_inventory.py` fails when one is missing, and it also fails when any
+tracked path is unmapped, so the shipped config always covers the tree.
+
+### When a full run on `main` fails
+
+Every shard uploads its JUnit XML. When a full run fails on `main`, the aggregator runs
+`select_tests.py miss-report`. It plans the pushed commit's own change again and classifies each
+failing test file:
+
+- `selected on the PR`: the pull request ran it too, so suspect a flake or an environment
+  difference.
+- `not selected`: a selection miss. The report names the changed paths and the `[[map]]` row
+  that would have selected the file. Fix the test, and add the rule or row with a test.
+- `environment drift`: a scheduled run with no change since the last green run.
+
+Coverage is uploaded only from full runs, so every figure is a whole-suite figure.
+
+### Before a push
+
+The `selected-tests` pre-push hook runs `select_tests.py run` locally. It plans the pushed
+commit and refuses the push on an unmapped path. When the pushed commit is `HEAD` and the tree is
+clean, it runs the changed test files every time and the rest of the selection within a
+600-second budget, reporting anything it left to CI. On a machine that serialises test runs,
+set `SELECT_TESTS_WRAPPER` to the command prefix that does it before the hook first runs there.
 
 ## Hosted first, with a self-hosted fallback
 
@@ -71,15 +142,15 @@ self-hosted runner:
   the runner's account may have no writable home;
 - Linux jobs install uv with uv's installer script instead of `astral-sh/setup-uv`, and every
   `uv sync` still carries `--locked`;
-- the `test` job's NATS service image is the empty string, so no service container starts, and the
+- the Linux test shard's NATS service image is the empty string, so no service container starts, and the
   host must provide tmux, since no step there may use `sudo` or a package manager;
 - the macOS shards run `brew install tmux` only when tmux is missing;
 - the publish job publishes with `uv publish --trusted-publishing always`, because
   `pypa/gh-action-pypi-publish` needs Docker; it keeps `id-token: write`;
 - the wiki publish job needs `git` and `rsync` on the host.
 
-A self-hosted runner may export `CI_TEST_WRAPPER`, a command prefix that the `test` job and the
-macOS shards put before `uv run pytest`. Hosted runners leave it unset, and the step then runs
+A self-hosted runner may export `CI_TEST_WRAPPER`, a command prefix that the Linux and macOS test
+shards put before `uv run pytest`. Hosted runners leave it unset, and the step then runs
 `uv run pytest` directly.
 
 Windows has no self-hosted pool, so `ci-windows.yml` carries the routing expression but no step
@@ -127,7 +198,9 @@ pool.
 ### A local run of one check
 
 `scripts/run_local_ci.py` runs one required check on the current machine. Its commands are read
-from the check's workflow file, so they are the ones CI runs:
+from the check's workflow file, so they are the ones CI runs. A test check runs the full layout,
+as a push to `main` does: every shard up to its operating system's `max_shards` in
+`config/test-selection.toml`, with no selection plan.
 
 ```bash
 uv run python scripts/run_local_ci.py -n test-macos   # print the commands, run nothing
@@ -212,7 +285,10 @@ Tracked separately. Fix them on their merits; do not silence CI again to hide th
 
 ## Required status checks
 
-All four CI jobs are required on `main`: **`lint`, `test`, `test-windows`, `test-macos`**. They were
+All four CI checks are required on `main`: **`lint`, `test`, `test-windows`, `test-macos`**. The
+three test checks are the aggregator jobs described in
+[Selective testing on pull requests](#selective-testing-on-pull-requests); the shard jobs are not
+required, because a skipped required check passes. The checks were
 removed during the retirement, left out while the failures above were live, and restored together
 once those were fixed (AI-CLI-66mk).
 

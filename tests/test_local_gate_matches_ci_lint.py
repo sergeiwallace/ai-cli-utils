@@ -43,6 +43,7 @@ _LOCALLY_ENFORCED: tuple[tuple[str, str], ...] = (
     (r"\bpyright\b", "pyright"),
     (r"\bscripts/lint_doc_alignment\.py\b", "doc-alignment"),
     (r"\bscripts/fold_changelog\.py\s+-n\b", "changelog-fold"),
+    (r"\bpytest\s+--collect-only\b", "test-gate"),
 )
 
 # Lint-job commands that intentionally have no local counterpart. A reason is required
