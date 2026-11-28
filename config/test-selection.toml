@@ -1,0 +1,172 @@
+symbol_hubs = ["src/ai_cli/main.py"]
+
+[tree]
+test_files = ["tests/**/test_*.py"]
+helpers = ["tests/**/*.py"]
+import_roots = ["src", "scripts", "tests", "."]
+fixture_dirs = ["tests/fixtures"]
+
+[modes]
+full = ["push", "schedule", "workflow_dispatch"]
+selected = ["pull_request"]
+
+[shards.linux]
+files_per_shard = 334
+max_shards = 1
+
+[shards.macos]
+files_per_shard = 167
+max_shards = 2
+
+[shards.windows]
+files_per_shard = 28
+max_shards = 12
+
+[[full_triggers]]
+name = "root-conftest"
+paths = ["tests/conftest.py"]
+reason = "the root conftest's fixtures and autouse hooks run for every test"
+
+[[full_triggers]]
+name = "pytest-plugins"
+paths = ["pytest_*.py"]
+reason = "a root pytest plugin runs for every test"
+
+[[full_triggers]]
+name = "dependencies"
+paths = ["uv.lock", ".python-version"]
+reason = "the locked dependencies and the interpreter change how every test runs"
+
+[[full_triggers]]
+name = "project"
+paths = ["pyproject.toml"]
+reason = "pytest options, dependencies and the package build are read from it"
+
+[[full_triggers]]
+name = "ci-workflows"
+paths = [".github/workflows/ci.yml", ".github/workflows/ci-macos.yml", ".github/workflows/ci-windows.yml"]
+reason = "the CI workflows decide how every test runs"
+
+[[full_triggers]]
+name = "selector"
+paths = ["scripts/select_tests.py", "config/test-selection.toml"]
+reason = "a change to the selector itself is checked against the full suite"
+
+[[lint_only_tables]]
+path = "pyproject.toml"
+tables = ["tool.ruff", "tool.pyright", "project.urls"]
+
+[[no_test]]
+name = "documentation"
+paths = ["docs/**", "*.md"]
+reason = "documentation no test reads"
+
+[[no_test]]
+name = "changelog-fragments"
+paths = ["changelog.d/*"]
+reason = "changelog fragments are checked by the fold hook, not the suite"
+
+[[no_test]]
+name = "issue-tracker"
+paths = [".beads/**"]
+reason = "issue tracker data"
+
+[[no_test]]
+name = "assets"
+paths = ["assets/**"]
+reason = "images and icons"
+
+[[no_test]]
+name = "editor-and-repository-tooling"
+paths = [".editorconfig", ".git-blame-ignore-revs", ".gitleaks.toml", ".mailmap", ".markdownlintignore", ".vscode/**"]
+reason = "editor, blame, secret-scan and lint settings that no test reads"
+
+[[no_test]]
+name = "demo-recordings"
+paths = ["demo/**"]
+reason = "demo recordings and the scripts that produced them"
+
+[[no_test]]
+name = "shell-suites"
+paths = ["tests/**/test-*.sh"]
+reason = "shell test suites that no workflow or pytest file runs yet"
+
+[[scanners]]
+name = "public-repo-hygiene"
+tests = ["tests/test_public_repo_hygiene.py"]
+paths = ["src/**", "tests/**", "docs/**", "scripts/**", "changelog.d/**", "README.md", "CONTRIBUTING.md", "LICENSE", "pyproject.toml", ".github/**"]
+reason = "scans every tracked file under these paths for private names and ids"
+
+[[scanners]]
+name = "ci-workflows"
+tests = ["tests/test_ci_lock_assertion.py", "tests/test_ci_runner_fallback_contract.py"]
+paths = [".github/workflows/*.yml", ".github/workflows/*.yaml"]
+reason = "reads every workflow file"
+
+[[scanners]]
+name = "cli-doc-examples"
+tests = ["tests/test_cli_docs.py"]
+paths = ["README.md", "docs/tools/*.md", "docs/guides/*.md"]
+reason = "resolves every ai command example in the hand-written docs"
+
+[[scanners]]
+name = "cli-invocations"
+tests = ["tests/test_cli_self_parsing.py"]
+paths = ["src/**", "scripts/**", ".githooks/**", "config/**"]
+reason = "parses every ai invocation in the tracked files under these paths"
+
+[[scanners]]
+name = "config-template"
+tests = ["tests/test_config_template.py"]
+paths = ["src/ai_cli/*.py"]
+reason = "reads every config key the package modules use"
+
+[[scanners]]
+name = "githooks"
+tests = ["tests/test_githooks_registration.py"]
+paths = [".githooks/*"]
+reason = "checks every executable hook is registered"
+
+[[scanners]]
+name = "test-suite-sources"
+tests = ["tests/test_iterm2_profile_isolation.py", "tests/test_posix_only_import_hygiene.py", "tests/test_skip_hygiene.py"]
+paths = ["tests/**/*.py"]
+reason = "scans the test modules themselves"
+
+[[scanners]]
+name = "package-sources"
+tests = [
+    "tests/test_no_syntax_warnings.py",
+    "tests/test_output_enforcement.py",
+    "tests/test_tmux_binary.py",
+    "tests/test_windows_hidden_console.py",
+    "tests/test_xdg_base_resolution.py",
+]
+paths = ["src/ai_cli/**/*.py"]
+reason = "scans every package module"
+
+[[scanners]]
+name = "restart-plan"
+tests = ["tests/test_restart_plan_contract.py", "tests/test_session_enrol.py", "tests/test_session_restart.py"]
+paths = ["docs/plans/*restart-idle-sessions-plan.md"]
+reason = "finds the restart plan by glob and checks its criteria"
+
+[[scanners]]
+name = "wiki"
+tests = ["tests/test_wiki_build.py"]
+paths = ["docs/**/*.md", "README.md"]
+reason = "builds the wiki from the docs and checks every built link"
+
+[[scanners]]
+name = "temporary-directories"
+tests = [
+    "tests/test_changelog_fragments.py",
+    "tests/test_check_live_file_deletions.py",
+    "tests/test_restart_supervisor.py",
+    "tests/test_session_names_list.py",
+    "tests/test_session_script_restart_finish.py",
+    "tests/test_stale_session_reaper.py",
+    "tests/test_transport_vpn_cache.py",
+]
+paths = []
+reason = "enumerates only a temporary directory the test creates"
