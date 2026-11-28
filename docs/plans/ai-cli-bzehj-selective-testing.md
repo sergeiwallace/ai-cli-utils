@@ -545,15 +545,32 @@ never goes past the cap.
 
 Type-only import changes still go through the bound-name rule, which has no caller walk.
 
-Replay under the amendment: how many of the 13 still fail, and the median, 75th and 90th
-percentile of selected files, are to be measured after the host hold; partial replay of 37 of
-149 commits so far. Partial count: 2 of the 13 failing commits fall within those 37.
-`d2e0d43e` now plans `selected`; its `_restart_launch_target` change reaches a tested
-ancestor. `548f0a32` still fails, on the type-only import `MutableMapping` only. Its
-`_switch_tmux_client` failure is gone. Of the 37 commits, 31 plan `selected`, 5 plan `full`
-and 1 fails. For comparison, under the first version the
-selected-mode commits had a median of 51 selected files, a 75th percentile of 93 and a 90th of
-178.5; 22 commits planned full and 13 failed.
+Replay under the amendment, over the same 149 commits, with the planner and config at the
+amending commit:
+
+| Measure | First version | Amended |
+|---|---|---|
+| Commits planning `selected` | 114 | 117 |
+| Commits planning `full` | 22 | 27 |
+| Commits failing the plan | 13 | 5 |
+| Selected files per `selected` commit: median | 51 | 52 |
+| 75th percentile | 93 | 80.5 |
+| 90th percentile | 178.5 | 178.2 |
+
+The percentiles are Python's `statistics.quantiles` (exclusive method), which interpolates
+between ranks. The first-version run did not yet have `[tree] conftest`, so the conftest-name
+full trigger accounts for some of the move from failed to full.
+
+Of the 13 earlier failures, 8 now pass. Seven plan `selected`; `39f59c40` plans `full`. The
+other 5 still fail:
+
+| Commit | Symbols | Kind |
+|---|---|---|
+| `548f0a32` | `MutableMapping` | type-only import: a new name used only in an annotation of a helper no test reaches |
+| `344529d4` | `Mapping` | type-only import, as above |
+| `927bd28b` | `WORKTREE_DIR`, `get_session_map`, `get_session_map_path`, `save_session_map` and five gemini helpers | deleted: names removed from `main.py`'s import lists when the code moved to other modules. They are import bindings, not definitions, so `deleted-unreferenced` does not cover them |
+| `6fbb4d95` | `_cmd_quota_watch_start`, `_cmd_quota_watch_status`, `_cmd_quota_watch_stop` | deleted: removed import bindings, as above |
+| `943c812c` | `_POSIX_SIGNAL_NAMES`, `_TRANSIENT_KILL_SIGNALS` | untested helper: new module constants whose only users are helpers no test names within 3 calls |
 
 ---
 
