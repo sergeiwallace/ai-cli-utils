@@ -592,6 +592,8 @@ Three rules settle the five remaining replay failures.
   That is the fail-safe working. The failure message names both remedies: a test that reaches
   the symbol, or a declaration. A `[[map]]` row may now list the symbol under `symbols`, naming
   the tests that cover it, and the listed symbol then maps to those tests instead of failing.
+  Such a row must carry a non-empty `reason`, which the selection record shows. The loader
+  refuses a row without one, naming the row.
 
 "Names it through the hub" is scoped to references that can break: the hub's own head text, an
 attribute or dotted reference such as `main.name` or `ai_cli.main.name`, or an import of the
