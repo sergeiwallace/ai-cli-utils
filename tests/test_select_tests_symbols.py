@@ -520,3 +520,25 @@ def test_given_a_failing_symbol_listed_in_a_map_row_when_planned_then_the_row_ma
     assert [(r["rule"], r["evidence"]) for r in reasons] == [
         ("map", "config/test-selection.toml [[map]] lonely: lonely_helper")
     ]
+    assert reasons[0]["detail"].endswith("; the top-level test exercises it")
+
+
+def test_given_a_symbols_map_row_without_a_reason_when_loaded_then_the_plan_fails_naming_the_row(repo: Path):
+    unreasoned = CONFIG + (
+        '\n[[map]]\nname = "lonely"\npaths = ["src/myapp/cli.py"]\ntests = ["tests/test_top.py"]\n'
+        'symbols = ["lonely_helper"]\nreason = ""\n'
+    )
+    commit(repo, {"config/test-selection.toml": unreasoned})
+    change_hub(repo, "    return 2\n", "    return 20\n")
+    out = repo.parent / "plan.json"
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "plan", "-r", str(repo), "-j", str(out)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 2
+    assert "[[map]] row 1 (lonely) needs a name and a reason" in result.stderr
+    assert not out.exists()

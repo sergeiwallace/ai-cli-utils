@@ -182,6 +182,8 @@ def _rows(data: dict, table: str) -> tuple[Row, ...]:
         if not isinstance(raw, dict):
             raise PlanError(f"{where} must be a table")
         name = raw.get("name", "")
+        if isinstance(name, str) and name:
+            where = f"{where} ({name})"
         reason = raw.get("reason", "")
         if not isinstance(name, str) or not name or not isinstance(reason, str) or not reason:
             raise PlanError(f"{where} needs a name and a reason")
