@@ -509,6 +509,48 @@ names, by failing when even that is empty, and by the catch-all's miss classific
 which turns each real miss into a named rule change. A future split of `main.py` makes the hub
 smaller and needs no change here.
 
+##### Amendment: deleted definitions and a bounded caller walk
+
+> **Decision:** ✅ Resolved by Opus driver (2026-11-28): map an unreferenced deleted definition, and replace the one-hop caller step with a walk to the first tested ancestor, capped at 3 calls
+<!-- decision-record: chosen-option=(a)-amended; ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=driver -->
+
+Evidence. The built planner was replayed over the 149 first-parent commits
+`a33bc8c4..910098e3`. Under (a) as first written, 13 of them failed the plan on a `main.py`
+symbol with no naming test and no named direct caller. The failures fell into three groups:
+
+- Deleted definitions, such as nine functions removed together in `927bd28b`.
+- Type-only imports such as `Mapping` and `MutableMapping`.
+- Helpers whose only caller is itself named by no test: `_restart_launch_target` is called
+  only by `_restart_cli`.
+
+The plan's static replay counted only unmapped paths, so none of these 13 appeared in it.
+
+Two changes:
+
+- A definition deleted from a hub that no file under `[symbols] reference_roots` (`src`,
+  `tests`) names at the head is mapped with a `deleted-unreferenced` record and selects
+  nothing. Nothing can still call it, so nothing is left to run. A deleted definition that is
+  still named there fails the plan, naming the symbol and the line that names it, because that
+  is a real break.
+- The one-hop caller step becomes a breadth-first walk up the definitions inside the hub that
+  call the changed one. Each branch stops at the first definition a test names, or the first
+  click command whose name a test passes. The walk is capped at `[symbols] caller_depth` calls
+  (3), and each selected test carries the chain as its reason, for example
+  `deep_helper <- middle <- tested_top`. With no tested ancestor inside the cap, the plan fails
+  naming the symbol, as before.
+
+This differs from the caller closure rejected above. That closure reached all 144 importing
+files because it never stopped. This walk ends each branch at its first tested ancestor and
+never goes past the cap.
+
+Type-only import changes still go through the bound-name rule, which has no caller walk.
+
+Replay under the amendment: how many of the 13 still fail, and the median, 75th and 90th
+percentile of selected files, are to be measured after the hold. The replay was stopped at 37
+of 149 commits for a host-wide hold. For comparison, under the first version the
+selected-mode commits had a median of 51 selected files, a 75th percentile of 93 and a 90th of
+178.5; 22 commits planned full and 13 failed.
+
 ---
 
 <a id="d-5"></a>
@@ -674,8 +716,13 @@ plan itself broke.
   `select_tests.py verdict`. It passes only when the plan succeeded and either every shard
   succeeded or the plan selected zero files for that OS. It fails when the plan failed or was
   cancelled, or when shards were skipped with a non-zero selection. It writes the plan table
-  (each selected file and its reasons, or "0 of 334 test files selected: docs/x.md is
-  `no_test` (documentation)") to the job summary.
+  (each selected file and its reasons) to the job summary. A docs-only PR is not a zero
+  selection: `tests/test_public_repo_hygiene.py` scans `docs/**` and
+  `tests/test_wiki_build.py` builds the wiki from `docs/**/*.md`, so the table lists those
+  two files, each with its `scanner` reason and the config row that matched. A plan that
+  selects nothing for any reason reads "0 of 334 test files selected", followed by each
+  changed path and its declared reason, such as "`.mailmap` is `no_test` (editor, blame,
+  secret-scan and lint settings that no test reads)".
 - `lint` stays as it is, plus a whole-suite `pytest --collect-only -n 0` step, so every test
   module still imports on every PR even when its body is not selected.
 
@@ -842,6 +889,17 @@ Tests (`tests/test_select_tests_plan.py`):
 - `test_given_a_deleted_module_when_planned_then_tests_importing_it_at_the_base_are_selected`
 - `test_given_a_push_event_when_planned_then_mode_is_full_without_reading_a_diff`
 - `test_given_a_selection_when_planned_then_the_shard_count_follows_files_per_shard_and_the_cap`
+- `test_given_the_planner_source_when_its_imports_are_read_then_each_is_in_the_standard_library`
+  (AC-1.3)
+
+Built beyond the list above, accepted by the driver on 2026-11-28:
+
+- A `deleted-test` record. A deleted test file selects nothing, where it would otherwise be
+  reported as unmapped.
+- A `lint-only` record. A `pyproject.toml` change confined to the lint tables selects nothing
+  beyond what other rules map, and the record says which tables those are.
+- Two config tables. `[tree]` holds the test-file, helper, import-root and fixture globs and
+  the root conftest path. `[[lint_only_tables]]` holds the tables a lint-only change may touch.
 
 ### T-02: Symbol hubs and conftest-used names
 
@@ -849,9 +907,13 @@ D-4 in the planner, and the seed declarations for the eight paths the replay lef
 
 - AC-2.1: a changed definition in a hub selects only tests naming it or its command name, each
   with the symbol and line range as reason.
-- AC-2.2: a changed definition with no naming test and no tested caller fails the plan, naming
-  the symbol.
+- AC-2.2: a changed definition with no naming test and no tested ancestor within
+  `[symbols] caller_depth` calls fails the plan, naming the symbol. This was "no tested caller"
+  before the D-4 amendment.
 - AC-2.3: a change to a name `tests/conftest.py` imports or patches is a full trigger.
+- AC-2.4 (D-4 amendment): a deleted definition that no file under `[symbols] reference_roots`
+  names at the head maps as `deleted-unreferenced` and selects nothing. One still named there
+  fails the plan, naming the symbol and the line that names it.
 
 Tests (`tests/test_select_tests_symbols.py`):
 
@@ -863,6 +925,13 @@ Tests (`tests/test_select_tests_symbols.py`):
 - `test_given_a_module_level_if_statement_change_in_a_hub_when_planned_then_every_hub_importer_is_selected`
 - `test_given_a_name_the_root_conftest_imports_when_it_changes_then_mode_is_full`
 - `test_given_a_comment_only_change_in_a_hub_when_planned_then_nothing_is_selected_for_it`
+- `test_given_a_deleted_def_nothing_names_when_planned_then_it_maps_with_a_deleted_unreferenced_reason`
+- `test_given_a_deleted_def_still_named_at_head_when_planned_then_it_fails_naming_the_symbol`
+- `test_given_an_untested_helper_whose_caller_is_untested_when_planned_then_tests_of_the_first_tested_ancestor_are_selected_with_the_chain`
+- `test_given_no_tested_ancestor_within_the_depth_cap_when_planned_then_it_fails_naming_the_symbol`
+
+The `[symbols]` table holds `caller_depth` (3) and `reference_roots` (`src`, `tests`) for the
+D-4 amendment.
 
 ### T-03: Tree-wide invariants on the real repository
 
@@ -878,6 +947,11 @@ Tests (`tests/test_select_tests_repo_inventory.py`):
 - `test_given_every_tracked_path_when_planned_as_changed_then_none_is_unmapped`
 - `test_given_every_test_that_walks_a_directory_when_inventoried_then_each_has_a_scanner_row`
 - `test_given_the_whole_tree_when_planned_then_it_finishes_within_the_time_bound`
+
+Built beyond the list above, accepted by the driver on 2026-11-28: `plan -a/--all-tracked`
+plans every tracked path at the head as if it changed. The tests above call it in process.
+There is no diff in that mode, so a symbol hub is planned as wholly changed and selects every
+test file importing it.
 
 ### T-04: The pytest plugin
 
@@ -940,7 +1014,8 @@ Tests:
   new jobs, never weakened.
 
 Live verification after merge, before the task closes: one docs-only PR (all four checks green,
-each test summary saying 0 selected and why), one PR changing one non-hub module (the summary
+each test summary selecting only the scanner tests that read the docs, each with its reason), one
+PR changing one non-hub module (the summary
 lists its importers with reasons), one PR changing a `main.py` helper, and one deliberately
 unmapped path on a throwaway branch (all three test checks red, naming the path; the branch is
 then deleted).
@@ -1009,6 +1084,7 @@ Tests (`tests/test_ci_minutes.py`, on recorded API JSON):
 | The `-n auto` default oversubscribes a small local machine | The hook passes the configured worker count, default 2 |
 | Dolt-heavy files make one shard slow | Shard cap equals today's count; T-09 retunes from durations |
 | Name matching in hubs over-selects | Costs minutes, never misses; measured median 32 of 144 |
+| Two path rules over-select: 17 test files build `Path(__file__)` paths to `src` (mostly for `PYTHONPATH`), so `joined-path` selects them on every `src/` change, and `name-convention` matches non-Python files (`.beads/config.yaml` selects `test_config*.py`) | Both cost minutes and never miss a test; T-09 measures their share of PR minutes and retunes the rules from that figure |
 
 <!-- /doc:region name="task_breakdown" -->
 
