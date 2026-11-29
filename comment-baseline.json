@@ -248,7 +248,6 @@
   "tests/test_public_api.py": 13,
   "tests/test_public_repo_hygiene.py": 169,
   "tests/test_pytest_ci_shard.py": 5,
-  "tests/test_pytest_memory_guard.py": 5,
   "tests/test_quota.py": 101,
   "tests/test_quota_db.py": 26,
   "tests/test_quota_env_source.py": 1,
