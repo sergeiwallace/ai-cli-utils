@@ -5158,6 +5158,37 @@ def _resolve_session_identity(
                 return name, title
         return target
 
+    def slot_held(slot: str) -> bool:
+        """Whether a live session, a worktree or a migration record already holds this index slot."""
+        from .session_migrate import recorded_migrations
+
+        prefixes = [naming_prefix]
+        if legacy_prefix and legacy_prefix.casefold() != naming_prefix.casefold():
+            prefixes.append(legacy_prefix)
+        repo_root = _config._find_project_dir(repo).resolve()
+        if not repo_root.is_dir():
+            with contextlib.suppress(RuntimeError):
+                if root := _session.detect_repo_root():
+                    repo_root = Path(root).resolve()
+        retired = {
+            old
+            for old, _, recorded_repo in recorded_migrations(_config.get_xdg_state_home())
+            if recorded_repo == repo_root
+        }
+        for prefix in prefixes:
+            prefix_slot = _session._slot_name(name, prefix)
+            title = f"{prefix.lower()}-{prefix_slot}"
+            if title in retired or (repo_root / ".worktrees" / title).is_dir():
+                return True
+            try:
+                if use_tmux and _session._resolve_explicit_tmux_slot(engine, prefix, prefix_slot):
+                    return True
+                if not use_tmux and _session._resolve_explicit_bare_slot(engine, prefix, prefix_slot):
+                    return True
+            except _session.SessionSlotAmbiguityError:
+                return True
+        return False
+
     try:
         flag = naming.label_flag
     except click.UsageError as exc:
@@ -5200,6 +5231,14 @@ def _resolve_session_identity(
         read_phase.outcome(f"name registry read, {len(name_set)} names")
     positional = session_title.classify_positional(clean, name_set)
     if positional.kind == "slot" and not naming.custom:
+        if not is_remote and not slot_held(clean):
+            _naming_exit(
+                reporter,
+                f"no session holds index {clean}, and a new session takes a first name, never an index. "
+                f"Run `ai {engine}` for a picked first name or `ai {engine} --name NAME` for one you choose; "
+                f"-I/--no-session-names keeps an index for one launch.",
+                2,
+            )
         return index_names()
     if positional.kind == "title" and not naming.custom:
         return _reattach_title(
