@@ -791,6 +791,17 @@ def _cmdline_is_circusd(cmdline: list[str]) -> bool:
     return False
 
 
+def _path_under_roots(candidate: str, normalized_roots: tuple[str, ...]) -> bool:
+    """Return whether *candidate* resolves to one of *normalized_roots* or inside it."""
+    if not candidate or not Path(candidate).is_absolute():
+        return False
+    try:
+        resolved = _normalize_guard_path(candidate)
+    except (OSError, ValueError):
+        return False
+    return any(resolved == root or resolved.startswith(root + os.sep) for root in normalized_roots)
+
+
 def _cmdline_references_roots(cmdline: list[str], roots: tuple[str, ...]) -> bool:
     """Return whether any path-like argument in *cmdline* sits under one of *roots*."""
     normalized_roots = tuple(_normalize_guard_path(root) for root in roots if root)
@@ -803,16 +814,102 @@ def _cmdline_references_roots(cmdline: list[str], roots: tuple[str, ...]) -> boo
         for candidate in candidates:
             if candidate.startswith("ipc://"):
                 candidate = candidate[len("ipc://") :]
-            if not candidate or not Path(candidate).is_absolute():
-                continue
-            try:
-                resolved = _normalize_guard_path(candidate)
-            except (OSError, ValueError):
-                continue
-            for root in normalized_roots:
-                if resolved == root or resolved.startswith(root + os.sep):
-                    return True
+            if _path_under_roots(candidate, normalized_roots):
+                return True
     return False
+
+
+def _cmdline_is_pytest_runner(cmdline: list[str]) -> bool:
+    """Return whether *cmdline* belongs to pytest or an xdist execnet worker."""
+    if not cmdline:
+        return False
+    first = Path(cmdline[0]).name.lower()
+    if first in {"pytest", "pytest.exe", "py.test", "py.test.exe"}:
+        return True
+    if _is_python_executable(cmdline[0]):
+        if len(cmdline) >= 2 and Path(cmdline[1]).name.lower() in {"pytest", "pytest.exe", "py.test", "py.test.exe"}:
+            return True
+        if len(cmdline) >= 3 and cmdline[1] == "-m" and cmdline[2] == "pytest":
+            return True
+        if any("execnet" in token for token in cmdline[1:4]):
+            return True
+    return False
+
+
+def _ancestor_pids(pid: int) -> set[int]:
+    """Return *pid* and its live ancestor PIDs so a sweep never signals itself."""
+    ancestors = {pid}
+    try:
+        current = psutil.Process(pid)
+        for parent in current.parents():
+            ancestors.add(parent.pid)
+    except (psutil.Error, OSError):
+        pass
+    return ancestors
+
+
+def find_surviving_pytest_processes(
+    roots: tuple[str, ...],
+    *,
+    exclude_pids: set[int] | None = None,
+    processes=None,
+) -> list[tuple[int, list[str], str]]:
+    """Return ``(pid, cmdline, cwd)`` for non-runner processes still referencing *roots*."""
+    normalized_roots = tuple(_normalize_guard_path(root) for root in roots if root)
+    if not normalized_roots:
+        return []
+    excluded = set(exclude_pids or ()) | _ancestor_pids(os.getpid())
+    matches: list[tuple[int, list[str], str]] = []
+    iterator = processes if processes is not None else psutil.process_iter(["pid", "cmdline", "status"])
+    for proc in iterator:
+        try:
+            if isinstance(proc, dict):
+                pid = int(proc["pid"])
+                cmdline = list(proc.get("cmdline") or [])
+                status = proc.get("status")
+                cwd = str(proc.get("cwd") or "")
+            else:
+                info = getattr(proc, "info", {})
+                pid = int(info["pid"])
+                cmdline = list(info.get("cmdline") or [])
+                status = info.get("status")
+                try:
+                    cwd = proc.cwd() or ""
+                except (psutil.Error, OSError):
+                    cwd = ""
+        except (psutil.Error, KeyError, TypeError, ValueError, OSError):
+            continue
+        if pid in excluded or status == psutil.STATUS_ZOMBIE:
+            continue
+        if _cmdline_is_circusd(cmdline) or _cmdline_is_pytest_runner(cmdline):
+            continue
+        if _cmdline_references_roots(cmdline, normalized_roots) or _path_under_roots(cwd, normalized_roots):
+            matches.append((pid, cmdline, cwd))
+    return sorted(matches, key=lambda item: item[0])
+
+
+def reap_surviving_pytest_processes(leaks: list[tuple[int, list[str], str]]) -> None:
+    """Stop every leaked pytest-tree process and its descendants."""
+    for pid, _cmdline, _cwd in leaks:
+        reap_pid_tree(pid)
+
+
+def process_leak_failure_message(leaks: list[tuple[int, list[str], str]]) -> str | None:
+    """Format a failure message for leaked pytest-tree processes, or ``None``."""
+    if not leaks:
+        return None
+    lines = []
+    for pid, cmdline, cwd in leaks:
+        command = " ".join(cmdline) if cmdline else "<unknown>"
+        suffix = f" (cwd={cwd})" if cwd else ""
+        lines.append(f"  pid {pid}: {command}{suffix}")
+    listed = "\n".join(lines)
+    return (
+        f"{len(leaks)} pytest-tree process(es) survived the test run and were reaped. "
+        "Own subprocess trees with process_ownership.owned_process / watch_tmux_directory "
+        "so every child group and private tmux server ends at teardown:\n"
+        f"{listed}"
+    )
 
 
 def _session_circusd_roots(config) -> tuple[str, ...]:
@@ -884,8 +981,21 @@ def _fail_on_leaked_circusd(request):
         pytest.fail(message)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _fail_on_leaked_pytest_processes(request):
+    """Fail and reap if any non-runner process referencing this session's roots survives."""
+    yield
+    leaks = find_surviving_pytest_processes(_session_circusd_roots(request.config))
+    if not leaks:
+        return
+    reap_surviving_pytest_processes(leaks)
+    message = process_leak_failure_message(leaks)
+    if message is not None:
+        pytest.fail(message)
+
+
 def pytest_sessionfinish(session, exitstatus):
-    """Fail a run that skipped tmux tests despite tmux being usable or leaked circusd.
+    """Fail a run that skipped tmux tests despite tmux being usable or leaked processes.
 
     Session-scoped rather than per test because the signal is a COUNT: each individual
     skip looks reasonable in isolation, and it is only the total moving between two runs
@@ -908,13 +1018,22 @@ def pytest_sessionfinish(session, exitstatus):
             reporter.write_sep("=", "tmux coverage regression", red=True, bold=True)
             reporter.write_line(tmux_message)
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
-    leaks = find_surviving_pytest_circusd(_session_circusd_roots(session.config))
+    roots = _session_circusd_roots(session.config)
+    leaks = find_surviving_pytest_circusd(roots)
     circusd_message = circusd_leak_failure_message(leaks)
     if circusd_message is not None:
         reap_surviving_pytest_circusd(leaks)
         if reporter is not None:
             reporter.write_sep("=", "leaked pytest circusd daemon", red=True, bold=True)
             reporter.write_line(circusd_message)
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    proc_leaks = find_surviving_pytest_processes(roots)
+    proc_message = process_leak_failure_message(proc_leaks)
+    if proc_message is not None:
+        reap_surviving_pytest_processes(proc_leaks)
+        if reporter is not None:
+            reporter.write_sep("=", "leaked pytest-tree processes", red=True, bold=True)
+            reporter.write_line(proc_message)
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 

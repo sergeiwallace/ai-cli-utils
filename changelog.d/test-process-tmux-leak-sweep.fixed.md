@@ -1,0 +1,1 @@
+- Guard all remaining private tmux test fixtures with `watch_tmux_directory`, own shell teardown trees in `test_session_script_atomic_write.py`, and add a session-finish sweep in `tests/conftest.py` that reaps and fails on any surviving pytest-tree processes.
