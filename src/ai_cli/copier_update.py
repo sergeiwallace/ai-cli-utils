@@ -741,7 +741,7 @@ def _template_diff(
                 current = _git_read(["-C", str(template_dir), "show", f"HEAD:{path}"])
             except UnicodeDecodeError:
                 continue
-            if previous is None and current is not None:
+            if current is not None:
                 if path.endswith(".jinja"):
                     rendered = _render_template_text(current, current_config, answers)
                     if rendered is not None:
@@ -832,7 +832,7 @@ def _template_diff(
             for path in paths & rendered_source_paths
             if (rendered_path := _rendered_template_path(path, subdirectory)) is not None
         },
-        {path: content for path, content in new_file_contents.items() if path not in previous_paths},
+        new_file_contents,
     )
 
 
