@@ -3099,3 +3099,44 @@ def test_given_new_template_file_when_verifying_existing_copy_then_requires_chan
         assert error is None
     else:
         assert error == "template parity failed: missing changed file(s): .github/actionlint.yaml"
+
+
+def _write_fleet_manifest(source: Path, text: str) -> None:
+    manifest = source / "config" / "bd_fleet_prefixes.yaml"
+    manifest.parent.mkdir(exist_ok=True)
+    manifest.write_text(text, encoding="utf-8")
+    _git_output(source, "add", "--", manifest.relative_to(source).as_posix())
+    _git_output(source, "commit", "-m", "Register fleet manifest")
+
+
+def test_given_a_repo_the_fleet_manifest_archives_when_updating_then_it_is_left_untouched(mirror_projects, capsys):
+    projects, source, consumer = mirror_projects
+    _write_fleet_manifest(source, f"archived_repos:\n  - {{repo: {consumer.name}, archived: 2026-07-17}}\n")
+    before = (consumer / "feature.txt").read_text()
+
+    assert run_copier_update(projects_dir=projects, isolate=False) == 0
+
+    assert (consumer / "feature.txt").read_text() == before
+    assert (source / "feature.txt").read_text() == "redacted update\n"
+    out = capsys.readouterr().out
+    assert "Skipping archived" in out and consumer.name in out
+
+
+def test_given_only_archived_repos_when_updating_then_nothing_is_updated(mirror_projects, capsys):
+    projects, source, consumer = mirror_projects
+    rows = "".join(f"  - {{repo: {repo.name}, archived: 2026-07-17}}\n" for repo in (source, consumer))
+    _write_fleet_manifest(source, f"archived_repos:\n{rows}")
+
+    assert run_copier_update(projects_dir=projects, isolate=False) == 0
+
+    assert "No project-template-based projects found." in capsys.readouterr().out
+
+
+def test_given_an_unreadable_fleet_manifest_when_updating_then_it_warns_and_skips_nothing(mirror_projects, capsys):
+    projects, source, consumer = mirror_projects
+    _write_fleet_manifest(source, "archived_repos: [unclosed\n")
+
+    assert run_copier_update(projects_dir=projects, isolate=False) == 0
+
+    assert (consumer / "feature.txt").read_text() == "redacted update\n"
+    assert "bd_fleet_prefixes.yaml" in capsys.readouterr().err
