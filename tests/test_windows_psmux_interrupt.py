@@ -15,6 +15,7 @@ the wrapper and its lifecycle helper are real.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import subprocess
@@ -22,9 +23,9 @@ import sys
 import time
 from pathlib import Path
 
+import psutil
 import pytest
 from conftest import find_surviving_pytest_processes, reap_surviving_pytest_processes, tmux_runnable
-from process_ownership import reap_pid_tree
 
 from ai_cli import session_run_state as state
 from ai_cli.session_script import get_engine_script
@@ -155,10 +156,21 @@ def psmux_session(tmp_path, monkeypatch):
         time.sleep(4)
         yield session
     finally:
+        server_proc = None
         server_pid_probe = tmux("display-message", "-p", "#{pid}")
-        tmux("kill-server")
         if server_pid_probe.returncode == 0 and server_pid_probe.stdout.strip().isdigit():
-            reap_pid_tree(int(server_pid_probe.stdout.strip()))
+            with contextlib.suppress(psutil.Error, OSError):
+                server_proc = psutil.Process(int(server_pid_probe.stdout.strip()))
+                server_proc.create_time()
+        tmux("kill-server")
+        if server_proc is not None:
+            with contextlib.suppress(psutil.Error, OSError):
+                if server_proc.is_running():
+                    for child in reversed(server_proc.children(recursive=True)):
+                        with contextlib.suppress(psutil.Error, OSError):
+                            child.kill()
+                    server_proc.kill()
+                    server_proc.wait(timeout=5)
         for _ in range(5):
             stragglers = find_surviving_pytest_processes((str(tmp_path),))
             if not stragglers:
