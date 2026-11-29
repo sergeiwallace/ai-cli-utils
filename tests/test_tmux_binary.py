@@ -511,3 +511,175 @@ def test_given_a_literal_tmux_argv_when_scanned_then_the_guard_finds_it(tmp_path
     )
 
     assert len(_literal_tmux_argv_sites(planted)) == 4
+
+
+@pytest.mark.parametrize(
+    ("stderr", "expected"),
+    [
+        (None, True),
+        ("", True),
+        (b"no server running on /tmp/tmux-1000/default\n", True),
+        ("no sessions\n", True),
+        ("error connecting to /tmp/tmux-1000/default (No such file or directory)\n", True),
+        ("server exited unexpectedly\n", False),
+        ("protocol version mismatch (client 8, server 7)\n", False),
+        ("error connecting to /tmp/tmux-1000/default (Permission denied)\n", False),
+    ],
+)
+def test_given_tmux_stderr_when_checking_no_server_error_then_classifies_benign_vs_real_failures(
+    stderr, expected: bool
+) -> None:
+    assert tmux_binary.is_no_server_error(stderr) is expected
+
+
+@pytest.mark.parametrize(
+    ("stderr", "expected"),
+    [
+        (None, True),
+        ("can't find session: c-myproject-1\n", True),
+        (b"session not found: c-myproject-1\n", True),
+        ("no server running on /tmp/tmux-1000/default\n", True),
+        ("server exited unexpectedly\n", False),
+        ("protocol version mismatch (client 8, server 7)\n", False),
+    ],
+)
+def test_given_tmux_stderr_when_checking_session_absent_error_then_classifies_benign_vs_real_failures(
+    stderr, expected: bool
+) -> None:
+    assert tmux_binary.is_session_absent_error(stderr) is expected
+
+
+def test_given_tmux_client_server_mismatch_when_do_ls_runs_then_surfaces_stderr_and_exits_nonzero(
+    capsys,
+) -> None:
+    from ai_cli import main as _main
+
+    fake = MagicMock(returncode=1, stdout="", stderr="server exited unexpectedly\n")
+    with (
+        patch.object(_main.subprocess, "run", return_value=fake),
+        patch.object(tmux_binary, "which", return_value="/usr/bin/tmux"),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        _main._do_ls(show_all=False)
+
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "server exited unexpectedly" in captured.err
+    assert "/usr/bin/tmux" in captured.err
+    assert "[tmux] binary" in captured.err
+    assert "No tmux sessions found" not in captured.err
+
+
+def test_given_no_tmux_server_running_when_do_ls_runs_then_prints_no_sessions_and_exits_zero(
+    capsys,
+) -> None:
+    from ai_cli import main as _main
+
+    fake = MagicMock(returncode=1, stdout="", stderr="no server running on /tmp/tmux-1000/default\n")
+    with (
+        patch.object(_main.subprocess, "run", return_value=fake),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        _main._do_ls(show_all=False)
+
+    assert exc_info.value.code == 0
+    captured = capsys.readouterr()
+    assert "No tmux sessions found (is tmux running?)" in captured.err
+
+
+def test_given_missing_configured_tmux_when_do_ls_runs_then_reports_refusal_and_exits_one(tmp_path, capsys) -> None:
+    from ai_cli import main as _main
+
+    missing = tmp_path / "missing-tmux"
+    _write_config(f"[tmux]\nbinary = {_toml_path(missing)}\n")
+    with pytest.raises(SystemExit) as exc_info:
+        _main._do_ls(show_all=False)
+
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "missing-tmux" in captured.err
+    assert "not an executable file" in captured.err
+
+
+def test_given_tmux_not_on_path_when_do_ls_runs_then_reports_not_found_and_exits_one(
+    capsys,
+) -> None:
+    from ai_cli import main as _main
+
+    with (
+        patch.object(_main.subprocess, "run", side_effect=FileNotFoundError("tmux")),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        _main._do_ls(show_all=False)
+
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "tmux executable not found" in captured.err
+
+
+def test_given_tmux_client_server_mismatch_when_do_attach_runs_then_surfaces_stderr_instead_of_missing_session(
+    capsys,
+) -> None:
+    from ai_cli import main as _main
+
+    fake = MagicMock(returncode=1, stdout="", stderr="server exited unexpectedly\n")
+    with (
+        patch.object(_main.subprocess, "run", return_value=fake),
+        patch.object(tmux_binary, "which", return_value="/usr/bin/tmux"),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        _main._do_attach("c-myproject-1")
+
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "server exited unexpectedly" in captured.err
+    assert "/usr/bin/tmux" in captured.err
+    assert "[tmux] binary" in captured.err
+    assert "No tmux session named" not in captured.err
+
+
+def test_given_absent_tmux_session_when_do_attach_runs_then_reports_no_tmux_session_named(
+    capsys,
+) -> None:
+    from ai_cli import main as _main
+
+    fake = MagicMock(returncode=1, stdout="", stderr="can't find session: c-myproject-1\n")
+    with (
+        patch.object(_main.subprocess, "run", return_value=fake),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        _main._do_attach("c-myproject-1")
+
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "No tmux session named 'c-myproject-1'" in captured.err
+
+
+def test_given_missing_configured_tmux_when_do_attach_runs_then_reports_refusal_and_exits_one(tmp_path, capsys) -> None:
+    from ai_cli import main as _main
+
+    missing = tmp_path / "missing-tmux"
+    _write_config(f"[tmux]\nbinary = {_toml_path(missing)}\n")
+    with pytest.raises(SystemExit) as exc_info:
+        _main._do_attach("c-myproject-1")
+
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "missing-tmux" in captured.err
+    assert "not an executable file" in captured.err
+
+
+def test_given_tmux_not_on_path_when_do_attach_runs_then_reports_not_found_and_exits_one(
+    capsys,
+) -> None:
+    from ai_cli import main as _main
+
+    with (
+        patch.object(_main.subprocess, "run", side_effect=FileNotFoundError("tmux")),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        _main._do_attach("c-myproject-1")
+
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "tmux executable not found" in captured.err

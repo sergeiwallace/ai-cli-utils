@@ -4016,9 +4016,30 @@ def _create_marked_agy_once_session(
 
 def _do_attach(session_name: str) -> NoReturn:
     tmux_target = f"={session_name}" if session_name.startswith("g-") else session_name
-    check = subprocess.run(tmux_binary.argv("has-session", "-t", tmux_target), capture_output=True, check=False)
+    try:
+        argv = tmux_binary.argv("has-session", "-t", tmux_target)
+    except tmux_binary.TmuxBinaryMissing as exc:
+        _out.emit(Tag.ATTACH, "attach", str(exc), err=True)
+        sys.exit(1)
+    try:
+        check = subprocess.run(argv, capture_output=True, text=True, check=False)
+    except FileNotFoundError:
+        _out.emit(Tag.ATTACH, "attach", f"tmux executable not found: {argv[0]}", err=True)
+        sys.exit(1)
     if check.returncode != 0:
-        _out.emit(Tag.ATTACH, "attach", f"No tmux session named '{session_name}'", err=True)
+        stderr = getattr(check, "stderr", None)
+        if check.returncode == 1 and tmux_binary.is_session_absent_error(stderr):
+            _out.emit(Tag.ATTACH, "attach", f"No tmux session named '{session_name}'", err=True)
+            sys.exit(1)
+        detail = tmux_binary.stderr_text(stderr) or f"exit status {check.returncode}"
+        resolved = tmux_binary.which() or argv[0]
+        _out.emit(
+            Tag.ATTACH,
+            "attach",
+            f"tmux ({resolved}) failed while checking '{session_name}': {detail}. "
+            "If another tmux build started the running server, set [tmux] binary in config.toml.",
+            err=True,
+        )
         sys.exit(1)
     client = _g_session_client(session_name)
     if client == "agy":
@@ -4030,15 +4051,36 @@ def _do_attach(session_name: str) -> NoReturn:
 
 
 def _do_ls(show_all: bool) -> None:
-    res = subprocess.run(
-        tmux_binary.argv("list-sessions", "-F", "#{session_name} #{session_activity}"),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        argv = tmux_binary.argv("list-sessions", "-F", "#{session_name} #{session_activity}")
+    except tmux_binary.TmuxBinaryMissing as exc:
+        _out.emit(Tag.SESSIONS, "list", str(exc), err=True)
+        sys.exit(1)
+    try:
+        res = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        _out.emit(Tag.SESSIONS, "list", f"tmux executable not found: {argv[0]}", err=True)
+        sys.exit(1)
     if res.returncode != 0:
-        _out.emit(Tag.SESSIONS, "list", "No tmux sessions found (is tmux running?)", err=True)
-        sys.exit(0)
+        stderr = getattr(res, "stderr", None)
+        if res.returncode == 1 and tmux_binary.is_no_server_error(stderr):
+            _out.emit(Tag.SESSIONS, "list", "No tmux sessions found (is tmux running?)", err=True)
+            sys.exit(0)
+        detail = tmux_binary.stderr_text(stderr) or f"exit status {res.returncode}"
+        resolved = tmux_binary.which() or argv[0]
+        _out.emit(
+            Tag.SESSIONS,
+            "list",
+            f"tmux ({resolved}) failed: {detail}. "
+            "If another tmux build started the running server, set [tmux] binary in config.toml.",
+            err=True,
+        )
+        sys.exit(1)
 
     now = int(time.time())
     sessions = []
