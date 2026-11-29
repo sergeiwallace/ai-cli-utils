@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+prefix="claude-ai-cli-"
+next=1
+while tmux has-session -t "${prefix}${next}" 2>/dev/null; do
+  next=$((next + 1))
+done
+exec tmux new-session -s "${prefix}${next}" -- claude --dangerously-skip-permissions "$@"
