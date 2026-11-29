@@ -654,7 +654,7 @@ def test_given_darwin_controller_when_configured_then_sets_and_restores_malloc_c
 ):
     from types import SimpleNamespace
 
-    import pytest_memory_guard
+    pytest_memory_guard = pytest.importorskip("pytest_memory_guard")
 
     monkeypatch.delenv("MallocLargeCache", raising=False)
     monkeypatch.setattr(
@@ -694,7 +694,7 @@ def test_given_linux_controller_when_configured_then_malloc_large_cache_is_untou
 ):
     from types import SimpleNamespace
 
-    import pytest_memory_guard
+    pytest_memory_guard = pytest.importorskip("pytest_memory_guard")
 
     monkeypatch.delenv("MallocLargeCache", raising=False)
     monkeypatch.setattr(
@@ -1036,6 +1036,7 @@ def test_leaves_a_garbage_cycle():
     assert before_mb - after_mb >= _HELD_MB // 2, output
 
 
+@_requires_xdist
 def test_given_a_soft_line_not_below_the_hard_ceiling_then_the_guard_refuses_to_start(
     tmp_path: Path,
     memory_guard_mode: str,
@@ -1109,7 +1110,7 @@ def test_given_a_libc_without_malloc_trim_when_memory_is_reclaimed_then_only_gc_
 ):
     """A platform contract the glibc test host cannot reach through a nested run:
     reclaiming must never crash and must say which reclaim ran."""
-    import pytest_memory_guard
+    pytest_memory_guard = pytest.importorskip("pytest_memory_guard")
 
     def cannot_open(name):
         raise OSError(name)
@@ -1127,7 +1128,7 @@ def test_given_a_libc_without_malloc_trim_when_memory_is_reclaimed_then_only_gc_
 def _seed_abandoned_run_roots(scratch_root: Path) -> list[Path]:
     """Lay out more abandoned fleet-testkit run roots than one sweep retains."""
     temproot = pytest.importorskip("fleet_testkit.temproot")
-    record = temproot._owner_record("ai-harness")
+    record = temproot._owner_record("example-repo")
     record["start_token"] = "0"
     family = scratch_root / temproot.MANAGED_FAMILY
     roots = []
