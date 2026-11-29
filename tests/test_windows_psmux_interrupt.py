@@ -26,6 +26,7 @@ from pathlib import Path
 import psutil
 import pytest
 from conftest import find_surviving_pytest_processes, reap_surviving_pytest_processes, tmux_runnable
+from process_ownership import reap_verified_processes
 
 from ai_cli import session_run_state as state
 from ai_cli.session_script import get_engine_script
@@ -156,21 +157,22 @@ def psmux_session(tmp_path, monkeypatch):
         time.sleep(4)
         yield session
     finally:
-        server_proc = None
-        server_pid_probe = tmux("display-message", "-p", "#{pid}")
-        if server_pid_probe.returncode == 0 and server_pid_probe.stdout.strip().isdigit():
-            with contextlib.suppress(psutil.Error, OSError):
-                server_proc = psutil.Process(int(server_pid_probe.stdout.strip()))
-                server_proc.create_time()
-        tmux("kill-server")
-        if server_proc is not None:
-            with contextlib.suppress(psutil.Error, OSError):
-                if server_proc.is_running():
-                    for child in reversed(server_proc.children(recursive=True)):
+        pre_targets: list[psutil.Process] = []
+        with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+            server_pid_probe = tmux("display-message", "-p", "#{pid}")
+            if server_pid_probe.returncode == 0 and server_pid_probe.stdout.strip().isdigit():
+                with contextlib.suppress(psutil.Error, OSError):
+                    server_proc = psutil.Process(int(server_pid_probe.stdout.strip()))
+                    server_proc.create_time()
+                    for child in server_proc.children(recursive=True):
                         with contextlib.suppress(psutil.Error, OSError):
-                            child.kill()
-                    server_proc.kill()
-                    server_proc.wait(timeout=5)
+                            child.create_time()
+                            pre_targets.append(child)
+                    pre_targets.append(server_proc)
+        with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+            tmux("kill-server")
+        if pre_targets:
+            reap_verified_processes(pre_targets)
         for _ in range(5):
             stragglers = find_surviving_pytest_processes((str(tmp_path),))
             if not stragglers:
