@@ -110,18 +110,21 @@ def test_given_mixed_process_table_when_scanning_for_leaked_pytest_processes_the
             "cmdline": ["bash", str(basetemp / "popen-gw0" / "c-session-1.sh")],
             "cwd": str(user_dir),
             "status": psutil.STATUS_RUNNING,
+            "create_time": 1005.0,
         },
         {
             "pid": 1002,
             "cmdline": [sys.executable, "-c", "import time; time.sleep(60)"],
             "cwd": str(basetemp / "popen-gw0" / "work"),
             "status": psutil.STATUS_SLEEPING,
+            "create_time": 1005.0,
         },
         {
             "pid": 1003,
             "cmdline": ["tmux", "-S", str(session_root / "tmux.sock"), "new-session", "-d"],
             "cwd": str(user_dir),
             "status": psutil.STATUS_SLEEPING,
+            "create_time": 1005.0,
         },
         {
             "pid": 2001,
@@ -158,17 +161,27 @@ def test_given_mixed_process_table_when_scanning_for_leaked_pytest_processes_the
             "cmdline": ["bash", str(basetemp / "dead.sh")],
             "cwd": str(basetemp),
             "status": psutil.STATUS_ZOMBIE,
+            "create_time": 1005.0,
+        },
+        {
+            "pid": 2007,
+            "cmdline": ["bash", str(basetemp / "preexisting.sh")],
+            "cwd": str(basetemp),
+            "status": psutil.STATUS_SLEEPING,
+            "create_time": 900.0,
         },
         {
             "pid": os.getpid(),
             "cmdline": ["bash", str(basetemp / "self.sh")],
             "cwd": str(basetemp),
             "status": psutil.STATUS_RUNNING,
+            "create_time": 1005.0,
         },
     ]
 
     found = suite_conftest.find_surviving_pytest_processes(
         (str(session_root), str(basetemp)),
+        min_create_time=1000.0,
         processes=fake_processes,
     )
 

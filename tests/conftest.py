@@ -147,10 +147,15 @@ def _loaded_bootstrap() -> types.ModuleType | None:
 _PRIOR_BOOTSTRAP = _loaded_bootstrap()
 if _PRIOR_BOOTSTRAP is None:
     _REAL_HOME, _SESSION_STATE_DIRECTORY, _SESSION_STATE_ROOT = _bootstrap_user_state()
+    try:
+        _SESSION_START_TIME = float(psutil.Process(os.getpid()).create_time())
+    except (psutil.Error, OSError):
+        _SESSION_START_TIME = 0.0
 else:
     _REAL_HOME = _PRIOR_BOOTSTRAP._REAL_HOME
     _SESSION_STATE_DIRECTORY = _PRIOR_BOOTSTRAP._SESSION_STATE_DIRECTORY
     _SESSION_STATE_ROOT = _PRIOR_BOOTSTRAP._SESSION_STATE_ROOT
+    _SESSION_START_TIME = getattr(_PRIOR_BOOTSTRAP, "_SESSION_START_TIME", 0.0)
 
 import ai_cli.config as _config_module  # noqa: E402
 import ai_cli.session as _session_module  # noqa: E402
@@ -852,27 +857,32 @@ def find_surviving_pytest_processes(
     roots: tuple[str, ...],
     *,
     exclude_pids: set[int] | None = None,
+    min_create_time: float | None = None,
     processes=None,
 ) -> list[tuple[int, list[str], str]]:
     """Return ``(pid, cmdline, cwd)`` for non-runner processes still referencing *roots*."""
     normalized_roots = tuple(_normalize_guard_path(root) for root in roots if root)
     if not normalized_roots:
         return []
+    if min_create_time is None and processes is None and _SESSION_START_TIME > 0:
+        min_create_time = _SESSION_START_TIME - 1.0
     excluded = set(exclude_pids or ()) | _ancestor_pids(os.getpid())
     matches: list[tuple[int, list[str], str]] = []
-    iterator = processes if processes is not None else psutil.process_iter(["pid", "cmdline", "status"])
+    iterator = processes if processes is not None else psutil.process_iter(["pid", "cmdline", "status", "create_time"])
     for proc in iterator:
         try:
             if isinstance(proc, dict):
                 pid = int(proc["pid"])
                 cmdline = list(proc.get("cmdline") or [])
                 status = proc.get("status")
+                create_time = proc.get("create_time")
                 cwd = str(proc.get("cwd") or "")
             else:
                 info = getattr(proc, "info", {})
                 pid = int(info["pid"])
                 cmdline = list(info.get("cmdline") or [])
                 status = info.get("status")
+                create_time = info.get("create_time")
                 try:
                     cwd = proc.cwd() or ""
                 except (psutil.Error, OSError):
@@ -880,6 +890,8 @@ def find_surviving_pytest_processes(
         except (psutil.Error, KeyError, TypeError, ValueError, OSError):
             continue
         if pid in excluded or status == psutil.STATUS_ZOMBIE:
+            continue
+        if min_create_time is not None and isinstance(create_time, (int, float)) and create_time < min_create_time:
             continue
         if _cmdline_is_circusd(cmdline) or _cmdline_is_pytest_runner(cmdline):
             continue

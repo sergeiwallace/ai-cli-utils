@@ -23,7 +23,8 @@ import time
 from pathlib import Path
 
 import pytest
-from conftest import tmux_runnable
+from conftest import find_surviving_pytest_processes, reap_surviving_pytest_processes, tmux_runnable
+from process_ownership import reap_pid_tree
 
 from ai_cli import session_run_state as state
 from ai_cli.session_script import get_engine_script
@@ -154,7 +155,15 @@ def psmux_session(tmp_path, monkeypatch):
         time.sleep(4)
         yield session
     finally:
+        server_pid_probe = tmux("display-message", "-p", "#{pid}")
         tmux("kill-server")
+        if server_pid_probe.returncode == 0 and server_pid_probe.stdout.strip().isdigit():
+            reap_pid_tree(int(server_pid_probe.stdout.strip()))
+        for _ in range(5):
+            stragglers = find_surviving_pytest_processes((str(tmp_path),))
+            if not stragglers:
+                break
+            reap_surviving_pytest_processes(stragglers)
 
 
 def test_given_running_agent_when_ctrl_c_is_pressed_repeatedly_then_agent_and_restart_loop_end(psmux_session):
