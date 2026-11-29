@@ -221,26 +221,26 @@ def server_process_names(config: dict | None = None) -> frozenset[str]:
     return frozenset(names)
 
 
-def stderr_text(stderr: str | bytes | None) -> str:
+def stderr_text(stderr: object) -> str:
     """Decode and strip a tmux subprocess stderr payload."""
-    if stderr is None:
-        return ""
     if isinstance(stderr, bytes):
         return stderr.decode("utf-8", errors="replace").strip()
-    return stderr.strip()
+    if isinstance(stderr, str):
+        return stderr.strip()
+    return ""
 
 
-def is_no_server_error(stderr: str | bytes | None) -> bool:
+def is_no_server_error(stderr: object) -> bool:
     """True when tmux stderr indicates no running server (or is empty)."""
     text = stderr_text(stderr).lower()
     if not text:
         return True
-    return any(token in text for token in ("no server running", "no sessions")) or (
+    return any(token in text for token in ("no server running", "no sessions", "no active sessions")) or (
         "error connecting" in text and "no such file or directory" in text
     )
 
 
-def is_session_absent_error(stderr: str | bytes | None) -> bool:
+def is_session_absent_error(stderr: object) -> bool:
     """True when tmux stderr indicates a missing session or no running server."""
     text = stderr_text(stderr).lower()
     if is_no_server_error(text):

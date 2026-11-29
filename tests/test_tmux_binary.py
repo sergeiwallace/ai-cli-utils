@@ -518,8 +518,10 @@ def test_given_a_literal_tmux_argv_when_scanned_then_the_guard_finds_it(tmp_path
     [
         (None, True),
         ("", True),
+        (MagicMock(), True),
         (b"no server running on /tmp/tmux-1000/default\n", True),
         ("no sessions\n", True),
+        ("no active sessions\n", True),
         ("error connecting to /tmp/tmux-1000/default (No such file or directory)\n", True),
         ("server exited unexpectedly\n", False),
         ("protocol version mismatch (client 8, server 7)\n", False),
