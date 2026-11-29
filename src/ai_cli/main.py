@@ -5220,8 +5220,13 @@ def _resolve_session_identity(
     if registry is None:
         if naming.custom:
             _naming_exit(reporter, f"--name cannot be honoured: {discovery.reason}", 1)
-        reporter.warning("session", discovery.reason)
-        return index_names()
+        _naming_exit(
+            reporter,
+            f"{discovery.reason}. A new session takes a first name, never an index, and there is no name list "
+            "to pick from: update that repository's checkout, then retry. "
+            "-I/--no-session-names keeps an index for one launch.",
+            1,
+        )
     if not dry_run:
         name_commands.publish_pending(registry)
 
