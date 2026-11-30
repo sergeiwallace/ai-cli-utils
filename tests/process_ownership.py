@@ -417,17 +417,26 @@ def reap_verified_processes(
         except (psutil.NoSuchProcess, ProcessLookupError, OSError):
             return False
 
-    def _walk_owned_descendants(parent: psutil.Process) -> None:
+    children_by_ppid: dict[int, list[psutil.Process]] = {}
+    for snapshot_proc in psutil.process_iter(["pid", "ppid"]):
         try:
-            direct_children = parent.children(recursive=False)
-        except psutil.AccessDenied:
-            unconfirmed.setdefault(parent.pid, parent)
-            return
-        except (psutil.NoSuchProcess, ProcessLookupError, OSError):
-            return
-        for child in direct_children:
-            if _record(child, check_predicate=True):
-                _walk_owned_descendants(child)
+            parent_pid = snapshot_proc.info.get("ppid")
+            if isinstance(parent_pid, int) and parent_pid > 0:
+                children_by_ppid.setdefault(parent_pid, []).append(snapshot_proc)
+        except (psutil.Error, KeyError, OSError):
+            continue
+
+    def _walk_owned_descendants(root_proc: psutil.Process) -> None:
+        visited: set[int] = {root_proc.pid}
+        stack: list[psutil.Process] = [root_proc]
+        while stack:
+            current = stack.pop()
+            for child in children_by_ppid.get(current.pid, ()):
+                if child.pid in visited:
+                    continue
+                visited.add(child.pid)
+                if _record(child, check_predicate=True):
+                    stack.append(child)
 
     for root in processes:
         try:

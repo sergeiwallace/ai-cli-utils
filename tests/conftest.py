@@ -1,3 +1,4 @@
+import ast
 import contextlib
 import http.server
 import io
@@ -909,13 +910,113 @@ def _cmdline_references_roots(cmdline: list[str], roots: tuple[str, ...]) -> boo
     return False
 
 
+_UV_RUN_VALUE_FLAGS = frozenset(
+    {
+        "-p",
+        "--python",
+        "--with",
+        "--with-editable",
+        "--with-requirements",
+        "--project",
+        "--directory",
+        "--index",
+        "--default-index",
+        "--extra-index-url",
+        "--find-links",
+        "--env-file",
+        "--config-file",
+        "--cache-dir",
+        "--color",
+        "--extra",
+        "--group",
+        "--only-group",
+        "--no-group",
+        "--package",
+        "--script",
+    }
+)
+
+
+def _python_code_runs_pytest(code: str) -> bool:
+    """Return True if *code* imports pytest and invokes ``pytest.main`` or ``console_main``."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+    pytest_names: set[str] = set()
+    main_names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "pytest":
+                    pytest_names.add(alias.asname or "pytest")
+        elif isinstance(node, ast.ImportFrom) and node.module == "pytest":
+            for alias in node.names:
+                if alias.name in {"main", "console_main"}:
+                    main_names.add(alias.asname or alias.name)
+    if not pytest_names and not main_names:
+        return False
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name) and func.id in main_names:
+            return True
+        if (
+            isinstance(func, ast.Attribute)
+            and isinstance(func.value, ast.Name)
+            and func.value.id in pytest_names
+            and func.attr in {"main", "console_main"}
+        ):
+            return True
+    return False
+
+
+def _uv_wrapped_command(cmdline: Sequence[str]) -> list[str] | None:
+    """Return the inner command executed by ``uv run ...`` or ``uvx ...``, else ``None``."""
+    if len(cmdline) < 2:
+        return None
+    first = Path(cmdline[0]).name.lower()
+    if first in {"uvx", "uvx.exe"}:
+        index = 1
+    elif first in {"uv", "uv.exe"}:
+        index = 1
+        while index < len(cmdline) and cmdline[index].startswith("-"):
+            token = cmdline[index]
+            if token in _UV_RUN_VALUE_FLAGS:
+                index += 2
+            else:
+                index += 1
+        if index >= len(cmdline) or cmdline[index] != "run":
+            return None
+        index += 1
+    else:
+        return None
+    while index < len(cmdline):
+        token = cmdline[index]
+        if token == "--":
+            index += 1
+            break
+        if token in _UV_RUN_VALUE_FLAGS:
+            index += 2
+            continue
+        if token.startswith("-"):
+            index += 1
+            continue
+        break
+    return list(cmdline[index:]) if index < len(cmdline) else None
+
+
 def _cmdline_is_pytest_runner(cmdline: Sequence[str]) -> bool:
-    """Return whether *cmdline* belongs to pytest or an exact xdist execnet worker bootstrap."""
+    """Return whether *cmdline* belongs to pytest, ``uv run pytest``, or an execnet worker."""
     if not cmdline:
         return False
     first = Path(cmdline[0]).name.lower()
     if first in {"pytest", "pytest.exe", "py.test", "py.test.exe"}:
         return True
+    wrapped = _uv_wrapped_command(cmdline)
+    if wrapped:
+        return _cmdline_is_pytest_runner(wrapped)
     parsed = _parse_python_invocation(cmdline)
     if parsed is None:
         return False
@@ -925,7 +1026,7 @@ def _cmdline_is_pytest_runner(cmdline: Sequence[str]) -> bool:
     if kind == "script":
         return Path(target).name.lower() in {"pytest", "pytest.exe", "py.test", "py.test.exe"}
     if kind == "-c":
-        return target.strip() == _EXECNET_BOOTSTRAP_LINE
+        return target.strip() == _EXECNET_BOOTSTRAP_LINE or _python_code_runs_pytest(target)
     return False
 
 
@@ -1369,6 +1470,7 @@ def find_surviving_pytest_circusd(
     if not roots:
         return []
     own_pid = os.getpid()
+    own_ancestors = _ancestor_pids(own_pid)
     expected_run_id = _SESSION_RUN_ID if run_id is None else run_id
     matches: list[tuple[int, list[str]]] = []
     iterator = processes if processes is not None else psutil.process_iter(["pid", "cmdline", "create_time"])
@@ -1380,6 +1482,7 @@ def find_surviving_pytest_circusd(
                 has_env_field = "environ" in proc
                 env = proc.get("environ")
                 create_time = float(proc.get("create_time") or 0.0)
+                dict_ancestor_cmdlines = list(proc.get("ancestor_cmdlines") or [])
                 handle = proc.get("process")
             else:
                 info = getattr(proc, "info", {})
@@ -1392,6 +1495,7 @@ def find_surviving_pytest_circusd(
                     env = proc.environ()
                 except (psutil.Error, OSError):
                     env = {}
+                dict_ancestor_cmdlines = []
                 handle = proc
         except (psutil.Error, KeyError, TypeError, ValueError, OSError):
             continue
@@ -1404,6 +1508,10 @@ def find_surviving_pytest_circusd(
         ):
             continue
         if _cmdline_is_circusd(cmdline) and _cmdline_references_roots(cmdline, roots):
+            if any(_cmdline_is_pytest_runner(anc_cmd) for anc_cmd in dict_ancestor_cmdlines):
+                continue
+            if handle is not None and _has_nested_pytest_runner_ancestor(handle, own_ancestors):
+                continue
             matches.append(CircusdLeak(pid, cmdline, create_time=create_time, process=handle))
     return sorted(matches, key=lambda item: item[0])
 
@@ -1475,25 +1583,8 @@ def _fail_on_leaked_circusd(request):
         pytest.fail(message)
 
 
-@pytest.hookimpl(trylast=True)
-def pytest_sessionfinish(session, exitstatus):
-    """Fail a run that skipped tmux tests despite tmux being usable or leaked processes.
-
-    Session-scoped rather than per test because the signal is a COUNT: each individual
-    skip looks reasonable in isolation, and it is only the total moving between two runs
-    of the same commit that reveals coverage was lost.
-
-    Under ``-n auto`` this must decide on the controller alone. Workers each see only
-    their own shard, and the controller receives every worker's reports, so a worker
-    deciding would report a fraction of the truth and set an exit status xdist does not
-    use for the run's verdict.
-
-    ``trylast=True`` ensures pytest's runner finishes pending fixture teardown (including
-    on early ``--maxfail`` stops) before the leak sweep runs.
-
-    ``tmux_runnable`` is probed here rather than at import so the cost -- a real
-    subprocess -- is paid only by a run that has something to decide.
-    """
+def _run_sessionfinish_guards(session) -> None:
+    """Execute worker or controller leak/skip guards after all fixture teardown completes."""
     if hasattr(session.config, "workerinput"):
         worker_roots = _session_circusd_roots(session.config)
         worker_leaks = find_surviving_pytest_processes(worker_roots, only_descendants_of_self=True)
@@ -1540,6 +1631,33 @@ def pytest_sessionfinish(session, exitstatus):
                 reporter.write_sep("=", "leaked pytest-tree processes", red=True, bold=True)
                 reporter.write_line(proc_message)
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+@pytest.hookimpl(wrapper=True, trylast=True)
+def pytest_sessionfinish(session, exitstatus):
+    """Fail a run that skipped tmux tests despite tmux being usable or leaked processes.
+
+    Session-scoped rather than per test because the signal is a COUNT: each individual
+    skip looks reasonable in isolation, and it is only the total moving between two runs
+    of the same commit that reveals coverage was lost.
+
+    Under ``-n auto`` this must decide on the controller alone. Workers each see only
+    their own shard, and the controller receives every worker's reports, so a worker
+    deciding would report a fraction of the truth and set an exit status xdist does not
+    use for the run's verdict.
+
+    ``wrapper=True, trylast=True`` makes this the innermost wrapper around pytest's
+    runner teardown so the ``finally`` block always runs after pending fixture
+    finalizers finish (even if a finalizer raises on an early stop) and before xdist
+    transmits ``workeroutput`` or the terminal reporter prints its summary.
+
+    ``tmux_runnable`` is probed here rather than at import so the cost -- a real
+    subprocess -- is paid only by a run that has something to decide.
+    """
+    try:
+        return (yield)
+    finally:
+        _run_sessionfinish_guards(session)
 
 
 def _command_argv(command) -> list[str]:

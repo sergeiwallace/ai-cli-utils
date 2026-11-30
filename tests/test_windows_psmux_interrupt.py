@@ -130,12 +130,24 @@ def _find_owned_psmux_stragglers(tmp_path: Path, server_name: str = "") -> list[
     return found
 
 
+def _pinned_process_still_alive(proc: psutil.Process, expected_ct: float) -> bool:
+    """Return True if the exact pinned *proc* identity is still running and not a zombie."""
+    try:
+        if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
+            return False
+        return expected_ct <= 0.0 or float(psutil.Process(proc.pid).create_time()) == expected_ct
+    except (psutil.NoSuchProcess, ProcessLookupError, OSError):
+        return False
+    except psutil.AccessDenied:
+        return True
+
+
 def _teardown_psmux_session(tmux, tmp_path: Path, server_name: str = "") -> None:
     """Verify server and child ownership before pinning, shut down tmux, and fail if stragglers survive."""
     pre_targets: list[psutil.Process] = []
     expected_create_times: dict[int, float] = {}
     unconfirmed_pids: set[int] = set()
-    survivor_pids: set[int] = set()
+    survivor_handles: dict[int, tuple[psutil.Process, float]] = {}
 
     def _is_owned(proc: psutil.Process) -> bool:
         return _psmux_process_owned(proc, tmp_path, server_name)
@@ -150,13 +162,19 @@ def _teardown_psmux_session(tmux, tmp_path: Path, server_name: str = "") -> None
                     if _is_owned(server_proc):
                         pre_targets.append(server_proc)
                         expected_create_times[server_proc.pid] = server_ct
-                        with contextlib.suppress(psutil.Error, OSError):
-                            for child in server_proc.children(recursive=True):
-                                with contextlib.suppress(psutil.Error, OSError):
-                                    child_ct = float(child.create_time())
-                                    if _is_owned(child):
-                                        pre_targets.append(child)
-                                        expected_create_times[child.pid] = child_ct
+                        try:
+                            children = server_proc.children(recursive=True)
+                        except psutil.AccessDenied:
+                            unconfirmed_pids.add(server_proc.pid)
+                            children = []
+                        except (psutil.Error, OSError):
+                            children = []
+                        for child in children:
+                            with contextlib.suppress(psutil.Error, OSError):
+                                child_ct = float(child.create_time())
+                                if _is_owned(child):
+                                    pre_targets.append(child)
+                                    expected_create_times[child.pid] = child_ct
         with contextlib.suppress(subprocess.TimeoutExpired, OSError, UnicodeDecodeError):
             tmux("kill-server")
     finally:
@@ -167,21 +185,28 @@ def _teardown_psmux_session(tmux, tmp_path: Path, server_name: str = "") -> None
                 predicate=_is_owned,
             )
             unconfirmed_pids.update(proc.pid for proc in outcome.unconfirmed)
-            survivor_pids.update(proc.pid for proc in outcome.survivors)
+            for proc in outcome.survivors:
+                survivor_handles[proc.pid] = (proc, expected_create_times.get(proc.pid, 0.0))
         for _ in range(5):
             stragglers = _find_owned_psmux_stragglers(tmp_path, server_name)
             if not stragglers:
                 break
+            straggler_times = {proc.pid: ct for proc, ct in stragglers}
             outcome = reap_verified_processes(
                 [proc for proc, _ct in stragglers],
-                expected_create_times={proc.pid: ct for proc, ct in stragglers},
+                expected_create_times=straggler_times,
                 predicate=_is_owned,
             )
             unconfirmed_pids.update(proc.pid for proc in outcome.unconfirmed)
-            survivor_pids.update(proc.pid for proc in outcome.survivors)
-        remaining = [proc.pid for proc, _ct in _find_owned_psmux_stragglers(tmp_path, server_name)]
-        survivor_pids.update(remaining)
-        still_alive = {pid for pid in survivor_pids if psutil.pid_exists(pid)}
+            for proc in outcome.survivors:
+                survivor_handles[proc.pid] = (proc, straggler_times.get(proc.pid, 0.0))
+        for proc, ct in _find_owned_psmux_stragglers(tmp_path, server_name):
+            survivor_handles[proc.pid] = (proc, ct)
+        still_alive = {
+            pid
+            for pid, (proc, expected_ct) in survivor_handles.items()
+            if _pinned_process_still_alive(proc, expected_ct)
+        }
         if still_alive or unconfirmed_pids:
             details: list[str] = []
             if still_alive:
@@ -264,6 +289,7 @@ def psmux_session(tmp_path, monkeypatch):
             return f"agent: {self.agent_lines()}\nmarkers: {self.stop_markers()}\nlaunch log:\n{log}"
 
     session = Session()
+    active_exc: BaseException | None = None
     try:
         result = tmux(
             "-f", os.devnull, "new-session", "-d", "-s", NAME, "-x", "120", "-y", "30", bash, script.as_posix()
@@ -277,8 +303,19 @@ def psmux_session(tmp_path, monkeypatch):
         # Past the wrapper's 3 s startup guard, where a clean exit already ends the session.
         time.sleep(4)
         yield session
+    except BaseException as exc:
+        active_exc = exc
+        raise
     finally:
-        _teardown_psmux_session(tmux, tmp_path, server_name=server)
+        try:
+            _teardown_psmux_session(tmux, tmp_path, server_name=server)
+        except Exception as teardown_exc:
+            if active_exc is not None:
+                raise BaseExceptionGroup(
+                    "psmux session failed and teardown was incomplete",
+                    [active_exc, teardown_exc],
+                ) from active_exc
+            raise
 
 
 def test_given_running_agent_when_ctrl_c_is_pressed_repeatedly_then_agent_and_restart_loop_end(psmux_session):

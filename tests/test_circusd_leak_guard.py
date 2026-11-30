@@ -216,7 +216,7 @@ def test_given_leaked_circusd_when_sessionfinish_runs_then_reaps_process_and_fai
     monkeypatch.setattr(suite_conftest, "find_surviving_pytest_circusd", lambda _roots: fake_leaks)
 
     try:
-        suite_conftest.pytest_sessionfinish(session, pytest.ExitCode.OK)
+        suite_conftest._run_sessionfinish_guards(session)
         leaked.wait(timeout=10)
         assert _pid_is_gone(leaked.pid)
         assert session.exitstatus == pytest.ExitCode.TESTS_FAILED
@@ -292,7 +292,7 @@ def test_given_no_leaked_circusd_when_sessionfinish_runs_then_leaves_exitstatus_
     monkeypatch.setattr(suite_conftest, "tmux_runnable", lambda: (True, ""))
     monkeypatch.setattr(suite_conftest, "find_surviving_pytest_circusd", lambda _roots: [])
 
-    suite_conftest.pytest_sessionfinish(session, pytest.ExitCode.OK)
+    suite_conftest._run_sessionfinish_guards(session)
 
     assert session.exitstatus == pytest.ExitCode.OK
     reporter.write_sep.assert_not_called()
