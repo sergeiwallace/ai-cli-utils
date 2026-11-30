@@ -619,12 +619,19 @@ def test_given_execnet_worker_and_fork_edge_cases_when_scanning_then_exempts_run
     assert suite_conftest._cmdline_is_pytest_runner([sys.executable, "-c", "import pytest; pytest.main(['-q'])"])
     assert suite_conftest._cmdline_is_pytest_runner(["uv", "run", "pytest", "-q"])
     assert suite_conftest._cmdline_is_pytest_runner(["uv", "run", "--no-sync", sys.executable, "-m", "pytest", "-q"])
+    assert suite_conftest._cmdline_is_pytest_runner(["uvx", "pytest", "-q"])
+    assert suite_conftest._cmdline_is_pytest_runner([sys.executable, "-m", "coverage", "run", "-m", "pytest", "-q"])
+    assert suite_conftest._cmdline_is_pytest_runner(["coverage", "run", "--branch", "-m", "pytest", "-q"])
+    assert not suite_conftest._cmdline_is_pytest_runner([sys.executable, "-m", "coverage", "run", "script.py"])
     assert not suite_conftest._cmdline_is_pytest_runner(
         ["uv", "run", sys.executable, "-c", "import time; time.sleep(60)"]
     )
     assert not suite_conftest._cmdline_is_pytest_runner(
         [sys.executable, "-c", "import time; s = 'pytest.main()'; time.sleep(60)"]
     )
+    assert not suite_conftest._cmdline_is_pytest_runner([sys.executable, "-c", "x = 1\n" * 2000])
+    assert not suite_conftest._cmdline_is_pytest_runner([sys.executable, "-c", "import pytest\x00; pytest.main()"])
+    assert not suite_conftest._cmdline_is_pytest_runner([sys.executable, "-c", "(" * 3000 + ")" * 3000])
     assert not suite_conftest._cmdline_is_pytest_runner(
         [sys.executable, "-c", "import time; x = 'execnet'; time.sleep(60)"]
     )
@@ -1639,41 +1646,59 @@ def test_given_crashed_xdist_worker_leaving_helper_and_circusd_when_controller_e
 def test_given_pending_session_finalizer_raising_in_sessionfinish_when_fork_child_leaks_then_wrapper_still_reaps_it(
     tmp_path: Path,
 ) -> None:
-    """Even when a genuinely pending session finalizer runs and raises in pytest_sessionfinish, our wrapper still reaps."""
-    order_file = tmp_path / "order.txt"
+    """When a genuinely pending session finalizer runs and raises in pytest_sessionfinish, our wrapper still reaps."""
+    trace_file = tmp_path / "trace.log"
     fork_file = tmp_path / "pending_fork.json"
+    local_conftest = tmp_path / "conftest.py"
+    local_conftest.write_text(
+        textwrap.dedent(f"""\
+            import subprocess, sys
+            from pathlib import Path
+            import pytest
+
+            TRACE = Path({str(trace_file)!r})
+
+            def _append(line: str) -> None:
+                with TRACE.open("a", encoding="utf-8") as handle:
+                    handle.write(line + "\\n")
+
+            @pytest.hookimpl(trylast=True)
+            def pytest_runtest_teardown(item, nextitem):
+                proc = getattr(item.session, "_pending_helper", None)
+                if proc is not None:
+                    def _pending_finalizer():
+                        alive = proc.poll() is None
+                        _append("finalizer_ran:" + ("alive" if alive else "dead"))
+                        if alive:
+                            proc.terminate()
+                            proc.wait(timeout=5)
+                        raise RuntimeError("boom in pending session finalizer")
+
+                    item.session._setupstate.stack[item.session] = ([_pending_finalizer], None)
+                _append("runtest_teardown_done")
+
+            @pytest.hookimpl(tryfirst=True)
+            def pytest_sessionfinish(session, exitstatus):
+                if hasattr(session.config, "workerinput"):
+                    _append("sessionfinish_entered")
+        """),
+        encoding="utf-8",
+    )
     inner = tmp_path / "test_pending_finalizer.py"
     inner.write_text(
         textwrap.dedent(f"""\
             import json, os, subprocess, sys, time
             from pathlib import Path
             import psutil
-            import pytest
 
-            @pytest.fixture(scope="session")
-            def pending_helper(request, tmp_path_factory):
-                work = tmp_path_factory.mktemp("pending")
-                proc = subprocess.Popen(
+            def test_leaks_fork_and_defers_finalizer_to_sessionfinish(request, tmp_path):
+                request.session._pending_helper = subprocess.Popen(
                     [sys.executable, "-c", "import time; time.sleep(60)"],
-                    cwd=str(work),
+                    cwd=str(tmp_path),
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
-
-                def _finalizer():
-                    alive = proc.poll() is None
-                    Path({str(order_file)!r}).write_text("alive" if alive else "dead", encoding="utf-8")
-                    if alive:
-                        proc.terminate()
-                        proc.wait(timeout=5)
-                    raise RuntimeError("boom in pending session finalizer")
-
-                request.session._setupstate.addfinalizer(_finalizer, request.node)
-                return proc
-
-            def test_leaks_fork_and_uses_pending_fixture(pending_helper):
-                assert pending_helper.poll() is None
                 r_fd, w_fd = os.pipe()
                 child_pid = os.fork()
                 if child_pid == 0:
@@ -1718,8 +1743,11 @@ def test_given_pending_session_finalizer_raising_in_sessionfinish_when_fork_chil
             timeout=60,
             check=False,
         )
-        assert order_file.exists(), result.stdout + result.stderr
-        assert order_file.read_text(encoding="utf-8") == "alive", result.stdout + result.stderr
+        assert trace_file.exists(), result.stdout + result.stderr
+        trace_lines = trace_file.read_text(encoding="utf-8").splitlines()
+        assert trace_lines == ["runtest_teardown_done", "sessionfinish_entered", "finalizer_ran:alive"], (
+            f"unexpected phase order: {trace_lines}\n{result.stdout}\n{result.stderr}"
+        )
         assert fork_file.exists(), result.stdout + result.stderr
         record = json.loads(fork_file.read_text(encoding="utf-8"))
         child_pid = int(record["pid"])
@@ -1736,6 +1764,108 @@ def test_given_pending_session_finalizer_raising_in_sessionfinish_when_fork_chil
                 reap_verified_processes([handle], expected_create_times={pid: ctime})
             except (psutil.Error, OSError):
                 pass
+
+
+def test_given_propagating_finalizer_and_guard_error_when_sessionfinish_wrapper_runs_then_preserves_both(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When both a pending finalizer and the leak guard raise, BaseExceptionGroup preserves both exceptions."""
+    monkeypatch.setattr(
+        suite_conftest,
+        "_run_sessionfinish_guards",
+        lambda _session: (_ for _ in ()).throw(ValueError("guard boom")),
+    )
+    gen = suite_conftest.pytest_sessionfinish(SimpleNamespace(), pytest.ExitCode.OK)
+    next(gen)
+    with pytest.raises(BaseExceptionGroup) as exc_info:
+        gen.throw(RuntimeError("finalizer boom"))
+    sub_types = [type(sub) for sub in exc_info.value.exceptions]
+    assert sub_types == [RuntimeError, ValueError]
+
+
+def test_given_live_inline_pytest_main_with_foreground_circusd_when_outer_sweeps_then_both_survive(
+    tmp_path: Path,
+) -> None:
+    """A real ``python -c '...pytest.main()'`` inner run and its foreground circusd survive outer sweeps."""
+    circusd_bin = shutil.which("circusd")
+    if circusd_bin is None:
+        pytest.skip("circusd binary not installed in this environment")
+    isolated_run_id = f"aipt-inline-nested-{os.getpid()}-{id(tmp_path)}"
+    owned_env = {**os.environ, suite_conftest._PYTEST_RUN_MARKER_ENV: isolated_run_id}
+    ready_file = tmp_path / "inline_ready.json"
+    circus_ini = tmp_path / "circus.ini"
+    circus_ini.write_text(
+        f"[circus]\n"
+        f"endpoint = ipc://{tmp_path}/endpoint\n"
+        f"pubsub_endpoint = ipc://{tmp_path}/pubsub\n"
+        f"stats_endpoint = ipc://{tmp_path}/stats\n",
+        encoding="utf-8",
+    )
+    inner_test = tmp_path / "test_inline_inner.py"
+    inner_test.write_text(
+        textwrap.dedent(f"""\
+            import json, os, subprocess, time
+            from pathlib import Path
+            import psutil
+
+            def test_hold_foreground_circusd():
+                daemon = subprocess.Popen(
+                    [{circusd_bin!r}, {str(circus_ini)!r}],
+                    cwd={str(tmp_path)!r},
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                Path({str(ready_file)!r}).write_text(
+                    json.dumps(
+                        {{
+                            "runner_pid": os.getpid(),
+                            "runner_ct": float(psutil.Process(os.getpid()).create_time()),
+                            "circusd_pid": daemon.pid,
+                            "circusd_ct": float(psutil.Process(daemon.pid).create_time()),
+                        }}
+                    ),
+                    encoding="utf-8",
+                )
+                time.sleep(60)
+        """),
+        encoding="utf-8",
+    )
+    inline_code = (
+        "import pytest; "
+        f"pytest.main(['--noconftest', '-p', 'no:cacheprovider', '-o', 'addopts=', '-q', {str(inner_test)!r}])"
+    )
+    runner = spawn_owned(
+        [sys.executable, "-c", inline_code],
+        cwd=str(tmp_path),
+        env=owned_env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    pinned_handles: list[psutil.Process] = []
+    pinned_times: dict[int, float] = {}
+    try:
+        deadline = monotonic() + 30.0
+        while not ready_file.exists() and monotonic() < deadline:
+            sleep(0.05)
+        assert ready_file.exists(), "inline pytest.main() inner run did not reach test body"
+        info = json.loads(ready_file.read_text(encoding="utf-8"))
+        runner_handle = psutil.Process(int(info["runner_pid"]))
+        circusd_handle = psutil.Process(int(info["circusd_pid"]))
+        pinned_handles = [runner_handle, circusd_handle]
+        pinned_times = {
+            int(info["runner_pid"]): float(info["runner_ct"]),
+            int(info["circusd_pid"]): float(info["circusd_ct"]),
+        }
+        assert suite_conftest.find_surviving_pytest_processes((str(tmp_path),), run_id=isolated_run_id) == []
+        assert suite_conftest.find_surviving_pytest_circusd((str(tmp_path),), run_id=isolated_run_id) == []
+        assert runner_handle.is_running() and runner_handle.status() != psutil.STATUS_ZOMBIE
+        assert circusd_handle.is_running() and circusd_handle.status() != psutil.STATUS_ZOMBIE
+    finally:
+        reap(runner)
+        if pinned_handles:
+            reap_verified_processes(pinned_handles, expected_create_times=pinned_times)
 
 
 def test_given_xdist_maxfail_with_session_fixture_helper_when_stopping_early_then_finalizer_sees_live_helper(

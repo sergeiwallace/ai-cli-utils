@@ -1,5 +1,6 @@
 import ast
 import contextlib
+import functools
 import http.server
 import io
 import json
@@ -937,11 +938,30 @@ _UV_RUN_VALUE_FLAGS = frozenset(
 )
 
 
+_MAX_PYTEST_CODE_BYTES = 4096
+_COVERAGE_RUN_VALUE_FLAGS = frozenset(
+    {
+        "--concurrency",
+        "--context",
+        "--data-file",
+        "--debug",
+        "--include",
+        "--omit",
+        "--patch",
+        "--rcfile",
+        "--save-signal",
+        "--source",
+    }
+)
+
+
 def _python_code_runs_pytest(code: str) -> bool:
     """Return True if *code* imports pytest and invokes ``pytest.main`` or ``console_main``."""
+    if not code or len(code) > _MAX_PYTEST_CODE_BYTES or "\x00" in code:
+        return False
     try:
         tree = ast.parse(code)
-    except SyntaxError:
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return False
     pytest_names: set[str] = set()
     main_names: set[str] = set()
@@ -970,6 +990,49 @@ def _python_code_runs_pytest(code: str) -> bool:
         ):
             return True
     return False
+
+
+def _coverage_wrapped_command(cmdline: Sequence[str]) -> list[str] | None:
+    """Return the inner command executed by ``coverage run ...`` or ``python -m coverage run ...``."""
+    if len(cmdline) < 3:
+        return None
+    first = Path(cmdline[0]).name.lower()
+    if first in {"coverage", "coverage.exe"}:
+        index = 1
+    else:
+        parsed = _parse_python_invocation(cmdline)
+        if parsed != ("-m", "coverage"):
+            return None
+        index = 1
+        while index < len(cmdline):
+            token = cmdline[index]
+            if token == "-m" and index + 1 < len(cmdline) and cmdline[index + 1] == "coverage":
+                index += 2
+                break
+            if token.startswith("-") and token.endswith("mcoverage"):
+                index += 1
+                break
+            index += 1
+    if index >= len(cmdline) or cmdline[index] != "run":
+        return None
+    index += 1
+    while index < len(cmdline):
+        token = cmdline[index]
+        if token == "-m":
+            if index + 1 < len(cmdline):
+                return [sys.executable, "-m", *cmdline[index + 1 :]]
+            return None
+        if token == "--":
+            index += 1
+            break
+        if token in _COVERAGE_RUN_VALUE_FLAGS:
+            index += 2
+            continue
+        if token.startswith("-"):
+            index += 1
+            continue
+        break
+    return list(cmdline[index:]) if index < len(cmdline) else None
 
 
 def _uv_wrapped_command(cmdline: Sequence[str]) -> list[str] | None:
@@ -1007,16 +1070,16 @@ def _uv_wrapped_command(cmdline: Sequence[str]) -> list[str] | None:
     return list(cmdline[index:]) if index < len(cmdline) else None
 
 
-def _cmdline_is_pytest_runner(cmdline: Sequence[str]) -> bool:
-    """Return whether *cmdline* belongs to pytest, ``uv run pytest``, or an execnet worker."""
+@functools.lru_cache(maxsize=256)
+def _cmdline_is_pytest_runner_cached(cmdline: tuple[str, ...]) -> bool:
     if not cmdline:
         return False
     first = Path(cmdline[0]).name.lower()
     if first in {"pytest", "pytest.exe", "py.test", "py.test.exe"}:
         return True
-    wrapped = _uv_wrapped_command(cmdline)
+    wrapped = _uv_wrapped_command(cmdline) or _coverage_wrapped_command(cmdline)
     if wrapped:
-        return _cmdline_is_pytest_runner(wrapped)
+        return _cmdline_is_pytest_runner_cached(tuple(wrapped))
     parsed = _parse_python_invocation(cmdline)
     if parsed is None:
         return False
@@ -1028,6 +1091,11 @@ def _cmdline_is_pytest_runner(cmdline: Sequence[str]) -> bool:
     if kind == "-c":
         return target.strip() == _EXECNET_BOOTSTRAP_LINE or _python_code_runs_pytest(target)
     return False
+
+
+def _cmdline_is_pytest_runner(cmdline: Sequence[str]) -> bool:
+    """Return whether *cmdline* belongs to pytest, ``uv run``/``coverage run`` pytest, or an execnet worker."""
+    return _cmdline_is_pytest_runner_cached(tuple(cmdline))
 
 
 def _ancestor_pids(pid: int) -> set[int]:
@@ -1202,6 +1270,11 @@ def find_surviving_pytest_processes(
     participate in the sweep), or on Linux via a direct fork-without-exec child that
     still holds this process's unlinked ``O_CLOEXEC`` fork sentinel fd and matches its
     ``ppid``, ``cmdline``, and ``/proc/<pid>/environ``.
+
+    Known limitations of runner exclusion: indirect outer runners such as ``tox``/``nox``
+    wrappers and double-forked nested ``circusd --daemon`` processes that detach from a
+    nested runner's parent chain while still carrying the outer run marker remain outside
+    the exclusion boundary.
     """
     normalized_roots = tuple(_normalize_guard_path(root) for root in roots if root)
     expected_run_id = _SESSION_RUN_ID if run_id is None else run_id
@@ -1654,10 +1727,22 @@ def pytest_sessionfinish(session, exitstatus):
     ``tmux_runnable`` is probed here rather than at import so the cost -- a real
     subprocess -- is paid only by a run that has something to decide.
     """
+    active_exc: BaseException | None = None
     try:
         return (yield)
+    except BaseException as exc:
+        active_exc = exc
+        raise
     finally:
-        _run_sessionfinish_guards(session)
+        try:
+            _run_sessionfinish_guards(session)
+        except Exception as guard_exc:
+            if active_exc is not None:
+                raise BaseExceptionGroup(
+                    "session teardown and leak guard both raised",
+                    [active_exc, guard_exc],
+                ) from active_exc
+            raise
 
 
 def _command_argv(command) -> list[str]:
