@@ -50,6 +50,7 @@ reason = "the selection config of this fixture"
 
 HUB = """\
 import click
+import typing
 
 from myapp import engine
 from myapp.engine import LEGACY
@@ -573,3 +574,17 @@ def test_given_an_import_restated_without_changing_what_it_binds_when_planned_th
     assert [(item["path"], item["rules"], item["selects"]) for item in data["changed"]] == [
         ("src/myapp/cli.py", ["symbol"], 0)
     ]
+
+
+def test_given_a_hub_import_moved_into_type_checking_while_used_at_runtime_when_planned_then_it_is_reported_changed(
+    repo: Path,
+):
+    change_hub(repo, "from myapp.engine import Kind\n", "if typing.TYPE_CHECKING:\n    from myapp.engine import Kind\n")
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    reasons = selected(data).get("tests/test_make_kind.py", [])
+    assert [r["rule"] for r in reasons] == ["symbol"]
+    assert reasons[0]["detail"].startswith("name Kind changed (")
+    assert reasons[0]["detail"].endswith("; used by make_kind")
