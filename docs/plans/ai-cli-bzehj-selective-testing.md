@@ -1,0 +1,1189 @@
+---
+title: "Selective testing for pull requests: a changed-file selection with a reason per test file"
+category: plan
+tags: [plan, ci, testing, github-actions, pytest, selection]
+status: draft
+source: "claude-opus-5-5"
+template_version: "plan-1.0.0"
+task: AI-CLI-bzehj
+related_docs:
+  - docs/procedures/github-actions-status.md
+  - docs/plans/main-py-refactor-plan.md
+delegation_provenance:
+  version: 2
+  contributors: []
+---
+
+<!-- DOC-LINK CONVENTION: link other docs as PLAIN RELATIVE Markdown links with plain link text,
+     NO backticks. Never use the vscode://file scheme. -->
+
+# Selective testing for pull requests: a changed-file selection with a reason per test file
+
+## Founding Ask Coverage
+
+No verbatim founding record exists for this task. The maintainer's ask reached the planning
+session as a relayed paraphrase, recorded on AI-CLI-bzehj: "selective testing working as well as
+it can for every PR and every test suite". The issue's done-when:
+
+1. PRs run a changed-file selection with a proved reason per selected file.
+2. Unknown impact fails safe, never an all-tests fallback.
+3. The full suite runs on main, on a schedule, as the catch-all.
+4. Before and after counts and minutes are recorded.
+
+Coverage index (non-authoritative):
+
+| Clause | Coverage |
+|---|---|
+| "every PR" | D-1: every pull request runs the selection, on all three operating systems |
+| "every test suite" | D-1 (Linux, macOS and Windows pytest suites), T-05 (the four shell suites CI never runs today), D-5 (the local pre-push gate) |
+| "working as well as it can" | D-2 and D-4 (rules measured against 150 commits), D-9 (shard count follows the selection) |
+| done-when 1, a proved reason per file | D-2: every selected file carries at least one reason record with the evidence line |
+| done-when 2, fail safe | D-3: an unmapped path fails the plan and names the path and the table that declares it |
+| done-when 3, catch-all | D-6: full matrix on every push to main and daily |
+| done-when 4, before and after | [Baseline](#baseline), T-09 |
+
+No requirement in the ask is narrowed by this plan.
+
+**Status:** DRAFT
+
+**Created:** 2026-11-28
+
+**Task:** AI-CLI-bzehj
+
+<!-- FEEDBACK RULES (for AI agents):
+  1. Never edit, rewrite, or remove user-written feedback. It is permanent record.
+  2. When the user writes feedback: commit the doc immediately BEFORE responding or revising.
+  3. Each round is a --- bounded section.
+  4. Append AI response as > **AI Response Round N:** below user feedback.
+  5. Never overwrite prior rounds.
+  6. After each round, add a line item to the Approval Log.
+-->
+
+<!-- doc:region name="overview" kind="replaceable" -->
+
+## Table of Contents
+
+- [Overview](#overview)
+- [Baseline](#baseline)
+- [Existing behaviour this builds on](#existing-behaviour-this-builds-on)
+- [Static analysis of the suite](#static-analysis-of-the-suite)
+- [Decisions](#decisions)
+  - [D-1: The pull request tier](#d-1)
+  - [D-2: Selection rules](#d-2)
+  - [D-3: An unmapped path](#d-3)
+  - [D-4: main.py](#d-4)
+  - [D-5: Where the selector lives, and the local pre-push gate](#d-5)
+  - [D-6: The catch-all](#d-6)
+  - [D-7: Required check names](#d-7)
+  - [D-8: Coverage upload](#d-8)
+  - [D-9: Shard count](#d-9)
+- [Open Questions](#open-questions)
+- [Task Breakdown](#task-breakdown)
+- [Verification](#verification)
+- [Risks](#risks)
+- [Feedback Rounds](#feedback-rounds)
+- [Approval Log](#approval-log)
+
+## Overview
+
+Every pull request runs the whole suite on 15 hosted jobs, about 320 job-minutes per pushed
+commit, whatever it changed. A two-line edit to one Markdown file (run 46134777569 and its two
+siblings) cost 325 job-minutes. Windows is 71% of all minutes.
+
+This plan adds a selector, `scripts/select_tests.py`, that maps the paths a pull request changes
+to the test files that can observe them, and records why for each file. A pull request runs only
+those files, on Linux, macOS and Windows. A path the selector cannot map fails the run and names
+the path, so an unknown impact is never silently skipped and never silently widened to
+everything. Every push to `main`, and a daily schedule, still runs the full matrix as the
+catch-all. The three required checks keep their names and fail unless the plan succeeded and
+every selected shard passed.
+
+A replay of the last 150 commits on `main` through the proposed rules estimates the median pull
+request run at about 90 job-minutes instead of 320, and the mean at about 128. Those are
+estimates from static test counts; T-09 measures the real figure after the change is live.
+
+## Baseline
+
+Method: the 500 most recent workflow runs of the repository at 2026-11-28T13:05Z
+(`GET /repos/{owner}/{repo}/actions/runs`, five pages of 100), then for each of the 340 runs of
+`CI`, `CI (macOS)` and `CI (Windows)` the job list with every attempt
+(`GET /actions/runs/{id}/jobs?filter=all`). A job's minutes are `completed_at - started_at`;
+the runner OS comes from its labels. All 2,079 jobs ran on GitHub-hosted runners. The window
+is 2026-11-24T02:49Z to 2026-11-28T13:05Z, about 106 hours.
+
+| Measure | Linux | macOS | Windows | Total |
+|---|---|---|---|---|
+| Job-minutes in the window, all runs | 3,728 (10.4%) | 6,669 (18.5%) | 25,604 (71.1%) | 36,001 (37,149 rounded up per job) |
+| of which pull request runs (210 runs) | 2,301 | 4,129 | 15,570 | 22,000 (61%) |
+| of which push-to-main runs (130 runs) | 1,427 | 2,539 | 10,034 | 14,000 (39%) |
+| Median per pull request commit (37 complete, successful first attempts) | 35.7 | 59.9 | 226.6 | 319.2 |
+| Median per main commit (40 complete, successful first attempts) | 33.7 | 59.9 | 227.6 | 320.0 |
+
+Per job, median over successful jobs: `lint` 0.4 min, `test` 34.8 (pytest step 33.3),
+each macOS shard 30.3 (pytest 29.5), each Windows shard 18.6 (pytest 17.6), each aggregator
+0.1. Setup (checkout, uv, MSYS2, Dolt, sync) is about 1 minute of a Windows shard, so the
+Windows cost is test bodies, not overhead.
+
+The bodies are dominated by real-Dolt registry tests. Shard 6/12 of run 46147897503 ran 754
+items in 19 min 54 s; its slowest five calls took 308, 215, 150, 145 and 145 seconds, all in
+`tests/test_name_*.py` and `tests/test_migrate_to_name.py`.
+
+Sampled commit triples (`CI`, `CI (macOS)`, `CI (Windows)` run ids):
+
+| Event | Commit | Run ids | Linux / macOS / Windows minutes |
+|---|---|---|---|
+| push | `910098e3` | 46147897455, 46147897468, 46147897503 | 33.5 / 56.0 / 234.9 |
+| push | `898501a3` | 46143732052, 46143731936, 46143731906 | 37.8 / 64.2 / 217.2 |
+| push | `75fa8dbe` | 46137906874, 46137906880, 46137906937 | 37.7 / 58.3 / 226.3 |
+| pull request | `78c01410` | 46145072418, 46145072506, 46145072386 | 33.8 / 59.9 / 222.6 |
+| pull request | `d7530b47` (one doc, 4 lines) | 46134777569, 46134777583, 46134777573 | 39.7 / 61.3 / 224.0 |
+| pull request | `caabdb41` | 46131788176, 46131788210, 46131788145 | 30.2 / 51.8 / 226.9 |
+
+T-09 commits the measurement as a script so the after-figures use the same method.
+
+## Existing behaviour this builds on
+
+- Three workflows, one per OS, with the same triggers (`push` to `main`, `pull_request`,
+  `workflow_dispatch`) and per-PR cancel-in-progress. `ci.yml` holds `lint` and `test`;
+  `ci-macos.yml` holds `test-macos-shard` (2) and the `test-macos` aggregator;
+  `ci-windows.yml` holds `test-windows-shard` (12) and the `test-windows` aggregator.
+- Ruleset `main-protection` requires `lint`, `test`, `test-windows` and `test-macos`,
+  not strict (a pull request need not be up to date with `main`).
+- `pytest_ci_shard.py` assigns each test to a shard by CRC-32 of its node id, so shards are
+  disjoint and stable under `pytest-randomly`. It works unchanged on any subset.
+- Every `runs-on` follows the hosted-first fallback contract that
+  `tests/test_ci_runner_fallback_contract.py` pins; `scripts/run_local_ci.py` reads job steps
+  from the workflow files and `tests/test_run_local_ci.py` pins that. Both change in T-06.
+- The local pre-push stage runs a `test-gate` command that is installed outside this
+  repository and, for this repository, only collects the suite (`--collect-only`); no test
+  body runs before a push.
+- `pyproject.toml` sets `addopts = "-n auto -p pytest_memory_guard -p pytest_terminal_group"`.
+- The four shell suites under `tests/hooks/` (`test-commit-msg.sh`,
+  `test-corrupt-index-guard.sh`, `test-statusline-quota-cache.sh`,
+  `test-testgate-git-env-strip.sh`) are run by no workflow, no pytest file and no hook.
+
+## Static analysis of the suite
+
+Measured at `910098e3` with Python `ast` over the tree, without running pytest.
+
+- 334 test files (`tests/**/test_*.py`), 6 helper modules under `tests/`, 114 modules under
+  `src/ai_cli/`, about 6,050 `test*` functions before parametrisation.
+- `tests/conftest.py` (2,385 lines) imports 15 `ai_cli` modules, among them `ai_cli.main`.
+  45 fixtures, 38 of them autouse.
+- `src/ai_cli/main.py` (11,663 lines) imports 78 modules directly and 111 of the 114
+  transitively. The conftest's load closure is the same 111. Any selector that follows imports
+  transitively, or through the conftest, selects all 334 files.
+- Direct edges (an `import` anywhere in the file, or a mock target string such as
+  `"ai_cli.session.detect_repo_root"`): 144 test files reach `ai_cli.main` (128 import it, 68
+  patch it), 139 reach `ai_cli.config`, 98 `ai_cli.session`. The median module has 3 such test
+  files, the 90th percentile 24. 16 modules have none; all but two are reached through one other
+  module.
+- `main.py` holds 315 top-level definitions covering 10,324 lines and 107 other statements
+  covering 208 lines. 80 are click commands. `_do_session_launch` alone is 1,944 lines.
+- 48 test files reach no `ai_cli` module. They test scripts, workflows, hooks and repo-wide
+  invariants, and 31 test files enumerate a directory (`rglob`, `glob`, `os.walk` or
+  `git ls-files`), so no import edge names what they read.
+
+Replay: each of the last 150 first-parent commits on `main` (`a33bc8c4` to `910098e3`) through
+the rules of D-2 and D-4, using the test graph at `910098e3`.
+
+| Result | Value |
+|---|---|
+| Commits hitting a full trigger (D-2) | 22 of 150 (conftest 12, `pyproject.toml` 10, a CI workflow 8, `uv.lock` 2, a root pytest plugin 3; some overlap) |
+| Commits touching `main.py` | 53 |
+| Selected test files per commit | median 47.5, 75th percentile 145, 90th percentile 245 |
+| Commits selecting nothing | 4 |
+| Commits with a path no rule maps | 10, over 8 paths: 4 JSON fixtures under `tests/fixtures/`, 3 scripts with no tests, 1 config file |
+| Estimated job-minutes per pull request commit | median 89.8, 75th percentile 197, mean 127.8 (baseline 320) |
+
+The estimate scales each OS's measured body minutes by the selected share of static `test*`
+functions and adds about 1 minute of setup per Windows shard and 0.8 per macOS shard. Dolt
+tests are slower than the average test, so the share is a rough proxy. Two of the eight
+unmapped paths are covered by the fixture rule in D-2; the rest are seeded as declarations in T-02.
+
+## Decisions
+
+| Decision | Recommended (AI) | Chosen (maintainer) | Diverged? | Rationale |
+|---|---|---|---|---|
+| D-1 PR tier | (a) selected set on all three OSes | | | Only option applying the selection to every suite with meaningful checks |
+| D-2 selection rules | (a) one-hop evidence rules plus declared tables | | | Transitive closure selects all 334 files, measured |
+| D-3 unmapped path | (a) fail and name the path | | | The done-when |
+| D-4 main.py | (a) declared symbol hub | | | Median 32 of 144 files over 53 commits, measured |
+| D-5 selector location | (a) stdlib planner, pytest plugin, repo-owned pre-push hook | | | Shard counts must be known before shards start |
+| D-6 catch-all | (a) full on every push to main and daily, with a miss report | | | Attribution per merge |
+| D-7 required checks | (a) always-running aggregators with a tested verdict | | | A skipped required check passes |
+| D-8 coverage | (a) full runs only | | | A partial figure reads as a drop |
+| D-9 shard count | (a) file count, capped at today's | | | Worst case is today's layout |
+
+<a id="d-1"></a>
+
+#### D-1: The pull request tier: ✅ Resolved by Opus architect
+
+**Context.** Which OS jobs run on a pull request, and on what set. Windows is 71% of minutes.
+
+##### (a) The selected set on Linux, macOS and Windows
+
+**Pros:**
+
+- Meets the ask on every suite: each OS runs the changed-file selection.
+- Keeps per-OS coverage of the changed area on every PR, which is why `test-macos` and
+  `test-windows` exist (the workflows record defects only one OS showed).
+- Largest saving where the minutes are: estimated median Windows 54 job-minutes instead of 227.
+
+**Cons:**
+
+- A regression in a test the selection did not pick passes the PR on every OS and shows up only
+  on `main`.
+
+##### (b) The full suite on Linux, the selected set on macOS and Windows
+
+**Pros:**
+
+- Linux catches cross-module regressions before merge, for about 35 job-minutes.
+- Coverage numbers on PRs stay whole.
+
+**Cons:**
+
+- Narrows "every test suite": Linux would not run a selection.
+- Keeps 35 job-minutes and 34 minutes of wall time on every PR, including documentation PRs.
+
+##### (c) The selected set on Linux, nothing on macOS and Windows until `main`
+
+**Pros:**
+
+- Cheapest, about 10 job-minutes per PR.
+
+**Cons:**
+
+- Two required checks would pass on PRs without testing anything, which makes them meaningless.
+- OS-specific defects reach `main` first.
+
+##### (d) Full suite everywhere (today)
+
+**Pros:**
+
+- Nothing is missed before merge.
+
+**Cons:**
+
+- 320 job-minutes per PR commit regardless of the change; does not meet the ask.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus architect: (a) the selected set on Linux, macOS and Windows
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=architect -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-1; decision-topic=pr-tier; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=every pull request runs the changed-file selection on linux macos and windows; applicability=scope:ci; outcome-id=selected-all-os; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) is the only option that applies the selection to every suite and keeps every required
+check meaningful. Its Con, a miss outside the selection, is mitigated three ways: the rules in
+D-2 and D-4 select on direct evidence and fail when evidence is missing (D-3); the full matrix
+runs on every push to `main` and daily (D-6), so a miss is caught within one merge and named as
+a selection miss; and a maintainer who wants the full matrix on a branch dispatches the
+workflows by hand (`workflow_dispatch` runs full mode, and its checks report on that commit).
+
+---
+
+<a id="d-2"></a>
+
+#### D-2: Selection rules: ✅ Resolved by Opus architect
+
+**Context.** How a changed path becomes test files, each with a reason. The changed set of a
+pull request is `git diff --name-only --no-renames HEAD^1 HEAD` on the merge commit GitHub
+checks out (`refs/pull/N/merge`, fetch depth 2), so it is the pull request's effect on the
+current base, and the tests run on that merge result. Deleted paths are resolved against the
+base side, `HEAD^1`.
+
+##### (a) Direct-evidence rules, each with a named reason, and declared tables
+
+Every rule is static and one hop. A changed path `p` adds test files by:
+
+| Rule | Selects | Reason recorded |
+|---|---|---|
+| `changed-test` | `p` itself when it is a test file | the path |
+| `test-helper` | test files that import `p` when `p` is a helper module under `tests/` other than a conftest; a helper's own `ai_cli` imports count as edges of the tests importing it | the import line |
+| `import` | test files with an `import` of `p`'s module anywhere in the file (module level, function body, `try`) | file and line of the statement |
+| `patch-target` | test files containing a string literal that resolves to `p`'s module, such as `patch("ai_cli.session.x")` | file and line of the literal |
+| `nearest-importer` | for a module no test reaches directly, the tests of the modules importing it, climbing until one has tests; the climb stops at a symbol hub (D-4), where it continues as symbols | the chain, for example `session_migrate_tasks <- session_migrate` |
+| `path-literal` | test files containing `p`'s repository-relative path with no path character on either side | file and line |
+| `joined-path` | test files whose AST builds a path from string constants with `/` (`REPO / ".github" / "workflows"`) that equals `p` or a directory above it | file, line and the joined path |
+| `name-convention` | `test_<stem>.py` and `test_<stem>_*.py` for a non-test `p` | the stem |
+| `fixture-name` | for `p` under `tests/fixtures/`, test files containing its file name as a string | file and line |
+| `scanner` | each `[[scanners]]` row of `config/test-selection.toml` whose `paths` globs match `p` | the row and glob |
+| `symbol` and `command-name` | D-4, for a symbol hub, and for a module `tests/conftest.py` imports | D-4 |
+
+Two declared tables complete the picture:
+
+- `full_triggers`: a path that changes how every test runs, so the plan is full mode with
+  that path as the reason: `tests/conftest.py`, `pytest_*.py`, `uv.lock`, `.python-version`,
+  the three CI workflows, the selector and its config. `pyproject.toml` is full only when the
+  diff touches a table other than `[tool.ruff*]`, `[tool.pyright]` or `[project.urls]`
+  (compared with `tomllib` on both sides); lint covers those three.
+- `no_test`: globs with a stated reason that select nothing, such as `docs/**`,
+  `changelog.d/*`, `.beads/**`, `assets/**`, `*.md` outside the paths a test reads. A
+  `no_test` path that another rule maps still selects those tests: the rules run first, and
+  `no_test` only answers "nothing else applies".
+
+A scanner row is any test that walks a directory and asserts over what it finds. T-03 adds an
+inventory test that fails when a test enumerates a directory and has no row, so the table cannot
+drift from the suite.
+
+**Pros:**
+
+- Each selected file has evidence a reader can check: a line in the test, a row in the config.
+- One hop keeps `main.py` and the conftest from pulling in everything.
+- The tables are config read at plan time, so declaring a path is a one-line change with its
+  reason beside it.
+
+**Cons:**
+
+- A test that reaches a changed module only through another module (two hops) is not selected.
+- Dynamic imports and paths built from variables are invisible.
+
+##### (b) Transitive import closure
+
+**Pros:**
+
+- Sound for imports.
+
+**Cons:**
+
+- Measured: every test file's closure reaches 111 of 114 modules, so it selects all 334 files
+  for any source change. It saves nothing.
+
+##### (c) Coverage-based selection (record which lines each test runs on `main`, select by changed lines)
+
+**Pros:**
+
+- Finds two-hop and dynamic dependencies, the Cons of (a).
+
+**Cons:**
+
+- Needs a per-test coverage map per OS, regenerated on `main` and stored as an artifact; the map
+  goes stale between runs and is missing for new tests.
+- Per-test coverage slows the full run, which already sits near its time caps.
+- A reason is "this line ran", which no reader can check against the source.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus architect: (a) direct-evidence rules with declared tables
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=architect -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-2; decision-topic=selection-rules; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a changed path selects test files by one-hop static evidence rules plus declared full-trigger no-test and scanner tables; applicability=scope:ci; outcome-id=direct-evidence-rules; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(b) saves nothing here, measured, and (c) costs a stored per-OS map and unreadable reasons.
+(a)'s Con, the two-hop miss, is mitigated by `nearest-importer` for modules with no direct
+tests, by `test-helper` edges, by the catch-all in D-6, which classifies every red test on
+`main` as selected or missed so a rule gap is found by name, and by the inventory test that
+keeps the scanner table complete. Dynamic paths are covered by the scanner rows.
+
+---
+
+<a id="d-3"></a>
+
+#### D-3: An unmapped path: ✅ Resolved by Opus architect
+
+**Context.** A changed path that no rule maps and no table declares. The done-when forbids an
+all-tests fallback.
+
+##### (a) The plan fails and names the path and where to declare it
+
+The plan job exits non-zero, its summary lists each unmapped path, and the message names the two
+remedies: add a test that reads it, or add it to `no_test` or a `[[map]]` row in
+`config/test-selection.toml` with a reason. All three required checks fail with that message
+(D-7). The same check runs in the local pre-push gate (D-5), so the author usually sees it
+before CI.
+
+**Pros:**
+
+- Meets the done-when: unknown impact is never run as everything and never skipped.
+- The declaration lands in the same PR, reviewed with the change.
+
+**Cons:**
+
+- A PR adding a new kind of file fails until the declaration is added.
+
+##### (b) Run the full suite for that PR
+
+**Pros:**
+
+- Never blocks.
+
+**Cons:**
+
+- The fallback the done-when rules out; the gap never gets declared.
+
+##### (c) Select nothing and warn
+
+**Cons:**
+
+- Silent miss.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus architect: (a) fail the plan, naming the path and the declaration
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=architect -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-3; decision-topic=unmapped-path; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=an unmapped changed path fails the plan and names the path and the declaration table; applicability=scope:ci; outcome-id=fail-and-name; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) is the done-when. Its Con is mitigated by T-03's tree-wide test, which plans every tracked
+path as if changed and fails if any is unmapped, so the shipped config has no gap. Only a path
+new to the repository can fail a PR, and the message names the exact line to add. In the
+replay, 10 of 150 commits had such a path; all eight paths are declared or mapped in T-02.
+
+---
+
+<a id="d-4"></a>
+
+#### D-4: main.py: ✅ Resolved by Opus architect
+
+**Context.** 144 of 334 test files reach `main.py` directly, and it changed in 53 of the last
+150 commits. Treating it as one unit selects 144 files every time.
+
+##### (a) A declared symbol hub: select by the top-level definitions the diff touches
+
+`config/test-selection.toml` declares `symbol_hubs = ["src/ai_cli/main.py"]`. For a hub, the
+selector parses both sides and maps each changed, non-blank, non-comment line to the top-level
+statement holding it:
+
+- A changed `def` or `class` `X` selects hub-importing test files that name `X` (`main.X`,
+  `from ai_cli.main import X`, `"ai_cli.main.X"`), with reason `symbol X changed (lines a-b)`.
+- A changed click command also selects tests passing its command name as a string
+  (`"retire-session"`), with reason `command retire-session changed`. Measured: 77 of 80 commands
+  have such a test.
+- A changed import or assignment at module level counts as a change to the names it binds; it
+  selects tests naming them and tests naming the definitions that use them.
+- A changed definition no test names selects the tests naming its direct callers inside the hub,
+  one hop. If that is still empty, the plan fails as in D-3, naming the symbol: a definition
+  with no test reaching it is unknown impact.
+- Any other module-level statement (an `if`, a call) selects every test file importing the
+  hub, with reason `module-level statement changed at line n`.
+
+The same symbol mapping applies to every module `tests/conftest.py` imports: a change to a
+name the conftest uses (`from ai_cli.main import _REMOTE_SHELL_PROBE_CMD`, a `patch` target in a
+fixture) is a full trigger; a change elsewhere in that module is mapped normally.
+
+**Pros:**
+
+- Measured over the 53 commits: median 32 test files instead of 144.
+- The reason names the changed symbol and its lines.
+- Works on today's file; no refactor is needed first.
+
+**Cons:**
+
+- A test exercising a changed private helper through a public command, without naming the
+  helper, is not selected unless the helper has no naming test at all.
+- Name matching is textual, so a test that names a same-named symbol from another module is
+  selected without need.
+
+##### (b) A declared hub selected as a whole, capped
+
+**Pros:**
+
+- Simple; no symbol analysis.
+
+**Cons:**
+
+- 144 files on every `main.py` change. A cap that drops files above it is a silent miss, which
+  D-3 forbids.
+
+##### (c) Split main.py first
+
+**Pros:**
+
+- Smaller modules give the import rule real precision without symbol analysis.
+
+**Cons:**
+
+- An 11,663-line refactor touching most of the suite's patch targets, done once before and
+  regrown since; it blocks this work on a much larger change.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus architect: (a) a declared symbol hub with per-symbol reasons
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=architect -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-4; decision-topic=main-py-hub; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=main.py is a declared symbol hub selected by changed top-level definitions command names and bound names; applicability=scope:ci; outcome-id=symbol-hub; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) cuts `main.py` selections by three quarters, measured, and keeps a checkable reason. A
+full caller closure was measured and rejected: `_dispatch_internal` and `_do_session_launch`
+call so much that one closure reached all 144 files in 21 of 53 commits. The Con, a helper
+reached only through a caller, is mitigated by the one-hop caller step for any helper no test
+names, by failing when even that is empty, and by the catch-all's miss classification (D-6),
+which turns each real miss into a named rule change. A future split of `main.py` makes the hub
+smaller and needs no change here.
+
+##### Amendment: deleted definitions and a bounded caller walk
+
+> **Decision:** ✅ Resolved by Opus driver (2026-11-28): map an unreferenced deleted definition, and replace the one-hop caller step with a walk to the first tested ancestor, capped at 3 calls
+<!-- decision-record: chosen-option=(a)-amended; ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=driver -->
+
+Evidence. The built planner was replayed over the 149 first-parent commits
+`a33bc8c4..910098e3`. Under (a) as first written, 13 of them failed the plan on a `main.py`
+symbol with no naming test and no named direct caller. The failures fell into three groups:
+
+- Deleted definitions, such as nine functions removed together in `927bd28b`.
+- Type-only imports such as `Mapping` and `MutableMapping`.
+- Helpers whose only caller is itself named by no test: `_restart_launch_target` is called
+  only by `_restart_cli`.
+
+The plan's static replay counted only unmapped paths, so none of these 13 appeared in it.
+
+Two changes:
+
+- A definition deleted from a hub that no file under `[symbols] reference_roots` (`src`,
+  `tests`) names at the head is mapped with a `deleted-unreferenced` record and selects
+  nothing. Nothing can still call it, so nothing is left to run. A deleted definition that is
+  still named there fails the plan, naming the symbol and the line that names it, because that
+  is a real break.
+- The one-hop caller step becomes a breadth-first walk up the definitions inside the hub that
+  call the changed one. Each branch stops at the first definition a test names, or the first
+  click command whose name a test passes. The walk is capped at `[symbols] caller_depth` calls
+  (3), and each selected test carries the chain as its reason, for example
+  `deep_helper <- middle <- tested_top`. With no tested ancestor inside the cap, the plan fails
+  naming the symbol, as before.
+
+This differs from the caller closure rejected above. That closure reached all 144 importing
+files because it never stopped. This walk ends each branch at its first tested ancestor and
+never goes past the cap.
+
+Type-only import changes still go through the bound-name rule, which has no caller walk.
+
+Replay under the amendment, over the same 149 commits, with the planner and config at the
+amending commit:
+
+| Measure | First version | Amended |
+|---|---|---|
+| Commits planning `selected` | 114 | 117 |
+| Commits planning `full` | 22 | 27 |
+| Commits failing the plan | 13 | 5 |
+| Selected files per `selected` commit: median | 51 | 52 |
+| 75th percentile | 93 | 80.5 |
+| 90th percentile | 178.5 | 178.2 |
+
+The percentiles are Python's `statistics.quantiles` (exclusive method), which interpolates
+between ranks. The first-version run did not yet have `[tree] conftest`, so the conftest-name
+full trigger accounts for some of the move from failed to full.
+
+Of the 13 earlier failures, 8 now pass. Seven plan `selected`; `39f59c40` plans `full`. The
+other 5 still fail:
+
+| Commit | Symbols | Kind |
+|---|---|---|
+| `548f0a32` | `MutableMapping` | type-only import: a new name used only in an annotation of a helper no test reaches |
+| `344529d4` | `Mapping` | type-only import, as above |
+| `927bd28b` | `WORKTREE_DIR`, `get_session_map`, `get_session_map_path`, `save_session_map` and five gemini helpers | deleted: names removed from `main.py`'s import lists when the code moved to other modules. They are import bindings, not definitions, so `deleted-unreferenced` does not cover them |
+| `6fbb4d95` | `_cmd_quota_watch_start`, `_cmd_quota_watch_status`, `_cmd_quota_watch_stop` | deleted: removed import bindings, as above |
+| `943c812c` | `_POSIX_SIGNAL_NAMES`, `_TRANSIENT_KILL_SIGNALS` | untested helper: new module constants whose only users are helpers no test names within 3 calls |
+
+##### Amendment: removed and annotation-only imports in a hub
+
+> **Decision:** ✅ Resolved by Opus driver (2026-11-28): map a name removed from a hub's imports when nothing names it through the hub, and map an import used only in annotations; keep failing a symbol that still reaches no test
+<!-- decision-record: chosen-option=(a)-amended; ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=driver -->
+
+Three rules settle the five remaining replay failures.
+
+- Removed import names. A name removed from a hub's import statements maps with a
+  `deleted-unreferenced` record and selects nothing, when nothing at the head names it through
+  the hub. This is the deleted-definition rule applied to import bindings: one still named
+  fails the plan, naming the line, because that is a real break.
+- Annotation-only imports. An import binding in a hub maps with an `annotation-only` record
+  and selects nothing when every use of it at the head is inside an annotation: a parameter,
+  return or variable annotation, a string annotation, or a `TYPE_CHECKING` block. The lint job's
+  pyright checks annotations, and tests do not. An import also used at runtime goes through the
+  bound-name rule as before.
+- Symbols that still reach no test, such as `943c812c`'s new constants, keep failing the plan.
+  That is the fail-safe working. The failure message names both remedies: a test that reaches
+  the symbol, or a declaration. A `[[map]]` row may now list the symbol under `symbols`, naming
+  the tests that cover it, and the listed symbol then maps to those tests instead of failing.
+  Such a row must carry a non-empty `reason`, which the selection record shows. The loader
+  refuses a row without one, naming the row.
+
+"Names it through the hub" is scoped to references that can break: the hub's own head text, an
+attribute or dotted reference such as `main.name` or `ai_cli.main.name`, or an import of the
+name from the hub, in a file under `[symbols] reference_roots`. A same-named symbol defined in
+another module is not a reference to the hub's. In `927bd28b` the removed names moved to other
+modules and are still defined there, so without this scope they could not be mapped.
+Deleted definitions use the same check.
+
+Expected effect on the replay: four of the five resolve. `927bd28b` and `6fbb4d95` become
+removed import names that nothing names through the hub. `548f0a32` and `344529d4` become
+annotation-only imports. That leaves `943c812c`, which keeps failing as intended. The effect is
+to be re-measured alongside the 14-file test run.
+
+---
+
+<a id="d-5"></a>
+
+#### D-5: Where the selector lives, and the local pre-push gate: ✅ Resolved by Opus architect
+
+**Context.** CI and the local gate must select the same way.
+
+##### (a) A standard-library script that plans, plus a thin pytest plugin that consumes the plan
+
+- `scripts/select_tests.py plan` reads git and the tree, and writes a JSON plan: mode
+  (`selected`, `full` or `failed`), base and head, every changed path with its rule, every
+  selected file with its reasons, unmapped paths, and a shard count per OS. It also prints a
+  Markdown table for the job summary. It imports only the standard library (`ast`, `tomllib`,
+  `subprocess`), so the plan job needs no `uv sync` and runs on the 3.11 floor.
+- `pytest_select_plan.py`, a root-level plugin like `pytest_ci_shard.py`, adds
+  `--select-plan PATH`. It skips collection of unselected test files, refuses to start on a
+  `failed` plan, and fails the run when a selected file collects no items. It composes with
+  `--ci-shard`.
+- The local gate is a pre-push hook in `.pre-commit-config.yaml`, `selected-tests`, running
+  `select_tests.py run --base origin/main --to <pushed ref>`: plan, then pytest with the plugin.
+  It runs bodies only when the pushed ref is `HEAD` and the tree is clean; otherwise it runs
+  nothing and says why, since CI tests the pushed commit. Tier 1 is `changed-test` and
+  `test-helper` files and always runs; tier 2 runs within a wall-clock budget (default 600 s,
+  config), and the report says which files ran and which were left to CI. An unmapped path
+  fails the push. A machine that serialises test runs sets `SELECT_TESTS_WRAPPER` to a command
+  prefix, the same contract `CI_TEST_WRAPPER` gives CI.
+
+**Pros:**
+
+- One planner for CI and local, testable at its command line.
+- The plugin keeps unselected files out of collection.
+- The plan JSON is the artifact the catch-all compares against.
+
+**Cons:**
+
+- Two files to keep in step: the plan schema is their contract.
+- A pre-push hook now runs test bodies, which costs time on every push.
+
+##### (b) A pytest plugin only (`--select-changed`)
+
+**Pros:**
+
+- One file.
+
+**Cons:**
+
+- Needs the full dev environment just to plan, so a plan job pays a full sync before it can
+  even decide to skip an OS.
+- Shard counts must be known before the shard jobs exist, which pytest cannot provide.
+
+##### (c) A script only, passing file paths on the pytest command line
+
+**Pros:**
+
+- No plugin.
+
+**Cons:**
+
+- No check that a selected file collected anything; a renamed file silently runs nothing.
+- Windows command-line length limits a large selection.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus architect: (a) a standard-library planner, a thin pytest plugin, and a repo-owned pre-push hook
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=architect -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-5; decision-topic=selector-location; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a stdlib script plans the selection and a pytest plugin consumes the plan in ci and in a repo-owned pre-push hook; applicability=scope:ci-and-local-gate; outcome-id=script-plus-plugin; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) is the only option that can size the shard matrix before shards start. The schema Con is
+mitigated by a schema version field the plugin checks and by plugin tests that read plans the
+planner wrote. The push-time Con is mitigated by the tier split and budget: the measured median
+Linux selection is about 9 job-minutes on a 4-core runner, and tier 2 stops at the budget with
+an honest report. The externally installed `test-gate` collection pass is left as it is.
+
+##### Amendment: the local hook ships at the manual stage
+
+> **Decision:** ✅ Resolved by Opus driver (2026-11-28): ship the `selected-tests` hook at pre-commit's `manual` stage until the machines that serialise test runs have `SELECT_TESTS_WRAPPER` installed
+<!-- decision-record: chosen-option=(a)-amended; ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=driver -->
+
+The hook runs test bodies. The machines that work on this repository serialise test runs behind
+a host-wide lock, and none of them has a `SELECT_TESTS_WRAPPER` installed yet. At the pre-push
+stage, every push from every worktree would therefore run pytest outside that lock.
+
+So the hook ships at the `manual` stage, and runs only when invoked:
+`pre-commit run --hook-stage manual selected-tests`. It plans and judges exactly as described
+above. The host-side wrapper is filed as a follow-up. Once that wrapper is live on those
+machines, a one-line change moves the hook to the `pre-push` stage, and the test pinning the
+stage moves with it.
+
+Until then, a pull request's selection is first checked in CI. An unmapped path still fails
+the plan job there, naming the path.
+
+---
+
+<a id="d-6"></a>
+
+#### D-6: The catch-all: ✅ Resolved by Opus architect
+
+**Context.** The full matrix must still run on `main`. What triggers it and what a red result
+does.
+
+##### (a) Full matrix on every push to `main` and daily at 03:17 UTC; a red run reports the miss
+
+- `push` to `main`, `schedule` and `workflow_dispatch` run full mode: the plan job emits
+  `full` without reading a diff, every shard runs the whole suite, and shard counts are today's
+  (1, 2, 12).
+- Every shard writes JUnit XML as an artifact. When a full run on `main` fails, the aggregator
+  runs `select_tests.py miss-report`: it re-plans the pushed commit's own diff (`HEAD^1..HEAD`,
+  the squash-merged PR) and classifies each failing test file as `selected on the PR` (a real
+  failure the PR's run should have shown: a flake or an environment difference) or
+  `not selected` (a selection miss, naming the changed paths and the rule that would have
+  caught it). The report goes in the job summary. A scheduled run that fails with no change
+  since the last green run reports `environment drift`.
+- A red catch-all changes nothing about PR runs. GitHub notifies the merging author of a
+  failed push run and the schedule's author of a failed scheduled run. The fix is a normal PR:
+  the failing test fixed, and for a selection miss, the rule or table row added with a test.
+
+**Pros:**
+
+- A red result names the merge that caused it, since every merge is tested.
+- The daily run catches runner-image and dependency drift on an unchanged tree.
+- Misses become named rule changes instead of a vague loss of trust.
+
+**Cons:**
+
+- The catch-all keeps about 320 job-minutes per merge; the saving is on PRs only.
+- A miss is found after merge.
+
+##### (b) Full matrix on the schedule only; selected runs on push
+
+**Pros:**
+
+- Cuts push minutes too, about 14,000 in the measured window.
+
+**Cons:**
+
+- A red scheduled run covers many merges and names none.
+- Weakens "the full suite runs on main".
+
+##### (c) Also open a GitHub issue on every red catch-all
+
+**Pros:**
+
+- A red run is harder to ignore.
+
+**Cons:**
+
+- Needs an `issues: write` token in a public repository's workflow, and duplicates GitHub's own
+  failure notification.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus architect: (a) full matrix on every push to main and daily, with a miss report
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=architect -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-6; decision-topic=catch-all; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=the full matrix runs on every push to main and daily and a red run classifies each failing test as selected or missed; applicability=scope:ci; outcome-id=push-and-daily-full; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) is the done-when's catch-all with attribution per merge. The first Con is the cost of the
+catch-all the ask requires; it is not mitigated away, and T-09 reports PR and push minutes
+separately so the saving is not overstated. The second Con is the accepted trade of D-1,
+mitigated by the miss report, which turns each miss into a rule change, and by the daily run.
+
+---
+
+<a id="d-7"></a>
+
+#### D-7: Required check names: ✅ Resolved by Opus architect
+
+**Context.** `lint`, `test`, `test-macos` and `test-windows` are required. A skipped required
+job counts as passing, so a check that skips when nothing is selected would also pass when the
+plan itself broke.
+
+##### (a) Every required test check is an aggregator that always runs and judges the plan and the shards
+
+- Each workflow gains a `plan` job (Linux, standard library, fetch depth 2, about 15 s) that
+  writes the plan artifact and outputs `mode`, `shard_count` and `shards` for its OS.
+- `ci.yml`'s current `test` job becomes `test-linux-shard` with name
+  `test (shard i/n)`, and a new `test` aggregator takes the required name, like the other two.
+- Shard jobs run with `if: needs.plan.outputs.shard_count != '0'` and a matrix of
+  `fromJSON(needs.plan.outputs.shards)`.
+- Each aggregator has `if: always()`, `needs: [plan, <shards>]`, and runs
+  `select_tests.py verdict`. It passes only when the plan succeeded and either every shard
+  succeeded or the plan selected zero files for that OS. It fails when the plan failed or was
+  cancelled, or when shards were skipped with a non-zero selection. It writes the plan table
+  (each selected file and its reasons) to the job summary. A docs-only PR is not a zero
+  selection: `tests/test_public_repo_hygiene.py` scans `docs/**` and
+  `tests/test_wiki_build.py` builds the wiki from `docs/**/*.md`, so the table lists those
+  two files, each with its `scanner` reason and the config row that matched. A plan that
+  selects nothing for any reason reads "0 of 334 test files selected", followed by each
+  changed path and its declared reason, such as "`.mailmap` is `no_test` (editor, blame,
+  secret-scan and lint settings that no test reads)".
+- `lint` stays as it is, plus a whole-suite `pytest --collect-only -n 0` step, so every test
+  module still imports on every PR even when its body is not selected.
+
+**Pros:**
+
+- The four names keep reporting on every PR, and a green check always means a plan ran and
+  everything it selected passed.
+- The verdict logic is a tested command, not a shell expression in YAML.
+
+**Cons:**
+
+- A fourth job per workflow (the plan) and one more aggregator (`test`), each a few seconds of
+  hosted Linux time.
+
+##### (b) Skip the shard jobs and let GitHub's skipped-means-passed satisfy the checks
+
+**Cons:**
+
+- A broken plan job would also skip the shards and pass every check.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus architect: (a) always-running aggregators that judge plan and shards
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=architect -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-7; decision-topic=required-checks; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=each required test check is an always-running aggregator that passes only on a successful plan and passing or zero-selected shards; applicability=scope:ci; outcome-id=aggregator-verdict; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) keeps the checks meaningful when nothing is selected. Its cost, under a minute of Linux time
+per PR across the new jobs, is small against the saving. The plan and aggregator jobs follow the
+hosted-first fallback contract with their workflow's OS key, as the existing aggregators do.
+
+---
+
+<a id="d-8"></a>
+
+#### D-8: Coverage upload: ✅ Resolved by Opus architect
+
+**Context.** `test` uploads `coverage.xml` to Codecov. A selected run measures only part of the
+suite, so its coverage would read as a large drop.
+
+##### (a) Upload coverage only from full runs
+
+**Pros:**
+
+- Every uploaded figure is a whole-suite figure.
+
+**Cons:**
+
+- PRs get no coverage figure.
+
+##### (b) Upload from selected runs with Codecov carry-forward flags
+
+**Pros:**
+
+- PRs keep a per-file figure.
+
+**Cons:**
+
+- Needs a Codecov configuration this repository does not have, and the figure mixes files
+  measured now with files carried from `main`.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus architect: (a) coverage from full runs only
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=medium; ai-profile=architect -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-8; decision-topic=coverage-upload; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=coverage is collected and uploaded only from full-mode runs; applicability=scope:ci; outcome-id=full-runs-only; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+No required check reads coverage, so (a) changes no gate. Its Con is mitigated by the catch-all:
+every merge uploads a whole-suite figure on `main` within one run of the PR landing.
+
+---
+
+<a id="d-9"></a>
+
+#### D-9: Shard count: ✅ Resolved by Opus architect
+
+**Context.** A Windows shard costs about a minute before its first test. Twelve shards for three
+selected files would spend 12 minutes on setup.
+
+##### (a) Shards from the selected file count, capped at today's count
+
+`shards = clamp(ceil(selected_files / files_per_shard), 1, max_shards)` per OS, from config:
+Windows 28 files per shard (334 / 12), up to 12; macOS 167, up to 2; Linux 334, 1. Zero files,
+zero shards.
+
+**Pros:**
+
+- Simple and deterministic; the worst case is today's layout.
+
+**Cons:**
+
+- File count is a rough proxy for time: the Dolt-backed files are many times slower than the
+  median file.
+
+##### (b) Shards from measured per-file durations stored from `main`
+
+**Pros:**
+
+- Balances wall time well.
+
+**Cons:**
+
+- A stored artifact per OS, stale and missing for new files.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus architect: (a) shards from the selected file count, capped at today's count
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=medium; ai-profile=architect -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-9; decision-topic=shard-count; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=shard count per os is the selected file count divided by a configured files-per-shard capped at the current shard count; applicability=scope:ci; outcome-id=file-count-shards; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+The proxy Con is mitigated by the cap, which bounds the worst case to today's wall time, and by
+the existing `--durations=15` output, which T-09 reads to retune `files_per_shard` from
+measurement. The node-id hash spreads one slow file's tests across shards.
+
+## Open Questions
+
+None. Every decision above is resolved; points for the maintainer's post-build review are in
+[Risks](#risks).
+
+<!-- /doc:region name="overview" -->
+
+<!-- doc:region name="decisions" kind="replaceable" -->
+
+<!-- Decisions are recorded in the overview region above. -->
+
+<!-- /doc:region name="decisions" -->
+
+<!-- doc:region name="task_breakdown" kind="replaceable" -->
+
+## Task Breakdown
+
+Each task is one atomic commit with its tests, landed by PR in this order. Tests follow
+`test_{given}_{when}_{then}` and drive the real entry point: the planner through its command
+line against a temporary git repository holding a small `src/` and `tests/` tree, the plugin
+through pytest's `pytester`, workflows by parsing the YAML that ships. No test exercises a
+private helper directly.
+
+### T-01: The planner and its config
+
+`scripts/select_tests.py` with `plan`, and `config/test-selection.toml` holding
+`full_triggers`, `no_test`, `[[scanners]]`, `[[map]]`, `symbol_hubs` and the shard settings.
+Rules of D-2 except the symbol rules; modes `full` for `push`, `schedule` and
+`workflow_dispatch`, `selected` for `pull_request`; the D-3 failure.
+
+- AC-1.1: every selected file in the JSON plan has at least one reason with rule, changed path
+  and evidence (file and line, or table row).
+- AC-1.2: an unmapped path exits 1, and its message names the path and both remedies.
+- AC-1.3: the planner imports only the standard library and runs on Python 3.11.
+
+Tests (`tests/test_select_tests_plan.py`):
+
+- `test_given_a_changed_test_file_when_planned_then_it_is_selected_with_the_changed_test_reason`
+- `test_given_a_changed_module_when_planned_then_each_importing_test_is_selected_with_its_import_line`
+- `test_given_an_import_inside_a_test_function_when_its_module_changes_then_the_test_is_selected`
+- `test_given_a_patch_target_string_when_its_module_changes_then_the_test_is_selected`
+- `test_given_a_module_no_test_imports_when_planned_then_tests_of_its_nearest_importer_are_selected_with_the_chain`
+- `test_given_a_changed_test_helper_when_planned_then_tests_importing_it_are_selected`
+- `test_given_a_path_joined_with_slash_operators_when_its_file_changes_then_the_reading_test_is_selected`
+- `test_given_a_changed_fixture_file_when_planned_then_tests_naming_it_are_selected`
+- `test_given_a_changed_path_matching_a_scanner_row_when_planned_then_the_scanner_test_is_selected`
+- `test_given_an_undeclared_unmapped_path_when_planned_then_it_exits_one_naming_the_path_and_the_remedy`
+- `test_given_only_no_test_paths_when_planned_then_zero_files_are_selected_with_each_declared_reason`
+- `test_given_a_full_trigger_path_when_planned_then_mode_is_full_with_that_path_as_reason`
+- `test_given_a_pyproject_change_only_in_tool_ruff_when_planned_then_it_is_not_a_full_trigger`
+- `test_given_a_deleted_module_when_planned_then_tests_importing_it_at_the_base_are_selected`
+- `test_given_a_push_event_when_planned_then_mode_is_full_without_reading_a_diff`
+- `test_given_a_selection_when_planned_then_the_shard_count_follows_files_per_shard_and_the_cap`
+- `test_given_the_planner_source_when_its_imports_are_read_then_each_is_in_the_standard_library`
+  (AC-1.3)
+
+Built beyond the list above, accepted by the driver on 2026-11-28:
+
+- A `deleted-test` record. A deleted test file selects nothing, where it would otherwise be
+  reported as unmapped.
+- A `lint-only` record. A `pyproject.toml` change confined to the lint tables selects nothing
+  beyond what other rules map, and the record says which tables those are.
+- Two config tables. `[tree]` holds the test-file, helper, import-root and fixture globs and
+  the root conftest path. `[[lint_only_tables]]` holds the tables a lint-only change may touch.
+
+### T-02: Symbol hubs and conftest-used names
+
+D-4 in the planner, and the seed declarations for the eight paths the replay left unmapped.
+
+- AC-2.1: a changed definition in a hub selects only tests naming it or its command name, each
+  with the symbol and line range as reason.
+- AC-2.2: a changed definition with no naming test and no tested ancestor within
+  `[symbols] caller_depth` calls fails the plan, naming the symbol. This was "no tested caller"
+  before the D-4 amendment.
+- AC-2.3: a change to a name `tests/conftest.py` imports or patches is a full trigger.
+- AC-2.4 (D-4 amendment): a deleted definition that no file under `[symbols] reference_roots`
+  names at the head maps as `deleted-unreferenced` and selects nothing. One still named there
+  fails the plan, naming the symbol and the line that names it.
+
+Tests (`tests/test_select_tests_symbols.py`):
+
+- `test_given_a_changed_function_in_a_symbol_hub_when_planned_then_only_tests_naming_it_are_selected`
+- `test_given_a_changed_click_command_when_planned_then_tests_passing_its_command_name_are_selected`
+- `test_given_a_changed_module_constant_when_planned_then_tests_naming_its_users_are_selected`
+- `test_given_a_changed_def_no_test_names_when_planned_then_tests_naming_its_callers_are_selected`
+- `test_given_a_changed_def_with_no_tested_caller_when_planned_then_it_fails_naming_the_symbol`
+- `test_given_a_module_level_if_statement_change_in_a_hub_when_planned_then_every_hub_importer_is_selected`
+- `test_given_a_name_the_root_conftest_imports_when_it_changes_then_mode_is_full`
+- `test_given_a_comment_only_change_in_a_hub_when_planned_then_nothing_is_selected_for_it`
+- `test_given_a_deleted_def_nothing_names_when_planned_then_it_maps_with_a_deleted_unreferenced_reason`
+- `test_given_a_deleted_def_still_named_at_head_when_planned_then_it_fails_naming_the_symbol`
+- `test_given_an_untested_helper_whose_caller_is_untested_when_planned_then_tests_of_the_first_tested_ancestor_are_selected_with_the_chain`
+- `test_given_no_tested_ancestor_within_the_depth_cap_when_planned_then_it_fails_naming_the_symbol`
+
+The `[symbols]` table holds `caller_depth` (3) and `reference_roots` (`src`, `tests`) for the
+D-4 amendment.
+
+### T-03: Tree-wide invariants on the real repository
+
+Static tests over this repository's own tree; no subprocess beyond git.
+
+- AC-3.1: planning every tracked path as if changed leaves none unmapped.
+- AC-3.2: every test file that enumerates a directory has a scanner row.
+- AC-3.3: planning the whole tree finishes in under 10 seconds on a CI runner (measured and
+  recorded in the test's failure message).
+
+Tests (`tests/test_select_tests_repo_inventory.py`):
+
+- `test_given_every_tracked_path_when_planned_as_changed_then_none_is_unmapped`
+- `test_given_every_test_that_walks_a_directory_when_inventoried_then_each_has_a_scanner_row`
+- `test_given_the_whole_tree_when_planned_then_it_finishes_within_the_time_bound`
+
+Built beyond the list above, accepted by the driver on 2026-11-28: `plan -a/--all-tracked`
+plans every tracked path at the head as if it changed. The tests above call it in process.
+There is no diff in that mode, so a symbol hub is planned as wholly changed and selects every
+test file importing it.
+
+### T-04: The pytest plugin
+
+`pytest_select_plan.py` with `--select-plan`. Like `--ci-shard`, it is a pytest option that
+CI and the hook pass machine to machine, not an `ai` command option. Every option of
+`scripts/select_tests.py` has a short and a long form (`-b/--base`, `-t/--to`, `-o/--os`).
+
+- AC-4.1: only selected files are collected; a selected file with no items fails the run.
+- AC-4.2: a `failed` plan or a schema version mismatch stops the run before collection.
+
+Tests (`tests/test_pytest_select_plan.py`, using `pytester`):
+
+- `test_given_a_plan_when_pytest_runs_then_only_selected_files_are_collected`
+- `test_given_a_selected_file_that_collects_nothing_when_pytest_runs_then_the_run_fails_naming_it`
+- `test_given_a_failed_plan_when_pytest_runs_then_it_stops_with_a_usage_error`
+- `test_given_a_plan_of_another_schema_version_when_pytest_runs_then_it_stops_naming_both_versions`
+- `test_given_a_plan_and_two_shards_when_pytest_runs_then_the_shards_partition_the_selected_items`
+
+### T-05: Run the shell suites
+
+The `tests/hooks/test-*.sh` suites get one pytest entry point, so CI and the selector reach
+them (`changed-test` for the `.sh` file maps to the runner through a scanner row).
+
+Three shell suites remain, not the four counted above. The build found that
+`test-testgate-git-env-strip.sh` tested `.githooks/test-gate.sh`, which left this repository in
+`61a6ddb5` when the shared test gate moved to a hook installed outside it. That suite could never
+pass here, so it was deleted in its own commit, with the driver's approval on 2026-11-28. The
+shared gate's tests live with the gate.
+
+- AC-5.1: each tracked `tests/**/test-*.sh` runs under `bash` and its exit status is the test
+  result; on Windows the MSYS2 `bash` runs it.
+- AC-5.2: a new shell suite with no runner fails the inventory test.
+
+Tests (`tests/test_shell_suites.py`):
+
+- `test_given_each_tracked_shell_suite_when_run_under_bash_then_it_exits_zero` (parametrised
+  over `git ls-files`)
+- `test_given_the_tracked_shell_suites_when_inventoried_then_each_is_reached_by_the_runner`
+
+Any suite that fails when first run is fixed in this task, in its own commit.
+
+### T-06: Workflows, verdict and coverage
+
+The three workflows per D-6 to D-9, `select_tests.py verdict` and `miss-report`'s command line,
+the `--collect-only` step in `lint`, `schedule` triggers, JUnit artifacts, coverage on full runs
+only, and `scripts/run_local_ci.py` reading `test-linux-shard`. Docs:
+`docs/procedures/github-actions-status.md` (the plan job, how to read a plan summary, how to
+declare a path) and `CONTRIBUTING.md` (one paragraph on declarations).
+
+- AC-6.1: on a PR the required checks `test`, `test-macos` and `test-windows` each report, and
+  pass only per D-7.
+- AC-6.2: `push` to `main`, `schedule` and `workflow_dispatch` run today's full layout.
+- AC-6.3: every new job's `runs-on` follows the hosted-first fallback contract.
+
+Tests:
+
+- `test_given_a_failed_plan_when_the_verdict_runs_then_the_check_fails_with_the_plan_message`
+- `test_given_zero_selected_for_an_os_when_the_verdict_runs_then_it_passes_and_names_the_reasons`
+- `test_given_skipped_shards_with_a_nonzero_selection_when_the_verdict_runs_then_it_fails`
+- `test_given_one_failed_shard_when_the_verdict_runs_then_it_fails`
+- `test_given_each_ci_workflow_when_parsed_then_its_required_check_job_runs_always_and_needs_plan_and_shards`
+- `test_given_each_ci_workflow_when_parsed_then_push_schedule_and_dispatch_run_full_mode`
+- `test_given_each_ci_workflow_when_parsed_then_coverage_uploads_only_in_full_mode`
+- the existing `tests/test_ci_runner_fallback_contract.py`, `tests/test_run_local_ci.py`,
+  `tests/test_ci_lock_assertion.py` and `tests/test_check_python_version_sync.py` updated for the
+  new jobs, never weakened.
+
+Live verification after merge, before the task closes: one docs-only PR (all four checks green,
+each test summary selecting only the scanner tests that read the docs, each with its reason), one
+PR changing one non-hub module (the summary
+lists its importers with reasons), one PR changing a `main.py` helper, and one deliberately
+unmapped path on a throwaway branch (all three test checks red, naming the path; the branch is
+then deleted).
+
+### T-07: The local pre-push hook
+
+`select_tests.py run` and the `selected-tests` hook per D-5.
+
+Tests (`tests/test_select_tests_run.py`, driving the hook entry in a temporary repository):
+
+- `test_given_a_pushed_head_with_a_changed_module_when_the_hook_runs_then_the_selected_bodies_run_and_are_reported`
+- `test_given_an_unmapped_path_when_the_hook_runs_then_the_push_is_refused_naming_it`
+- `test_given_a_dirty_tree_when_the_hook_runs_then_it_runs_nothing_and_says_why`
+- `test_given_a_wrapper_in_the_environment_when_the_hook_runs_then_pytest_starts_under_it`
+- `test_given_the_budget_spent_when_the_hook_runs_then_tier_two_stops_and_the_report_says_partial`
+- `test_given_a_failing_tier_one_test_when_the_hook_runs_then_the_push_is_refused`
+- `test_given_the_shipped_hook_config_when_read_then_selected_tests_runs_only_at_the_manual_stage`
+  (D-5 amendment)
+
+### T-08: The miss report
+
+`select_tests.py miss-report` per D-6.
+
+Tests (`tests/test_select_tests_miss_report.py`):
+
+- `test_given_a_failing_test_the_merge_selected_when_reported_then_it_is_classified_selected`
+- `test_given_a_failing_test_the_merge_did_not_select_when_reported_then_it_is_classified_missed_with_the_changed_paths`
+- `test_given_a_scheduled_failure_with_no_change_since_green_when_reported_then_it_is_classified_environment_drift`
+
+### T-09: Before and after minutes
+
+`scripts/ci_minutes.py`: the [Baseline](#baseline) method as a command, `--since`/`-s` and
+`--until`/`-u`, printing job-minutes per OS for pull request and push runs separately, and the
+per-commit medians.
+
+- AC-9.1: run over the window above, it reproduces the baseline table.
+- AC-9.2: after 30 complete pull request commit triples have run under selection, the after
+  table is recorded here and in `docs/procedures/github-actions-status.md`, with run ids, the
+  selected-file counts, and the push-run minutes reported separately. `files_per_shard` is
+  retuned from the measured shard times if a shard exceeds half its cap.
+
+Tests (`tests/test_ci_minutes.py`, on recorded API JSON):
+
+- `test_given_recorded_runs_and_jobs_when_summarised_then_minutes_per_os_and_event_match`
+- `test_given_a_rerun_attempt_when_summarised_then_every_attempts_minutes_count`
+
+## Verification
+
+- The repository gate: `ruff check src/ tests/ scripts/`, `ruff format --check src/ tests/ scripts/`,
+  `pyright src/`, `pytest`.
+- The replay: `select_tests.py plan` over the 150 commits `a33bc8c4..910098e3`, compared with
+  the static replay in this doc. Each commit's plan completes, and any commit selecting more than
+  the static estimate is explained by a rule.
+- Recall: for every failed pull request run in the baseline window (48 runs across the three
+  workflows), the failing test files are read from the logs and checked against that PR's plan.
+  Every failing file is selected, or the gap becomes a rule or table row in T-02 before T-06
+  merges.
+- The T-06 live checks, then T-09's after-table.
+
+## Risks
+
+| Risk | Mitigation |
+|---|---|
+| A regression in an unselected test merges | Catch-all on every merge and daily (D-6); the miss report names the rule gap |
+| The plan job breaks and every PR goes red | Fails loudly by design (D-7); the selector's own changes are full triggers, so a PR changing it runs the full matrix |
+| A new file type fails a PR | T-03 keeps the shipped tree fully mapped; the message names the line to add |
+| The local hook runs pytest outside a machine-wide test lock | `SELECT_TESTS_WRAPPER` (D-5); a machine with such a lock sets it before the hook ships there |
+| The `-n auto` default oversubscribes a small local machine | The hook passes the configured worker count, default 2 |
+| Dolt-heavy files make one shard slow | Shard cap equals today's count; T-09 retunes from durations |
+| Name matching in hubs over-selects | Costs minutes, never misses; measured median 32 of 144 |
+| New `uses:` lines in the CI workflows pin a commit SHA with no `# vX` version comment, because the comment ratchet counts YAML comments | Renovate shows those pins as digests only; the pins stay exact, and a version comment can be added back if the ratchet's directive list learns to allow it |
+| Two path rules over-select: 17 test files build `Path(__file__)` paths to `src` (mostly for `PYTHONPATH`), so `joined-path` selects them on every `src/` change, and `name-convention` matches non-Python files (`.beads/config.yaml` selects `test_config*.py`) | Both cost minutes and never miss a test; T-09 measures their share of PR minutes and retunes the rules from that figure |
+
+<!-- /doc:region name="task_breakdown" -->
+
+<!-- doc:region name="feedback_rounds" kind="append_only" -->
+
+## Feedback Rounds
+
+(none yet; APPEND_ONLY: prior rounds frozen byte-for-byte)
+
+<!-- /doc:region name="feedback_rounds" -->
+
+<!-- doc:region name="approval_log" kind="append_only" -->
+
+## Approval Log
+
+| Date | Decision | Notes |
+|------|----------|-------|
+
+<!-- /doc:region name="approval_log" -->
