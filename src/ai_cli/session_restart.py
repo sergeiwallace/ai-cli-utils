@@ -1590,17 +1590,14 @@ def child_pin(session: str, title: str) -> tuple[int, str]:
         else:
             output = receipt.open("x", encoding="utf-8")
         with output:
-            if request.get("event_completion"):
-                json.dump(
-                    {
-                        "request_id": request["request_id"],
-                        "child_pid": os.getppid(),
-                        "child_start_time": psutil.Process(os.getppid()).create_time(),
-                    },
-                    output,
-                )
-            else:
-                output.write(request["request_id"])
+            json.dump(
+                {
+                    "request_id": request["request_id"],
+                    "child_pid": os.getppid(),
+                    "child_start_time": psutil.Process(os.getppid()).create_time(),
+                },
+                output,
+            )
             output.flush()
             os.fsync(output.fileno())
         suffix = "\nevent-completion" if request.get("event_completion") else ""
@@ -2262,6 +2259,25 @@ def _wait_start(
     return _report("verification-failed", detail="replacement or local bridge verification timed out", local="FAILED")
 
 
+def _pinned_launch_ended(session: str) -> bool:
+    """Whether the child that took the pinned launch has exited.
+
+    Windows answers False and keeps the relaunch timeout as its only bound: the
+    child ancestry recorded under its POSIX shell layer is unverified.
+    """
+    if sys.platform == "win32":
+        return False
+    try:
+        request = _object(state_paths(session)[2])
+        launch = _object(_launch_path(session, request))
+        pid, birth = launch["child_pid"], launch["child_start_time"]
+        return probe_for().has_ended(pid) or psutil.Process(pid).create_time() != birth
+    except psutil.NoSuchProcess:
+        return True
+    except (OSError, ValueError, KeyError, TypeError, psutil.Error):
+        return False
+
+
 def _verify_replacement(old: dict, settings: dict, commands: dict) -> dict:
     deadline = time.monotonic() + settings["relaunch_timeout_seconds"]
     while True:
@@ -2314,6 +2330,8 @@ def _verify_replacement(old: dict, settings: dict, commands: dict) -> dict:
                     peer=peer,
                     replacement_pid=row["pid"],
                 )
+        if _pinned_launch_ended(_pane(old)[0]):
+            return _report("verification-failed", detail="replacement exited before it registered", local="FAILED")
         if time.monotonic() >= deadline:
             detail = "replacement or local bridge verification timed out"
             if local_details:
