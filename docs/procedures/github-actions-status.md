@@ -433,14 +433,16 @@ kill as a crashed worker. Real-Dolt cases now get a 900-second bound of their ow
 `(shard 1/12)` to `(12/12)`. At shard 5/8's pace, about 42 minutes for an eighth of the
 suite, a twelfth takes about 28 minutes.
 
-## macOS suite runtime: two shards
+## macOS suite runtime: up to three shards
 
 `test-macos` had a 45-minute cap and one job. Healthy runs on `main` took 42 minutes by
 2026-11-15 (PR #583: 16:54 to 17:36 UTC), and a pull request adding the session-name
 registry's real-Dolt test cases was cancelled at the cap at 83% with no failing test. It now
 runs the same way as Windows: `test-macos (shard 1/2)` and `(shard 2/2)` split the suite with
 `pytest_ci_shard`, and a small `test-macos` job that `needs` both reports the required check
-under `always()`. The 45-minute cap stays and applies to each shard.
+under `always()`. The 45-minute cap stays and applies to each shard. A full run passed that cap
+at 94% on two shards in 2026-11, so the planner now splits a full macOS run into up to three
+shards of 115 files (`[shards.macos]` in `config/test-selection.toml`).
 
 ## Session checklist
 

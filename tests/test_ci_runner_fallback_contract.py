@@ -615,7 +615,7 @@ def test_given_a_ci_workflow_when_read_then_it_triggers_on_the_same_events(workf
 SUMMARIES = [
     ("ci.yml", "test", "test-linux-shard", "linux", 1),
     ("ci-windows.yml", "test-windows", "test-windows-shard", "windows", 12),
-    ("ci-macos.yml", "test-macos", "test-macos-shard", "macos", 2),
+    ("ci-macos.yml", "test-macos", "test-macos-shard", "macos", 3),
 ]
 
 
