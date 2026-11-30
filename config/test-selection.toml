@@ -145,7 +145,7 @@ reason = "checks every executable hook is registered"
 
 [[scanners]]
 name = "test-suite-sources"
-tests = ["tests/test_iterm2_profile_isolation.py", "tests/test_posix_only_import_hygiene.py", "tests/test_skip_hygiene.py"]
+tests = ["tests/test_iterm2_profile_isolation.py", "tests/test_posix_only_import_hygiene.py", "tests/test_process_leak_guard.py", "tests/test_skip_hygiene.py"]
 paths = ["tests/**/*.py"]
 reason = "scans the test modules themselves"
 
