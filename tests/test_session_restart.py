@@ -1018,7 +1018,7 @@ def test_given_authenticated_receipt_when_exec_crosses_term_deadline_then_preser
     assert (code, report["reason"], err) == expected
     assert world.listener.accept.call_count == 1
     assert closed == [True]
-    assert clock[0] == pytest.approx(eof_at if success else 105.1)
+    assert clock[0] == pytest.approx(105.1 if completion == "timeout" else eof_at)
     assert signals[0] == (101, signal.SIGTERM, 100.0)
     if term_ignored:
         assert signals[1:] == [(101, signal.SIGKILL, pytest.approx(100.1))]
@@ -1403,7 +1403,7 @@ def test_given_dripping_receipt_when_deadline_passes_then_rejects_within_total_b
 
 @pytest.mark.parametrize(
     "payload",
-    [b"x" * 9000, b'{"partial":', b"{}\n!", b"{}\n{}\n", b'{"nested":' + b"[" * 20 + b"]" * 20 + b"}\n"],
+    [b"x" * 9000, b'{"partial":', b"{}\n!!", b"{}\n{}\n", b'{"nested":' + b"[" * 20 + b"]" * 20 + b"}\n"],
 )
 def test_given_invalid_receipt_when_read_then_rejects_with_bounded_bytes(payload):
     connection = MagicMock()
@@ -1424,7 +1424,7 @@ def test_given_engine_stalled_past_receipt_deadline_when_read_then_only_a_delive
             wrapper.sendall(b'{"request_id": "test-request"}\n')
         past = time.monotonic() - 1
         if delivered:
-            assert restart._read_start(engine, past) == {"request_id": "test-request"}
+            assert restart._read_start(engine, past) == ({"request_id": "test-request"}, b"")
         else:
             # Past the deadline the read must not block waiting for the peer.
             with pytest.raises(OSError):
