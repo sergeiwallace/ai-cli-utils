@@ -69,17 +69,21 @@ def test_given_terminal_environment_when_detecting_iterm2_then_rejects_non_iterm
 
 
 def test_given_leaked_lc_terminal_when_building_tmux_env_flags_then_overrides_it_empty_for_non_iterm2() -> None:
-    """New tmux sessions started from VS Code or Windows Terminal override LC_TERMINAL= empty."""
+    """New tmux sessions override leaked LC_TERMINAL=iTerm2, keep non-iTerm2 values, and preserve nested clears."""
     vscode_flags = main.build_tmux_env_flags({"LC_TERMINAL": "iTerm2", "TERM_PROGRAM": "vscode"})
+    vscode_other_flags = main.build_tmux_env_flags({"LC_TERMINAL": "WezTerm", "TERM_PROGRAM": "vscode"})
     wt_leaked_flags = main.build_tmux_env_flags({"LC_TERMINAL": "iTerm2", "WT_SESSION": "wt-guid"})
     wt_clean_flags = main.build_tmux_env_flags({"WT_SESSION": "wt-guid"})
+    nested_cleared_flags = main.build_tmux_env_flags({"TERM_PROGRAM": "tmux", "LC_TERMINAL": ""})
     iterm_flags = main.build_tmux_env_flags({"LC_TERMINAL": "iTerm2", "TERM_PROGRAM": "iTerm.app"})
 
     assert "LC_TERMINAL=iTerm2" not in vscode_flags
     assert "LC_TERMINAL=" in vscode_flags
+    assert "LC_TERMINAL=WezTerm" in vscode_other_flags
     assert "LC_TERMINAL=iTerm2" not in wt_leaked_flags
     assert "LC_TERMINAL=" in wt_leaked_flags
     assert "LC_TERMINAL=" in wt_clean_flags
+    assert "LC_TERMINAL=" in nested_cleared_flags
     assert "LC_TERMINAL=iTerm2" in iterm_flags
 
 

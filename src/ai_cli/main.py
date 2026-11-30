@@ -3159,10 +3159,13 @@ def build_tmux_env_flags(env: "Mapping[str, str]", *, launch_reason: str = "") -
             value = value or str(Path.home() / ".local" / "state")
         if var == "LC_TERMINAL" and not _iterm2._is_iterm2(env):
             term_program = env.get("TERM_PROGRAM", "")
-            if (
+            if value and value != "iTerm2":
+                flags += ["-e", f"LC_TERMINAL={value}"]
+            elif (
                 value == "iTerm2"
                 or env.get("WT_SESSION")
                 or (term_program and term_program not in _iterm2._MULTIPLEXER_TERM_PROGRAMS)
+                or (term_program in _iterm2._MULTIPLEXER_TERM_PROGRAMS and "LC_TERMINAL" in env)
             ):
                 flags += ["-e", "LC_TERMINAL="]
             continue
