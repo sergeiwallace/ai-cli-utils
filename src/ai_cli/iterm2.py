@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 import tomllib
+from collections.abc import Mapping
 from pathlib import Path
 
 import portalocker
@@ -226,7 +227,7 @@ def _iterm2_state_dir() -> Path:
 _MULTIPLEXER_TERM_PROGRAMS = frozenset({"tmux", "screen"})
 
 
-def _is_iterm2() -> bool:
+def _is_iterm2(env: "Mapping[str, str] | None" = None) -> bool:
     """Return True only when the active terminal is genuinely iTerm2.
 
     Refuses to trust a leaked ``LC_TERMINAL=iTerm2`` (for example forwarded over SSH
@@ -234,14 +235,15 @@ def _is_iterm2() -> bool:
     emulator identifies itself via ``WT_SESSION`` or ``TERM_PROGRAM`` outside
     multiplexer wrappers.
     """
-    if os.environ.get("WT_SESSION"):
+    environ = os.environ if env is None else env
+    if environ.get("WT_SESSION"):
         return False
-    term_program = os.environ.get("TERM_PROGRAM", "")
+    term_program = environ.get("TERM_PROGRAM", "")
     if term_program == "iTerm.app":
         return True
     if term_program and term_program not in _MULTIPLEXER_TERM_PROGRAMS:
         return False
-    return os.environ.get("LC_TERMINAL") == "iTerm2"
+    return environ.get("LC_TERMINAL") == "iTerm2"
 
 
 def _load_iterm2_config() -> dict:
@@ -685,12 +687,12 @@ def _configure_tmux_for_iterm2(session_id: str) -> None:
 
     Both options are silently ignored on tmux versions that don't support them.
     """
-    if _is_iterm2():
-        subprocess.run(
-            tmux_binary.argv("set-option", "-p", "-t", session_id, "allow-passthrough", "all"),
-            capture_output=True,
-            check=False,
-        )
+    passthrough_value = "all" if _is_iterm2() else "off"
+    subprocess.run(
+        tmux_binary.argv("set-option", "-p", "-t", session_id, "allow-passthrough", passthrough_value),
+        capture_output=True,
+        check=False,
+    )
     subprocess.run(
         tmux_binary.argv("set-window-option", "-t", session_id, "automatic-rename", "off"),
         capture_output=True,

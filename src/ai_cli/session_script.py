@@ -1568,9 +1568,9 @@ def get_engine_script(
     # _it2: wraps OSC sequences in DCS passthrough when inside tmux.
     _it2() {{
       if [[ -n "$TMUX" ]]; then
-        printf '\\033Ptmux;\\033%b\\033\\\\' "$1"
+        printf '\\033Ptmux;\\033%b\\033\\\\' "$1" || true
       else
-        printf '%b' "$1"
+        printf '%b' "$1" || true
       fi
     }}
 

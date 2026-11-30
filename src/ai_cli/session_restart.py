@@ -1136,6 +1136,10 @@ def _compatible(source: str, expected: str) -> bool:
             "",
         )
         .replace(
+            "        printf '\\033Ptmux;\\033%b\\033\\\\' \"$1\" || true\n      else\n        printf '%b' \"$1\" || true",
+            "        printf '\\033Ptmux;\\033%b\\033\\\\' \"$1\"\n      else\n        printf '%b' \"$1\"",
+        )
+        .replace(
             'if [[ "$(uname -s 2>/dev/null)" == Darwin ]] && [[ $(tmux list-clients -t "$tmux_session" 2>/dev/null | wc -l) -gt 0 ]]; then',
             'if [[ $(tmux list-clients -t "$tmux_session" 2>/dev/null | wc -l) -gt 0 ]]; then',
         )

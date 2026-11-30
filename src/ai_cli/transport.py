@@ -67,7 +67,6 @@ _TERMINAL_RESTORE = (
 
 
 _WINDOWS_STD_INPUT_HANDLE = -10
-_WINDOWS_INVALID_HANDLE_VALUE = -1
 
 
 def flush_terminal_input(stdin=None) -> None:
@@ -87,10 +86,17 @@ def flush_terminal_input(stdin=None) -> None:
             kernel32 = getattr(getattr(ctypes, "windll", None), "kernel32", None)
             if kernel32 is None:
                 return
-            handle = kernel32.GetStdHandle(_WINDOWS_STD_INPUT_HANDLE)
-            if handle and handle != _WINDOWS_INVALID_HANDLE_VALUE:
-                kernel32.FlushConsoleInputBuffer(handle)
-        except (AttributeError, OSError, ValueError):
+            get_std_handle = kernel32.GetStdHandle
+            get_std_handle.argtypes = [ctypes.c_uint32]
+            get_std_handle.restype = ctypes.c_void_p
+            flush_buffer = kernel32.FlushConsoleInputBuffer
+            flush_buffer.argtypes = [ctypes.c_void_p]
+            flush_buffer.restype = ctypes.c_int
+            handle = get_std_handle(_WINDOWS_STD_INPUT_HANDLE & 0xFFFFFFFF)
+            invalid_handle = ctypes.c_void_p(-1).value
+            if handle and handle != invalid_handle:
+                flush_buffer(handle)
+        except (ImportError, AttributeError, OSError, ValueError):
             pass
         return
     try:
@@ -114,7 +120,6 @@ def restore_terminal(stream=None) -> None:
         _out.raw(Untagged.TERMINAL_CONTROL, _TERMINAL_RESTORE, file=stream, nl=False)
         # After autowrap is back on: restore OPOST/ONLCR and fence a fresh row (AI-CLI-8h3u).
         _out.reclaim_terminal(stream)
-        flush_terminal_input()
     except (OSError, ValueError):
         # A stream already closed or detached by the time we unwind is not worth raising
         # over: the session has ended and there is no longer anything to protect.
