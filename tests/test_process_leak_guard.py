@@ -889,6 +889,65 @@ def test_given_leaked_and_unrelated_processes_when_sessionfinish_runs_then_reaps
         reap(unrelated)
 
 
+def test_given_spawned_parent_whose_environ_read_fails_when_sessionfinish_runs_then_reports_and_reaps_it_with_its_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A spawned parent the scan cannot read is still named and reaped when its child matched."""
+    leak_dir = tmp_path / "leaked-work"
+    leak_dir.mkdir()
+    isolated_run_id = f"aipt-isolated-{os.getpid()}-{id(tmp_path)}"
+    owned_env = dict(os.environ)
+    owned_env[suite_conftest._PYTEST_RUN_MARKER_ENV] = isolated_run_id
+    leaked = spawn_owned(
+        [sys.executable, "-c", _PARENT_WITH_CHILD],
+        cwd=str(leak_dir),
+        env=owned_env,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    reporter = MagicMock()
+    pluginmanager = MagicMock()
+    pluginmanager.get_plugin.return_value = reporter
+    session = SimpleNamespace(
+        config=SimpleNamespace(
+            pluginmanager=pluginmanager,
+            _tmp_path_factory=SimpleNamespace(_basetemp=leak_dir),
+        ),
+        exitstatus=pytest.ExitCode.OK,
+    )
+    monkeypatch.setattr(suite_conftest, "_SESSION_RUN_ID", isolated_run_id)
+    monkeypatch.setattr(suite_conftest, "tmux_skip_regression_message", lambda _skips, _ok: None)
+    monkeypatch.setattr(suite_conftest, "tmux_runnable", lambda: (True, ""))
+    monkeypatch.setattr(suite_conftest, "find_surviving_pytest_circusd", lambda _roots: [])
+    real_environ = psutil.Process.environ
+
+    def environ_denied_for_spawned_parent(self: psutil.Process) -> dict[str, str]:
+        if self.pid == leaked.pid:
+            raise psutil.AccessDenied(self.pid)
+        return real_environ(self)
+
+    child_pid = 0
+    try:
+        assert leaked.stdout is not None
+        child_pid = int(leaked.stdout.readline().strip())
+        leaked.stdout.close()
+        assert psutil.pid_exists(child_pid)
+        monkeypatch.setattr(psutil.Process, "environ", environ_denied_for_spawned_parent)
+
+        suite_conftest._run_sessionfinish_guards(session)
+        monkeypatch.setattr(psutil.Process, "environ", real_environ)
+        leaked.wait(timeout=10)
+
+        assert _pid_is_gone(leaked.pid)
+        assert _pid_is_gone(child_pid)
+        assert session.exitstatus == pytest.ExitCode.TESTS_FAILED
+        message = reporter.write_line.call_args.args[0]
+        assert f"pid {leaked.pid}: python (matched via parent of a leaked process)" in message
+        assert f"pid {child_pid}: python (matched via cwd)" in message
+    finally:
+        reap(leaked)
+
+
 def test_given_secret_in_argv0_and_unconfirmed_target_when_formatting_failure_message_then_redacts_and_reports_incomplete(
     tmp_path: Path,
 ) -> None:
