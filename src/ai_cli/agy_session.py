@@ -12,8 +12,8 @@ a metered API key. Before exec, this module:
    and enforces effective read-only ``--mode plan`` (never with ``--disable-slash-commands``),
    validated prompt framing, and output classification whenever headless print flags are passed.
 4. Reserves a versioned slot record under ``<state>/ai-cli-utils/sessions/<slot>.agy.json``
-   with cross-slot conversation exclusivity, ensures the owned global ``SessionStart``
-   confirmation plugin is present only after slot preparation succeeds, and resumes confirmed
+   with cross-slot conversation exclusivity, ensures the owned global confirmation plugin
+   is present only after slot preparation succeeds, and resumes confirmed
    slots with exact ``--conversation <uuid>`` after corroborating the native store.
 """
 
