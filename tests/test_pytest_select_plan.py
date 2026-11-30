@@ -136,7 +136,7 @@ def test_given_a_plan_when_pytest_runs_then_only_selected_files_are_collected(su
     assert (plan["mode"], [item["file"] for item in plan["selected"]]) == ("selected", ["tests/test_alpha.py"])
 
     everything = _collected(suite)
-    chosen = _collected(suite, "-p", "pytest_select_plan", "--select-plan", str(plan_path))
+    chosen = _collected(suite, "-p", "pytest_select_plan", f"--select-plan={plan_path}")
 
     assert any(node.startswith("tests/test_gamma.py::") for node in everything)
     assert len(chosen) == CASES
@@ -146,7 +146,7 @@ def test_given_a_plan_when_pytest_runs_then_only_selected_files_are_collected(su
 def test_given_a_selected_file_that_collects_nothing_when_pytest_runs_then_the_run_fails_naming_it(suite: Path):
     plan_path = _write_plan(suite, "selected", ["tests/test_alpha.py", "tests/test_empty.py"])
 
-    result = _run_pytest(suite, "-p", "pytest_select_plan", "--select-plan", str(plan_path))
+    result = _run_pytest(suite, "-p", "pytest_select_plan", f"--select-plan={plan_path}")
 
     assert result.returncode == pytest.ExitCode.USAGE_ERROR, result.stdout + result.stderr
     assert "--select-plan chose tests/test_empty.py, which collected no tests" in result.stderr
@@ -156,7 +156,7 @@ def test_given_a_failed_plan_when_pytest_runs_then_it_stops_with_a_usage_error(s
     message = "notes/ideas.txt: no rule maps this path to a test file"
     plan_path = _write_plan(suite, "failed", [], unmapped=[{"path": "notes/ideas.txt", "message": message}])
 
-    result = _run_pytest(suite, "-p", "pytest_select_plan", "--select-plan", str(plan_path))
+    result = _run_pytest(suite, "-p", "pytest_select_plan", f"--select-plan={plan_path}")
 
     assert result.returncode == pytest.ExitCode.USAGE_ERROR, result.stdout + result.stderr
     assert "failed plan" in result.stderr
@@ -168,7 +168,7 @@ def test_given_a_plan_of_another_schema_version_when_pytest_runs_then_it_stops_n
     assert pytest_select_plan.SCHEMA_VERSION == select_tests.SCHEMA_VERSION
     plan_path = _write_plan(suite, "selected", ["tests/test_alpha.py"], schema_version=99)
 
-    result = _run_pytest(suite, "-p", "pytest_select_plan", "--select-plan", str(plan_path))
+    result = _run_pytest(suite, "-p", "pytest_select_plan", f"--select-plan={plan_path}")
 
     assert result.returncode == pytest.ExitCode.USAGE_ERROR, result.stdout + result.stderr
     assert "schema version 99" in result.stderr
@@ -178,9 +178,9 @@ def test_given_a_plan_of_another_schema_version_when_pytest_runs_then_it_stops_n
 
 def test_given_a_plan_and_two_shards_when_pytest_runs_then_the_shards_partition_the_selected_items(suite: Path):
     plan_path = _write_plan(suite, "selected", ["tests/test_alpha.py", "tests/test_beta.py"])
-    plugins = ("-p", "pytest_select_plan", "--select-plan", str(plan_path), "-p", "pytest_ci_shard")
+    plugins = ("-p", "pytest_select_plan", f"--select-plan={plan_path}", "-p", "pytest_ci_shard")
 
-    selected = _collected(suite, "-p", "pytest_select_plan", "--select-plan", str(plan_path))
+    selected = _collected(suite, "-p", "pytest_select_plan", f"--select-plan={plan_path}")
     first = _collected(suite, *plugins, "--ci-shard=1/2")
     second = _collected(suite, *plugins, "--ci-shard=2/2")
 

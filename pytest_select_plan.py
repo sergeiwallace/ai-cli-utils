@@ -1,4 +1,4 @@
-"""Run only the test files a selection plan chose: ``pytest -p pytest_select_plan --select-plan plan.json``.
+"""Run only the test files a selection plan chose: ``pytest -p pytest_select_plan --select-plan=plan.json``.
 
 The plan is the JSON that ``scripts/select_tests.py plan`` writes. In ``selected`` mode every
 test module the plan did not choose is left out of collection, so its imports never run. A
@@ -11,7 +11,10 @@ emptied test module would otherwise run nothing and pass. A file whose collectio
 errored is already a failure and is not reported twice. Files outside the paths given on the
 command line are not checked, so a run over one directory is not failed for the rest.
 
-Paths in the plan are relative to pytest's rootdir. The plugin composes with
+Paths in the plan are relative to pytest's rootdir. Pass the option as one token,
+``--select-plan=PATH``: pytest takes every existing path among its arguments into the
+rootdir's common ancestor, so a separate ``PATH`` outside the repository would move the
+rootdir up to that path's directory, and no planned file would match. The plugin composes with
 ``pytest_ci_shard``: the plan decides which modules are collected, and the shard then splits
 their items.
 """
