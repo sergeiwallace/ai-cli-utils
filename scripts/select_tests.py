@@ -555,22 +555,27 @@ def bound_names(node: ast.stmt) -> tuple[str, ...]:
 
 
 def import_bindings(module: ast.Module) -> dict[str, tuple]:
-    """Each name a module's top-level imports bind, including a ``TYPE_CHECKING`` block, with what it binds to."""
+    """Each name a module's top-level imports bind, with what it binds to and whether only under ``TYPE_CHECKING``.
+
+    The typing-only flag is part of the binding: a name moved into or out of a ``TYPE_CHECKING``
+    block stops or starts existing at runtime, so that move is a change.
+    """
     found: dict[str, tuple] = {}
-    nodes: list[ast.stmt] = []
+    nodes: list[tuple[ast.stmt, bool]] = []
     for node in module.body:
         if isinstance(node, ast.If) and is_type_checking(node.test):
-            nodes += node.body
+            nodes += [(inner, True) for inner in node.body]
         else:
-            nodes.append(node)
-    for node in nodes:
+            nodes.append((node, False))
+    for node, typing_only in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
-                found[alias.asname or alias.name.split(".")[0]] = ("import", alias.name if alias.asname else "")
+                target = alias.name if alias.asname else ""
+                found[alias.asname or alias.name.split(".")[0]] = ("import", target, typing_only)
         elif isinstance(node, ast.ImportFrom):
             for alias in node.names:
                 if alias.name != "*":
-                    found[alias.asname or alias.name] = ("from", node.level, node.module or "", alias.name)
+                    found[alias.asname or alias.name] = ("from", node.level, node.module or "", alias.name, typing_only)
     return found
 
 
