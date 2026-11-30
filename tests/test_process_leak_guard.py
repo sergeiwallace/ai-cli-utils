@@ -822,8 +822,9 @@ def test_given_execnet_worker_and_fork_edge_cases_when_scanning_then_exempts_run
     assert [pid for pid, _cmdline in circusd_found] == [9004002]
 
 
+@pytest.mark.parametrize("_probe_round", range(30))
 def test_given_leaked_and_unrelated_processes_when_sessionfinish_runs_then_reaps_only_owned_tree_and_redacts_argv(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _probe_round: int
 ) -> None:
     """pytest_sessionfinish reaps only run-owned processes and redacts both argv[0] and later arguments."""
     leak_dir = tmp_path / "leaked-work"
@@ -872,6 +873,11 @@ def test_given_leaked_and_unrelated_processes_when_sessionfinish_runs_then_reaps
         unrelated.stdout.close()
         assert psutil.pid_exists(child_pid)
 
+        suite_conftest._LEAK_PROBE_LOG.clear()
+        suite_conftest._LEAK_PROBE_PIDS.clear()
+        tree = [psutil.Process(leaked.pid), *psutil.Process(leaked.pid).children(recursive=True)]
+        suite_conftest._LEAK_PROBE_PIDS.update(proc.pid for proc in tree)
+        tree_note = ", ".join(f"{proc.pid}<-{proc.ppid()} {proc.name()}" for proc in tree)
         suite_conftest._run_sessionfinish_guards(session)
         leaked.wait(timeout=10)
         assert _pid_is_gone(leaked.pid)
@@ -881,7 +887,9 @@ def test_given_leaked_and_unrelated_processes_when_sessionfinish_runs_then_reaps
         reporter.write_sep.assert_called_once()
         reporter.write_line.assert_called_once()
         message = reporter.write_line.call_args.args[0]
-        assert str(leaked.pid) in message
+        assert str(leaked.pid) in message, f"{message}\nPROBE tree before sweep: {tree_note}\n" + "\n".join(
+            suite_conftest._LEAK_PROBE_LOG
+        )
         assert "TOPSECRETVALUE" not in message
         assert str(sys.executable) not in message
     finally:

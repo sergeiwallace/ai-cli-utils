@@ -1265,6 +1265,15 @@ def _descendant_is_owned(proc: psutil.Process, expected_run_id: str, stop_pids: 
     return env.get(_PYTEST_RUN_MARKER_ENV) == expected_run_id
 
 
+_LEAK_PROBE_LOG: list[str] = []
+_LEAK_PROBE_PIDS: set[int] = set()
+
+
+def _leak_probe(pid: int, line: str) -> None:
+    if sys.platform == "win32" and pid in _LEAK_PROBE_PIDS:
+        _LEAK_PROBE_LOG.append(f"pid {pid}: {line}")
+
+
 def find_surviving_pytest_processes(
     roots: tuple[str, ...],
     *,
@@ -1330,12 +1339,17 @@ def find_surviving_pytest_processes(
                 create_time = float(raw_create) if isinstance(raw_create, (int, float)) else float(proc.create_time())
                 try:
                     env = proc.environ()
-                except (psutil.Error, OSError):
+                    env_note = f"environ ok, marker={env.get(_PYTEST_RUN_MARKER_ENV) == expected_run_id}"
+                except (psutil.Error, OSError) as exc:
                     env = {}
+                    env_note = f"environ failed {type(exc).__name__}"
                 try:
                     cwd = proc.cwd() or ""
-                except (psutil.Error, OSError):
+                    cwd_note = f"cwd ok {cwd!r}"
+                except (psutil.Error, OSError) as exc:
                     cwd = ""
+                    cwd_note = f"cwd failed {type(exc).__name__}"
+                _leak_probe(pid, f"argv0={cmdline[:1]} status={status} {env_note}; {cwd_note}")
                 ppid = None
                 with contextlib.suppress(psutil.Error, OSError):
                     ppid = proc.ppid()
@@ -1345,7 +1359,8 @@ def find_surviving_pytest_processes(
                 dict_ancestor_cmdlines = []
                 dict_ancestor_pids = set()
                 handle = proc
-        except (psutil.Error, KeyError, TypeError, ValueError, OSError):
+        except (psutil.Error, KeyError, TypeError, ValueError, OSError) as exc:
+            _leak_probe(getattr(proc, "pid", -1), f"skipped at read: {type(exc).__name__} {exc}")
             continue
         if pid in excluded or status == psutil.STATUS_ZOMBIE:
             continue
@@ -1390,6 +1405,7 @@ def find_surviving_pytest_processes(
             reason = "cwd"
         else:
             reason = "fork-child"
+        _leak_probe(pid, f"matched via {reason}")
         matches.append(
             LeakedProcess(
                 pid=pid,
