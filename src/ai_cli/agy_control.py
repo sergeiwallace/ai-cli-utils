@@ -70,6 +70,10 @@ def _peer(connection: socket.socket) -> tuple[int, int]:
     raise OSError("peer credentials unavailable")
 
 
+def _is_descendant(pid: int, owner_pid: int) -> bool:
+    return any(parent.pid == owner_pid for parent in psutil.Process(pid).parents())
+
+
 def request(path: str, message: dict) -> dict:
     # Unix-domain sockets are POSIX-only; Windows does not start a live bridge.
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
@@ -192,10 +196,9 @@ def serve(record: Path) -> None:
                             if current["in_flight"]["token"] != token or not live(owner):
                                 break
                             if query.get("method") == "confirm":
-                                ancestors = [p.pid for p in psutil.Process(pid).parents()]
                                 if (
                                     query.get("token") != token
-                                    or owner["pid"] not in ancestors
+                                    or not _is_descendant(pid, owner["pid"])
                                     or current["phase"] != "confirmed"
                                 ):
                                     reply = {"confirmed": False}

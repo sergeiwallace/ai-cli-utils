@@ -7,12 +7,15 @@ import io
 import json
 import os
 import select
+import shutil
+import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 import portalocker
+import psutil
 import pytest
 
 from ai_cli import agy_control, agy_session, config
@@ -129,6 +132,77 @@ def slot(agy_env, monkeypatch):
         while list(directory.glob(contract()["record_glob"])) and time.monotonic() < deadline:
             time.sleep(0.05)
         assert not list(directory.glob(contract()["record_glob"]))
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Bubblewrap needs Linux namespaces")
+def test_given_confined_peer_when_bridge_checks_ancestry_then_kernel_pid_matches_runner(tmp_path, monkeypatch):
+    bwrap = shutil.which("bwrap")
+    if bwrap is None:
+        pytest.skip("Bubblewrap is unavailable")
+    python = shutil.which("python3", path="/usr/bin:/bin")
+    if python is None:
+        pytest.skip("The sandbox needs a system Python for its stand-in client")
+
+    monkeypatch.chdir(tmp_path)
+    client_code = (
+        "import os, socket; "
+        "s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect('/bridge/s'); "
+        "s.sendall(str(os.getpid()).encode() + b'\\n'); assert s.recv(1) == b'+'"
+    )
+    client = [python, "-B", "-c", client_code]
+    argv = [
+        bwrap,
+        "--die-with-parent",
+        "--unshare-user",
+        "--disable-userns",
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--unshare-uts",
+        "--clearenv",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--ro-bind",
+        "/usr",
+        "/usr",
+        "--ro-bind-try",
+        "/lib",
+        "/lib",
+        "--ro-bind-try",
+        "/lib64",
+        "/lib64",
+        "--bind",
+        str(tmp_path),
+        "/bridge",
+        "--",
+        *client,
+    ]
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind("s")
+        listener.listen(1)
+        with subprocess.Popen(argv, env={}, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as runner:
+            try:
+                if not select.select([listener], [], [], 5)[0]:
+                    _, stderr = runner.communicate(timeout=5)
+                    pytest.fail(f"Bubblewrap client did not connect: {stderr.decode().strip()}")
+                connection, _ = listener.accept()
+                with connection, connection.makefile("rb") as stream:
+                    connection.settimeout(5)
+                    inner_pid = int(stream.readline(32))
+                    pid, uid = agy_control._peer(connection)
+                    expected = [
+                        p.pid for p in psutil.Process(runner.pid).children(recursive=True) if p.cmdline() == client
+                    ]
+                    assert [pid] == expected and pid != inner_pid
+                    assert uid == os.geteuid()
+                    assert agy_control._is_descendant(pid, runner.pid)
+                    assert not agy_control._is_descendant(runner.pid, pid)
+                    connection.sendall(b"+")
+                assert runner.wait(timeout=5) == 0
+            finally:
+                if runner.poll() is None:
+                    runner.terminate()
 
 
 @pytest.mark.skipif(
