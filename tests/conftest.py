@@ -818,18 +818,18 @@ _PYTHON_BOOL_FLAGS = frozenset("bBdEiIOqPsSuvx")
 _PYTHON_VALUE_FLAGS = frozenset("WX")
 
 
-def _parse_python_invocation(cmdline: Sequence[str]) -> tuple[str, str] | None:
-    """Return ``(kind, target)`` for a Python invocation after parsing interpreter flags."""
+def _parse_python_invocation(cmdline: Sequence[str]) -> tuple[str, str, int] | None:
+    """Return ``(kind, target, next_index)`` for a Python invocation after parsing interpreter flags."""
     if not cmdline or not _is_python_executable(cmdline[0]):
         return None
     index = 1
     while index < len(cmdline):
         token = cmdline[index]
         if token == "-":
-            return ("stdin", "-")
+            return ("stdin", "-", index + 1)
         if token == "--":
             if index + 1 < len(cmdline):
-                return ("script", cmdline[index + 1])
+                return ("script", cmdline[index + 1], index + 2)
             return None
         if token.startswith("--"):
             if token == "--check-hash-based-pycs":
@@ -840,7 +840,7 @@ def _parse_python_invocation(cmdline: Sequence[str]) -> tuple[str, str] | None:
                 continue
             return None
         if not token.startswith("-") or len(token) == 1:
-            return ("script", token)
+            return ("script", token, index + 1)
         flags = token[1:]
         pos = 0
         consumed_next = False
@@ -849,9 +849,9 @@ def _parse_python_invocation(cmdline: Sequence[str]) -> tuple[str, str] | None:
             if ch in {"c", "m"}:
                 rest = flags[pos + 1 :]
                 if rest:
-                    return (f"-{ch}", rest)
+                    return (f"-{ch}", rest, index + 1)
                 if index + 1 < len(cmdline):
-                    return (f"-{ch}", cmdline[index + 1])
+                    return (f"-{ch}", cmdline[index + 1], index + 2)
                 return None
             if ch in _PYTHON_VALUE_FLAGS:
                 if pos + 1 >= len(flags):
@@ -875,7 +875,7 @@ def _cmdline_is_circusd(cmdline: list[str]) -> bool:
     parsed = _parse_python_invocation(cmdline)
     if parsed is None:
         return False
-    kind, target = parsed
+    kind, target, _ = parsed
     if kind == "script":
         return Path(target).name.lower() in {"circusd", "circusd.exe"}
     if kind == "-m":
@@ -1006,28 +1006,13 @@ def _coverage_run_target(cmdline: Sequence[str]) -> tuple[str, str] | None:
         index = 1
     else:
         parsed = _parse_python_invocation(cmdline)
-        if parsed == ("-m", "coverage"):
-            index = 1
-            while index < len(cmdline):
-                token = cmdline[index]
-                if token == "-m" and index + 1 < len(cmdline) and cmdline[index + 1] == "coverage":
-                    index += 2
-                    break
-                if token.startswith("-") and token.endswith("mcoverage"):
-                    index += 1
-                    break
-                index += 1
-        elif (
-            parsed is not None
-            and parsed[0] == "script"
-            and Path(parsed[1]).name.lower() in {"coverage", "coverage.exe"}
+        if parsed is None:
+            return None
+        kind, target, next_index = parsed
+        if (kind == "-m" and target == "coverage") or (
+            kind == "script" and Path(target).name.lower() in {"coverage", "coverage.exe"}
         ):
-            index = 1
-            while index < len(cmdline):
-                if cmdline[index] == parsed[1]:
-                    index += 1
-                    break
-                index += 1
+            index = next_index
         else:
             return None
     if index >= len(cmdline) or cmdline[index] != "run":
@@ -1109,7 +1094,7 @@ def _cmdline_is_pytest_runner_cached(cmdline: tuple[str, ...]) -> bool:
     parsed = _parse_python_invocation(cmdline)
     if parsed is None:
         return False
-    kind, target = parsed
+    kind, target, _ = parsed
     if kind == "-m":
         return target in {"pytest", "pytest.__main__", "py.test", "py.test.__main__"}
     if kind == "script":
@@ -1297,10 +1282,11 @@ def find_surviving_pytest_processes(
     still holds this process's unlinked ``O_CLOEXEC`` fork sentinel fd and matches its
     ``ppid``, ``cmdline``, and ``/proc/<pid>/environ``.
 
-    Known limitations of runner exclusion: indirect outer runners such as ``tox``/``nox``
-    wrappers and double-forked nested ``circusd --daemon`` processes that detach from a
-    nested runner's parent chain while still carrying the outer run marker remain outside
-    the exclusion boundary.
+    Known limitations of runner exclusion: indirect outer wrappers such as ``tox``/``nox``
+    (whose command lines do not identify pytest directly, though their child pytest
+    processes and subtrees are still excluded) and double-forked ``circusd --daemon``
+    processes started under a ``--noconftest`` nested runner that detach from its parent
+    chain while keeping the outer run marker remain outside the exclusion boundary.
     """
     normalized_roots = tuple(_normalize_guard_path(root) for root in roots if root)
     expected_run_id = _SESSION_RUN_ID if run_id is None else run_id

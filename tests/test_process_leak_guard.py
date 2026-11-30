@@ -624,6 +624,21 @@ def test_given_execnet_worker_and_fork_edge_cases_when_scanning_then_exempts_run
     assert suite_conftest._cmdline_is_pytest_runner(["uvx", "pytest", "-q"])
     assert suite_conftest._cmdline_is_pytest_runner([sys.executable, "-m", "coverage", "run", "-m", "pytest", "-q"])
     assert suite_conftest._cmdline_is_pytest_runner([sys.executable, "/venv/bin/coverage", "run", "-m", "pytest", "-q"])
+    assert suite_conftest._cmdline_is_pytest_runner(
+        [sys.executable, "-X", "/venv/bin/coverage", "/venv/bin/coverage", "run", "-m", "pytest", "-q"]
+    )
+    assert suite_conftest._cmdline_is_pytest_runner(
+        [sys.executable, "-X", "-mcoverage", "-m", "coverage", "run", "-m", "pytest", "-q"]
+    )
+    assert suite_conftest._cmdline_is_pytest_runner(
+        [sys.executable, "-W", "coverage", "-m", "coverage", "run", "-m", "pytest", "-q"]
+    )
+    assert suite_conftest._cmdline_is_pytest_runner(
+        [sys.executable, "--", "/venv/bin/coverage", "run", "-m", "pytest", "-q"]
+    )
+    assert not suite_conftest._cmdline_is_pytest_runner(
+        [sys.executable, "-X", "/venv/bin/coverage", "/venv/bin/coverage", "run", "script.py"]
+    )
     assert suite_conftest._cmdline_is_pytest_runner(["coverage", "run", "--branch", "-m", "pytest", "-q"])
     assert suite_conftest._cmdline_is_pytest_runner(["coverage", "run", "-m", "--rcfile", "cover.ini", "pytest", "-q"])
     assert not suite_conftest._cmdline_is_pytest_runner([sys.executable, "-m", "coverage", "run", "script.py"])
@@ -2169,3 +2184,197 @@ def test_given_no_leaked_pytest_processes_when_sessionfinish_runs_then_leaves_ex
 
     assert session.exitstatus == pytest.ExitCode.OK
     reporter.write_sep.assert_not_called()
+
+
+def test_given_late_forked_descendant_after_initial_snapshot_when_reaping_then_reaps_owned_and_spares_unowned(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A late descendant absent from the first snapshot is reaped on the follow-up pass only if owned."""
+    ready_file = tmp_path / "late_snapshot_ready.json"
+    parent_script = textwrap.dedent(f"""\
+        import json, os, subprocess, sys, time
+        from pathlib import Path
+        import psutil
+
+        owned = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)", "--late-owned-child"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        unowned = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)", "--late-unowned-child"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        payload = {{
+            "parent_pid": os.getpid(),
+            "parent_ct": float(psutil.Process(os.getpid()).create_time()),
+            "owned_pid": owned.pid,
+            "owned_ct": float(psutil.Process(owned.pid).create_time()),
+            "unowned_pid": unowned.pid,
+            "unowned_ct": float(psutil.Process(unowned.pid).create_time()),
+        }}
+        target = Path({str(ready_file)!r})
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        tmp.replace(target)
+        time.sleep(60)
+    """)
+    proc = spawn_owned(
+        [sys.executable, "-c", parent_script],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    pinned: list[tuple[int, float]] = []
+    try:
+        deadline = monotonic() + 30.0
+        while not ready_file.exists() and proc.poll() is None and monotonic() < deadline:
+            sleep(0.05)
+        assert ready_file.exists(), "parent helper did not report its children"
+        info = json.loads(ready_file.read_text(encoding="utf-8"))
+        parent_pid, parent_ct = int(info["parent_pid"]), float(info["parent_ct"])
+        owned_pid, owned_ct = int(info["owned_pid"]), float(info["owned_ct"])
+        unowned_pid, unowned_ct = int(info["unowned_pid"]), float(info["unowned_ct"])
+        pinned = [(parent_pid, parent_ct), (owned_pid, owned_ct), (unowned_pid, unowned_ct)]
+
+        parent_handle = psutil.Process(parent_pid)
+        unowned_handle = psutil.Process(unowned_pid)
+
+        real_process_iter = psutil.process_iter
+        hidden_pids = {owned_pid, unowned_pid}
+        snapshot_calls = 0
+
+        def _lagged_process_iter(*args, **kwargs):
+            nonlocal snapshot_calls
+            snapshot_calls += 1
+            for item in real_process_iter(*args, **kwargs):
+                if snapshot_calls == 1 and item.pid in hidden_pids:
+                    continue
+                yield item
+
+        def _is_owned_late_child(candidate: psutil.Process) -> bool:
+            try:
+                return "--late-owned-child" in candidate.cmdline()
+            except (psutil.Error, OSError):
+                return False
+
+        with monkeypatch.context() as mp:
+            mp.setattr(parent_handle, "terminate", lambda: None)
+            mp.setattr(psutil, "process_iter", _lagged_process_iter)
+            outcome = reap_verified_processes(
+                [parent_handle],
+                expected_create_times={parent_pid: parent_ct},
+                predicate=_is_owned_late_child,
+                timeout=0.1,
+            )
+
+        assert snapshot_calls >= 2
+        assert outcome.survivors == []
+        assert outcome.unconfirmed == []
+        assert _pid_is_gone(parent_pid, timeout=10.0)
+        assert _pid_is_gone(owned_pid, timeout=10.0)
+        assert unowned_handle.is_running() and unowned_handle.status() != psutil.STATUS_ZOMBIE
+    finally:
+        cleanup_handles: list[psutil.Process] = []
+        cleanup_times: dict[int, float] = {}
+        for pid, ctime in pinned:
+            try:
+                cleanup_handles.append(psutil.Process(pid))
+                cleanup_times[pid] = ctime
+            except (psutil.Error, OSError):
+                pass
+        if cleanup_handles:
+            reap_verified_processes(cleanup_handles, expected_create_times=cleanup_times)
+        reap(proc)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGTERM handler test")
+def test_given_posix_sigterm_handler_spawning_late_child_when_reaping_then_reaps_both(
+    tmp_path: Path,
+) -> None:
+    """A parent that ignores SIGTERM and spawns a child inside its handler has both reaped."""
+    ready_file = tmp_path / "sigterm_ready.json"
+    late_file = tmp_path / "sigterm_late_child.json"
+    parent_script = textwrap.dedent(f"""\
+        import json, os, signal, subprocess, sys, time
+        from pathlib import Path
+        import psutil
+
+        spawned = []
+
+        def _on_term(_signum, _frame):
+            if spawned:
+                return
+            child = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(60)"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            spawned.append(child)
+            target = Path({str(late_file)!r})
+            tmp = target.with_suffix(".tmp")
+            tmp.write_text(
+                json.dumps({{"pid": child.pid, "create_time": float(psutil.Process(child.pid).create_time())}}),
+                encoding="utf-8",
+            )
+            tmp.replace(target)
+
+        signal.signal(signal.SIGTERM, _on_term)
+        ready = Path({str(ready_file)!r})
+        tmp_ready = ready.with_suffix(".tmp")
+        tmp_ready.write_text(
+            json.dumps({{"pid": os.getpid(), "create_time": float(psutil.Process(os.getpid()).create_time())}}),
+            encoding="utf-8",
+        )
+        tmp_ready.replace(ready)
+        while True:
+            time.sleep(0.2)
+    """)
+    proc = spawn_owned(
+        [sys.executable, "-c", parent_script],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    pinned: dict[int, float] = {}
+    try:
+        deadline = monotonic() + 30.0
+        while not ready_file.exists() and proc.poll() is None and monotonic() < deadline:
+            sleep(0.05)
+        assert ready_file.exists(), "SIGTERM-trapping parent did not become ready"
+        ready_info = json.loads(ready_file.read_text(encoding="utf-8"))
+        parent_pid, parent_ct = int(ready_info["pid"]), float(ready_info["create_time"])
+        pinned[parent_pid] = parent_ct
+
+        outcome = reap_verified_processes(
+            [psutil.Process(parent_pid)],
+            expected_create_times={parent_pid: parent_ct},
+            timeout=1.5,
+        )
+
+        assert late_file.exists(), "parent SIGTERM handler did not spawn its late child"
+        late_info = json.loads(late_file.read_text(encoding="utf-8"))
+        late_pid, late_ct = int(late_info["pid"]), float(late_info["create_time"])
+        pinned[late_pid] = late_ct
+        assert outcome.survivors == []
+        assert outcome.unconfirmed == []
+        assert _pid_is_gone(parent_pid, timeout=10.0)
+        assert _pid_is_gone(late_pid, timeout=10.0)
+    finally:
+        if late_file.exists():
+            late_info = json.loads(late_file.read_text(encoding="utf-8"))
+            pinned.setdefault(int(late_info["pid"]), float(late_info["create_time"]))
+        cleanup_handles: list[psutil.Process] = []
+        for pid in pinned:
+            try:
+                cleanup_handles.append(psutil.Process(pid))
+            except (psutil.Error, OSError):
+                pass
+        if cleanup_handles:
+            reap_verified_processes(cleanup_handles, expected_create_times=pinned)
+        reap(proc)

@@ -1,0 +1,1 @@
+- Add a bounded follow-up snapshot pass in `reap_verified_processes` to reap owned descendants forked after initial process-table enumeration, and return the target argv index from `_parse_python_invocation` so option values matching `coverage` do not confuse `_coverage_run_target`.
