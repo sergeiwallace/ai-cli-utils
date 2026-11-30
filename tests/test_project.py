@@ -760,18 +760,23 @@ class TestCaseInsensitiveProjectAliasLookup:
 
     def test_given_mixed_case_alias_when_checking_chief_and_session_registry_then_resolves(self):
         """Chief project matching and session_registry remote lookup honor case-insensitive aliases."""
+        from ai_cli import config as config_mod
         from ai_cli import main as main_mod
         from ai_cli import session_registry
 
+        registered_prefixes = {"myproject": "MP", "myhub": "HUB"}
+
+        def fake_prefix(name: str) -> str:
+            if name not in registered_prefixes:
+                raise config_mod.ProjectPrefixError(f"No task prefix is registered for project {name!r}.")
+            return registered_prefixes[name]
+
         with (
             patch("ai_cli.config.get_project_aliases", return_value={"hub": "myhub", "mp": "myproject"}),
-            patch(
-                "ai_cli.config.resolve_project_prefix_by_name",
-                side_effect=lambda name: "MP" if name == "myproject" else name.upper(),
-            ),
+            patch("ai_cli.config.resolve_project_prefix_by_name", side_effect=fake_prefix),
         ):
             assert main_mod._names_chief_project("HUB", "myhub") is True
             assert main_mod._names_chief_project("Hub", "myhub") is True
             session_name, reason = session_registry._remote_session("Mp", "1")
-            assert session_name is not None
+            assert session_name == "c-r-mp-1"
             assert reason == ""
