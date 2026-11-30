@@ -799,10 +799,12 @@ def test_given_a_hosted_runner_when_any_job_runs_then_home_is_left_alone() -> No
 
 
 def _pytest_steps() -> list[tuple[str, str]]:
+    """Every step that runs test bodies; a ``--collect-only`` step, such as lint's, runs none."""
     found = []
     for workflow, job, spec in jobs_with_os_key({"linux", "macos"}):
         for step in spec.get("steps", []):
-            if re.search(r"\buv run pytest\b", step.get("run", "")):
+            run = step.get("run", "")
+            if re.search(r"\buv run pytest\b", run) and "--collect-only" not in run:
                 found.append((f"{workflow}:{job}", step["run"]))
     return found
 
