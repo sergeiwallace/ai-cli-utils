@@ -2274,7 +2274,7 @@ def _pinned_launch_ended(session: str) -> bool:
         return probe_for().has_ended(pid) or psutil.Process(pid).create_time() != birth
     except psutil.NoSuchProcess:
         return True
-    except (OSError, ValueError, KeyError, TypeError, psutil.Error):
+    except (Refusal, OSError, ValueError, KeyError, TypeError, psutil.Error):
         return False
 
 
