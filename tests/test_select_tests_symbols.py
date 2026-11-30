@@ -150,6 +150,7 @@ FILES = {
         "READY = True\nLEGACY = 1\nOLD_NAME = 3\nDROPPED = 4\nUNTESTED = 5\n\n\nclass Shape:\n    pass\n\n\nclass Kind:\n    pass\n"
     ),
     "src/myapp/cli.py": HUB,
+    "src/myapp/models.py": "class Shape:\n    pass\n\n\nclass Kind:\n    pass\n",
     "src/myapp/extra.py": "from myapp.cli import OLD_NAME, retired\n\n\ndef use():\n    return retired() + OLD_NAME\n",
     "tests/conftest.py": (
         "from unittest.mock import patch\n\nfrom myapp.cli import PROBE\n\n\n"
@@ -473,7 +474,7 @@ def test_given_a_removed_import_name_still_named_when_planned_then_it_fails_nami
 def test_given_an_import_used_only_in_annotations_when_it_changes_then_it_maps_with_an_annotation_only_reason(
     repo: Path,
 ):
-    change_hub(repo, "from myapp.engine import Shape\n", "from myapp.engine import Shape as Shape\n")
+    change_hub(repo, "from myapp.engine import Shape\n", "from myapp.models import Shape\n")
 
     code, data, result = plan(repo)
 
@@ -486,7 +487,7 @@ def test_given_an_import_used_only_in_annotations_when_it_changes_then_it_maps_w
 
 
 def test_given_an_import_used_at_runtime_and_in_annotations_when_it_changes_then_its_users_are_walked(repo: Path):
-    change_hub(repo, "from myapp.engine import Kind\n", "from myapp.engine import Kind as Kind\n")
+    change_hub(repo, "from myapp.engine import Kind\n", "from myapp.models import Kind\n")
 
     code, data, result = plan(repo)
 
@@ -557,4 +558,18 @@ def test_given_a_multi_name_import_that_loses_one_name_when_planned_then_its_unc
     assert data["unmapped"] == []
     assert [(item["path"], item["rules"], item["selects"]) for item in data["changed"]] == [
         ("src/myapp/cli.py", ["deleted-unreferenced"], 0)
+    ]
+
+
+def test_given_an_import_restated_without_changing_what_it_binds_when_planned_then_nothing_is_selected_for_it(
+    repo: Path,
+):
+    change_hub(repo, "from myapp.engine import Shape\n", "from myapp.engine import Shape as Shape\n")
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    assert (data["mode"], data["selected"], data["unmapped"]) == ("selected", [], [])
+    assert [(item["path"], item["rules"], item["selects"]) for item in data["changed"]] == [
+        ("src/myapp/cli.py", ["symbol"], 0)
     ]

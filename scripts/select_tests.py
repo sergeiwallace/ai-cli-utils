@@ -554,6 +554,26 @@ def bound_names(node: ast.stmt) -> tuple[str, ...]:
     return tuple(n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name))
 
 
+def import_bindings(module: ast.Module) -> dict[str, tuple]:
+    """Each name a module's top-level imports bind, including a ``TYPE_CHECKING`` block, with what it binds to."""
+    found: dict[str, tuple] = {}
+    nodes: list[ast.stmt] = []
+    for node in module.body:
+        if isinstance(node, ast.If) and is_type_checking(node.test):
+            nodes += node.body
+        else:
+            nodes.append(node)
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                found[alias.asname or alias.name.split(".")[0]] = ("import", alias.name if alias.asname else "")
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name != "*":
+                    found[alias.asname or alias.name] = ("from", node.level, node.module or "", alias.name)
+    return found
+
+
 def is_type_checking(test: ast.expr) -> bool:
     return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
         isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
@@ -802,6 +822,7 @@ class Planner:
         self._statements: dict[tuple[str, str], list[Statement] | None] = {}
         self._conftest_uses: dict[str, dict[str, int]] | None = None
         self._hub_references: dict[str, dict[str, Site]] = {}
+        self._moved: dict[str, set[str]] = {}
         self._annotation_profiles: dict[str, tuple[set[str], set[str]]] = {}
 
     def base_index(self) -> Index:
@@ -980,6 +1001,19 @@ class Planner:
         stmts = self.module_statements(self.head.tree, hub) or []
         return {stmt.names[0] for stmt in stmts if stmt.kind == "def"}
 
+    def moved_bindings(self, hub: str) -> set[str]:
+        """Names whose import binding differs between base and head: added, removed or rebound."""
+        if self.base_tree is None:
+            return set()
+        if hub not in self._moved:
+            sides = []
+            for tree in (self.base_tree, self.head.tree):
+                module = parse(tree.text(hub) or "")
+                sides.append(import_bindings(module) if module is not None else {})
+            before, after = sides
+            self._moved[hub] = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
+        return self._moved[hub]
+
     def head_bound(self, hub: str) -> set[str]:
         stmts = self.module_statements(self.head.tree, hub) or []
         return {name for stmt in stmts if stmt.kind in ("import", "bind", "def") for name in stmt.names}
@@ -1113,6 +1147,7 @@ class Planner:
         if not [item for item in changed if item[0].kind != "doc"]:
             return [Reason("symbol", hub, hub, "only comments, blank lines or the module docstring changed")]
         found: list[Reason] = []
+        imports_touched: list[str] = []
         for stmt, low, high in changed:
             where = span(low, high)
             if stmt.kind == "def" and stmt.names[0] not in self.head_definitions(hub):
@@ -1122,7 +1157,11 @@ class Planner:
                 found += reasons or self.undeclared(hub, stmt.label, f"symbol {stmt.label} changed ({where})", where)
             elif stmt.kind in ("bind", "import"):
                 bound = self.head_bound(hub)
-                for name in stmt.names:
+                names = list(stmt.names)
+                if stmt.kind == "import":
+                    imports_touched.append(where)
+                    names = [name for name in names if name in self.moved_bindings(hub)]
+                for name in names:
                     detail = f"name {name} changed ({where})"
                     if stmt.kind == "import" and name not in bound:
                         found += self.deleted_reasons(hub, name, f"import of {name} removed ({where})", where)
@@ -1134,6 +1173,9 @@ class Planner:
                         found += reasons or self.undeclared(hub, name, detail, where)
             elif stmt.kind == "other":
                 found += self.every_importer(hub, among, f"module-level statement changed at line {stmt.start}")
+        if imports_touched and not self.moved_bindings(hub):
+            note = f"import statements changed ({', '.join(imports_touched)}); no name they bind changed"
+            found.append(Reason("symbol", hub, hub, note))
         return found
 
     def hub_import_reasons(self, index: Index, path: str, hub: str, module_path: str, link: list[str]) -> list[Reason]:
