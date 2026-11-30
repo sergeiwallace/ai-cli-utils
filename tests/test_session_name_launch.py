@@ -261,7 +261,7 @@ def test_given_a_failing_push_and_no_spare_when_launching_then_the_refusal_names
     assert "no unactivated spare" in err
 
 
-def test_given_a_registry_repo_that_predates_human_names_when_launching_then_index_names_are_kept_and_said(
+def test_given_a_registry_repo_that_predates_human_names_when_launching_then_it_refuses_and_never_mints_an_index(
     tmp_path, monkeypatch, launch, capsys
 ):
     projects = tmp_path / "projects"
@@ -270,10 +270,13 @@ def test_given_a_registry_repo_that_predates_human_names_when_launching_then_ind
     monkeypatch.setenv("PROJECTS_DIR", str(projects))
     monkeypatch.setattr("ai_cli.config._get_projects_dir", lambda: projects)
 
-    ai_name = named(launch)
+    with pytest.raises(SystemExit) as caught:
+        named(launch)
 
-    assert ai_name == f"{STEM}-1"
-    assert "predates human session names" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert caught.value.code == 1
+    assert "predates human session names" in err
+    assert "never an index" in err
 
 
 def test_given_a_registry_repo_that_predates_human_names_when_a_name_is_asked_for_then_it_exits_before_anything(
