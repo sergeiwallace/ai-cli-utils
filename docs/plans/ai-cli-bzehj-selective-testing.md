@@ -604,8 +604,26 @@ Deleted definitions use the same check.
 
 Expected effect on the replay: four of the five resolve. `927bd28b` and `6fbb4d95` become
 removed import names that nothing names through the hub. `548f0a32` and `344529d4` become
-annotation-only imports. That leaves `943c812c`, which keeps failing as intended. The effect is
-to be re-measured alongside the 14-file test run.
+annotation-only imports. That leaves `943c812c`, which keeps failing as intended.
+
+Re-measured over the same 149 commits at `463cfbc4`, the planner and config after both
+amendments. That commit also compares a changed hub import's bindings on both sides, so a name
+left unchanged in a touched import statement is not a change, and a move into or out of a
+`TYPE_CHECKING` block is a rebind:
+
+| Measure | Amended | After both amendments |
+|---|---|---|
+| Commits planning `selected` | 117 | 119 |
+| Commits planning `full` | 27 | 29 |
+| Commits failing the plan | 5 | 1 |
+| Selected files per `selected` commit: median | 52 | 54 |
+| 75th percentile | 80.5 | 93 |
+| 90th percentile | 178.2 | 179 |
+
+The four expected failures now plan. `548f0a32` and `344529d4` plan `selected`. `927bd28b` and
+`6fbb4d95` plan `full`: both also change `pyproject.toml` and `tests/conftest.py`, which are full
+triggers, and their removed import names no longer fail the plan. `943c812c` is the one failure
+left, as intended. The percentiles use the same method as the table above.
 
 ---
 
