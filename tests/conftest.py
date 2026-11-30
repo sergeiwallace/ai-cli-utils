@@ -1,9 +1,12 @@
+import ast
 import contextlib
+import functools
 import http.server
 import io
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import stat
@@ -14,6 +17,8 @@ import tempfile
 import threading
 import types
 import warnings
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 from unittest.mock import MagicMock, patch
@@ -22,7 +27,7 @@ import _pytest.pathlib
 import _pytest.tmpdir
 import psutil
 import pytest
-from process_ownership import reap_pid_tree, watch_tmux_directory
+from process_ownership import ReapOutcome, reap_verified_processes, watch_tmux_directory
 
 SUITE_TEMPROOT_NAME = "aipt"
 _STATE_SUBDIRECTORIES = {
@@ -144,9 +149,33 @@ def _loaded_bootstrap() -> types.ModuleType | None:
 
 # Conftest and collection import modules with home-derived constants. Install the
 # session environment before those imports, then check it again before fixture setup.
+def _open_fork_sentinel(state_root: Path) -> tuple[int, tuple[int, int]] | None:
+    """Open an unlinked O_CLOEXEC fd whose inode survives fork() and is closed atomically by execve()."""
+    if not sys.platform.startswith("linux"):
+        return None
+    sentinel_path = state_root / f".fork-sentinel-{os.getpid()}-{secrets.token_hex(4)}"
+    try:
+        fd = os.open(str(sentinel_path), os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        sentinel_path.unlink(missing_ok=True)
+        return fd, (st.st_dev, st.st_ino)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        return None
+
+
+_PYTEST_RUN_MARKER_ENV = "AI_CLI_PYTEST_RUN_ID"
 _PRIOR_BOOTSTRAP = _loaded_bootstrap()
 if _PRIOR_BOOTSTRAP is None:
     _REAL_HOME, _SESSION_STATE_DIRECTORY, _SESSION_STATE_ROOT = _bootstrap_user_state()
+    _SESSION_RUN_ID = f"aipt-{os.getpid()}-{secrets.token_hex(8)}"
+    os.environ[_PYTEST_RUN_MARKER_ENV] = _SESSION_RUN_ID
+    _WORKER_ROOTS_DIR = _SESSION_STATE_ROOT / "worker-roots"
+    _FORK_SENTINEL = _open_fork_sentinel(_SESSION_STATE_ROOT)
     try:
         _SESSION_START_TIME = float(psutil.Process(os.getpid()).create_time())
     except (psutil.Error, OSError):
@@ -155,6 +184,9 @@ else:
     _REAL_HOME = _PRIOR_BOOTSTRAP._REAL_HOME
     _SESSION_STATE_DIRECTORY = _PRIOR_BOOTSTRAP._SESSION_STATE_DIRECTORY
     _SESSION_STATE_ROOT = _PRIOR_BOOTSTRAP._SESSION_STATE_ROOT
+    _SESSION_RUN_ID = getattr(_PRIOR_BOOTSTRAP, "_SESSION_RUN_ID", f"aipt-{os.getpid()}-{secrets.token_hex(8)}")
+    _WORKER_ROOTS_DIR = getattr(_PRIOR_BOOTSTRAP, "_WORKER_ROOTS_DIR", _SESSION_STATE_ROOT / "worker-roots")
+    _FORK_SENTINEL = getattr(_PRIOR_BOOTSTRAP, "_FORK_SENTINEL", None)
     _SESSION_START_TIME = getattr(_PRIOR_BOOTSTRAP, "_SESSION_START_TIME", 0.0)
 
 import ai_cli.config as _config_module  # noqa: E402
@@ -187,7 +219,7 @@ def _verify_user_state_isolation():
 # looking for that platform's sysconfig data and fail.
 sysconfig.get_config_vars()
 
-# Every test gets its own tmux default server directory (AI-CLI-9h1c). A test path that
+# Every test gets its own isolated tmux default server directory. A test path that
 # slips past its patches resolves tmux's DEFAULT socket, which is the operator's live
 # server, and the spawn guard lets read-only queries through by design: a chief-of-staff
 # test read the live server's version that way. The directory name carries the owning
@@ -462,6 +494,7 @@ def pytest_configure(config):
     fights pytest's own security check.
     """
     _refuse_temp_root_inside_a_checkout(config)
+    _configure_run_identity(config)
     # Patch both references. tmpdir imports the helper as a private module attribute.
     _pytest.pathlib.cleanup_dead_symlinks = _cleanup_dead_symlinks_beside_a_concurrent_run
     tmpdir_namespace = cast("dict[str, object]", vars(_pytest.tmpdir))
@@ -646,7 +679,7 @@ def remote_demanding_credentials():
 TMUX_UNUSABLE_SKIP = "tmux unusable"
 
 #: What to do about it, shared so every tmux-provisioning failure says the same thing.
-#: tmux is a HARD requirement of this suite, not an optional one (AI-CLI-qzf2): the tests
+#: tmux is a HARD requirement of this suite, not an optional one: the tests
 #: that drive a real tmux server fail rather than skip without it, and every CI platform
 #: installs it explicitly.
 TMUX_REQUIRED_REMEDY = (
@@ -762,7 +795,7 @@ def tmux_skip_regression_message(skips, tmux_is_runnable: bool) -> str | None:
         f"{len(skips)} test(s) skipped for lack of a usable tmux, on a host where tmux DOES run. "
         "That means this run covered less than the last one while looking just as green. It is "
         "the failure mode that hid a twelve-skip divergence until three unrelated tests happened "
-        "to fail beside it (AI-CLI-qzf2): either tmux stopped working mid-run, or one of these "
+        "to fail beside it: either tmux stopped working mid-run, or one of these "
         f"skips is misreporting its cause.\n{listed}"
     )
 
@@ -780,6 +813,58 @@ def _is_python_executable(token: str) -> bool:
     return base.startswith(("python", "pypy"))
 
 
+_EXECNET_BOOTSTRAP_LINE = "import sys;exec(eval(sys.stdin.readline()))"
+_PYTHON_BOOL_FLAGS = frozenset("bBdEiIOqPsSuvx")
+_PYTHON_VALUE_FLAGS = frozenset("WX")
+
+
+def _parse_python_invocation(cmdline: Sequence[str]) -> tuple[str, str] | None:
+    """Return ``(kind, target)`` for a Python invocation after parsing interpreter flags."""
+    if not cmdline or not _is_python_executable(cmdline[0]):
+        return None
+    index = 1
+    while index < len(cmdline):
+        token = cmdline[index]
+        if token == "-":
+            return ("stdin", "-")
+        if token == "--":
+            if index + 1 < len(cmdline):
+                return ("script", cmdline[index + 1])
+            return None
+        if token.startswith("--"):
+            if token == "--check-hash-based-pycs":
+                index += 2
+                continue
+            if token.startswith("--check-hash-based-pycs="):
+                index += 1
+                continue
+            return None
+        if not token.startswith("-") or len(token) == 1:
+            return ("script", token)
+        flags = token[1:]
+        pos = 0
+        consumed_next = False
+        while pos < len(flags):
+            ch = flags[pos]
+            if ch in {"c", "m"}:
+                rest = flags[pos + 1 :]
+                if rest:
+                    return (f"-{ch}", rest)
+                if index + 1 < len(cmdline):
+                    return (f"-{ch}", cmdline[index + 1])
+                return None
+            if ch in _PYTHON_VALUE_FLAGS:
+                if pos + 1 >= len(flags):
+                    consumed_next = True
+                break
+            if ch in _PYTHON_BOOL_FLAGS:
+                pos += 1
+                continue
+            return None
+        index += 2 if consumed_next else 1
+    return None
+
+
 def _cmdline_is_circusd(cmdline: list[str]) -> bool:
     """Return whether *cmdline* invokes a circusd daemon process."""
     if not cmdline:
@@ -787,12 +872,14 @@ def _cmdline_is_circusd(cmdline: list[str]) -> bool:
     first = Path(cmdline[0]).name.lower()
     if first in {"circusd", "circusd.exe"}:
         return True
-    if len(cmdline) >= 2 and _is_python_executable(cmdline[0]):
-        second = Path(cmdline[1]).name.lower()
-        if second in {"circusd", "circusd.exe"}:
-            return True
-        if len(cmdline) >= 3 and cmdline[1] == "-m" and cmdline[2] == "circus.circusd":
-            return True
+    parsed = _parse_python_invocation(cmdline)
+    if parsed is None:
+        return False
+    kind, target = parsed
+    if kind == "script":
+        return Path(target).name.lower() in {"circusd", "circusd.exe"}
+    if kind == "-m":
+        return target == "circus.circusd"
     return False
 
 
@@ -824,21 +911,217 @@ def _cmdline_references_roots(cmdline: list[str], roots: tuple[str, ...]) -> boo
     return False
 
 
-def _cmdline_is_pytest_runner(cmdline: list[str]) -> bool:
-    """Return whether *cmdline* belongs to pytest or an xdist execnet worker."""
+_UV_RUN_VALUE_FLAGS = frozenset(
+    {
+        "-p",
+        "--python",
+        "--with",
+        "--with-editable",
+        "--with-requirements",
+        "--project",
+        "--directory",
+        "--index",
+        "--default-index",
+        "--extra-index-url",
+        "--find-links",
+        "--env-file",
+        "--config-file",
+        "--cache-dir",
+        "--color",
+        "--extra",
+        "--group",
+        "--only-group",
+        "--no-group",
+        "--package",
+        "--script",
+    }
+)
+
+
+_MAX_PYTEST_CODE_BYTES = 256 * 1024
+_COVERAGE_RUN_VALUE_FLAGS = frozenset(
+    {
+        "--concurrency",
+        "--context",
+        "--data-file",
+        "--debug",
+        "--include",
+        "--omit",
+        "--patch",
+        "--rcfile",
+        "--save-signal",
+        "--source",
+    }
+)
+
+
+def _python_code_runs_pytest(code: str) -> bool:
+    """Return True if *code* imports pytest and invokes ``pytest.main`` or ``console_main``.
+
+    Payloads larger than :data:`_MAX_PYTEST_CODE_BYTES` (256 KiB UTF-8) or containing
+    NUL bytes are not parsed and return ``False`` (treated as non-runner) so adversarial
+    or huge ``-c`` arguments cannot stall or abort the leak sweep.
+    """
+    if not code or "\x00" in code or len(code.encode("utf-8")) > _MAX_PYTEST_CODE_BYTES:
+        return False
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    pytest_names: set[str] = set()
+    main_names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "pytest":
+                    pytest_names.add(alias.asname or "pytest")
+        elif isinstance(node, ast.ImportFrom) and node.module == "pytest":
+            for alias in node.names:
+                if alias.name in {"main", "console_main"}:
+                    main_names.add(alias.asname or alias.name)
+    if not pytest_names and not main_names:
+        return False
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name) and func.id in main_names:
+            return True
+        if (
+            isinstance(func, ast.Attribute)
+            and isinstance(func.value, ast.Name)
+            and func.value.id in pytest_names
+            and func.attr in {"main", "console_main"}
+        ):
+            return True
+    return False
+
+
+def _coverage_run_target(cmdline: Sequence[str]) -> tuple[str, str] | None:
+    """Return ``('-m', mod)`` or ``('script', path)`` for ``coverage run``, else ``None``."""
+    if len(cmdline) < 3:
+        return None
+    first = Path(cmdline[0]).name.lower()
+    if first in {"coverage", "coverage.exe"}:
+        index = 1
+    else:
+        parsed = _parse_python_invocation(cmdline)
+        if parsed == ("-m", "coverage"):
+            index = 1
+            while index < len(cmdline):
+                token = cmdline[index]
+                if token == "-m" and index + 1 < len(cmdline) and cmdline[index + 1] == "coverage":
+                    index += 2
+                    break
+                if token.startswith("-") and token.endswith("mcoverage"):
+                    index += 1
+                    break
+                index += 1
+        elif (
+            parsed is not None
+            and parsed[0] == "script"
+            and Path(parsed[1]).name.lower() in {"coverage", "coverage.exe"}
+        ):
+            index = 1
+            while index < len(cmdline):
+                if cmdline[index] == parsed[1]:
+                    index += 1
+                    break
+                index += 1
+        else:
+            return None
+    if index >= len(cmdline) or cmdline[index] != "run":
+        return None
+    index += 1
+    is_module = False
+    while index < len(cmdline):
+        token = cmdline[index]
+        if token == "--":
+            index += 1
+            break
+        if token in {"-m", "--module"}:
+            is_module = True
+            index += 1
+            continue
+        if token in _COVERAGE_RUN_VALUE_FLAGS:
+            index += 2
+            continue
+        if token.startswith("-"):
+            index += 1
+            continue
+        break
+    if index >= len(cmdline):
+        return None
+    return ("-m" if is_module else "script", cmdline[index])
+
+
+def _uv_wrapped_command(cmdline: Sequence[str]) -> list[str] | None:
+    """Return the inner command executed by ``uv run ...`` or ``uvx ...``, else ``None``."""
+    if len(cmdline) < 2:
+        return None
+    first = Path(cmdline[0]).name.lower()
+    if first in {"uvx", "uvx.exe"}:
+        index = 1
+    elif first in {"uv", "uv.exe"}:
+        index = 1
+        while index < len(cmdline) and cmdline[index].startswith("-"):
+            token = cmdline[index]
+            if token in _UV_RUN_VALUE_FLAGS:
+                index += 2
+            else:
+                index += 1
+        if index >= len(cmdline) or cmdline[index] != "run":
+            return None
+        index += 1
+    else:
+        return None
+    while index < len(cmdline):
+        token = cmdline[index]
+        if token == "--":
+            index += 1
+            break
+        if token in _UV_RUN_VALUE_FLAGS:
+            index += 2
+            continue
+        if token.startswith("-"):
+            index += 1
+            continue
+        break
+    return list(cmdline[index:]) if index < len(cmdline) else None
+
+
+@functools.lru_cache(maxsize=256)
+def _cmdline_is_pytest_runner_cached(cmdline: tuple[str, ...]) -> bool:
     if not cmdline:
         return False
     first = Path(cmdline[0]).name.lower()
     if first in {"pytest", "pytest.exe", "py.test", "py.test.exe"}:
         return True
-    if _is_python_executable(cmdline[0]):
-        if len(cmdline) >= 2 and Path(cmdline[1]).name.lower() in {"pytest", "pytest.exe", "py.test", "py.test.exe"}:
-            return True
-        if len(cmdline) >= 3 and cmdline[1] == "-m" and cmdline[2] == "pytest":
-            return True
-        if any("execnet" in token for token in cmdline[1:4]):
-            return True
+    wrapped = _uv_wrapped_command(cmdline)
+    if wrapped:
+        return _cmdline_is_pytest_runner_cached(tuple(wrapped))
+    cov_target = _coverage_run_target(cmdline)
+    if cov_target is not None:
+        cov_kind, cov_value = cov_target
+        if cov_kind == "-m":
+            return cov_value in {"pytest", "pytest.__main__", "py.test", "py.test.__main__"}
+        return Path(cov_value).name.lower() in {"pytest", "pytest.exe", "py.test", "py.test.exe"}
+    parsed = _parse_python_invocation(cmdline)
+    if parsed is None:
+        return False
+    kind, target = parsed
+    if kind == "-m":
+        return target in {"pytest", "pytest.__main__", "py.test", "py.test.__main__"}
+    if kind == "script":
+        return Path(target).name.lower() in {"pytest", "pytest.exe", "py.test", "py.test.exe"}
+    if kind == "-c":
+        return target.strip() == _EXECNET_BOOTSTRAP_LINE or _python_code_runs_pytest(target)
     return False
+
+
+def _cmdline_is_pytest_runner(cmdline: Sequence[str]) -> bool:
+    """Return whether *cmdline* belongs to pytest, ``uv run``/``coverage run`` pytest, or an execnet worker."""
+    return _cmdline_is_pytest_runner_cached(tuple(cmdline))
 
 
 def _ancestor_pids(pid: int) -> set[int]:
@@ -853,21 +1136,184 @@ def _ancestor_pids(pid: int) -> set[int]:
     return ancestors
 
 
+_PROCESS_CATEGORY_SHELLS = _SHELL_PROGRAMS
+_PROCESS_CATEGORY_TMUX = frozenset({"tmux", "tmux.exe", "psmux", "psmux.exe", "pmux", "pmux.exe"})
+
+
+def _process_category(cmdline: Sequence[str]) -> str:
+    """Map *cmdline* to a fixed non-sensitive process label without echoing argv[0]."""
+    if not cmdline:
+        return "process"
+    base = Path(cmdline[0]).name.lower()
+    if base in _PROCESS_CATEGORY_SHELLS:
+        return "shell"
+    if base in _PROCESS_CATEGORY_TMUX:
+        return "tmux"
+    if _is_python_executable(cmdline[0]):
+        return "python"
+    return "process"
+
+
+def _configure_run_identity(config) -> None:
+    """Assign a fresh run id per controller and publish worker state roots before tests run."""
+    global _SESSION_RUN_ID
+    if hasattr(config, "workerinput"):
+        workerinput = getattr(config, "workerinput", None)
+        if not isinstance(workerinput, dict):
+            raise RuntimeError("xdist worker is missing controller leak-guard registration metadata")
+        roots_dir = workerinput.get("ai_cli_worker_roots_dir")
+        inherited_run_id = workerinput.get("ai_cli_run_id")
+        if (
+            not isinstance(roots_dir, str)
+            or not roots_dir.strip()
+            or not isinstance(inherited_run_id, str)
+            or not inherited_run_id.strip()
+        ):
+            raise RuntimeError("xdist worker is missing controller leak-guard registration metadata")
+        worker_id = str(workerinput.get("workerid", os.getpid()))
+        target_dir = Path(roots_dir)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps({"root": _normalize_guard_path(_SESSION_STATE_ROOT)}) + "\n"
+        tmp_record = target_dir / f".{worker_id}.{os.getpid()}.tmp"
+        tmp_record.write_text(payload, encoding="utf-8")
+        tmp_record.replace(target_dir / f"{worker_id}.root")
+        _SESSION_RUN_ID = inherited_run_id
+        os.environ[_PYTEST_RUN_MARKER_ENV] = inherited_run_id
+        return
+    _SESSION_RUN_ID = f"aipt-{os.getpid()}-{secrets.token_hex(8)}"
+    os.environ[_PYTEST_RUN_MARKER_ENV] = _SESSION_RUN_ID
+    _WORKER_ROOTS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node):
+    """Pass this controller's run id and worker-root registry directory to each xdist worker."""
+    node.workerinput["ai_cli_run_id"] = _SESSION_RUN_ID
+    node.workerinput["ai_cli_worker_roots_dir"] = str(_WORKER_ROOTS_DIR)
+
+
+@dataclass(frozen=True)
+class LeakedProcess:
+    """Identity-pinned record for a surviving process started by this pytest run."""
+
+    pid: int
+    create_time: float
+    category: str
+    reason: str
+    process: psutil.Process | None = None
+
+
+def _own_cmdline() -> list[str]:
+    try:
+        return list(psutil.Process(os.getpid()).cmdline() or [])
+    except (psutil.Error, OSError):
+        return []
+
+
+def _own_environ() -> dict[str, str]:
+    try:
+        return dict(psutil.Process(os.getpid()).environ() or {})
+    except (psutil.Error, OSError):
+        return {}
+
+
+def _process_has_fork_sentinel(pid: int) -> bool:
+    """Return True iff *pid* still holds this process's unlinked O_CLOEXEC fork sentinel fd."""
+    if _FORK_SENTINEL is None:
+        return False
+    fd, expected_id = _FORK_SENTINEL
+    try:
+        st = Path(f"/proc/{pid}/fd/{fd}").stat()
+        return (st.st_dev, st.st_ino) == expected_id
+    except OSError:
+        return False
+
+
+def _has_nested_pytest_runner_ancestor(
+    proc: psutil.Process,
+    stop_pids: set[int],
+    *,
+    fail_closed: bool = False,
+) -> bool:
+    """Return True if any live ancestor of *proc* strictly below *stop_pids* is a pytest runner."""
+    try:
+        parents = proc.parents()
+    except (psutil.Error, OSError):
+        return fail_closed
+    for parent in parents:
+        if parent.pid in stop_pids:
+            break
+        try:
+            parent_cmdline = list(parent.cmdline() or [])
+        except (psutil.Error, OSError):
+            if fail_closed:
+                return True
+            continue
+        if _cmdline_is_pytest_runner(parent_cmdline):
+            return True
+    return False
+
+
+def _is_descendant_of(proc: psutil.Process, ancestor_pid: int) -> bool:
+    """Return True if *ancestor_pid* appears in *proc*'s live parent chain."""
+    try:
+        return any(parent.pid == ancestor_pid for parent in proc.parents())
+    except (psutil.Error, OSError):
+        return False
+
+
+def _descendant_is_owned(proc: psutil.Process, expected_run_id: str, stop_pids: set[int] | None = None) -> bool:
+    """Return whether *proc* is safe to signal as an owned descendant of a leaked root."""
+    try:
+        cmdline = list(proc.cmdline() or [])
+    except (psutil.Error, OSError):
+        return False
+    if _cmdline_is_pytest_runner(cmdline):
+        return False
+    boundary = _ancestor_pids(os.getpid()) if stop_pids is None else stop_pids
+    if _has_nested_pytest_runner_ancestor(proc, boundary, fail_closed=True):
+        return False
+    try:
+        env = proc.environ()
+    except (psutil.Error, OSError):
+        return False
+    return env.get(_PYTEST_RUN_MARKER_ENV) == expected_run_id
+
+
 def find_surviving_pytest_processes(
     roots: tuple[str, ...],
     *,
+    run_id: str | None = None,
     exclude_pids: set[int] | None = None,
     min_create_time: float | None = None,
+    only_descendants_of_self: bool = False,
     processes=None,
-) -> list[tuple[int, list[str], str]]:
-    """Return ``(pid, cmdline, cwd)`` for non-runner processes still referencing *roots*."""
+) -> list[LeakedProcess]:
+    """Return identity-pinned records for run-owned non-runner processes referencing *roots*.
+
+    Ownership is proved via the inherited ``AI_CLI_PYTEST_RUN_ID`` environment marker
+    (any test building a clean ``env={...}`` from scratch must forward that variable to
+    participate in the sweep), or on Linux via a direct fork-without-exec child that
+    still holds this process's unlinked ``O_CLOEXEC`` fork sentinel fd and matches its
+    ``ppid``, ``cmdline``, and ``/proc/<pid>/environ``.
+
+    Known limitations of runner exclusion: indirect outer runners such as ``tox``/``nox``
+    wrappers and double-forked nested ``circusd --daemon`` processes that detach from a
+    nested runner's parent chain while still carrying the outer run marker remain outside
+    the exclusion boundary.
+    """
     normalized_roots = tuple(_normalize_guard_path(root) for root in roots if root)
-    if not normalized_roots:
+    expected_run_id = _SESSION_RUN_ID if run_id is None else run_id
+    if not normalized_roots or not expected_run_id:
         return []
     if min_create_time is None and processes is None and _SESSION_START_TIME > 0:
         min_create_time = _SESSION_START_TIME - 1.0
-    excluded = set(exclude_pids or ()) | _ancestor_pids(os.getpid())
-    matches: list[tuple[int, list[str], str]] = []
+    own_pid = os.getpid()
+    own_argv = _own_cmdline() if processes is None else []
+    own_env = _own_environ() if processes is None else {}
+    own_ancestors = _ancestor_pids(own_pid)
+    excluded = set(exclude_pids or ()) | own_ancestors
+    matches: list[LeakedProcess] = []
     iterator = processes if processes is not None else psutil.process_iter(["pid", "cmdline", "status", "create_time"])
     for proc in iterator:
         try:
@@ -875,57 +1321,201 @@ def find_surviving_pytest_processes(
                 pid = int(proc["pid"])
                 cmdline = list(proc.get("cmdline") or [])
                 status = proc.get("status")
-                create_time = proc.get("create_time")
+                create_time = float(proc.get("create_time") or 0.0)
                 cwd = str(proc.get("cwd") or "")
+                env = proc.get("environ") or {}
+                raw_ppid = proc.get("ppid")
+                ppid = int(raw_ppid) if raw_ppid is not None else None
+                fork_match_argv = list(proc.get("own_cmdline") or own_argv)
+                fork_match_env = dict(proc.get("own_environ") or own_env)
+                has_fork_sentinel = bool(proc.get("fork_sentinel", False))
+                dict_ancestor_cmdlines = list(proc.get("ancestor_cmdlines") or [])
+                dict_ancestor_pids: set[int] = {int(anc) for anc in (proc.get("ancestor_pids") or ())}
+                if ppid is not None:
+                    dict_ancestor_pids.add(ppid)
+                handle = proc.get("process")
             else:
                 info = getattr(proc, "info", {})
                 pid = int(info["pid"])
                 cmdline = list(info.get("cmdline") or [])
                 status = info.get("status")
-                create_time = info.get("create_time")
+                raw_create = info.get("create_time")
+                create_time = float(raw_create) if isinstance(raw_create, (int, float)) else float(proc.create_time())
+                try:
+                    env = proc.environ()
+                except (psutil.Error, OSError):
+                    env = {}
                 try:
                     cwd = proc.cwd() or ""
                 except (psutil.Error, OSError):
                     cwd = ""
+                ppid = None
+                with contextlib.suppress(psutil.Error, OSError):
+                    ppid = proc.ppid()
+                fork_match_argv = own_argv
+                fork_match_env = own_env
+                has_fork_sentinel = _process_has_fork_sentinel(pid)
+                dict_ancestor_cmdlines = []
+                dict_ancestor_pids = set()
+                handle = proc
         except (psutil.Error, KeyError, TypeError, ValueError, OSError):
             continue
         if pid in excluded or status == psutil.STATUS_ZOMBIE:
             continue
-        if min_create_time is not None and isinstance(create_time, (int, float)) and create_time < min_create_time:
+        by_cmdline = _cmdline_references_roots(cmdline, normalized_roots)
+        by_cwd = _path_under_roots(cwd, normalized_roots)
+        is_fork_only = (
+            sys.platform.startswith("linux")
+            and ppid == own_pid
+            and has_fork_sentinel
+            and bool(fork_match_argv)
+            and cmdline == fork_match_argv
+            and bool(fork_match_env)
+            and env == fork_match_env
+        )
+        if not (by_cmdline or by_cwd or is_fork_only):
             continue
-        if _cmdline_is_circusd(cmdline) or _cmdline_is_pytest_runner(cmdline):
+        has_marker = env.get(_PYTEST_RUN_MARKER_ENV) == expected_run_id
+        if not (has_marker or is_fork_only):
             continue
-        if _cmdline_references_roots(cmdline, normalized_roots) or _path_under_roots(cwd, normalized_roots):
-            matches.append((pid, cmdline, cwd))
-    return sorted(matches, key=lambda item: item[0])
+        if only_descendants_of_self and not is_fork_only:
+            if isinstance(proc, dict):
+                if own_pid not in dict_ancestor_pids:
+                    continue
+            elif handle is None or not _is_descendant_of(handle, own_pid):
+                continue
+        if min_create_time is not None and create_time > 0.0 and create_time < min_create_time:
+            continue
+        if _cmdline_is_circusd(cmdline):
+            continue
+        if not is_fork_only:
+            if _cmdline_is_pytest_runner(cmdline):
+                continue
+            if any(_cmdline_is_pytest_runner(anc_cmd) for anc_cmd in dict_ancestor_cmdlines):
+                continue
+            if handle is not None and _has_nested_pytest_runner_ancestor(handle, own_ancestors):
+                continue
+        if by_cmdline and by_cwd:
+            reason = "cmdline+cwd"
+        elif by_cmdline:
+            reason = "cmdline"
+        elif by_cwd:
+            reason = "cwd"
+        else:
+            reason = "fork-child"
+        matches.append(
+            LeakedProcess(
+                pid=pid,
+                create_time=create_time,
+                category=_process_category(cmdline),
+                reason=reason,
+                process=handle,
+            )
+        )
+    return sorted(matches, key=lambda item: item.pid)
 
 
-def reap_surviving_pytest_processes(leaks: list[tuple[int, list[str], str]]) -> None:
-    """Stop every leaked pytest-tree process and its descendants."""
-    for pid, _cmdline, _cwd in leaks:
-        reap_pid_tree(pid)
+def reap_surviving_pytest_processes(
+    leaks: Sequence[LeakedProcess],
+    *,
+    run_id: str | None = None,
+) -> ReapOutcome:
+    """Stop every identity-pinned leaked pytest-tree process and owned descendants without killpg."""
+    handles = [leak.process for leak in leaks if leak.process is not None]
+    if not handles:
+        return ReapOutcome(survivors=[], unconfirmed=[])
+    expected = {leak.pid: leak.create_time for leak in leaks if leak.process is not None and leak.create_time > 0.0}
+    expected_run_id = _SESSION_RUN_ID if run_id is None else run_id
+    stop_pids = _ancestor_pids(os.getpid())
+    return reap_verified_processes(
+        handles,
+        expected_create_times=expected or None,
+        predicate=lambda proc: _descendant_is_owned(proc, expected_run_id, stop_pids=stop_pids),
+    )
 
 
-def process_leak_failure_message(leaks: list[tuple[int, list[str], str]]) -> str | None:
-    """Format a failure message for leaked pytest-tree processes, or ``None``."""
+def process_leak_failure_message(
+    leaks: Sequence[LeakedProcess],
+    *,
+    outcome: ReapOutcome | None = None,
+) -> str | None:
+    """Format a redacted failure message for leaked pytest-tree processes, or ``None``."""
     if not leaks:
         return None
-    lines = []
-    for pid, cmdline, cwd in leaks:
-        command = " ".join(cmdline) if cmdline else "<unknown>"
-        suffix = f" (cwd={cwd})" if cwd else ""
-        lines.append(f"  pid {pid}: {command}{suffix}")
+    survivors = outcome.survivors if outcome is not None else []
+    unconfirmed = outcome.unconfirmed if outcome is not None else []
+    lines = [f"  pid {leak.pid}: {leak.category} (matched via {leak.reason})" for leak in leaks]
+    if survivors:
+        survivor_pids = ", ".join(str(proc.pid) for proc in survivors)
+        lines.append(f"  survivors still alive after reap: {survivor_pids}")
+    if unconfirmed:
+        unconfirmed_pids = ", ".join(str(proc.pid) for proc in unconfirmed)
+        lines.append(f"  unconfirmed (access denied during reap): {unconfirmed_pids}")
     listed = "\n".join(lines)
+    status_phrase = (
+        "survived the test run (reap incomplete)"
+        if (survivors or unconfirmed)
+        else "survived the test run and were reaped"
+    )
     return (
-        f"{len(leaks)} pytest-tree process(es) survived the test run and were reaped. "
+        f"{len(leaks)} pytest-tree process(es) {status_phrase}. "
         "Own subprocess trees with process_ownership.owned_process / watch_tmux_directory "
         "so every child group and private tmux server ends at teardown:\n"
         f"{listed}"
     )
 
 
+_worker_state_roots: list[str] = []
+_worker_leak_messages: list[str] = []
+
+
+def _read_registered_worker_roots(roots_dir: Path) -> list[str]:
+    """Read validated absolute worker state roots from ``*.root`` JSON records."""
+    roots: list[str] = []
+    if not roots_dir.is_dir():
+        return roots
+    for entry in sorted(roots_dir.glob("*.root")):
+        try:
+            raw = entry.read_text(encoding="utf-8")
+            if "\x00" in raw or not raw.endswith("\n"):
+                continue
+            payload = json.loads(raw)
+            if not isinstance(payload, dict):
+                continue
+            root = payload.get("root")
+            if not isinstance(root, str) or not root or "\x00" in root:
+                continue
+            root_path = Path(root)
+            if not root_path.is_absolute() or not root_path.name.startswith("ai-state-"):
+                continue
+            normalized = _normalize_guard_path(root_path)
+        except (OSError, UnicodeDecodeError, ValueError, json.JSONDecodeError):
+            continue
+        if normalized not in roots:
+            roots.append(normalized)
+    return roots
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error):
+    """Collect each xdist worker's isolated state root and leak reports for controller-level sweeps."""
+    workeroutput = getattr(node, "workeroutput", None)
+    if isinstance(workeroutput, dict):
+        root = workeroutput.get("ai_cli_state_root")
+        if isinstance(root, str) and root and "\x00" not in root:
+            root_path = Path(root)
+            if root_path.is_absolute() and root_path.name.startswith("ai-state-"):
+                with contextlib.suppress(OSError, ValueError):
+                    normalized = _normalize_guard_path(root_path)
+                    if normalized not in _worker_state_roots:
+                        _worker_state_roots.append(normalized)
+        leak_msg = workeroutput.get("ai_cli_process_leak_message")
+        if isinstance(leak_msg, str) and leak_msg:
+            _worker_leak_messages.append(leak_msg)
+
+
 def _session_circusd_roots(config) -> tuple[str, ...]:
-    """Return the temp and isolated-state roots owned by this pytest session."""
+    """Return the temp and isolated-state roots owned by this process."""
     roots: list[str] = [_normalize_guard_path(_SESSION_STATE_ROOT)]
     tmp_factory = getattr(config, "_tmp_path_factory", None)
     basetemp = getattr(tmp_factory, "_basetemp", None)
@@ -936,45 +1526,144 @@ def _session_circusd_roots(config) -> tuple[str, ...]:
     return tuple(roots)
 
 
+def _session_sweep_roots(config) -> tuple[str, ...]:
+    """Return all session roots for controller-level sweeps, including pre-registered xdist workers."""
+    roots = list(_session_circusd_roots(config))
+    if not hasattr(config, "workerinput"):
+        for worker_root in _worker_state_roots:
+            if worker_root not in roots:
+                roots.append(worker_root)
+        for worker_root in _read_registered_worker_roots(_WORKER_ROOTS_DIR):
+            if worker_root not in roots:
+                roots.append(worker_root)
+    return tuple(roots)
+
+
+class CircusdLeak(tuple):
+    """Two-tuple ``(pid, cmdline)`` that also pins ``psutil.Process`` identity from discovery."""
+
+    create_time: float
+    process: psutil.Process | None
+
+    def __new__(
+        cls,
+        pid: int,
+        cmdline: list[str],
+        *,
+        create_time: float = 0.0,
+        process: psutil.Process | None = None,
+    ):
+        obj = super().__new__(cls, (pid, cmdline))
+        obj.create_time = create_time
+        obj.process = process
+        return obj
+
+
 def find_surviving_pytest_circusd(
     roots: tuple[str, ...],
     *,
+    run_id: str | None = None,
     processes=None,
 ) -> list[tuple[int, list[str]]]:
-    """Return ``(pid, cmdline)`` for every live circusd process referencing *roots*."""
+    """Return identity-pinned ``(pid, cmdline)`` records for live run-owned circusd daemons."""
     if not roots:
         return []
     own_pid = os.getpid()
+    own_ancestors = _ancestor_pids(own_pid)
+    expected_run_id = _SESSION_RUN_ID if run_id is None else run_id
     matches: list[tuple[int, list[str]]] = []
-    iterator = processes if processes is not None else psutil.process_iter(["pid", "cmdline"])
+    iterator = processes if processes is not None else psutil.process_iter(["pid", "cmdline", "create_time"])
     for proc in iterator:
         try:
-            info = proc if isinstance(proc, dict) else getattr(proc, "info", {})
-            pid = int(info["pid"])
-            cmdline = list(info.get("cmdline") or [])
+            if isinstance(proc, dict):
+                pid = int(proc["pid"])
+                cmdline = list(proc.get("cmdline") or [])
+                has_env_field = "environ" in proc
+                env = proc.get("environ")
+                create_time = float(proc.get("create_time") or 0.0)
+                dict_ancestor_cmdlines = list(proc.get("ancestor_cmdlines") or [])
+                handle = proc.get("process")
+            else:
+                info = getattr(proc, "info", {})
+                pid = int(info["pid"])
+                cmdline = list(info.get("cmdline") or [])
+                raw_create = info.get("create_time")
+                create_time = float(raw_create) if isinstance(raw_create, (int, float)) else float(proc.create_time())
+                has_env_field = True
+                try:
+                    env = proc.environ()
+                except (psutil.Error, OSError):
+                    env = {}
+                dict_ancestor_cmdlines = []
+                handle = proc
         except (psutil.Error, KeyError, TypeError, ValueError, OSError):
             continue
         if pid == own_pid:
             continue
+        if (
+            (processes is None or has_env_field)
+            and expected_run_id
+            and (env or {}).get(_PYTEST_RUN_MARKER_ENV) != expected_run_id
+        ):
+            continue
         if _cmdline_is_circusd(cmdline) and _cmdline_references_roots(cmdline, roots):
-            matches.append((pid, cmdline))
+            if any(_cmdline_is_pytest_runner(anc_cmd) for anc_cmd in dict_ancestor_cmdlines):
+                continue
+            if handle is not None and _has_nested_pytest_runner_ancestor(handle, own_ancestors):
+                continue
+            matches.append(CircusdLeak(pid, cmdline, create_time=create_time, process=handle))
     return sorted(matches, key=lambda item: item[0])
 
 
-def reap_surviving_pytest_circusd(leaks: list[tuple[int, list[str]]]) -> None:
-    """Stop every leaked pytest circusd daemon and its watcher children."""
-    for pid, _cmdline in leaks:
-        reap_pid_tree(pid)
+def reap_surviving_pytest_circusd(
+    leaks: Sequence[tuple[int, list[str]]],
+    *,
+    run_id: str | None = None,
+) -> ReapOutcome:
+    """Stop every identity-pinned leaked pytest circusd daemon and owned children without killpg."""
+    handles: list[psutil.Process] = []
+    expected_create_times: dict[int, float] = {}
+    for leak in leaks:
+        if not isinstance(leak, CircusdLeak) or leak.process is None or leak.create_time <= 0.0:
+            raise TypeError("reap_surviving_pytest_circusd requires identity-pinned CircusdLeak records")
+        pid = int(leak[0])
+        handles.append(leak.process)
+        expected_create_times[pid] = leak.create_time
+    if not handles:
+        return ReapOutcome(survivors=[], unconfirmed=[])
+    expected_run_id = _SESSION_RUN_ID if run_id is None else run_id
+    stop_pids = _ancestor_pids(os.getpid())
+    return reap_verified_processes(
+        handles,
+        expected_create_times=expected_create_times,
+        predicate=lambda proc: _descendant_is_owned(proc, expected_run_id, stop_pids=stop_pids),
+    )
 
 
-def circusd_leak_failure_message(leaks: list[tuple[int, list[str]]]) -> str | None:
-    """Format a failure message for leaked pytest circusd daemons, or ``None``."""
+def circusd_leak_failure_message(
+    leaks: Sequence[tuple[int, list[str]]],
+    *,
+    outcome: ReapOutcome | None = None,
+) -> str | None:
+    """Format a redacted failure message for leaked pytest circusd daemons, or ``None``."""
     if not leaks:
         return None
-    listed = "\n".join(f"  pid {pid}: {' '.join(cmdline)}" for pid, cmdline in leaks)
+    survivors = outcome.survivors if outcome is not None else []
+    unconfirmed = outcome.unconfirmed if outcome is not None else []
+    lines = [f"  pid {pid}: circusd" for pid, _cmdline in leaks]
+    if survivors:
+        lines.append(f"  survivors still alive after reap: {', '.join(str(proc.pid) for proc in survivors)}")
+    if unconfirmed:
+        lines.append(f"  unconfirmed (access denied during reap): {', '.join(str(proc.pid) for proc in unconfirmed)}")
+    listed = "\n".join(lines)
+    status_phrase = (
+        "survived the test run (reap incomplete)"
+        if (survivors or unconfirmed)
+        else "survived the test run and were reaped"
+    )
     return (
-        f"{len(leaks)} pytest-path circusd daemon(s) survived the test run and were reaped "
-        "(AI-CLI-hl1z). Stop any test-owned circusd and its watchers at teardown via "
+        f"{len(leaks)} pytest-path circusd daemon(s) {status_phrase}. "
+        "Stop any test-owned circusd and its watchers at teardown via "
         "managed_circusd / stop_circusd_by_pidfile, or mock _ensure_circusd / subprocess.Popen:\n"
         f"{listed}"
     )
@@ -987,25 +1676,63 @@ def _fail_on_leaked_circusd(request):
     leaks = find_surviving_pytest_circusd(_session_circusd_roots(request.config))
     if not leaks:
         return
-    reap_surviving_pytest_circusd(leaks)
-    message = circusd_leak_failure_message(leaks)
+    outcome = reap_surviving_pytest_circusd(leaks)
+    message = circusd_leak_failure_message(leaks, outcome=outcome)
     if message is not None:
         pytest.fail(message)
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _fail_on_leaked_pytest_processes(request):
-    """Fail and reap if any non-runner process referencing this session's roots survives."""
-    yield
-    leaks = find_surviving_pytest_processes(_session_circusd_roots(request.config))
-    if not leaks:
+def _run_sessionfinish_guards(session) -> None:
+    """Execute worker or controller leak/skip guards after all fixture teardown completes."""
+    if hasattr(session.config, "workerinput"):
+        worker_roots = _session_circusd_roots(session.config)
+        worker_leaks = find_surviving_pytest_processes(worker_roots, only_descendants_of_self=True)
+        worker_leak_message: str | None = None
+        if worker_leaks:
+            worker_outcome = reap_surviving_pytest_processes(worker_leaks)
+            worker_leak_message = process_leak_failure_message(worker_leaks, outcome=worker_outcome)
+        workeroutput = getattr(session.config, "workeroutput", None)
+        if isinstance(workeroutput, dict):
+            workeroutput["ai_cli_state_root"] = str(_SESSION_STATE_ROOT)
+            if worker_leak_message is not None:
+                workeroutput["ai_cli_process_leak_message"] = worker_leak_message
         return
-    reap_surviving_pytest_processes(leaks)
-    message = process_leak_failure_message(leaks)
-    if message is not None:
-        pytest.fail(message)
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    tmux_message = tmux_skip_regression_message(_tmux_unusable_skips, tmux_runnable()[0])
+    if tmux_message is not None:
+        if reporter is not None:
+            reporter.write_sep("=", "tmux coverage regression", red=True, bold=True)
+            reporter.write_line(tmux_message)
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    if _worker_leak_messages:
+        if reporter is not None:
+            reporter.write_sep("=", "leaked pytest-tree processes (worker)", red=True, bold=True)
+            for msg in _worker_leak_messages:
+                reporter.write_line(msg)
+        _worker_leak_messages.clear()
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    sweep_roots = _session_sweep_roots(session.config)
+    leaks = find_surviving_pytest_circusd(sweep_roots)
+    if leaks:
+        circusd_outcome = reap_surviving_pytest_circusd(leaks)
+        circusd_message = circusd_leak_failure_message(leaks, outcome=circusd_outcome)
+        if circusd_message is not None:
+            if reporter is not None:
+                reporter.write_sep("=", "leaked pytest circusd daemon", red=True, bold=True)
+                reporter.write_line(circusd_message)
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    proc_leaks = find_surviving_pytest_processes(sweep_roots)
+    if proc_leaks:
+        outcome = reap_surviving_pytest_processes(proc_leaks)
+        proc_message = process_leak_failure_message(proc_leaks, outcome=outcome)
+        if proc_message is not None:
+            if reporter is not None:
+                reporter.write_sep("=", "leaked pytest-tree processes", red=True, bold=True)
+                reporter.write_line(proc_message)
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
+@pytest.hookimpl(wrapper=True, trylast=True)
 def pytest_sessionfinish(session, exitstatus):
     """Fail a run that skipped tmux tests despite tmux being usable or leaked processes.
 
@@ -1018,35 +1745,30 @@ def pytest_sessionfinish(session, exitstatus):
     deciding would report a fraction of the truth and set an exit status xdist does not
     use for the run's verdict.
 
+    ``wrapper=True, trylast=True`` makes this the innermost wrapper around pytest's
+    runner teardown so the ``finally`` block always runs after pending fixture
+    finalizers finish (even if a finalizer raises on an early stop) and before xdist
+    transmits ``workeroutput`` or the terminal reporter prints its summary.
+
     ``tmux_runnable`` is probed here rather than at import so the cost -- a real
     subprocess -- is paid only by a run that has something to decide.
     """
-    if hasattr(session.config, "workerinput"):
-        return
-    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
-    tmux_message = tmux_skip_regression_message(_tmux_unusable_skips, tmux_runnable()[0])
-    if tmux_message is not None:
-        if reporter is not None:
-            reporter.write_sep("=", "tmux coverage regression", red=True, bold=True)
-            reporter.write_line(tmux_message)
-        session.exitstatus = pytest.ExitCode.TESTS_FAILED
-    roots = _session_circusd_roots(session.config)
-    leaks = find_surviving_pytest_circusd(roots)
-    circusd_message = circusd_leak_failure_message(leaks)
-    if circusd_message is not None:
-        reap_surviving_pytest_circusd(leaks)
-        if reporter is not None:
-            reporter.write_sep("=", "leaked pytest circusd daemon", red=True, bold=True)
-            reporter.write_line(circusd_message)
-        session.exitstatus = pytest.ExitCode.TESTS_FAILED
-    proc_leaks = find_surviving_pytest_processes(roots)
-    proc_message = process_leak_failure_message(proc_leaks)
-    if proc_message is not None:
-        reap_surviving_pytest_processes(proc_leaks)
-        if reporter is not None:
-            reporter.write_sep("=", "leaked pytest-tree processes", red=True, bold=True)
-            reporter.write_line(proc_message)
-        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    active_exc: BaseException | None = None
+    try:
+        return (yield)
+    except BaseException as exc:
+        active_exc = exc
+        raise
+    finally:
+        try:
+            _run_sessionfinish_guards(session)
+        except Exception as guard_exc:
+            if active_exc is not None:
+                raise BaseExceptionGroup(
+                    "session teardown and leak guard both raised",
+                    [active_exc, guard_exc],
+                ) from active_exc
+            raise
 
 
 def _command_argv(command) -> list[str]:
@@ -1363,7 +2085,7 @@ def _reap_tmux_isolation_dirs_of_killed_runs():
 
 @pytest.fixture(autouse=True)
 def _isolate_tmux_default_server(request, monkeypatch):
-    """Point tmux's default server at a private, per-test directory (AI-CLI-9h1c).
+    """Point tmux's default server at a private, per-test directory.
 
     ``TMUX`` is removed as well as ``TMUX_TMPDIR`` redirected, because a run started
     inside a tmux pane inherits ``TMUX``, which names the operator's socket outright and
@@ -1386,7 +2108,7 @@ def _isolate_tmux_default_server(request, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _reject_real_agent_processes(request, monkeypatch):
-    """Prevent test launches from creating live tmux/agent processes (AI-CLI-117).
+    """Prevent test launches from creating live tmux/agent processes.
 
     Session-launch tests that patch ``os.execvp`` must also patch ``subprocess.run``
     when execution can reach the detached tmux creation step.  These outer patches
