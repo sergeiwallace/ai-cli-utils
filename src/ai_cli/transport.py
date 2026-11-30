@@ -83,9 +83,10 @@ def flush_terminal_input(stdin=None) -> None:
         try:
             import ctypes
 
-            kernel32 = getattr(getattr(ctypes, "windll", None), "kernel32", None)
-            if kernel32 is None:
+            win_dll = getattr(ctypes, "WinDLL", None)
+            if win_dll is None:
                 return
+            kernel32 = win_dll("kernel32", use_last_error=True)
             get_std_handle = kernel32.GetStdHandle
             get_std_handle.argtypes = [ctypes.c_uint32]
             get_std_handle.restype = ctypes.c_void_p

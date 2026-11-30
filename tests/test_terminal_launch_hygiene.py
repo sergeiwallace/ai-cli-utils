@@ -68,14 +68,18 @@ def test_given_terminal_environment_when_detecting_iterm2_then_rejects_non_iterm
     assert iterm2._is_iterm2() is expected
 
 
-def test_given_leaked_lc_terminal_when_building_tmux_env_flags_then_strips_it_for_non_iterm2() -> None:
-    """New tmux sessions started from VS Code or Windows Terminal do not inherit a leaked LC_TERMINAL=iTerm2."""
+def test_given_leaked_lc_terminal_when_building_tmux_env_flags_then_overrides_it_empty_for_non_iterm2() -> None:
+    """New tmux sessions started from VS Code or Windows Terminal override LC_TERMINAL= empty."""
     vscode_flags = main.build_tmux_env_flags({"LC_TERMINAL": "iTerm2", "TERM_PROGRAM": "vscode"})
-    wt_flags = main.build_tmux_env_flags({"LC_TERMINAL": "iTerm2", "WT_SESSION": "wt-guid"})
+    wt_leaked_flags = main.build_tmux_env_flags({"LC_TERMINAL": "iTerm2", "WT_SESSION": "wt-guid"})
+    wt_clean_flags = main.build_tmux_env_flags({"WT_SESSION": "wt-guid"})
     iterm_flags = main.build_tmux_env_flags({"LC_TERMINAL": "iTerm2", "TERM_PROGRAM": "iTerm.app"})
 
     assert "LC_TERMINAL=iTerm2" not in vscode_flags
-    assert "LC_TERMINAL=iTerm2" not in wt_flags
+    assert "LC_TERMINAL=" in vscode_flags
+    assert "LC_TERMINAL=iTerm2" not in wt_leaked_flags
+    assert "LC_TERMINAL=" in wt_leaked_flags
+    assert "LC_TERMINAL=" in wt_clean_flags
     assert "LC_TERMINAL=iTerm2" in iterm_flags
 
 
@@ -132,6 +136,27 @@ def test_given_malformed_hex_color_when_do_color_runs_then_refuses_without_emitt
         assert exc.value.code == 1
     captured = capsys.readouterr()
     assert "\033]1337;" not in captured.out
+
+
+def test_given_c0_and_c1_controls_in_session_env_when_do_color_runs_then_strips_controls_from_osc(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Both C0 and C1 control characters (including U+009C ST) are stripped from OSC 1337 SetProfile."""
+    monkeypatch.setenv("LC_TERMINAL", "iTerm2")
+    monkeypatch.setenv("AI_TMUX_SESSION", "c-my\x07\x1b\x9cproject-1")
+    with (
+        patch("ai_cli.iterm2._load_iterm2_config", return_value=make_iterm2_config()),
+        patch("ai_cli.icon_generator.cleanup_session_files"),
+        patch("ai_cli.icon_generator.generate_session_icon", return_value=None),
+        patch("ai_cli.icon_generator.generate_dynamic_profile"),
+    ):
+        with pytest.raises(SystemExit) as exc:
+            main._do_color("#e74c3c")
+        assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert "\033]1337;SetProfile=ai-cli:c-myproject-1\007" in out
+    assert "\x9c" not in out
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="requires bash to execute rendered session-script helpers")
@@ -260,8 +285,9 @@ def test_given_windows_console_handle_when_flush_terminal_input_runs_then_flushe
     fake_get_std_handle = MagicMock(return_value=handle_value)
     fake_flush = MagicMock(return_value=1)
     fake_kernel32 = SimpleNamespace(GetStdHandle=fake_get_std_handle, FlushConsoleInputBuffer=fake_flush)
+    fake_win_dll = MagicMock(return_value=fake_kernel32)
     fake_ctypes = SimpleNamespace(
-        windll=SimpleNamespace(kernel32=fake_kernel32),
+        WinDLL=fake_win_dll,
         c_uint32=ctypes.c_uint32,
         c_void_p=ctypes.c_void_p,
         c_int=ctypes.c_int,
@@ -275,6 +301,7 @@ def test_given_windows_console_handle_when_flush_terminal_input_runs_then_flushe
 
     transport.flush_terminal_input(stdin=fake_stdin)
 
+    fake_win_dll.assert_called_once_with("kernel32", use_last_error=True)
     assert fake_get_std_handle.argtypes == [ctypes.c_uint32]
     assert fake_get_std_handle.restype is ctypes.c_void_p
     assert fake_flush.argtypes == [ctypes.c_void_p]

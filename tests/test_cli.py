@@ -750,6 +750,7 @@ class TestCliSessionSetupBranches:
                                                 "ITERM_SESSION_ID": "w0t1p0:abc",
                                                 "LC_TERMINAL": "iTerm2",
                                                 "TERM_PROGRAM": "iTerm.app",
+                                                "WT_SESSION": "",
                                                 "PATH": path,
                                                 "XDG_STATE_HOME": str(state_home),
                                             },
@@ -1221,7 +1222,7 @@ class TestConfigureTmuxForIterm2:
             for cmd in run_calls
         )
 
-    def test_given_non_iterm2_when_configuring_tmux_then_disables_allow_passthrough(self):
+    def test_given_non_iterm2_when_configuring_tmux_then_unsets_allow_passthrough_override(self):
         run_calls = []
         with (
             patch.dict(os.environ, {"LC_TERMINAL": "", "TERM_PROGRAM": "mintty", "WT_SESSION": ""}, clear=False),
@@ -1229,8 +1230,7 @@ class TestConfigureTmuxForIterm2:
         ):
             _configure_tmux_for_iterm2("c-session-tst-1")
         assert any(
-            cmd == ["tmux", "set-option", "-p", "-t", "c-session-tst-1", "allow-passthrough", "off"]
-            for cmd in run_calls
+            cmd == ["tmux", "set-option", "-p", "-u", "-t", "c-session-tst-1", "allow-passthrough"] for cmd in run_calls
         )
         assert not any(
             cmd == ["tmux", "set-option", "-p", "-t", "c-session-tst-1", "allow-passthrough", "all"]

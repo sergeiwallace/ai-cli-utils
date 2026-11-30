@@ -687,12 +687,11 @@ def _configure_tmux_for_iterm2(session_id: str) -> None:
 
     Both options are silently ignored on tmux versions that don't support them.
     """
-    passthrough_value = "all" if _is_iterm2() else "off"
-    subprocess.run(
-        tmux_binary.argv("set-option", "-p", "-t", session_id, "allow-passthrough", passthrough_value),
-        capture_output=True,
-        check=False,
-    )
+    if _is_iterm2():
+        passthrough_cmd = tmux_binary.argv("set-option", "-p", "-t", session_id, "allow-passthrough", "all")
+    else:
+        passthrough_cmd = tmux_binary.argv("set-option", "-p", "-u", "-t", session_id, "allow-passthrough")
+    subprocess.run(passthrough_cmd, capture_output=True, check=False)
     subprocess.run(
         tmux_binary.argv("set-window-option", "-t", session_id, "automatic-rename", "off"),
         capture_output=True,

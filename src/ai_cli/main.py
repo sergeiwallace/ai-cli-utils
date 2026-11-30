@@ -3157,7 +3157,14 @@ def build_tmux_env_flags(env: "Mapping[str, str]", *, launch_reason: str = "") -
         value = env.get(var)
         if var == "XDG_STATE_HOME":
             value = value or str(Path.home() / ".local" / "state")
-        if var == "LC_TERMINAL" and value == "iTerm2" and not _iterm2._is_iterm2(env):
+        if var == "LC_TERMINAL" and not _iterm2._is_iterm2(env):
+            term_program = env.get("TERM_PROGRAM", "")
+            if (
+                value == "iTerm2"
+                or env.get("WT_SESSION")
+                or (term_program and term_program not in _iterm2._MULTIPLEXER_TERM_PROGRAMS)
+            ):
+                flags += ["-e", "LC_TERMINAL="]
             continue
         if value:
             flags += ["-e", f"{var}={value}"]
@@ -4222,7 +4229,7 @@ def _do_color(color_arg: str) -> None:
         _out.emit(Tag.COLOR, "set", f"icon generation failed: {e}", err=True)
     if _iterm2._is_iterm2():
         _color_no_hash_c = _new_hex.lstrip("#")
-        _safe_name_c = re.sub(r"[\x00-\x1f\x7f]", "", _ai_name_env)
+        _safe_name_c = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", _ai_name_env)
         _profile_name_c = f"ai-cli:{_safe_name_c}"
         _out.raw(Untagged.TERMINAL_CONTROL, f"\033]1337;SetProfile={_profile_name_c}\007", nl=False)
         _out.raw(Untagged.TERMINAL_CONTROL, f"\033]1337;SetColors=tab={_color_no_hash_c}\007", nl=False)

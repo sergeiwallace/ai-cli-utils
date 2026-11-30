@@ -1503,7 +1503,11 @@ def _reattach_launch_with_rename(spawn, tmp_path):
         with (
             patch("ai_cli.main.subprocess.run", side_effect=fake_run),
             patch("ai_cli.main.os.execvp", side_effect=SystemExit(0)) as execute,
-            patch.dict(os.environ, {"LC_TERMINAL": "iTerm2", "TMUX": ""}, clear=False),
+            patch.dict(
+                os.environ,
+                {"LC_TERMINAL": "iTerm2", "TERM_PROGRAM": "", "WT_SESSION": "", "TMUX": ""},
+                clear=False,
+            ),
             patch("ai_cli.config.get_xdg_state_home", return_value=tmp_path / "state"),
             patch("ai_cli.config.validate_registry_completeness", return_value=True),
             patch("ai_cli.session.cleanup_stale_sessions"),
