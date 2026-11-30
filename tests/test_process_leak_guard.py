@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import os
 import re
@@ -957,7 +958,7 @@ def test_given_leaked_parent_supervising_nested_pytest_controller_and_worker_whe
     parent_script = tmp_path / "leaked_parent.py"
     parent_script.write_text(
         textwrap.dedent(f"""\
-            import json, subprocess, sys, time
+            import json, os, subprocess, sys, time
             from pathlib import Path
             import psutil
 
@@ -993,6 +994,8 @@ def test_given_leaked_parent_supervising_nested_pytest_controller_and_worker_whe
             print(
                 json.dumps(
                     {{
+                        "actual_pid": os.getpid(),
+                        "actual_ct": float(psutil.Process(os.getpid()).create_time()),
                         "ctrl_pid": ctrl.pid,
                         "ctrl_ct": ctrl_ct,
                         "worker_pid": int(worker["pid"]),
@@ -1017,12 +1020,16 @@ def test_given_leaked_parent_supervising_nested_pytest_controller_and_worker_whe
     )
     pinned_handles: list[psutil.Process] = []
     pinned_times: dict[int, float] = {}
+    actual_parent_handle: psutil.Process | None = None
+    actual_parent_ct = 0.0
     try:
         assert leaked.stdout is not None
         line = leaked.stdout.readline().strip()
         leaked.stdout.close()
         assert line, leaked.stderr.read() if leaked.stderr else "no output from parent"
         info = json.loads(line)
+        actual_parent_pid, actual_parent_ct = int(info["actual_pid"]), float(info["actual_ct"])
+        actual_parent_handle = psutil.Process(actual_parent_pid)
         ctrl_pid, ctrl_ct = int(info["ctrl_pid"]), float(info["ctrl_ct"])
         worker_pid, worker_ct = int(info["worker_pid"]), float(info["worker_ct"])
         helper_pid, helper_ct = int(info["helper_pid"]), float(info["helper_ct"])
@@ -1033,16 +1040,22 @@ def test_given_leaked_parent_supervising_nested_pytest_controller_and_worker_whe
         pinned_times = {ctrl_pid: ctrl_ct, worker_pid: worker_ct, helper_pid: helper_ct}
 
         found = suite_conftest.find_surviving_pytest_processes((str(tmp_path),), run_id=isolated_run_id)
-        assert [item.pid for item in found] == [leaked.pid]
+        expected_parent_pids = {leaked.pid, actual_parent_pid}
+        assert {item.pid for item in found} == expected_parent_pids
 
         suite_conftest.reap_surviving_pytest_processes(found, run_id=isolated_run_id)
         leaked.wait(timeout=10)
         assert _pid_is_gone(leaked.pid)
+        assert _pid_is_gone(actual_parent_pid)
         assert ctrl_handle.is_running() and ctrl_handle.status() != psutil.STATUS_ZOMBIE
         assert worker_handle.is_running() and worker_handle.status() != psutil.STATUS_ZOMBIE
         assert helper_handle.is_running() and helper_handle.status() != psutil.STATUS_ZOMBIE
     finally:
         reap(leaked)
+        if actual_parent_handle is not None and actual_parent_ct > 0.0:
+            reap_verified_processes(
+                [actual_parent_handle], expected_create_times={actual_parent_handle.pid: actual_parent_ct}
+            )
         if pinned_handles:
             reap_verified_processes(pinned_handles, expected_create_times=pinned_times)
 
@@ -1343,7 +1356,7 @@ def test_given_wrapper_running_inner_pytest_when_sweeping_then_inner_pytest_is_e
     wrapper_script = tmp_path / "wrapper.py"
     wrapper_script.write_text(
         textwrap.dedent(f"""\
-            import json, subprocess, sys, time
+            import json, os, subprocess, sys, time
             from pathlib import Path
             import psutil
 
@@ -1359,7 +1372,20 @@ def test_given_wrapper_running_inner_pytest_when_sweeping_then_inner_pytest_is_e
             while not ready.exists() and time.monotonic() < deadline:
                 time.sleep(0.05)
             assert ready.exists()
-            print(json.dumps({{"inner_pid": inner.pid, "inner_ct": float(psutil.Process(inner.pid).create_time())}}), flush=True)
+            inner_info = json.loads(ready.read_text(encoding="utf-8"))
+            print(
+                json.dumps(
+                    {{
+                        "actual_pid": os.getpid(),
+                        "actual_ct": float(psutil.Process(os.getpid()).create_time()),
+                        "inner_pid": inner.pid,
+                        "inner_ct": float(psutil.Process(inner.pid).create_time()),
+                        "inner_actual_pid": int(inner_info["pid"]),
+                        "inner_actual_ct": float(inner_info["create_time"]),
+                    }}
+                ),
+                flush=True,
+            )
             time.sleep(60)
         """),
         encoding="utf-8",
@@ -1372,22 +1398,30 @@ def test_given_wrapper_running_inner_pytest_when_sweeping_then_inner_pytest_is_e
         stderr=subprocess.PIPE,
         text=True,
     )
-    inner_handle: psutil.Process | None = None
-    inner_ct = 0.0
+    cleanup_handles: list[psutil.Process] = []
+    cleanup_times: dict[int, float] = {}
     try:
         assert wrapper.stdout is not None
         line = wrapper.stdout.readline().strip()
         wrapper.stdout.close()
         assert line, wrapper.stderr.read() if wrapper.stderr else "wrapper produced no output"
         data = json.loads(line)
-        inner_pid, inner_ct = int(data["inner_pid"]), float(data["inner_ct"])
-        inner_handle = psutil.Process(inner_pid)
+        actual_wrapper_pid = int(data["actual_pid"])
+        for pid_key, ct_key in (
+            ("actual_pid", "actual_ct"),
+            ("inner_pid", "inner_ct"),
+            ("inner_actual_pid", "inner_actual_ct"),
+        ):
+            pid, ct = int(data[pid_key]), float(data[ct_key])
+            if pid not in cleanup_times:
+                cleanup_handles.append(psutil.Process(pid))
+                cleanup_times[pid] = ct
         found = suite_conftest.find_surviving_pytest_processes((str(tmp_path),), run_id=run_id)
-        assert [item.pid for item in found] == [wrapper.pid]
+        assert {item.pid for item in found} == {wrapper.pid, actual_wrapper_pid}
     finally:
         reap(wrapper)
-        if inner_handle is not None and inner_ct > 0.0:
-            reap_verified_processes([inner_handle], expected_create_times={inner_handle.pid: inner_ct})
+        if cleanup_handles:
+            reap_verified_processes(cleanup_handles, expected_create_times=cleanup_times)
 
 
 @pytest.mark.parametrize(
@@ -1521,134 +1555,142 @@ def test_given_crashed_xdist_worker_leaving_helper_and_circusd_when_controller_e
     helper_file = tmp_path / "helper.json"
     circusd_meta = tmp_path / "circusd_meta.json"
     circusd_file = tmp_path / "circusd.json"
-    inner = tmp_path / "test_worker_crash.py"
-    inner.write_text(
-        textwrap.dedent(f"""\
-            import json, os, signal, subprocess, sys, time
-            from pathlib import Path
-            import psutil
-            import pytest
-            from tests import conftest as suite_conftest
+    circusd_log = tmp_path / "circusd.log"
+    sock_parent = "/tmp" if Path("/tmp").is_dir() else None
+    with tempfile.TemporaryDirectory(prefix="aic-", dir=sock_parent) as short_sock_dir:
+        endpoint_sock = Path(short_sock_dir) / "e"
+        inner = tmp_path / "test_worker_crash.py"
+        inner.write_text(
+            textwrap.dedent(f"""\
+                import json, os, signal, subprocess, sys, time
+                from pathlib import Path
+                import psutil
+                import pytest
+                from tests import conftest as suite_conftest
 
-            @pytest.mark.real_circusd
-            def test_crash_after_spawning_helper_and_circusd():
-                state_root = suite_conftest._SESSION_STATE_ROOT
-                helper = subprocess.Popen(
-                    [sys.executable, "-c", "import time; time.sleep(120)"],
-                    cwd=str(state_root),
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    start_new_session=True,
-                )
-                Path({str(helper_file)!r}).write_text(
-                    json.dumps({{"pid": helper.pid, "create_time": float(psutil.Process(helper.pid).create_time())}}),
-                    encoding="utf-8",
-                )
-                circusd_pidfile = state_root / "circusd.pid"
-                circus_ini = state_root / "circus.ini"
-                circus_ini.write_text(
-                    f"[circus]\\n"
-                    f"endpoint = ipc://{{state_root}}/endpoint\\n"
-                    f"pubsub_endpoint = ipc://{{state_root}}/pubsub\\n"
-                    f"stats_endpoint = ipc://{{state_root}}/stats\\n"
-                    f"pidfile = {{circusd_pidfile}}\\n",
-                    encoding="utf-8",
-                )
-                Path({str(circusd_meta)!r}).write_text(
-                    json.dumps(
-                        {{
-                            "state_root": str(state_root),
-                            "run_id": os.environ.get(suite_conftest._PYTEST_RUN_MARKER_ENV, ""),
-                        }}
-                    ),
-                    encoding="utf-8",
-                )
-                launch = subprocess.run(
-                    [{circusd_bin!r}, "--daemon", "--pidfile", str(circusd_pidfile), str(circus_ini)],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    timeout=15,
-                    check=False,
-                )
-                assert launch.returncode == 0, launch.stderr
-                deadline = time.monotonic() + 10.0
-                while time.monotonic() < deadline:
-                    if circusd_pidfile.exists() and circusd_pidfile.read_text(encoding="utf-8").strip().isdigit():
-                        break
-                    time.sleep(0.05)
-                circusd_pid = int(circusd_pidfile.read_text(encoding="utf-8").strip())
-                Path({str(circusd_file)!r}).write_text(
-                    json.dumps({{"pid": circusd_pid, "create_time": float(psutil.Process(circusd_pid).create_time())}}),
-                    encoding="utf-8",
-                )
-                os.kill(os.getpid(), signal.SIGKILL)
-        """),
-        encoding="utf-8",
-    )
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join((str(TESTS_DIR), str(Path.cwd() / "src")))}
-    try:
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                "-p",
-                "conftest",
-                "-p",
-                "no:cacheprovider",
-                "-o",
-                "addopts=",
-                "-o",
-                "markers=real_circusd",
-                "-n",
-                "1",
-                "--max-worker-restart=0",
-                "--rootdir",
-                str(tmp_path),
-                "-q",
-                str(inner),
-            ],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
+                @pytest.mark.real_circusd
+                def test_crash_after_spawning_helper_and_circusd():
+                    state_root = suite_conftest._SESSION_STATE_ROOT
+                    helper = subprocess.Popen(
+                        [sys.executable, "-c", "import time; time.sleep(120)"],
+                        cwd=str(state_root),
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    Path({str(helper_file)!r}).write_text(
+                        json.dumps({{"pid": helper.pid, "create_time": float(psutil.Process(helper.pid).create_time())}}),
+                        encoding="utf-8",
+                    )
+                    circusd_pidfile = state_root / "circusd.pid"
+                    circus_ini = state_root / "circus.ini"
+                    circus_ini.write_text(
+                        f"[circus]\\n"
+                        f"endpoint = ipc://{endpoint_sock}\\n"
+                        f"pubsub_endpoint = ipc://{short_sock_dir}/p\\n"
+                        f"pidfile = {{circusd_pidfile}}\\n",
+                        encoding="utf-8",
+                    )
+                    Path({str(circusd_meta)!r}).write_text(
+                        json.dumps(
+                            {{
+                                "state_root": str(state_root),
+                                "run_id": os.environ.get(suite_conftest._PYTEST_RUN_MARKER_ENV, ""),
+                            }}
+                        ),
+                        encoding="utf-8",
+                    )
+                    log_path = Path({str(circusd_log)!r})
+                    with log_path.open("w", encoding="utf-8") as log_handle:
+                        daemon = subprocess.Popen(
+                            [{circusd_bin!r}, "--pidfile", str(circusd_pidfile), str(circus_ini)],
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,
+                            stderr=log_handle,
+                            start_new_session=True,
+                        )
+                    Path({str(circusd_file)!r}).write_text(
+                        json.dumps({{"pid": daemon.pid, "create_time": float(psutil.Process(daemon.pid).create_time())}}),
+                        encoding="utf-8",
+                    )
+                    sock = Path({str(endpoint_sock)!r})
+                    deadline = time.monotonic() + 30.0
+                    while time.monotonic() < deadline:
+                        if daemon.poll() is not None:
+                            err_text = log_path.read_text(encoding="utf-8") if log_path.exists() else ""
+                            raise AssertionError(f"circusd exited early ({{daemon.returncode}}): {{err_text}}")
+                        if circusd_pidfile.exists() and sock.exists():
+                            break
+                        time.sleep(0.05)
+                    assert circusd_pidfile.exists() and sock.exists(), (
+                        log_path.read_text(encoding="utf-8") if log_path.exists() else "circusd did not become ready"
+                    )
+                    os.kill(os.getpid(), signal.SIGKILL)
+            """),
+            encoding="utf-8",
         )
-        assert helper_file.exists() and circusd_file.exists(), result.stdout + result.stderr
-        helper_rec = json.loads(helper_file.read_text(encoding="utf-8"))
-        circusd_rec = json.loads(circusd_file.read_text(encoding="utf-8"))
-        helper_pid = int(helper_rec["pid"])
-        circusd_pid = int(circusd_rec["pid"])
-        assert result.returncode != 0
-        assert _pid_is_gone(helper_pid, timeout=10.0), (
-            f"controller did not reap crashed worker's helper {helper_pid}:\n{result.stdout}\n{result.stderr}"
-        )
-        assert _pid_is_gone(circusd_pid, timeout=10.0), (
-            f"controller did not reap crashed worker's circusd {circusd_pid}:\n{result.stdout}\n{result.stderr}"
-        )
-        assert "leaked pytest circusd daemon" in result.stdout
-        assert "leaked pytest-tree processes" in result.stdout
-    finally:
-        for record_path in (helper_file, circusd_file):
-            if record_path.exists():
-                item = json.loads(record_path.read_text(encoding="utf-8"))
-                pid, ctime = int(item["pid"]), float(item["create_time"])
-                try:
-                    handle = psutil.Process(pid)
-                    reap_verified_processes([handle], expected_create_times={pid: ctime})
-                except (psutil.Error, OSError):
-                    pass
-        if circusd_meta.exists():
-            meta = json.loads(circusd_meta.read_text(encoding="utf-8"))
-            state_root = str(meta.get("state_root") or "")
-            inner_run_id = str(meta.get("run_id") or "")
-            if state_root and inner_run_id:
-                stray = suite_conftest.find_surviving_pytest_circusd((state_root,), run_id=inner_run_id)
-                if stray:
-                    suite_conftest.reap_surviving_pytest_circusd(stray, run_id=inner_run_id)
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join((str(TESTS_DIR), str(Path.cwd() / "src")))}
+        try:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "pytest",
+                    "-p",
+                    "conftest",
+                    "-p",
+                    "no:cacheprovider",
+                    "-o",
+                    "addopts=",
+                    "-o",
+                    "markers=real_circusd",
+                    "-n",
+                    "1",
+                    "--max-worker-restart=0",
+                    "--rootdir",
+                    str(tmp_path),
+                    "-q",
+                    str(inner),
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=90,
+                check=False,
+            )
+            assert helper_file.exists() and circusd_file.exists(), result.stdout + result.stderr
+            helper_rec = json.loads(helper_file.read_text(encoding="utf-8"))
+            circusd_rec = json.loads(circusd_file.read_text(encoding="utf-8"))
+            helper_pid = int(helper_rec["pid"])
+            circusd_pid = int(circusd_rec["pid"])
+            assert result.returncode != 0
+            assert _pid_is_gone(helper_pid, timeout=10.0), (
+                f"controller did not reap crashed worker's helper {helper_pid}:\n{result.stdout}\n{result.stderr}"
+            )
+            assert _pid_is_gone(circusd_pid, timeout=10.0), (
+                f"controller did not reap crashed worker's circusd {circusd_pid}:\n{result.stdout}\n{result.stderr}"
+            )
+            assert "leaked pytest circusd daemon" in result.stdout
+            assert "leaked pytest-tree processes" in result.stdout
+        finally:
+            for record_path in (helper_file, circusd_file):
+                if record_path.exists():
+                    item = json.loads(record_path.read_text(encoding="utf-8"))
+                    pid, ctime = int(item["pid"]), float(item["create_time"])
+                    try:
+                        handle = psutil.Process(pid)
+                        reap_verified_processes([handle], expected_create_times={pid: ctime})
+                    except (psutil.Error, OSError):
+                        pass
+            if circusd_meta.exists():
+                meta = json.loads(circusd_meta.read_text(encoding="utf-8"))
+                state_root = str(meta.get("state_root") or "")
+                inner_run_id = str(meta.get("run_id") or "")
+                if state_root and inner_run_id:
+                    stray = suite_conftest.find_surviving_pytest_circusd((state_root,), run_id=inner_run_id)
+                    if stray:
+                        suite_conftest.reap_surviving_pytest_circusd(stray, run_id=inner_run_id)
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux") or not hasattr(os, "fork"), reason="Linux fork-only test")
@@ -1803,15 +1845,15 @@ def test_given_live_inline_pytest_main_with_foreground_circusd_when_outer_sweeps
     isolated_run_id = f"aipt-inline-nested-{os.getpid()}-{id(tmp_path)}"
     owned_env = {**os.environ, suite_conftest._PYTEST_RUN_MARKER_ENV: isolated_run_id}
     ready_file = tmp_path / "inline_ready.json"
+    daemon_record_file = tmp_path / "inline_daemon.json"
+    runner_log = tmp_path / "runner.log"
+    daemon_log = tmp_path / "circusd.log"
     sock_parent = "/tmp" if Path("/tmp").is_dir() else None
     with tempfile.TemporaryDirectory(prefix="aic-", dir=sock_parent) as short_sock_dir:
         endpoint_sock = Path(short_sock_dir) / "e"
         circus_ini = tmp_path / "circus.ini"
         circus_ini.write_text(
-            f"[circus]\n"
-            f"endpoint = ipc://{endpoint_sock}\n"
-            f"pubsub_endpoint = ipc://{short_sock_dir}/p\n"
-            f"stats_endpoint = ipc://{short_sock_dir}/s\n",
+            f"[circus]\nendpoint = ipc://{endpoint_sock}\npubsub_endpoint = ipc://{short_sock_dir}/p\n",
             encoding="utf-8",
         )
         inner_test = tmp_path / "test_inline_inner.py"
@@ -1822,37 +1864,59 @@ def test_given_live_inline_pytest_main_with_foreground_circusd_when_outer_sweeps
                 import psutil
 
                 def test_hold_foreground_circusd():
-                    daemon = subprocess.Popen(
-                        [{circusd_bin!r}, {str(circus_ini)!r}],
-                        cwd={str(tmp_path)!r},
-                        stdin=subprocess.DEVNULL,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                    sock = Path({str(endpoint_sock)!r})
-                    deadline = time.monotonic() + 15.0
-                    while time.monotonic() < deadline:
-                        if daemon.poll() is not None:
-                            raise AssertionError(f"circusd exited early: {{daemon.returncode}}")
-                        if sock.exists():
-                            break
-                        time.sleep(0.05)
-                    assert sock.exists() and daemon.poll() is None, "circusd did not bind its IPC socket"
-                    ready = Path({str(ready_file)!r})
-                    tmp_ready = ready.with_suffix(".tmp")
-                    tmp_ready.write_text(
-                        json.dumps(
-                            {{
-                                "runner_pid": os.getpid(),
-                                "runner_ct": float(psutil.Process(os.getpid()).create_time()),
-                                "circusd_pid": daemon.pid,
-                                "circusd_ct": float(psutil.Process(daemon.pid).create_time()),
-                            }}
-                        ),
+                    dlog = Path({str(daemon_log)!r})
+                    with dlog.open("w", encoding="utf-8") as dhandle:
+                        daemon = subprocess.Popen(
+                            [{circusd_bin!r}, {str(circus_ini)!r}],
+                            cwd={str(tmp_path)!r},
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,
+                            stderr=dhandle,
+                        )
+                    daemon_ct = float(psutil.Process(daemon.pid).create_time())
+                    drec = Path({str(daemon_record_file)!r})
+                    tmp_drec = drec.with_suffix(".tmp")
+                    tmp_drec.write_text(
+                        json.dumps({{"pid": daemon.pid, "create_time": daemon_ct}}),
                         encoding="utf-8",
                     )
-                    tmp_ready.replace(ready)
-                    time.sleep(60)
+                    tmp_drec.replace(drec)
+                    try:
+                        sock = Path({str(endpoint_sock)!r})
+                        deadline = time.monotonic() + 30.0
+                        while time.monotonic() < deadline:
+                            if daemon.poll() is not None:
+                                err_text = dlog.read_text(encoding="utf-8") if dlog.exists() else ""
+                                raise AssertionError(f"circusd exited early ({{daemon.returncode}}): {{err_text}}")
+                            if sock.exists():
+                                break
+                            time.sleep(0.05)
+                        assert sock.exists() and daemon.poll() is None, (
+                            dlog.read_text(encoding="utf-8") if dlog.exists() else "circusd did not bind its IPC socket"
+                        )
+                        ready = Path({str(ready_file)!r})
+                        tmp_ready = ready.with_suffix(".tmp")
+                        tmp_ready.write_text(
+                            json.dumps(
+                                {{
+                                    "runner_pid": os.getpid(),
+                                    "runner_ct": float(psutil.Process(os.getpid()).create_time()),
+                                    "circusd_pid": daemon.pid,
+                                    "circusd_ct": daemon_ct,
+                                }}
+                            ),
+                            encoding="utf-8",
+                        )
+                        tmp_ready.replace(ready)
+                        time.sleep(60)
+                    finally:
+                        if daemon.poll() is None:
+                            daemon.terminate()
+                            try:
+                                daemon.wait(timeout=5)
+                            except subprocess.TimeoutExpired:
+                                daemon.kill()
+                                daemon.wait(timeout=5)
             """),
             encoding="utf-8",
         )
@@ -1860,21 +1924,30 @@ def test_given_live_inline_pytest_main_with_foreground_circusd_when_outer_sweeps
             "import pytest; "
             f"pytest.main(['--noconftest', '-p', 'no:cacheprovider', '-o', 'addopts=', '-q', {str(inner_test)!r}])"
         )
-        runner = spawn_owned(
-            [sys.executable, "-c", inline_code],
-            cwd=str(tmp_path),
-            env=owned_env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        pinned_handles: list[psutil.Process] = []
-        pinned_times: dict[int, float] = {}
+        with runner_log.open("w", encoding="utf-8") as rhandle:
+            runner = subprocess.Popen(
+                [sys.executable, "-c", inline_code],
+                cwd=str(tmp_path),
+                env=owned_env,
+                stdin=subprocess.DEVNULL,
+                stdout=rhandle,
+                stderr=subprocess.STDOUT,
+            )
+        runner_proc = psutil.Process(runner.pid)
+        runner_proc_ct = float(runner_proc.create_time())
+        pinned_handles: list[psutil.Process] = [runner_proc]
+        pinned_times: dict[int, float] = {runner.pid: runner_proc_ct}
         try:
-            deadline = monotonic() + 30.0
-            while not ready_file.exists() and monotonic() < deadline:
+            deadline = monotonic() + 45.0
+            while not ready_file.exists() and runner.poll() is None and monotonic() < deadline:
                 sleep(0.05)
-            assert ready_file.exists(), "inline pytest.main() inner run did not reach ready foreground circusd"
+            if not ready_file.exists():
+                r_out = runner_log.read_text(encoding="utf-8") if runner_log.exists() else ""
+                d_out = daemon_log.read_text(encoding="utf-8") if daemon_log.exists() else ""
+                pytest.fail(
+                    f"inline pytest.main() inner run did not reach ready foreground circusd "
+                    f"(rc={runner.poll()}):\nrunner:\n{r_out}\ncircusd:\n{d_out}"
+                )
             info = json.loads(ready_file.read_text(encoding="utf-8"))
             runner_handle = psutil.Process(int(info["runner_pid"]))
             circusd_handle = psutil.Process(int(info["circusd_pid"]))
@@ -1888,9 +1961,19 @@ def test_given_live_inline_pytest_main_with_foreground_circusd_when_outer_sweeps
             assert runner_handle.is_running() and runner_handle.status() != psutil.STATUS_ZOMBIE
             assert circusd_handle.is_running() and circusd_handle.status() != psutil.STATUS_ZOMBIE
         finally:
-            reap(runner)
-            if pinned_handles:
-                reap_verified_processes(pinned_handles, expected_create_times=pinned_times)
+            if daemon_record_file.exists():
+                drec_info = json.loads(daemon_record_file.read_text(encoding="utf-8"))
+                dpid, dct = int(drec_info["pid"]), float(drec_info["create_time"])
+                if dpid not in pinned_times:
+                    try:
+                        pinned_handles.append(psutil.Process(dpid))
+                        pinned_times[dpid] = dct
+                    except (psutil.Error, OSError):
+                        pass
+            reap_verified_processes(pinned_handles, expected_create_times=pinned_times)
+            if runner.poll() is None:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    runner.wait(timeout=5)
 
 
 def test_given_xdist_maxfail_with_session_fixture_helper_when_stopping_early_then_finalizer_sees_live_helper(
