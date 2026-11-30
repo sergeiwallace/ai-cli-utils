@@ -19,7 +19,7 @@ WORKFLOWS = REPO / ".github" / "workflows"
 REQUIRED = [
     ("ci.yml", "test", "test-linux-shard", "linux", 1),
     ("ci-windows.yml", "test-windows", "test-windows-shard", "windows", 12),
-    ("ci-macos.yml", "test-macos", "test-macos-shard", "macos", 2),
+    ("ci-macos.yml", "test-macos", "test-macos-shard", "macos", 3),
 ]
 FULL_EVENTS = ["push", "schedule", "workflow_dispatch"]
 

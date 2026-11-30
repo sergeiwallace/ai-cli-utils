@@ -899,6 +899,12 @@ selected files would spend 12 minutes on setup.
 Windows 28 files per shard (334 / 12), up to 12; macOS 167, up to 2; Linux 334, 1. Zero files,
 zero shards.
 
+> **Amendment (2026-11-30):** macOS is now 115 files per shard, up to 3. With this change's new
+> suites, a full macOS run on two shards took 34 minutes for one shard's tests, then passed the
+> 45-minute job cap at 94% on the next run, with no failing test. Main's two macOS shards take 28
+> to 32 minutes. The third shard runs on a free hosted runner, and cuts wall time rather than
+> raising the cap. Windows and Linux are unchanged.
+
 **Pros:**
 
 - Simple and deterministic; the worst case is today's layout.
