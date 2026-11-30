@@ -2089,12 +2089,14 @@ def exec_replacement(session: str, argv: list[str]) -> int:
         if connection is not None:
             with contextlib.suppress(OSError):
                 connection.sendall(b"!")
+                connection.shutdown(socket.SHUT_WR)
+                connection.recv(1)
             connection.close()
     return 1
 
 
-def _read_start(connection: socket.socket, deadline: float) -> dict:
-    """Read a bounded receipt line before authentication."""
+def _read_start(connection: socket.socket, deadline: float) -> tuple[dict, bytes]:
+    """Read a bounded receipt line before authentication, and an exec-failure byte sent behind it."""
 
     def receive(size: int) -> bytes:
         # The deadline bounds how long the peer may keep this process waiting, not
@@ -2112,13 +2114,14 @@ def _read_start(connection: socket.socket, deadline: float) -> dict:
         if not chunk:
             raise ValueError("incomplete receipt")
         data.extend(chunk)
-    if not data.endswith(b"\n") or b"\n" in data[:-1]:
-        raise ValueError("exec failed")
+    line, _, rest = bytes(data).partition(b"\n")
+    if rest not in (b"", b"!"):
+        raise ValueError("invalid receipt")
     # Receipts are flat objects. Bound parser work before touching untrusted JSON.
-    line = data.strip()
+    line = line.strip()
     if not line.startswith(b"{") or not line.endswith(b"}") or line.count(b"{") + line.count(b"[") > 8:
         raise ValueError("invalid receipt shape")
-    return json.loads(data)
+    return json.loads(line), rest
 
 
 def _receive_start(
@@ -2129,8 +2132,11 @@ def _receive_start(
     deadline: float | None = None,
     line_deadline: float | None = None,
     wait_eof: Callable[[socket.socket], bool] | None = None,
-) -> dict:
-    """Read one exec receipt, never sample the replacement's session registry."""
+) -> dict | None:
+    """Read one exec receipt, never sample the replacement's session registry.
+
+    None means the connection proved no ownership; any other report is final.
+    """
     failed = _report("verification-failed", detail="replacement or local bridge verification timed out", local="FAILED")
     with contextlib.ExitStack() as resources:
         try:
@@ -2145,7 +2151,9 @@ def _receive_start(
             resources.enter_context(connection)
             # A silent peer must not consume the shared receipt budget. Only
             # unauthenticated input gets this cap; exec EOF keeps its own deadline.
-            receipt = _read_start(connection, min(read_deadline, time.monotonic() + START_RECEIPT_READ_TIMEOUT_SECONDS))
+            receipt, rest = _read_start(
+                connection, min(read_deadline, time.monotonic() + START_RECEIPT_READ_TIMEOUT_SECONDS)
+            )
             pid = receipt["replacement_pid"]
             birth = receipt["replacement_start_time"]
             event = request["event_completion"]
@@ -2174,6 +2182,8 @@ def _receive_start(
             ):
                 raise ValueError("replacement ownership unavailable")
         except (Refusal, OSError, ValueError, KeyError, TypeError, RecursionError, MemoryError, psutil.Error):
+            return None
+        if rest == b"!":
             return failed
         # Keep escalation refusals outside the unauthenticated-input handler.
         # An authenticated line retains its connection across the TERM deadline.
@@ -2247,7 +2257,7 @@ def _wait_start(
         report = _receive_start(
             listener, request, settings, deadline=deadline, line_deadline=term_deadline, wait_eof=wait
         )
-        if report["reason"] == "started":
+        if report is not None:
             return report
     return _report("verification-failed", detail="replacement or local bridge verification timed out", local="FAILED")
 
