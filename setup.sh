@@ -52,6 +52,8 @@ if [ -f pyproject.toml ] || [ -f setup.py ] || [ -f setup.cfg ]; then
     else
         warn "Python project detected but uv is required. Install: https://docs.astral.sh/uv/"
     fi
+elif [ -d tests ] && find tests -maxdepth 2 -name '*.py' -print -quit 2>/dev/null | grep -q .; then
+    warn "tests/*.py exists without pyproject.toml, setup.py, or setup.cfg; skipping .venv creation. Add a Python manifest or set include_python_tests: false in .copier-answers.yml so pre-push test-gate is not blocked."
 fi
 
 if [ -f package.json ]; then
