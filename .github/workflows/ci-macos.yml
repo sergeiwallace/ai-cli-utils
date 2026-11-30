@@ -72,8 +72,8 @@ jobs:
           path: select-plan.json
           if-no-files-found: ignore
 
-  # The macOS suite runs as up to three shards in parallel, like Windows, and `test-macos`
-  # below is the one check that reports for all of them, so the required-check name did not
+  # The macOS suite runs as two shards in parallel, like Windows, and `test-macos`
+  # below is the one check that reports for both, so the required-check name did not
   # change. Healthy single runs on main took 42 minutes by 2026-11-15 against the
   # 45-minute cap, and the session-name registry's real-Dolt cases pushed a pull
   # request run past it at 83% with no failing test.
