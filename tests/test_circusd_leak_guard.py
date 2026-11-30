@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from time import monotonic, sleep
@@ -14,6 +15,7 @@ from process_ownership import (
     exited_pid,
     managed_circusd,
     reap,
+    reap_verified_processes,
     spawn_owned,
     spawn_owned_sleeper,
     stop_circusd_by_pidfile,
@@ -191,7 +193,7 @@ def test_given_mixed_process_table_when_scanning_for_leaked_circusd_then_matches
 
 
 def test_given_leaked_circusd_when_sessionfinish_runs_then_reaps_process_and_fails_session(monkeypatch):
-    """pytest_sessionfinish must reap surviving pytest circusd processes and fail the session."""
+    """pytest_sessionfinish must reap identity-pinned circusd processes and fail the session."""
     leaked = spawn_owned_sleeper()
     reporter = MagicMock()
     pluginmanager = MagicMock()
@@ -200,7 +202,15 @@ def test_given_leaked_circusd_when_sessionfinish_runs_then_reaps_process_and_fai
         config=SimpleNamespace(pluginmanager=pluginmanager),
         exitstatus=pytest.ExitCode.OK,
     )
-    fake_leaks = [(leaked.pid, ["circusd", "--daemon", "--pidfile", "/tmp/pytest-test/circusd.pid"])]
+    leaked_handle = psutil.Process(leaked.pid)
+    fake_leaks = [
+        suite_conftest.CircusdLeak(
+            leaked.pid,
+            ["circusd", "--daemon", "--pidfile", "/tmp/pytest-test/circusd.pid"],
+            create_time=float(leaked_handle.create_time()),
+            process=leaked_handle,
+        )
+    ]
     monkeypatch.setattr(suite_conftest, "tmux_skip_regression_message", lambda _skips, _ok: None)
     monkeypatch.setattr(suite_conftest, "tmux_runnable", lambda: (True, ""))
     monkeypatch.setattr(suite_conftest, "find_surviving_pytest_circusd", lambda _roots: fake_leaks)
@@ -215,6 +225,58 @@ def test_given_leaked_circusd_when_sessionfinish_runs_then_reaps_process_and_fai
         assert str(leaked.pid) in reporter.write_line.call_args.args[0]
     finally:
         reap(leaked)
+
+
+def test_given_unpinned_circusd_tuple_when_reap_runs_then_raises_without_signalling():
+    """reap_surviving_pytest_circusd refuses bare (pid, cmdline) tuples so reused PIDs cannot be signalled."""
+    sleeper = spawn_owned_sleeper()
+    try:
+        with pytest.raises(TypeError, match="identity-pinned CircusdLeak"):
+            suite_conftest.reap_surviving_pytest_circusd([(sleeper.pid, ["circusd", "--daemon"])])
+        assert sleeper.poll() is None
+    finally:
+        reap(sleeper)
+
+
+def test_given_circusd_with_foreign_descendant_when_reap_runs_then_reaps_daemon_and_spares_foreign_child():
+    """reap_surviving_pytest_circusd must reap the owned daemon without killing a foreign-run descendant."""
+    run_id = f"aipt-circusd-owner-{os.getpid()}"
+    owned_env = {**os.environ, suite_conftest._PYTEST_RUN_MARKER_ENV: run_id}
+    script = (
+        "import os, subprocess, sys, time\n"
+        "foreign = subprocess.Popen(\n"
+        "    [sys.executable, '-c', 'import time; time.sleep(60)'],\n"
+        "    env={**os.environ, 'AI_CLI_PYTEST_RUN_ID': 'aipt-foreign-run'},\n"
+        "    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,\n"
+        ")\n"
+        "print(foreign.pid, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    daemon = spawn_owned([sys.executable, "-c", script], env=owned_env, stdout=subprocess.PIPE, text=True)
+    foreign_handle: psutil.Process | None = None
+    foreign_ct = 0.0
+    try:
+        assert daemon.stdout is not None
+        foreign_pid = int(daemon.stdout.readline().strip())
+        daemon.stdout.close()
+        foreign_handle = psutil.Process(foreign_pid)
+        foreign_ct = float(foreign_handle.create_time())
+        daemon_handle = psutil.Process(daemon.pid)
+        leak = suite_conftest.CircusdLeak(
+            daemon.pid,
+            ["circusd", "--daemon"],
+            create_time=float(daemon_handle.create_time()),
+            process=daemon_handle,
+        )
+
+        suite_conftest.reap_surviving_pytest_circusd([leak], run_id=run_id)
+        daemon.wait(timeout=10)
+        assert _pid_is_gone(daemon.pid)
+        assert foreign_handle.is_running() and foreign_handle.status() != psutil.STATUS_ZOMBIE
+    finally:
+        reap(daemon)
+        if foreign_handle is not None and foreign_ct > 0.0:
+            reap_verified_processes([foreign_handle], expected_create_times={foreign_handle.pid: foreign_ct})
 
 
 def test_given_no_leaked_circusd_when_sessionfinish_runs_then_leaves_exitstatus_unchanged(monkeypatch):

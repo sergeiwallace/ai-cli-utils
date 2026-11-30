@@ -25,7 +25,14 @@ from pathlib import Path
 
 import psutil
 import pytest
-from conftest import find_surviving_pytest_processes, reap_surviving_pytest_processes, tmux_runnable
+from conftest import (
+    _PYTEST_RUN_MARKER_ENV,
+    _cmdline_is_pytest_runner,
+    _cmdline_references_roots,
+    _normalize_guard_path,
+    _path_under_roots,
+    tmux_runnable,
+)
 from process_ownership import reap_verified_processes
 
 from ai_cli import session_run_state as state
@@ -72,32 +79,100 @@ sys.exit(0)
 """
 
 
-def _teardown_psmux_session(tmux, tmp_path: Path) -> None:
-    """Capture server and child identities before shutdown and always reap stragglers."""
+def _psmux_process_owned(proc: psutil.Process, tmp_path: Path, server_name: str = "") -> bool:
+    """Return whether *proc* belongs to this pytest run and is tied to *tmp_path* or *server_name*."""
+    run_id = os.environ.get(_PYTEST_RUN_MARKER_ENV, "")
+    if not run_id:
+        return False
+    try:
+        cmdline = list(proc.cmdline() or [])
+    except (psutil.Error, OSError):
+        return False
+    if _cmdline_is_pytest_runner(cmdline):
+        return False
+    try:
+        env = proc.environ()
+    except (psutil.Error, OSError):
+        return False
+    if env.get(_PYTEST_RUN_MARKER_ENV) != run_id:
+        return False
+    roots = (_normalize_guard_path(tmp_path),)
+    if _cmdline_references_roots(cmdline, roots):
+        return True
+    if server_name and any(server_name in token for token in cmdline):
+        return True
+    xdg_state = env.get("XDG_STATE_HOME", "")
+    if xdg_state and _path_under_roots(xdg_state, roots):
+        return True
+    with contextlib.suppress(psutil.Error, OSError):
+        cwd = proc.cwd() or ""
+        if cwd and _path_under_roots(cwd, roots):
+            return True
+    return False
+
+
+def _find_owned_psmux_stragglers(tmp_path: Path, server_name: str = "") -> list[tuple[psutil.Process, float]]:
+    """Discover surviving run-owned processes tied to *tmp_path* or *server_name*."""
+    found: list[tuple[psutil.Process, float]] = []
+    own_pid = os.getpid()
+    for proc in psutil.process_iter(["pid", "status", "create_time"]):
+        try:
+            pid = int(proc.info["pid"])
+            if pid == own_pid or proc.info.get("status") == psutil.STATUS_ZOMBIE:
+                continue
+            if not _psmux_process_owned(proc, tmp_path, server_name):
+                continue
+            raw_ct = proc.info.get("create_time")
+            create_time = float(raw_ct) if isinstance(raw_ct, (int, float)) else float(proc.create_time())
+            found.append((proc, create_time))
+        except (psutil.Error, KeyError, TypeError, ValueError, OSError):
+            continue
+    return found
+
+
+def _teardown_psmux_session(tmux, tmp_path: Path, server_name: str = "") -> None:
+    """Verify server and child ownership before pinning, shut down tmux, and always reap stragglers."""
     pre_targets: list[psutil.Process] = []
+    expected_create_times: dict[int, float] = {}
+
+    def _is_owned(proc: psutil.Process) -> bool:
+        return _psmux_process_owned(proc, tmp_path, server_name)
+
     try:
         with contextlib.suppress(subprocess.TimeoutExpired, OSError, UnicodeDecodeError):
             server_pid_probe = tmux("display-message", "-p", "#{pid}")
             if server_pid_probe.returncode == 0 and server_pid_probe.stdout.strip().isdigit():
                 with contextlib.suppress(psutil.Error, OSError):
                     server_proc = psutil.Process(int(server_pid_probe.stdout.strip()))
-                    server_proc.create_time()
-                    pre_targets.append(server_proc)
-                    with contextlib.suppress(psutil.Error, OSError):
-                        for child in server_proc.children(recursive=True):
-                            with contextlib.suppress(psutil.Error, OSError):
-                                child.create_time()
-                                pre_targets.append(child)
+                    server_ct = float(server_proc.create_time())
+                    if _is_owned(server_proc):
+                        pre_targets.append(server_proc)
+                        expected_create_times[server_proc.pid] = server_ct
+                        with contextlib.suppress(psutil.Error, OSError):
+                            for child in server_proc.children(recursive=True):
+                                with contextlib.suppress(psutil.Error, OSError):
+                                    child_ct = float(child.create_time())
+                                    if _is_owned(child):
+                                        pre_targets.append(child)
+                                        expected_create_times[child.pid] = child_ct
         with contextlib.suppress(subprocess.TimeoutExpired, OSError, UnicodeDecodeError):
             tmux("kill-server")
     finally:
         if pre_targets:
-            reap_verified_processes(pre_targets)
+            reap_verified_processes(
+                pre_targets,
+                expected_create_times=expected_create_times,
+                predicate=_is_owned,
+            )
         for _ in range(5):
-            stragglers = find_surviving_pytest_processes((str(tmp_path),))
+            stragglers = _find_owned_psmux_stragglers(tmp_path, server_name)
             if not stragglers:
                 break
-            reap_surviving_pytest_processes(stragglers)
+            reap_verified_processes(
+                [proc for proc, _ct in stragglers],
+                expected_create_times={proc.pid: ct for proc, ct in stragglers},
+                predicate=_is_owned,
+            )
 
 
 @pytest.fixture
@@ -185,7 +260,7 @@ def psmux_session(tmp_path, monkeypatch):
         time.sleep(4)
         yield session
     finally:
-        _teardown_psmux_session(tmux, tmp_path)
+        _teardown_psmux_session(tmux, tmp_path, server_name=server)
 
 
 def test_given_running_agent_when_ctrl_c_is_pressed_repeatedly_then_agent_and_restart_loop_end(psmux_session):
