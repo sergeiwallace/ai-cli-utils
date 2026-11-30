@@ -56,6 +56,7 @@ from myapp.engine import LEGACY
 from myapp.engine import OLD_NAME
 from myapp.engine import Shape
 from myapp.engine import Kind
+from myapp.engine import DROPPED, UNTESTED
 
 PROBE = "probe"
 LIMIT = 3
@@ -146,7 +147,7 @@ FILES = {
     "config/test-selection.toml": CONFIG,
     "src/myapp/__init__.py": "",
     "src/myapp/engine.py": (
-        "READY = True\nLEGACY = 1\nOLD_NAME = 3\n\n\nclass Shape:\n    pass\n\n\nclass Kind:\n    pass\n"
+        "READY = True\nLEGACY = 1\nOLD_NAME = 3\nDROPPED = 4\nUNTESTED = 5\n\n\nclass Shape:\n    pass\n\n\nclass Kind:\n    pass\n"
     ),
     "src/myapp/cli.py": HUB,
     "src/myapp/extra.py": "from myapp.cli import OLD_NAME, retired\n\n\ndef use():\n    return retired() + OLD_NAME\n",
@@ -542,3 +543,18 @@ def test_given_a_symbols_map_row_without_a_reason_when_loaded_then_the_plan_fail
     assert result.returncode == 2
     assert "[[map]] row 1 (lonely) needs a name and a reason" in result.stderr
     assert not out.exists()
+
+
+def test_given_a_multi_name_import_that_loses_one_name_when_planned_then_its_unchanged_names_are_not_reported_changed(
+    repo: Path,
+):
+    change_hub(repo, "from myapp.engine import DROPPED, UNTESTED\n", "from myapp.engine import UNTESTED\n")
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    assert data["mode"] == "selected"
+    assert data["unmapped"] == []
+    assert [(item["path"], item["rules"], item["selects"]) for item in data["changed"]] == [
+        ("src/myapp/cli.py", ["deleted-unreferenced"], 0)
+    ]
