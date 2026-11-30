@@ -1117,6 +1117,35 @@ def _compatible(source: str, expected: str) -> bool:
     previous_reset = expected.replace(rendered_terminal_reset(), _PREVIOUS_TERMINAL_RESET)
     if previous_reset != expected and _compatible(source, previous_reset):
         return True
+    previous_hygiene = (
+        expected.replace(
+            f"{shlex.quote(sys.executable)} -c 'from ai_cli.transport import flush_terminal_input; flush_terminal_input()' 2>/dev/null || true",
+            "python3 -c 'import termios; termios.tcflush(0, termios.TCIFLUSH)' 2>/dev/null || true",
+        )
+        .replace(
+            "    _is_iterm2_terminal() {\n"
+            '      [[ -n "${WT_SESSION:-}" ]] && return 1\n'
+            '      if [[ "${TERM_PROGRAM:-}" == "iTerm.app" ]]; then\n'
+            "        return 0\n"
+            "      fi\n"
+            '      if [[ -n "${TERM_PROGRAM:-}" && "$TERM_PROGRAM" != "tmux" && "$TERM_PROGRAM" != "screen" ]]; then\n'
+            "        return 1\n"
+            "      fi\n"
+            '      [[ "${LC_TERMINAL:-}" == "iTerm2" ]]\n'
+            "    }\n\n",
+            "",
+        )
+        .replace(
+            'if [[ "$(uname -s 2>/dev/null)" == Darwin ]] && [[ $(tmux list-clients -t "$tmux_session" 2>/dev/null | wc -l) -gt 0 ]]; then',
+            'if [[ $(tmux list-clients -t "$tmux_session" 2>/dev/null | wc -l) -gt 0 ]]; then',
+        )
+        .replace(
+            "_is_iterm2_terminal || return 0",
+            '[[ "$LC_TERMINAL" != "iTerm2" && "$TERM_PROGRAM" != "iTerm.app" ]] && return 0',
+        )
+    )
+    if previous_hygiene != expected and _compatible(source, previous_hygiene):
+        return True
     # A Windows program launched before its agent ran in the foreground backgrounded it
     # as on POSIX and took the double-press path for every Ctrl+C. Rebuilt in our trusted
     # template, never ignored in the running source.

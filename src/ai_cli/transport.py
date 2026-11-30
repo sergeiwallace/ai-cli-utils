@@ -66,6 +66,41 @@ _TERMINAL_RESTORE = (
 )
 
 
+_WINDOWS_STD_INPUT_HANDLE = -10
+_WINDOWS_INVALID_HANDLE_VALUE = -1
+
+
+def flush_terminal_input(stdin=None) -> None:
+    """Discard unread bytes queued on a terminal input stream.
+
+    Best-effort and OS-agnostic: uses ``termios.tcflush(..., TCIFLUSH)`` on POSIX
+    and ``FlushConsoleInputBuffer`` on Windows consoles, doing nothing when *stdin*
+    is not a terminal.
+    """
+    target = sys.stdin if stdin is None else stdin
+    if target is None or not _out.stream_is_tty(file=target):
+        return
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            kernel32 = getattr(getattr(ctypes, "windll", None), "kernel32", None)
+            if kernel32 is None:
+                return
+            handle = kernel32.GetStdHandle(_WINDOWS_STD_INPUT_HANDLE)
+            if handle and handle != _WINDOWS_INVALID_HANDLE_VALUE:
+                kernel32.FlushConsoleInputBuffer(handle)
+        except (AttributeError, OSError, ValueError):
+            pass
+        return
+    try:
+        import termios
+    except ImportError:
+        return
+    with contextlib.suppress(termios.error, OSError, ValueError, AttributeError):
+        termios.tcflush(target.fileno(), termios.TCIFLUSH)
+
+
 def restore_terminal(stream=None) -> None:
     """Undo the terminal modes a remote session left set, on the way out.
 
@@ -79,6 +114,7 @@ def restore_terminal(stream=None) -> None:
         _out.raw(Untagged.TERMINAL_CONTROL, _TERMINAL_RESTORE, file=stream, nl=False)
         # After autowrap is back on: restore OPOST/ONLCR and fence a fresh row (AI-CLI-8h3u).
         _out.reclaim_terminal(stream)
+        flush_terminal_input()
     except (OSError, ValueError):
         # A stream already closed or detached by the time we unwind is not worth raising
         # over: the session has ended and there is no longer anything to protect.

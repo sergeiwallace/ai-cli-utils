@@ -1163,6 +1163,7 @@ def test_given_new_session_replaced_after_identity_capture_when_launching_then_o
     server._after_identity_capture = replace_created_session_name
 
     with (
+        patch.dict(os.environ, {"LC_TERMINAL": "iTerm2", "TERM_PROGRAM": "", "WT_SESSION": ""}, clear=False),
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session.cleanup_stale_sessions"),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),

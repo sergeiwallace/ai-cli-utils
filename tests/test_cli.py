@@ -1211,10 +1211,26 @@ class TestCliOncePath:
 class TestConfigureTmuxForIterm2:
     def test_sets_allow_passthrough(self):
         run_calls = []
-        with patch("subprocess.run", side_effect=lambda cmd, **kw: run_calls.append(cmd)):
+        with (
+            patch.dict(os.environ, {"LC_TERMINAL": "iTerm2", "TERM_PROGRAM": "", "WT_SESSION": ""}, clear=False),
+            patch("subprocess.run", side_effect=lambda cmd, **kw: run_calls.append(cmd)),
+        ):
             _configure_tmux_for_iterm2("c-session-tst-1")
         assert any(
             cmd == ["tmux", "set-option", "-p", "-t", "c-session-tst-1", "allow-passthrough", "all"]
+            for cmd in run_calls
+        )
+
+    def test_given_non_iterm2_when_configuring_tmux_then_skips_allow_passthrough(self):
+        run_calls = []
+        with (
+            patch.dict(os.environ, {"LC_TERMINAL": "", "TERM_PROGRAM": "mintty", "WT_SESSION": ""}, clear=False),
+            patch("subprocess.run", side_effect=lambda cmd, **kw: run_calls.append(cmd)),
+        ):
+            _configure_tmux_for_iterm2("c-session-tst-1")
+        assert not any("allow-passthrough" in cmd for cmd in run_calls)
+        assert any(
+            cmd == ["tmux", "set-window-option", "-t", "c-session-tst-1", "automatic-rename", "off"]
             for cmd in run_calls
         )
 

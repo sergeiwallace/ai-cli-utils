@@ -4214,11 +4214,12 @@ def _do_color(color_arg: str) -> None:
         _ig_c.generate_dynamic_profile(_ai_name_env, _new_hex, _session_type_c, _icon_path_c)
     except Exception as e:
         _out.emit(Tag.COLOR, "set", f"icon generation failed: {e}", err=True)
-    _color_no_hash_c = _new_hex.lstrip("#")
-    _profile_name_c = f"ai-cli:{_ai_name_env}"
-    _out.raw(Untagged.TERMINAL_CONTROL, f"\033]1337;SetProfile={_profile_name_c}\007", nl=False)
-    _out.raw(Untagged.TERMINAL_CONTROL, f"\033]1337;SetColors=tab={_color_no_hash_c}\007", nl=False)
-    sys.stdout.flush()
+    if _iterm2._is_iterm2():
+        _color_no_hash_c = _new_hex.lstrip("#")
+        _profile_name_c = f"ai-cli:{_ai_name_env}"
+        _out.raw(Untagged.TERMINAL_CONTROL, f"\033]1337;SetProfile={_profile_name_c}\007", nl=False)
+        _out.raw(Untagged.TERMINAL_CONTROL, f"\033]1337;SetColors=tab={_color_no_hash_c}\007", nl=False)
+        sys.stdout.flush()
     _out.emit(Tag.COLOR, "set", f"Color updated to {_new_hex}")
     sys.exit(0)
 
@@ -7344,6 +7345,8 @@ def _do_session_launch(
                 _refresh_claude_plugins()
             reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
             agy_print_bare = engine == "g" and _agy_session.is_print_mode([*shlex.split(agy_cmd)[1:], *extra_args])
+            if not agy_print_bare:
+                _transport.restore_terminal()
             on_pty = compact_transport is not None and compact_transport.kind == "pty" and not agy_print_bare
             handoff = (
                 _pty_handoff(session_id, launch_log=launch_log_path or "", diagnostic_path=agent_diagnostic_path)

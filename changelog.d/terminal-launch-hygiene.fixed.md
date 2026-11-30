@@ -1,0 +1,1 @@
+- Guard iTerm2 escape sequences (`SetProfile`, `SetColors`, `SetBadgeFormat`, tmux `allow-passthrough`) against non-iTerm2 terminals including leaked `LC_TERMINAL=iTerm2` under Windows Terminal, mintty, or VS Code; avoid background macOS rename races on Linux/Windows; and flush stale terminal input on both POSIX and Windows consoles before bare and tmux session handoffs.
