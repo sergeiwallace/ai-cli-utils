@@ -1400,12 +1400,12 @@ def find_surviving_pytest_processes(
             )
         )
     if processes is None:
-        matches.extend(_unmatched_spawning_parents(matches, own_pid, own_ancestors))
+        matches.extend(_unmatched_spawning_parents(matches, own_pid, excluded))
     return sorted(matches, key=lambda item: item.pid)
 
 
 def _unmatched_spawning_parents(
-    matches: Sequence[LeakedProcess], own_pid: int, own_ancestors: set[int]
+    matches: Sequence[LeakedProcess], own_pid: int, excluded: set[int]
 ) -> list[LeakedProcess]:
     """Return this run's spawned processes the scan missed that are parents of a matched leak.
 
@@ -1424,7 +1424,7 @@ def _unmatched_spawning_parents(
         except (psutil.Error, OSError):
             continue
         for parent in parents:
-            if parent.pid in own_ancestors:
+            if parent.pid in excluded:
                 break
             if parent.pid in known:
                 continue
@@ -1433,7 +1433,11 @@ def _unmatched_spawning_parents(
                 create_time = float(parent.create_time())
             except (psutil.Error, OSError):
                 continue
-            if _cmdline_is_pytest_runner(cmdline) or not _is_descendant_of(parent, own_pid):
+            if (
+                _cmdline_is_pytest_runner(cmdline)
+                or _cmdline_is_circusd(cmdline)
+                or not _is_descendant_of(parent, own_pid)
+            ):
                 break
             known.add(parent.pid)
             found.append(
