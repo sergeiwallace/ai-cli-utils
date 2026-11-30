@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import json
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -18,7 +19,9 @@ from scripts import select_tests
 
 REPO = Path(__file__).resolve().parents[1]
 CONFIG = REPO / select_tests.DEFAULT_CONFIG
-TIME_BOUND_SECONDS = 10.0
+PLAN_JOB_BOUND_SECONDS = 10.0
+OTHER_RUNNER_BOUND_SECONDS = 20.0
+TIME_BOUND_SECONDS = PLAN_JOB_BOUND_SECONDS if sys.platform.startswith("linux") else OTHER_RUNNER_BOUND_SECONDS
 ENUMERATING_METHODS = {"rglob", "glob", "iglob", "walk", "iterdir"}
 
 

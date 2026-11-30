@@ -1031,8 +1031,11 @@ Static tests over this repository's own tree; no subprocess beyond git.
 
 - AC-3.1: planning every tracked path as if changed leaves none unmapped.
 - AC-3.2: every test file that enumerates a directory has a scanner row.
-- AC-3.3: planning the whole tree finishes in under 10 seconds on a CI runner (measured and
-  recorded in the test's failure message).
+- AC-3.3: planning the whole tree finishes in under 10 seconds on the Linux runner, where every
+  workflow's plan job runs, and in under 20 seconds on the macOS and Windows test runners, which
+  run this test only to catch a regression (measured and recorded in the test's failure message).
+  The first Windows run took 10.12 s on a shard runner, so a 10-second bound there would fail on
+  runner speed rather than on the planner.
 
 Tests (`tests/test_select_tests_repo_inventory.py`):
 
