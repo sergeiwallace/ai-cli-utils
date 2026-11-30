@@ -387,6 +387,12 @@ def reap_verified_processes(
     instances whose ``create_time`` was bound at discovery, optional *predicate* gates
     every descendant before recording it, and no ``os.killpg`` is issued so unrelated
     processes sharing a process group are never signalled.
+
+    A bounded follow-up snapshot pass between ``terminate()`` and ``kill()`` discovers
+    owned descendants forked after initial enumeration that remain reachable through a
+    live pinned ancestor at capture time, skipping any process whose ``create_time``
+    predates its parent's (guarding against recycled parent PIDs). *timeout* is the
+    per-step polling budget for signalled targets to exit (excluding snapshot reads).
     """
     own_pid = os.getpid()
     seen: dict[tuple[int, float], psutil.Process] = {}
@@ -421,7 +427,7 @@ def reap_verified_processes(
 
     def _collect_descendants(roots: Sequence[psutil.Process]) -> list[psutil.Process]:
         children_by_ppid: dict[int, list[psutil.Process]] = {}
-        for snapshot_proc in psutil.process_iter(["pid", "ppid"]):
+        for snapshot_proc in psutil.process_iter(["pid", "ppid", "create_time"]):
             try:
                 parent_pid = snapshot_proc.info.get("ppid")
                 if isinstance(parent_pid, int) and parent_pid > 0:
@@ -435,6 +441,7 @@ def reap_verified_processes(
             try:
                 if not root_proc.is_running() or not _matches_identity(root_proc):
                     continue
+                root_ct = float(root_proc.create_time())
             except psutil.AccessDenied:
                 unconfirmed.setdefault(root_proc.pid, root_proc)
                 continue
@@ -443,20 +450,31 @@ def reap_verified_processes(
             if root_proc.pid in expanded:
                 continue
             expanded.add(root_proc.pid)
-            stack: list[psutil.Process] = [root_proc]
+            stack: list[tuple[psutil.Process, float]] = [(root_proc, root_ct)]
             while stack:
-                current = stack.pop()
+                current, current_ct = stack.pop()
                 for child in children_by_ppid.get(current.pid, ()):
                     if child.pid in expanded:
+                        continue
+                    try:
+                        info = getattr(child, "info", None)
+                        raw_child_ct = info.get("create_time") if isinstance(info, dict) else None
+                        child_ct = float(raw_child_ct) if raw_child_ct is not None else float(child.create_time())
+                    except psutil.AccessDenied:
+                        unconfirmed.setdefault(child.pid, child)
+                        continue
+                    except (psutil.NoSuchProcess, ProcessLookupError, OSError, TypeError, ValueError):
+                        continue
+                    if child_ct < current_ct:
                         continue
                     added = _record(child, check_predicate=True)
                     if added is True:
                         newly_added.append(child)
                         expanded.add(child.pid)
-                        stack.append(child)
+                        stack.append((child, child_ct))
                     elif added is None:
                         expanded.add(child.pid)
-                        stack.append(child)
+                        stack.append((child, child_ct))
         return newly_added
 
     _collect_descendants(processes)

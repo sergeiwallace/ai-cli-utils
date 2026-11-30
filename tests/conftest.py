@@ -1285,8 +1285,9 @@ def find_surviving_pytest_processes(
     Known limitations of runner exclusion: indirect outer wrappers such as ``tox``/``nox``
     (whose command lines do not identify pytest directly, though their child pytest
     processes and subtrees are still excluded) and double-forked ``circusd --daemon``
-    processes started under a ``--noconftest`` nested runner that detach from its parent
-    chain while keeping the outer run marker remain outside the exclusion boundary.
+    processes started under nested runners that never load this conftest and detach from
+    its parent chain while keeping the outer run marker remain outside the exclusion
+    boundary.
     """
     normalized_roots = tuple(_normalize_guard_path(root) for root in roots if root)
     expected_run_id = _SESSION_RUN_ID if run_id is None else run_id

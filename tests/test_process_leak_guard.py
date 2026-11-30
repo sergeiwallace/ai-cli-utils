@@ -2295,6 +2295,7 @@ def test_given_late_forked_descendant_after_initial_snapshot_when_reaping_then_r
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGTERM handler test")
 def test_given_posix_sigterm_handler_spawning_late_child_when_reaping_then_reaps_both(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A parent that ignores SIGTERM and spawns a child inside its handler has both reaped."""
     ready_file = tmp_path / "sigterm_ready.json"
@@ -2332,7 +2333,8 @@ def test_given_posix_sigterm_handler_spawning_late_child_when_reaping_then_reaps
             encoding="utf-8",
         )
         tmp_ready.replace(ready)
-        while True:
+        stop_at = time.monotonic() + 60.0
+        while time.monotonic() < stop_at:
             time.sleep(0.2)
     """)
     proc = spawn_owned(
@@ -2351,11 +2353,25 @@ def test_given_posix_sigterm_handler_spawning_late_child_when_reaping_then_reaps
         parent_pid, parent_ct = int(ready_info["pid"]), float(ready_info["create_time"])
         pinned[parent_pid] = parent_ct
 
-        outcome = reap_verified_processes(
-            [psutil.Process(parent_pid)],
-            expected_create_times={parent_pid: parent_ct},
-            timeout=1.5,
-        )
+        real_process_iter = psutil.process_iter
+        snapshot_calls = 0
+
+        def _wait_for_late_child_before_followup(*args, **kwargs):
+            nonlocal snapshot_calls
+            snapshot_calls += 1
+            if snapshot_calls == 2:
+                wait_until = monotonic() + 5.0
+                while not late_file.exists() and monotonic() < wait_until:
+                    sleep(0.02)
+            return real_process_iter(*args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(psutil, "process_iter", _wait_for_late_child_before_followup)
+            outcome = reap_verified_processes(
+                [psutil.Process(parent_pid)],
+                expected_create_times={parent_pid: parent_ct},
+                timeout=0.2,
+            )
 
         assert late_file.exists(), "parent SIGTERM handler did not spawn its late child"
         late_info = json.loads(late_file.read_text(encoding="utf-8"))
@@ -2378,3 +2394,51 @@ def test_given_posix_sigterm_handler_spawning_late_child_when_reaping_then_reaps
         if cleanup_handles:
             reap_verified_processes(cleanup_handles, expected_create_times=pinned)
         reap(proc)
+
+
+def test_given_older_orphan_matching_recycled_parent_pid_when_reaping_then_skips_older_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An older process whose ppid matches a newer recycled parent PID is never signalled."""
+
+    class _FakeProcess:
+        def __init__(self, pid: int, ppid: int, create_time: float) -> None:
+            self.pid = pid
+            self._create_time = create_time
+            self.info = {"pid": pid, "ppid": ppid, "create_time": create_time}
+            self.alive = True
+            self.terminated = False
+            self.killed = False
+
+        def is_running(self) -> bool:
+            return self.alive
+
+        def status(self) -> str:
+            return psutil.STATUS_RUNNING
+
+        def create_time(self) -> float:
+            return self._create_time
+
+        def terminate(self) -> None:
+            self.terminated = True
+            self.alive = False
+
+        def kill(self) -> None:
+            self.killed = True
+            self.alive = False
+
+    parent = _FakeProcess(9004001, 1, 2000.0)
+    older_orphan = _FakeProcess(9004002, 9004001, 1000.0)
+    newer_child = _FakeProcess(9004003, 9004001, 2001.0)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(psutil, "process_iter", lambda *_a, **_kw: iter([parent, older_orphan, newer_child]))
+        outcome = reap_verified_processes([parent], predicate=None, timeout=0.05)
+
+    assert outcome.survivors == []
+    assert outcome.unconfirmed == []
+    assert parent.terminated is True
+    assert newer_child.terminated is True
+    assert older_orphan.terminated is False
+    assert older_orphan.killed is False
+    assert older_orphan.alive is True
