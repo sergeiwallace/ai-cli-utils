@@ -879,7 +879,12 @@ def find_surviving_pytest_processes(
     min_create_time: float | None = None,
     processes=None,
 ) -> list[LeakedProcess]:
-    """Return identity-pinned records for run-owned non-runner processes referencing *roots*."""
+    """Return identity-pinned records for run-owned non-runner processes referencing *roots*.
+
+    Ownership is proved via the inherited ``AI_CLI_PYTEST_RUN_ID`` environment marker;
+    any test building a clean ``env={...}`` from scratch must forward that variable to
+    participate in the sweep.
+    """
     normalized_roots = tuple(_normalize_guard_path(root) for root in roots if root)
     expected_run_id = _SESSION_RUN_ID if run_id is None else run_id
     if not normalized_roots or not expected_run_id:
@@ -978,8 +983,23 @@ def process_leak_failure_message(
     )
 
 
+_worker_state_roots: list[str] = []
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error):
+    """Collect each xdist worker's isolated state root for controller-level leak sweeps."""
+    workeroutput = getattr(node, "workeroutput", None)
+    if isinstance(workeroutput, dict):
+        root = workeroutput.get("ai_cli_state_root")
+        if isinstance(root, str) and root:
+            normalized = _normalize_guard_path(root)
+            if normalized not in _worker_state_roots:
+                _worker_state_roots.append(normalized)
+
+
 def _session_circusd_roots(config) -> tuple[str, ...]:
-    """Return the temp and isolated-state roots owned by this pytest session."""
+    """Return the temp and isolated-state roots owned by this pytest session (including xdist workers)."""
     roots: list[str] = [_normalize_guard_path(_SESSION_STATE_ROOT)]
     tmp_factory = getattr(config, "_tmp_path_factory", None)
     basetemp = getattr(tmp_factory, "_basetemp", None)
@@ -987,6 +1007,10 @@ def _session_circusd_roots(config) -> tuple[str, ...]:
         normalized_base = _normalize_guard_path(basetemp)
         if normalized_base not in roots:
             roots.append(normalized_base)
+    if not hasattr(config, "workerinput"):
+        for worker_root in _worker_state_roots:
+            if worker_root not in roots:
+                roots.append(worker_root)
     return tuple(roots)
 
 
@@ -1063,6 +1087,9 @@ def pytest_sessionfinish(session, exitstatus):
     subprocess -- is paid only by a run that has something to decide.
     """
     if hasattr(session.config, "workerinput"):
+        workeroutput = getattr(session.config, "workeroutput", None)
+        if isinstance(workeroutput, dict):
+            workeroutput["ai_cli_state_root"] = str(_SESSION_STATE_ROOT)
         return
     reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     tmux_message = tmux_skip_regression_message(_tmux_unusable_skips, tmux_runnable()[0])

@@ -411,3 +411,62 @@ def test_given_no_leaked_pytest_processes_when_sessionfinish_runs_then_leaves_ex
 
     assert session.exitstatus == pytest.ExitCode.OK
     reporter.write_sep.assert_not_called()
+
+
+def test_given_leaked_process_under_xdist_worker_state_root_when_controller_finishes_then_reaps_and_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Workers hand their sibling ai-state root via workeroutput so controller pytest_sessionfinish sweeps it."""
+    worker_state_root = tmp_path / "ai-state-gw0"
+    worker_state_root.mkdir()
+    isolated_run_id = f"aipt-xdist-worker-{os.getpid()}-{id(tmp_path)}"
+    owned_env = dict(os.environ)
+    owned_env[suite_conftest._PYTEST_RUN_MARKER_ENV] = isolated_run_id
+
+    worker_output: dict[str, object] = {}
+    worker_session = SimpleNamespace(
+        config=SimpleNamespace(workerinput={"workerid": "gw0"}, workeroutput=worker_output),
+        exitstatus=pytest.ExitCode.OK,
+    )
+    monkeypatch.setattr(suite_conftest, "_SESSION_STATE_ROOT", worker_state_root)
+    monkeypatch.setattr(suite_conftest, "_worker_state_roots", [])
+    suite_conftest.pytest_sessionfinish(worker_session, pytest.ExitCode.OK)
+    assert worker_output.get("ai_cli_state_root") == str(worker_state_root)
+
+    suite_conftest.pytest_testnodedown(SimpleNamespace(workeroutput=worker_output), None)
+
+    controller_state_root = tmp_path / "ai-state-controller"
+    controller_state_root.mkdir()
+    monkeypatch.setattr(suite_conftest, "_SESSION_STATE_ROOT", controller_state_root)
+    monkeypatch.setattr(suite_conftest, "_SESSION_RUN_ID", isolated_run_id)
+    monkeypatch.setattr(suite_conftest, "tmux_skip_regression_message", lambda _skips, _ok: None)
+    monkeypatch.setattr(suite_conftest, "tmux_runnable", lambda: (True, ""))
+    monkeypatch.setattr(suite_conftest, "find_surviving_pytest_circusd", lambda _roots: [])
+
+    leaked = spawn_owned(
+        [sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(60)"],
+        cwd=str(worker_state_root),
+        env=owned_env,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    reporter = MagicMock()
+    pluginmanager = MagicMock()
+    pluginmanager.get_plugin.return_value = reporter
+    controller_session = SimpleNamespace(
+        config=SimpleNamespace(pluginmanager=pluginmanager),
+        exitstatus=pytest.ExitCode.OK,
+    )
+    try:
+        assert leaked.stdout is not None
+        assert leaked.stdout.readline().strip() == "ready"
+        leaked.stdout.close()
+
+        suite_conftest.pytest_sessionfinish(controller_session, pytest.ExitCode.OK)
+        leaked.wait(timeout=10)
+        assert _pid_is_gone(leaked.pid)
+        assert controller_session.exitstatus == pytest.ExitCode.TESTS_FAILED
+        reporter.write_line.assert_called_once()
+        assert str(leaked.pid) in reporter.write_line.call_args.args[0]
+    finally:
+        reap(leaked)
