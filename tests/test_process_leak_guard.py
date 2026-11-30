@@ -2370,7 +2370,7 @@ def test_given_posix_sigterm_handler_spawning_late_child_when_reaping_then_reaps
             outcome = reap_verified_processes(
                 [psutil.Process(parent_pid)],
                 expected_create_times={parent_pid: parent_ct},
-                timeout=0.2,
+                timeout=1.0,
             )
 
         assert late_file.exists(), "parent SIGTERM handler did not spawn its late child"

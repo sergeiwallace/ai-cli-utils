@@ -427,7 +427,7 @@ def reap_verified_processes(
 
     def _collect_descendants(roots: Sequence[psutil.Process]) -> list[psutil.Process]:
         children_by_ppid: dict[int, list[psutil.Process]] = {}
-        for snapshot_proc in psutil.process_iter(["pid", "ppid", "create_time"]):
+        for snapshot_proc in psutil.process_iter(["pid", "ppid"]):
             try:
                 parent_pid = snapshot_proc.info.get("ppid")
                 if isinstance(parent_pid, int) and parent_pid > 0:
@@ -457,9 +457,7 @@ def reap_verified_processes(
                     if child.pid in expanded:
                         continue
                     try:
-                        info = getattr(child, "info", None)
-                        raw_child_ct = info.get("create_time") if isinstance(info, dict) else None
-                        child_ct = float(raw_child_ct) if raw_child_ct is not None else float(child.create_time())
+                        child_ct = float(child.create_time())
                     except psutil.AccessDenied:
                         unconfirmed.setdefault(child.pid, child)
                         continue
