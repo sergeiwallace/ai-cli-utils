@@ -16,6 +16,16 @@ set -euo pipefail
 # statusline script record their pid under $ROOT/<group>/pids/ and are stopped
 # by exact pid before the files they use are deleted.
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/statusline-quota-cache.XXXXXX")
+remove_tree() {
+    local dir="$1" deadline=$((SECONDS + 10))
+    until rm -rf "$dir" 2>/dev/null; do
+        if (( SECONDS >= deadline )); then
+            echo "could not remove $dir within 10 s: a background writer kept refilling it" >&2
+            return 1
+        fi
+        sleep 0.1
+    done
+}
 _cleanup() {
     local f p
     for f in "$ROOT"/*/pids/*; do
@@ -26,7 +36,7 @@ _cleanup() {
     for p in $(jobs -p); do
         kill "$p" 2>/dev/null || true
     done
-    rm -rf "$ROOT"
+    remove_tree "$ROOT"
 }
 trap _cleanup EXIT
 
@@ -152,7 +162,7 @@ output=$(run_script "$TMPDIR")
 _assert_contains "fresh cache: cached value shown" "$output" "CACHED"
 _assert_not_contains "fresh cache: new value not shown" "$output" "NEW"
 _assert_eq "fresh cache: no Python call" "0" "$(call_count "$TMPDIR/ai_calls.log")"
-rm -rf "$TMPDIR"
+remove_tree "$TMPDIR"
 
 # 2. Stale cache (60s): serve stale value, fire background refresh
 echo ""
@@ -166,7 +176,7 @@ _assert_not_contains "stale cache: fresh value not in sync path" "$output" "FRES
 sleep 0.3  # let background refresh finish
 _assert_eq "stale cache: exactly 1 background refresh call" "1" "$(call_count "$TMPDIR/ai_calls.log")"
 wait 2>/dev/null || true
-rm -rf "$TMPDIR"
+remove_tree "$TMPDIR"
 
 # Test hook: a deliberate failure part-way through, used by the cleanup check below.
 if [[ -n "${QUOTA_TEST_FORCE_FAILURE:-}" ]]; then
@@ -184,7 +194,7 @@ output=$(run_script "$TMPDIR")
 _assert_contains "very old cache: fresh value shown" "$output" "SYNC_FRESH"
 _assert_not_contains "very old cache: stale value not shown" "$output" "VERY_OLD"
 _assert_eq "very old cache: exactly 1 synchronous call" "1" "$(call_count "$TMPDIR/ai_calls.log")"
-rm -rf "$TMPDIR"
+remove_tree "$TMPDIR"
 
 # 4. No cache (first call): synchronous fetch
 echo ""
@@ -194,7 +204,7 @@ install_fake_ai "$TMPDIR" "📊 FIRST"
 output=$(run_script "$TMPDIR")
 _assert_contains "no cache: fresh value shown" "$output" "FIRST"
 _assert_eq "no cache: exactly 1 synchronous call" "1" "$(call_count "$TMPDIR/ai_calls.log")"
-rm -rf "$TMPDIR"
+remove_tree "$TMPDIR"
 
 # 5. After sync fetch: cache file written with correct format
 echo ""
@@ -227,7 +237,7 @@ else
     echo "  FAIL: cache file not created after sync fetch"
     FAIL=$(( FAIL + 1 ))
 fi
-rm -rf "$TMPDIR"
+remove_tree "$TMPDIR"
 
 # 6. Lock file present (fresh, < 120s): no additional background refresh
 echo ""
@@ -239,7 +249,7 @@ install_fake_ai "$TMPDIR" "📊 NEW"
 run_script "$TMPDIR" >/dev/null 2>&1
 sleep 0.1
 _assert_eq "fresh lock present: no background refresh" "0" "$(call_count "$TMPDIR/ai_calls.log")"
-rm -rf "$TMPDIR"
+remove_tree "$TMPDIR"
 
 # 7. Lock file present but stale (> 120s): replaced, background refresh fires
 TMPDIR=$(mktemp -d "$ROOT/group.XXXXXX")
@@ -250,7 +260,7 @@ run_script "$TMPDIR" >/dev/null 2>&1
 sleep 0.3
 _assert_eq "stale lock: background refresh fires" "1" "$(call_count "$TMPDIR/ai_calls.log")"
 wait 2>/dev/null || true
-rm -rf "$TMPDIR"
+remove_tree "$TMPDIR"
 
 # 8. After background refresh: cache is updated with fresh value
 TMPDIR=$(mktemp -d "$ROOT/group.XXXXXX")
@@ -274,7 +284,7 @@ if [[ -f "$cache_file" ]]; then
         FAIL=$(( FAIL + 1 ))
     fi
 fi
-rm -rf "$TMPDIR"
+remove_tree "$TMPDIR"
 
 # 9. Concurrent invocations with stale cache: only 1 background refresh fires
 echo ""
@@ -292,7 +302,7 @@ count=$(call_count "$TMPDIR/ai_calls.log")
 # Lock file prevents stampede: only 1 background refresh should fire.
 _assert_eq "5 concurrent stale invocations: only 1 background refresh" "1" "$count"
 wait 2>/dev/null || true
-rm -rf "$TMPDIR"
+remove_tree "$TMPDIR"
 
 # 10. Concurrent invocations with no cache: all see cache miss simultaneously
 # At most all 5 fire synchronously (unavoidable cold start race), but the second
@@ -305,7 +315,7 @@ done
 wait
 count=$(call_count "$TMPDIR/ai_calls.log")
 _assert_le "5 concurrent cold-start invocations: at most 5 sync calls" 5 "$count"
-rm -rf "$TMPDIR"
+remove_tree "$TMPDIR"
 
 # 11. Lock file removed after background refresh completes
 TMPDIR=$(mktemp -d "$ROOT/group.XXXXXX")
@@ -322,7 +332,7 @@ else
     echo "  FAIL: lock file not removed after background refresh"
     FAIL=$(( FAIL + 1 ))
 fi
-rm -rf "$TMPDIR"
+remove_tree "$TMPDIR"
 
 # 12. A failing run leaves no scratch directories behind (EXIT trap).
 echo ""
