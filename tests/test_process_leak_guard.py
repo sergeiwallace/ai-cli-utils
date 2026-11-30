@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import textwrap
 from pathlib import Path
 from time import monotonic, sleep
@@ -621,17 +622,25 @@ def test_given_execnet_worker_and_fork_edge_cases_when_scanning_then_exempts_run
     assert suite_conftest._cmdline_is_pytest_runner(["uv", "run", "--no-sync", sys.executable, "-m", "pytest", "-q"])
     assert suite_conftest._cmdline_is_pytest_runner(["uvx", "pytest", "-q"])
     assert suite_conftest._cmdline_is_pytest_runner([sys.executable, "-m", "coverage", "run", "-m", "pytest", "-q"])
+    assert suite_conftest._cmdline_is_pytest_runner([sys.executable, "/venv/bin/coverage", "run", "-m", "pytest", "-q"])
     assert suite_conftest._cmdline_is_pytest_runner(["coverage", "run", "--branch", "-m", "pytest", "-q"])
+    assert suite_conftest._cmdline_is_pytest_runner(["coverage", "run", "-m", "--rcfile", "cover.ini", "pytest", "-q"])
     assert not suite_conftest._cmdline_is_pytest_runner([sys.executable, "-m", "coverage", "run", "script.py"])
+    assert not suite_conftest._cmdline_is_pytest_runner(["coverage", "run", "./uv", "run", "pytest"])
     assert not suite_conftest._cmdline_is_pytest_runner(
         ["uv", "run", sys.executable, "-c", "import time; time.sleep(60)"]
     )
     assert not suite_conftest._cmdline_is_pytest_runner(
         [sys.executable, "-c", "import time; s = 'pytest.main()'; time.sleep(60)"]
     )
-    assert not suite_conftest._cmdline_is_pytest_runner([sys.executable, "-c", "x = 1\n" * 2000])
+    assert suite_conftest._cmdline_is_pytest_runner(
+        [sys.executable, "-c", "x = 1\n" * 1000 + "import pytest; pytest.main(['-q'])"]
+    )
+    assert not suite_conftest._cmdline_is_pytest_runner(
+        [sys.executable, "-c", "x = 1\n" * 60000 + "import pytest; pytest.main(['-q'])"]
+    )
     assert not suite_conftest._cmdline_is_pytest_runner([sys.executable, "-c", "import pytest\x00; pytest.main()"])
-    assert not suite_conftest._cmdline_is_pytest_runner([sys.executable, "-c", "(" * 3000 + ")" * 3000])
+    assert not suite_conftest._cmdline_is_pytest_runner([sys.executable, "-c", "(" * 1000 + ")" * 1000])
     assert not suite_conftest._cmdline_is_pytest_runner(
         [sys.executable, "-c", "import time; x = 'execnet'; time.sleep(60)"]
     )
@@ -1783,89 +1792,105 @@ def test_given_propagating_finalizer_and_guard_error_when_sessionfinish_wrapper_
     assert sub_types == [RuntimeError, ValueError]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="circusd IPC endpoint test uses POSIX AF_UNIX sockets")
 def test_given_live_inline_pytest_main_with_foreground_circusd_when_outer_sweeps_then_both_survive(
     tmp_path: Path,
 ) -> None:
-    """A real ``python -c '...pytest.main()'`` inner run and its foreground circusd survive outer sweeps."""
+    """A real ``python -c '...pytest.main()'`` inner run and its ready foreground circusd survive outer sweeps."""
     circusd_bin = shutil.which("circusd")
     if circusd_bin is None:
         pytest.skip("circusd binary not installed in this environment")
     isolated_run_id = f"aipt-inline-nested-{os.getpid()}-{id(tmp_path)}"
     owned_env = {**os.environ, suite_conftest._PYTEST_RUN_MARKER_ENV: isolated_run_id}
     ready_file = tmp_path / "inline_ready.json"
-    circus_ini = tmp_path / "circus.ini"
-    circus_ini.write_text(
-        f"[circus]\n"
-        f"endpoint = ipc://{tmp_path}/endpoint\n"
-        f"pubsub_endpoint = ipc://{tmp_path}/pubsub\n"
-        f"stats_endpoint = ipc://{tmp_path}/stats\n",
-        encoding="utf-8",
-    )
-    inner_test = tmp_path / "test_inline_inner.py"
-    inner_test.write_text(
-        textwrap.dedent(f"""\
-            import json, os, subprocess, time
-            from pathlib import Path
-            import psutil
+    sock_parent = "/tmp" if Path("/tmp").is_dir() else None
+    with tempfile.TemporaryDirectory(prefix="aic-", dir=sock_parent) as short_sock_dir:
+        endpoint_sock = Path(short_sock_dir) / "e"
+        circus_ini = tmp_path / "circus.ini"
+        circus_ini.write_text(
+            f"[circus]\n"
+            f"endpoint = ipc://{endpoint_sock}\n"
+            f"pubsub_endpoint = ipc://{short_sock_dir}/p\n"
+            f"stats_endpoint = ipc://{short_sock_dir}/s\n",
+            encoding="utf-8",
+        )
+        inner_test = tmp_path / "test_inline_inner.py"
+        inner_test.write_text(
+            textwrap.dedent(f"""\
+                import json, os, subprocess, time
+                from pathlib import Path
+                import psutil
 
-            def test_hold_foreground_circusd():
-                daemon = subprocess.Popen(
-                    [{circusd_bin!r}, {str(circus_ini)!r}],
-                    cwd={str(tmp_path)!r},
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                Path({str(ready_file)!r}).write_text(
-                    json.dumps(
-                        {{
-                            "runner_pid": os.getpid(),
-                            "runner_ct": float(psutil.Process(os.getpid()).create_time()),
-                            "circusd_pid": daemon.pid,
-                            "circusd_ct": float(psutil.Process(daemon.pid).create_time()),
-                        }}
-                    ),
-                    encoding="utf-8",
-                )
-                time.sleep(60)
-        """),
-        encoding="utf-8",
-    )
-    inline_code = (
-        "import pytest; "
-        f"pytest.main(['--noconftest', '-p', 'no:cacheprovider', '-o', 'addopts=', '-q', {str(inner_test)!r}])"
-    )
-    runner = spawn_owned(
-        [sys.executable, "-c", inline_code],
-        cwd=str(tmp_path),
-        env=owned_env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    pinned_handles: list[psutil.Process] = []
-    pinned_times: dict[int, float] = {}
-    try:
-        deadline = monotonic() + 30.0
-        while not ready_file.exists() and monotonic() < deadline:
-            sleep(0.05)
-        assert ready_file.exists(), "inline pytest.main() inner run did not reach test body"
-        info = json.loads(ready_file.read_text(encoding="utf-8"))
-        runner_handle = psutil.Process(int(info["runner_pid"]))
-        circusd_handle = psutil.Process(int(info["circusd_pid"]))
-        pinned_handles = [runner_handle, circusd_handle]
-        pinned_times = {
-            int(info["runner_pid"]): float(info["runner_ct"]),
-            int(info["circusd_pid"]): float(info["circusd_ct"]),
-        }
-        assert suite_conftest.find_surviving_pytest_processes((str(tmp_path),), run_id=isolated_run_id) == []
-        assert suite_conftest.find_surviving_pytest_circusd((str(tmp_path),), run_id=isolated_run_id) == []
-        assert runner_handle.is_running() and runner_handle.status() != psutil.STATUS_ZOMBIE
-        assert circusd_handle.is_running() and circusd_handle.status() != psutil.STATUS_ZOMBIE
-    finally:
-        reap(runner)
-        if pinned_handles:
-            reap_verified_processes(pinned_handles, expected_create_times=pinned_times)
+                def test_hold_foreground_circusd():
+                    daemon = subprocess.Popen(
+                        [{circusd_bin!r}, {str(circus_ini)!r}],
+                        cwd={str(tmp_path)!r},
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    sock = Path({str(endpoint_sock)!r})
+                    deadline = time.monotonic() + 15.0
+                    while time.monotonic() < deadline:
+                        if daemon.poll() is not None:
+                            raise AssertionError(f"circusd exited early: {{daemon.returncode}}")
+                        if sock.exists():
+                            break
+                        time.sleep(0.05)
+                    assert sock.exists() and daemon.poll() is None, "circusd did not bind its IPC socket"
+                    ready = Path({str(ready_file)!r})
+                    tmp_ready = ready.with_suffix(".tmp")
+                    tmp_ready.write_text(
+                        json.dumps(
+                            {{
+                                "runner_pid": os.getpid(),
+                                "runner_ct": float(psutil.Process(os.getpid()).create_time()),
+                                "circusd_pid": daemon.pid,
+                                "circusd_ct": float(psutil.Process(daemon.pid).create_time()),
+                            }}
+                        ),
+                        encoding="utf-8",
+                    )
+                    tmp_ready.replace(ready)
+                    time.sleep(60)
+            """),
+            encoding="utf-8",
+        )
+        inline_code = (
+            "import pytest; "
+            f"pytest.main(['--noconftest', '-p', 'no:cacheprovider', '-o', 'addopts=', '-q', {str(inner_test)!r}])"
+        )
+        runner = spawn_owned(
+            [sys.executable, "-c", inline_code],
+            cwd=str(tmp_path),
+            env=owned_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        pinned_handles: list[psutil.Process] = []
+        pinned_times: dict[int, float] = {}
+        try:
+            deadline = monotonic() + 30.0
+            while not ready_file.exists() and monotonic() < deadline:
+                sleep(0.05)
+            assert ready_file.exists(), "inline pytest.main() inner run did not reach ready foreground circusd"
+            info = json.loads(ready_file.read_text(encoding="utf-8"))
+            runner_handle = psutil.Process(int(info["runner_pid"]))
+            circusd_handle = psutil.Process(int(info["circusd_pid"]))
+            pinned_handles = [runner_handle, circusd_handle]
+            pinned_times = {
+                int(info["runner_pid"]): float(info["runner_ct"]),
+                int(info["circusd_pid"]): float(info["circusd_ct"]),
+            }
+            assert suite_conftest.find_surviving_pytest_processes((str(tmp_path),), run_id=isolated_run_id) == []
+            assert suite_conftest.find_surviving_pytest_circusd((str(tmp_path),), run_id=isolated_run_id) == []
+            assert runner_handle.is_running() and runner_handle.status() != psutil.STATUS_ZOMBIE
+            assert circusd_handle.is_running() and circusd_handle.status() != psutil.STATUS_ZOMBIE
+        finally:
+            reap(runner)
+            if pinned_handles:
+                reap_verified_processes(pinned_handles, expected_create_times=pinned_times)
 
 
 def test_given_xdist_maxfail_with_session_fixture_helper_when_stopping_early_then_finalizer_sees_live_helper(

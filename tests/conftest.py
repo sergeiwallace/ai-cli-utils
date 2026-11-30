@@ -938,7 +938,7 @@ _UV_RUN_VALUE_FLAGS = frozenset(
 )
 
 
-_MAX_PYTEST_CODE_BYTES = 4096
+_MAX_PYTEST_CODE_BYTES = 256 * 1024
 _COVERAGE_RUN_VALUE_FLAGS = frozenset(
     {
         "--concurrency",
@@ -956,8 +956,13 @@ _COVERAGE_RUN_VALUE_FLAGS = frozenset(
 
 
 def _python_code_runs_pytest(code: str) -> bool:
-    """Return True if *code* imports pytest and invokes ``pytest.main`` or ``console_main``."""
-    if not code or len(code) > _MAX_PYTEST_CODE_BYTES or "\x00" in code:
+    """Return True if *code* imports pytest and invokes ``pytest.main`` or ``console_main``.
+
+    Payloads larger than :data:`_MAX_PYTEST_CODE_BYTES` (256 KiB UTF-8) or containing
+    NUL bytes are not parsed and return ``False`` (treated as non-runner) so adversarial
+    or huge ``-c`` arguments cannot stall or abort the leak sweep.
+    """
+    if not code or "\x00" in code or len(code.encode("utf-8")) > _MAX_PYTEST_CODE_BYTES:
         return False
     try:
         tree = ast.parse(code)
@@ -992,8 +997,8 @@ def _python_code_runs_pytest(code: str) -> bool:
     return False
 
 
-def _coverage_wrapped_command(cmdline: Sequence[str]) -> list[str] | None:
-    """Return the inner command executed by ``coverage run ...`` or ``python -m coverage run ...``."""
+def _coverage_run_target(cmdline: Sequence[str]) -> tuple[str, str] | None:
+    """Return ``('-m', mod)`` or ``('script', path)`` for ``coverage run``, else ``None``."""
     if len(cmdline) < 3:
         return None
     first = Path(cmdline[0]).name.lower()
@@ -1001,30 +1006,43 @@ def _coverage_wrapped_command(cmdline: Sequence[str]) -> list[str] | None:
         index = 1
     else:
         parsed = _parse_python_invocation(cmdline)
-        if parsed != ("-m", "coverage"):
-            return None
-        index = 1
-        while index < len(cmdline):
-            token = cmdline[index]
-            if token == "-m" and index + 1 < len(cmdline) and cmdline[index + 1] == "coverage":
-                index += 2
-                break
-            if token.startswith("-") and token.endswith("mcoverage"):
+        if parsed == ("-m", "coverage"):
+            index = 1
+            while index < len(cmdline):
+                token = cmdline[index]
+                if token == "-m" and index + 1 < len(cmdline) and cmdline[index + 1] == "coverage":
+                    index += 2
+                    break
+                if token.startswith("-") and token.endswith("mcoverage"):
+                    index += 1
+                    break
                 index += 1
-                break
-            index += 1
+        elif (
+            parsed is not None
+            and parsed[0] == "script"
+            and Path(parsed[1]).name.lower() in {"coverage", "coverage.exe"}
+        ):
+            index = 1
+            while index < len(cmdline):
+                if cmdline[index] == parsed[1]:
+                    index += 1
+                    break
+                index += 1
+        else:
+            return None
     if index >= len(cmdline) or cmdline[index] != "run":
         return None
     index += 1
+    is_module = False
     while index < len(cmdline):
         token = cmdline[index]
-        if token == "-m":
-            if index + 1 < len(cmdline):
-                return [sys.executable, "-m", *cmdline[index + 1 :]]
-            return None
         if token == "--":
             index += 1
             break
+        if token in {"-m", "--module"}:
+            is_module = True
+            index += 1
+            continue
         if token in _COVERAGE_RUN_VALUE_FLAGS:
             index += 2
             continue
@@ -1032,7 +1050,9 @@ def _coverage_wrapped_command(cmdline: Sequence[str]) -> list[str] | None:
             index += 1
             continue
         break
-    return list(cmdline[index:]) if index < len(cmdline) else None
+    if index >= len(cmdline):
+        return None
+    return ("-m" if is_module else "script", cmdline[index])
 
 
 def _uv_wrapped_command(cmdline: Sequence[str]) -> list[str] | None:
@@ -1077,9 +1097,15 @@ def _cmdline_is_pytest_runner_cached(cmdline: tuple[str, ...]) -> bool:
     first = Path(cmdline[0]).name.lower()
     if first in {"pytest", "pytest.exe", "py.test", "py.test.exe"}:
         return True
-    wrapped = _uv_wrapped_command(cmdline) or _coverage_wrapped_command(cmdline)
+    wrapped = _uv_wrapped_command(cmdline)
     if wrapped:
         return _cmdline_is_pytest_runner_cached(tuple(wrapped))
+    cov_target = _coverage_run_target(cmdline)
+    if cov_target is not None:
+        cov_kind, cov_value = cov_target
+        if cov_kind == "-m":
+            return cov_value in {"pytest", "pytest.__main__", "py.test", "py.test.__main__"}
+        return Path(cov_value).name.lower() in {"pytest", "pytest.exe", "py.test", "py.test.exe"}
     parsed = _parse_python_invocation(cmdline)
     if parsed is None:
         return False
