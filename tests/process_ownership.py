@@ -387,6 +387,12 @@ def reap_verified_processes(
     instances whose ``create_time`` was bound at discovery, optional *predicate* gates
     every descendant before recording it, and no ``os.killpg`` is issued so unrelated
     processes sharing a process group are never signalled.
+
+    A bounded follow-up snapshot pass between ``terminate()`` and ``kill()`` discovers
+    owned descendants forked after initial enumeration that remain reachable through a
+    live pinned ancestor at capture time, skipping any process whose ``create_time``
+    predates its parent's (guarding against recycled parent PIDs). *timeout* is the
+    per-step polling budget for signalled targets to exit (excluding snapshot reads).
     """
     own_pid = os.getpid()
     seen: dict[tuple[int, float], psutil.Process] = {}
@@ -398,7 +404,7 @@ def reap_verified_processes(
         current = float(psutil.Process(proc.pid).create_time())
         return current == expected_create_times[proc.pid]
 
-    def _record(proc: psutil.Process, *, check_predicate: bool) -> bool:
+    def _record(proc: psutil.Process, *, check_predicate: bool) -> bool | None:
         try:
             if proc.pid <= 0 or proc.pid == own_pid:
                 return False
@@ -409,7 +415,9 @@ def reap_verified_processes(
             if check_predicate and predicate is not None and not predicate(proc):
                 return False
             key = (proc.pid, float(proc.create_time()))
-            seen.setdefault(key, proc)
+            if key in seen:
+                return None
+            seen[key] = proc
             return True
         except psutil.AccessDenied:
             unconfirmed.setdefault(proc.pid, proc)
@@ -417,44 +425,67 @@ def reap_verified_processes(
         except (psutil.NoSuchProcess, ProcessLookupError, OSError):
             return False
 
-    children_by_ppid: dict[int, list[psutil.Process]] = {}
-    for snapshot_proc in psutil.process_iter(["pid", "ppid"]):
-        try:
-            parent_pid = snapshot_proc.info.get("ppid")
-            if isinstance(parent_pid, int) and parent_pid > 0:
-                children_by_ppid.setdefault(parent_pid, []).append(snapshot_proc)
-        except (psutil.Error, KeyError, OSError):
-            continue
+    def _collect_descendants(roots: Sequence[psutil.Process]) -> list[psutil.Process]:
+        children_by_ppid: dict[int, list[psutil.Process]] = {}
+        for snapshot_proc in psutil.process_iter(["pid", "ppid"]):
+            try:
+                parent_pid = snapshot_proc.info.get("ppid")
+                if isinstance(parent_pid, int) and parent_pid > 0:
+                    children_by_ppid.setdefault(parent_pid, []).append(snapshot_proc)
+            except (psutil.Error, KeyError, OSError):
+                continue
 
-    def _walk_owned_descendants(root_proc: psutil.Process) -> None:
-        visited: set[int] = {root_proc.pid}
-        stack: list[psutil.Process] = [root_proc]
-        while stack:
-            current = stack.pop()
-            for child in children_by_ppid.get(current.pid, ()):
-                if child.pid in visited:
+        newly_added: list[psutil.Process] = []
+        expanded: set[int] = set()
+        for root_proc in roots:
+            try:
+                if not root_proc.is_running() or not _matches_identity(root_proc):
                     continue
-                visited.add(child.pid)
-                if _record(child, check_predicate=True):
-                    stack.append(child)
+                root_ct = float(root_proc.create_time())
+            except psutil.AccessDenied:
+                unconfirmed.setdefault(root_proc.pid, root_proc)
+                continue
+            except (psutil.NoSuchProcess, ProcessLookupError, OSError):
+                continue
+            if root_proc.pid in expanded:
+                continue
+            expanded.add(root_proc.pid)
+            stack: list[tuple[psutil.Process, float]] = [(root_proc, root_ct)]
+            while stack:
+                current, current_ct = stack.pop()
+                for child in children_by_ppid.get(current.pid, ()):
+                    if child.pid in expanded:
+                        continue
+                    try:
+                        child_ct = float(child.create_time())
+                    except psutil.AccessDenied:
+                        unconfirmed.setdefault(child.pid, child)
+                        continue
+                    except (psutil.NoSuchProcess, ProcessLookupError, OSError, TypeError, ValueError):
+                        continue
+                    if child_ct < current_ct:
+                        continue
+                    added = _record(child, check_predicate=True)
+                    if added is True:
+                        newly_added.append(child)
+                        expanded.add(child.pid)
+                        stack.append((child, child_ct))
+                    elif added is None:
+                        expanded.add(child.pid)
+                        stack.append((child, child_ct))
+        return newly_added
 
+    _collect_descendants(processes)
     for root in processes:
-        try:
-            if root.is_running() and _matches_identity(root):
-                _walk_owned_descendants(root)
-        except psutil.AccessDenied:
-            unconfirmed.setdefault(root.pid, root)
-        except (psutil.NoSuchProcess, ProcessLookupError, OSError):
-            pass
         _record(root, check_predicate=False)
 
-    victims = list(seen.values())
-    if not victims:
+    if not seen:
         return ReapOutcome(survivors=[], unconfirmed=list(unconfirmed.values()))
 
-    def _still_alive() -> list[psutil.Process]:
+    def _still_alive(candidates: Sequence[psutil.Process] | None = None) -> list[psutil.Process]:
         alive: list[psutil.Process] = []
-        for victim in victims:
+        pool = seen.values() if candidates is None else candidates
+        for victim in pool:
             try:
                 if victim.is_running() and _matches_identity(victim) and victim.status() != psutil.STATUS_ZOMBIE:
                     alive.append(victim)
@@ -464,11 +495,8 @@ def reap_verified_processes(
                 continue
         return alive
 
-    for escalate in (False, True):
-        alive = _still_alive()
-        if not alive:
-            return ReapOutcome(survivors=[], unconfirmed=list(unconfirmed.values()))
-        for victim in alive:
+    def _signal_and_wait(targets: Sequence[psutil.Process], *, escalate: bool) -> None:
+        for victim in targets:
             try:
                 if escalate:
                     victim.kill()
@@ -479,8 +507,22 @@ def reap_verified_processes(
             except (psutil.NoSuchProcess, ProcessLookupError, OSError):
                 continue
         deadline = monotonic() + scaled(timeout)
-        while _still_alive() and monotonic() < deadline:
+        while _still_alive(targets) and monotonic() < deadline:
             sleep(0.02)
+
+    alive = _still_alive()
+    if alive:
+        _signal_and_wait(alive, escalate=False)
+
+    late_descendants = _collect_descendants(list(seen.values()))
+    if late_descendants:
+        _signal_and_wait(late_descendants, escalate=False)
+        _collect_descendants(list(seen.values()))
+
+    alive = _still_alive()
+    if alive:
+        _signal_and_wait(alive, escalate=True)
+
     return ReapOutcome(survivors=_still_alive(), unconfirmed=list(unconfirmed.values()))
 
 
