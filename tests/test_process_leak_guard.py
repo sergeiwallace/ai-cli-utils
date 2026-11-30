@@ -661,7 +661,7 @@ def test_given_execnet_worker_and_fork_edge_cases_when_scanning_then_exempts_run
 
     fake_processes = [
         {
-            "pid": 1001,
+            "pid": 9001001,
             "cmdline": ["bash", str(basetemp / "popen-gw0" / "c-session-1.sh")],
             "cwd": str(tmp_path),
             "status": psutil.STATUS_RUNNING,
@@ -669,7 +669,7 @@ def test_given_execnet_worker_and_fork_edge_cases_when_scanning_then_exempts_run
             "environ": owned_env,
         },
         {
-            "pid": 1002,
+            "pid": 9001002,
             "cmdline": [sys.executable, "-u", "-c", "import sys;exec(eval(sys.stdin.readline()))"],
             "cwd": str(basetemp),
             "status": psutil.STATUS_RUNNING,
@@ -677,7 +677,7 @@ def test_given_execnet_worker_and_fork_edge_cases_when_scanning_then_exempts_run
             "environ": owned_env,
         },
         {
-            "pid": 1003,
+            "pid": 9001003,
             "cmdline": [sys.executable, "-X", "dev", "-m", "pytest", "-q"],
             "cwd": str(basetemp),
             "status": psutil.STATUS_RUNNING,
@@ -685,7 +685,7 @@ def test_given_execnet_worker_and_fork_edge_cases_when_scanning_then_exempts_run
             "environ": owned_env,
         },
         {
-            "pid": 1004,
+            "pid": 9001004,
             "cmdline": [sys.executable, "-c", "import time; x = 'execnet'; time.sleep(60)"],
             "cwd": str(basetemp),
             "status": psutil.STATUS_RUNNING,
@@ -693,18 +693,18 @@ def test_given_execnet_worker_and_fork_edge_cases_when_scanning_then_exempts_run
             "environ": owned_env,
         },
         {
-            "pid": 2001,
+            "pid": 9002001,
             "cmdline": own_argv,
             "own_cmdline": own_argv,
             "own_environ": own_env,
             "cwd": str(basetemp),
-            "ppid": 999999,
+            "ppid": 9999999,
             "status": psutil.STATUS_RUNNING,
             "create_time": 1005.0,
             "environ": own_env,
         },
         {
-            "pid": 2002,
+            "pid": 9002002,
             "cmdline": own_argv,
             "own_cmdline": own_argv,
             "own_environ": own_env,
@@ -715,7 +715,7 @@ def test_given_execnet_worker_and_fork_edge_cases_when_scanning_then_exempts_run
             "environ": other_env,
         },
         {
-            "pid": 2003,
+            "pid": 9002003,
             "cmdline": own_argv,
             "own_cmdline": own_argv,
             "own_environ": own_env,
@@ -726,7 +726,7 @@ def test_given_execnet_worker_and_fork_edge_cases_when_scanning_then_exempts_run
             "environ": {},
         },
         {
-            "pid": 2004,
+            "pid": 9002004,
             "cmdline": own_argv,
             "own_cmdline": own_argv,
             "own_environ": own_env,
@@ -738,7 +738,7 @@ def test_given_execnet_worker_and_fork_edge_cases_when_scanning_then_exempts_run
             "environ": own_env,
         },
         {
-            "pid": 2005,
+            "pid": 9002005,
             "cmdline": [sys.executable, "-c", "import time; time.sleep(60)"],
             "cwd": str(basetemp),
             "status": psutil.STATUS_RUNNING,
@@ -754,7 +754,7 @@ def test_given_execnet_worker_and_fork_edge_cases_when_scanning_then_exempts_run
         min_create_time=1000.0,
         processes=fake_processes,
     )
-    assert [item.pid for item in found] == [1001, 1004]
+    assert [item.pid for item in found] == [9001001, 9001004]
 
     worker_found = suite_conftest.find_surviving_pytest_processes(
         (str(session_root), str(basetemp)),
@@ -763,17 +763,17 @@ def test_given_execnet_worker_and_fork_edge_cases_when_scanning_then_exempts_run
         only_descendants_of_self=True,
         processes=[
             {
-                "pid": 3001,
+                "pid": 9003001,
                 "cmdline": ["bash", str(basetemp / "sibling.sh")],
                 "cwd": str(basetemp),
-                "ppid": 999999,
-                "ancestor_pids": [999999],
+                "ppid": 9999999,
+                "ancestor_pids": [9999999],
                 "status": psutil.STATUS_RUNNING,
                 "create_time": 1005.0,
                 "environ": owned_env,
             },
             {
-                "pid": 3002,
+                "pid": 9003002,
                 "cmdline": ["bash", str(basetemp / "mine.sh")],
                 "cwd": str(basetemp),
                 "ppid": os.getpid(),
@@ -784,27 +784,27 @@ def test_given_execnet_worker_and_fork_edge_cases_when_scanning_then_exempts_run
             },
         ],
     )
-    assert [item.pid for item in worker_found] == [3002]
+    assert [item.pid for item in worker_found] == [9003002]
 
     circusd_found = suite_conftest.find_surviving_pytest_circusd(
         (str(session_root), str(basetemp)),
         run_id=run_id,
         processes=[
             {
-                "pid": 4001,
+                "pid": 9004001,
                 "cmdline": ["circusd", str(session_root / "circus.ini")],
                 "environ": owned_env,
                 "ancestor_cmdlines": [["uv", "run", "pytest", "-q"]],
             },
             {
-                "pid": 4002,
+                "pid": 9004002,
                 "cmdline": ["circusd", str(session_root / "circus.ini")],
                 "environ": owned_env,
                 "ancestor_cmdlines": [],
             },
         ],
     )
-    assert [pid for pid, _cmdline in circusd_found] == [4002]
+    assert [pid for pid, _cmdline in circusd_found] == [9004002]
 
 
 def test_given_leaked_and_unrelated_processes_when_sessionfinish_runs_then_reaps_only_owned_tree_and_redacts_argv(
@@ -884,7 +884,7 @@ def test_given_secret_in_argv0_and_unconfirmed_target_when_formatting_failure_me
         run_id="aipt-redact-1",
         processes=[
             {
-                "pid": 4242,
+                "pid": 9004242,
                 "cmdline": [secret_argv0, "--api-key=SECRET_ARG1"],
                 "cwd": str(tmp_path),
                 "status": psutil.STATUS_RUNNING,
@@ -895,7 +895,7 @@ def test_given_secret_in_argv0_and_unconfirmed_target_when_formatting_failure_me
     )
     assert len(found) == 1
     assert found[0].category == "process"
-    unconfirmed_handle = SimpleNamespace(pid=4242)
+    unconfirmed_handle = SimpleNamespace(pid=9004242)
     msg = suite_conftest.process_leak_failure_message(
         found,
         outcome=ReapOutcome(survivors=[], unconfirmed=[unconfirmed_handle]),  # type: ignore[list-item]
@@ -904,7 +904,7 @@ def test_given_secret_in_argv0_and_unconfirmed_target_when_formatting_failure_me
     assert "SECRET_ARGV0_TOKEN" not in msg
     assert "SECRET_ARG1" not in msg
     assert "reap incomplete" in msg
-    assert "unconfirmed (access denied during reap): 4242" in msg
+    assert "unconfirmed (access denied during reap): 9004242" in msg
 
     circusd_msg = suite_conftest.circusd_leak_failure_message(
         [(5151, ["circusd", "--token=SECRET_CIRCUSD", str(tmp_path / "circus.ini")])],
@@ -1559,6 +1559,10 @@ def test_given_crashed_xdist_worker_leaving_helper_and_circusd_when_controller_e
     sock_parent = "/tmp" if Path("/tmp").is_dir() else None
     with tempfile.TemporaryDirectory(prefix="aic-", dir=sock_parent) as short_sock_dir:
         endpoint_sock = Path(short_sock_dir) / "e"
+        (Path(short_sock_dir) / "sitecustomize.py").write_text(
+            'import socket\nsocket.getfqdn = lambda name="": "localhost"\n',
+            encoding="utf-8",
+        )
         inner = tmp_path / "test_worker_crash.py"
         inner.write_text(
             textwrap.dedent(f"""\
@@ -1602,9 +1606,15 @@ def test_given_crashed_xdist_worker_leaving_helper_and_circusd_when_controller_e
                         encoding="utf-8",
                     )
                     log_path = Path({str(circusd_log)!r})
+                    daemon_env = dict(os.environ)
+                    existing_pp = daemon_env.get("PYTHONPATH", "")
+                    daemon_env["PYTHONPATH"] = (
+                        f"{short_sock_dir}{{os.pathsep}}{{existing_pp}}" if existing_pp else {short_sock_dir!r}
+                    )
                     with log_path.open("w", encoding="utf-8") as log_handle:
                         daemon = subprocess.Popen(
                             [{circusd_bin!r}, "--pidfile", str(circusd_pidfile), str(circus_ini)],
+                            env=daemon_env,
                             stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL,
                             stderr=log_handle,
@@ -1851,6 +1861,10 @@ def test_given_live_inline_pytest_main_with_foreground_circusd_when_outer_sweeps
     sock_parent = "/tmp" if Path("/tmp").is_dir() else None
     with tempfile.TemporaryDirectory(prefix="aic-", dir=sock_parent) as short_sock_dir:
         endpoint_sock = Path(short_sock_dir) / "e"
+        (Path(short_sock_dir) / "sitecustomize.py").write_text(
+            'import socket\nsocket.getfqdn = lambda name="": "localhost"\n',
+            encoding="utf-8",
+        )
         circus_ini = tmp_path / "circus.ini"
         circus_ini.write_text(
             f"[circus]\nendpoint = ipc://{endpoint_sock}\npubsub_endpoint = ipc://{short_sock_dir}/p\n",
@@ -1865,10 +1879,16 @@ def test_given_live_inline_pytest_main_with_foreground_circusd_when_outer_sweeps
 
                 def test_hold_foreground_circusd():
                     dlog = Path({str(daemon_log)!r})
+                    daemon_env = dict(os.environ)
+                    existing_pp = daemon_env.get("PYTHONPATH", "")
+                    daemon_env["PYTHONPATH"] = (
+                        f"{short_sock_dir}{{os.pathsep}}{{existing_pp}}" if existing_pp else {short_sock_dir!r}
+                    )
                     with dlog.open("w", encoding="utf-8") as dhandle:
                         daemon = subprocess.Popen(
                             [{circusd_bin!r}, {str(circus_ini)!r}],
                             cwd={str(tmp_path)!r},
+                            env=daemon_env,
                             stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL,
                             stderr=dhandle,
