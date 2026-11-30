@@ -40,6 +40,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * *"
 
 permissions:
   contents: read
@@ -101,6 +103,7 @@ jobs:
       - run: uv run ruff check src/ tests/
       - run: uv run ruff format --check src/ tests/
       - run: uv run pyright src/
+      - run: uv run pytest --collect-only -n 0 -qq
       - if: runner.environment == 'github-hosted'
         run: python scripts/lint_doc_alignment.py
       # A self-hosted runner need not put an unversioned `python` on PATH, so the
@@ -123,8 +126,57 @@ jobs:
       - name: Shipped source parses on the declared floor interpreter
         run: uv run --python 3.11 --no-project python -m compileall -q src/
 
-  test:
+  plan:
     runs-on: ${{ github.run_attempt > 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_FALLBACK_RUNS_ON || '{}')[format('{0}-{1}-linux', github.run_id, github.run_attempt)] || 'ubuntu-latest' }}
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      shard_count: ${{ steps.plan.outputs.shard_count }}
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - name: Use a job-scoped home on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/dolt-root"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+          echo "DOLT_ROOT_PATH=$RUNNER_TEMP/dolt-root" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+      - if: runner.environment == 'github-hosted'
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          python-version: "3.14"
+      - name: Install uv on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        env:
+          UV_INSTALLER_GITHUB_BASE_URL: https://github.com
+          UV_INSTALL_DIR: ${{ runner.temp }}/uv-bin
+          UV_NO_MODIFY_PATH: "1"
+          UV_DISABLE_UPDATE: "1"
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh -o "$RUNNER_TEMP/uv-installer.sh"
+          sh "$RUNNER_TEMP/uv-installer.sh"
+          "$UV_INSTALL_DIR/uv" --version
+          echo "$UV_INSTALL_DIR" >> "$GITHUB_PATH"
+      - id: plan
+        name: Plan the test selection
+        run: uv run --no-project python scripts/select_tests.py plan -e "${{ github.event_name }}" -o linux -g "$GITHUB_OUTPUT" -j select-plan.json -m "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: select-plan
+          path: select-plan.json
+          if-no-files-found: ignore
+
+  test-linux-shard:
+    name: test (shard ${{ matrix.shard }})
+    needs: plan
+    if: needs.plan.outputs.shard_count != '0'
+    runs-on: ${{ github.run_attempt > 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_FALLBACK_RUNS_ON || '{}')[format('{0}-{1}-linux', github.run_id, github.run_attempt)] || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     services:
       nats:
         # The same routing test as `runs-on`, hosted case first: an empty image means
@@ -195,9 +247,78 @@ jobs:
       # CI_TEST_WRAPPER is a command prefix a self-hosted runner may export, for
       # example to run the suite in its own network namespace. It is unset on
       # GitHub-hosted runners, where the expansion is empty.
-      - run: ${CI_TEST_WRAPPER:-} uv run pytest --cov=ai_cli --cov-report=xml --tb=short -q
+      - if: needs.plan.outputs.mode == 'selected'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: select-plan
+      - run: ${CI_TEST_WRAPPER:-} uv run pytest --cov=ai_cli --cov-report=xml --tb=short -q ${SELECT_PLAN_ARGS:-} -p pytest_ci_shard --ci-shard=${{ matrix.shard }} --junitxml=junit.xml
+        env:
+          SELECT_PLAN_ARGS: ${{ needs.plan.outputs.mode == 'selected' && '-p pytest_select_plan --select-plan=select-plan.json' || '' }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: junit-linux-${{ strategy.job-index }}
+          path: junit.xml
+          if-no-files-found: ignore
       - name: Upload coverage
+        if: needs.plan.outputs.mode == 'full'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
         with:
           files: coverage.xml
           token: ${{ secrets.CODECOV_TOKEN }}
+
+  test:
+    if: always()
+    needs: [plan, test-linux-shard]
+    runs-on: ${{ github.run_attempt > 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_FALLBACK_RUNS_ON || '{}')[format('{0}-{1}-linux', github.run_id, github.run_attempt)] || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Use a job-scoped home on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/dolt-root"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+          echo "DOLT_ROOT_PATH=$RUNNER_TEMP/dolt-root" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - if: runner.environment == 'github-hosted'
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          python-version: "3.14"
+      - name: Install uv on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        env:
+          UV_INSTALLER_GITHUB_BASE_URL: https://github.com
+          UV_INSTALL_DIR: ${{ runner.temp }}/uv-bin
+          UV_NO_MODIFY_PATH: "1"
+          UV_DISABLE_UPDATE: "1"
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh -o "$RUNNER_TEMP/uv-installer.sh"
+          sh "$RUNNER_TEMP/uv-installer.sh"
+          "$UV_INSTALL_DIR/uv" --version
+          echo "$UV_INSTALL_DIR" >> "$GITHUB_PATH"
+      - continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: select-plan
+      - name: Judge the plan and the shards
+        run: uv run --no-project python scripts/select_tests.py verdict -p "${{ needs.plan.result }}" -m "${{ needs.plan.outputs.mode }}" -n "${{ needs.plan.outputs.shard_count }}" -s "${{ needs.test-linux-shard.result }}" -o linux -j select-plan.json -S "$GITHUB_STEP_SUMMARY"
+      - if: failure() && github.event_name != 'pull_request'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: junit-linux-*
+          path: junit
+      - name: Classify the failures against the merged change
+        if: failure() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last_green=""
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            last_green=$(gh run list --workflow "${{ github.workflow }}" --branch main --status success --limit 1 --json headSha --jq '.[0].headSha' || true)
+          fi
+          uv run --no-project python scripts/select_tests.py miss-report -x junit/*/junit.xml -e "${{ github.event_name }}" ${last_green:+-g "$last_green"} -m "$GITHUB_STEP_SUMMARY"

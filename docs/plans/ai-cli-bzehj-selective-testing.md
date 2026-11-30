@@ -604,8 +604,26 @@ Deleted definitions use the same check.
 
 Expected effect on the replay: four of the five resolve. `927bd28b` and `6fbb4d95` become
 removed import names that nothing names through the hub. `548f0a32` and `344529d4` become
-annotation-only imports. That leaves `943c812c`, which keeps failing as intended. The effect is
-to be re-measured alongside the 14-file test run.
+annotation-only imports. That leaves `943c812c`, which keeps failing as intended.
+
+Re-measured over the same 149 commits at `463cfbc4`, the planner and config after both
+amendments. That commit also compares a changed hub import's bindings on both sides, so a name
+left unchanged in a touched import statement is not a change, and a move into or out of a
+`TYPE_CHECKING` block is a rebind:
+
+| Measure | Amended | After both amendments |
+|---|---|---|
+| Commits planning `selected` | 117 | 119 |
+| Commits planning `full` | 27 | 29 |
+| Commits failing the plan | 5 | 1 |
+| Selected files per `selected` commit: median | 52 | 54 |
+| 75th percentile | 80.5 | 93 |
+| 90th percentile | 178.2 | 179 |
+
+The four expected failures now plan. `548f0a32` and `344529d4` plan `selected`. `927bd28b` and
+`6fbb4d95` plan `full`: both also change `pyproject.toml` and `tests/conftest.py`, which are full
+triggers, and their removed import names no longer fail the plan. `943c812c` is the one failure
+left, as intended. The percentiles use the same method as the table above.
 
 ---
 
@@ -623,9 +641,9 @@ to be re-measured alongside the 14-file test run.
   Markdown table for the job summary. It imports only the standard library (`ast`, `tomllib`,
   `subprocess`), so the plan job needs no `uv sync` and runs on the 3.11 floor.
 - `pytest_select_plan.py`, a root-level plugin like `pytest_ci_shard.py`, adds
-  `--select-plan PATH`. It skips collection of unselected test files, refuses to start on a
-  `failed` plan, and fails the run when a selected file collects no items. It composes with
-  `--ci-shard`.
+  `--select-plan=PATH` (one token, so pytest does not fold the plan's directory into its
+  rootdir). It skips collection of unselected test files, refuses to start on a `failed` plan,
+  and fails the run when a selected file collects no items. It composes with `--ci-shard`.
 - The local gate is a pre-push hook in `.pre-commit-config.yaml`, `selected-tests`, running
   `select_tests.py run --base origin/main --to <pushed ref>`: plan, then pytest with the plugin.
   It runs bodies only when the pushed ref is `HEAD` and the tree is clean; otherwise it runs
@@ -881,6 +899,12 @@ selected files would spend 12 minutes on setup.
 Windows 28 files per shard (334 / 12), up to 12; macOS 167, up to 2; Linux 334, 1. Zero files,
 zero shards.
 
+> **Amendment (2026-11-30):** macOS is now 115 files per shard, up to 3. With this change's new
+> suites, a full macOS run on two shards took 34 minutes for one shard's tests, then passed the
+> 45-minute job cap at 94% on the next run, with no failing test. Main's two macOS shards take 28
+> to 32 minutes. The third shard runs on a free hosted runner, and cuts wall time rather than
+> raising the cap. Windows and Linux are unchanged.
+
 **Pros:**
 
 - Simple and deterministic; the worst case is today's layout.
@@ -1013,8 +1037,11 @@ Static tests over this repository's own tree; no subprocess beyond git.
 
 - AC-3.1: planning every tracked path as if changed leaves none unmapped.
 - AC-3.2: every test file that enumerates a directory has a scanner row.
-- AC-3.3: planning the whole tree finishes in under 10 seconds on a CI runner (measured and
-  recorded in the test's failure message).
+- AC-3.3: planning the whole tree finishes in under 10 seconds on the Linux runner, where every
+  workflow's plan job runs, and in under 20 seconds on the macOS and Windows test runners, which
+  run this test only to catch a regression (measured and recorded in the test's failure message).
+  The first Windows run took 10.12 s on a shard runner, so a 10-second bound there would fail on
+  runner speed rather than on the planner.
 
 Tests (`tests/test_select_tests_repo_inventory.py`):
 

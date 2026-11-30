@@ -194,7 +194,7 @@ Format: line 1 = Unix timestamp, line 2 = quota output string.
 | 30–300s (stale) | Serve cached value + launch background refresh |
 | > 300s (very old) | Synchronous fetch (first call or after long gap) |
 
-Lock file `$TMPDIR/.ai-sl-quota-lock-$UID` prevents concurrent background refreshes from stampeding. A lock is valid for 120s; expired locks are removed.
+Lock file `$TMPDIR/.ai-sl-quota-lock-$UID` prevents concurrent background refreshes from stampeding. It is claimed by an exclusive create, so of several renders that find the cache stale at once only one starts a refresh; the winner re-reads the cache and skips the refresh if another render has just written it. A lock is valid for 120s; an expired lock is removed and claimed the same way. The agy quota and cache-hit locks are claimed the same way.
 
 ### Telemetry Rate Limiting
 
