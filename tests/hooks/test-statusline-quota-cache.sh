@@ -112,7 +112,7 @@ run_script() {
     # Unset SHELLOPTS/BASHOPTS: the test script's set -euo pipefail propagates these
     # to child bash processes, which causes early exits inside the statusline script
     # (e.g., arithmetic (( )) returning 1 when false, or unset TMUX with set -u).
-    TMPDIR="$tmpdir" PATH="$tmpdir/bin:$PATH" CALL_LOG="$tmpdir/ai_calls.log" \
+    TMPDIR="$tmpdir" CC_BILLING_MODE=subscription PATH="$tmpdir/bin:$PATH" CALL_LOG="$tmpdir/ai_calls.log" \
         env -u SHELLOPTS -u BASHOPTS bash -c "echo '$FAKE_INPUT' | bash '$SCRIPT'" 2>/dev/null
 }
 
@@ -126,7 +126,7 @@ install_fake_ai() {
     sleep_secs=$(awk "BEGIN {printf \"%.2f\", $sleep_ms / 1000.0}")
     cat > "$tmpdir/bin/ai" <<FAKE
 #!/usr/bin/env bash
-if [[ "\$1 \$2" == "quota statusline-part" ]]; then
+if [[ "\$1 \$2" == "quota statusline-part" && -z "\${3:-}" ]]; then
     mkdir -p "$tmpdir/pids"
     : > "$tmpdir/pids/\$\$"
     trap 'rm -f "$tmpdir/pids/\$\$"' EXIT
