@@ -1494,6 +1494,8 @@ class Connection:
     def connect(self, endpoint): assert endpoint == ("127.0.0.1", 12345)
     def sendall(self, data):
         with Path(receipt_path).open("ab") as stream: stream.write(data)
+    def shutdown(self, how): pass
+    def recv(self, size): return b""
     def close(self): pass
 restart.socket.socket = lambda *args: Connection()
 marker_path = Path(launched_path).with_name("binding.launched")
