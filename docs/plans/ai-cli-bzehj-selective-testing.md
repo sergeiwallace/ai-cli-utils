@@ -623,9 +623,9 @@ to be re-measured alongside the 14-file test run.
   Markdown table for the job summary. It imports only the standard library (`ast`, `tomllib`,
   `subprocess`), so the plan job needs no `uv sync` and runs on the 3.11 floor.
 - `pytest_select_plan.py`, a root-level plugin like `pytest_ci_shard.py`, adds
-  `--select-plan PATH`. It skips collection of unselected test files, refuses to start on a
-  `failed` plan, and fails the run when a selected file collects no items. It composes with
-  `--ci-shard`.
+  `--select-plan=PATH` (one token, so pytest does not fold the plan's directory into its
+  rootdir). It skips collection of unselected test files, refuses to start on a `failed` plan,
+  and fails the run when a selected file collects no items. It composes with `--ci-shard`.
 - The local gate is a pre-push hook in `.pre-commit-config.yaml`, `selected-tests`, running
   `select_tests.py run --base origin/main --to <pushed ref>`: plan, then pytest with the plugin.
   It runs bodies only when the pushed ref is `HEAD` and the tree is clean; otherwise it runs
