@@ -42,7 +42,8 @@ import shutil
 import signal
 import subprocess
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, sleep
 from typing import IO, Any
@@ -365,21 +366,31 @@ def reap_pid_tree(pid: int, *, timeout: float = _REAP_TIMEOUT) -> bool:
     return True
 
 
+@dataclass(frozen=True)
+class ReapOutcome:
+    """Result of signalling verified processes: live survivors and access-denied targets."""
+
+    survivors: list[psutil.Process]
+    unconfirmed: list[psutil.Process]
+
+
 def reap_verified_processes(
     processes: Sequence[psutil.Process],
     *,
     expected_create_times: dict[int, float] | None = None,
+    predicate: Callable[[psutil.Process], bool] | None = None,
     timeout: float = _REAP_TIMEOUT,
-) -> list[psutil.Process]:
-    """Stop identity-pinned ``psutil.Process`` handles and their descendants individually.
+) -> ReapOutcome:
+    """Stop identity-pinned ``psutil.Process`` handles and owned descendants individually.
 
     Unlike :func:`reap_pid_tree`, callers supply already-captured ``psutil.Process``
-    instances whose ``create_time`` was bound at discovery, and no ``os.killpg`` is
-    issued so unrelated processes sharing a process group are never signalled.
-    Returns any targets that could still be observed alive after escalation.
+    instances whose ``create_time`` was bound at discovery, optional *predicate* gates
+    every descendant before recording it, and no ``os.killpg`` is issued so unrelated
+    processes sharing a process group are never signalled.
     """
     own_pid = os.getpid()
     seen: dict[tuple[int, float], psutil.Process] = {}
+    unconfirmed: dict[int, psutil.Process] = {}
 
     def _matches_identity(proc: psutil.Process) -> bool:
         if expected_create_times is None or proc.pid not in expected_create_times:
@@ -387,50 +398,68 @@ def reap_verified_processes(
         current = float(psutil.Process(proc.pid).create_time())
         return current == expected_create_times[proc.pid]
 
-    def _record(proc: psutil.Process) -> None:
-        with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, ProcessLookupError, OSError):
+    def _record(proc: psutil.Process, *, check_predicate: bool) -> None:
+        try:
             if proc.pid <= 0 or proc.pid == own_pid:
                 return
             if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
                 return
             if not _matches_identity(proc):
                 return
+            if check_predicate and predicate is not None and not predicate(proc):
+                return
             key = (proc.pid, float(proc.create_time()))
             seen.setdefault(key, proc)
+        except psutil.AccessDenied:
+            unconfirmed.setdefault(proc.pid, proc)
+        except (psutil.NoSuchProcess, ProcessLookupError, OSError):
+            return
 
     for root in processes:
-        with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, ProcessLookupError, OSError):
+        try:
             if root.is_running() and _matches_identity(root):
                 for child in root.children(recursive=True):
-                    _record(child)
-        _record(root)
+                    _record(child, check_predicate=True)
+        except psutil.AccessDenied:
+            unconfirmed.setdefault(root.pid, root)
+        except (psutil.NoSuchProcess, ProcessLookupError, OSError):
+            pass
+        _record(root, check_predicate=False)
 
     victims = list(seen.values())
     if not victims:
-        return []
+        return ReapOutcome(survivors=[], unconfirmed=list(unconfirmed.values()))
 
     def _still_alive() -> list[psutil.Process]:
         alive: list[psutil.Process] = []
         for victim in victims:
-            with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, ProcessLookupError, OSError):
+            try:
                 if victim.is_running() and _matches_identity(victim) and victim.status() != psutil.STATUS_ZOMBIE:
                     alive.append(victim)
+            except psutil.AccessDenied:
+                unconfirmed.setdefault(victim.pid, victim)
+            except (psutil.NoSuchProcess, ProcessLookupError, OSError):
+                continue
         return alive
 
     for escalate in (False, True):
         alive = _still_alive()
         if not alive:
-            return []
+            return ReapOutcome(survivors=[], unconfirmed=list(unconfirmed.values()))
         for victim in alive:
-            with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, ProcessLookupError, OSError):
+            try:
                 if escalate:
                     victim.kill()
                 else:
                     victim.terminate()
+            except psutil.AccessDenied:
+                unconfirmed.setdefault(victim.pid, victim)
+            except (psutil.NoSuchProcess, ProcessLookupError, OSError):
+                continue
         deadline = monotonic() + scaled(timeout)
         while _still_alive() and monotonic() < deadline:
             sleep(0.02)
-    return _still_alive()
+    return ReapOutcome(survivors=_still_alive(), unconfirmed=list(unconfirmed.values()))
 
 
 def stop_circusd_by_pidfile(pidfile: Path, *, timeout: float = _REAP_TIMEOUT) -> bool:

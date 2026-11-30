@@ -72,6 +72,34 @@ sys.exit(0)
 """
 
 
+def _teardown_psmux_session(tmux, tmp_path: Path) -> None:
+    """Capture server and child identities before shutdown and always reap stragglers."""
+    pre_targets: list[psutil.Process] = []
+    try:
+        with contextlib.suppress(subprocess.TimeoutExpired, OSError, UnicodeDecodeError):
+            server_pid_probe = tmux("display-message", "-p", "#{pid}")
+            if server_pid_probe.returncode == 0 and server_pid_probe.stdout.strip().isdigit():
+                with contextlib.suppress(psutil.Error, OSError):
+                    server_proc = psutil.Process(int(server_pid_probe.stdout.strip()))
+                    server_proc.create_time()
+                    pre_targets.append(server_proc)
+                    with contextlib.suppress(psutil.Error, OSError):
+                        for child in server_proc.children(recursive=True):
+                            with contextlib.suppress(psutil.Error, OSError):
+                                child.create_time()
+                                pre_targets.append(child)
+        with contextlib.suppress(subprocess.TimeoutExpired, OSError, UnicodeDecodeError):
+            tmux("kill-server")
+    finally:
+        if pre_targets:
+            reap_verified_processes(pre_targets)
+        for _ in range(5):
+            stragglers = find_surviving_pytest_processes((str(tmp_path),))
+            if not stragglers:
+                break
+            reap_surviving_pytest_processes(stragglers)
+
+
 @pytest.fixture
 def psmux_session(tmp_path, monkeypatch):
     runnable, reason = tmux_runnable()
@@ -157,27 +185,7 @@ def psmux_session(tmp_path, monkeypatch):
         time.sleep(4)
         yield session
     finally:
-        pre_targets: list[psutil.Process] = []
-        with contextlib.suppress(subprocess.TimeoutExpired, OSError):
-            server_pid_probe = tmux("display-message", "-p", "#{pid}")
-            if server_pid_probe.returncode == 0 and server_pid_probe.stdout.strip().isdigit():
-                with contextlib.suppress(psutil.Error, OSError):
-                    server_proc = psutil.Process(int(server_pid_probe.stdout.strip()))
-                    server_proc.create_time()
-                    for child in server_proc.children(recursive=True):
-                        with contextlib.suppress(psutil.Error, OSError):
-                            child.create_time()
-                            pre_targets.append(child)
-                    pre_targets.append(server_proc)
-        with contextlib.suppress(subprocess.TimeoutExpired, OSError):
-            tmux("kill-server")
-        if pre_targets:
-            reap_verified_processes(pre_targets)
-        for _ in range(5):
-            stragglers = find_surviving_pytest_processes((str(tmp_path),))
-            if not stragglers:
-                break
-            reap_surviving_pytest_processes(stragglers)
+        _teardown_psmux_session(tmux, tmp_path)
 
 
 def test_given_running_agent_when_ctrl_c_is_pressed_repeatedly_then_agent_and_restart_loop_end(psmux_session):
