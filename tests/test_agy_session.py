@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from test_agy_control import bridge_tmp_path as bridge_tmp_path
 
 from ai_cli import agy_session, main, session_clients
 from ai_cli.session_script import get_engine_script
@@ -359,27 +361,32 @@ def test_given_confirmed_slot_with_missing_store_evidence_when_prepare_called_th
         agy_session.prepare(record, worktree, SLOT, fresh=False, route="local-tmux", client_version="1.5.14", home=home)
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Bridge startup uses Linux credentials")
+@pytest.mark.parametrize("entry", ["direct", "printed-paired"])
 def test_given_valid_launch_when_main_execs_then_strips_api_keys_exports_session_env_and_passes_conversation(
-    tmp_path, monkeypatch
+    bridge_tmp_path, monkeypatch, entry
 ):
+    tmp_path = bridge_tmp_path
     worktree = tmp_path / "wt"
     worktree.mkdir()
     home = tmp_path / "home"
     _seed_agy_home(home, oauth=True, db_rows=[(CONV_1, [str(worktree)], "slot-1")])
-    record = tmp_path / "state" / f"{SLOT}.agy.json"
+    slot = SLOT if entry == "direct" else "g-r-myproject-1"
+    record = tmp_path / "state" / f"{slot}.agy.json"
     agy_session.prepare(
         record,
         worktree,
-        SLOT,
+        slot,
         fresh=False,
         route="local-tmux",
         client_version="1.5.14",
-        adopt_conversation=(CONV_1, SLOT),
+        adopt_conversation=(CONV_1, slot),
         home=home,
     )
     _mark_writer_dead(record)
 
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("GEMINI_API_KEY", "secret-key")
     monkeypatch.setenv("GOOGLE_API_KEY", "secret-key-2")
     monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "1")
@@ -388,46 +395,117 @@ def test_given_valid_launch_when_main_execs_then_strips_api_keys_exports_session
     monkeypatch.delenv("CLAUDE_CODE_TASK_LIST_ID", raising=False)
 
     captured: dict = {}
+    calls = []
+    monkeypatch.setenv("TMUX_PANE", "%12")
 
     def fake_exec(file: str, args: list[str], **_kwargs) -> None:
+        calls.append("exec")
         captured["file"] = file
         captured["args"] = list(args)
         captured["env"] = dict(os.environ)
         raise SystemExit(0)
 
+    def observe(name, action):
+        def wrapped(*args, **kwargs):
+            calls.append(name)
+            return action(*args, **kwargs)
+
+        return wrapped
+
+    control = agy_session.agy_control
+    monkeypatch.setattr(control, "new_bridge", observe("directory", control.new_bridge))
+    monkeypatch.setattr(control, "start_confined", observe("bridge", control.start_confined))
+    monkeypatch.setattr(agy_session, "prepare", observe("prepare", agy_session.prepare))
+    monkeypatch.setattr(control, "start", observe("control", lambda _record: True))
+    monkeypatch.setattr(control, "publish_pin", observe("pin", control.publish_pin))
+
+    args = ("--model", "gemini-4-neon-low", "--mode", "plan")
+    if entry == "printed-paired":
+        printed = []
+        monkeypatch.setattr(main._out, "raw", lambda _tag, line: printed.append(line))
+        main._print_agy_tmux_launch(record, worktree, slot, AI_NAME, "myagy", sandbox=True, extra_args=args)
+        recipe = shlex.split(printed[0])
+        pane = shlex.split(recipe[recipe.index("&&") - 1])
+        assert pane[:4] == ["exec", sys.executable, "-m", "ai_cli.agy_session"]
+        launch = pane[4:]
+        assert launch[6] == "paired-host-tmux"
+    else:
+        launch = agy_session.launch_command(
+            "myagy", record, worktree, slot, AI_NAME, fresh=False, route="local-tmux", sandbox=True, extra_args=args
+        )[3:]
+
     with (
+        patch.object(agy_session, "_interactive_launcher", return_value="/example/agy-run"),
         patch.object(agy_session, "_detect_version", return_value="1.5.14"),
         patch.object(main, "_exec_handoff", side_effect=fake_exec),
     ):
         with pytest.raises(SystemExit) as exc_info:
-            agy_session.main(
-                [
-                    "launch",
-                    str(record),
-                    str(worktree),
-                    SLOT,
-                    AI_NAME,
-                    "false",
-                    "local-tmux",
-                    "--command",
-                    "agy",
-                    "--sandbox",
-                    "--",
-                    "--model",
-                    "gemini-4-neon-low",
-                ]
-            )
+            agy_session.main(launch)
         assert exc_info.value.code == 0
 
-    assert captured["file"] == "agy"
-    assert captured["args"] == ["agy", "--sandbox", "--conversation", CONV_1, "--model", "gemini-4-neon-low"]
+    assert captured["file"] == "/example/agy-run"
+    assert calls == ["directory", "bridge", "prepare", "control", "pin", "exec"]
+    assert captured["args"][:5] == ["/example/agy-run", "interactive", "-C", str(worktree), "--bridge-dir"]
+    assert captured["args"][6:] == [
+        "-m",
+        "gemini-4-neon-low",
+        "--",
+        "--sandbox",
+        "--conversation",
+        CONV_1,
+        "--mode",
+        "plan",
+    ]
+    assert "myagy" not in captured["args"]
     env = captured["env"]
     assert env["AI_SESSION_NAME"] == AI_NAME
     assert env["AI_CLI_SESSION_NAME"] == AI_NAME
     assert env["CLAUDE_CODE_TASK_LIST_ID"] == AI_NAME
+    assert env["AGY_RUN_AGY_BIN"] == "myagy"
+    assert env[agy_session.SLOT_RECORD_ENV].startswith("slot-")
+    assert "/" not in env[agy_session.SLOT_RECORD_ENV]
     for key in agy_session.API_KEY_VARIABLES:
         assert key not in env
     assert (home / agy_session.PLUGIN_REL_DIR / "hooks.json").is_file()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Interactive confinement requires Linux")
+def test_given_configured_launchers_when_read_again_then_uses_the_current_interactive_command(monkeypatch):
+    candidates = iter(["/example/first", "/example/second"])
+    monkeypatch.setattr(agy_session.config, "load_config", lambda **_: {"agy": {"launcher": next(candidates)}})
+    monkeypatch.setattr(agy_session.shutil, "which", lambda command: command)
+    verified = []
+
+    def probe(argv, **_):
+        verified.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "usage: agy-run --bridge-dir DIR", "")
+
+    monkeypatch.setattr(agy_session.subprocess, "run", probe)
+    assert agy_session._interactive_launcher() == "/example/first"
+    assert agy_session._interactive_launcher() == "/example/second"
+    assert verified == [
+        ["/example/first", "interactive", "--help"],
+        ["/example/second", "interactive", "--help"],
+    ]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Interactive confinement requires Linux")
+@pytest.mark.parametrize("probe_output", [None, "usage: old-launcher"])
+def test_given_incompatible_runner_when_launch_requested_then_refuses_before_preparing(
+    tmp_path, monkeypatch, capsys, probe_output
+):
+    monkeypatch.setattr(agy_session, "subscription_refusal", lambda **_: None)
+    monkeypatch.setattr(agy_session.shutil, "which", lambda name: None if probe_output is None else "/example/agy-run")
+    monkeypatch.setattr(
+        agy_session.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 0, probe_output, "")
+    )
+    monkeypatch.setattr(agy_session, "prepare", lambda *a, **kw: pytest.fail("prepared an unconfined slot"))
+    monkeypatch.setattr(main, "_exec_handoff", lambda *a, **kw: pytest.fail("exec without confinement"))
+    assert (
+        agy_session.main(["launch", str(tmp_path / "slot.agy.json"), str(tmp_path), SLOT, AI_NAME, "true", "bare"])
+        == 76
+    )
+    assert "Install a version of agy-run" in capsys.readouterr().err
 
 
 def test_given_missing_oauth_when_main_launch_called_then_exits_76(tmp_path, monkeypatch):
@@ -728,8 +806,9 @@ def test_given_api_keys_in_env_when_detect_version_runs_then_strips_credentials(
 
 
 def test_given_unmanaged_plugin_or_slot_refusal_when_ensuring_plugin_then_preserves_files_and_backs_up_owned(
-    tmp_path, monkeypatch
+    bridge_tmp_path, monkeypatch
 ):
+    tmp_path = bridge_tmp_path
     foreign_dir = tmp_path / agy_session.PLUGIN_REL_DIR
     foreign_dir.mkdir(parents=True)
     (foreign_dir / "plugin.json").write_text(json.dumps({"name": "custom-user-plugin"}), encoding="utf-8")
@@ -750,7 +829,10 @@ def test_given_unmanaged_plugin_or_slot_refusal_when_ensuring_plugin_then_preser
     _seed_agy_home(refusal_home, oauth=True)
     _seed_legacy_gemini(refusal_home, worktree)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: refusal_home))
-    with patch.object(agy_session, "_detect_version", return_value="1.5.14"):
+    with (
+        patch.object(agy_session, "_detect_version", return_value="1.5.14"),
+        patch.object(agy_session, "_interactive_launcher", return_value="/example/agy-run"),
+    ):
         rc = agy_session.main(
             ["launch", str(tmp_path / "state" / f"{SLOT}.agy.json"), str(worktree), SLOT, AI_NAME, "true", "local-tmux"]
         )
@@ -1583,7 +1665,9 @@ def test_given_non_g_remote_ssh_exit_77_when_dispatched_then_reconnects_as_on_ma
     assert len(sleeps) == 1
 
 
-def test_given_darwin_signin_probe_timeout_when_ai_g_runs_then_warns_allows_and_probes_once(tmp_path, monkeypatch):
+def test_given_darwin_signin_probe_timeout_when_ai_g_runs_then_warns_once_and_refuses_confinement(
+    tmp_path, monkeypatch
+):
     from click.testing import CliRunner
 
     home = tmp_path / "home"
@@ -1650,11 +1734,11 @@ def test_given_darwin_signin_probe_timeout_when_ai_g_runs_then_warns_allows_and_
     )
 
     result = CliRunner().invoke(main._cli_group, ["g", "1", "--no-worktree", "--bare"])
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 76, result.output
     assert "Could not verify Antigravity sign-in state" in result.output
     assert len(probe_calls) == 1
-    assert execed_agy and execed_agy[0][0] == "agy"
-    assert execed_agy[0][2] is None
+    assert "confined Antigravity interactive sessions require Linux" in result.output
+    assert execed_agy == []
 
 
 def _setup_agy_cli_tmux_env(tmp_path, monkeypatch, session_name: str = "g-myproject-1"):
@@ -2743,7 +2827,7 @@ def _write_agy_slot_record(state_dir: Path, slot: str, cwd: Path) -> Path:
 
 @pytest.mark.skipif(os.name != "posix", reason="The live control bridge requires POSIX")
 @pytest.mark.parametrize("once_args", [[], ["-o"]], ids=["supervised", "one-shot"])
-def test_given_confirmed_agy_slot_when_tmux_launches_then_ready_follows_registration(
+def test_given_confirmed_agy_slot_when_tmux_launches_then_attaches_without_registration(
     tmp_path, monkeypatch, capsys, once_args
 ):
     state_dir = _setup_agy_cli_tmux_env(tmp_path, monkeypatch)
@@ -2760,11 +2844,9 @@ def test_given_confirmed_agy_slot_when_tmux_launches_then_ready_follows_registra
     monkeypatch.setattr(main._iterm2, "_rename_tmux_window", lambda *_: None)
     identity = main._tmux_ownership.TmuxSessionIdentity("$11", "g-myproject-1", "test-generation")
     monkeypatch.setattr(main._tmux_ownership, "capture_tmux_session_identity", lambda *_a, **_kw: identity)
-    readiness = ""
     observed = []
 
     def fake_tmux(argv, **_kwargs):
-        nonlocal readiness
         code, stdout = 0, ""
         if "-V" in argv:
             stdout = "tmux 3.4\n"
@@ -2772,13 +2854,9 @@ def test_given_confirmed_agy_slot_when_tmux_launches_then_ready_follows_registra
             code = 1
         elif "new-session" in argv:
             stdout = "$11\n"
-            prefix = agy_session.RESUME_READY_ENV + "="
-            readiness = next((arg.removeprefix(prefix) for arg in argv if arg.startswith(prefix)), "")
-        elif "list-panes" in argv and agy_session.RESUME_READY_OPTION in argv[-1]:
-            assert "handoff: ready" not in capsys.readouterr().err
-            assert readiness
-            observed.append("registration completed")
-            stdout = f"{identity.generation}\t0\t{readiness}\n"
+            assert all(not arg.startswith("AI_CLI_AGY_RESUME_READY=") for arg in argv)
+        elif "list-panes" in argv:
+            assert "@ai_cli_agy_resume_ready" not in argv[-1]
         return subprocess.CompletedProcess(argv, code, stdout, "")
 
     def attach(_argv):
@@ -2792,7 +2870,7 @@ def test_given_confirmed_agy_slot_when_tmux_launches_then_ready_follows_registra
         main.cli()
 
     assert exc.value.code == 0
-    assert observed == ["registration completed", "attached"]
+    assert observed == ["attached"]
     assert "handoff: ready" in capsys.readouterr().err
 
 

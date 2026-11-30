@@ -872,9 +872,9 @@ DEFAULT_CONFIG = """## ai-cli-utils configuration
 # background_hold_log = "/path/to/log"
 
 [agy]
-## Command used to launch Antigravity (`ai g`). Override if the binary is not on PATH.
-## Quote paths containing spaces.
+## Native Antigravity command. The confined launcher runs this binary for interactive sessions.
 # command = "agy"
+# launcher = "agy-run"
 
 [pi]
 ## Provider passed to `pi --provider ...` on every launch. pi's own built-in
@@ -1001,12 +1001,12 @@ stale_session_timeout = 15
 # timeout_seconds = 300
 
 [session_register]
-## A command run by the Codex (`ai cx`) and Antigravity (`ai g`) session-start hooks
-## after launch confirmation, for deployments with a registry of live agent sessions.
-## Session-start hooks run inside the client's process tree.
-## On an Antigravity tmux resume, the launcher runs it after the control bridge binds
-## the conversation and sets AI_TMUX_SESSION to the tmux slot name.
-## "{client}" in any argument is replaced by "codex" or "agy". The command runs without
+## A command run after launch confirmation by Codex (`ai cx`) and headless
+## Antigravity for deployments with a registry of live agent sessions.
+## The hook runs inside the client. Confined Antigravity sessions register through their
+## host bridge after confirmation. A resumed Antigravity session confirms on its
+## first user turn.
+## "{client}" in any argument is replaced by the client name. The command runs without
 ## a shell, and its output is captured. A failure or timeout prints one warning line
 ## and the session starts unregistered. Unset: nothing runs.
 # command = ["register-session", "--client", "{client}"]

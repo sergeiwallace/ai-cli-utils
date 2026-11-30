@@ -25,6 +25,7 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -34,7 +35,7 @@ from pathlib import Path
 
 import portalocker
 
-from . import output, tmux_binary
+from . import agy_control, config, output, tmux_binary
 from .output import Untagged
 from .process_probe import StartTimeMatch, normalize_proc_start, probe_for
 from .session_clients import PRESENT, Antigravity, Gemini, Probe
@@ -52,8 +53,6 @@ SIGN_IN_STEP = "run `agy` once in a terminal and finish the Google sign-in, then
 HOOK_COMMAND = "ai internal agy-session-confirm"
 SLOT_RECORD_ENV = "AI_CLI_AGY_SLOT_RECORD"
 LAUNCH_TOKEN_ENV = "AI_CLI_AGY_LAUNCH_TOKEN"
-RESUME_READY_ENV = "AI_CLI_AGY_RESUME_READY"
-RESUME_READY_OPTION = "@ai_cli_agy_resume_ready"
 SIGN_IN_VERIFIED_ENV = "AI_CLI_AGY_SIGN_IN_VERIFIED"
 EXIT_PRINT_EMPTY = 77
 EXIT_PRINT_AUTO_DENIED = 78
@@ -588,14 +587,17 @@ def classify_print_output(returncode: int, stdout: str, stderr: str, *, output_f
     return 0
 
 
-def _plugin_hook_command() -> str:
+def _plugin_hook_command(*, resume: bool = False) -> str:
     if sys.platform == "win32":
         # Platform-specific Windows cmd.exe guard avoids spawning Python on manual agy runs.
         return f"if defined {SLOT_RECORD_ENV} ({HOOK_COMMAND}) else (echo {{}})"
-    return (
+    legacy = (
         f'[ -n "${{{SLOT_RECORD_ENV}:-}}" ] && [ -n "${{{LAUNCH_TOKEN_ENV}:-}}" ] '
         f"&& exec {HOOK_COMMAND} || printf '{{}}\\n'"
     )
+    command = agy_control.confined_hook_command(SLOT_RECORD_ENV, LAUNCH_TOKEN_ENV)
+    fallback = "printf '{}\\n'" if resume else legacy
+    return f'case "${{{SLOT_RECORD_ENV}:-}}" in slot-*) {command} ;; *) {fallback} ;; esac'
 
 
 def _plugin_is_owned(manifest_path: Path) -> bool:
@@ -626,7 +628,7 @@ def _create_exclusive_backup(target: Path, content: bytes) -> Path:
 
 
 def ensure_confirm_plugin(home: Path | None = None) -> Path:
-    """Install or update the owned lightweight global ``SessionStart`` confirmation plugin."""
+    """Install or update the owned global Antigravity confirmation plugin."""
     root = home if home is not None else Path.home()
     plugin_dir = root / PLUGIN_REL_DIR
     manifest_text = json.dumps({"name": "ai-cli-slot-confirm", "managed_by": PLUGIN_OWNER}, indent=2) + "\n"
@@ -641,6 +643,10 @@ def ensure_confirm_plugin(home: Path | None = None) -> Path:
             ]
         }
     }
+    if sys.platform != "win32":
+        hooks_doc["ai-cli-slot-confirm"]["PreInvocation"] = [
+            {"type": "command", "command": _plugin_hook_command(resume=True), "timeout": 10}
+        ]
     hooks_text = json.dumps(hooks_doc, indent=2) + "\n"
     manifest_path = plugin_dir / "plugin.json"
     hooks_path = plugin_dir / "hooks.json"
@@ -1039,8 +1045,8 @@ def prepare(
         return target, str(path), doc["in_flight"]["token"]
 
 
-def confirm(path: Path, token: str, event: object) -> None:
-    """Bind a native Antigravity ``SessionStart`` event to the current launch."""
+def confirm(path: Path, token: str, event: object, *, confined: bool = False) -> None:
+    """Bind a native Antigravity confirmation event to the current launch."""
     if not token or not path.is_file():
         raise IdentityError("missing Antigravity launch confirmation identity")
     resolved = path.resolve()
@@ -1051,7 +1057,18 @@ def confirm(path: Path, token: str, event: object) -> None:
         doc = _read(resolved)
         if doc["in_flight"]["token"] != token:
             raise IdentityError("stale Antigravity launch confirmation refused")
-        if not isinstance(event, dict) or event.get("hookEventName") != "SessionStart":
+        if not isinstance(event, dict):
+            raise IdentityError("unsupported Antigravity confirmation event")
+        resumed = doc["in_flight"].get("expected_conversation_id") is not None
+        if confined and resumed:
+            valid_event = (
+                event.get("hookEventName") == "PreInvocation"
+                and type(event.get("invocationNum")) is int
+                and event["invocationNum"] == 0
+            )
+        else:
+            valid_event = event.get("hookEventName") == "SessionStart"
+        if not valid_event:
             raise IdentityError("unsupported Antigravity confirmation event")
         conversation_id = event.get("conversationId")
         cwd = event.get("cwd")
@@ -1060,7 +1077,7 @@ def confirm(path: Path, token: str, event: object) -> None:
             not _is_uuid(conversation_id)
             or not isinstance(cwd, str)
             or not cwd
-            or Path(cwd).resolve() != Path(doc["cwd"]).resolve()
+            or (Path(cwd) if confined else Path(cwd).resolve()) != Path(doc["cwd"]).resolve()
             or not (transcript_path is None or transcript_path == "" or _is_abs_path(transcript_path))
         ):
             raise IdentityError("Antigravity confirmation identity is incompatible with the launch")
@@ -1137,6 +1154,48 @@ def _detect_version(executable: str) -> str:
     return match[1] if match else (text.splitlines()[0] if text else "unknown")
 
 
+def _interactive_launcher() -> str:
+    if sys.platform != "linux":
+        raise IdentityError("confined Antigravity interactive sessions require Linux")
+    section = config.load_config(read_only=True).get("agy", {})
+    command = section.get("launcher", "agy-run") if isinstance(section, dict) else None
+    launcher = shutil.which(command) if isinstance(command, str) else None
+    if launcher:
+        try:
+            probe = subprocess.run(
+                [launcher, "interactive", "--help"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=5,
+                env=_sanitized_env(),
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        else:
+            if probe.returncode == 0 and "--bridge-dir" in probe.stdout:
+                return launcher
+    raise IdentityError(
+        "Install a version of agy-run with interactive bridge support and put it on PATH or set [agy] launcher."
+    )
+
+
+def _interactive_argv(launcher: str, cwd: Path, bridge: Path, native_args: list[str]) -> list[str]:
+    argv = [launcher, "interactive", "-C", str(cwd), "--bridge-dir", str(bridge)]
+    for index, arg in enumerate(native_args):
+        if arg == "--":
+            break
+        if arg in ("-m", "--model") and index + 1 < len(native_args):
+            argv.extend(["-m", native_args[index + 1]])
+            native_args = native_args[:index] + native_args[index + 2 :]
+            break
+        if arg.startswith("--model="):
+            argv.extend(["-m", arg.partition("=")[2]])
+            native_args = native_args[:index] + native_args[index + 1 :]
+            break
+    return [*argv, "--", *native_args]
+
+
 _PYTHON_EXE_RE = re.compile(r"^python(?:3(?:\.\d+)*t?|w)?(?:\.exe)?$")
 
 
@@ -1171,7 +1230,7 @@ def launch_command(
     sandbox: bool = False,
     extra_args: Sequence[str] | None = None,
 ) -> list[str]:
-    """Build the argv that delegates Antigravity launch through this module."""
+    """Build the shared trampoline argv for a managed Antigravity launch."""
     argv = [
         sys.executable,
         "-m",
@@ -1251,6 +1310,8 @@ def _run_print_child(exec_argv: list[str], stdin_payload: str | None) -> int:
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     action = raw[0] if raw else ""
+    bridge_child: subprocess.Popen[bytes] | None = None
+    bridge: tuple[Path, str, Path] | None = None
     try:
         if action not in {"prepare", "launch"} or len(raw) < 7:
             raise IdentityError("invalid Antigravity identity operation")
@@ -1296,6 +1357,7 @@ def main(argv: list[str] | None = None) -> int:
         combined_args = [*base_argv[1:], *extra_args]
         stdin_payload: str | None = None
         print_launch = False
+        launcher = ""
         if action == "launch":
             refusal = subscription_refusal(executable=base_argv[0], allow_cached=True)
             os.environ.pop(SIGN_IN_VERIFIED_ENV, None)
@@ -1305,8 +1367,28 @@ def main(argv: list[str] | None = None) -> int:
             print_launch = is_print_mode(combined_args)
             if print_launch:
                 stdin_payload = validate_print_prompt_and_stdin(combined_args)
+            else:
+                launcher = _interactive_launcher()
 
         client_version = _detect_version(base_argv[0])
+
+        if launcher:
+            cwd_path = cwd_path.resolve()
+            state = (config.get_xdg_state_home() / "sessions").resolve()
+            plugin = (Path.home() / PLUGIN_REL_DIR).resolve()
+            if any(
+                private.is_relative_to(mount)
+                for private in (state, record_path.resolve())
+                for mount in (cwd_path, plugin)
+            ):
+                raise IdentityError("a sandbox mount would expose host Antigravity session state")
+            strip_api_keys(os.environ)
+            try:
+                bridge_dir, bridge_ref = agy_control.new_bridge(record_path)
+            except ValueError as exc:
+                raise IdentityError(str(exc)) from None
+            bridge = (bridge_dir, bridge_ref, state)
+            bridge_child = agy_control.start_confined(bridge_dir, bridge_ref)
 
         target, record, token = prepare(
             record_path,
@@ -1319,7 +1401,6 @@ def main(argv: list[str] | None = None) -> int:
             adopt_conversation=adopt_conversation,
         )
         if action == "launch":
-            resume_ready = os.environ.pop(RESUME_READY_ENV, "")
             ensure_confirm_plugin()
             strip_api_keys(os.environ)
             os.environ["AI_SESSION_NAME"] = ai_name
@@ -1327,24 +1408,6 @@ def main(argv: list[str] | None = None) -> int:
             os.environ["CLAUDE_CODE_TASK_LIST_ID"] = ai_name
             os.environ[SLOT_RECORD_ENV] = record
             os.environ[LAUNCH_TOKEN_ENV] = token
-            if not print_launch:
-                from .agy_control import start
-
-                if start(Path(record)) and (route != "bare" or resume_ready):
-                    from .session_register import register
-
-                    os.environ["AI_TMUX_SESSION"] = slot
-                    register("agy")
-                    if resume_ready:
-                        subprocess.run(
-                            tmux_binary.argv(
-                                "set-option", "-p", "-t", os.environ["TMUX_PANE"], RESUME_READY_OPTION, resume_ready
-                            ),
-                            capture_output=True,
-                            check=True,
-                            timeout=5,
-                        )
-
             exec_argv = list(base_argv)
             if sandbox and "--sandbox" not in exec_argv and "--sandbox" not in extra_args:
                 exec_argv.append("--sandbox")
@@ -1354,6 +1417,21 @@ def main(argv: list[str] | None = None) -> int:
 
             if print_launch:
                 return _run_print_child(exec_argv, stdin_payload)
+
+            assert bridge is not None
+            assert bridge_child is not None
+            assert bridge_child.stdin is not None
+            bridge_dir, bridge_ref, state = bridge
+            pane = (os.environ.get("TMUX_PANE") or None) if route != "bare" else None
+            if pane is not None:
+                agy_control.start(Path(record))
+            pin = agy_control.publish_pin(state / "peer-pins", ai_name, pane, token, bridge_child.pid)
+            bridge_child.stdin.write(json.dumps((record, pin, token)).encode())
+            bridge_child.stdin.close()
+            os.environ[SLOT_RECORD_ENV] = bridge_ref
+            os.environ["AI_TMUX_SESSION"] = slot
+            os.environ["AGY_RUN_AGY_BIN"] = shutil.which(base_argv[0]) or base_argv[0]
+            exec_argv = _interactive_argv(launcher, cwd_path, bridge_dir, exec_argv[1:])
 
             from .main import _exec_handoff
 
@@ -1381,6 +1459,9 @@ def main(argv: list[str] | None = None) -> int:
             "Antigravity identity unknown: launch/resume refused; keep a live pane attached or inspect the slot record.",
         )
         return 76 if action == "launch" else 1
+    finally:
+        if bridge_child is not None:
+            agy_control.stop_confined(bridge_child)
     return 0
 
 
