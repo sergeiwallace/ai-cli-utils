@@ -147,6 +147,25 @@ def _loaded_bootstrap() -> types.ModuleType | None:
 
 # Conftest and collection import modules with home-derived constants. Install the
 # session environment before those imports, then check it again before fixture setup.
+def _open_fork_sentinel(state_root: Path) -> tuple[int, tuple[int, int]] | None:
+    """Open an unlinked O_CLOEXEC fd whose inode survives fork() and is closed atomically by execve()."""
+    if not sys.platform.startswith("linux"):
+        return None
+    sentinel_path = state_root / f".fork-sentinel-{os.getpid()}-{secrets.token_hex(4)}"
+    try:
+        fd = os.open(str(sentinel_path), os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        sentinel_path.unlink(missing_ok=True)
+        return fd, (st.st_dev, st.st_ino)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        return None
+
+
 _PYTEST_RUN_MARKER_ENV = "AI_CLI_PYTEST_RUN_ID"
 _PRIOR_BOOTSTRAP = _loaded_bootstrap()
 if _PRIOR_BOOTSTRAP is None:
@@ -154,6 +173,7 @@ if _PRIOR_BOOTSTRAP is None:
     _SESSION_RUN_ID = f"aipt-{os.getpid()}-{secrets.token_hex(8)}"
     os.environ[_PYTEST_RUN_MARKER_ENV] = _SESSION_RUN_ID
     _WORKER_ROOTS_DIR = _SESSION_STATE_ROOT / "worker-roots"
+    _FORK_SENTINEL = _open_fork_sentinel(_SESSION_STATE_ROOT)
     try:
         _SESSION_START_TIME = float(psutil.Process(os.getpid()).create_time())
     except (psutil.Error, OSError):
@@ -164,6 +184,7 @@ else:
     _SESSION_STATE_ROOT = _PRIOR_BOOTSTRAP._SESSION_STATE_ROOT
     _SESSION_RUN_ID = getattr(_PRIOR_BOOTSTRAP, "_SESSION_RUN_ID", f"aipt-{os.getpid()}-{secrets.token_hex(8)}")
     _WORKER_ROOTS_DIR = getattr(_PRIOR_BOOTSTRAP, "_WORKER_ROOTS_DIR", _SESSION_STATE_ROOT / "worker-roots")
+    _FORK_SENTINEL = getattr(_PRIOR_BOOTSTRAP, "_FORK_SENTINEL", None)
     _SESSION_START_TIME = getattr(_PRIOR_BOOTSTRAP, "_SESSION_START_TIME", 0.0)
 
 import ai_cli.config as _config_module  # noqa: E402
@@ -804,6 +825,10 @@ def _parse_python_invocation(cmdline: Sequence[str]) -> tuple[str, str] | None:
         token = cmdline[index]
         if token == "-":
             return ("stdin", "-")
+        if token == "--":
+            if index + 1 < len(cmdline):
+                return ("script", cmdline[index + 1])
+            return None
         if token.startswith("--"):
             if token == "--check-hash-based-pycs":
                 index += 2
@@ -896,7 +921,7 @@ def _cmdline_is_pytest_runner(cmdline: Sequence[str]) -> bool:
         return False
     kind, target = parsed
     if kind == "-m":
-        return target in {"pytest", "py.test"}
+        return target in {"pytest", "pytest.__main__", "py.test", "py.test.__main__"}
     if kind == "script":
         return Path(target).name.lower() in {"pytest", "pytest.exe", "py.test", "py.test.exe"}
     if kind == "-c":
@@ -997,13 +1022,61 @@ def _own_environ() -> dict[str, str]:
         return {}
 
 
-def _descendant_is_owned(proc: psutil.Process, expected_run_id: str) -> bool:
+def _process_has_fork_sentinel(pid: int) -> bool:
+    """Return True iff *pid* still holds this process's unlinked O_CLOEXEC fork sentinel fd."""
+    if _FORK_SENTINEL is None:
+        return False
+    fd, expected_id = _FORK_SENTINEL
+    try:
+        st = Path(f"/proc/{pid}/fd/{fd}").stat()
+        return (st.st_dev, st.st_ino) == expected_id
+    except OSError:
+        return False
+
+
+def _has_nested_pytest_runner_ancestor(
+    proc: psutil.Process,
+    stop_pids: set[int],
+    *,
+    fail_closed: bool = False,
+) -> bool:
+    """Return True if any live ancestor of *proc* strictly below *stop_pids* is a pytest runner."""
+    try:
+        parents = proc.parents()
+    except (psutil.Error, OSError):
+        return fail_closed
+    for parent in parents:
+        if parent.pid in stop_pids:
+            break
+        try:
+            parent_cmdline = list(parent.cmdline() or [])
+        except (psutil.Error, OSError):
+            if fail_closed:
+                return True
+            continue
+        if _cmdline_is_pytest_runner(parent_cmdline):
+            return True
+    return False
+
+
+def _is_descendant_of(proc: psutil.Process, ancestor_pid: int) -> bool:
+    """Return True if *ancestor_pid* appears in *proc*'s live parent chain."""
+    try:
+        return any(parent.pid == ancestor_pid for parent in proc.parents())
+    except (psutil.Error, OSError):
+        return False
+
+
+def _descendant_is_owned(proc: psutil.Process, expected_run_id: str, stop_pids: set[int] | None = None) -> bool:
     """Return whether *proc* is safe to signal as an owned descendant of a leaked root."""
     try:
         cmdline = list(proc.cmdline() or [])
     except (psutil.Error, OSError):
         return False
     if _cmdline_is_pytest_runner(cmdline):
+        return False
+    boundary = _ancestor_pids(os.getpid()) if stop_pids is None else stop_pids
+    if _has_nested_pytest_runner_ancestor(proc, boundary, fail_closed=True):
         return False
     try:
         env = proc.environ()
@@ -1018,14 +1091,16 @@ def find_surviving_pytest_processes(
     run_id: str | None = None,
     exclude_pids: set[int] | None = None,
     min_create_time: float | None = None,
+    only_descendants_of_self: bool = False,
     processes=None,
 ) -> list[LeakedProcess]:
     """Return identity-pinned records for run-owned non-runner processes referencing *roots*.
 
     Ownership is proved via the inherited ``AI_CLI_PYTEST_RUN_ID`` environment marker
     (any test building a clean ``env={...}`` from scratch must forward that variable to
-    participate in the sweep), or on Linux via a direct fork-without-exec child whose
-    ``ppid``, ``cmdline``, and ``/proc/<pid>/environ`` exactly match this pytest process.
+    participate in the sweep), or on Linux via a direct fork-without-exec child that
+    still holds this process's unlinked ``O_CLOEXEC`` fork sentinel fd and matches its
+    ``ppid``, ``cmdline``, and ``/proc/<pid>/environ``.
     """
     normalized_roots = tuple(_normalize_guard_path(root) for root in roots if root)
     expected_run_id = _SESSION_RUN_ID if run_id is None else run_id
@@ -1036,7 +1111,8 @@ def find_surviving_pytest_processes(
     own_pid = os.getpid()
     own_argv = _own_cmdline() if processes is None else []
     own_env = _own_environ() if processes is None else {}
-    excluded = set(exclude_pids or ()) | _ancestor_pids(own_pid)
+    own_ancestors = _ancestor_pids(own_pid)
+    excluded = set(exclude_pids or ()) | own_ancestors
     matches: list[LeakedProcess] = []
     iterator = processes if processes is not None else psutil.process_iter(["pid", "cmdline", "status", "create_time"])
     for proc in iterator:
@@ -1052,6 +1128,11 @@ def find_surviving_pytest_processes(
                 ppid = int(raw_ppid) if raw_ppid is not None else None
                 fork_match_argv = list(proc.get("own_cmdline") or own_argv)
                 fork_match_env = dict(proc.get("own_environ") or own_env)
+                has_fork_sentinel = bool(proc.get("fork_sentinel", False))
+                dict_ancestor_cmdlines = list(proc.get("ancestor_cmdlines") or [])
+                dict_ancestor_pids: set[int] = {int(anc) for anc in (proc.get("ancestor_pids") or ())}
+                if ppid is not None:
+                    dict_ancestor_pids.add(ppid)
                 handle = proc.get("process")
             else:
                 info = getattr(proc, "info", {})
@@ -1073,6 +1154,9 @@ def find_surviving_pytest_processes(
                     ppid = proc.ppid()
                 fork_match_argv = own_argv
                 fork_match_env = own_env
+                has_fork_sentinel = _process_has_fork_sentinel(pid)
+                dict_ancestor_cmdlines = []
+                dict_ancestor_pids = set()
                 handle = proc
         except (psutil.Error, KeyError, TypeError, ValueError, OSError):
             continue
@@ -1083,6 +1167,7 @@ def find_surviving_pytest_processes(
         is_fork_only = (
             sys.platform.startswith("linux")
             and ppid == own_pid
+            and has_fork_sentinel
             and bool(fork_match_argv)
             and cmdline == fork_match_argv
             and bool(fork_match_env)
@@ -1093,12 +1178,23 @@ def find_surviving_pytest_processes(
         has_marker = env.get(_PYTEST_RUN_MARKER_ENV) == expected_run_id
         if not (has_marker or is_fork_only):
             continue
+        if only_descendants_of_self and not is_fork_only:
+            if isinstance(proc, dict):
+                if own_pid not in dict_ancestor_pids:
+                    continue
+            elif handle is None or not _is_descendant_of(handle, own_pid):
+                continue
         if min_create_time is not None and create_time > 0.0 and create_time < min_create_time:
             continue
         if _cmdline_is_circusd(cmdline):
             continue
-        if not is_fork_only and _cmdline_is_pytest_runner(cmdline):
-            continue
+        if not is_fork_only:
+            if _cmdline_is_pytest_runner(cmdline):
+                continue
+            if any(_cmdline_is_pytest_runner(anc_cmd) for anc_cmd in dict_ancestor_cmdlines):
+                continue
+            if handle is not None and _has_nested_pytest_runner_ancestor(handle, own_ancestors):
+                continue
         if by_cmdline and by_cwd:
             reason = "cmdline+cwd"
         elif by_cmdline:
@@ -1130,10 +1226,11 @@ def reap_surviving_pytest_processes(
         return ReapOutcome(survivors=[], unconfirmed=[])
     expected = {leak.pid: leak.create_time for leak in leaks if leak.process is not None and leak.create_time > 0.0}
     expected_run_id = _SESSION_RUN_ID if run_id is None else run_id
+    stop_pids = _ancestor_pids(os.getpid())
     return reap_verified_processes(
         handles,
         expected_create_times=expected or None,
-        predicate=lambda proc: _descendant_is_owned(proc, expected_run_id),
+        predicate=lambda proc: _descendant_is_owned(proc, expected_run_id, stop_pids=stop_pids),
     )
 
 
@@ -1328,10 +1425,11 @@ def reap_surviving_pytest_circusd(
     if not handles:
         return ReapOutcome(survivors=[], unconfirmed=[])
     expected_run_id = _SESSION_RUN_ID if run_id is None else run_id
+    stop_pids = _ancestor_pids(os.getpid())
     return reap_verified_processes(
         handles,
         expected_create_times=expected_create_times,
-        predicate=lambda proc: _descendant_is_owned(proc, expected_run_id),
+        predicate=lambda proc: _descendant_is_owned(proc, expected_run_id, stop_pids=stop_pids),
     )
 
 
@@ -1377,6 +1475,7 @@ def _fail_on_leaked_circusd(request):
         pytest.fail(message)
 
 
+@pytest.hookimpl(trylast=True)
 def pytest_sessionfinish(session, exitstatus):
     """Fail a run that skipped tmux tests despite tmux being usable or leaked processes.
 
@@ -1389,12 +1488,15 @@ def pytest_sessionfinish(session, exitstatus):
     deciding would report a fraction of the truth and set an exit status xdist does not
     use for the run's verdict.
 
+    ``trylast=True`` ensures pytest's runner finishes pending fixture teardown (including
+    on early ``--maxfail`` stops) before the leak sweep runs.
+
     ``tmux_runnable`` is probed here rather than at import so the cost -- a real
     subprocess -- is paid only by a run that has something to decide.
     """
     if hasattr(session.config, "workerinput"):
         worker_roots = _session_circusd_roots(session.config)
-        worker_leaks = find_surviving_pytest_processes(worker_roots)
+        worker_leaks = find_surviving_pytest_processes(worker_roots, only_descendants_of_self=True)
         worker_leak_message: str | None = None
         if worker_leaks:
             worker_outcome = reap_surviving_pytest_processes(worker_leaks)

@@ -6,6 +6,7 @@ import ast
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -59,6 +60,28 @@ def _call_name(call: ast.Call) -> str | None:
     return getattr(call.func, "attr", None) or getattr(call.func, "id", None)
 
 
+def _append_path_segment(base: PathExpr, seg_node: ast.AST) -> PathExpr | None:
+    """Append one AST path segment to *base*, normalizing ``..`` and rejecting absolute operands."""
+    parts = list(base[1])
+    if isinstance(seg_node, ast.Constant) and isinstance(seg_node.value, str):
+        raw = seg_node.value
+        if raw.startswith(("/", "\\")) or (len(raw) >= 2 and raw[1] == ":"):
+            return None
+        for piece in re.split(r"[/\\]", raw):
+            if not piece or piece == ".":
+                continue
+            if piece == "..":
+                if not parts:
+                    return None
+                parts.pop()
+            else:
+                parts.append(piece)
+        return (base[0], tuple(parts))
+    if isinstance(seg_node, ast.Name):
+        return (base[0], (*parts, f"${seg_node.id}"))
+    return (base[0], (*parts, "*"))
+
+
 def _resolve_path_expr(node: ast.AST, path_env: dict[str, PathExpr]) -> PathExpr | None:
     """Resolve an AST path expression to ``(root_var, (segments...))`` when rooted in a variable."""
     if isinstance(node, ast.Name):
@@ -67,11 +90,7 @@ def _resolve_path_expr(node: ast.AST, path_env: dict[str, PathExpr]) -> PathExpr
         left = _resolve_path_expr(node.left, path_env)
         if left is None:
             return None
-        if isinstance(node.right, ast.Constant) and isinstance(node.right.value, str):
-            return (left[0], (*left[1], node.right.value))
-        if isinstance(node.right, ast.Name):
-            return (left[0], (*left[1], f"${node.right.id}"))
-        return (left[0], (*left[1], "*"))
+        return _append_path_segment(left, node.right)
     if isinstance(node, ast.Attribute):
         base = _resolve_path_expr(node.value, path_env)
         if base is None:
@@ -90,36 +109,22 @@ def _resolve_path_expr(node: ast.AST, path_env: dict[str, PathExpr]) -> PathExpr
             base = _resolve_path_expr(node.func.value, path_env)
             if base is None:
                 return None
-            parent_parts = base[1][:-1] if base[1] else ()
-            arg = node.args[0]
-            leaf = arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else "*"
-            return (base[0], (*parent_parts, leaf))
+            parent: PathExpr = (base[0], base[1][:-1] if base[1] else ())
+            return _append_path_segment(parent, node.args[0])
         if name == "joinpath" and isinstance(node.func, ast.Attribute):
-            base = _resolve_path_expr(node.func.value, path_env)
-            if base is None:
-                return None
-            parts = list(base[1])
+            current = _resolve_path_expr(node.func.value, path_env)
             for arg in node.args:
-                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                    parts.append(arg.value)
-                elif isinstance(arg, ast.Name):
-                    parts.append(f"${arg.id}")
-                else:
-                    parts.append("*")
-            return (base[0], tuple(parts))
+                if current is None:
+                    return None
+                current = _append_path_segment(current, arg)
+            return current
         if name == "join" and node.args:
-            base = _resolve_path_expr(node.args[0], path_env)
-            if base is None:
-                return None
-            parts = list(base[1])
+            current = _resolve_path_expr(node.args[0], path_env)
             for arg in node.args[1:]:
-                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                    parts.append(arg.value)
-                elif isinstance(arg, ast.Name):
-                    parts.append(f"${arg.id}")
-                else:
-                    parts.append("*")
-            return (base[0], tuple(parts))
+                if current is None:
+                    return None
+                current = _append_path_segment(current, arg)
+            return current
     return None
 
 
@@ -544,6 +549,14 @@ def test_given_mixed_and_evasive_tmux_tests_when_scanned_then_flags_every_unwatc
                 with watch_tmux_directory(tmp_path / "watched"):
                     subprocess.run(["tmux", "-S", str(tmp_path / "unwatched" / "sock"), "new-session", "-d", "-s", "bad8"])
 
+            def test_watcher_parent_traversal_escape_flagged(tmp_path):
+                with watch_tmux_directory(tmp_path / "watched"):
+                    subprocess.run(["tmux", "-S", str(tmp_path / "watched" / ".." / "sock"), "new-session", "-d", "-s", "bad9"])
+
+            def test_watcher_absolute_operand_escape_flagged(tmp_path):
+                with watch_tmux_directory(tmp_path / "watched"):
+                    subprocess.run(["tmux", "-S", str(tmp_path / "watched" / "/tmp/evil.sock"), "new-session", "-d", "-s", "bad10"])
+
             def test_aliased_subprocess_run_flagged():
                 run = subprocess.run
                 run(["tmux", "-S", "/tmp/unowned6.sock", "new-session", "-d", "-s", "bad6"])
@@ -564,6 +577,8 @@ def test_given_mixed_and_evasive_tmux_tests_when_scanned_then_flags_every_unwatc
         "test_planted_cases.py:test_unguarded_helper_launch_flagged",
         "test_planted_cases.py:test_watcher_on_wrong_dir_flagged",
         "test_planted_cases.py:test_watcher_on_sibling_subdir_flagged",
+        "test_planted_cases.py:test_watcher_parent_traversal_escape_flagged",
+        "test_planted_cases.py:test_watcher_absolute_operand_escape_flagged",
         "test_planted_cases.py:test_aliased_subprocess_run_flagged",
         "test_planted_cases.py:test_separate_argv_variable_flagged",
         "test_planted_cases.py:TestClassLaunches.test_unguarded_method_flagged",
@@ -581,6 +596,8 @@ def test_given_execnet_worker_and_fork_edge_cases_when_scanning_then_exempts_run
         [sys.executable, "-u", "-B", "-c", "import sys;exec(eval(sys.stdin.readline()))"]
     )
     assert suite_conftest._cmdline_is_pytest_runner([sys.executable, "-X", "dev", "-m", "pytest", "-q"])
+    assert suite_conftest._cmdline_is_pytest_runner([sys.executable, "-m", "pytest.__main__", "-q"])
+    assert suite_conftest._cmdline_is_pytest_runner([sys.executable, "--", "/venv/bin/pytest", "-q"])
     assert not suite_conftest._cmdline_is_pytest_runner(
         [sys.executable, "-c", "import time; x = 'execnet'; time.sleep(60)"]
     )
@@ -664,6 +681,27 @@ def test_given_execnet_worker_and_fork_edge_cases_when_scanning_then_exempts_run
             "create_time": 1005.0,
             "environ": {},
         },
+        {
+            "pid": 2004,
+            "cmdline": own_argv,
+            "own_cmdline": own_argv,
+            "own_environ": own_env,
+            "fork_sentinel": False,
+            "cwd": str(basetemp),
+            "ppid": os.getpid(),
+            "status": psutil.STATUS_RUNNING,
+            "create_time": 1005.0,
+            "environ": own_env,
+        },
+        {
+            "pid": 2005,
+            "cmdline": [sys.executable, "-c", "import time; time.sleep(60)"],
+            "cwd": str(basetemp),
+            "status": psutil.STATUS_RUNNING,
+            "create_time": 1005.0,
+            "environ": owned_env,
+            "ancestor_cmdlines": [[sys.executable, "-m", "pytest.__main__", "-q"]],
+        },
     ]
 
     found = suite_conftest.find_surviving_pytest_processes(
@@ -673,6 +711,36 @@ def test_given_execnet_worker_and_fork_edge_cases_when_scanning_then_exempts_run
         processes=fake_processes,
     )
     assert [item.pid for item in found] == [1001, 1004]
+
+    worker_found = suite_conftest.find_surviving_pytest_processes(
+        (str(session_root), str(basetemp)),
+        run_id=run_id,
+        min_create_time=1000.0,
+        only_descendants_of_self=True,
+        processes=[
+            {
+                "pid": 3001,
+                "cmdline": ["bash", str(basetemp / "sibling.sh")],
+                "cwd": str(basetemp),
+                "ppid": 999999,
+                "ancestor_pids": [999999],
+                "status": psutil.STATUS_RUNNING,
+                "create_time": 1005.0,
+                "environ": owned_env,
+            },
+            {
+                "pid": 3002,
+                "cmdline": ["bash", str(basetemp / "mine.sh")],
+                "cwd": str(basetemp),
+                "ppid": os.getpid(),
+                "ancestor_pids": [os.getpid()],
+                "status": psutil.STATUS_RUNNING,
+                "create_time": 1005.0,
+                "environ": owned_env,
+            },
+        ],
+    )
+    assert [item.pid for item in worker_found] == [3002]
 
 
 def test_given_leaked_and_unrelated_processes_when_sessionfinish_runs_then_reaps_only_owned_tree_and_redacts_argv(
@@ -788,21 +856,35 @@ def test_given_secret_in_argv0_and_unconfirmed_target_when_formatting_failure_me
 def test_given_leaked_parent_supervising_nested_pytest_controller_and_worker_when_reaping_then_both_survive(
     tmp_path: Path,
 ) -> None:
-    """Real discovery + reap finds the leaked parent while sparing its nested -X dev pytest controller and xdist worker."""
+    """Real discovery + reap finds the leaked parent while sparing nested controller, xdist worker, and its helper."""
     isolated_run_id = f"aipt-descendant-{os.getpid()}-{id(tmp_path)}"
     owned_env = {**os.environ, suite_conftest._PYTEST_RUN_MARKER_ENV: isolated_run_id}
     worker_ready = tmp_path / "worker_ready.json"
     nested_test = tmp_path / "test_nested_sleeper.py"
     nested_test.write_text(
         textwrap.dedent(f"""\
-            import json, os, time
+            import json, os, subprocess, sys, time
             from pathlib import Path
             import psutil
 
             def test_hold_worker_open():
                 pid = os.getpid()
+                helper = subprocess.Popen(
+                    [sys.executable, "-c", "import time; time.sleep(60)"],
+                    cwd={str(tmp_path)!r},
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
                 Path({str(worker_ready)!r}).write_text(
-                    json.dumps({{"pid": pid, "create_time": float(psutil.Process(pid).create_time())}}),
+                    json.dumps(
+                        {{
+                            "pid": pid,
+                            "create_time": float(psutil.Process(pid).create_time()),
+                            "helper_pid": helper.pid,
+                            "helper_ct": float(psutil.Process(helper.pid).create_time()),
+                        }}
+                    ),
                     encoding="utf-8",
                 )
                 time.sleep(60)
@@ -852,6 +934,8 @@ def test_given_leaked_parent_supervising_nested_pytest_controller_and_worker_whe
                         "ctrl_ct": ctrl_ct,
                         "worker_pid": int(worker["pid"]),
                         "worker_ct": float(worker["create_time"]),
+                        "helper_pid": int(worker["helper_pid"]),
+                        "helper_ct": float(worker["helper_ct"]),
                     }}
                 ),
                 flush=True,
@@ -878,10 +962,12 @@ def test_given_leaked_parent_supervising_nested_pytest_controller_and_worker_whe
         info = json.loads(line)
         ctrl_pid, ctrl_ct = int(info["ctrl_pid"]), float(info["ctrl_ct"])
         worker_pid, worker_ct = int(info["worker_pid"]), float(info["worker_ct"])
+        helper_pid, helper_ct = int(info["helper_pid"]), float(info["helper_ct"])
         ctrl_handle = psutil.Process(ctrl_pid)
         worker_handle = psutil.Process(worker_pid)
-        pinned_handles = [ctrl_handle, worker_handle]
-        pinned_times = {ctrl_pid: ctrl_ct, worker_pid: worker_ct}
+        helper_handle = psutil.Process(helper_pid)
+        pinned_handles = [ctrl_handle, worker_handle, helper_handle]
+        pinned_times = {ctrl_pid: ctrl_ct, worker_pid: worker_ct, helper_pid: helper_ct}
 
         found = suite_conftest.find_surviving_pytest_processes((str(tmp_path),), run_id=isolated_run_id)
         assert [item.pid for item in found] == [leaked.pid]
@@ -891,6 +977,7 @@ def test_given_leaked_parent_supervising_nested_pytest_controller_and_worker_whe
         assert _pid_is_gone(leaked.pid)
         assert ctrl_handle.is_running() and ctrl_handle.status() != psutil.STATUS_ZOMBIE
         assert worker_handle.is_running() and worker_handle.status() != psutil.STATUS_ZOMBIE
+        assert helper_handle.is_running() and helper_handle.status() != psutil.STATUS_ZOMBIE
     finally:
         reap(leaked)
         if pinned_handles:
@@ -1056,30 +1143,37 @@ def test_given_access_denied_target_when_reap_verified_processes_runs_then_repor
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux") or not hasattr(os, "fork"), reason="Linux fork-only test")
-def test_given_linux_fork_only_child_and_clean_reexec_when_sweeping_then_catches_fork_and_rejects_reexec(
+def test_given_linux_fork_only_child_and_equal_env_reexec_when_sweeping_then_catches_fork_and_rejects_reexec(
     tmp_path: Path,
 ) -> None:
-    """A Linux fork-without-exec direct child is reaped while a same-argv clean-env direct re-exec is rejected."""
+    """A Linux fork-without-exec direct child is reaped while a same-argv equal-env direct re-exec is rejected."""
     fork_dir = tmp_path / "fork-leak"
     fork_dir.mkdir()
+    child_record = tmp_path / "fork_children.json"
+    reexec_flag = tmp_path / "reexec.flag"
     script = textwrap.dedent(f"""\
-        import os, subprocess, sys, time
+        import json, os, signal, subprocess, sys, time
+        from pathlib import Path
         import psutil
         sys.path.insert(0, {str(TESTS_DIR)!r})
         sys.path.insert(0, {str(Path.cwd() / "src")!r})
         import conftest as suite_conftest
         fork_dir = {str(fork_dir)!r}
-        if os.environ.get("REEXEC_CHILD") == "1":
+        reexec_flag = Path({str(reexec_flag)!r})
+        if reexec_flag.exists():
             time.sleep(60)
             sys.exit(0)
-        clean_reexec = subprocess.Popen(
+        reexec_flag.write_text("1", encoding="utf-8")
+        own_initial_env = dict(psutil.Process(os.getpid()).environ())
+        equal_env_reexec = subprocess.Popen(
             list(psutil.Process(os.getpid()).cmdline()),
             cwd=fork_dir,
-            env={{"REEXEC_CHILD": "1"}},
+            env=own_initial_env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        reexec_ct = float(psutil.Process(equal_env_reexec.pid).create_time())
         r_fd, w_fd = os.pipe()
         child_pid = os.fork()
         if child_pid == 0:
@@ -1090,28 +1184,63 @@ def test_given_linux_fork_only_child_and_clean_reexec_when_sweeping_then_catches
             time.sleep(60)
             os._exit(0)
         os.close(w_fd)
+        child_ct = float(psutil.Process(child_pid).create_time())
+        Path({str(child_record)!r}).write_text(
+            json.dumps(
+                [
+                    {{"pid": child_pid, "create_time": child_ct}},
+                    {{"pid": equal_env_reexec.pid, "create_time": reexec_ct}},
+                ]
+            ),
+            encoding="utf-8",
+        )
         try:
             assert os.read(r_fd, 64) == b"ready\\n"
             os.close(r_fd)
             found = suite_conftest.find_surviving_pytest_processes((fork_dir,))
             assert [item.pid for item in found] == [child_pid], found
             suite_conftest.reap_surviving_pytest_processes(found)
-            os.waitpid(child_pid, 0)
-            assert clean_reexec.poll() is None
+            deadline = time.monotonic() + 5.0
+            reaped = False
+            while time.monotonic() < deadline:
+                waited_pid, _ = os.waitpid(child_pid, os.WNOHANG)
+                if waited_pid == child_pid:
+                    reaped = True
+                    break
+                time.sleep(0.05)
+            assert reaped, "fork-only child did not exit within bounded wait"
+            assert equal_env_reexec.poll() is None, "same-argv equal-env re-exec must not be selected"
         finally:
-            clean_reexec.kill()
-            clean_reexec.wait(timeout=10)
+            try:
+                if psutil.pid_exists(child_pid):
+                    os.kill(child_pid, signal.SIGKILL)
+                os.waitpid(child_pid, os.WNOHANG)
+            except (ChildProcessError, ProcessLookupError, OSError):
+                pass
+            if equal_env_reexec.poll() is None:
+                equal_env_reexec.kill()
+            equal_env_reexec.wait(timeout=5)
     """)
     clean_env = {k: v for k, v in os.environ.items() if k != suite_conftest._PYTEST_RUN_MARKER_ENV}
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        env=clean_env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+    finally:
+        if child_record.exists():
+            for entry in json.loads(child_record.read_text(encoding="utf-8")):
+                pid, ctime = int(entry["pid"]), float(entry["create_time"])
+                try:
+                    handle = psutil.Process(pid)
+                    reap_verified_processes([handle], expected_create_times={pid: ctime})
+                except (psutil.Error, OSError):
+                    pass
 
 
 def test_given_wrapper_running_inner_pytest_when_sweeping_then_inner_pytest_is_exempt(tmp_path: Path) -> None:
@@ -1253,7 +1382,11 @@ def test_given_tmux_teardown_failure_when_psmux_teardown_runs_then_still_reaps_s
                 return SimpleNamespace(returncode=0, stdout=f"{server_proc.pid}\n")
             return SimpleNamespace(returncode=0, stdout="")
 
-        _teardown_psmux_session(fake_tmux, tmp_path, server_name=server_name)
+        if fail_on == "children-denied":
+            with pytest.raises(AssertionError, match="unconfirmed"):
+                _teardown_psmux_session(fake_tmux, tmp_path, server_name=server_name)
+        else:
+            _teardown_psmux_session(fake_tmux, tmp_path, server_name=server_name)
         server_proc.wait(timeout=10)
         straggler.wait(timeout=10)
         assert _pid_is_gone(server_proc.pid)
@@ -1306,16 +1439,21 @@ def test_given_reused_unowned_server_pid_when_psmux_teardown_runs_then_does_not_
 def test_given_crashed_xdist_worker_leaving_helper_and_circusd_when_controller_ends_then_reaps_both_and_fails(
     tmp_path: Path,
 ) -> None:
-    """Real xdist worker crash: controller discovers, checks ownership, and reaps both helper and circusd daemons."""
+    """Real xdist worker crash: controller discovers, checks ownership, and reaps both helper and isolated real circusd."""
+    circusd_bin = shutil.which("circusd")
+    if circusd_bin is None:
+        pytest.skip("circusd binary not installed in this environment")
     pid_file = tmp_path / "leaked.json"
     inner = tmp_path / "test_worker_crash.py"
     inner.write_text(
         textwrap.dedent(f"""\
-            import json, os, signal, subprocess, sys
+            import json, os, signal, subprocess, sys, time
             from pathlib import Path
             import psutil
+            import pytest
             from tests import conftest as suite_conftest
 
+            @pytest.mark.real_circusd
             def test_crash_after_spawning_helper_and_circusd():
                 state_root = suite_conftest._SESSION_STATE_ROOT
                 helper = subprocess.Popen(
@@ -1326,21 +1464,37 @@ def test_given_crashed_xdist_worker_leaving_helper_and_circusd_when_controller_e
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
                 )
-                fake_circusd = state_root / "circusd"
-                fake_circusd.write_text("import time\\ntime.sleep(120)\\n", encoding="utf-8")
-                circusd = subprocess.Popen(
-                    [sys.executable, str(fake_circusd), "--daemon", str(state_root / "circus.ini")],
-                    cwd=str(state_root),
+                circusd_pidfile = state_root / "circusd.pid"
+                circus_ini = state_root / "circus.ini"
+                circus_ini.write_text(
+                    f"[circus]\\n"
+                    f"endpoint = ipc://{{state_root}}/endpoint\\n"
+                    f"pubsub_endpoint = ipc://{{state_root}}/pubsub\\n"
+                    f"stats_endpoint = ipc://{{state_root}}/stats\\n"
+                    f"pidfile = {{circusd_pidfile}}\\n",
+                    encoding="utf-8",
+                )
+                launch = subprocess.run(
+                    [{circusd_bin!r}, "--daemon", "--pidfile", str(circusd_pidfile), str(circus_ini)],
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    start_new_session=True,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=15,
+                    check=False,
                 )
+                assert launch.returncode == 0, launch.stderr
+                deadline = time.monotonic() + 10.0
+                while time.monotonic() < deadline:
+                    if circusd_pidfile.exists() and circusd_pidfile.read_text(encoding="utf-8").strip().isdigit():
+                        break
+                    time.sleep(0.05)
+                circusd_pid = int(circusd_pidfile.read_text(encoding="utf-8").strip())
                 Path({str(pid_file)!r}).write_text(
                     json.dumps(
                         {{
                             "helper": {{"pid": helper.pid, "create_time": float(psutil.Process(helper.pid).create_time())}},
-                            "circusd": {{"pid": circusd.pid, "create_time": float(psutil.Process(circusd.pid).create_time())}},
+                            "circusd": {{"pid": circusd_pid, "create_time": float(psutil.Process(circusd_pid).create_time())}},
                         }}
                     ),
                     encoding="utf-8",
@@ -1399,6 +1553,80 @@ def test_given_crashed_xdist_worker_leaving_helper_and_circusd_when_controller_e
                     reap_verified_processes([handle], expected_create_times={pid: ctime})
                 except (psutil.Error, OSError):
                     pass
+
+
+def test_given_xdist_maxfail_with_session_fixture_helper_when_stopping_early_then_finalizer_sees_live_helper(
+    tmp_path: Path,
+) -> None:
+    """Under xdist --maxfail=1, worker sessionfinish runs after pending session fixture finalizers complete."""
+    verdict_file = tmp_path / "fixture_teardown_verdict.txt"
+    inner = tmp_path / "test_maxfail_fixture_teardown.py"
+    inner.write_text(
+        textwrap.dedent(f"""\
+            import subprocess, sys
+            from pathlib import Path
+            import pytest
+
+            @pytest.fixture(scope="session")
+            def live_helper(tmp_path_factory):
+                work = tmp_path_factory.mktemp("helper")
+                proc = subprocess.Popen(
+                    [sys.executable, "-c", "import time; time.sleep(60)"],
+                    cwd=str(work),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                try:
+                    yield proc
+                finally:
+                    alive_at_teardown = proc.poll() is None
+                    Path({str(verdict_file)!r}).write_text(
+                        "alive" if alive_at_teardown else "already-killed",
+                        encoding="utf-8",
+                    )
+                    if alive_at_teardown:
+                        proc.terminate()
+                        proc.wait(timeout=5)
+
+            def test_first_fails(live_helper):
+                assert live_helper.poll() is None
+                assert False
+
+            def test_second_never_runs(live_helper):
+                assert live_helper.poll() is None
+        """),
+        encoding="utf-8",
+    )
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join((str(TESTS_DIR), str(Path.cwd() / "src")))}
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "conftest",
+            "-p",
+            "no:cacheprovider",
+            "-o",
+            "addopts=",
+            "-n",
+            "1",
+            "--maxfail=1",
+            "--rootdir",
+            str(tmp_path),
+            "-q",
+            str(inner),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert verdict_file.exists(), result.stdout + result.stderr
+    assert verdict_file.read_text(encoding="utf-8") == "alive", result.stdout + result.stderr
+    assert "leaked pytest-tree processes" not in result.stdout
 
 
 @pytest.mark.skipif(

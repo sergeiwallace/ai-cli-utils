@@ -131,9 +131,11 @@ def _find_owned_psmux_stragglers(tmp_path: Path, server_name: str = "") -> list[
 
 
 def _teardown_psmux_session(tmux, tmp_path: Path, server_name: str = "") -> None:
-    """Verify server and child ownership before pinning, shut down tmux, and always reap stragglers."""
+    """Verify server and child ownership before pinning, shut down tmux, and fail if stragglers survive."""
     pre_targets: list[psutil.Process] = []
     expected_create_times: dict[int, float] = {}
+    unconfirmed_pids: set[int] = set()
+    survivor_pids: set[int] = set()
 
     def _is_owned(proc: psutil.Process) -> bool:
         return _psmux_process_owned(proc, tmp_path, server_name)
@@ -159,20 +161,34 @@ def _teardown_psmux_session(tmux, tmp_path: Path, server_name: str = "") -> None
             tmux("kill-server")
     finally:
         if pre_targets:
-            reap_verified_processes(
+            outcome = reap_verified_processes(
                 pre_targets,
                 expected_create_times=expected_create_times,
                 predicate=_is_owned,
             )
+            unconfirmed_pids.update(proc.pid for proc in outcome.unconfirmed)
+            survivor_pids.update(proc.pid for proc in outcome.survivors)
         for _ in range(5):
             stragglers = _find_owned_psmux_stragglers(tmp_path, server_name)
             if not stragglers:
                 break
-            reap_verified_processes(
+            outcome = reap_verified_processes(
                 [proc for proc, _ct in stragglers],
                 expected_create_times={proc.pid: ct for proc, ct in stragglers},
                 predicate=_is_owned,
             )
+            unconfirmed_pids.update(proc.pid for proc in outcome.unconfirmed)
+            survivor_pids.update(proc.pid for proc in outcome.survivors)
+        remaining = [proc.pid for proc, _ct in _find_owned_psmux_stragglers(tmp_path, server_name)]
+        survivor_pids.update(remaining)
+        still_alive = {pid for pid in survivor_pids if psutil.pid_exists(pid)}
+        if still_alive or unconfirmed_pids:
+            details: list[str] = []
+            if still_alive:
+                details.append(f"survivors: {sorted(still_alive)}")
+            if unconfirmed_pids:
+                details.append(f"unconfirmed: {sorted(unconfirmed_pids)}")
+            raise AssertionError(f"psmux teardown incomplete ({'; '.join(details)})")
 
 
 @pytest.fixture
@@ -247,10 +263,12 @@ def psmux_session(tmp_path, monkeypatch):
             log = launch_log.read_text() if launch_log.exists() else "(no launch log)"
             return f"agent: {self.agent_lines()}\nmarkers: {self.stop_markers()}\nlaunch log:\n{log}"
 
-    result = tmux("-f", os.devnull, "new-session", "-d", "-s", NAME, "-x", "120", "-y", "30", bash, script.as_posix())
-    assert result.returncode == 0, result.stderr
     session = Session()
     try:
+        result = tmux(
+            "-f", os.devnull, "new-session", "-d", "-s", NAME, "-x", "120", "-y", "30", bash, script.as_posix()
+        )
+        assert result.returncode == 0, result.stderr
         # Startup runs several native helpers, each a slow process start on Windows.
         deadline = time.monotonic() + 240
         while session.launches() == 0 and time.monotonic() < deadline:

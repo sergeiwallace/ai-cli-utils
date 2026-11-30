@@ -398,28 +398,41 @@ def reap_verified_processes(
         current = float(psutil.Process(proc.pid).create_time())
         return current == expected_create_times[proc.pid]
 
-    def _record(proc: psutil.Process, *, check_predicate: bool) -> None:
+    def _record(proc: psutil.Process, *, check_predicate: bool) -> bool:
         try:
             if proc.pid <= 0 or proc.pid == own_pid:
-                return
+                return False
             if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
-                return
+                return False
             if not _matches_identity(proc):
-                return
+                return False
             if check_predicate and predicate is not None and not predicate(proc):
-                return
+                return False
             key = (proc.pid, float(proc.create_time()))
             seen.setdefault(key, proc)
+            return True
         except psutil.AccessDenied:
             unconfirmed.setdefault(proc.pid, proc)
+            return False
+        except (psutil.NoSuchProcess, ProcessLookupError, OSError):
+            return False
+
+    def _walk_owned_descendants(parent: psutil.Process) -> None:
+        try:
+            direct_children = parent.children(recursive=False)
+        except psutil.AccessDenied:
+            unconfirmed.setdefault(parent.pid, parent)
+            return
         except (psutil.NoSuchProcess, ProcessLookupError, OSError):
             return
+        for child in direct_children:
+            if _record(child, check_predicate=True):
+                _walk_owned_descendants(child)
 
     for root in processes:
         try:
             if root.is_running() and _matches_identity(root):
-                for child in root.children(recursive=True):
-                    _record(child, check_predicate=True)
+                _walk_owned_descendants(root)
         except psutil.AccessDenied:
             unconfirmed.setdefault(root.pid, root)
         except (psutil.NoSuchProcess, ProcessLookupError, OSError):
