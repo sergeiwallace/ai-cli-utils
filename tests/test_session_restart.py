@@ -1237,6 +1237,91 @@ def test_given_forged_receipt_when_received_then_rejects_before_accepting_wrappe
     assert report["replacement_pid"] == 201
 
 
+@pytest.mark.parametrize("delivery", ["with-receipt", "after-receipt"])
+def test_given_owned_receipt_when_exec_failure_byte_arrives_then_restart_fails_at_once(
+    event_world, monkeypatch, delivery
+):
+    world = event_world
+    world.settings["restart_session"].update(term_grace_seconds=10, relaunch_timeout_seconds=10)
+    clock = [100.0]
+    genuine = world.connection.makefile.side_effect
+
+    def accept():
+        line = genuine().getvalue()
+        chunks = [line + b"!"] if delivery == "with-receipt" else [line, b"!"]
+        world.connection.recv.side_effect = lambda size: chunks.pop(0) if chunks else b""
+        return world.connection, ("127.0.0.1", 12346)
+
+    def wait(readers, writers, errors, timeout):
+        if world.listener in readers and world.listener.accept.called:
+            clock[0] += timeout
+            return [], [], []
+        return readers, [], []
+
+    world.listener.accept.side_effect = accept
+    monkeypatch.setattr(restart, "select", _ModuleView(select, select=wait))
+    monkeypatch.setattr(
+        restart, "time", _ModuleView(time, monotonic=lambda: clock[0], sleep=Mock(side_effect=AssertionError))
+    )
+    code, report, err = world.cli("-X", SESSION_ID, "-E")
+    assert (code, err) == (1, "")
+    assert report == restart._report(
+        "verification-failed", detail="replacement or local bridge verification timed out", local="FAILED"
+    )
+    assert clock[0] == 100.0
+    assert world.listener.accept.call_count == 1
+    request = restart._object(restart.state_paths(world.session)[2])
+    assert (request["status"], request["result"]) == ("failed", "verification-failed")
+
+
+@pytest.mark.parametrize("genuine_follows", [True, False], ids=["genuine-follows", "nothing-follows"])
+@pytest.mark.parametrize("forgery", ["bare", "wrong-secret", "shell-pid"])
+def test_given_unowned_connection_when_it_sends_exec_failure_byte_then_restart_waits_for_the_real_outcome(
+    event_world, monkeypatch, forgery, genuine_follows
+):
+    world = event_world
+    world.settings["restart_session"].update(term_grace_seconds=10, relaunch_timeout_seconds=10)
+    clock = [100.0]
+    genuine = world.connection.makefile.side_effect
+    attempts = []
+
+    def accept():
+        attempts.append(None)
+        data = genuine().getvalue()
+        if len(attempts) == 1:
+            receipt = json.loads(data)
+            if forgery == "wrong-secret":
+                receipt["secret"] = "incorrect"
+            elif forgery == "shell-pid":
+                receipt.update(replacement_pid=104, replacement_start_time=1234.5)
+            data = b"!" if forgery == "bare" else json.dumps(receipt).encode() + b"\n!"
+        chunks = [data]
+        world.connection.recv.side_effect = lambda size: chunks.pop(0) if chunks else b""
+        return world.connection, ("127.0.0.1", 12346)
+
+    def wait(readers, writers, errors, timeout):
+        if world.listener in readers and attempts and not genuine_follows:
+            clock[0] += timeout
+            return [], [], []
+        return readers, [], []
+
+    world.listener.accept.side_effect = accept
+    monkeypatch.setattr(restart, "select", _ModuleView(select, select=wait))
+    monkeypatch.setattr(
+        restart, "time", _ModuleView(time, monotonic=lambda: clock[0], sleep=Mock(side_effect=AssertionError))
+    )
+    code, report, err = world.cli("-X", SESSION_ID, "-E")
+    if genuine_follows:
+        assert (code, report["reason"], err) == (0, "started", "")
+        assert report["replacement_pid"] == 201
+        assert len(attempts) == 2
+        assert clock[0] == 100.0
+    else:
+        assert (code, report["reason"], err) == (1, "verification-failed", "")
+        assert len(attempts) == 1
+        assert clock[0] == pytest.approx(120.0)
+
+
 def test_given_event_request_when_published_then_secret_is_private_and_absent_from_public_evidence(event_world):
     world = event_world
     code, report, err = world.cli("-X", SESSION_ID, "-E")
