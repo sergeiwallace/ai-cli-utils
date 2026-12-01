@@ -2790,6 +2790,35 @@ def _refuse_the_hosts_dolt_supervisor(monkeypatch):
     monkeypatch.setattr(_main_module, "_dolt_server_script", hermetic)
 
 
+def naming_repo_is_the_hosts(repo: Path) -> bool:
+    """Whether a repository registry discovery would read lives outside this run's temp tree."""
+    resolved = os.path.normcase(os.path.realpath(repo))
+    return not any(resolved == root or resolved.startswith(root + os.sep) for root in _test_temp_roots())
+
+
+@pytest.fixture(autouse=True)
+def _refuse_the_hosts_naming_registry(monkeypatch):
+    """Never let a test discover a session-name registry from the host's sibling repos.
+
+    ``name_registry.discover()`` reads ``config/session-names.toml`` from every repository
+    under the projects roots, and ``_projects_dir_contains_the_checkout`` makes the
+    checkout's parent one of them. For a main-tree checkout that parent is the real projects
+    directory, so a sibling's git-backend policy turned every launch test's registry into a
+    ``GitRegistry`` whose git calls ran through the test's subprocess stub. A linked
+    worktree's parent holds only worktrees of this repo, and CI has no siblings, so those
+    runs fell through to the local registry and passed. Repositories a test planted under
+    its own temp tree still count.
+    """
+    import ai_cli.name_registry as _name_registry_module
+
+    real = _name_registry_module._sibling_repos
+
+    def hermetic():
+        return [repo for repo in real() if not naming_repo_is_the_hosts(repo)]
+
+    monkeypatch.setattr(_name_registry_module, "_sibling_repos", hermetic)
+
+
 @pytest.fixture(autouse=True)
 def _refuse_the_hosts_wake_sidecar(monkeypatch):
     """Never let a session-launch test discover the host's wake sidecar CLI."""
