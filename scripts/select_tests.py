@@ -373,6 +373,13 @@ class Tree:
         self.path_set = set(self.paths)
         self._text: dict[str, str] = {}
         self._lines: dict[str, list[str]] = {}
+        self._modules: dict[str, ast.Module | None] = {}
+
+    def module(self, path: str) -> ast.Module | None:
+        """The parsed text of ``path``, parsed once; callers must not mutate it."""
+        if path not in self._modules:
+            self._modules[path] = parse(self.text(path) or "")
+        return self._modules[path]
 
     def load(self, paths: list[str]) -> None:
         wanted = [p for p in paths if p not in self._text and p in self.path_set and "\n" not in p]
@@ -425,6 +432,33 @@ def parse(text: str) -> ast.Module | None:
         return ast.parse(text)
     except (SyntaxError, ValueError):
         return None
+
+
+def walk(root: ast.AST) -> list[ast.AST]:
+    """Every node under ``root``, in ``ast.walk`` order."""
+    nodes = [root]
+    for node in nodes:
+        for name in node._fields:
+            value = getattr(node, name, None)
+            if isinstance(value, ast.AST):
+                nodes.append(value)
+            elif isinstance(value, list):
+                nodes += [item for item in value if isinstance(item, ast.AST)]
+    return nodes
+
+
+STATEMENT_NODES = (ast.stmt, ast.excepthandler, ast.match_case)
+
+
+def import_nodes(root: ast.AST) -> list[ast.Import | ast.ImportFrom]:
+    """The import statements under ``root``, in ``ast.walk`` order, without visiting any expression."""
+    nodes = [root]
+    for node in nodes:
+        for name in node._fields:
+            value = getattr(node, name, None)
+            if isinstance(value, list):
+                nodes += [item for item in value if isinstance(item, STATEMENT_NODES)]
+    return [node for node in nodes if isinstance(node, ast.Import | ast.ImportFrom)]
 
 
 def line_text(lines: list[str], line: int) -> str:
@@ -817,13 +851,12 @@ class Index:
         return names[0].rpartition(".")[0] if names else ""
 
     def _scan_helper(self, path: str) -> None:
-        module = parse(self.tree.text(path) or "")
+        module = self.tree.module(path)
         if module is None:
             return
-        for node in ast.walk(module):
-            if isinstance(node, ast.Import | ast.ImportFrom):
-                for target in imported_modules(node, self.package_of(path), self.known):
-                    self.helper_edges.setdefault(target, []).append((path, (path, node.lineno)))
+        for node in import_nodes(module):
+            for target in imported_modules(node, self.package_of(path), self.known):
+                self.helper_edges.setdefault(target, []).append((path, (path, node.lineno)))
 
     def _scan_test(self, path: str) -> None:
         text = self.tree.text(path) or ""
@@ -832,11 +865,11 @@ class Index:
                 for variant in {token, token.rstrip("."), token.removeprefix("./")}:
                     if variant:
                         self.path_tokens.setdefault(variant, []).append((path, number))
-        module = parse(text)
+        module = self.tree.module(path)
         if module is None:
             return
         evaluator = PathEvaluator(path)
-        nodes = list(ast.walk(module))
+        nodes = walk(module)
         assigns = sorted(
             (n for n in nodes if isinstance(n, ast.Assign | ast.AnnAssign) and n.value is not None),
             key=lambda n: (n.lineno, n.col_offset),
@@ -900,14 +933,13 @@ class Index:
             ]
             self.tree.load(sources)
             for p in sources:
-                module = parse(self.tree.text(p) or "")
+                module = self.tree.module(p)
                 if module is None:
                     continue
-                for node in ast.walk(module):
-                    if isinstance(node, ast.Import | ast.ImportFrom):
-                        for target in imported_modules(node, self.package_of(p), self.known):
-                            if self.known.get(target) != p:
-                                graph.setdefault(target, []).append((p, node.lineno))
+                for node in import_nodes(module):
+                    for target in imported_modules(node, self.package_of(p), self.known):
+                        if self.known.get(target) != p:
+                            graph.setdefault(target, []).append((p, node.lineno))
             self.source_importers = graph
         return self.source_importers
 
@@ -1605,7 +1637,7 @@ class Planner:
 
     def hub_import_reasons(self, index: Index, path: str, hub: str, module_path: str, link: list[str]) -> list[Reason]:
         """The nearest-importer climb reaching a hub continues as the hub's names bound from the module."""
-        hub_module = parse(index.tree.text(hub) or "")
+        hub_module = index.tree.module(hub)
         if hub_module is None:
             return []
         among = self.importer_tests(hub)
@@ -1613,9 +1645,7 @@ class Planner:
         chain = " <- ".join(link)
         found: list[Reason] = []
         for node in hub_module.body:
-            for inner in ast.walk(node):
-                if not isinstance(inner, ast.Import | ast.ImportFrom):
-                    continue
+            for inner in import_nodes(node):
                 if not names & set(imported_modules(inner, index.package_of(hub), index.known)):
                     continue
                 detail = f"{chain} (line {inner.lineno})"
