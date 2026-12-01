@@ -44,6 +44,8 @@ max_shards = 2
 [shards.windows]
 files_per_shard = 28
 max_shards = 12
+seconds_per_shard = 2100
+durations = "config/test-durations-windows.json"
 
 [[full_triggers]]
 name = "root-conftest"
@@ -79,7 +81,7 @@ reason = "the CI workflow contract tests read the workflows, and the pull reques
 
 [[full_triggers]]
 name = "selector"
-paths = ["scripts/select_tests.py", "config/test-selection.toml"]
+paths = ["scripts/select_tests.py", "config/test-selection.toml", "config/test-durations-*.json"]
 tests = ["tests/test_select_tests*.py", "tests/test_ci_selection*.py", "tests/test_pytest_select_plan.py"]
 reason = "the planner's own tests, the CI selection contract and the whole-tree plan in the inventory test check a selector or config change"
 
