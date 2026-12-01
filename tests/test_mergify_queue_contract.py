@@ -61,8 +61,8 @@ def test_given_the_queue_and_its_admission_rule_when_read_then_both_admit_withou
     assert "disabled" not in admission
 
 
-def test_given_the_queue_settings_when_read_then_it_squashes_and_never_checks_in_place() -> None:
+def test_given_the_queue_settings_when_read_then_it_squashes_one_candidate_at_a_time() -> None:
     queue = _default_queue()
 
     assert queue["merge_method"] == "squash"
-    assert _config()["merge_queue"]["max_parallel_checks"] != 1
+    assert _config()["merge_queue"]["max_parallel_checks"] == 1

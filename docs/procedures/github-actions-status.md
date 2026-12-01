@@ -378,10 +378,15 @@ Pull requests to `main` merge through a [Mergify](https://docs.mergify.com/) mer
 in `.mergify.yml`. Every pull request is admitted on its own, with no label to add, once it is
 open against `main`, is not a draft, has no conflict, comes from a branch of this repository rather
 than a fork, and has `lint`, `test`, `test-macos` and `test-windows` green on its own head. Mergify
-then tests it on top of `main` and every pull request queued ahead of it, and squashes it once the
-same four checks are green on that combined candidate. Those are the four required checks above,
+then tests it on top of `main`, one pull request at a time, and squashes it once the same four
+checks are green on that candidate. Those are the four required checks above,
 so the queue and the branch rules agree. The candidate runs on the same workflows as any pull
 request, so the selective plan applies to it too.
+
+The queue checks one candidate at a time for now. With two in parallel, the second candidate also
+carries the first pull request's changes, so the test plan reads them as its own: one pull request
+that reaches every test then fails every candidate queued behind it. Parallel checks return once
+the plan reads only the queued pull request's own changes.
 
 - A new push takes the pull request out of the queue; it is admitted again once its own checks are
   green on the new head.
