@@ -1,0 +1,1 @@
+- Pull requests to `main` now join the Mergify merge queue on their own once their checks are green; the `merge-queue` label is no longer needed, and `do-not-merge` is the opt-out.

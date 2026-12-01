@@ -338,20 +338,25 @@ hard-locking the repo.
 ## Merging through the queue
 
 Pull requests to `main` merge through a [Mergify](https://docs.mergify.com/) merge queue, configured
-in `.mergify.yml`. Add the `merge-queue` label to a ready pull request. Mergify tests it on top of
-`main` and every pull request queued ahead of it, and squashes it once `lint`, `test`, `test-macos`
-and `test-windows` are green on that combined candidate. Those are the four required checks above,
+in `.mergify.yml`. Every pull request is admitted on its own, with no label to add, once it is
+open against `main`, is not a draft, has no conflict, comes from a branch of this repository rather
+than a fork, and has `lint`, `test`, `test-macos` and `test-windows` green on its own head. Mergify
+then tests it on top of `main` and every pull request queued ahead of it, and squashes it once the
+same four checks are green on that combined candidate. Those are the four required checks above,
 so the queue and the branch rules agree. The candidate runs on the same workflows as any pull
 request, so the selective plan applies to it too.
 
-- A new push takes the pull request out of the queue; label it again once its own checks are green.
-- `do-not-merge` keeps a labelled pull request out of the queue.
+- A new push takes the pull request out of the queue; it is admitted again once its own checks are
+  green on the new head.
+- `do-not-merge` keeps a pull request out of the queue. It is the only opt-out; a draft also stays
+  out until it is marked ready.
 - `merge-priority` moves a pull request to the front, for a fix to a red `main`.
-- A red candidate drops its pull request from the queue and the rest carry on. Fix it, push, and
-  label it again.
+- A red candidate drops its pull request from the queue and the rest carry on. Fix it and push.
+- A pull request from a fork is never admitted, because its code would run with this repository's
+  credentials.
 
-The queue is the normal merge route. A direct merge is for recovery only: remove the label from
-every queued pull request first, so the queue is empty, then merge by hand.
+The queue is the normal merge route. A direct merge is for recovery only: label every queued pull
+request `do-not-merge` first, so the queue is empty, then merge by hand.
 
 ## `test-windows` survives an MSYS2 download outage
 
