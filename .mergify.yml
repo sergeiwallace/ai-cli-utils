@@ -16,9 +16,11 @@ queue_rules:
       - "-closed"
       - "-conflict"
       - "-from-fork"
-      - "head-repo-full-name = sergeiwallace/ai-cli-utils"
-      - "label = merge-queue"
       - "-label = do-not-merge"
+      - "check-success = lint"
+      - "check-success = test"
+      - "check-success = test-macos"
+      - "check-success = test-windows"
     merge_conditions:
       - "check-success = lint"
       - "check-success = test"
@@ -37,16 +39,18 @@ priority_rules:
     allow_checks_interruption: false
 
 pull_request_rules:
-  - name: queue a labelled pull request
+  - name: queue every eligible pull request
     conditions:
       - "base = main"
       - "-draft"
       - "-closed"
       - "-conflict"
       - "-from-fork"
-      - "head-repo-full-name = sergeiwallace/ai-cli-utils"
-      - "label = merge-queue"
       - "-label = do-not-merge"
+      - "check-success = lint"
+      - "check-success = test"
+      - "check-success = test-macos"
+      - "check-success = test-windows"
     actions:
       queue:
         name: default
