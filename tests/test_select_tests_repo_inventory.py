@@ -145,8 +145,13 @@ def test_given_each_full_trigger_row_when_the_whole_tree_is_planned_for_a_pull_r
         "dependencies",
         "project",
     }
+    first_row = {}
+    for path in rules:
+        row = next((row for row in config.full_triggers if select_tests.first_match(path, row.paths)), None)
+        if row is not None:
+            first_row[path] = row
     for row in config.full_triggers:
-        paths = [path for path in rules if select_tests.first_match(path, row.paths)]
+        paths = [path for path, first in first_row.items() if first is row]
         assert paths, f"[[full_triggers]] {row.name} matches no tracked path"
         for path in paths:
             if row.tests:
@@ -155,6 +160,7 @@ def test_given_each_full_trigger_row_when_the_whole_tree_is_planned_for_a_pull_r
             else:
                 assert rules[path] == ["global-impact"], path
     assert ("config/test-selection.toml", "tests/test_select_tests_repo_inventory.py") in chosen
+    assert ("pytest_select_plan.py", "tests/test_pytest_select_plan.py") in chosen
     assert ("scripts/select_tests.py", "tests/test_select_tests_plan.py") in chosen
     assert (".github/workflows/ci.yml", "tests/test_ci_selection_workflows.py") in chosen
 

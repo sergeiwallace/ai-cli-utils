@@ -20,9 +20,6 @@ batch_files = 10
 full = ["push", "schedule", "workflow_dispatch"]
 selected = ["pull_request"]
 
-[dispatch_evidence]
-workflows = ["ci.yml", "ci-macos.yml", "ci-windows.yml"]
-
 [shards.linux]
 files_per_shard = 334
 max_shards = 1
@@ -39,6 +36,12 @@ max_shards = 12
 name = "root-conftest"
 paths = ["tests/conftest.py"]
 reason = "the root conftest's fixtures and autouse hooks run for every test"
+
+[[full_triggers]]
+name = "selection-plugin"
+paths = ["pytest_select_plan.py"]
+tests = ["tests/test_pytest_select_plan.py"]
+reason = "loaded only by -p pytest_select_plan, it chooses which test files are collected and changes no test body; its own tests drive it through pytest with real plans (D-12)"
 
 [[full_triggers]]
 name = "pytest-plugins"

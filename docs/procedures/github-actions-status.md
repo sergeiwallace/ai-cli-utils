@@ -83,28 +83,75 @@ tracked path is unmapped, so the shipped config always covers the tree.
 
 ### A global-impact pull request
 
-The plan never runs the whole suite on a pull request or a merge-queue candidate. A
-`global-impact` plan fails closed and waits until green `workflow_dispatch` full runs of
-`ci.yml`, `ci-macos.yml` and `ci-windows.yml` exist on a commit with the same tree as the commit
-under test. Mergify stays the only publisher; there is no merge beside the queue.
+The plan never runs the whole suite on a pull request or a merge-queue candidate, and no run of
+the whole suite, dispatched or otherwise, is accepted as proof for one (D-12 in
+`docs/plans/ai-cli-bzehj-selective-testing.md`). A `global-impact` plan fails closed, and the
+only way through is to change the code. Mergify stays the only publisher; there is no merge
+beside the queue.
 
-1. Split the global-impact change into its own pull request, and bring its branch up to date
-   with `main`.
-2. Dispatch each workflow on the branch: `gh workflow run ci.yml -r <branch>`, then the same for
-   `ci-macos.yml` and `ci-windows.yml`. A dispatch run is full mode. Nothing dispatches
-   automatically.
-3. When all three are green, re-run the pull request's checks. Each `plan` job reads the
-   dispatched runs from the Actions API with the job's token (`actions: read`). It accepts the
-   plan when every workflow has a completed, successful dispatch run whose head commit has the
-   commit under test's tree, and records the run ids under `dispatch_evidence` in the plan
-   JSON and its summary.
-4. The merge-queue candidate has the same tree while `main` has not moved, so its plan accepts
-   the same runs. If `main` moves first, the trees differ: update the branch and dispatch again.
+- Split the change so the global-impact path goes in a pull request of its own, and the rest
+  merges on its selected set.
+- Or bound it. A name the root conftest uses is global only when a hook, an autouse fixture or
+  the conftest's import-time code reaches it; reached only through plain fixtures and helpers,
+  it selects the tests that request or call them (`conftest-reach`). A module-level statement
+  (an `if`, a call) in a module the conftest loads reaches every test; moving that code into a
+  function bounds it.
+- The summary names the conftest unit and line that made the path global, or the construct the
+  planner could not follow (a star import, a computed attribute, the module object passed on
+  whole) for an unknown-impact path.
 
-The tree is compared, not the commit, because the commit under test is a fresh merge commit
-(`refs/pull/N/merge`, or the merge commit of Mergify's draft pull request), which no dispatch
-can run on. An API error, a missing or red run, a run of another event or a run of another tree
-leaves the plan failed, and the summary names the problem.
+A change to `pytest_select_plan.py` selects the plugin's own tests rather than failing the plan:
+the plugin chooses which test files are collected and changes no test body.
+
+### A merge-queue candidate
+
+A candidate is a `pull_request` run whose head branch starts with `mergify/merge-queue/`. Its code
+is `main`, then every pull request queued ahead, then the one under test. Its verdict is the
+ordinary plan of that whole diff: every included pull request's paths select tests, and a
+global or unknown path fails it closed whichever pull request brought it (D-11 in
+`docs/plans/ai-cli-bzehj-selective-testing.md`).
+
+- When the candidate is refused, the summary adds diagnostics under "Merge-queue diagnostics,
+  which never change this verdict". Each names the pull request that carries a refusal, such as
+  "pytest_plugin.py: carried by #754, queued ahead". They never change the mode, the shard
+  count or the exit status.
+- Diagnostics are built only when the event's author is `mergify[bot]` and its head repository
+  is this repository. The plan step gets the body, the author and the head repository through
+  its `env:` block and writes the body to `$RUNNER_TEMP/pr-body.md`; no `run:` line expands pull
+  request text.
+- The planner reads only the fenced `yaml` block of the body's "Metadata for CI tooling" section,
+  plans each listed pull request's own diff from its REST record (`pull-requests: read`), and
+  traces a pull request ahead that the block does not list through the commits API. A read that
+  fails marks the carrier unavailable; malformed yaml means no diagnostics.
+
+A candidate refused for a pull request ahead is planned again once that pull request leaves the
+queue. If a pull request ahead adds a real red test and the candidate behind it reports first,
+Mergify dequeues the pull request behind it wrongly; queue it again with `mergify queue add`.
+
+### A merge-queue candidate
+
+A candidate is a `pull_request` run whose head branch starts with `mergify/merge-queue/`. Its code
+is `main`, then every pull request queued ahead, then the one under test. Its verdict is the
+ordinary plan of that whole diff: every included pull request's paths select tests, and a
+global or unknown path fails it closed whichever pull request brought it (D-11 in
+`docs/plans/ai-cli-bzehj-selective-testing.md`).
+
+- When the candidate is refused, the summary adds diagnostics under "Merge-queue diagnostics,
+  which never change this verdict". Each names the pull request that carries a refusal, such as
+  "pytest_plugin.py: carried by #754, queued ahead". They never change the mode, the shard
+  count or the exit status.
+- Diagnostics are built only when the event's author is `mergify[bot]` and its head repository
+  is this repository. The plan step gets the body, the author and the head repository through
+  its `env:` block and writes the body to `$RUNNER_TEMP/pr-body.md`; no `run:` line expands pull
+  request text.
+- The planner reads only the fenced `yaml` block of the body's "Metadata for CI tooling" section,
+  plans each listed pull request's own diff from its REST record (`pull-requests: read`), and
+  traces a pull request ahead that the block does not list through the commits API. A read that
+  fails marks the carrier unavailable; malformed yaml means no diagnostics.
+
+A candidate refused for a pull request ahead is planned again once that pull request leaves the
+queue. If a pull request ahead adds a real red test and the candidate behind it reports first,
+Mergify dequeues the pull request behind it wrongly; queue it again with `mergify queue add`.
 
 ### When a full run on `main` fails
 
@@ -117,8 +164,8 @@ failing test file:
 - `not selected`: a selection miss. The report names the changed paths and the `[[map]]` row
   that would have selected the file. Fix the test, and add the rule or row with a test.
 - `environment drift`: a scheduled run with no change since the last green run.
-- `global impact`: the merged pull request changed a path that reaches every test, so its
-  pull request plan selected only the other paths and relied on the dispatched full runs.
+- `global impact`: the change touched a path that reaches every test, so its pull request
+  plan failed closed and no selected run covered it.
 
 Coverage is uploaded only from full runs, so every figure is a whole-suite figure.
 
@@ -127,8 +174,8 @@ Coverage is uploaded only from full runs, so every figure is a whole-suite figur
 The `selected-tests` hook runs `select_tests.py run` locally. For now it ships at pre-commit's
 `manual` stage, so it runs only when asked:
 `pre-commit run --hook-stage manual selected-tests`. It plans the commit, `HEAD` by default,
-and fails on an unmapped path. A global-impact path does not refuse the push, since the
-dispatched full runs need the branch pushed; the hook says the pull request's plan waits for them.
+and fails on an unmapped path. A global-impact path does not refuse the push; the hook says the
+pull request's plan will fail closed, so the change has to be split or bounded.
 When that commit is `HEAD` and the tree is clean, it runs the
 changed test files every time and the rest of the selection within a 600-second budget,
 reporting anything it left to CI. It moves to the pre-push stage once machines that serialise
@@ -381,7 +428,8 @@ than a fork, and has `lint`, `test`, `test-macos` and `test-windows` green on it
 then tests it on top of `main`, one pull request at a time, and squashes it once the same four
 checks are green on that candidate. Those are the four required checks above,
 so the queue and the branch rules agree. The candidate runs on the same workflows as any pull
-request, so the selective plan applies to it too.
+request, so the selective plan applies to it too (see
+[A merge-queue candidate](#a-merge-queue-candidate)).
 
 The queue checks one candidate at a time for now. With two in parallel, the second candidate also
 carries the first pull request's changes, so the test plan reads them as its own: one pull request
