@@ -905,6 +905,12 @@ zero shards.
 > to 32 minutes. The third shard runs on a free hosted runner, and cuts wall time rather than
 > raising the cap. Windows and Linux are unchanged.
 
+> **Amendment (2026-11-30, second):** macOS is back to 167 files per shard, up to 2. After the
+> restart fix in #746, a full three-shard macOS run on `main` took 11.1, 16.2 and 18.4 minutes
+> per shard, about 46 minutes of tests in all, so two shards take about 23 minutes each against
+> the 45-minute cap. The second of the three shards also waited for a free macOS runner until the
+> first finished, so the third shard did not cut wall time either.
+
 **Pros:**
 
 - Simple and deterministic; the worst case is today's layout.
