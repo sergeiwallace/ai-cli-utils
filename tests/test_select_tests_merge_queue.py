@@ -42,9 +42,6 @@ fixture_dirs = []
 full = ["push", "workflow_dispatch"]
 selected = ["pull_request"]
 
-[dispatch_evidence]
-workflows = ["ci.yml", "ci-macos.yml", "ci-windows.yml"]
-
 [shards.linux]
 files_per_shard = 100
 max_shards = 1
@@ -428,12 +425,8 @@ def test_given_an_unreadable_draft_or_batch_record_when_planned_then_the_plan_fa
     assert_failed_closed(code, data, result, problem)
 
 
-@pytest.mark.parametrize(
-    ("evidence", "accepted"),
-    [("none", False), ("candidate-tree", False), ("pr-head-tree", False), ("head-merged-onto-main", True)],
-)
-def test_given_a_batch_pr_changing_a_global_path_when_planned_then_only_runs_of_its_head_merged_onto_main_accept_it(
-    tmp_path: Path, github: tuple[FakeGitHub, str], evidence: str, accepted: bool
+def test_given_a_batch_pr_changing_a_global_path_with_green_runs_of_its_head_merged_onto_main_when_planned_then_it_fails(
+    tmp_path: Path, github: tuple[FakeGitHub, str]
 ):
     fake, api = github
     queue = build_queue(
@@ -444,47 +437,15 @@ def test_given_a_batch_pr_changing_a_global_path_when_planned_then_only_runs_of_
     )
     _, body = captured_body("draft-763.json", queue)
     serve(fake, queue, body)
-    merged = _git(queue.repo, "merge-tree", "--write-tree", queue.queue_base, queue.batch_head)
-    trees = {
-        "candidate-tree": _git(queue.repo, "rev-parse", "HEAD^{tree}"),
-        "pr-head-tree": _git(queue.repo, "rev-parse", f"{queue.batch_head}^{{tree}}"),
-        "head-merged-onto-main": merged,
-    }
-    assert len(set(trees.values())) == 3
-    if evidence != "none":
-        green_runs(fake, trees[evidence])
-
-    code, data, result = plan(queue.repo, api, "-R", GITHUB_REPO)
-
-    assert [item["changed_path"] for item in data["global_impact"]] == ["deps.lock"]
-    assert data["dispatch_evidence"]["accepted"] is accepted
-    assert data["dispatch_evidence"]["tree"] == merged
-    if accepted:
-        assert code == 0, result.stderr
-        assert data["mode"] == "selected"
-        assert [r["id"] for r in data["dispatch_evidence"]["runs"]] == [100, 101, 102]
-    else:
-        assert code == 1
-        assert data["mode"] == "failed"
-        assert merged in data["dispatch_evidence"]["problem"]
-        assert all(info["count"] == 0 for info in data["shards"].values())
-
-
-def test_given_a_batch_pr_that_conflicts_with_main_when_its_global_path_is_judged_then_the_plan_fails_closed(
-    tmp_path: Path, github: tuple[FakeGitHub, str]
-):
-    fake, api = github
-    queue = build_queue(tmp_path, batch={"deps.lock": "locked 2\n"}, main_moves={"deps.lock": "locked 3\n"})
-    _, body = captured_body("draft-763.json", queue)
-    serve(fake, queue, body)
-    green_runs(fake, _git(queue.repo, "rev-parse", "HEAD^{tree}"))
+    green_runs(fake, _git(queue.repo, "merge-tree", "--write-tree", queue.queue_base, queue.batch_head))
 
     code, data, result = plan(queue.repo, api, "-R", GITHUB_REPO)
 
     assert code == 1
     assert data["mode"] == "failed"
-    assert data["dispatch_evidence"]["accepted"] is False
-    assert "conflict" in data["dispatch_evidence"]["problem"]
+    assert [item["changed_path"] for item in data["global_impact"]] == ["deps.lock"]
+    assert "dispatch_evidence" not in data
+    assert all(info["count"] == 0 for info in data["shards"].values())
     assert fake.run_paths() == []
 
 
@@ -512,8 +473,6 @@ def test_given_no_merge_queue_candidate_when_planned_then_the_plan_is_the_head_p
     assert "merge_queue" not in data
     assert code == plain.returncode
     expected = json.loads(out.read_text(encoding="utf-8"))
-    expected.pop("dispatch_evidence", None)
-    data.pop("dispatch_evidence", None)
     assert data == expected
     if event == "pull_request":
         assert [item["changed_path"] for item in data["global_impact"]] == ["pytest_plugin.py"]
