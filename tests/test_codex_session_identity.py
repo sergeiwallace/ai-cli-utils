@@ -316,7 +316,6 @@ def test_given_bare_exec_launch_of_ai_cx_when_it_hands_off_then_the_row_records_
     with (
         patch("ai_cli.compact_transport.resolve", return_value=no_pty),
         patch("ai_cli.main.shutil.which", return_value="/usr/bin/codex"),
-        patch("ai_cli.main._name_new_codex_session"),
     ):
         _launch_in(monkeypatch, tmp_path, engine="cx")
 
@@ -350,7 +349,6 @@ def test_given_bare_exec_launch_of_ai_cx_when_it_hands_off_then_the_row_binds_th
     with (
         patch("ai_cli.compact_transport.resolve", return_value=no_pty),
         patch("ai_cli.main.shutil.which", return_value="/usr/bin/codex"),
-        patch("ai_cli.main._name_new_codex_session"),
         patch("ai_cli.codex_session.exclusive_process_flags", return_value=own_flags),
     ):
         _launch_in(monkeypatch, tmp_path, engine="cx")

@@ -10,6 +10,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import uuid as uuid_module
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
@@ -28,6 +29,7 @@ import portalocker
 from . import agy_session as _agy_session
 from . import background_attach as _background_attach
 from . import chief_of_staff as _chief_of_staff
+from . import codex_session as _codex_session
 from . import compact_transport as _compact_transport
 from . import config as _config
 from . import direnv_setup as _direnv_setup
@@ -459,7 +461,11 @@ def _refresh_claude_plugins() -> None:
 
 
 def _pty_handoff(
-    session: str, *, launch_log: str = "", diagnostic_path: str = ""
+    session: str,
+    *,
+    launch_log: str = "",
+    diagnostic_path: str = "",
+    on_start: Callable[[int], None] | None = None,
 ) -> Callable[[str, list[str]], NoReturn]:
     """A handoff that runs the agent on a launcher-owned pty instead of exec'ing it (AI-CLI-0nvi).
 
@@ -472,7 +478,16 @@ def _pty_handoff(
         from . import pty_host
 
         try:
-            sys.exit(pty_host.host(file, args, session=session, launch_log=launch_log, diagnostic_path=diagnostic_path))
+            sys.exit(
+                pty_host.host(
+                    file,
+                    args,
+                    session=session,
+                    launch_log=launch_log,
+                    diagnostic_path=diagnostic_path,
+                    on_start=on_start,
+                )
+            )
         except FileNotFoundError:
             raise
         except OSError as exc:
@@ -480,6 +495,42 @@ def _pty_handoff(
             sys.exit(1)
 
     return handoff
+
+
+def _bare_agent_handoff(
+    session_id: str, *, on_pty: bool, launch_log: str, diagnostic_path: str
+) -> Callable[[str, list[str]], NoReturn]:
+    """The bare launch's handoff, recording the agent it starts on the session's row.
+
+    On the pty the agent is the pty host's child, recorded on a background thread once it
+    is spawned, so waiting for its exec never delays the terminal relay. On a POSIX
+    exec the exec (and direnv's own exec) keeps this pid and its start time for the agent,
+    so this process is recorded inside the handoff, once the row's generation has begun,
+    and from the argv about to run: its own command line is still the launcher's and
+    cannot change while the call blocks. Windows has no exec (``execvp`` starts a new
+    process), so nothing is recorded there. A failure to record never stops the launch.
+    """
+    from . import session_run_state as _run_state
+
+    def record(pid: int, cmdline: list[str] | None = None) -> None:
+        with contextlib.suppress(Exception):
+            _run_state.record_agent(session_id, pid, cmdline=cmdline)
+
+    def record_in_background(pid: int) -> None:
+        threading.Thread(target=record, args=(pid,), daemon=True).start()
+
+    if on_pty:
+        return _pty_handoff(
+            session_id, launch_log=launch_log, diagnostic_path=diagnostic_path, on_start=record_in_background
+        )
+    if sys.platform == "win32":
+        return _exec_handoff
+
+    def record_then_exec(file: str, args: list[str]) -> NoReturn:
+        record(os.getpid(), list(args))
+        _exec_handoff(file, args)
+
+    return record_then_exec
 
 
 def _exec_with_direnv(
@@ -1323,10 +1374,10 @@ def _bare_engine_command(
         # Codex does not offer a launch-time session-name option. Its resume
         # command scopes --last to the current working directory by default,
         # which is this session's isolated worktree.
-        command = ["codex"]
+        own = _codex_session.exclusive_process_flags()
         if resume:
-            command += ["resume", "--last"]
-        return [*command, *extra_args]
+            return ["codex", "resume", *own, "--last", *extra_args]
+        return ["codex", *own, *extra_args]
 
     effective_agy_cmd = agy_cmd if agy_cmd is not None else "agy"
     effective_sandbox = (sandbox_flag == "-s") if sandbox is None else sandbox
@@ -2507,6 +2558,24 @@ def _dispatch_internal(argv: list[str]) -> None:
         for variable, value in resolution.values.items():
             _out.raw(Untagged.INTERNAL_REPLY, f"{variable}={value}")
         sys.exit(0)
+    elif action == "record-agent-identity":
+        if len(argv) not in (3, 4) or not argv[2].isdigit():
+            _out.emit(
+                Tag.INTERNAL,
+                "usage",
+                "Usage: ai internal record-agent-identity <tmux_session> <pid> [generation]",
+                err=True,
+            )
+            sys.exit(1)
+        from . import session_run_state as _run_state
+
+        try:
+            refusal = _run_state.record_agent(argv[1], int(argv[2]), argv[3] if len(argv) == 4 and argv[3] else None)
+        except Exception as exc:
+            refusal = type(exc).__name__
+        if refusal:
+            _out.emit(Tag.INTERNAL, "session", f"{argv[1]}: agent identity not recorded: {refusal}", err=True)
+        sys.exit(1 if refusal else 0)
     elif action == "resolve-background-target":
         if len(argv) < 3:
             _out.emit(
@@ -7345,10 +7414,11 @@ def _do_session_launch(
             reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
             agy_print_bare = engine == "g" and _agy_session.is_print_mode([*shlex.split(agy_cmd)[1:], *extra_args])
             on_pty = compact_transport is not None and compact_transport.kind == "pty" and not agy_print_bare
-            handoff = (
-                _pty_handoff(session_id, launch_log=launch_log_path or "", diagnostic_path=agent_diagnostic_path)
-                if on_pty
-                else _exec_handoff
+            handoff = _bare_agent_handoff(
+                session_id,
+                on_pty=on_pty,
+                launch_log=launch_log_path or "",
+                diagnostic_path=agent_diagnostic_path,
             )
             _exec_with_direnv(
                 target_root,
