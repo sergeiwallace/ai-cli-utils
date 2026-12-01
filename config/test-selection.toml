@@ -206,6 +206,7 @@ reason = "runs every tracked shell suite, and they test these hooks and this scr
 name = "public-repo-hygiene"
 tests = ["tests/test_public_repo_hygiene.py"]
 paths = ["src/**", "tests/**", "docs/**", "scripts/**", "changelog.d/**", "README.md", "CONTRIBUTING.md", "LICENSE", "pyproject.toml", ".github/**"]
+platforms = ["linux"]
 reason = "scans every tracked file under these paths for private names and ids"
 
 [[scanners]]
@@ -224,6 +225,7 @@ reason = "reads the merge queue config and every workflow's job names"
 name = "cli-doc-examples"
 tests = ["tests/test_cli_docs.py"]
 paths = ["README.md", "docs/tools/*.md", "docs/guides/*.md"]
+platforms = ["linux"]
 reason = "resolves every ai command example in the hand-written docs"
 
 [[scanners]]
@@ -272,6 +274,7 @@ reason = "finds the restart plan by glob and checks its criteria"
 name = "wiki"
 tests = ["tests/test_wiki_build.py"]
 paths = ["docs/**/*.md", "README.md"]
+platforms = ["linux"]
 reason = "builds the wiki from the docs and checks every built link"
 
 [[scanners]]
