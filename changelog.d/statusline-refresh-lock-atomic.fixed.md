@@ -1,0 +1,1 @@
+- The statusline's background refreshes (quota, agy quota, cache-hit rate) now claim their lock with an exclusive create, so several renders that find a stale cache at the same moment start one refresh, not several.

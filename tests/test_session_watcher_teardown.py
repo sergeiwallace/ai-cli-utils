@@ -12,7 +12,8 @@ from pathlib import Path
 
 import psutil
 import pytest
-from conftest import TEST_BOOT_ID, tmux_runnable
+from conftest import TEST_BOOT_ID, TMUX_ISOLATION_PARENT, tmux_runnable
+from process_ownership import watch_tmux_directory
 from process_wait import scaled
 
 from ai_cli import session_lifecycle_script
@@ -130,7 +131,7 @@ def session_home(tmp_path, monkeypatch):
     (home / ".claude" / "projects" / "myproject" / "memory" / "MEMORY.md").write_text("# memory\n")
     project = tmp_path / "myproject"
     project.mkdir()
-    sock_dir = Path(tempfile.mkdtemp(prefix="watchers-"))
+    sock_dir = Path(tempfile.mkdtemp(prefix="watchers-", dir=TMUX_ISOLATION_PARENT))
     socket = str(sock_dir / "tmux.sock")
     env = {key: value for key, value in os.environ.items() if not key.startswith(("DIRENV_", "XDG_", "TMUX"))}
     env.update(
@@ -177,12 +178,14 @@ def session_home(tmp_path, monkeypatch):
     def agent_launches():
         return launches.read_text().count("launched") if launches.exists() else 0
 
-    yield home, project, start, session_alive, tear_down, records, agent_launches
-    tear_down()
-    for entry in records():
-        if _still_running(entry):
-            os.kill(entry["pid"], 9)
-    shutil.rmtree(sock_dir, ignore_errors=True)
+    with watch_tmux_directory(sock_dir):
+        try:
+            yield home, project, start, session_alive, tear_down, records, agent_launches
+        finally:
+            tear_down()
+            for entry in records():
+                if _still_running(entry):
+                    os.kill(entry["pid"], 9)
 
 
 def test_given_session_on_private_server_when_it_ends_and_its_home_is_removed_then_no_watcher_survives(session_home):

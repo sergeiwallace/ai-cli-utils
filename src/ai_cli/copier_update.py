@@ -569,6 +569,27 @@ def _load_mirror_excludes(projects_dir: Path) -> dict[str, tuple[str, ...]]:
     return {source_repo: tuple(sorted(paths))}
 
 
+def _load_archived_repos(projects_dir: Path) -> frozenset[str]:
+    """Names of repositories the fleet manifest marks archived.
+
+    A stale copy of one can linger in the projects directory with no remote and no issue store,
+    so an update could neither be pushed nor reported. A missing manifest skips nothing quietly,
+    as a projects directory need not hold the canonical source repository.
+    """
+    path = projects_dir / get_canonical_source_repo() / "config" / "bd_fleet_prefixes.yaml"
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return frozenset()
+    except (OSError, UnicodeError, yaml.YAMLError):
+        _out.warning(Tag.COPIER, "update", f"Could not read {path}. Continuing without archived-repo exclusions.")
+        return frozenset()
+    rows = data.get("archived_repos") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return frozenset()
+    return frozenset(row["repo"] for row in rows if isinstance(row, dict) and isinstance(row.get("repo"), str))
+
+
 def _mirror_skip_note(paths: tuple[str, ...]) -> str:
     if not paths:
         return ""
@@ -720,7 +741,7 @@ def _template_diff(
                 current = _git_read(["-C", str(template_dir), "show", f"HEAD:{path}"])
             except UnicodeDecodeError:
                 continue
-            if previous is None and current is not None:
+            if current is not None:
                 if path.endswith(".jinja"):
                     rendered = _render_template_text(current, current_config, answers)
                     if rendered is not None:
@@ -811,7 +832,7 @@ def _template_diff(
             for path in paths & rendered_source_paths
             if (rendered_path := _rendered_template_path(path, subdirectory)) is not None
         },
-        {path: content for path, content in new_file_contents.items() if path not in previous_paths},
+        new_file_contents,
     )
 
 
@@ -1866,6 +1887,11 @@ def run_copier_update(
         return EX_CONFIG
 
     projects = _find_copier_projects(projects_dir)
+    archived = _load_archived_repos(projects_dir)
+    skipped = [p.name for p in projects if p.name in archived]
+    if skipped:
+        projects = [p for p in projects if p.name not in archived]
+        _out.emit(Tag.COPIER, "update", f"Skipping archived repo(s) the fleet manifest lists: {', '.join(skipped)}")
     if not projects:
         _out.emit(Tag.COPIER, "update", "No project-template-based projects found.")
         return 0

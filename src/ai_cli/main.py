@@ -4016,9 +4016,30 @@ def _create_marked_agy_once_session(
 
 def _do_attach(session_name: str) -> NoReturn:
     tmux_target = f"={session_name}" if session_name.startswith("g-") else session_name
-    check = subprocess.run(tmux_binary.argv("has-session", "-t", tmux_target), capture_output=True, check=False)
+    try:
+        argv = tmux_binary.argv("has-session", "-t", tmux_target)
+    except tmux_binary.TmuxBinaryMissing as exc:
+        _out.emit(Tag.ATTACH, "attach", str(exc), err=True)
+        sys.exit(1)
+    try:
+        check = subprocess.run(argv, capture_output=True, text=True, check=False)
+    except FileNotFoundError:
+        _out.emit(Tag.ATTACH, "attach", f"tmux executable not found: {argv[0]}", err=True)
+        sys.exit(1)
     if check.returncode != 0:
-        _out.emit(Tag.ATTACH, "attach", f"No tmux session named '{session_name}'", err=True)
+        stderr = getattr(check, "stderr", None)
+        if check.returncode == 1 and tmux_binary.is_session_absent_error(stderr):
+            _out.emit(Tag.ATTACH, "attach", f"No tmux session named '{session_name}'", err=True)
+            sys.exit(1)
+        detail = tmux_binary.stderr_text(stderr) or f"exit status {check.returncode}"
+        resolved = tmux_binary.which() or argv[0]
+        _out.emit(
+            Tag.ATTACH,
+            "attach",
+            f"tmux ({resolved}) failed while checking '{session_name}': {detail}. "
+            "If another tmux build started the running server, set [tmux] binary in config.toml.",
+            err=True,
+        )
         sys.exit(1)
     client = _g_session_client(session_name)
     if client == "agy":
@@ -4030,15 +4051,36 @@ def _do_attach(session_name: str) -> NoReturn:
 
 
 def _do_ls(show_all: bool) -> None:
-    res = subprocess.run(
-        tmux_binary.argv("list-sessions", "-F", "#{session_name} #{session_activity}"),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        argv = tmux_binary.argv("list-sessions", "-F", "#{session_name} #{session_activity}")
+    except tmux_binary.TmuxBinaryMissing as exc:
+        _out.emit(Tag.SESSIONS, "list", str(exc), err=True)
+        sys.exit(1)
+    try:
+        res = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        _out.emit(Tag.SESSIONS, "list", f"tmux executable not found: {argv[0]}", err=True)
+        sys.exit(1)
     if res.returncode != 0:
-        _out.emit(Tag.SESSIONS, "list", "No tmux sessions found (is tmux running?)", err=True)
-        sys.exit(0)
+        stderr = getattr(res, "stderr", None)
+        if res.returncode == 1 and tmux_binary.is_no_server_error(stderr):
+            _out.emit(Tag.SESSIONS, "list", "No tmux sessions found (is tmux running?)", err=True)
+            sys.exit(0)
+        detail = tmux_binary.stderr_text(stderr) or f"exit status {res.returncode}"
+        resolved = tmux_binary.which() or argv[0]
+        _out.emit(
+            Tag.SESSIONS,
+            "list",
+            f"tmux ({resolved}) failed: {detail}. "
+            "If another tmux build started the running server, set [tmux] binary in config.toml.",
+            err=True,
+        )
+        sys.exit(1)
 
     now = int(time.time())
     sessions = []
@@ -5116,6 +5158,37 @@ def _resolve_session_identity(
                 return name, title
         return target
 
+    def slot_held(slot: str) -> bool:
+        """Whether a live session, a worktree or a migration record already holds this index slot."""
+        from .session_migrate import recorded_migrations
+
+        prefixes = [naming_prefix]
+        if legacy_prefix and legacy_prefix.casefold() != naming_prefix.casefold():
+            prefixes.append(legacy_prefix)
+        repo_root = _config._find_project_dir(repo).resolve()
+        if not repo_root.is_dir():
+            with contextlib.suppress(RuntimeError):
+                if root := _session.detect_repo_root():
+                    repo_root = Path(root).resolve()
+        retired = {
+            old
+            for old, _, recorded_repo in recorded_migrations(_config.get_xdg_state_home())
+            if recorded_repo == repo_root
+        }
+        for prefix in prefixes:
+            prefix_slot = _session._slot_name(name, prefix)
+            title = f"{prefix.lower()}-{prefix_slot}"
+            if title in retired or (repo_root / ".worktrees" / title).is_dir():
+                return True
+            try:
+                if use_tmux and _session._resolve_explicit_tmux_slot(engine, prefix, prefix_slot):
+                    return True
+                if not use_tmux and _session._resolve_explicit_bare_slot(engine, prefix, prefix_slot):
+                    return True
+            except _session.SessionSlotAmbiguityError:
+                return True
+        return False
+
     try:
         flag = naming.label_flag
     except click.UsageError as exc:
@@ -5147,8 +5220,13 @@ def _resolve_session_identity(
     if registry is None:
         if naming.custom:
             _naming_exit(reporter, f"--name cannot be honoured: {discovery.reason}", 1)
-        reporter.warning("session", discovery.reason)
-        return index_names()
+        _naming_exit(
+            reporter,
+            f"{discovery.reason}. A new session takes a first name, never an index, and there is no name list "
+            "to pick from: update that repository's checkout, then retry. "
+            "-I/--no-session-names keeps an index for one launch.",
+            1,
+        )
     if not dry_run:
         name_commands.publish_pending(registry)
 
@@ -5158,6 +5236,14 @@ def _resolve_session_identity(
         read_phase.outcome(f"name registry read, {len(name_set)} names")
     positional = session_title.classify_positional(clean, name_set)
     if positional.kind == "slot" and not naming.custom:
+        if not is_remote and not slot_held(clean):
+            _naming_exit(
+                reporter,
+                f"no session holds index {clean}, and a new session takes a first name, never an index. "
+                f"Run `ai {engine}` for a picked first name or `ai {engine} --name NAME` for one you choose; "
+                f"-I/--no-session-names keeps an index for one launch.",
+                2,
+            )
         return index_names()
     if positional.kind == "title" and not naming.custom:
         return _reattach_title(
@@ -10978,9 +11064,12 @@ def _print_retirement(result) -> None:
     verb = "would retire" if result.dry_run else "retired"
     _out.emit(Tag.RETIRE, "retire", f"{result.name}: {verb} {result.worktree}")
     checked_out = result.branch or "detached HEAD"
-    _out.emit(
-        Tag.RETIRE, "retire", f"  checkout: {result.worktree} ({checked_out} at {result.head}) -- git worktree remove"
+    removal = (
+        "git worktree remove --force --force (interrupted checkout: locked `initializing`, only HEAD's bytes on disk)"
+        if result.dead_checkout
+        else "git worktree remove"
     )
+    _out.emit(Tag.RETIRE, "retire", f"  checkout: {result.worktree} ({checked_out} at {result.head}) -- {removal}")
     for anchor in result.anchors:
         state = "already in place" if anchor.exists else "write"
         _out.emit(
@@ -11030,7 +11119,10 @@ def cmd_retire_session(name, repo, dry_run, yes):
     heartbeat), while the checkout has uncommitted or untracked work, or while
     its checked-out commit is in neither its upstream nor ``origin/main``. The
     branch tips are anchored under ``refs/preserved/retire-session/`` and the
-    branches kept; the Claude Code project directory is left in place.
+    branches kept; the Claude Code project directory is left in place. A locked
+    checkout is removed only when it proves to be an interrupted, never-started
+    ``git worktree add`` (locked ``initializing``, quiet, unused, and holding only
+    HEAD's bytes or cut-off prefixes of them).
     """
     from .session_adopt import AdoptionError
     from .session_retire import retire_session

@@ -1,0 +1,151 @@
+"""Tree-wide invariants of the test-selection config, checked over this repository's own tree.
+
+The planner runs in process, through its command-line entry point, with every tracked path at
+``HEAD`` planned as if it had changed. No subprocess runs beyond the planner's own git reads.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from scripts import select_tests
+
+REPO = Path(__file__).resolve().parents[1]
+CONFIG = REPO / select_tests.DEFAULT_CONFIG
+PLAN_JOB_BOUND_SECONDS = 10.0
+OTHER_RUNNER_BOUND_SECONDS = 20.0
+TIME_BOUND_SECONDS = PLAN_JOB_BOUND_SECONDS if sys.platform.startswith("linux") else OTHER_RUNNER_BOUND_SECONDS
+ENUMERATING_METHODS = {"rglob", "glob", "iglob", "walk", "iterdir"}
+
+
+@pytest.fixture(scope="module")
+def whole_tree_plan(tmp_path_factory: pytest.TempPathFactory) -> tuple[int, dict, float]:
+    out = tmp_path_factory.mktemp("select-plan") / "plan.json"
+    started = time.perf_counter()
+    code = select_tests.main(["plan", "-a", "-r", str(REPO), "-j", str(out)])
+    elapsed = time.perf_counter() - started
+    return code, json.loads(out.read_text(encoding="utf-8")), elapsed
+
+
+def _mentions_repository(node: ast.AST, anchors: set[str]) -> bool:
+    for inner in ast.walk(node):
+        if isinstance(inner, ast.Name) and (inner.id in anchors or inner.id == "__file__"):
+            return True
+        if isinstance(inner, ast.Attribute) and inner.attr == "__file__":
+            return True
+    return False
+
+
+def _repository_anchors(tree: ast.Module) -> set[str]:
+    """Names bound, directly or through other such names, to a path derived from ``__file__``.
+
+    Assignments, loop and ``with`` targets, parameter defaults, arguments passed to the
+    module's own functions, and functions whose body uses such a path all count.
+    """
+    binds: list[tuple[list[ast.expr], ast.AST]] = []
+    functions: dict[str, list[ast.arg]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            binds.append((node.targets, node.value))
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            binds.append(([node.target], node.value))
+        elif isinstance(node, ast.For | ast.comprehension):
+            binds.append(([node.target], node.iter))
+        elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+            binds.append(([node.optional_vars], node.context_expr))
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            binds.append(([ast.Name(node.name)], node))
+            positional = node.args.posonlyargs + node.args.args
+            defaulted = positional[len(positional) - len(node.args.defaults) :]
+            for arg, default in zip(defaulted, node.args.defaults, strict=True):
+                binds.append(([ast.Name(arg.arg)], default))
+            functions[node.name] = positional
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in functions:
+            for arg, value in zip(functions[node.func.id], node.args, strict=False):
+                binds.append(([ast.Name(arg.arg)], value))
+    anchors: set[str] = set()
+    grew = True
+    while grew:
+        grew = False
+        for targets, value in binds:
+            if not _mentions_repository(value, anchors):
+                continue
+            for target in targets:
+                for name in ast.walk(target):
+                    if isinstance(name, ast.Name) and name.id not in anchors:
+                        anchors.add(name.id)
+                        grew = True
+    return anchors
+
+
+def _enumerates_the_repository(tree: ast.Module) -> list[int]:
+    """Lines where the module lists a directory rooted at its own location, or runs ``git ls-files`` there."""
+    anchors = _repository_anchors(tree)
+    lines = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Attribute) and node.func.attr in ENUMERATING_METHODS:
+            receiver: ast.AST = node.func.value
+            if isinstance(receiver, ast.Name) and receiver.id == "os" and node.args:
+                receiver = node.args[0]
+            if _mentions_repository(receiver, anchors):
+                lines.append(node.lineno)
+        constants = {c.value for c in ast.walk(node) if isinstance(c, ast.Constant)}
+        if "ls-files" in constants and _mentions_repository(node, anchors):
+            lines.append(node.lineno)
+    return sorted(set(lines))
+
+
+def _tracked_test_files() -> list[str]:
+    listing = subprocess.run(
+        ["git", "-C", str(REPO), "ls-files", "-z", "tests"], capture_output=True, check=True
+    ).stdout.decode()
+    config = select_tests.load_config(CONFIG, select_tests.DEFAULT_CONFIG)
+    return [path for path in listing.split("\0") if path and select_tests.first_match(path, config.test_globs)]
+
+
+def test_given_every_tracked_path_when_planned_as_changed_then_none_is_unmapped(whole_tree_plan):
+    code, plan, _ = whole_tree_plan
+
+    unmapped = [item["message"] for item in plan["unmapped"]]
+    assert unmapped == [], "\n".join(unmapped)
+    assert code == 0
+    tracked = subprocess.run(["git", "-C", str(REPO), "ls-files", "-z"], capture_output=True, check=True).stdout
+    assert len(plan["changed"]) == len([p for p in tracked.decode().split("\0") if p])
+
+
+def test_given_every_test_that_walks_a_directory_when_inventoried_then_each_has_a_scanner_row():
+    config = select_tests.load_config(CONFIG, select_tests.DEFAULT_CONFIG)
+    rows = [row.tests for row in config.scanners]
+    enumerating = {}
+    for path in _tracked_test_files():
+        lines = _enumerates_the_repository(ast.parse((REPO / path).read_text(encoding="utf-8")))
+        if lines:
+            enumerating[path] = lines
+
+    missing = [
+        f"{path} (lines {', '.join(map(str, lines))}) has no [[scanners]] row in {select_tests.DEFAULT_CONFIG}"
+        for path, lines in sorted(enumerating.items())
+        if not any(select_tests.first_match(path, tests) for tests in rows)
+    ]
+    assert len(enumerating) >= 10, f"the inventory found only {sorted(enumerating)}"
+    assert missing == [], "\n".join(missing)
+
+
+def test_given_the_whole_tree_when_planned_then_it_finishes_within_the_time_bound(whole_tree_plan):
+    _, plan, elapsed = whole_tree_plan
+
+    assert plan["changed"]
+    assert elapsed < TIME_BOUND_SECONDS, (
+        f"planning all {len(plan['changed'])} tracked paths took {elapsed:.2f} s, "
+        f"over the {TIME_BOUND_SECONDS:.0f} s bound"
+    )

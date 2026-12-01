@@ -347,13 +347,33 @@ def test_given_a_free_positional_name_with_no_close_title_when_launched_then_the
     assert "--name dora" in output
 
 
-def test_given_an_all_digits_positional_when_launched_then_it_is_an_index_slot_as_before(fleet):
+def test_given_an_all_digits_positional_that_no_session_holds_when_launched_then_no_index_title_is_minted(fleet):
+    before = fleet.tip()
+
+    code, output = refused("3")
+
+    assert code == 2
+    assert "first name" in output
+    assert "ai c --name" in output
+    assert fleet.tip() == before
+
+
+def test_given_an_all_digits_positional_that_a_live_session_holds_when_launched_then_it_resumes_that_index_slot(fleet):
+    LIVE_TMUX.append(f"c-{STEM}-3")
     before = fleet.tip()
 
     (session_id, title), _ = resolve("3")
 
     assert (session_id, title) == (f"c-{STEM}-3", f"{STEM}-3")
     assert fleet.tip() == before
+
+
+def test_given_an_all_digits_positional_and_the_no_session_names_flag_when_launched_then_the_index_is_still_honoured(
+    fleet,
+):
+    (session_id, title), _ = resolve("3", session_names=False)
+
+    assert (session_id, title) == (f"c-{STEM}-3", f"{STEM}-3")
 
 
 def test_given_a_drop_title_held_here_when_launched_again_then_it_reattaches(fleet):

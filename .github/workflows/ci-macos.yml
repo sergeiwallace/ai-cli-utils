@@ -16,6 +16,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * *"
 
 permissions:
   contents: read
@@ -28,19 +30,63 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The macOS suite runs as two shards in parallel, like Windows, and `test-macos`
-  # below is the one check that reports for both, so the required-check name did not
+  plan:
+    runs-on: ${{ github.run_attempt > 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_FALLBACK_RUNS_ON || '{}')[format('{0}-{1}-macos', github.run_id, github.run_attempt)] || 'ubuntu-latest' }}
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      shard_count: ${{ steps.plan.outputs.shard_count }}
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - name: Use a job-scoped home on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/dolt-root"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+          echo "DOLT_ROOT_PATH=$RUNNER_TEMP/dolt-root" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+      - if: runner.environment == 'github-hosted'
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          python-version: "3.14"
+      - name: Install uv on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        env:
+          UV_INSTALLER_GITHUB_BASE_URL: https://github.com
+          UV_INSTALL_DIR: ${{ runner.temp }}/uv-bin
+          UV_NO_MODIFY_PATH: "1"
+          UV_DISABLE_UPDATE: "1"
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh -o "$RUNNER_TEMP/uv-installer.sh"
+          sh "$RUNNER_TEMP/uv-installer.sh"
+          "$UV_INSTALL_DIR/uv" --version
+          echo "$UV_INSTALL_DIR" >> "$GITHUB_PATH"
+      - id: plan
+        name: Plan the test selection
+        run: uv run --no-project python scripts/select_tests.py plan -e "${{ github.event_name }}" -o macos -g "$GITHUB_OUTPUT" -j select-plan.json -m "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: select-plan
+          path: select-plan.json
+          if-no-files-found: ignore
+
+  # The macOS suite runs as up to three shards in parallel, like Windows, and `test-macos`
+  # below is the one check that reports for all of them, so the required-check name did not
   # change. Healthy single runs on main took 42 minutes by 2026-11-15 against the
   # 45-minute cap, and the session-name registry's real-Dolt cases pushed a pull
   # request run past it at 83% with no failing test.
   test-macos-shard:
-    name: test-macos (shard ${{ matrix.shard }}/2)
+    name: test-macos (shard ${{ matrix.shard }})
+    needs: plan
+    if: needs.plan.outputs.shard_count != '0'
     runs-on: ${{ github.run_attempt > 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_FALLBACK_RUNS_ON || '{}')[format('{0}-{1}-macos', github.run_id, github.run_attempt)] || 'macos-latest' }}
     strategy:
       # A failure in one shard should not cancel the other: both results are wanted.
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     # A REQUIRED CHECK as of AI-CLI-66mk, alongside `lint`, `test` and
     # `test-windows`. It used to carry `continue-on-error: true` because it was
     # expected to be red when first added (AI-CLI-3cai) and a job permitted to fail
@@ -121,14 +167,30 @@ jobs:
       # CI_TEST_WRAPPER is a command prefix a self-hosted runner may export, for
       # example to run the suite in its own network namespace. It is unset on
       # GitHub-hosted runners, where the expansion is empty.
-      - run: ${CI_TEST_WRAPPER:-} uv run pytest --tb=short -q -p pytest_ci_shard --ci-shard=${{ matrix.shard }}/2 --durations=15
+      - if: needs.plan.outputs.mode == 'selected'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: select-plan
+      - run: ${CI_TEST_WRAPPER:-} uv run pytest --tb=short -q ${SELECT_PLAN_ARGS:-} -p pytest_ci_shard --ci-shard=${{ matrix.shard }} --durations=15 --junitxml=junit.xml
+        env:
+          SELECT_PLAN_ARGS: ${{ needs.plan.outputs.mode == 'selected' && '-p pytest_select_plan --select-plan=select-plan.json' || '' }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: junit-macos-${{ strategy.job-index }}
+          path: junit.xml
+          if-no-files-found: ignore
+
 
   test-macos:
     if: always()
-    needs: test-macos-shard
+    needs: [plan, test-macos-shard]
     # Routed with the shards' OS key, so a re-routed run reports on the same
     # self-hosted runner after its shards instead of waiting for hosted Linux again.
     runs-on: ${{ github.run_attempt > 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_FALLBACK_RUNS_ON || '{}')[format('{0}-{1}-macos', github.run_id, github.run_attempt)] || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Use a job-scoped home on a self-hosted runner
         if: runner.environment == 'self-hosted'
@@ -136,5 +198,44 @@ jobs:
           mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/dolt-root"
           echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
           echo "DOLT_ROOT_PATH=$RUNNER_TEMP/dolt-root" >> "$GITHUB_ENV"
-      - name: Every macOS shard passed
-        run: test "${{ needs.test-macos-shard.result }}" = "success"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - if: runner.environment == 'github-hosted'
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          python-version: "3.14"
+      - name: Install uv on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        env:
+          UV_INSTALLER_GITHUB_BASE_URL: https://github.com
+          UV_INSTALL_DIR: ${{ runner.temp }}/uv-bin
+          UV_NO_MODIFY_PATH: "1"
+          UV_DISABLE_UPDATE: "1"
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh -o "$RUNNER_TEMP/uv-installer.sh"
+          sh "$RUNNER_TEMP/uv-installer.sh"
+          "$UV_INSTALL_DIR/uv" --version
+          echo "$UV_INSTALL_DIR" >> "$GITHUB_PATH"
+      - continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: select-plan
+      - name: Judge the plan and the shards
+        run: uv run --no-project python scripts/select_tests.py verdict -p "${{ needs.plan.result }}" -m "${{ needs.plan.outputs.mode }}" -n "${{ needs.plan.outputs.shard_count }}" -s "${{ needs.test-macos-shard.result }}" -o macos -j select-plan.json -S "$GITHUB_STEP_SUMMARY"
+      - if: failure() && github.event_name != 'pull_request'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: junit-macos-*
+          path: junit
+      - name: Classify the failures against the merged change
+        if: failure() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last_green=""
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            last_green=$(gh run list --workflow "${{ github.workflow }}" --branch main --status success --limit 1 --json headSha --jq '.[0].headSha' || true)
+          fi
+          uv run --no-project python scripts/select_tests.py miss-report -x junit/*/junit.xml -e "${{ github.event_name }}" ${last_green:+-g "$last_green"} -m "$GITHUB_STEP_SUMMARY"

@@ -12,6 +12,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -48,6 +49,7 @@ def scratch(tmp_path: Path) -> dict[str, Path]:
     (repo / "scripts").mkdir(parents=True)
     shutil.copy(SCRIPT, repo / "scripts" / "run_local_ci.py")
     shutil.copytree(REPO / ".github" / "workflows", repo / ".github" / "workflows")
+    shutil.copytree(REPO / "config", repo / "config")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for tool in ("git", "bash"):
@@ -80,17 +82,23 @@ def _head(repo: Path) -> str:
 
 
 def test_given_a_sharded_check_when_dry_run_then_it_prints_the_sync_and_one_test_command_per_shard() -> None:
-    shards = yaml.safe_load((REPO / ".github" / "workflows" / "ci-windows.yml").read_text(encoding="utf-8"))["jobs"][
+    matrix = yaml.safe_load((REPO / ".github" / "workflows" / "ci-windows.yml").read_text(encoding="utf-8"))["jobs"][
         "test-windows-shard"
     ]["strategy"]["matrix"]["shard"]
+    layout = tomllib.loads((REPO / "config" / "test-selection.toml").read_text(encoding="utf-8"))["shards"]["windows"]
+    count = layout["max_shards"]
+
     result = _run("-n", "test-windows")
     lines = result.stdout.splitlines()
 
+    assert matrix == "${{ fromJSON(needs.plan.outputs.shards) }}"
+    assert count == 12
     assert result.returncode == 0, result.stderr
     assert lines[0].startswith("uv sync --locked")
     assert [line for line in lines if "pytest" in line] == [
-        f"uv run --python 3.14 pytest --tb=short -p pytest_ci_shard --ci-shard={shard}/{len(shards)} --durations=15"
-        for shard in shards
+        "uv run --python 3.14 pytest --tb=short ${SELECT_PLAN_ARGS:-} -p pytest_ci_shard "
+        f"--ci-shard={shard}/{count} --durations=15 --junitxml=junit.xml"
+        for shard in range(1, count + 1)
     ]
 
 
