@@ -18,9 +18,37 @@ command and never call the publisher. Windows is skipped because the publisher's
 Unix socket. Any further narrowing (which hosts the publisher accepts) is the publisher's
 decision, reported back as a refusal.
 
+## Where it hooks in
+
+The code is `src/ai_cli/codex_publisher.py`, called from two places in a supervised launch:
+
+- The launch trampoline, `python -m ai_cli.codex_session launch`, which reserves the slot
+  record and then execs Codex, calls `attach` just before that exec. `attach` runs begin,
+  starts the app-server as the trampoline's own child, runs running, and returns the TUI's
+  attach arguments, which replace `--no-daemon` in the exec'd command.
+- The session script's `_run_codex` starts `ai internal codex-publisher monitor` in the
+  background just before the launch, as the script's own child. The trampoline hands it the
+  record and engine through a per-launch file. After the launch returns, the script sends the
+  monitor SIGTERM and waits for it.
+
+The session script passes the trampoline `AI_CLI_CODEX_PUBLISHER=<wrapper pid>:<launch id>`.
+The trampoline removes it from its environment before anything else runs, so Codex never sees
+it. With no `[codex.publisher] command`, `attach` and the monitor both return at once, call
+nothing and write nothing. The TUI's argv and environment are then the same as a launch with
+no handoff at all.
+
+The engine is the trampoline's child for a reason. Codex runs the slot's `SessionStart` hook
+inside the app-server, and the hook confirms the slot only when it carries the launch's record
+and token and descends from the launch's writer process (`docs/designs/codex-session-naming.md`).
+An app-server started by the session script would have neither, so every attached launch
+would leave its slot unconfirmed. The monitor is the script's child for the opposite reason:
+once the TUI exits the trampoline's pid is gone, and a finish must still come from a
+descendant of the wrapper.
+
 ## The contract
 
-Each phase runs `<command> <phase>` as a child of the session script. The child gets one UTF-8
+Each phase runs `<command> <phase>` as a descendant of the session script: begin, running and
+reconcile under the launch trampoline, enroll, refresh and finish under the monitor. The child gets one UTF-8
 JSON object on stdin, at most 16384 bytes encoded; a larger request is never sent. It starts
 in its own process group. When `timeout_ms` passes, the launcher kills that whole group and
 reaps the child. The child prints one JSON object on stdout with exactly these keys:
@@ -57,7 +85,7 @@ Requests, all with `schemaVersion` 1:
 | reconcile | `launcherRunGeneration`, `wrapperPid` |
 
 `launcherRunGeneration` is the supervisor's run generation (`AI_CLI_RUN_GENERATION`).
-`wrapperPid` is the pid of the session script's child body, the shell that starts the engine;
+`wrapperPid` is the pid of the session script's child body, the shell that runs the launch;
 every phase child and the engine descend from it. `tmuxSession` and `paneId` are empty outside
 tmux. `worktreeRoot` is the checkout's top level and `repoRoot` the main checkout (the parent
 of git's common directory); outside git both are the working directory.
@@ -65,21 +93,23 @@ of git's common directory); outside git both are the working directory.
 ## The sequence
 
 1. **begin.** On acceptance the response carries `recordId` and `socketPath`.
-2. **Engine.** The script starts `codex app-server --listen unix://<socketPath>` and waits up
-   to `timeout_ms` for the socket to accept a connection.
+2. **Engine.** The trampoline starts `codex -c <hook declaration> app-server --listen
+   unix://<socketPath>` as its own child, with the slot's launch record and token in its
+   environment, and waits up to `timeout_ms` for the socket to accept a connection.
 3. **running** proves the engine (`enginePid` is the app-server's pid). It does not need a
    thread: a fresh app-server has none until the TUI starts one.
-4. **TUI.** Codex starts as before (fresh, `resume <thread>` or `resume --last`), with
+4. **TUI.** The trampoline execs Codex as before (fresh or `resume <thread>`), with
    `<remote_flag> unix://<socketPath>` in place of `--no-daemon`.
-5. **enroll.** A background monitor ticks every `min(30, refresh_seconds)` seconds, where 30 s
+5. **enroll.** The background monitor, once the trampoline's handoff names the record, ticks every `min(30, refresh_seconds)` seconds, where 30 s
    is the session heartbeat's interval. It calls enroll on each tick until enroll is accepted.
    An exit-3 answer with status `pending` and reason `thread-not-loaded` means the TUI has not
    loaded its thread yet, so the monitor keeps ticking. When `enroll_window_seconds` passes
    first, the monitor calls finish and prints the notice.
 6. **refresh** every `refresh_seconds` once enrolled. Any refusal, exit 3 or exit 4 stops
    refreshing for the generation and calls finish.
-7. **finish** when the TUI exits: the script sends the monitor SIGTERM, the monitor calls
-   finish, and then the script stops the engine. If the session script dies, the monitor sees
+7. **finish** when the TUI exits: the script sends the monitor SIGTERM, and the monitor calls
+   finish and then stops the engine (SIGTERM, then SIGKILL after 5 seconds, only while the
+   pid still has the engine's start time). If the session script dies, the monitor sees
    it gone, stops the engine and prints the notice. It does not call finish: no caller is left
    that descends from the wrapper the record names, so the publisher's own stale-record cleanup
    removes the record.
@@ -110,12 +140,15 @@ a Codex without `--no-daemon`. So `ai exit-session` from inside such a session n
 session name passed.
 
 Per-generation state (the live record, whether begin is closed, whether the notice was shown)
-lives in `$XDG_STATE_HOME/ai-cli-utils/codex-publisher/`, one small file per generation, and
-files older than seven days are pruned when a new begin runs.
+lives in `$XDG_STATE_HOME/ai-cli-utils/codex-publisher/`, one small file per generation. The
+trampoline's handoff to the monitor is `launch-<launch id>.json` in the same directory, which
+the monitor removes once read. Files there older than seven days are pruned when a new begin
+runs.
 
 ## Configuration
 
-`[codex.publisher]` in `config.toml`, read on every call:
+`[codex.publisher]` in `config.toml`, read on every call. The config template names the
+table with no values; the keys are documented here:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -130,3 +163,5 @@ that launch, with one message naming the key, and the session still starts.
 
 `remote_flag` is configurable because the launcher has not confirmed the option against a
 Codex release; `codex app-server --listen unix://PATH` was measured on codex-cli 0.169.0.
+The `-c <hook declaration>` the launcher puts before `app-server` has not been measured against
+a real Codex, nor has a hook declared there firing for a thread an attached TUI starts.
