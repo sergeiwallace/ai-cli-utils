@@ -1,0 +1,1 @@
+- Stop `ai c` run from a tmux pane whose session has no attached client from switching a client attached to a different session onto the new session. The launch now leaves the new session running detached, exits 0 and prints the `tmux attach` command for it.
