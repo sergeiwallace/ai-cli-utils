@@ -7,6 +7,7 @@ an aggregator that always runs and judges both. ``push``, ``schedule`` and
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -100,3 +101,14 @@ def test_given_each_ci_workflow_when_parsed_then_coverage_uploads_only_in_full_m
                     assert "--cov" not in step.get("run", ""), f"{name}:{job_name} measures coverage"
 
     assert uploads == [("ci.yml", "test-linux-shard", "needs.plan.outputs.mode == 'full'")]
+
+
+@pytest.mark.parametrize("name", [entry[0] for entry in REQUIRED])
+def test_given_each_ci_workflow_when_parsed_then_no_plan_run_script_expands_pull_request_text(name: str):
+    steps = workflow(name)["jobs"]["plan"]["steps"]
+    expansions = [expr for step in steps for expr in re.findall(r"\$\{\{(.*?)\}\}", step.get("run", ""), re.DOTALL)]
+
+    assert expansions
+    for expr in expansions:
+        for name_part in ("github.event.pull_request.body", ".user.login", "head_ref"):
+            assert name_part not in expr, f"{name}: {expr!r} expands {name_part} inside a run script"
