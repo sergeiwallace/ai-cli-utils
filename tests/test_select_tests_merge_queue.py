@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -43,6 +44,9 @@ fixture_dirs = []
 [modes]
 full = ["push", "workflow_dispatch"]
 selected = ["pull_request"]
+
+[merge_queue]
+fetch_timeout_seconds = 3
 
 [shards.linux]
 files_per_shard = 100
@@ -260,18 +264,19 @@ def verdict(data: dict) -> dict:
     return {key: value for key, value in data.items() if key != "merge_queue"}
 
 
-@pytest.mark.parametrize(("name", "ahead_number"), [("draft-763.json", 754), ("draft-766.json", 745)])
-def test_given_a_captured_draft_whose_pr_ahead_changes_the_root_plugin_when_planned_then_the_union_refuses_it_naming_that_pr(
-    tmp_path: Path, github: tuple[FakeGitHub, str], name: str, ahead_number: int
+def ahead_span(queue: Queue) -> str:
+    return f"the pull requests queued ahead ({queue.queue_base[:12]}..{queue.checking_base[:12]})"
+
+
+@pytest.mark.parametrize("name", ["draft-763.json", "draft-766.json"])
+def test_given_a_captured_draft_whose_pr_ahead_changes_the_root_plugin_when_planned_then_the_ahead_span_plan_names_it(
+    tmp_path: Path, github: tuple[FakeGitHub, str], name: str
 ):
     fake, api = github
     queue = build_queue(tmp_path, ahead=AHEAD_PLUGIN)
     number, body = captured_body(name, queue)
     records(fake, queue, batch=number)
-    fake.commit_pulls[queue.ahead_head] = [
-        {"number": ahead_number, "head": {"ref": "feature-ahead"}},
-        {"number": 999, "head": {"ref": "mergify/merge-queue/0123456789"}},
-    ]
+    fake.commit_pulls[queue.ahead_head] = [{"number": 754, "head": {"ref": "feature-ahead"}}]
     expected_code, expected = ordinary(queue, api)
 
     code, data, result = plan(queue, api, body)
@@ -282,14 +287,11 @@ def test_given_a_captured_draft_whose_pr_ahead_changes_the_root_plugin_when_plan
     assert [item["changed_path"] for item in data["global_impact"]] == ["pytest_plugin.py"]
     assert data["merge_queue"]["pull_requests"] == [number]
     assert data["merge_queue"]["refusals"] == [
-        {
-            "path": "pytest_plugin.py",
-            "carried_by": [ahead_number],
-            "message": f"pytest_plugin.py: carried by #{ahead_number}, queued ahead",
-        }
+        {"path": "pytest_plugin.py", "carried_by": [], "message": f"pytest_plugin.py: carried by {ahead_span(queue)}"}
     ]
-    assert f"pytest_plugin.py: carried by #{ahead_number}, queued ahead" in result.stdout
+    assert f"pytest_plugin.py: carried by {ahead_span(queue)}" in result.stdout
     assert "never change this verdict" in result.stdout
+    assert not any("/commits/" in path for path in fake.queries)
 
 
 def test_given_queued_prs_listed_in_queue_order_when_the_union_is_refused_then_each_refusal_names_its_own_plan(
@@ -370,7 +372,7 @@ def test_given_unreadable_queued_records_when_the_union_is_refused_then_the_carr
     tmp_path: Path, github: tuple[FakeGitHub, str]
 ):
     fake, api = github
-    queue = build_queue(tmp_path, ahead=AHEAD_PLUGIN)
+    queue = build_queue(tmp_path, batch={"deps.lock": "locked 2\n", **BATCH_CHANGES})
     _, body = captured_body("draft-763.json", queue)
     expected_code, expected = ordinary(queue, api)
 
@@ -379,7 +381,7 @@ def test_given_unreadable_queued_records_when_the_union_is_refused_then_the_carr
     assert code == expected_code == 1
     assert verdict(data) == expected
     assert data["merge_queue"]["refusals"] == [
-        {"path": "pytest_plugin.py", "carried_by": [], "message": "pytest_plugin.py: carrier unavailable"}
+        {"path": "deps.lock", "carried_by": [], "message": "deps.lock: carrier unavailable"}
     ]
 
 
@@ -539,3 +541,80 @@ def test_given_a_global_impact_candidate_with_green_dispatched_runs_of_every_tre
     assert "dispatch_evidence" not in data
     assert all(info["count"] == 0 for info in data["shards"].values())
     assert [path for path in fake.queries if path.endswith("/runs")] == []
+
+
+def test_given_a_listed_pr_whose_base_moved_past_its_fork_point_when_planned_then_its_own_plan_starts_at_the_merge_base(
+    tmp_path: Path, github: tuple[FakeGitHub, str]
+):
+    fake, api = github
+    queue = build_queue(
+        tmp_path, ahead=AHEAD_PLUGIN, main_moves={"pytest_plugin.py": "def pytest_configure(config):\n    return 1\n"}
+    )
+    _, body = captured_body("draft-763.json", queue)
+    records(fake, queue)
+    fake.pulls[761]["base"]["sha"] = queue.queue_base
+
+    code, data, result = plan(queue, api, body)
+
+    assert code == 1
+    assert {item["path"]: item["message"] for item in data["merge_queue"]["refusals"]} == {
+        "pytest_plugin.py": f"pytest_plugin.py: carried by {ahead_span(queue)}"
+    }
+
+
+def hanging_origin(queue: Queue) -> None:
+    _git(queue.repo, "config", "protocol.ext.allow", "always")
+    _git(queue.repo, "remote", "add", "origin", "ext::sh -c sleep% 60")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the hanging remote is a POSIX shell command")
+def test_given_a_commit_fetch_that_hangs_when_diagnostics_run_then_it_stops_at_the_configured_timeout(
+    tmp_path: Path, github: tuple[FakeGitHub, str]
+):
+    fake, api = github
+    queue = build_queue(tmp_path, batch={"deps.lock": "locked 2\n", **BATCH_CHANGES})
+    _, body = captured_body("draft-763.json", queue)
+    records(fake, queue)
+    fake.pulls[761]["head"]["sha"] = "b" * 40
+    hanging_origin(queue)
+    started = time.monotonic()
+
+    code, data, result = plan(queue, api, body)
+
+    assert time.monotonic() - started < 30
+    assert code == 1
+    assert data["merge_queue"]["refusals"] == [
+        {"path": "deps.lock", "carried_by": [], "message": "deps.lock: carrier unavailable"}
+    ]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the hanging remote is a POSIX shell command")
+def test_given_slow_diagnostics_when_planned_then_the_github_output_is_written_before_they_finish(
+    tmp_path: Path, github: tuple[FakeGitHub, str]
+):
+    fake, api = github
+    queue = build_queue(tmp_path, batch={"deps.lock": "locked 2\n", **BATCH_CHANGES})
+    _, body = captured_body("draft-763.json", queue)
+    records(fake, queue)
+    fake.pulls[761]["head"]["sha"] = "b" * 40
+    hanging_origin(queue)
+    body_file = tmp_path / "pr-body.md"
+    body_file.write_text(body, encoding="utf-8")
+    output = tmp_path / "github-output.txt"
+    env = {k: v for k, v in os.environ.items() if k not in {"GITHUB_TOKEN", "GITHUB_API_URL"}}
+    env.update(GITHUB_API_URL=api, GITHUB_TOKEN="test-token")
+    args = ["-R", GITHUB_REPO, "-H", QUEUE_REF, "-A", "mergify[bot]", "-P", GITHUB_REPO, "-F", str(body_file)]
+    command = [sys.executable, str(SCRIPT), "plan", "-r", str(queue.repo), "-o", "linux", "-g", str(output), *args]
+    proc = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    try:
+        deadline = time.monotonic() + 20
+        while not (output.exists() and output.read_text(encoding="utf-8")) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        running = proc.poll() is None
+        written = output.read_text(encoding="utf-8") if output.exists() else ""
+    finally:
+        proc.wait(timeout=60)
+
+    assert "mode=failed" in written
+    assert running
+    assert proc.returncode == 1
