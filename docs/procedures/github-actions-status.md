@@ -106,6 +106,31 @@ The tree is compared, not the commit, because the commit under test is a fresh m
 can run on. An API error, a missing or red run, a run of another event or a run of another tree
 leaves the plan failed, and the summary names the problem.
 
+### A merge-queue candidate
+
+A candidate is a `pull_request` run whose head branch starts with `mergify/merge-queue/`. Its code
+is `main`, then every pull request queued ahead, then the one under test. Its verdict is the
+ordinary plan of that whole diff: every included pull request's paths select tests, and a
+global or unknown path fails it closed whichever pull request brought it (D-11 in
+`docs/plans/ai-cli-bzehj-selective-testing.md`).
+
+- When the candidate is refused, the summary adds diagnostics under "Merge-queue diagnostics,
+  which never change this verdict". Each names the pull request that carries a refusal, such as
+  "pytest_plugin.py: carried by #754, queued ahead". They never change the mode, the shard
+  count or the exit status.
+- Diagnostics are built only when the event's author is `mergify[bot]` and its head repository
+  is this repository. The plan step gets the body, the author and the head repository through
+  its `env:` block and writes the body to `$RUNNER_TEMP/pr-body.md`; no `run:` line expands pull
+  request text.
+- The planner reads only the fenced `yaml` block of the body's "Metadata for CI tooling" section,
+  plans each listed pull request's own diff from its REST record (`pull-requests: read`), and
+  traces a pull request ahead that the block does not list through the commits API. A read that
+  fails marks the carrier unavailable; malformed yaml means no diagnostics.
+
+A candidate refused for a pull request ahead is planned again once that pull request leaves the
+queue. If a pull request ahead adds a real red test and the candidate behind it reports first,
+Mergify dequeues the pull request behind it wrongly; queue it again with `mergify queue add`.
+
 ### When a full run on `main` fails
 
 Every shard uploads its JUnit XML. When a full run fails on `main`, the aggregator runs
@@ -381,7 +406,8 @@ than a fork, and has `lint`, `test`, `test-macos` and `test-windows` green on it
 then tests it on top of `main`, one pull request at a time, and squashes it once the same four
 checks are green on that candidate. Those are the four required checks above,
 so the queue and the branch rules agree. The candidate runs on the same workflows as any pull
-request, so the selective plan applies to it too.
+request, so the selective plan applies to it too (see
+[A merge-queue candidate](#a-merge-queue-candidate)).
 
 The queue checks one candidate at a time for now. With two in parallel, the second candidate also
 carries the first pull request's changes, so the test plan reads them as its own: one pull request
