@@ -161,6 +161,16 @@ def test_given_a_new_conftest_helper_when_planned_then_the_tests_naming_it_are_s
     ("old", "new", "expected"),
     [
         (
+            "@pytest.fixture(autouse=True)\ndef _quiet_updates",
+            "@pytest.fixture\ndef _quiet_updates",
+            "_quiet_updates, an autouse fixture",
+        ),
+        (
+            'def pytest_configure(config):\n    config.addinivalue_line("markers", engine.MARKER)\n',
+            "",
+            "pytest_configure, a pytest hook",
+        ),
+        (
             "        yield\n\n\n@pytest.fixture(autouse=True)\ndef _probe",
             "        yield None\n\n\n@pytest.fixture(autouse=True)\ndef _probe",
             "_quiet_updates, an autouse fixture",
