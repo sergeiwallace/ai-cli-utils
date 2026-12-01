@@ -718,6 +718,44 @@ def read_session_register_config(config: dict) -> dict | None:
     return {"command": command, "timeout_seconds": float(timeout)}
 
 
+CODEX_PUBLISHER_DEFAULTS: dict = {
+    "command": [],
+    "timeout_ms": 15000,
+    "refresh_seconds": 60,
+    "enroll_window_seconds": 600,
+    "remote_flag": "--remote",
+}
+CODEX_PUBLISHER_LIMITS = {"timeout_ms": 600_000, "refresh_seconds": 86_400, "enroll_window_seconds": 86_400}
+
+
+def read_codex_publisher_config(config: dict) -> dict:
+    """Validate ``[codex.publisher]`` read at call time; any invalid value raises ``ValueError``.
+
+    ``command`` is the publisher's argv (empty: off). ``remote_flag`` is the Codex TUI option
+    that attaches it to a running app-server; the launcher has not confirmed it against a
+    Codex release, so it is kept here where a machine can correct it.
+    """
+    codex = config.get("codex", {})
+    if not isinstance(codex, dict):
+        raise ValueError("codex must be a table")
+    section = codex.get("publisher", {})
+    if not isinstance(section, dict):
+        raise ValueError("codex.publisher must be a table")
+    result = CODEX_PUBLISHER_DEFAULTS | section
+    command = result["command"]
+    if not isinstance(command, list) or not all(isinstance(arg, str) and arg and "\0" not in arg for arg in command):
+        raise ValueError("invalid codex.publisher.command: use a list of non-empty strings")
+    for key, limit in CODEX_PUBLISHER_LIMITS.items():
+        value = result[key]
+        if type(value) is not int or not 0 < value <= limit:
+            raise ValueError(f"invalid codex.publisher.{key}: use a whole number from 1 to {limit}")
+    if not isinstance(result["remote_flag"], str) or not re.fullmatch(
+        r"--?[A-Za-z][A-Za-z0-9-]*", result["remote_flag"]
+    ):
+        raise ValueError("invalid codex.publisher.remote_flag: use one option name, such as --remote")
+    return result
+
+
 def read_relaunch_config(config: dict) -> dict:
     """Validate a fresh relaunch section; an invalid setting never enables the resolver."""
     section = config.get("relaunch", {})
@@ -864,6 +902,8 @@ DEFAULT_CONFIG = """## ai-cli-utils configuration
 ## Where a parked relaunch appends its one-line record (default: relaunch-hold.log in the
 ## launcher's state directory).
 # background_hold_log = "/path/to/log"
+
+[codex.publisher]
 
 [agy]
 ## Command used to launch Antigravity (`ai g`). Override if the binary is not on PATH.

@@ -2021,7 +2021,19 @@ with open(path, 'w') as f:
         elif [[ $# -gt 0 ]]; then
           export AI_CLI_CODEX_PROMPT_FILE="$prompt_file.codex"
         fi
+        # The optional notification publisher (docs/designs/codex-notification-publisher.md).
+        # The monitor is this shell's child, so its finish still descends from this shell after
+        # the TUI exits; the trampoline calls begin and running and hands it what it attached.
+        # With no [codex.publisher] command neither calls anything and the launch is unchanged.
+        local _cx_publisher_launch="$$-$RANDOM$RANDOM" _cx_monitor_pid=""
+        ai internal codex-publisher monitor "$tmux_session" "$$" "$_cx_publisher_launch" </dev/null >/dev/null &
+        _cx_monitor_pid=$!
+        export AI_CLI_CODEX_PUBLISHER="$$:$_cx_publisher_launch"
         run_agent {shlex.quote(sys.executable)} -m ai_cli.codex_session launch "$_ai_state_dir/sessions/$tmux_session.codex.json" "$PWD" "$tmux_session" "$first_run" {"paired-host-tmux" if is_remote else "local-tmux"}
+        unset AI_CLI_CODEX_PUBLISHER
+        # The monitor calls finish on TERM, bounded by the publisher timeout, then stops the engine.
+        kill -TERM "$_cx_monitor_pid" 2>/dev/null || true
+        while kill -0 "$_cx_monitor_pid" 2>/dev/null; do wait "$_cx_monitor_pid" 2>/dev/null; done
         if [[ -n "${{AI_CLI_CODEX_PROMPT_FILE:-}}" ]]; then rm -f "$AI_CLI_CODEX_PROMPT_FILE"; unset AI_CLI_CODEX_PROMPT_FILE; fi
         if [[ "${{agent_exit_code:-0}}" == 76 ]]; then exit 76; fi
       }}

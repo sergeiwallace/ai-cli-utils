@@ -219,6 +219,7 @@ def _environment(world, generation: str, tui_seconds: float, tmux: tuple[str, st
         "XDG_STATE_HOME": str(tmp / "state"),
         "CODEX_HOME": str(tmp / "codex-home"),
         "AI_CLI_RUN_GENERATION": generation,
+        "AI_SESSION_NAME": NAME,
         "FAKE_CODEX_LOG": str(tmp / "codex.log"),
         "FAKE_TUI_SECONDS": str(tui_seconds),
     }

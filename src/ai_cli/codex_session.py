@@ -686,6 +686,25 @@ def exclusive_process_flags(codex: str = "codex", cache_dir: Path | None = None)
     return flags
 
 
+def _publisher_attach(slot: str, config: str) -> list[str] | None:
+    """The TUI's app-server attach arguments when a notification publisher accepts this launch.
+
+    The session script hands the trampoline ``codex_publisher.PUBLISHER_ENV``; with none, or
+    with no ``[codex.publisher] command``, nothing is called and the launch is unchanged.
+    docs/designs/codex-notification-publisher.md.
+    """
+    from .codex_publisher import PUBLISHER_ENV, attach
+
+    launch = os.environ.pop(PUBLISHER_ENV, "")
+    if not launch:
+        return None
+    try:
+        return attach(launch, slot, os.environ.get(SESSION_NAME_ENV, "").strip() or slot, config)
+    except (OSError, ValueError) as exc:
+        output.warning(output.Tag.SESSION, "notify", f"Codex notifications are unavailable for this session: {exc}")
+        return None
+
+
 def _flags_cache_dir() -> Path:
     from .config import get_xdg_state_home
 
@@ -722,7 +741,7 @@ def main(argv: list[str] | None = None) -> int:
                 from .codex_control import start
 
                 start(Path(record))
-                own = exclusive_process_flags()
+                own = _publisher_attach(args[3], config) or exclusive_process_flags()
                 command = ["codex", "-c", config]
                 command.extend(["resume", *own, target] if target != "new" else own)
                 prompt = _take_prompt()
