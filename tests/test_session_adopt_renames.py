@@ -170,3 +170,19 @@ def test_given_a_held_hook_that_fails_when_adopting_then_it_prints_the_hook_comm
     assert "hook held" in err and "FAILED (exit 3)" in err
     assert f"{script} --old {OLD} --new {NEW}" in err
     assert "re-run the same migrate-session command" not in err
+
+
+def test_given_a_host_without_bd_when_adopting_then_the_beads_step_is_an_info_line_and_the_adoption_succeeds(
+    adoption, monkeypatch
+):
+    repo = adoption["repo"]
+    monkeypatch.setattr("ai_cli.session_migrate.BD_COMMAND", ("bd-not-installed-here",))
+
+    code, out, err = run_cli([*RETITLE, "-y"])
+
+    assert code == 0, out + err
+    assert f"beads store: {repo} (not read: bd-not-installed-here is not installed on this host" in out, out
+    assert f"bd update ID --assignee {NEW} --if-assignee {OLD}" in out
+    assert "FAILED" not in err and "beads" not in err
+    assert _assignees(adoption)["TST-1"] == OLD
+    assert (repo / ".worktrees" / f"{NEW}-agents" / "leaf-a").is_dir(), "the other parts still ran"

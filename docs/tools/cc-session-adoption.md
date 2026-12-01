@@ -472,6 +472,7 @@ command exits 1:
 
 | Left undone | Command printed |
 |---|---|
+| A host with no `bd` installed (an info line; the adoption still exits 0) | for each store, `bd list --assignee OLD --all`, then `bd update ID --assignee NEW --if-assignee OLD`, from a host that has `bd` |
 | A Beads store bd cannot read | `bd list --assignee OLD --all`, then `bd update ID --assignee NEW --if-assignee OLD` for each issue, in that store |
 | An issue still on OLD after the run | `bd update <id> --assignee NEW --if-assignee OLD`, in its store |
 | An agent worktree a live process works in, or one whose move failed | `git -C <repo> worktree move <old path> <new path>` and `git -C <repo> branch -m wt/OLD/<leaf> wt/NEW/<leaf>`, for once nothing works in it (the new container is created so the move can run) |

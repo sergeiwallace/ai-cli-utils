@@ -18,6 +18,7 @@ step the adoption leaves undone is a warning naming the exact command that finis
 
 from __future__ import annotations
 
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -43,6 +44,7 @@ class RenamePlan:
     agents: AgentPlan
     report: MigrationResult
     held_output: list[PlannedMove] = field(default_factory=list)
+    unread_stores: list[Path] = field(default_factory=list)
 
     @property
     def lines(self) -> list[str]:
@@ -87,7 +89,9 @@ def plan_renames(
     report = _m.MigrationResult(
         old=old, new=new, old_worktree=repo_root / ".worktrees" / old, new_worktree=dest_root, dry_run=dry_run
     )
-    beads = _m._plan_beads(old, new, _m._stores(projects, repo_root), state)
+    stores = _m._stores(projects, repo_root)
+    no_bd = bool(stores) and shutil.which(_m.BD_COMMAND[0]) is None
+    beads = [] if no_bd else _m._plan_beads(old, new, stores, state)
     agents = _agents.plan_agents(
         old,
         new,
@@ -99,13 +103,13 @@ def plan_renames(
         claude_home=claude_home,
     )
     main_pd = cc_project_dir(repo_root, claude_home)
-    plan = RenamePlan(repo_root, old, new, main_pd, beads, agents, report)
+    plan = RenamePlan(repo_root, old, new, main_pd, beads, agents, report, unread_stores=stores if no_bd else [])
     if dry_run:
         dirs: list[tuple[Path, Path | None]] = [(main_pd, None)]
         if source_project_dir != main_pd:
             dirs.append((source_project_dir, cc_project_dir(dest_root, claude_home)))
         plan.held_output = _m._plan_held_output(old, new, dirs)
-        _m._describe_beads(old, new, beads, report)
+        _describe_beads(plan)
         report.moves += [_m.PlannedMove(*line) for line in _agents.describe(agents)]
         report.moves += plan.held_output
         _remedies(plan)
@@ -134,7 +138,7 @@ def apply_renames(plan: RenamePlan, dest_project_dir: Path) -> None:
         except OSError as exc:
             report.warnings.append(f"held output {source} FAILED to rename: {exc}")
 
-    _m._describe_beads(plan.old, plan.new, plan.beads, report)
+    _describe_beads(plan)
     _m._apply_beads(plan.old, plan.new, plan.beads, report)
     _remedies(plan)
 
@@ -172,6 +176,27 @@ def _agent_commands(plan: RenamePlan) -> list[tuple[AgentEntry, list[list[str]]]
         if commands:
             found.append((entry, commands))
     return found
+
+
+def _describe_beads(plan: RenamePlan) -> None:
+    """Name each issue the run re-keys, or, on a host without ``bd``, each store it could not read.
+
+    No ``bd`` on this host means no Beads step here, an info line rather than a failure: each
+    store's line names the commands that finish it from a host that has ``bd``.
+    """
+    from . import session_migrate as _m
+
+    _m._describe_beads(plan.old, plan.new, plan.beads, plan.report)
+    for store in plan.unread_stores:
+        listing = _command_line(["bd", "list", "--assignee", plan.old, "--all"])
+        plan.report.moves.append(
+            _m.PlannedMove(
+                "beads store",
+                str(store),
+                f"`{listing}`, then `{_bd_update('ID', plan.old, plan.new)}` with each issue it lists as ID",
+                f"not read: {_m.BD_COMMAND[0]} is not installed on this host; to finish, run there",
+            )
+        )
 
 
 def _bd_update(issue: str, old: str, new: str) -> str:
