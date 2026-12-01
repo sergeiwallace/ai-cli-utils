@@ -18,9 +18,13 @@ pull request's paths. A deleted path is resolved against the base side.
 
 Each changed path is mapped to test files by static, one-hop evidence rules, each recording
 the rule, the changed path and the evidence (a file and line in a test, or a row of
-``config/test-selection.toml``). A path in ``[[full_triggers]]`` makes the plan ``full``. A
-path no rule maps and no ``[[no_test]]`` row declares makes the plan ``failed``: unknown
-impact is never run as everything and never skipped.
+``config/test-selection.toml``). A pull request plan never runs the whole suite. A path in a
+``[[full_triggers]]`` row that names ``tests`` selects those tests (``bounded-trigger``) as well
+as its own evidence. A path in a row without ``tests`` reaches every test, so the plan is
+``failed`` with a ``global-impact`` entry naming the explicit route: a full run dispatched by
+hand on the branch. A path no rule maps and no ``[[no_test]]`` row declares makes the plan
+``failed`` too: unknown impact is never run as everything and never skipped. Only a push,
+schedule or dispatch event plans ``full``.
 
 ``miss-report`` reads the JUnit XML of a failed full run on the default branch, re-plans the
 pushed commit's own diff (``TO^1..TO``, the squash-merged pull request) and classifies each
@@ -1256,7 +1260,7 @@ class Planner:
         return uses
 
     def conftest_trigger(self, path: str, status: str) -> Reason | None:
-        """D-4: a change to a name the root conftest imports or patches is a full trigger."""
+        """D-4: a change to a name the root conftest imports or patches reaches every test (D-10)."""
         used = self.conftest_uses().get(path) if status == "M" else None
         if not used:
             return None
@@ -1264,7 +1268,7 @@ class Planner:
             for name in stmt.names:
                 if name in used:
                     return Reason(
-                        "full-trigger",
+                        "global-impact",
                         path,
                         f"{self.config.conftest}:{used[name]}",
                         f"{self.config.conftest} uses {name}, changed ({span(low, high)})",
@@ -1311,7 +1315,7 @@ class Planner:
                     found.append(Reason(rule, path, evidence, row.reason, test))
         return found
 
-    def full_trigger(self, path: str, status: str, as_if_changed: bool) -> Reason | None:
+    def full_trigger(self, path: str, status: str, as_if_changed: bool) -> tuple[Row | None, Reason] | None:
         for row in self.config.full_triggers:
             pattern = first_match(path, row.paths)
             if pattern is None:
@@ -1320,8 +1324,26 @@ class Planner:
             tables = self.config.lint_only_tables.get(path)
             if tables and status == "M" and self.only_tables_changed(path, tables, as_if_changed):
                 return None
-            return Reason("full-trigger", path, evidence, row.reason)
+            return row, Reason("global-impact", path, evidence, row.reason)
         return None
+
+    def bounded_reasons(self, row: Row, trigger: Reason) -> list[Reason]:
+        found = [
+            Reason("bounded-trigger", trigger.changed_path, trigger.evidence, row.reason, test)
+            for test in self.head.test_files
+            if first_match(test, row.tests)
+        ]
+        if not found:
+            self.failures.append(
+                {
+                    "path": trigger.changed_path,
+                    "message": (
+                        f"{trigger.changed_path}: [[full_triggers]] row {row.name} in {self.config.path} names "
+                        f"tests ({', '.join(row.tests)}) that match no test file. Fix the row's tests."
+                    ),
+                }
+            )
+        return found
 
     def only_tables_changed(self, path: str, tables: tuple[str, ...], as_if_changed: bool) -> bool:
         if as_if_changed or self.base_tree is None:
@@ -1368,6 +1390,16 @@ def unmapped_message(path: str, config: str) -> str:
     )
 
 
+def global_impact_message(path: str, detail: str) -> str:
+    return (
+        f"{path}: this change reaches every test ({detail}), and a pull request never runs the whole "
+        "suite automatically. Split it into its own pull request, then run the full suite on that "
+        "branch by hand with workflow_dispatch (gh workflow run <workflow> -r <branch> for ci.yml, "
+        "ci-macos.yml and ci-windows.yml). A maintainer merges it once all three dispatched runs are "
+        "green on the pull request's head commit."
+    )
+
+
 def shard_plan(config: Config, count: int, full: bool) -> dict[str, dict]:
     result = {}
     for os_name, (per, cap) in sorted(config.shards.items()):
@@ -1402,6 +1434,7 @@ def build_plan(
         "head": head_sha,
         "test_file_count": 0,
         "full_reasons": [],
+        "global_impact": [],
         "changed": [],
         "selected": [],
         "unmapped": [],
@@ -1430,14 +1463,19 @@ def build_plan(
     head_tests = set(planner.head.test_files)
     selected: dict[str, list[Reason]] = {}
     for status, path in changes:
-        trigger = planner.full_trigger(path, status, all_tracked)
+        found = planner.full_trigger(path, status, all_tracked)
+        row, trigger = found if found is not None else (None, None)
         if trigger is None and not all_tracked:
             trigger = planner.conftest_trigger(path, status)
-        if trigger is not None:
-            plan["full_reasons"].append(trigger.as_json())
-            plan["changed"].append({"path": path, "status": status, "rules": ["full-trigger"], "selects": 0})
+        if trigger is not None and (row is None or not row.tests):
+            impact = trigger.as_json()
+            impact["message"] = global_impact_message(path, trigger.detail)
+            plan["global_impact"].append(impact)
+            plan["changed"].append({"path": path, "status": status, "rules": ["global-impact"], "selects": 0})
             continue
         reasons = planner.reasons(path, status, all_tracked)
+        if row is not None and trigger is not None:
+            reasons = planner.bounded_reasons(row, trigger) + reasons
         fallback = planner.lint_only(path, status) if not reasons else None
         if not reasons and fallback is None:
             fallback = planner.no_test(path)
@@ -1460,13 +1498,9 @@ def build_plan(
     plan["selected"] = [
         {"file": test, "reasons": [r.as_json() for r in reasons]} for test, reasons in sorted(selected.items())
     ]
-    if plan["unmapped"]:
+    if plan["unmapped"] or plan["global_impact"]:
         plan["mode"] = "failed"
-    elif plan["full_reasons"]:
-        plan["mode"] = "full"
-    full = plan["mode"] == "full"
-    count = plan["test_file_count"] if full else len(plan["selected"])
-    plan["shards"] = shard_plan(config, 0 if plan["mode"] == "failed" else count, full)
+    plan["shards"] = shard_plan(config, 0 if plan["mode"] == "failed" else len(plan["selected"]), False)
     return plan
 
 
@@ -1483,9 +1517,14 @@ def markdown(plan: dict) -> str:
     total = plan["test_file_count"]
     lines = [f"## Test selection: {plan['mode']}", ""]
     if plan["mode"] == "failed":
-        lines.append("The plan failed: these changed paths have no mapping.")
-        lines.append("")
-        lines += [f"- {cell(item['message'])}" for item in plan["unmapped"]]
+        if plan["unmapped"]:
+            lines += ["The plan failed: these changed paths have no mapping.", ""]
+            lines += [f"- {cell(item['message'])}" for item in plan["unmapped"]]
+        if plan.get("global_impact"):
+            if plan["unmapped"]:
+                lines.append("")
+            lines += ["The plan failed closed: these changed paths reach every test.", ""]
+            lines += [f"- {cell(item['message'])}" for item in plan["global_impact"]]
     elif plan["mode"] == "full":
         lines.append(f"All {total} test files run.")
         lines.append("")
@@ -1544,7 +1583,7 @@ def run_plan(args: argparse.Namespace) -> int:
         Path(args.markdown).write_text(summary, encoding="utf-8")
     print(summary)
     if plan["mode"] == "failed":
-        for item in plan["unmapped"]:
+        for item in plan["unmapped"] + plan["global_impact"]:
             print(f"select_tests: {item['message']}", file=sys.stderr)
         return 1
     return 0
@@ -1596,6 +1635,18 @@ def classify(plan: dict, failing: list[str]) -> list[dict]:
             reasons = "; ".join(describe(r) for r in plan["full_reasons"])
             found.append(
                 {"file": file, "class": "selected on the PR", "detail": f"the plan ran the full suite: {reasons}"}
+            )
+        elif plan.get("global_impact"):
+            paths = ", ".join(item["changed_path"] for item in plan["global_impact"])
+            found.append(
+                {
+                    "file": file,
+                    "class": "global impact",
+                    "detail": (
+                        f"the pull request changed {paths}, which reaches every test, so its plan failed "
+                        "closed and only a full run dispatched by hand could have tested it"
+                    ),
+                }
             )
         elif plan["mode"] == "failed":
             found.append(
@@ -1767,7 +1818,7 @@ def run_local(args: argparse.Namespace) -> int:
     head_sha = rev_parse(repo, to)
     plan = build_plan(repo, config, config.selected_events[0], head_sha, args.base)
     print(markdown(plan))
-    if plan["mode"] == "failed":
+    if plan["unmapped"]:
         for item in plan["unmapped"]:
             print(f"selected-tests: {item['message']}", file=sys.stderr)
         print("selected-tests: the push is refused until every changed path maps.", file=sys.stderr)
@@ -1810,8 +1861,12 @@ def run_local(args: argparse.Namespace) -> int:
     print(f"selected-tests: tier 2 ran {len(ran) - len(tier_one)} of {len(tier_two)} file(s) within {budget:g} s")
     if left:
         print(f"selected-tests: partial: left to CI: {', '.join(left)}")
-    if plan["mode"] == "full":
-        print("selected-tests: the plan is full, so CI runs the whole suite on this push.")
+    if plan["global_impact"]:
+        paths = ", ".join(item["changed_path"] for item in plan["global_impact"])
+        print(
+            f"selected-tests: {paths} reaches every test, so the pull request's plan fails closed; "
+            "run the full suite on the branch by hand with workflow_dispatch."
+        )
     if failed:
         print("selected-tests: a selected test failed, so the push is refused.", file=sys.stderr)
         return 1
