@@ -112,11 +112,14 @@ class Reason:
     evidence: str
     detail: str = ""
     test: str | None = None
+    platforms: tuple[str, ...] = ()
 
-    def as_json(self) -> dict[str, str]:
-        record = {"rule": self.rule, "changed_path": self.changed_path, "evidence": self.evidence}
+    def as_json(self) -> dict[str, object]:
+        record: dict[str, object] = {"rule": self.rule, "changed_path": self.changed_path, "evidence": self.evidence}
         if self.detail:
             record["detail"] = self.detail
+        if self.platforms:
+            record["platforms"] = list(self.platforms)
         return record
 
 
@@ -128,6 +131,7 @@ class Row:
     tests: tuple[str, ...]
     reason: str
     symbols: tuple[str, ...] = ()
+    platforms: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -232,7 +236,10 @@ def _rows(data: dict, table: str) -> tuple[Row, ...]:
         if not isinstance(name, str) or not name or not isinstance(reason, str) or not reason:
             raise PlanError(f"{where} needs a name and a reason")
         paths, tests = _strings(raw, "paths", where), _strings(raw, "tests", where)
-        rows.append(Row(table, name, paths, tests, reason, _strings(raw, "symbols", where)))
+        platforms = _strings(raw, "platforms", where)
+        if "platforms" in raw and not platforms:
+            raise PlanError(f"{where}: platforms must name at least one OS when set")
+        rows.append(Row(table, name, paths, tests, reason, _strings(raw, "symbols", where), platforms))
     return tuple(rows)
 
 
@@ -347,6 +354,14 @@ def load_config(path: Path, display: str) -> Config:
         raise PlanError("[tree] test_files must name at least one glob")
     if not config.shards:
         raise PlanError("the config needs at least one [shards.<os>] table")
+    for row in config.no_test:
+        if row.platforms:
+            raise PlanError(f"[[no_test]] ({row.name}): platforms is not supported on [[no_test]] rows")
+    for row in (*config.full_triggers, *config.scanners, *config.maps):
+        unknown = [name for name in row.platforms if name not in config.shards]
+        if unknown:
+            known = ", ".join(sorted(config.shards))
+            raise PlanError(f"[[{row.table}]] ({row.name}): unknown platforms {', '.join(unknown)}; expected {known}")
     return config
 
 
@@ -2130,7 +2145,7 @@ class Planner:
             evidence = f"{self.config.path} [[{table}]] {row.name}: {pattern}"
             for test in self.head.test_files:
                 if first_match(test, row.tests):
-                    found.append(Reason(rule, path, evidence, row.reason, test))
+                    found.append(Reason(rule, path, evidence, row.reason, test, row.platforms))
         return found
 
     def full_trigger(self, path: str, status: str, as_if_changed: bool) -> tuple[Row | None, Reason] | None:
@@ -2147,7 +2162,7 @@ class Planner:
 
     def bounded_reasons(self, row: Row, trigger: Reason) -> list[Reason]:
         found = [
-            Reason("bounded-trigger", trigger.changed_path, trigger.evidence, row.reason, test)
+            Reason("bounded-trigger", trigger.changed_path, trigger.evidence, row.reason, test, row.platforms)
             for test in self.head.test_files
             if first_match(test, row.tests)
         ]
@@ -2471,10 +2486,17 @@ def queue_diagnostics(repo: Path, config: Config, args: argparse.Namespace, plan
     return record
 
 
-def shard_plan(config: Config, count: int, full: bool) -> dict[str, dict]:
+def _selected_platforms(reasons: list[Reason], all_platforms: tuple[str, ...]) -> tuple[str, ...]:
+    if any(not reason.platforms for reason in reasons):
+        return all_platforms
+    return tuple(name for name in all_platforms if any(name in reason.platforms for reason in reasons))
+
+
+def shard_plan(config: Config, count: int | dict[str, int], full: bool) -> dict[str, dict]:
     result = {}
     for os_name, (per, cap) in sorted(config.shards.items()):
-        shards = cap if full else 0 if count == 0 else max(1, min(cap, math.ceil(count / per)))
+        selected_count = count if isinstance(count, int) else count.get(os_name, 0)
+        shards = cap if full else 0 if selected_count == 0 else max(1, min(cap, math.ceil(selected_count / per)))
         result[os_name] = {"count": shards, "shards": [f"{i}/{shards}" for i in range(1, shards + 1)]}
     return result
 
@@ -2492,10 +2514,13 @@ def build_plan(
     to: str,
     base: str | None,
     all_tracked: bool = False,
+    os_name: str | None = None,
 ) -> dict:
     """Compute the plan as a JSON-ready dict; the command line and the inventory tests both call this."""
     if event not in config.full_events + config.selected_events:
         raise PlanError(f"event {event!r} is in neither [modes] full nor [modes] selected of {config.path}")
+    if os_name is not None and os_name not in config.shards:
+        raise PlanError(f"no [shards.{os_name}] table in the config, so there is no shard count for {os_name}")
     head_sha = rev_parse(repo, to)
     plan: dict = {
         "schema_version": SCHEMA_VERSION,
@@ -2510,6 +2535,8 @@ def build_plan(
         "selected": [],
         "unmapped": [],
     }
+    if os_name is not None:
+        plan["os"] = os_name
     head_tree = Tree(repo, head_sha)
     if event in config.full_events and not all_tracked:
         plan["mode"] = "full"
@@ -2579,12 +2606,27 @@ def build_plan(
                 selected.setdefault(reason.test, [])
                 if reason not in selected[reason.test]:
                     selected[reason.test].append(reason)
-    plan["selected"] = [
-        {"file": test, "reasons": [r.as_json() for r in reasons]} for test, reasons in sorted(selected.items())
-    ]
+    all_platforms = tuple(sorted(config.shards))
+    os_counts = dict.fromkeys(all_platforms, 0)
+    selected_entries = []
+    other_os_selected = []
+    for test, reasons in sorted(selected.items()):
+        platforms = _selected_platforms(reasons, all_platforms)
+        for name in platforms:
+            os_counts[name] += 1
+        entry: dict[str, object] = {"file": test, "reasons": [r.as_json() for r in reasons]}
+        if platforms != all_platforms:
+            entry["platforms"] = list(platforms)
+        if os_name is None or os_name in platforms:
+            selected_entries.append(entry)
+        else:
+            other_os_selected.append({"file": test, "platforms": list(platforms)})
+    plan["selected"] = selected_entries
+    if other_os_selected:
+        plan["other_os_selected"] = other_os_selected
     if plan["unmapped"] or plan["global_impact"]:
         plan["mode"] = "failed"
-    plan["shards"] = shard_plan(config, 0 if plan["mode"] == "failed" else len(plan["selected"]), False)
+    plan["shards"] = shard_plan(config, 0 if plan["mode"] == "failed" else os_counts, False)
     return plan
 
 
@@ -2620,18 +2662,31 @@ def markdown(plan: dict) -> str:
         lines.append("")
         lines += [f"- {cell(describe(r))}" for r in plan["full_reasons"]]
     else:
+        target_os = plan.get("os")
+        other_os = plan.get("other_os_selected") or []
         if not plan["selected"]:
-            declared = []
-            for item in plan["changed"]:
-                note = f" ({item['note']})" if item.get("note") else ""
-                declared.append(f"{item['path']} is {', '.join(item['rules'])}{note}")
-            lines.append(f"0 of {total} test files selected: {'; '.join(declared) or 'no paths changed'}.")
+            if other_os:
+                scoped = ", ".join(f"{item['file']} [{', '.join(item['platforms'])}]" for item in other_os)
+                where = f" for {target_os}" if target_os else ""
+                lines.append(
+                    f"0 of {total} test files selected{where} ({len(other_os)} scoped to other OSes: {scoped})."
+                )
+            else:
+                declared = []
+                for item in plan["changed"]:
+                    note = f" ({item['note']})" if item.get("note") else ""
+                    declared.append(f"{item['path']} is {', '.join(item['rules'])}{note}")
+                lines.append(f"0 of {total} test files selected: {'; '.join(declared) or 'no paths changed'}.")
         else:
-            lines.append(f"{len(plan['selected'])} of {total} test files selected.")
+            where = f" for {target_os}" if target_os else ""
+            lines.append(f"{len(plan['selected'])} of {total} test files selected{where}.")
             lines += ["", "| Test file | Reasons |", "|---|---|"]
             for item in plan["selected"]:
                 reasons = "<br>".join(cell(describe(r)) for r in item["reasons"])
                 lines.append(f"| {item['file']} | {reasons} |")
+            if other_os:
+                scoped = ", ".join(f"{item['file']} [{', '.join(item['platforms'])}]" for item in other_os)
+                lines += ["", f"Scoped to other OSes (not run{where}): {scoped}."]
     if plan["changed"]:
         lines += ["", "| Changed path | Status | Rules | Selects |", "|---|---|---|---|"]
         for item in plan["changed"]:
@@ -2663,7 +2718,7 @@ def run_plan(args: argparse.Namespace) -> int:
     repo, config = repo_and_config(args)
     if args.github_output and not args.os:
         raise PlanError("--github-output needs --os, the OS whose shard count to write")
-    plan = build_plan(repo, config, args.event, args.to, args.base, args.all_tracked)
+    plan = build_plan(repo, config, args.event, args.to, args.base, args.all_tracked, os_name=args.os)
     if args.github_output:
         with Path(args.github_output).open("a", encoding="utf-8") as out:
             out.write(github_outputs(plan, args.os))
