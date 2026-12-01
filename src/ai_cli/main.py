@@ -10619,6 +10619,9 @@ def _migrate_one_to_name(
         notes: list[str] = []
         if dry_run:
             snapshot, notes = _names.dry_run_snapshot(registry, snapshot)
+        own = snapshot.rows.get(old.rsplit("-", 1)[-1])
+        if own and own.get("title") == old and _session_naming.machine_identity(host).holds(own):
+            slot = replace(slot, label=own.get("label"))
         migrate_names.bounded_max_length(max_length, snapshot.policy)
     except (_session_naming.HostAliasError, _config.ProjectPrefixError, _names.RegistryError) as exc:
         _out.error(Tag.MIGRATE, "migrate", f"{exc}")
