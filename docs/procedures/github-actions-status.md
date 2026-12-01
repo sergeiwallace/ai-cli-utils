@@ -100,6 +100,29 @@ beside the queue.
   planner could not follow (a star import, a computed attribute, the module object passed on
   whole) for an unknown-impact path.
 
+A conftest reference that only patches a name out (`patch("pkg.mod.name")`,
+`monkeypatch.setattr(mod, "name", ...)`, `patch.object`) does not run the original, so a body
+change to that name is not global even when an autouse fixture patches it. Renaming or removing
+the name is global, because the patch then fails for every test. A `patch` with `wraps`,
+`autospec`, `spec` or `spec_set`, or a fixture that also reads the name, still counts as a use
+(D-13).
+
+An edit to `tests/conftest.py` itself is planned from the statements it touches (D-13). A plain
+helper, a non-autouse fixture, a class or an assignment that calls nothing selects the tests that
+name it and the conftest units reaching it (`conftest-edit`), along with the tests that read the
+conftest file. A hook, an autouse fixture (or a fixture that gains or loses `autouse`), a helper
+an autouse fixture or hook reaches, an import, an assignment that calls something, and any other
+top-level statement fail closed as global. `exec` or `eval` in the conftest, or a nested
+`conftest.py` naming a reaching unit, fail closed as unknown impact. Adding or deleting the
+conftest still fails on the `root-conftest` row.
+
+Code that only the session-end hooks reach is not global (D-15). The hooks are listed under
+`[hooks] session_end` in `config/test-selection.toml`: `pytest_sessionfinish`,
+`pytest_unconfigure` and `pytest_terminal_summary`. They run after every test has finished, so a
+change they alone reach, or a change to their own body, selects the tests naming the changed
+code, and the pull request's own selected run executes the hook on every OS lane. Code any other
+hook, an autouse fixture or import-time code also reaches stays global.
+
 A change to `pytest_select_plan.py` selects the plugin's own tests rather than failing the plan:
 the plugin chooses which test files are collected and changes no test body.
 
@@ -425,16 +448,16 @@ Pull requests to `main` merge through a [Mergify](https://docs.mergify.com/) mer
 in `.mergify.yml`. Every pull request is admitted on its own, with no label to add, once it is
 open against `main`, is not a draft, has no conflict, comes from a branch of this repository rather
 than a fork, and has `lint`, `test`, `test-macos` and `test-windows` green on its own head. Mergify
-then tests it on top of `main`, one pull request at a time, and squashes it once the same four
-checks are green on that candidate. Those are the four required checks above,
-so the queue and the branch rules agree. The candidate runs on the same workflows as any pull
+then tests it on top of `main` and every pull request queued ahead of it, two candidates at a
+time, and squashes it once the same four checks are green on that combined candidate. Those are
+the four required checks above, so the queue and the branch rules agree. The candidate runs on the same workflows as any pull
 request, so the selective plan applies to it too (see
 [A merge-queue candidate](#a-merge-queue-candidate)).
 
-The queue checks one candidate at a time for now. With two in parallel, the second candidate also
-carries the first pull request's changes, so the test plan reads them as its own: one pull request
-that reaches every test then fails every candidate queued behind it. Parallel checks return once
-the plan reads only the queued pull request's own changes.
+A candidate is judged on its whole diff, which includes the pull requests queued ahead of it, and
+the plan names the queued pull request behind each refusal (see
+[A merge-queue candidate](#a-merge-queue-candidate)). When a candidate fails, Mergify drops its pull
+request from the queue and checks the candidates behind it again without it.
 
 - A new push takes the pull request out of the queue; it is admitted again once its own checks are
   green on the new head.
