@@ -381,18 +381,22 @@ def _exec_tmux(args: list[str]) -> NoReturn:
     _exec_handoff(args[0], args)
 
 
-def _tmux_client_here() -> "tuple[str, str] | str":
-    """The tmux client showing this process's pane, as ``(session id, client tty)``; else why there is none.
+def _tmux_client_here() -> "tuple[str, str] | str | None":
+    """The tmux client showing this process's pane, as ``(session id, client tty)``.
 
-    Asked only inside tmux (``TMUX`` set). The pane is the one ``TMUX_PANE`` names, on the
-    server ``TMUX`` names, which is the server every ``tmux`` call from here reaches.
+    ``None`` when no client is attached to the pane's session, and a string saying why
+    when tmux cannot answer. Asked only inside tmux (``TMUX`` set). The pane is the one
+    ``TMUX_PANE`` names, on the server ``TMUX`` names, which is the server every ``tmux``
+    call from here reaches. Only a client attached to the pane's own session counts:
+    ``#{client_tty}`` in a pane's format is expanded from some other client when its
+    session has none, and switching that client moves an unrelated terminal.
     """
     pane = os.environ.get("TMUX_PANE", "")
     if not pane:
         return "TMUX is set but TMUX_PANE is not, so tmux cannot say which pane this is"
     try:
         shown = subprocess.run(
-            tmux_binary.argv("display-message", "-p", "-t", pane, "#{session_id}\t#{client_tty}"),
+            tmux_binary.argv("display-message", "-p", "-t", pane, "#{session_id}"),
             capture_output=True,
             text=True,
             timeout=10,
@@ -400,12 +404,28 @@ def _tmux_client_here() -> "tuple[str, str] | str":
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return f"tmux could not be asked which client shows this pane ({exc})"
-    session_id, _, client = (shown.stdout or "").strip().partition("\t")
+    session_id = (shown.stdout or "").strip()
     if shown.returncode != 0 or not session_id.startswith("$"):
         detail = _decode_tmux_stderr(shown.stderr or "").strip() or "no answer"
         return f"the tmux server that TMUX names does not know pane {pane} ({detail})"
-    if not client:
-        return "no tmux client shows this pane's session, so there is no terminal to switch"
+    try:
+        listed = subprocess.run(
+            tmux_binary.argv("list-clients", "-t", session_id, "-F", "#{client_activity}\t#{client_tty}"),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"tmux could not be asked which client shows this pane ({exc})"
+    if listed.returncode != 0:
+        detail = _decode_tmux_stderr(listed.stderr or "").strip() or "no answer"
+        return f"tmux could not list the clients of this pane's session ({detail})"
+    clients = [line.split("\t", 1) for line in (listed.stdout or "").splitlines() if "\t" in line]
+    clients = [(activity, tty) for activity, tty in clients if tty]
+    if not clients:
+        return None
+    _, client = max(clients, key=lambda entry: int(entry[0]) if entry[0].isdigit() else 0)
     return session_id, client
 
 
@@ -428,6 +448,8 @@ def _attach_terminal(target: str, *, detach_others: bool = False) -> NoReturn:
 def _switch_tmux_client(target: str) -> NoReturn:
     """Switch the tmux client showing this pane to ``target``, recording where it came from; exit."""
     here = _tmux_client_here()
+    if here is None:
+        here = "no tmux client shows this pane's session, so there is no terminal to switch"
     refusal = here if isinstance(here, str) else ""
     if not refusal:
         origin, client = here
@@ -4549,7 +4571,7 @@ def _report_detached_launch(session_name: str, reporter: LaunchReporter) -> None
     if not _tmux_session_has_live_pane(session_name):
         reporter.error("tmux", f"session '{session_name}' has no live pane after launch")
         sys.exit(1)
-    reporter.phase("session").outcome(f"{session_name} running detached")
+    reporter.phase("session").outcome(f"{session_name} running detached; attach with `tmux attach -t ={session_name}`")
 
 
 def _await_agy_resume_registration(
@@ -6232,9 +6254,8 @@ def _do_session_launch(
     # session sends it back here when it ends. Where that switch cannot work, refuse here,
     # above every write: refused at the handoff, a name would be held by a session that
     # never ran, after the worktree was synchronized.
-    _tmux_here = (
-        _tmux_client_here() if not remote and not bare and attach and not detached and os.environ.get("TMUX") else None
-    )
+    _switches_tmux_client = bool(not remote and not bare and attach and not detached and os.environ.get("TMUX"))
+    _tmux_here = _tmux_client_here() if _switches_tmux_client else None
     if isinstance(_tmux_here, str):
         reporter.error(
             "tmux",
@@ -6245,6 +6266,12 @@ def _do_session_launch(
             "    - launch with -b/--bare to run the agent in this pane without tmux.",
         )
         sys.exit(1)
+    if _switches_tmux_client and _tmux_here is None:
+        reporter.warning(
+            "tmux",
+            "no tmux client shows this pane's session, so no terminal is switched to the new session; it runs detached",
+        )
+        attach = False
 
     # The session's auto-compact prompt is submitted through the terminal that owns
     # the engine process, and a running process's controlling terminal cannot be
