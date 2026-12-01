@@ -116,6 +116,13 @@ top-level statement fail closed as global. `exec` or `eval` in the conftest, or 
 `conftest.py` naming a reaching unit, fail closed as unknown impact. Adding or deleting the
 conftest still fails on the `root-conftest` row.
 
+Code that only the session-end hooks reach is not global (D-15). The hooks are listed under
+`[hooks] session_end` in `config/test-selection.toml`: `pytest_sessionfinish`,
+`pytest_unconfigure` and `pytest_terminal_summary`. They run after every test has finished, so a
+change they alone reach, or a change to their own body, selects the tests naming the changed
+code, and the pull request's own selected run executes the hook on every OS lane. Code any other
+hook, an autouse fixture or import-time code also reaches stays global.
+
 A change to `pytest_select_plan.py` selects the plugin's own tests rather than failing the plan:
 the plugin chooses which test files are collected and changes no test body.
 
