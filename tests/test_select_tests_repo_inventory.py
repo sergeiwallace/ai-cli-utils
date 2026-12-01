@@ -21,17 +21,45 @@ REPO = Path(__file__).resolve().parents[1]
 CONFIG = REPO / select_tests.DEFAULT_CONFIG
 PLAN_JOB_BOUND_SECONDS = 10.0
 OTHER_RUNNER_BOUND_SECONDS = 20.0
-TIME_BOUND_SECONDS = PLAN_JOB_BOUND_SECONDS if sys.platform.startswith("linux") else OTHER_RUNNER_BOUND_SECONDS
+RUNNER_BOUND_SECONDS = PLAN_JOB_BOUND_SECONDS if sys.platform.startswith("linux") else OTHER_RUNNER_BOUND_SECONDS
+PARSE_MULTIPLE = 6.0
 ENUMERATING_METHODS = {"rglob", "glob", "iglob", "walk", "iterdir"}
 
 
 @pytest.fixture(scope="module")
-def whole_tree_plan(tmp_path_factory: pytest.TempPathFactory) -> tuple[int, dict, float]:
+def whole_tree_plan(tmp_path_factory: pytest.TempPathFactory) -> tuple[int, dict, float, float | None]:
     out = tmp_path_factory.mktemp("select-plan") / "plan.json"
+    on_runner = os.environ.get("GITHUB_ACTIONS") == "true"
+    before = None if on_runner else _parse_seconds()
     started = _cpu_seconds()
     code = select_tests.main(["plan", "-a", "-r", str(REPO), "-j", str(out)])
     elapsed = _cpu_seconds() - started
-    return code, json.loads(out.read_text(encoding="utf-8")), elapsed
+    parse_seconds = None if before is None else (before + _parse_seconds()) / 2
+    return code, json.loads(out.read_text(encoding="utf-8")), elapsed, parse_seconds
+
+
+def _parse_seconds() -> float:
+    """CPU time this host takes to parse every tracked Python file once, the floor of a whole-tree plan."""
+    tree = select_tests.Tree(REPO, "HEAD")
+    paths = [p for p in tree.paths if p.endswith(".py")]
+    tree.load(paths)
+    started = _cpu_seconds()
+    for path in paths:
+        select_tests.parse(tree.text(path) or "")
+    return _cpu_seconds() - started
+
+
+def _time_bound(parse_seconds: float | None) -> float:
+    """The runner's fixed bound on a CI runner; elsewhere, no tighter than a multiple of this host's parse floor.
+
+    A plan job runs on the CI runner, so the fixed bound is the contract there. A slower host
+    plans the same tree in proportionally more CPU time, and its parse floor scales with it. The
+    floor is the mean of a parse before and after the plan, so load that changes during the plan
+    moves both readings.
+    """
+    if parse_seconds is None:
+        return RUNNER_BOUND_SECONDS
+    return max(RUNNER_BOUND_SECONDS, PARSE_MULTIPLE * parse_seconds)
 
 
 def _cpu_seconds() -> float:
@@ -125,7 +153,7 @@ def _tracked_test_files() -> list[str]:
 
 
 def test_given_every_tracked_path_when_planned_as_changed_then_none_is_unmapped(whole_tree_plan):
-    code, plan, _ = whole_tree_plan
+    code, plan, *_ = whole_tree_plan
 
     unmapped = [item["message"] for item in plan["unmapped"]]
     assert unmapped == [], "\n".join(unmapped)
@@ -138,7 +166,7 @@ def test_given_every_tracked_path_when_planned_as_changed_then_none_is_unmapped(
 def test_given_each_full_trigger_row_when_the_whole_tree_is_planned_for_a_pull_request_then_none_runs_the_full_suite(
     whole_tree_plan,
 ):
-    _, plan, _ = whole_tree_plan
+    _, plan, *_ = whole_tree_plan
     config = select_tests.load_config(CONFIG, select_tests.DEFAULT_CONFIG)
     rules = {item["path"]: item["rules"] for item in plan["changed"]}
     chosen = {
@@ -195,10 +223,16 @@ def test_given_every_test_that_walks_a_directory_when_inventoried_then_each_has_
 
 
 def test_given_the_whole_tree_when_planned_then_it_finishes_within_the_time_bound(whole_tree_plan):
-    _, plan, elapsed = whole_tree_plan
+    _, plan, elapsed, parse_seconds = whole_tree_plan
+    bound = _time_bound(parse_seconds)
 
     assert plan["changed"]
-    assert elapsed < TIME_BOUND_SECONDS, (
+    assert elapsed < bound, (
         f"planning all {len(plan['changed'])} tracked paths took {elapsed:.2f} s of CPU time, "
-        f"over the {TIME_BOUND_SECONDS:.0f} s bound"
+        f"over the {bound:.2f} s bound"
+        + (
+            ""
+            if parse_seconds is None
+            else f" (parsing them took {parse_seconds:.2f} s, {elapsed / parse_seconds:.1f} times that)"
+        )
     )
