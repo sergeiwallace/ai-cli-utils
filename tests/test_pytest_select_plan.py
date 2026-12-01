@@ -61,6 +61,10 @@ def suite(tmp_path: Path) -> Path:
         "tests/test_beta.py": _cases(),
         "tests/test_gamma.py": "def test_gamma():\n    pass\n",
         "tests/test_empty.py": "VALUE = 1\n",
+        "tests/test_skipped.py": (
+            "import pytest\n\npytest.skip('not on this platform', allow_module_level=True)\n\n\n"
+            "def test_skipped():\n    pass\n"
+        ),
     }
     for name, text in files.items():
         path = root / name
@@ -190,3 +194,25 @@ def test_given_a_plan_and_two_shards_when_pytest_runs_then_the_shards_partition_
     assert second, "shard 2/2 selected nothing, so the split is not a split"
     assert first.isdisjoint(second)
     assert first | second == selected
+
+
+def test_given_a_selected_file_skipped_at_module_level_when_xdist_runs_then_the_run_passes(suite: Path):
+    plan_path = _write_plan(suite, "selected", ["tests/test_alpha.py", "tests/test_skipped.py"])
+
+    result = _run_pytest(suite, "-n", "2", "-p", "pytest_select_plan", f"--select-plan={plan_path}")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == pytest.ExitCode.OK, output
+    assert f"{CASES} passed, 1 skipped" in output
+    assert "INTERNALERROR" not in output
+
+
+def test_given_a_selected_file_that_collects_nothing_when_xdist_runs_then_the_run_fails_naming_it(suite: Path):
+    plan_path = _write_plan(suite, "selected", ["tests/test_alpha.py", "tests/test_empty.py"])
+
+    result = _run_pytest(suite, "-n", "2", "-p", "pytest_select_plan", f"--select-plan={plan_path}")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR, output
+    assert "--select-plan chose tests/test_empty.py, which collected no tests" in output
+    assert "INTERNALERROR" not in output

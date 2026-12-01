@@ -66,6 +66,48 @@ _TERMINAL_RESTORE = (
 )
 
 
+_WINDOWS_STD_INPUT_HANDLE = -10
+
+
+def flush_terminal_input(stdin=None) -> None:
+    """Discard unread bytes queued on a terminal input stream.
+
+    Best-effort and OS-agnostic: uses ``termios.tcflush(..., TCIFLUSH)`` on POSIX
+    and ``FlushConsoleInputBuffer`` on Windows consoles, doing nothing when *stdin*
+    is not a terminal.
+    """
+    target = sys.stdin if stdin is None else stdin
+    if target is None or not _out.stream_is_tty(file=target):
+        return
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            win_dll = getattr(ctypes, "WinDLL", None)
+            if win_dll is None:
+                return
+            kernel32 = win_dll("kernel32", use_last_error=True)
+            get_std_handle = kernel32.GetStdHandle
+            get_std_handle.argtypes = [ctypes.c_uint32]
+            get_std_handle.restype = ctypes.c_void_p
+            flush_buffer = kernel32.FlushConsoleInputBuffer
+            flush_buffer.argtypes = [ctypes.c_void_p]
+            flush_buffer.restype = ctypes.c_int
+            handle = get_std_handle(_WINDOWS_STD_INPUT_HANDLE & 0xFFFFFFFF)
+            invalid_handle = ctypes.c_void_p(-1).value
+            if handle and handle != invalid_handle:
+                flush_buffer(handle)
+        except (ImportError, AttributeError, OSError, ValueError):
+            pass
+        return
+    try:
+        import termios
+    except ImportError:
+        return
+    with contextlib.suppress(termios.error, OSError, ValueError, AttributeError):
+        termios.tcflush(target.fileno(), termios.TCIFLUSH)
+
+
 def restore_terminal(stream=None) -> None:
     """Undo the terminal modes a remote session left set, on the way out.
 

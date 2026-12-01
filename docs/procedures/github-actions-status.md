@@ -40,10 +40,18 @@ The plan has one of three modes:
 
 - `selected`: the shards run only the selected files, through the `pytest_select_plan` plugin.
   The shard count follows the number of selected files, capped at the full layout.
-- `full`: a path in `[[full_triggers]]` changed (the root conftest, a root pytest plugin, the
-  lock file, a CI workflow, the selector itself), or the event is a push, schedule or dispatch.
-  Every shard runs the whole suite.
-- `failed`: a changed path maps to no test and no table declares it. No shard runs.
+- `full`: the event is a push to `main`, the schedule or a dispatch. Every shard runs the whole
+  suite. A pull request plan is never `full`.
+- `failed`: a changed path maps to no test and no table declares it, or a changed path reaches
+  every test (see below). No shard runs.
+
+A path in `[[full_triggers]]` is handled in one of two ways on a pull request. A change to a CI
+workflow or the selector selects the tests its row names: the CI workflow contract tests, or
+the planner's tests, the CI selection contract and the whole-tree plan. It also selects
+whatever its own evidence selects. A change that reaches every test fails the plan closed with
+a `global-impact` entry. That covers the root conftest or a name it uses, a root pytest plugin,
+`uv.lock`, `.python-version`, and `pyproject.toml` outside its lint tables. No selection size
+rejects a plan.
 
 The required checks `test`, `test-windows` and `test-macos` are aggregator jobs that always run.
 Each passes only when the plan job succeeded and either every shard passed or the plan selected
@@ -73,6 +81,31 @@ A test that walks a directory needs a `[[scanners]]` row naming the paths it rea
 `tests/test_select_tests_repo_inventory.py` fails when one is missing, and it also fails when any
 tracked path is unmapped, so the shipped config always covers the tree.
 
+### A global-impact pull request
+
+The plan never runs the whole suite on a pull request or a merge-queue candidate. A
+`global-impact` plan fails closed and waits until green `workflow_dispatch` full runs of
+`ci.yml`, `ci-macos.yml` and `ci-windows.yml` exist on a commit with the same tree as the commit
+under test. Mergify stays the only publisher; there is no merge beside the queue.
+
+1. Split the global-impact change into its own pull request, and bring its branch up to date
+   with `main`.
+2. Dispatch each workflow on the branch: `gh workflow run ci.yml -r <branch>`, then the same for
+   `ci-macos.yml` and `ci-windows.yml`. A dispatch run is full mode. Nothing dispatches
+   automatically.
+3. When all three are green, re-run the pull request's checks. Each `plan` job reads the
+   dispatched runs from the Actions API with the job's token (`actions: read`). It accepts the
+   plan when every workflow has a completed, successful dispatch run whose head commit has the
+   commit under test's tree, and records the run ids under `dispatch_evidence` in the plan
+   JSON and its summary.
+4. The merge-queue candidate has the same tree while `main` has not moved, so its plan accepts
+   the same runs. If `main` moves first, the trees differ: update the branch and dispatch again.
+
+The tree is compared, not the commit, because the commit under test is a fresh merge commit
+(`refs/pull/N/merge`, or the merge commit of Mergify's draft pull request), which no dispatch
+can run on. An API error, a missing or red run, a run of another event or a run of another tree
+leaves the plan failed, and the summary names the problem.
+
 ### When a full run on `main` fails
 
 Every shard uploads its JUnit XML. When a full run fails on `main`, the aggregator runs
@@ -84,6 +117,8 @@ failing test file:
 - `not selected`: a selection miss. The report names the changed paths and the `[[map]]` row
   that would have selected the file. Fix the test, and add the rule or row with a test.
 - `environment drift`: a scheduled run with no change since the last green run.
+- `global impact`: the merged pull request changed a path that reaches every test, so its
+  pull request plan selected only the other paths and relied on the dispatched full runs.
 
 Coverage is uploaded only from full runs, so every figure is a whole-suite figure.
 
@@ -92,7 +127,9 @@ Coverage is uploaded only from full runs, so every figure is a whole-suite figur
 The `selected-tests` hook runs `select_tests.py run` locally. For now it ships at pre-commit's
 `manual` stage, so it runs only when asked:
 `pre-commit run --hook-stage manual selected-tests`. It plans the commit, `HEAD` by default,
-and fails on an unmapped path. When that commit is `HEAD` and the tree is clean, it runs the
+and fails on an unmapped path. A global-impact path does not refuse the push, since the
+dispatched full runs need the branch pushed; the hook says the pull request's plan waits for them.
+When that commit is `HEAD` and the tree is clean, it runs the
 changed test files every time and the rest of the selection within a 600-second budget,
 reporting anything it left to CI. It moves to the pre-push stage once machines that serialise
 test runs set `SELECT_TESTS_WRAPPER` to the command prefix that does it.
@@ -341,10 +378,15 @@ Pull requests to `main` merge through a [Mergify](https://docs.mergify.com/) mer
 in `.mergify.yml`. Every pull request is admitted on its own, with no label to add, once it is
 open against `main`, is not a draft, has no conflict, comes from a branch of this repository rather
 than a fork, and has `lint`, `test`, `test-macos` and `test-windows` green on its own head. Mergify
-then tests it on top of `main` and every pull request queued ahead of it, and squashes it once the
-same four checks are green on that combined candidate. Those are the four required checks above,
+then tests it on top of `main`, one pull request at a time, and squashes it once the same four
+checks are green on that candidate. Those are the four required checks above,
 so the queue and the branch rules agree. The candidate runs on the same workflows as any pull
 request, so the selective plan applies to it too.
+
+The queue checks one candidate at a time for now. With two in parallel, the second candidate also
+carries the first pull request's changes, so the test plan reads them as its own: one pull request
+that reaches every test then fails every candidate queued behind it. Parallel checks return once
+the plan reads only the queued pull request's own changes.
 
 - A new push takes the pull request out of the queue; it is admitted again once its own checks are
   green on the new head.
@@ -355,8 +397,29 @@ request, so the selective plan applies to it too.
 - A pull request from a fork is never admitted, because its code would run with this repository's
   credentials.
 
-The queue is the normal merge route. A direct merge is for recovery only: label every queued pull
-request `do-not-merge` first, so the queue is empty, then merge by hand.
+The queue is the only normal merge route, so nothing else merges a pull request beside it.
+
+### Merging directly when the queue is broken
+
+A direct merge is for recovery only: Mergify, its GitHub App or the queue itself is broken, and
+merges must continue. It is never a way past a red check; a pull request whose own checks are red
+waits for a fix whatever the state of the queue.
+
+1. Pause the queue, so it cannot merge at the same time as you. Queued pull requests keep their
+   places.
+
+   ```sh
+   mergify queue pause -r <owner>/<repo> --reason "<why the queue is broken>" --yes-i-am-sure
+   ```
+
+   Read `mergify queue status -r <owner>/<repo>` back and confirm it reports the pause before you
+   go on.
+2. Merge the pull request directly, with its four required checks green on its head.
+3. Unpause the queue with `mergify queue unpause -r <owner>/<repo>`. It carries on with the pull
+   requests still queued, testing each on top of the new `main`.
+
+Pause the queue rather than labelling every queued pull request `do-not-merge`: a pause keeps the
+queue's order, and lifting it cannot re-admit a pull request someone held on purpose.
 
 ## `test-windows` survives an MSYS2 download outage
 
@@ -456,7 +519,7 @@ kill as a crashed worker. Real-Dolt cases now get a 900-second bound of their ow
 `(shard 1/12)` to `(12/12)`. At shard 5/8's pace, about 42 minutes for an eighth of the
 suite, a twelfth takes about 28 minutes.
 
-## macOS suite runtime: up to three shards
+## macOS suite runtime: two shards
 
 `test-macos` had a 45-minute cap and one job. Healthy runs on `main` took 42 minutes by
 2026-11-15 (PR #583: 16:54 to 17:36 UTC), and a pull request adding the session-name
@@ -464,8 +527,10 @@ registry's real-Dolt test cases was cancelled at the cap at 83% with no failing 
 runs the same way as Windows: `test-macos (shard 1/2)` and `(shard 2/2)` split the suite with
 `pytest_ci_shard`, and a small `test-macos` job that `needs` both reports the required check
 under `always()`. The 45-minute cap stays and applies to each shard. A full run passed that cap
-at 94% on two shards in 2026-11, so the planner now splits a full macOS run into up to three
-shards of 115 files (`[shards.macos]` in `config/test-selection.toml`).
+at 94% on two shards in 2026-11, before a fix stopped restart tests waiting out a relaunch
+timeout. After that fix a full run's tests take about 46 minutes in all, so the planner splits a
+full macOS run into up to two shards of 167 files (`[shards.macos]` in
+`config/test-selection.toml`).
 
 ## Session checklist
 

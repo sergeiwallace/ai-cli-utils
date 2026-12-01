@@ -339,16 +339,16 @@ def test_given_a_module_level_if_statement_change_in_a_hub_when_planned_then_eve
         assert {r["detail"] for r in reasons} == {f"module-level statement changed at line {line}"}
 
 
-def test_given_a_name_the_root_conftest_imports_when_it_changes_then_mode_is_full(repo: Path):
+def test_given_a_name_the_root_conftest_imports_when_it_changes_then_the_pull_request_plan_fails_closed(repo: Path):
     change_hub(repo, 'PROBE = "probe"\n', 'PROBE = "probe-2"\n')
 
     code, data, result = plan(repo)
 
-    assert code == 0, result.stderr
-    assert data["mode"] == "full"
-    assert data["full_reasons"] == [
+    assert code == 1
+    assert data["mode"] == "failed"
+    assert [{k: v for k, v in item.items() if k != "message"} for item in data["global_impact"]] == [
         {
-            "rule": "full-trigger",
+            "rule": "global-impact",
             "changed_path": "src/myapp/cli.py",
             "evidence": "tests/conftest.py:3",
             "detail": f"tests/conftest.py uses PROBE, changed (line {line_of('PROBE =')})",
@@ -360,9 +360,9 @@ def test_given_a_name_the_root_conftest_imports_when_it_changes_then_mode_is_ful
 
     code, data, result = plan(repo)
 
-    assert code == 0, result.stderr
-    assert data["mode"] == "full"
-    assert data["full_reasons"][0]["evidence"] == "tests/conftest.py:7"
+    assert code == 1
+    assert data["mode"] == "failed"
+    assert data["global_impact"][0]["evidence"] == "tests/conftest.py:7"
 
 
 def test_given_a_comment_only_change_in_a_hub_when_planned_then_nothing_is_selected_for_it(repo: Path):
