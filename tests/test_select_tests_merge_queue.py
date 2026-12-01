@@ -76,11 +76,10 @@ FILES = {
     "tests/test_util.py": "from myapp.util import shout\n\n\ndef test_shout():\n    assert shout('a') == 'A'\n",
 }
 
-AHEAD_CHANGES = {
-    "pytest_plugin.py": "def pytest_configure(config):\n    config.option.verbose = 1\n",
-    "notes/ideas.txt": "an idea\n",
-    "src/myapp/util.py": "def shout(text):\n    return text.upper() + '!'\n",
-}
+AHEAD_BOUNDED = {"src/myapp/util.py": "def shout(text):\n    return text.upper() + '!'\n"}
+AHEAD_PLUGIN = {"pytest_plugin.py": "def pytest_configure(config):\n    config.option.verbose = 1\n", **AHEAD_BOUNDED}
+AHEAD_UNKNOWN = {"notes/ideas.txt": "an idea\n"}
+AHEAD_MIXED = {**AHEAD_PLUGIN, **AHEAD_UNKNOWN}
 BATCH_CHANGES = {"src/myapp/core.py": "def greet():\n    return 'hi'\n"}
 
 CAPTURED = {
@@ -96,6 +95,7 @@ class FakeGitHub:
         self.pulls: dict[int, dict] = {}
         self.status: dict[int, int] = {}
         self.runs: dict[str, list[dict]] = {}
+        self.commit_pulls: dict[str, list[dict]] = {}
         self.queries: list[tuple[str, str]] = []
 
     def handler(self) -> type[BaseHTTPRequestHandler]:
@@ -108,12 +108,17 @@ class FakeGitHub:
                 status, payload = 404, {"message": "Not Found"}
                 pulls = f"/repos/{GITHUB_REPO}/pulls/"
                 workflows = f"/repos/{GITHUB_REPO}/actions/workflows/"
+                commits = f"/repos/{GITHUB_REPO}/commits/"
                 if path.startswith(pulls) and path.removeprefix(pulls).isdigit():
                     number = int(path.removeprefix(pulls))
                     if number in fake.status:
                         status, payload = fake.status[number], {"message": "error"}
                     elif number in fake.pulls:
                         status, payload = 200, fake.pulls[number]
+                elif path.startswith(commits) and path.endswith("/pulls"):
+                    sha = path.removeprefix(commits).removesuffix("/pulls")
+                    if sha in fake.commit_pulls:
+                        status, payload = 200, fake.commit_pulls[sha]
                 elif path.startswith(workflows) and path.endswith("/runs"):
                     workflow = path.removeprefix(workflows).removesuffix("/runs")
                     status, payload = 200, {"workflow_runs": fake.runs.get(workflow, [])}
@@ -185,7 +190,7 @@ class Queue:
 
 def build_queue(
     tmp_path: Path,
-    ahead: dict[str, str] = AHEAD_CHANGES,
+    ahead: dict[str, str] = AHEAD_BOUNDED,
     batch: dict[str, str] = BATCH_CHANGES,
     main_moves: dict[str, str] | None = None,
 ) -> Queue:
@@ -284,20 +289,28 @@ def assert_failed_closed(code: int, data: dict, result: subprocess.CompletedProc
     assert "test-token" not in result.stdout + result.stderr + json.dumps(data)
 
 
-@pytest.mark.parametrize("name", ["draft-763.json", "draft-766.json"])
-def test_given_a_captured_draft_whose_pr_ahead_changes_the_root_plugin_when_planned_then_the_candidate_is_not_refused(
-    tmp_path: Path, github: tuple[FakeGitHub, str], name: str
+@pytest.mark.parametrize(("name", "ahead_number"), [("draft-763.json", 754), ("draft-766.json", 745)])
+def test_given_a_captured_draft_whose_pr_ahead_changes_the_root_plugin_when_planned_then_it_is_refused_naming_that_pr(
+    tmp_path: Path, github: tuple[FakeGitHub, str], name: str, ahead_number: int
 ):
     fake, api = github
-    queue = build_queue(tmp_path)
+    queue = build_queue(tmp_path, ahead=AHEAD_PLUGIN)
     number, body = captured_body(name, queue)
     serve(fake, queue, body, (number,))
+    carry(fake, queue, ahead_number)
 
     code, data, result = plan(queue.repo, api, "-R", GITHUB_REPO)
 
-    assert code == 0, result.stderr
-    assert data["mode"] == "selected"
+    assert code == 1
+    assert data["mode"] == "failed"
     assert data["global_impact"] == []
+    assert [item["changed_path"] for item in data["ahead_global_impact"]] == ["pytest_plugin.py"]
+    assert data["ahead_global_impact"][0]["carried_by"] == [ahead_number]
+    assert f"carried by #{ahead_number}, queued ahead" in data["ahead_global_impact"][0]["message"]
+    assert "carried by pull requests queued ahead" in result.stdout
+    assert f"carried by #{ahead_number}, queued ahead" in result.stdout
+    assert "dispatch_evidence" not in data
+    assert all(info["count"] == 0 for info in data["shards"].values())
     assert data["unmapped"] == []
     assert data["base"] == queue.queue_base
     assert data["merge_queue"]["pull_requests"] == [number]
@@ -305,8 +318,6 @@ def test_given_a_captured_draft_whose_pr_ahead_changes_the_root_plugin_when_plan
     assert data["merge_queue"]["checking_base_sha"] == queue.checking_base
     paths = changed(data)
     assert paths["pytest_plugin.py"]["ahead_only"] is True
-    assert paths["pytest_plugin.py"]["selects"] == 0
-    assert paths["notes/ideas.txt"]["ahead_only"] is True
     assert paths["src/myapp/core.py"]["ahead_only"] is False
     assert [item["file"] for item in data["selected"]] == ["tests/test_core.py", "tests/test_util.py"]
     assert fake.pull_paths() == [f"/repos/{GITHUB_REPO}/pulls/763", f"/repos/{GITHUB_REPO}/pulls/{number}"]
@@ -314,11 +325,59 @@ def test_given_a_captured_draft_whose_pr_ahead_changes_the_root_plugin_when_plan
     assert all(authorization == "Bearer test-token" for _, authorization in fake.queries)
 
 
+def carry(fake: FakeGitHub, queue: Queue, number: int) -> None:
+    """Associate the commit of the pull request ahead with ``number``, as the commits API does."""
+    fake.commit_pulls[_git(queue.repo, "rev-parse", "ahead")] = [{"number": number}]
+
+
+def test_given_a_pr_ahead_changing_a_bounded_path_when_planned_then_its_tests_are_in_the_selection(
+    tmp_path: Path, github: tuple[FakeGitHub, str]
+):
+    fake, api = github
+    queue = build_queue(tmp_path, ahead=AHEAD_BOUNDED)
+    _, body = captured_body("draft-763.json", queue)
+    serve(fake, queue, body)
+
+    code, data, result = plan(queue.repo, api, "-R", GITHUB_REPO)
+
+    assert code == 0, result.stderr
+    assert data["mode"] == "selected"
+    assert changed(data)["src/myapp/util.py"]["ahead_only"] is True
+    selected = {item["file"]: item["reasons"] for item in data["selected"]}
+    assert sorted(selected) == ["tests/test_core.py", "tests/test_util.py"]
+    assert {r["changed_path"] for r in selected["tests/test_util.py"]} == {"src/myapp/util.py"}
+    assert data["shards"]["linux"]["count"] == 1
+
+
+@pytest.mark.parametrize("attributed", [True, False])
+def test_given_a_pr_ahead_adding_an_unknown_path_when_planned_then_the_candidate_fails_closed(
+    tmp_path: Path, github: tuple[FakeGitHub, str], attributed: bool
+):
+    fake, api = github
+    queue = build_queue(tmp_path, ahead=AHEAD_UNKNOWN)
+    _, body = captured_body("draft-763.json", queue)
+    serve(fake, queue, body)
+    if attributed:
+        carry(fake, queue, 754)
+
+    code, data, result = plan(queue.repo, api, "-R", GITHUB_REPO)
+
+    assert code == 1
+    assert data["mode"] == "failed"
+    assert [item["path"] for item in data["unmapped"]] == ["notes/ideas.txt"]
+    unknown = data["unmapped"][0]
+    assert unknown["ahead_only"] is True
+    assert unknown["carried_by"] == ([754] if attributed else [])
+    carrier = "#754" if attributed else f"a pull request between {queue.queue_base[:12]} and {queue.checking_base[:12]}"
+    assert f"carried by {carrier}, queued ahead" in unknown["message"]
+    assert all(info["count"] == 0 for info in data["shards"].values())
+
+
 def test_given_a_batch_of_two_whose_second_pr_changes_the_root_plugin_when_planned_then_the_plan_waits(
     tmp_path: Path, github: tuple[FakeGitHub, str]
 ):
     fake, api = github
-    queue = build_queue(tmp_path)
+    queue = build_queue(tmp_path, ahead=AHEAD_MIXED)
     number, body = captured_body("draft-763.json", queue)
     body = body.replace(
         "  - number: 761\n    scopes: []\n", "  - number: 761\n    scopes: []\n  - number: 754\n    scopes: []\n"
@@ -495,7 +554,7 @@ def test_given_no_merge_queue_candidate_when_planned_then_the_plan_is_the_head_p
     tmp_path: Path, github: tuple[FakeGitHub, str], ref: str, event: str
 ):
     fake, api = github
-    queue = build_queue(tmp_path)
+    queue = build_queue(tmp_path, ahead=AHEAD_PLUGIN)
     serve(fake, queue, "unused")
     out = tmp_path / "plain.json"
     plain = subprocess.run(
@@ -545,7 +604,7 @@ def test_given_a_queue_branch_not_opened_by_mergify_on_this_repository_when_plan
     tmp_path: Path, github: tuple[FakeGitHub, str], author: str | None, head_repo: str | None
 ):
     fake, api = github
-    queue = build_queue(tmp_path)
+    queue = build_queue(tmp_path, ahead=AHEAD_PLUGIN)
     _, body = captured_body("draft-763.json", queue)
     serve(fake, queue, body)
     fake.pulls[763]["user"] = {"login": author} if author is not None else None
@@ -555,6 +614,8 @@ def test_given_a_queue_branch_not_opened_by_mergify_on_this_repository_when_plan
     code, data, result = plan(queue.repo, api, "-R", GITHUB_REPO)
 
     assert code == expected_code == 1
+    assert data.pop("dispatch_evidence")["accepted"] is False
+    assert expected.pop("dispatch_evidence")["accepted"] is False
     assert data == expected
     assert "merge_queue" not in data
     assert [item["changed_path"] for item in data["global_impact"]] == ["pytest_plugin.py"]
