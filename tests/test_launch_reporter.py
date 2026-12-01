@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import direnv_setup as direnv_setup_module
 from ai_cli import launch_reporter, output
@@ -17,6 +18,8 @@ from ai_cli import session as session_module
 from ai_cli import tmux_setup as tmux_setup_module
 from ai_cli.launch_reporter import InstallOrigin, LaunchReporter
 from ai_cli.main import _do_session_launch, _launch_install_origin, cli
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 
 def test_given_a_launch_phase_when_reported_then_it_uses_prefixed_stderr_grammar(capsys):

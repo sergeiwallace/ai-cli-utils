@@ -14,8 +14,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli.main import cli
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 
 class _InstallTripwire(AssertionError):

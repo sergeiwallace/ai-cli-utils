@@ -14,9 +14,12 @@ from unittest.mock import patch
 
 import pytest
 from conftest import TEST_HOST_ALIAS, run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 import ai_cli.session_naming as session_naming
 from ai_cli.host_env import refresh_host_env as _REAL_REFRESH_HOST_ENV
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 # Captured before the suite-wide fixture swaps them for a temp file, so the tests of
 # resolution itself can put the real lookup back.

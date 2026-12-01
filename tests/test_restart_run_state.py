@@ -12,6 +12,7 @@ from pathlib import Path
 
 import psutil
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_restart_supervisor import SESSION, _wait_for
 from test_restart_supervisor import supervisor_fixture as supervisor_fixture
 from test_session_lifecycle_script import shell_environment as shell_environment
@@ -22,6 +23,8 @@ from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
 from ai_cli.session_lifecycle_script import session_state_functions
 from ai_cli.session_script import POSIX_AGENT_RUN, WINDOWS_AGENT_RUN, WINDOWS_CHILD_INT, get_engine_script
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 
 @pytest.fixture

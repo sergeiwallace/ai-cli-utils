@@ -8,10 +8,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_bare_worktree import _launch_kwargs
 
 from ai_cli import config
 from ai_cli.main import _do_session_launch
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 PLUGIN = "example-plugin@example-marketplace"
 

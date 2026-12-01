@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 from click.testing import CliRunner
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_session_registry import _launch_local
 from test_session_registry import iterm2_toml as iterm2_toml
 from test_session_registry import outside_iterm2 as outside_iterm2
@@ -17,6 +18,8 @@ from test_session_state_publish import snapshot
 from ai_cli import session_commands
 from ai_cli import session_registry as registry
 from ai_cli.main import _cli_group
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 
 @pytest.fixture
