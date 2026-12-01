@@ -106,8 +106,10 @@ you split off closes on its own, as tmux panes do, and leaves the session runnin
 When `ai c` runs inside a tmux pane, it switches that terminal's tmux client to the
 new session instead of refusing to nest a second client, and when the new session
 ends the client goes back to the session it came from, at the shell that ran `ai c`.
-It refuses, before it reserves anything, only where the switch cannot work: no client
-shows the pane, or the tmux server `TMUX` names does not know it.
+Only a client attached to the pane's own session is switched. When none is, the new
+session runs detached, no terminal moves, and `ai c` exits 0 after printing the
+`tmux attach` command for it. It refuses, before it reserves anything, only when the
+tmux server `TMUX` names does not know the pane.
 
 Ctrl-Z does not exit. In an `ai c` session it does not even suspend for long: Claude Code says
 "Run `fg` to bring Claude Code back", but an `ai c` pane has no job-control shell, so `fg` and
