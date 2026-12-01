@@ -1952,6 +1952,11 @@ with open(path, 'w') as f:
     # END PROJECT ENV
 
     # BEGIN CODEX THREAD
+      # Codex resumes the thread its slot record confirmed, else the thread that carries
+      # this session's name (ai_cli.codex_session). A launch with no named thread is named
+      # once: `/rename $ai_name` is typed after Codex starts, and a waiting resume prompt is
+      # handed to the namer so it lands after the name; otherwise the prompt rides on the
+      # launch. docs/designs/codex-session-naming.md.
       _run_codex() {{
         if ! ${{agent_direnv_initialized:-false}}; then
           agent_direnv_initialized=true
@@ -1965,7 +1970,19 @@ with open(path, 'w') as f:
             fi
           fi
         fi
+        # Record this pane for the thread, so a tool inside Codex finds its own pane even
+        # when the app-server it runs under inherited a pane that has since closed.
+        (ai internal bind-codex-pane "${{TMUX_PANE:-}}" "$ai_name" >/dev/null 2>&1 || true) &
+        if [[ $# -gt 0 ]]; then printf '%s' "$1" > "$prompt_file.codex"; fi
+        if [[ -z "$(ai internal resolve-codex-session "$ai_name" 2>/dev/null)" ]]; then
+          local _cx_namer=(ai internal name-codex-session "$tmux_session" "$ai_name")
+          if [[ $# -gt 0 ]]; then _cx_namer+=(--prompt-file "$prompt_file.codex"); fi
+          ({LAUNCH_LOG_ENV}="$_ai_launch_log" "${{_cx_namer[@]}}" >/dev/null 2>&1 || true) &
+        elif [[ $# -gt 0 ]]; then
+          export AI_CLI_CODEX_PROMPT_FILE="$prompt_file.codex"
+        fi
         run_agent {shlex.quote(sys.executable)} -m ai_cli.codex_session launch "$_ai_state_dir/sessions/$tmux_session.codex.json" "$PWD" "$tmux_session" "$first_run" {"paired-host-tmux" if is_remote else "local-tmux"}
+        if [[ -n "${{AI_CLI_CODEX_PROMPT_FILE:-}}" ]]; then rm -f "$AI_CLI_CODEX_PROMPT_FILE"; unset AI_CLI_CODEX_PROMPT_FILE; fi
         if [[ "${{agent_exit_code:-0}}" == 76 ]]; then exit 76; fi
       }}
     # END CODEX THREAD
@@ -2036,12 +2053,26 @@ with open(path, 'w') as f:
           _run_agy --prompt-interactive "$resume_msg"
         elif [[ "$engine" == "p" ]]; then
           (sleep 4; tmux send-keys -t "$tmux_session" "$resume_msg" C-m) &
+    # BEGIN RUN STATE pi-continue
+          # Pi's --continue is scoped to the worktree and starts fresh when it holds no
+          # session, so every launch continues; a relaunch is a new tmux session.
+          if true; then run_agent pi --continue --provider {shlex.quote(pi_provider)} --name "$ai_name"; else
+    # END RUN STATE
           if $first_run; then run_agent pi --provider {shlex.quote(pi_provider)} --name "$ai_name"
           else run_agent pi --continue --provider {shlex.quote(pi_provider)} --name "$ai_name"
           fi
+    # BEGIN RUN STATE pi-continue-end
+          fi
+    # END RUN STATE
         else
+    # BEGIN CODEX THREAD prompted
+          if [[ "$engine" == "cx" ]]; then _run_codex "$resume_msg"; else
+    # END CODEX THREAD
           (sleep 4; tmux send-keys -t "$tmux_session" "$resume_msg" C-m) &
           _run_codex
+    # BEGIN CODEX THREAD prompted-end
+          fi
+    # END CODEX THREAD
         fi
       else
         if [[ "$engine" == "c" ]]; then
@@ -2060,9 +2091,15 @@ with open(path, 'w') as f:
         elif [[ "$engine" == "g" ]]; then
           _run_agy
         elif [[ "$engine" == "p" ]]; then
+    # BEGIN RUN STATE pi-continue
+          if true; then run_agent pi --continue --provider {shlex.quote(pi_provider)} --name "$ai_name"; else
+    # END RUN STATE
           if $first_run; then run_agent pi --provider {shlex.quote(pi_provider)} --name "$ai_name"
           else run_agent pi --continue --provider {shlex.quote(pi_provider)} --name "$ai_name"
           fi
+    # BEGIN RUN STATE pi-continue-end
+          fi
+    # END RUN STATE
         else
           _run_codex
         fi
