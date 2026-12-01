@@ -62,13 +62,7 @@ def test_given_each_ci_workflow_when_parsed_then_its_required_check_job_runs_alw
         "PR_HEAD_REPO": "${{ github.event.pull_request.head.repo.full_name }}",
         "PR_BODY": "${{ github.event.pull_request.body }}",
     }
-    assert jobs["plan"]["permissions"] == {"contents": "read", "actions": "read", "pull-requests": "read"}
-
-
-def test_given_the_shipped_config_when_read_then_dispatch_evidence_names_every_ci_workflow():
-    config = select_tests.load_config(REPO / select_tests.DEFAULT_CONFIG, select_tests.DEFAULT_CONFIG)
-
-    assert sorted(config.dispatch_workflows) == sorted(name for name, *_ in REQUIRED)
+    assert jobs["plan"]["permissions"] == {"contents": "read", "pull-requests": "read"}
 
 
 @pytest.mark.parametrize("event", FULL_EVENTS)

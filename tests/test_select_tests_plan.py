@@ -396,8 +396,9 @@ def test_given_a_global_trigger_path_when_planned_for_a_pull_request_then_the_pl
     ]
     for text in (result.stderr, result.stdout, data["global_impact"][0]["message"]):
         assert "tests/conftest.py" in text
-        assert "never runs the whole suite automatically" in text
-        assert "workflow_dispatch" in text
+        assert "never runs the whole suite" in text
+        assert "Split the change" in text
+        assert "workflow_dispatch" not in text
     assert [(item["path"], item["rules"]) for item in data["changed"]] == [("tests/conftest.py", ["global-impact"])]
     assert all(info["count"] == 0 for info in data["shards"].values())
 
