@@ -11951,7 +11951,7 @@ def cli() -> None:
             sys.exit(1)
         return
     try:
-        _cli_group(standalone_mode=False, windows_expand_args=_windows_expand_args(sys.argv[1:]))
+        _cli_group(prog_name="ai", standalone_mode=False, windows_expand_args=_windows_expand_args(sys.argv[1:]))
     except click.exceptions.UsageError as exc:
         _out.click_failure(exc)
         sys.exit(1)
