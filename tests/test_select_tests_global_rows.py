@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 import test_select_tests_merge_queue as merge_queue
-from test_select_tests_merge_queue import GITHUB_REPO, FakeGitHub, Queue, captured_body, serve
+from test_select_tests_merge_queue import FakeGitHub, Queue, captured_body, records
 from test_select_tests_merge_queue import plan as queue_plan
 
 github = merge_queue.github
@@ -449,7 +449,7 @@ def candidate(root: Path, ahead: dict[str, str], batch: dict[str, str]) -> Queue
     draft_head = _git(repo, "rev-parse", "HEAD")
     head = _git(repo, "commit-tree", f"{draft_head}^{{tree}}", "-p", base, "-p", draft_head, "-m", "merge")
     _git(repo, "checkout", "-q", "--detach", head)
-    return Queue(repo, base, base, checking_base, batch_head, head)
+    return Queue(repo, base, base, checking_base, batch_head, ahead_head, head)
 
 
 @pytest.mark.parametrize(
@@ -469,14 +469,12 @@ def test_given_a_pr_ahead_with_a_derived_selection_when_the_candidate_behind_is_
     batch = edit("src/myapp/engine.py", '    return "hi"\n', '    return "hello"\n')
     queue = candidate(tmp_path / "myproject", ahead, batch)
     _, body = captured_body("draft-763.json", queue)
-    serve(fake, queue, body)
+    records(fake, queue)
 
-    code, data, result = queue_plan(queue.repo, api, "-R", GITHUB_REPO)
+    code, data, result = queue_plan(queue, api, body)
 
     assert code == 0, result.stderr
     assert data["mode"] == "selected"
-    assert data["merge_queue"]["pull_requests"] == [761]
-    paths = {item["path"]: item for item in data["changed"]}
-    assert paths["src/myapp/engine.py"]["ahead_only"] is False
-    assert all(paths[path]["ahead_only"] is True for path in ahead)
+    assert "merge_queue" not in data
+    assert set(ahead) | {"src/myapp/engine.py"} <= {item["path"] for item in data["changed"]}
     assert obligation | {"tests/test_engine.py"} <= set(selected(data))

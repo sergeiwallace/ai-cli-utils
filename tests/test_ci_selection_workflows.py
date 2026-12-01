@@ -20,7 +20,7 @@ WORKFLOWS = REPO / ".github" / "workflows"
 REQUIRED = [
     ("ci.yml", "test", "test-linux-shard", "linux", 1),
     ("ci-windows.yml", "test-windows", "test-windows-shard", "windows", 12),
-    ("ci-macos.yml", "test-macos", "test-macos-shard", "macos", 3),
+    ("ci-macos.yml", "test-macos", "test-macos-shard", "macos", 2),
 ]
 FULL_EVENTS = ["push", "schedule", "workflow_dispatch"]
 
@@ -53,11 +53,14 @@ def test_given_each_ci_workflow_when_parsed_then_its_required_check_job_runs_alw
     }
     assert f'-e "${{{{ github.event_name }}}}" -o {os_key} -g "$GITHUB_OUTPUT"' in plan_step["run"]
     assert '-R "${{ github.repository }}"' in plan_step["run"]
-    assert '-H "$HEAD_REF" -N "$PULL_REQUEST"' in plan_step["run"]
+    assert '-H "$HEAD_REF" -A "$PR_AUTHOR" -P "$PR_HEAD_REPO" -F "$RUNNER_TEMP/pr-body.md"' in plan_step["run"]
+    assert plan_step["run"].startswith('printf \'%s\' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"\n')
     assert plan_step["env"] == {
         "GITHUB_TOKEN": "${{ github.token }}",
         "HEAD_REF": "${{ github.head_ref }}",
-        "PULL_REQUEST": "${{ github.event.pull_request.number }}",
+        "PR_AUTHOR": "${{ github.event.pull_request.user.login }}",
+        "PR_HEAD_REPO": "${{ github.event.pull_request.head.repo.full_name }}",
+        "PR_BODY": "${{ github.event.pull_request.body }}",
     }
     assert jobs["plan"]["permissions"] == {"contents": "read", "pull-requests": "read"}
 
