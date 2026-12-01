@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import pytest
+from process_ownership import owned_process
 
 from ai_cli.main import _write_launch_script_if_changed
 
@@ -38,8 +39,7 @@ def test_given_a_shell_running_the_script_when_it_is_refreshed_then_the_shell_fi
     # begins, so a shell that reads the new bytes at its old offset runs it.
     refreshed = "#" + "x" * (len(head.encode()) - 2) + "\n" + f"echo HIJACK >> '{out}'\n"
     _write_launch_script_if_changed(script_path, running)
-    process = subprocess.Popen([shell_path, str(script_path)], stdin=subprocess.DEVNULL, start_new_session=True)
-    try:
+    with owned_process([shell_path, str(script_path)], stdin=subprocess.DEVNULL) as process:
         deadline = time.monotonic() + _WAIT_SECONDS
         while time.monotonic() < deadline and not (out.exists() and out.read_text().strip()):
             time.sleep(0.02)
@@ -48,10 +48,6 @@ def test_given_a_shell_running_the_script_when_it_is_refreshed_then_the_shell_fi
         assert _write_launch_script_if_changed(script_path, refreshed) is True
         go.write_text("")
         process.wait(timeout=_WAIT_SECONDS)
-    finally:
-        if process.poll() is None:
-            process.kill()
-            process.wait()
 
     assert out.read_text().splitlines() == ["start", "old-end"]
     assert script_path.read_text(encoding="utf-8") == refreshed

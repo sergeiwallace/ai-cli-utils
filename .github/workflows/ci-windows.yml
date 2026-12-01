@@ -16,6 +16,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * *"
 
 permissions:
   contents: read
@@ -28,6 +30,29 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  plan:
+    runs-on: ${{ github.run_attempt > 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_FALLBACK_RUNS_ON || '{}')[format('{0}-{1}-windows', github.run_id, github.run_attempt)] || 'ubuntu-latest' }}
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      shard_count: ${{ steps.plan.outputs.shard_count }}
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          python-version: "3.14"
+      - id: plan
+        name: Plan the test selection
+        run: uv run --no-project python scripts/select_tests.py plan -e "${{ github.event_name }}" -o windows -g "$GITHUB_OUTPUT" -j select-plan.json -m "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: select-plan
+          path: select-plan.json
+          if-no-files-found: ignore
+
   # The Windows suite runs as twelve shards in parallel (two until 2026-11-15, when the
   # session-name registry's real-Dolt cases pushed both halves past the cap at 46-62%;
   # then four, which still reached the cap at 84%; then eight, one of which still ran
@@ -43,13 +68,15 @@ jobs:
   # runner however fast the runner is. Measurements:
   # docs/procedures/github-actions-status.md.
   test-windows-shard:
-    name: test-windows (shard ${{ matrix.shard }}/12)
+    name: test-windows (shard ${{ matrix.shard }})
+    needs: plan
+    if: needs.plan.outputs.shard_count != '0'
     runs-on: ${{ github.run_attempt > 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_FALLBACK_RUNS_ON || '{}')[format('{0}-{1}-windows', github.run_id, github.run_attempt)] || 'windows-latest' }}
     strategy:
       # A failure in one shard should not cancel the other: both results are wanted.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     # A real_tmux test spawning MSYS2's tmux for real hung an earlier run past
     # 30 minutes with no sign of progress (killed manually, PR #35) -- bound
     # the blast radius of any future hang instead of burning hours of CI time.
@@ -140,17 +167,59 @@ jobs:
       # jobs run disjoint halves that together cover the suite. No `-q`, so the log keeps
       # xdist's "created: N/N workers" line, and `--durations` names the slowest tests
       # the next time this job nears its cap.
+      - if: needs.plan.outputs.mode == 'selected'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: select-plan
       - shell: msys2 {0}
-        run: uv run --python 3.14 pytest --tb=short -p pytest_ci_shard --ci-shard=${{ matrix.shard }}/12 --durations=15
+        run: uv run --python 3.14 pytest --tb=short ${SELECT_PLAN_ARGS:-} -p pytest_ci_shard --ci-shard=${{ matrix.shard }} --durations=15 --junitxml=junit.xml
+        env:
+          SELECT_PLAN_ARGS: ${{ needs.plan.outputs.mode == 'selected' && '-p pytest_select_plan --select-plan=select-plan.json' || '' }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: junit-windows-${{ strategy.job-index }}
+          path: junit.xml
+          if-no-files-found: ignore
+
 
   test-windows:
-    # The required check. A matrix job's result is `success` only when every shard
-    # succeeded, so comparing against `success` alone turns a failed, cancelled or
-    # skipped shard red. `always()` makes this job run in those cases too, rather than
-    # being skipped itself, since a skipped required check would let a merge through.
+    # The required check. It runs `always()`, so a failed, cancelled or skipped shard
+    # still reaches it, since a skipped required check would let a merge through.
+    # `select_tests.py verdict` passes only when the plan succeeded and every shard
+    # passed, or when the plan selected no test file for Windows.
     if: always()
-    needs: test-windows-shard
+    needs: [plan, test-windows-shard]
     runs-on: ${{ github.run_attempt > 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_FALLBACK_RUNS_ON || '{}')[format('{0}-{1}-windows', github.run_id, github.run_attempt)] || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      actions: read
     steps:
-      - name: Every Windows shard passed
-        run: test "${{ needs.test-windows-shard.result }}" = "success"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          python-version: "3.14"
+      - continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: select-plan
+      - name: Judge the plan and the shards
+        run: uv run --no-project python scripts/select_tests.py verdict -p "${{ needs.plan.result }}" -m "${{ needs.plan.outputs.mode }}" -n "${{ needs.plan.outputs.shard_count }}" -s "${{ needs.test-windows-shard.result }}" -o windows -j select-plan.json -S "$GITHUB_STEP_SUMMARY"
+      - if: failure() && github.event_name != 'pull_request'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: junit-windows-*
+          path: junit
+      - name: Classify the failures against the merged change
+        if: failure() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last_green=""
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            last_green=$(gh run list --workflow "${{ github.workflow }}" --branch main --status success --limit 1 --json headSha --jq '.[0].headSha' || true)
+          fi
+          uv run --no-project python scripts/select_tests.py miss-report -x junit/*/junit.xml -e "${{ github.event_name }}" ${last_green:+-g "$last_green"} -m "$GITHUB_STEP_SUMMARY"

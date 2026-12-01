@@ -598,3 +598,73 @@ def test_given_old_supervisor_when_event_restart_then_exec_receipt_without_polli
         assert report["engine_start_time"] == psutil.Process().create_time()
         assert report["launch_id"] is None
         assert supervisor.pid in [parent.pid for parent in replacement.parents()]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX supervisor fixture")
+@pytest.mark.real_tmux
+@pytest.mark.parametrize(
+    ("event_completion", "fault"),
+    [
+        pytest.param(False, "fail-resume", id="registry-fail-resume"),
+        pytest.param(False, "missing-executable", id="registry-missing-executable"),
+        pytest.param(True, "missing-executable", id="event-missing-executable"),
+    ],
+)
+def test_given_replacement_that_cannot_start_when_restart_then_verification_fails_before_the_relaunch_timeout(
+    request, supervisor_fixture, monkeypatch, event_completion, fault
+):
+    if event_completion:
+        request.getfixturevalue("restart_ipc")
+    root, script, supervisor = supervisor_fixture
+    initial = _wait_for(lambda: _launch_records(root / "launches"), supervisor)[0]
+    observed = time.monotonic()
+    _wait_for(lambda: time.monotonic() - observed >= 4, supervisor)
+    original_kill = os.kill
+
+    def signal_owned(pid, sig):
+        assert pid == initial["pid"] and sig == signal.SIGTERM
+        if fault == "fail-resume":
+            (root / "fail-resume").touch()
+        else:
+            executable = root / "bin" / "claude"
+            executable.rename(executable.with_name("unavailable-claude"))
+        original_kill(pid, sig)
+
+    relaunch_timeout = 2 * _PROCESS_WAIT_SECONDS
+    settings = {
+        "restart_session": {
+            "min_uptime_seconds": 4,
+            "settle_seconds": 0,
+            "term_grace_seconds": _PROCESS_WAIT_SECONDS,
+            "relaunch_timeout_seconds": relaunch_timeout,
+            "cooldown_seconds": 0,
+        }
+    }
+    fixture_socket = session_restart.socket.socket
+    with monkeypatch.context() as patcher:
+        patcher.setattr(socket, "socket", _REAL_SOCKET)
+        patcher.setattr(session_restart, "os", _ModuleView(os, kill=signal_owned))
+        patcher.setattr(
+            session_restart,
+            "socket",
+            _ModuleView(
+                socket,
+                socket=lambda family, *args, **kwargs: (
+                    _REAL_SOCKET(family, *args, **kwargs)
+                    if family == socket.AF_INET
+                    else fixture_socket(family, *args, **kwargs)
+                ),
+            ),
+        )
+        started = time.monotonic()
+        code, out, err = run_cli(
+            ["ai", "-X", SESSION_ID, "--event-completion" if event_completion else "-j"], config=settings
+        )
+        elapsed = time.monotonic() - started
+    report = json.loads(out)
+    log = (root / "supervisor.log").read_text(encoding="utf-8")
+    assert (code, report["reason"]) == (1, "verification-failed"), (report, err, log)
+    assert elapsed < _PROCESS_WAIT_SECONDS, (elapsed, relaunch_timeout, report, log)
+    assert session_restart._object(session_restart.state_paths(SESSION)[2])["status"] == "failed"
+    assert session_restart.child_pin(SESSION, TITLE)[0] == 1
+    assert supervisor.poll() is None
