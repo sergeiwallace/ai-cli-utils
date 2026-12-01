@@ -167,8 +167,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           HEAD_REF: ${{ github.head_ref }}
-          PULL_REQUEST: ${{ github.event.pull_request.number }}
-        run: uv run --no-project python scripts/select_tests.py plan -e "${{ github.event_name }}" -o linux -g "$GITHUB_OUTPUT" -R "${{ github.repository }}" -H "$HEAD_REF" -N "$PULL_REQUEST" -j select-plan.json -m "$GITHUB_STEP_SUMMARY"
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          uv run --no-project python scripts/select_tests.py plan -e "${{ github.event_name }}" -o linux -g "$GITHUB_OUTPUT" -R "${{ github.repository }}" -H "$HEAD_REF" -A "$PR_AUTHOR" -P "$PR_HEAD_REPO" -F "$RUNNER_TEMP/pr-body.md" -j select-plan.json -m "$GITHUB_STEP_SUMMARY"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

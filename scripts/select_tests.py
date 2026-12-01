@@ -32,20 +32,15 @@ run ids under ``dispatch_evidence``. Any API error, missing, red or other-tree r
 schedule or dispatch event plans ``full``.
 
 A ``pull_request`` whose head branch (``-H/--head-ref``) starts with ``mergify/merge-queue/`` is a
-merge-queue candidate (D-11): main, then the pull requests queued ahead, then the batch under
-test. ``plan`` reads the draft (``-N/--pull-request``) from the REST API. Unless its author is
-exactly ``mergify[bot]`` and its head repository is ``-R``, it is planned as an ordinary pull
-request. Otherwise ``plan`` parses only the
-fenced ``yaml`` block of its "Metadata for CI tooling" section for ``pull_requests``,
-``queue_base_sha`` and ``checking_base_sha``, then each batch pull request's record for its own
-base and head. The candidate's diff from ``queue_base_sha`` selects tests and decides refusal. A
-path in no batch pull request's own diff is ahead-only: it selects by its normal rows, an
-unknown impact on it fails the plan, and a global impact on it fails the plan under
-``ahead_global_impact``, which no dispatched run accepts. Each ahead-only refusal names the pull
-request ahead that carries it, from the commits API. A batch pull request's own global impact
-is accepted only on dispatched full runs of its head merged onto ``queue_base_sha`` (``git
-merge-tree --write-tree``). Any read, parse, fetch or merge problem fails the plan closed and
-names the problem.
+merge-queue candidate (D-11): main, then the pull requests queued ahead, then the one under
+test. Its verdict is the ordinary plan of its whole diff; nothing is dropped for the pull
+requests ahead. When the plan fails, the author is exactly ``mergify[bot]`` (``-A/--author``)
+and the head repository (``-P/--head-repo``) is ``-R``, ``plan`` adds diagnostics: it parses
+only the fenced ``yaml`` block of the body's (``-F/--body-file``) "Metadata for CI tooling"
+section, plans each listed pull request's own merge-base..head diff from its REST record, and
+names the pull request that carries each refusal, through the commits API for one queued ahead
+and not listed. Diagnostics never change the mode, the shards or the exit status; any read or
+parse problem leaves them out or marks a carrier unavailable.
 
 ``miss-report`` reads the JUnit XML of a failed full run on the default branch, re-plans the
 pushed commit's own diff (``TO^1..TO``, the squash-merged pull request) and classifies each
@@ -1426,14 +1421,6 @@ def global_impact_message(path: str, detail: str, workflows: tuple[str, ...]) ->
     )
 
 
-def ahead_global_message(path: str, detail: str, carrier: str) -> str:
-    return (
-        f"{path}: this change reaches every test ({detail}). It is carried by {carrier}, queued ahead, "
-        "not by this batch, so this candidate has no complete selected set and fails closed. Mergify "
-        "checks this batch again on a new draft if that pull request leaves the queue."
-    )
-
-
 class EvidenceError(Exception):
     """The dispatched runs could not be read or did not prove the tree."""
 
@@ -1536,11 +1523,7 @@ MERGIFY_LOGIN = "mergify[bot]"
 
 
 class CandidateError(Exception):
-    """The merge-queue draft or a batch pull request could not be read, so the plan fails closed."""
-
-
-class NotCandidate(Exception):
-    """The queue branch's pull request was not opened by Mergify on this repository: plan it as an ordinary one."""
+    """The draft metadata or a queued pull request could not be read, so there are no diagnostics."""
 
 
 def yaml_scalar(text: str, number: int) -> object:
@@ -1683,142 +1666,91 @@ def pull_request(api: str, token: str, github_repo: str, number: int) -> dict:
     return data
 
 
-def read_candidate(repo: Path, github_repo: str | None, draft: str) -> dict:
-    """D-11: the batch under test, from the draft's yaml metadata, and each batch pull request's own paths."""
-    token = os.environ.get("GITHUB_TOKEN", "")
-    if not github_repo or not token:
-        raise CandidateError("no repository (-R) or GITHUB_TOKEN was given, so the merge-queue draft was not read")
-    if not draft.isdigit() or int(draft) <= 0:
-        raise CandidateError("no draft pull request number (-N) was given, so the merge-queue draft was not read")
-    api = os.environ.get("GITHUB_API_URL") or "https://api.github.com"
-    record = pull_request(api, token, github_repo, int(draft))
-    user, head = record.get("user"), record.get("head")
-    author = user.get("login") if isinstance(user, dict) else None
-    source = head.get("repo") if isinstance(head, dict) else None
-    head_repo = source.get("full_name") if isinstance(source, dict) else None
-    if author != MERGIFY_LOGIN or head_repo != github_repo:
-        raise NotCandidate(
-            f"pull request #{draft} is by {author!r} from {head_repo!r}, not by {MERGIFY_LOGIN} from {github_repo}"
-        )
-    meta = parse_metadata(record.get("body"))
-    batch = []
-    for number in meta["pull_requests"]:
-        record = pull_request(api, token, github_repo, number)
-        shas = [
-            side.get("sha") if isinstance(side, dict) else None for side in (record.get("base"), record.get("head"))
-        ]
-        if not all(isinstance(sha, str) and COMMIT_ID.match(sha) for sha in shas):
-            raise CandidateError(f"the record of pull request #{number} has no base or head commit id")
-        batch.append({"number": number, "base": shas[0], "head": shas[1]})
+def queued_pulls(api: str, token: str, github_repo: str, sha: str) -> list[int]:
+    """The pull requests a commit belongs to, from the commits API, leaving out Mergify's drafts."""
     try:
-        ensure_commits(
-            repo,
-            [meta["queue_base_sha"], meta["checking_base_sha"]]
-            + [pr[side] for pr in batch for side in ("base", "head")],
-        )
-        for pr in batch:
-            own_base = git(repo, "merge-base", pr["base"], pr["head"]).decode().strip()
-            pr["paths"] = {path for _, path in changed_paths(repo, own_base, pr["head"])}
-    except PlanError as exc:
-        raise CandidateError(str(exc)) from None
-    return {"draft": int(draft), **meta, "batch": batch}
+        pulls = api_json(api, token, f"/repos/{github_repo}/commits/{sha}/pulls")
+    except ApiError:
+        return []
+    numbers = []
+    for item in pulls if isinstance(pulls, list) else []:
+        number = item.get("number") if isinstance(item, dict) else None
+        head = item.get("head") if isinstance(item, dict) else None
+        ref = head.get("ref", "") if isinstance(head, dict) else ""
+        if type(number) is int and not str(ref).startswith(MERGE_QUEUE_REF):
+            numbers.append(number)
+    return numbers
 
 
-def merged_tree(repo: Path, base: str, head: str) -> tuple[str, str]:
-    """The tree of ``head`` merged onto ``base``, or an empty tree and the reason there is none."""
+def ahead_carriers(repo: Path, api: str, token: str, github_repo: str, meta: dict, path: str) -> list[int]:
+    """The pull requests ahead whose commits between the queue base and the checking base change ``path``."""
+    span = f"{meta['queue_base_sha']}..{meta['checking_base_sha']}"
     result = subprocess.run(
-        ["git", "-C", str(repo), "merge-tree", "--write-tree", base, head], capture_output=True, check=False
-    )
-    tree = result.stdout.decode("utf-8", "replace").split("\n")[0].strip()
-    if result.returncode == 0 and COMMIT_ID.match(tree):
-        return tree, ""
-    if result.returncode == 1:
-        return "", f"{head} has a merge conflict with main ({base}) in git merge-tree"
-    return "", f"git merge-tree {base} {head} failed: {result.stderr.decode('utf-8', 'replace').strip()}"
-
-
-def carriers(repo: Path, github_repo: str, candidate: dict, path: str) -> list[int]:
-    """The pull requests ahead whose commits change ``path``, from the commits' associated pull requests."""
-    span = f"{candidate['queue_base_sha']}..{candidate['checking_base_sha']}"
-    result = subprocess.run(
-        ["git", "-C", str(repo), "log", "--format=%H", span, "--", path],
-        capture_output=True,
-        check=False,
+        ["git", "-C", str(repo), "log", "--format=%H", span, "--", path], capture_output=True, check=False
     )
     shas = result.stdout.decode("utf-8", "replace").split() if result.returncode == 0 else []
-    api = os.environ.get("GITHUB_API_URL") or "https://api.github.com"
-    token = os.environ.get("GITHUB_TOKEN", "")
-    known = {candidate["draft"], *candidate["pull_requests"]}
     numbers: set[int] = set()
     for sha in shas[:20]:
+        numbers.update(queued_pulls(api, token, github_repo, sha))
+    return sorted(numbers - set(meta["pull_requests"]))
+
+
+def own_refusals(repo: Path, config: Config, api: str, token: str, github_repo: str, number: int) -> set[str]:
+    """The paths that refuse a queued pull request's own merge-base..head plan."""
+    record = pull_request(api, token, github_repo, number)
+    shas = [side.get("sha") if isinstance(side, dict) else None for side in (record.get("base"), record.get("head"))]
+    if not all(isinstance(sha, str) and COMMIT_ID.match(sha) for sha in shas):
+        raise CandidateError(f"the record of pull request #{number} has no base or head commit id")
+    ensure_commits(repo, [str(sha) for sha in shas])
+    own = build_plan(repo, config, "pull_request", str(shas[1]), str(shas[0]))
+    return {item["changed_path"] for item in own["global_impact"]} | {item["path"] for item in own["unmapped"]}
+
+
+def queue_diagnostics(repo: Path, config: Config, args: argparse.Namespace, plan: dict) -> dict | None:
+    """D-11: name the queued pull request that carries each refusal of a candidate; never the verdict."""
+    trusted = args.author == MERGIFY_LOGIN and bool(args.github_repo) and args.head_repo == args.github_repo
+    if not is_candidate(args.event, args.head_ref) or not trusted or plan["mode"] != "failed":
+        return None
+    record: dict = {"pull_requests": [], "refusals": [], "problem": ""}
+    try:
+        body = Path(args.body_file).read_text(encoding="utf-8") if args.body_file else ""
+        meta = parse_metadata(body)
+    except (OSError, UnicodeDecodeError, CandidateError) as exc:
+        record["problem"] = f"no diagnostics: {exc}"
+        return record
+    record["pull_requests"] = meta["pull_requests"]
+    api = os.environ.get("GITHUB_API_URL") or "https://api.github.com"
+    token = os.environ.get("GITHUB_TOKEN", "")
+    own: dict[int, set[str] | None] = {}
+    for number in meta["pull_requests"]:
         try:
-            pulls = api_json(api, token, f"/repos/{github_repo}/commits/{sha}/pulls")
-        except ApiError:
-            continue
-        for item in pulls if isinstance(pulls, list) else []:
-            number = item.get("number") if isinstance(item, dict) else None
-            if type(number) is int and number not in known:
-                numbers.add(number)
-    return sorted(numbers)
-
-
-def attribute_ahead(repo: Path, github_repo: str, candidate: dict, plan: dict) -> None:
-    """Name the pull requests ahead that carry each ahead-only refusal; the refusal stands either way."""
-    span = f"a pull request between {candidate['queue_base_sha'][:12]} and {candidate['checking_base_sha'][:12]}"
-    for item in plan["ahead_global_impact"] + [u for u in plan["unmapped"] if u.get("ahead_only")]:
-        path = item.get("changed_path") or item["path"]
-        item["carried_by"] = carriers(repo, github_repo, candidate, path)
-        carrier = ", ".join(f"#{n}" for n in item["carried_by"]) or span
-        if "changed_path" in item:
-            item["message"] = ahead_global_message(path, item["detail"], carrier)
-        else:
-            item["message"] += f" It is carried by {carrier}, queued ahead, not by this batch."
-
-
-def candidate_evidence(repo: Path, config: Config, plan: dict, github_repo: str | None, candidate: dict) -> dict:
-    """D-11(b): a batch pull request with a global path needs dispatched runs of its head merged onto main."""
-    paths = {item["changed_path"] for item in plan["global_impact"]}
-    records = []
-    for pr in candidate["batch"]:
-        if not paths & pr["paths"]:
-            continue
-        tree, problem = merged_tree(repo, candidate["queue_base_sha"], pr["head"])
-        if problem:
-            return {
-                "accepted": False,
-                "tree": "",
-                "runs": [],
-                "problem": f"pull request #{pr['number']}: {problem}, so no tree can be proved",
+            own[number] = own_refusals(repo, config, api, token, args.github_repo, number) if token else None
+        except (CandidateError, PlanError):
+            own[number] = None
+    under_test = meta["pull_requests"][-1]
+    paths = [item["changed_path"] for item in plan["global_impact"]] + [item["path"] for item in plan["unmapped"]]
+    for path in dict.fromkeys(paths):
+        listed = [n for n in meta["pull_requests"] if own[n] is not None and path in own[n]]
+        ahead = [] if listed or not token else ahead_carriers(repo, api, token, args.github_repo, meta, path)
+        names = [f"#{n}, the pull request under test" if n == under_test else f"#{n}, queued ahead" for n in listed]
+        names += [f"#{n}, queued ahead" for n in ahead]
+        record["refusals"].append(
+            {
+                "path": path,
+                "carried_by": listed + ahead,
+                "message": f"{path}: carried by {'; '.join(names)}" if names else f"{path}: carrier unavailable",
             }
-        record = {**dispatch_evidence(config, github_repo, tree), "pull_request": pr["number"]}
-        if not record["accepted"]:
-            return record
-        records.append(record)
-    if len(records) == 1:
-        return records[0]
-    return {
-        "accepted": True,
-        "tree": ", ".join(r["tree"] for r in records),
-        "runs": [run for r in records for run in r["runs"]],
-        "problem": "",
-        "pull_requests": [r["pull_request"] for r in records],
-    }
+        )
+    return record
 
 
-def accept_dispatched(
-    repo: Path, config: Config, plan: dict, github_repo: str | None, candidate: dict | None = None
-) -> None:
+def accept_dispatched(repo: Path, config: Config, plan: dict, github_repo: str | None) -> None:
     """D-10: a plan whose only blocker is global impact passes on green dispatched full runs of its tree."""
     if plan["event"] not in config.selected_events or not plan["global_impact"] or plan["unmapped"]:
         return
-    if plan.get("ahead_global_impact"):
-        return
-    if candidate is not None:
-        evidence = candidate_evidence(repo, config, plan, github_repo, candidate)
-    else:
-        evidence = dispatch_evidence(
-            config, github_repo, git(repo, "rev-parse", "--verify", f"{plan['head']}^{{tree}}").decode().strip()
-        )
+    evidence = dispatch_evidence(
+        config, github_repo, git(repo, "rev-parse", "--verify", f"{plan['head']}^{{tree}}").decode().strip()
+    )
     plan["dispatch_evidence"] = evidence
     if evidence["accepted"]:
         plan["mode"] = "selected"
@@ -1846,15 +1778,8 @@ def build_plan(
     to: str,
     base: str | None,
     all_tracked: bool = False,
-    own: set[str] | None = None,
 ) -> dict:
-    """Compute the plan as a JSON-ready dict; the command line and the inventory tests both call this.
-
-    ``own``, for a merge-queue candidate, is the set of paths its batch pull requests change
-    themselves. Any other changed path is ahead-only (D-11): it selects and fails the plan exactly
-    as the batch's own paths do, but its global impact is listed under ``ahead_global_impact``,
-    which dispatched runs never accept, and its unknown impact is marked ``ahead_only``.
-    """
+    """Compute the plan as a JSON-ready dict; the command line and the inventory tests both call this."""
     if event not in config.full_events + config.selected_events:
         raise PlanError(f"event {event!r} is in neither [modes] full nor [modes] selected of {config.path}")
     head_sha = rev_parse(repo, to)
@@ -1891,28 +1816,19 @@ def build_plan(
     plan["base"] = base_sha
     base_tree = head_tree if base_sha == head_sha else Tree(repo, base_sha)
     planner = Planner(repo, config, head_tree, base_tree)
-    if own is not None:
-        plan["ahead_global_impact"] = []
     plan["test_file_count"] = len(planner.head.test_files)
     head_tests = set(planner.head.test_files)
     selected: dict[str, list[Reason]] = {}
     for status, path in changes:
-        ahead = own is not None and path not in own
         found = planner.full_trigger(path, status, all_tracked)
         row, trigger = found if found is not None else (None, None)
         if trigger is None and not all_tracked:
             trigger = planner.conftest_trigger(path, status)
         if trigger is not None and (row is None or not row.tests):
             impact = trigger.as_json()
-            if ahead:
-                impact["message"] = ahead_global_message(path, trigger.detail, "a pull request queued ahead")
-                plan["ahead_global_impact"].append(impact)
-            else:
-                impact["message"] = global_impact_message(path, trigger.detail, config.dispatch_workflows)
-                plan["global_impact"].append(impact)
+            impact["message"] = global_impact_message(path, trigger.detail, config.dispatch_workflows)
+            plan["global_impact"].append(impact)
             plan["changed"].append({"path": path, "status": status, "rules": ["global-impact"], "selects": 0})
-            if own is not None:
-                plan["changed"][-1]["ahead_only"] = ahead
             continue
         reasons = planner.reasons(path, status, all_tracked)
         if row is not None and trigger is not None:
@@ -1926,15 +1842,10 @@ def build_plan(
         entry = {"path": path, "status": status, "rules": sorted({r.rule for r in reasons}), "selects": len(chosen)}
         if fallback is not None:
             entry["note"] = fallback.detail
-        if own is not None:
-            entry["ahead_only"] = ahead
-        unknown = list(planner.failures)
-        if not reasons and not planner.failures:
-            unknown.append({"path": path, "message": unmapped_message(path, config.path)})
-        if ahead:
-            unknown = [{**item, "ahead_only": True} for item in unknown]
-        plan["unmapped"] += unknown
         plan["changed"].append(entry)
+        if not reasons and not planner.failures:
+            plan["unmapped"].append({"path": path, "message": unmapped_message(path, config.path)})
+        plan["unmapped"] += planner.failures
         planner.failures = []
         for reason in reasons:
             if reason.test in head_tests:
@@ -1944,7 +1855,7 @@ def build_plan(
     plan["selected"] = [
         {"file": test, "reasons": [r.as_json() for r in reasons]} for test, reasons in sorted(selected.items())
     ]
-    if plan["unmapped"] or plan["global_impact"] or plan.get("ahead_global_impact"):
+    if plan["unmapped"] or plan["global_impact"]:
         plan["mode"] = "failed"
     plan["shards"] = shard_plan(config, 0 if plan["mode"] == "failed" else len(plan["selected"]), False)
     return plan
@@ -1962,18 +1873,6 @@ def cell(text: str) -> str:
 def markdown(plan: dict) -> str:
     total = plan["test_file_count"]
     lines = [f"## Test selection: {plan['mode']}", ""]
-    queue = plan.get("merge_queue")
-    if queue and queue["problem"]:
-        lines += ["The plan failed closed on the merge-queue candidate.", "", f"- {cell(queue['problem'])}", ""]
-    elif queue:
-        ahead = sum(1 for item in plan["changed"] if item.get("ahead_only"))
-        numbers = ", ".join(f"#{n}" for n in queue["pull_requests"])
-        lines += [
-            f"Merge-queue draft #{queue['draft']} tests {numbers} on main {queue['queue_base_sha']}. Every "
-            f"included pull request's paths are selected and judged; {ahead} changed paths come only from the "
-            "pull requests ahead, and their refusals name the pull request that carries them.",
-            "",
-        ]
     if plan["mode"] == "failed":
         if plan["unmapped"]:
             lines += ["The plan failed: these changed paths have no mapping.", ""]
@@ -1985,14 +1884,12 @@ def markdown(plan: dict) -> str:
             lines += [f"- {cell(item['message'])}" for item in plan["global_impact"]]
             if plan.get("dispatch_evidence"):
                 lines += ["", f"Dispatched full runs: {cell(plan['dispatch_evidence']['problem'])}."]
-        if plan.get("ahead_global_impact"):
-            if plan["unmapped"] or plan["global_impact"]:
-                lines.append("")
-            lines += [
-                "The plan failed closed: these paths, carried by pull requests queued ahead, reach every test.",
-                "",
-            ]
-            lines += [f"- {cell(item['message'])}" for item in plan["ahead_global_impact"]]
+        queue = plan.get("merge_queue")
+        if queue:
+            lines += ["", "Merge-queue diagnostics, which never change this verdict:", ""]
+            if queue["problem"]:
+                lines.append(f"- {cell(queue['problem'])}")
+            lines += [f"- {cell(item['message'])}" for item in queue["refusals"]]
     elif plan["mode"] == "full":
         lines.append(f"All {total} test files run.")
         lines.append("")
@@ -2045,34 +1942,12 @@ def run_plan(args: argparse.Namespace) -> int:
     repo, config = repo_and_config(args)
     if args.github_output and not args.os:
         raise PlanError("--github-output needs --os, the OS whose shard count to write")
-    candidate, problem = None, ""
-    queued = not args.all_tracked and is_candidate(args.event, args.head_ref)
-    if queued:
-        try:
-            candidate = read_candidate(repo, args.github_repo, args.pull_request)
-        except CandidateError as exc:
-            problem = str(exc)
-        except NotCandidate as exc:
-            queued = False
-            print(f"select_tests: {exc}, so it is planned as an ordinary pull request", file=sys.stderr)
-    base = args.base if args.base is not None or candidate is None else candidate["queue_base_sha"]
-    own = set().union(*(pr["paths"] for pr in candidate["batch"])) if candidate else None
-    plan = build_plan(repo, config, args.event, args.to, base, args.all_tracked, own)
-    if queued:
-        plan["merge_queue"] = {
-            "draft": int(args.pull_request) if args.pull_request.isdigit() else None,
-            "pull_requests": candidate["pull_requests"] if candidate else [],
-            "queue_base_sha": candidate["queue_base_sha"] if candidate else "",
-            "checking_base_sha": candidate["checking_base_sha"] if candidate else "",
-            "problem": problem,
-        }
-    if problem:
-        plan["mode"] = "failed"
-        plan["shards"] = shard_plan(config, 0, False)
-    elif not args.all_tracked:
-        if candidate is not None:
-            attribute_ahead(repo, args.github_repo, candidate, plan)
-        accept_dispatched(repo, config, plan, args.github_repo, candidate)
+    plan = build_plan(repo, config, args.event, args.to, args.base, args.all_tracked)
+    if not args.all_tracked:
+        accept_dispatched(repo, config, plan, args.github_repo)
+        diagnostics = queue_diagnostics(repo, config, args, plan)
+        if diagnostics is not None:
+            plan["merge_queue"] = diagnostics
     if args.github_output:
         with Path(args.github_output).open("a", encoding="utf-8") as out:
             out.write(github_outputs(plan, args.os))
@@ -2083,9 +1958,7 @@ def run_plan(args: argparse.Namespace) -> int:
         Path(args.markdown).write_text(summary, encoding="utf-8")
     print(summary)
     if plan["mode"] == "failed":
-        if problem:
-            print(f"select_tests: merge-queue draft: {problem}", file=sys.stderr)
-        for item in plan["unmapped"] + plan["global_impact"] + plan.get("ahead_global_impact", []):
+        for item in plan["unmapped"] + plan["global_impact"]:
             print(f"select_tests: {item['message']}", file=sys.stderr)
         if plan.get("dispatch_evidence"):
             print(f"select_tests: dispatched full runs: {plan['dispatch_evidence']['problem']}", file=sys.stderr)
@@ -2400,9 +2273,9 @@ def parser() -> argparse.ArgumentParser:
         default="",
         help=f"the pull request's head branch; {MERGE_QUEUE_REF}* on a pull_request event is a merge-queue candidate",
     )
-    plan.add_argument(
-        "-N", "--pull-request", default="", help="the number of the pull request under test, read for a candidate"
-    )
+    plan.add_argument("-A", "--author", default="", help="the pull request author's login, for a candidate")
+    plan.add_argument("-P", "--head-repo", default="", help="the pull request head's owner/name, for a candidate")
+    plan.add_argument("-F", "--body-file", help="a file holding the pull request body, for a candidate's diagnostics")
     plan.add_argument(
         "-R", "--github-repo", help="owner/name whose dispatched full runs may accept a global-impact plan"
     )

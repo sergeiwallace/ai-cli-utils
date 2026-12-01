@@ -98,9 +98,8 @@ under test. Mergify stays the only publisher; there is no merge beside the queue
    plan when every workflow has a completed, successful dispatch run whose head commit has the
    commit under test's tree, and records the run ids under `dispatch_evidence` in the plan
    JSON and its summary.
-4. The merge-queue candidate accepts the same runs while the branch head merged onto `main`
-   has the dispatched tree, which holds while `main` has not moved. If `main` moves first, the
-   trees differ: update the branch and dispatch again.
+4. The merge-queue candidate has the same tree while `main` has not moved, so its plan accepts
+   the same runs. If `main` moves first, the trees differ: update the branch and dispatch again.
 
 The tree is compared, not the commit, because the commit under test is a fresh merge commit
 (`refs/pull/N/merge`, or the merge commit of Mergify's draft pull request), which no dispatch
@@ -110,35 +109,27 @@ leaves the plan failed, and the summary names the problem.
 ### A merge-queue candidate
 
 A candidate is a `pull_request` run whose head branch starts with `mergify/merge-queue/`. Its code
-is `main`, then every pull request queued ahead, then the batch under test, so its diff from
-`main` carries the pull requests ahead too. Every included pull request's impact counts, and a
-refusal that only a pull request ahead causes names it (D-11 in
-`docs/plans/ai-cli-bzehj-selective-testing.md`):
+is `main`, then every pull request queued ahead, then the one under test. Its verdict is the
+ordinary plan of that whole diff: every included pull request's paths select tests, and a
+global or unknown path fails it closed whichever pull request brought it (D-11 in
+`docs/plans/ai-cli-bzehj-selective-testing.md`).
 
-- The draft is trusted only when its record names `mergify[bot]` as the author and this
-  repository as the head repository. Any other pull request on a `mergify/merge-queue/` branch,
-  a fork's included, is planned as an ordinary pull request. The head ref and number reach the
-  planner through the step's `env:` block, never expanded inside the `run:` script.
-- The plan job reads the draft through the REST API (`pull-requests: read`) and parses only the
-  fenced `yaml` block of its "Metadata for CI tooling, read by `mergify ci`" section:
-  `pull_requests`, `queue_base_sha` and `checking_base_sha`. It then reads each batch pull
-  request's base and head, and diffs them for that pull request's own paths.
-- The candidate's whole diff from `queue_base_sha` selects tests and decides refusal. A path
-  no batch pull request changes is marked ahead-only: it selects its tests by its normal rows,
-  and an unknown impact on it fails the candidate closed.
-- A global-impact path that only a pull request ahead carries refuses the candidate under its
-  own heading, naming the carrier ("carried by #754, queued ahead"), found through the commits
-  API. No dispatched run accepts it; Mergify plans the candidate again once that pull request
-  leaves the queue.
-- A batch pull request's own global path still waits for dispatched full runs, and their tree
-  must be that pull request's head merged onto `queue_base_sha`, not the candidate's tree.
-- An unreadable draft or record, a missing or unparseable metadata block, an empty batch, a
-  commit that cannot be fetched or a merge conflict fails the plan closed, and the summary names
-  the problem.
+- When the candidate is refused, the summary adds diagnostics under "Merge-queue diagnostics,
+  which never change this verdict". Each names the pull request that carries a refusal, such as
+  "pytest_plugin.py: carried by #754, queued ahead". They never change the mode, the shard
+  count or the exit status.
+- Diagnostics are built only when the event's author is `mergify[bot]` and its head repository
+  is this repository. The plan step gets the body, the author and the head repository through
+  its `env:` block and writes the body to `$RUNNER_TEMP/pr-body.md`; no `run:` line expands pull
+  request text.
+- The planner reads only the fenced `yaml` block of the body's "Metadata for CI tooling" section,
+  plans each listed pull request's own diff from its REST record (`pull-requests: read`), and
+  traces a pull request ahead that the block does not list through the commits API. A read that
+  fails marks the carrier unavailable; malformed yaml means no diagnostics.
 
-This rests on Mergify checking every candidate behind a failed one again without it. If a pull
-request ahead adds a real red test and the candidate behind it reports first, Mergify dequeues
-the pull request behind it wrongly; queue it again with `mergify queue add`.
+A candidate refused for a pull request ahead is planned again once that pull request leaves the
+queue. If a pull request ahead adds a real red test and the candidate behind it reports first,
+Mergify dequeues the pull request behind it wrongly; queue it again with `mergify queue add`.
 
 ### When a full run on `main` fails
 
@@ -415,7 +406,7 @@ than a fork, and has `lint`, `test`, `test-macos` and `test-windows` green on it
 then tests it on top of `main` and every pull request queued ahead of it, and squashes it once the
 same four checks are green on that combined candidate. Those are the four required checks above,
 so the queue and the branch rules agree. The candidate runs on the same workflows as any pull
-request, so the selective plan applies to it too, judged on the batch's own diff (see
+request, so the selective plan applies to it too (see
 [A merge-queue candidate](#a-merge-queue-candidate)).
 
 - A new push takes the pull request out of the queue; it is admitted again once its own checks are
