@@ -1405,6 +1405,17 @@ and each changed key goes to the longest `[[pyproject_tables]]` row, or a
   which CI syncs with `--locked`, so a table changed without its lock fails that step.
 - A key no row covers is unknown impact, naming the table.
 
+CI workflow hunks are not mapped to their jobs. A change to `ci.yml`, `ci-macos.yml` or
+`ci-windows.yml` keeps the bounded `ci-workflows` row (D-10), which selects five contract test
+files: `test_ci_runner_fallback_contract.py` (946 lines), `test_ci_lock_assertion.py` (183),
+`test_ci_selection_workflows.py` (111), `test_mergify_queue_contract.py` (68) and
+`test_ci_minutes.py` (54), about 14 s together, measured 2026-12-01. Mapping each hunk to the job
+it sits in would drop at most three of those files. It would also risk a miss: a contract test
+that loops over every job names none of them, so a job-name match cannot tell it from an
+unrelated test. The planner is standard-library only, with no YAML parser, so the mapping
+would rest on indentation and on matching job names as words. And the pull request's own CI run
+exercises the edited workflow anyway.
+
 The planner assumes:
 
 - A package's import names are its `[[import_names]]` modules, or its normalised name. A
