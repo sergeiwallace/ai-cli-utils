@@ -378,21 +378,26 @@ def _exec_tmux(args: list[str]) -> NoReturn:
     never clears a kitty keyboard flag, so nothing else repairs that (AI-CLI-ftxh6).
     """
     _transport.restore_terminal()
+    _transport.flush_terminal_input()
     _exec_handoff(args[0], args)
 
 
-def _tmux_client_here() -> "tuple[str, str] | str":
-    """The tmux client showing this process's pane, as ``(session id, client tty)``; else why there is none.
+def _tmux_client_here() -> "tuple[str, str] | str | None":
+    """The tmux client showing this process's pane, as ``(session id, client tty)``.
 
-    Asked only inside tmux (``TMUX`` set). The pane is the one ``TMUX_PANE`` names, on the
-    server ``TMUX`` names, which is the server every ``tmux`` call from here reaches.
+    ``None`` when no client is attached to the pane's session, and a string saying why
+    when tmux cannot answer. Asked only inside tmux (``TMUX`` set). The pane is the one
+    ``TMUX_PANE`` names, on the server ``TMUX`` names, which is the server every ``tmux``
+    call from here reaches. Only a client attached to the pane's own session counts:
+    ``#{client_tty}`` in a pane's format is expanded from some other client when its
+    session has none, and switching that client moves an unrelated terminal.
     """
     pane = os.environ.get("TMUX_PANE", "")
     if not pane:
         return "TMUX is set but TMUX_PANE is not, so tmux cannot say which pane this is"
     try:
         shown = subprocess.run(
-            tmux_binary.argv("display-message", "-p", "-t", pane, "#{session_id}\t#{client_tty}"),
+            tmux_binary.argv("display-message", "-p", "-t", pane, "#{session_id}"),
             capture_output=True,
             text=True,
             timeout=10,
@@ -400,13 +405,28 @@ def _tmux_client_here() -> "tuple[str, str] | str":
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return f"tmux could not be asked which client shows this pane ({exc})"
-    session_id, _, client = (shown.stdout or "").strip().partition("\t")
+    session_id = (shown.stdout or "").strip()
     if shown.returncode != 0 or not session_id.startswith("$"):
         detail = _decode_tmux_stderr(shown.stderr or "").strip() or "no answer"
         return f"the tmux server that TMUX names does not know pane {pane} ({detail})"
-    if not client:
-        return "no tmux client shows this pane's session, so there is no terminal to switch"
-    return session_id, client
+    try:
+        listed = subprocess.run(
+            tmux_binary.argv("list-clients", "-t", session_id, "-F", "#{client_activity}\t#{client_tty}"),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"tmux could not be asked which client shows this pane ({exc})"
+    if listed.returncode != 0:
+        detail = _decode_tmux_stderr(listed.stderr or "").strip() or "no answer"
+        return f"tmux could not list the clients of this pane's session ({detail})"
+    rows = (line.partition("\t") for line in (listed.stdout or "").splitlines())
+    clients = [(int(activity), tty) for activity, _, tty in rows if activity.isdigit() and tty]
+    if not clients:
+        return None
+    return session_id, max(clients)[1]
 
 
 def _attach_terminal(target: str, *, detach_others: bool = False) -> NoReturn:
@@ -428,6 +448,8 @@ def _attach_terminal(target: str, *, detach_others: bool = False) -> NoReturn:
 def _switch_tmux_client(target: str) -> NoReturn:
     """Switch the tmux client showing this pane to ``target``, recording where it came from; exit."""
     here = _tmux_client_here()
+    if here is None:
+        here = "no tmux client shows this pane's session, so there is no terminal to switch"
     refusal = here if isinstance(here, str) else ""
     if not refusal:
         origin, client = here
@@ -3156,6 +3178,18 @@ def build_tmux_env_flags(env: "Mapping[str, str]", *, launch_reason: str = "") -
         value = env.get(var)
         if var == "XDG_STATE_HOME":
             value = value or str(Path.home() / ".local" / "state")
+        if var == "LC_TERMINAL" and not _iterm2._is_iterm2(env):
+            term_program = env.get("TERM_PROGRAM", "")
+            if value and value != "iTerm2":
+                flags += ["-e", f"LC_TERMINAL={value}"]
+            elif (
+                value == "iTerm2"
+                or env.get("WT_SESSION")
+                or (term_program and term_program not in _iterm2._MULTIPLEXER_TERM_PROGRAMS)
+                or (term_program in _iterm2._MULTIPLEXER_TERM_PROGRAMS and "LC_TERMINAL" in env)
+            ):
+                flags += ["-e", "LC_TERMINAL="]
+            continue
         if value:
             flags += ["-e", f"{var}={value}"]
     flags += ["-e", f"{_LAUNCH_REASON_VAR}={launch_reason}"]
@@ -4196,6 +4230,9 @@ def _do_color(color_arg: str) -> None:
     _iterm2_cfg_c = _iterm2._load_iterm2_config()
     _palette_c = dict(_iterm2._iterm2_palette(_iterm2_cfg_c))
     if color_arg.startswith("#"):
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", color_arg):
+            _out.emit(Tag.COLOR, "set", f"unknown color '{color_arg}'. Use a palette name or #RRGGBB.", err=True)
+            sys.exit(1)
         _new_hex = color_arg
     elif color_arg in _palette_c:
         _new_hex = f"#{_palette_c[color_arg]}"
@@ -4214,11 +4251,13 @@ def _do_color(color_arg: str) -> None:
         _ig_c.generate_dynamic_profile(_ai_name_env, _new_hex, _session_type_c, _icon_path_c)
     except Exception as e:
         _out.emit(Tag.COLOR, "set", f"icon generation failed: {e}", err=True)
-    _color_no_hash_c = _new_hex.lstrip("#")
-    _profile_name_c = f"ai-cli:{_ai_name_env}"
-    _out.raw(Untagged.TERMINAL_CONTROL, f"\033]1337;SetProfile={_profile_name_c}\007", nl=False)
-    _out.raw(Untagged.TERMINAL_CONTROL, f"\033]1337;SetColors=tab={_color_no_hash_c}\007", nl=False)
-    sys.stdout.flush()
+    if _iterm2._is_iterm2():
+        _color_no_hash_c = _new_hex.lstrip("#")
+        _safe_name_c = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", _ai_name_env)
+        _profile_name_c = f"ai-cli:{_safe_name_c}"
+        _out.raw(Untagged.TERMINAL_CONTROL, f"\033]1337;SetProfile={_profile_name_c}\007", nl=False)
+        _out.raw(Untagged.TERMINAL_CONTROL, f"\033]1337;SetColors=tab={_color_no_hash_c}\007", nl=False)
+        sys.stdout.flush()
     _out.emit(Tag.COLOR, "set", f"Color updated to {_new_hex}")
     sys.exit(0)
 
@@ -4549,7 +4588,7 @@ def _report_detached_launch(session_name: str, reporter: LaunchReporter) -> None
     if not _tmux_session_has_live_pane(session_name):
         reporter.error("tmux", f"session '{session_name}' has no live pane after launch")
         sys.exit(1)
-    reporter.phase("session").outcome(f"{session_name} running detached")
+    reporter.phase("session").outcome(f"{session_name} running detached; attach with `tmux attach -t ={session_name}`")
 
 
 def _await_agy_resume_registration(
@@ -6232,9 +6271,8 @@ def _do_session_launch(
     # session sends it back here when it ends. Where that switch cannot work, refuse here,
     # above every write: refused at the handoff, a name would be held by a session that
     # never ran, after the worktree was synchronized.
-    _tmux_here = (
-        _tmux_client_here() if not remote and not bare and attach and not detached and os.environ.get("TMUX") else None
-    )
+    _switches_tmux_client = bool(not remote and not bare and attach and not detached and os.environ.get("TMUX"))
+    _tmux_here = _tmux_client_here() if _switches_tmux_client else None
     if isinstance(_tmux_here, str):
         reporter.error(
             "tmux",
@@ -6245,6 +6283,12 @@ def _do_session_launch(
             "    - launch with -b/--bare to run the agent in this pane without tmux.",
         )
         sys.exit(1)
+    if _switches_tmux_client and _tmux_here is None:
+        reporter.warning(
+            "tmux",
+            "no tmux client shows this pane's session, so no terminal is switched to the new session; it runs detached",
+        )
+        attach = False
 
     # The session's auto-compact prompt is submitted through the terminal that owns
     # the engine process, and a running process's controlling terminal cannot be
@@ -7344,6 +7388,9 @@ def _do_session_launch(
                 _refresh_claude_plugins()
             reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
             agy_print_bare = engine == "g" and _agy_session.is_print_mode([*shlex.split(agy_cmd)[1:], *extra_args])
+            if not agy_print_bare:
+                _transport.restore_terminal()
+                _transport.flush_terminal_input()
             on_pty = compact_transport is not None and compact_transport.kind == "pty" and not agy_print_bare
             handoff = (
                 _pty_handoff(session_id, launch_log=launch_log_path or "", diagnostic_path=agent_diagnostic_path)
