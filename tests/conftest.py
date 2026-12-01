@@ -1399,7 +1399,57 @@ def find_surviving_pytest_processes(
                 process=handle,
             )
         )
+    if processes is None:
+        matches.extend(_unmatched_spawning_parents(matches, own_pid, excluded))
     return sorted(matches, key=lambda item: item.pid)
+
+
+def _unmatched_spawning_parents(
+    matches: Sequence[LeakedProcess], own_pid: int, excluded: set[int]
+) -> list[LeakedProcess]:
+    """Return this run's spawned processes the scan missed that are parents of a matched leak.
+
+    A Windows virtual-environment ``python.exe`` is a launcher that starts the base interpreter
+    as its child, so a leaked tree is launcher, interpreter, launcher, interpreter. A failed
+    read of the top launcher alone dropped it from the scan while its children matched, and the
+    report then named every process but the one the test spawned.
+    """
+    known = {leak.pid for leak in matches}
+    found: list[LeakedProcess] = []
+    for leak in matches:
+        if leak.process is None:
+            continue
+        try:
+            parents = leak.process.parents()
+        except (psutil.Error, OSError):
+            continue
+        for parent in parents:
+            if parent.pid in excluded:
+                break
+            if parent.pid in known:
+                continue
+            try:
+                cmdline = list(parent.cmdline() or [])
+                create_time = float(parent.create_time())
+            except (psutil.Error, OSError):
+                continue
+            if (
+                _cmdline_is_pytest_runner(cmdline)
+                or _cmdline_is_circusd(cmdline)
+                or not _is_descendant_of(parent, own_pid)
+            ):
+                break
+            known.add(parent.pid)
+            found.append(
+                LeakedProcess(
+                    pid=parent.pid,
+                    create_time=create_time,
+                    category=_process_category(cmdline),
+                    reason="parent of a leaked process",
+                    process=parent,
+                )
+            )
+    return found
 
 
 def reap_surviving_pytest_processes(
