@@ -1751,8 +1751,8 @@ def classify(plan: dict, failing: list[str]) -> list[dict]:
                     "file": file,
                     "class": "global impact",
                     "detail": (
-                        f"the pull request changed {paths}, which reaches every test, so its plan failed "
-                        "closed and only a full run dispatched by hand could have tested it"
+                        f"the pull request changed {paths}, which reaches every test, so its plan selected "
+                        "only the other paths and relied on dispatched full runs of its tree"
                     ),
                 }
             )
