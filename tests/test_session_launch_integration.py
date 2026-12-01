@@ -1838,6 +1838,51 @@ def test_given_ai_c_run_inside_tmux_when_its_session_ends_then_the_client_is_swi
     assert client_on() == [caller], "the client was not returned to the session it came from"
 
 
+def test_given_ai_c_run_in_a_pane_no_client_shows_when_another_session_has_a_client_then_that_client_stays_put(
+    attached_caller, tmp_path
+):
+    """`ai c` typed into a detached session's pane must not move a terminal showing another session.
+
+    tmux expands ``#{client_tty}`` for a pane whose session has no client from some other
+    client, so asking it that way named the operator's terminal, which was then switched.
+    """
+    tmux = attached_caller["tmux"]
+    caller = attached_caller["session_id"]
+    assert tmux("new-session", "-d", "-s", "launcher", "bash --norc -i").returncode == 0
+    launcher = tmux("display-message", "-p", "-t", "=launcher:", "#{session_id}").stdout.strip()
+    runner = tmp_path / "ai_c.py"
+    runner.write_text(_REAL_ENTRY_RUNNER.replace("sleep 4", _LIVE_CHILD_COMMAND), encoding="utf-8")
+    aliases = tmp_path / "machine-host-aliases.toml"
+    aliases.write_text('[aliases]\ntest-host = "tst"\n', encoding="utf-8")
+    after = tmp_path / "after"
+    errors = tmp_path / "ai-c.err"
+    project = tmp_path / "myproject"
+    project.mkdir()
+    (project / "pyproject.toml").write_text('[tool.ai-cli]\ntask_prefix = "myproject"\n', encoding="utf-8")
+    command = (
+        f"cd {shlex.quote(str(project))} && "
+        f"{shlex.quote(sys.executable)} {shlex.quote(str(runner))} {shlex.quote(str(aliases))}"
+        f" 2> {shlex.quote(str(errors))}; "
+        f"printf '%s' \"$?\" > {shlex.quote(str(after))}"
+    )
+    assert tmux("send-keys", "-t", "=launcher:", command, "Enter").returncode == 0
+
+    deadline = time.monotonic() + _DEAD_PANE_WAIT_SECONDS
+    while not (after.exists() and after.read_text()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    shown = errors.read_text(encoding="utf-8", errors="replace") if errors.exists() else ""
+    listed = tmux("list-sessions", "-F", "#{session_id} #{session_name}").stdout.splitlines()
+    launched = [line.split(" ", 1) for line in listed if line.split(" ", 1)[0] not in (caller, launcher)]
+
+    assert tmux("list-clients", "-F", "#{session_id}").stdout.split() == [caller], shown[-2000:]
+    assert after.read_text() == "0", shown[-2000:]
+    assert [name for _, name in launched] == ["c-myproject-tst-1"], (listed, shown[-2000:])
+    (launched_id, launched_name), *_ = launched
+    assert tmux("display-message", "-p", "-t", launched_id, "#{pane_dead}").stdout.strip() == "0"
+    assert tmux("show-options", "-qv", "-t", launched_id, "@ai_cli_return_session").stdout.strip() == ""
+    assert f"tmux attach -t ={launched_name}" in shown, shown[-2000:]
+
+
 def test_given_tmux_cuts_short_the_new_session_record_when_a_test_creates_a_session_then_it_is_still_created(
     tmux_server, monkeypatch
 ):
