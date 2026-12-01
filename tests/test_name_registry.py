@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import random
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -1195,3 +1197,31 @@ def test_given_a_case_run_per_registry_backend_when_collected_then_only_the_dolt
         assert marker.args == (DOLT_TEST_TIMEOUT_S,)
     else:
         assert marker is None or marker.args != (DOLT_TEST_TIMEOUT_S,)
+
+
+def _git_on_path_that_fails_cat_file(tmp_path: Path, monkeypatch, action: str) -> None:
+    """Put a `git` first on PATH that runs ``action`` for `cat-file` and is the real git otherwise."""
+    real_git = shutil.which("git")
+    assert real_git
+    shim_dir = tmp_path / "git-shim"
+    shim_dir.mkdir()
+    shim = shim_dir / "git"
+    shim.write_text(
+        f'#!/bin/sh\nfor arg in "$@"; do\n  if [ "$arg" = cat-file ]; then {action}; fi\ndone\nexec "{real_git}" "$@"\n'
+    )
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim_dir}{os.pathsep}{os.environ['PATH']}")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX signal and a /bin/sh git stand-in are POSIX-only")
+@pytest.mark.parametrize(
+    ("action", "cause"),
+    [("kill -KILL $$", r"killed by SIGKILL"), ("exit 3", r"exit status 3, nothing on stderr")],
+)
+def test_given_git_killed_or_silent_when_the_registry_reads_blobs_then_the_error_names_the_cause(
+    fleet, tmp_path, monkeypatch, action, cause
+):
+    _git_on_path_that_fails_cat_file(tmp_path, monkeypatch, action)
+
+    with pytest.raises(reg.RegistryError, match=rf"git cat-file --batch failed: {cause}"):
+        fleet.registry._git("cat-file", "--batch", input=b"HEAD\n")

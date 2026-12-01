@@ -34,6 +34,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import tempfile
 import tomllib
@@ -588,6 +589,19 @@ class Registry:
         raise WriteRefusedError("name history needs the fleet registry on Dolt; this registry keeps no history")
 
 
+def _git_failure_cause(result: subprocess.CompletedProcess[bytes]) -> str:
+    """Why a git call failed: its signal or exit status, then its stderr, so a silent death still reads."""
+    if result.returncode < 0:
+        try:
+            status = f"killed by {signal.Signals(-result.returncode).name}"
+        except ValueError:
+            status = f"killed by signal {-result.returncode}"
+    else:
+        status = f"exit status {result.returncode}"
+    stderr = result.stderr.decode(errors="replace").strip()
+    return f"{status}: {stderr}" if stderr else f"{status}, nothing on stderr"
+
+
 class FleetRegistry(Registry):
     """A registry shared through a sibling repository that ships ``config/session-names.toml``."""
 
@@ -626,7 +640,7 @@ class FleetRegistry(Registry):
                 f"`git {args[0]}` against {self.remote} did not finish within {timeout:g} s", transient=True
             ) from exc
         if check and result.returncode != 0:
-            raise RegistryError(f"git {' '.join(args[:2])} failed: {result.stderr.decode(errors='replace').strip()}")
+            raise RegistryError(f"git {' '.join(args[:2])} failed: {_git_failure_cause(result)}")
         return result
 
     def _git_dir(self) -> Path:
