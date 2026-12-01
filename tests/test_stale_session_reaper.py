@@ -2478,6 +2478,52 @@ def test_given_ctrl_c_after_the_child_reports_but_before_promotion_starts_when_s
                 reap_tree(process)
 
 
+@pytest.mark.real_pty
+def test_given_ctrl_c_while_a_promotion_attempt_runs_when_the_attempt_ends_by_another_signal_then_it_is_an_interrupt(
+    tmp_path: Path, supported_session_shell: str
+):
+    """A Ctrl+C that lands while the supervisor waits on one promotion attempt still counts.
+
+    bash 3.2 (macOS /bin/bash) without job control does not run a SIGINT trap when the
+    signal arrives while it waits on a foreground command. It notes the signal and decides
+    once the command ends: a normal exit or a death by SIGINT runs the trap, a death by any
+    other signal drops the press, and so does a press that lands after the command was
+    reaped but before the wait returns. The promotion loop waited on each attempt and each
+    10 ms sleep in the foreground, so a dropped press left it retrying for its whole budget
+    and then reporting a promotion failure, the intermittent macOS CI failure of the test
+    above. Here the press is sent by the attempt itself, which then ends by SIGTERM, so on
+    bash 3.2 the drop is certain rather than raced. bash 5 and zsh count it either way.
+    """
+    real_python = shlex.quote(sys.executable)
+    pressed = tmp_path / "pressed"
+    press_during_attempt = (
+        "#!/bin/sh\n"
+        f'case "$*" in *"os.tcsetpgrp(0, pgid)"*)\n'
+        f"  if [ ! -e {shlex.quote(str(pressed))} ]; then\n"
+        f"    : > {shlex.quote(str(pressed))}\n"
+        '    kill -INT "$PPID"\n'
+        "    sleep 0.2\n"
+        "    kill -TERM $$\n"
+        "  fi ;;\n"
+        "esac\n"
+        f'exec {real_python} "$@"\n'
+    )
+    with _terminal_owned_elsewhere() as slave_name:
+        process = _start_supervisor_on(
+            slave_name,
+            tmp_path,
+            supported_session_shell,
+            promotion_budget_seconds=10,
+            extra_commands={"python3": press_during_attempt},
+        )
+        try:
+            _assert_interrupt_tore_down_the_session(tmp_path, process)
+            assert pressed.exists(), "no promotion attempt ran, so the press was never sent"
+        finally:
+            if process.poll() is None:
+                reap_tree(process)
+
+
 _FAILING_SUPERVISOR_TEST = """
 import json
 import os
