@@ -1282,7 +1282,9 @@ def check_hand_chosen(
 
     A held name that is an unactivated spare of the slot's own machine, and not in that
     machine's offline ``spool`` (read from disk when None), is ``spare``: the reservation
-    takes it by activating the row. Any other held name is ``held``. Then ``rejected``
+    takes it by activating the row. A name held by ``session`` itself on the slot's machine
+    (a migration keeping its own name under a new title) goes on to the checks below. Any
+    other held name is ``held``. Then ``rejected``
     (:func:`hand_choice_refusal`; ``session`` is the session a migration renames), then
     reserved aliases and ``agents`` are refused as ``word``. Other names are checked for
     ``confusable`` (one edit from a held name, or a strict-prefix title pair) and common
@@ -1297,7 +1299,8 @@ def check_hand_chosen(
     if holder:
         if _is_own_spare(snapshot, name, slot, read_spool() if spool is None else spool):
             return "spare", f"{name} is this machine's spare"
-        return "held", f"{name} is held by {holder}"
+        if not _held_by_session(snapshot, name, slot, session):
+            return "held", f"{name} is held by {holder}"
     refusal = hand_choice_refusal(snapshot, name, slot, session)
     if refusal:
         return refusal
@@ -1313,7 +1316,7 @@ def check_hand_chosen(
         for other in sorted(held_titles(snapshot)):
             if (
                 other.startswith(f"{slot.stem}-")
-                and other != title
+                and other not in (title, session)
                 and (other.startswith(title) or title.startswith(other))
             ):
                 return (
@@ -1329,6 +1332,17 @@ def check_hand_chosen(
         return "unknown", f"{name} is not in the name database"
     reason = limits_reason(name, policy)
     return ("limits", reason) if reason else ("ok", "")
+
+
+def _held_by_session(snapshot: Snapshot, name: str, slot: Slot, session: str | None) -> bool:
+    row = snapshot.rows.get(name)
+    return (
+        session is not None
+        and row is not None
+        and row["kind"] == "session"
+        and row.get("title") == session
+        and session_naming.machine_identity(slot.machine).holds(row)
+    )
 
 
 def _is_own_spare(snapshot: Snapshot, name: str, slot: Slot, spool: dict[str, dict]) -> bool:
@@ -2385,6 +2399,23 @@ def migration_record(old_title: str, new_title: str, machine: str, client: str) 
     }
 
 
+_KEPT_ON_RETITLE = ("source", "tier", "reserved_at", "activated_at")
+
+
+def _retitled_back(row: dict, old_title: str) -> dict:
+    """``row``, a session's own name retitled by a rename, as it was under ``old_title``."""
+    prefix = f"{row['repo_alias']}-"
+    suffix = f"-{row['label']}-{row['token']}" if row.get("label") else f"-{row['token']}"
+    middle = old_title[len(prefix) : -len(suffix)]
+    fits = old_title.startswith(prefix) and old_title.endswith(suffix) and middle
+    return {
+        **row,
+        "title": old_title,
+        "host_alias": middle if fits else row["host_alias"],
+        "worktree": f"{_config.WORKTREE_DIR}/{old_title}" if row.get("worktree") else None,
+    }
+
+
 def reserve_for_migration(
     registry: Registry,
     slot: Slot,
@@ -2453,6 +2484,9 @@ def reserve_for_migration(
             tier=tier,
             worktree=slot.worktree_for(title),
         )
+        kept = snapshot.rows.get(chosen)
+        if kept is not None:
+            row.update({key: kept.get(key) for key in _KEPT_ON_RETITLE})
         record = migration_record(old_title, title, slot.machine, slot.client)
         return Change(
             {row_path(chosen): checked_row(row), migration_path(old_title): encode_json(record)},
@@ -2496,7 +2530,10 @@ def complete_migration(registry: Registry, old_title: str, machine: str) -> bool
 
 
 def release_failed_migration(registry: Registry, old_title: str, machine: str) -> None:
-    """After a failed rename whose rollback is proved, release the new row and delete its intent record."""
+    """After a failed rename whose rollback is proved, release the new row and delete its intent record.
+
+    A rename that kept the session's own name retitles its row back instead of releasing it.
+    """
 
     def build(snapshot: Snapshot) -> Change:
         record = snapshot.migrations.get(old_title)
@@ -2505,6 +2542,7 @@ def release_failed_migration(registry: Registry, old_title: str, machine: str) -
             raise WriteRefusedError(f"the intent record for {old_title} is not as this migration wrote it")
         new_token = str(record["new_title"]).rsplit("-", 1)[-1]
         writes: dict[str, bytes | None] = {migration_path(old_title): None}
+        verb = "release"
         row = snapshot.rows.get(new_token)
         if row is not None and row.get("state") == "migration-incomplete":
             raise WriteRefusedError(
@@ -2512,8 +2550,12 @@ def release_failed_migration(registry: Registry, old_title: str, machine: str) -
                 "is not released; run the same `ai migrate-session` command again"
             )
         if row is not None and row.get("title") == record["new_title"] and here.holds(row):
-            writes[row_path(new_token)] = None
-        return Change(writes, f"session-names: release {new_token} after the failed rename of {old_title}")
+            if new_token == old_title.rsplit("-", 1)[-1]:
+                writes[row_path(new_token)] = checked_row(_retitled_back(row, old_title))
+                verb = "restore"
+            else:
+                writes[row_path(new_token)] = None
+        return Change(writes, f"session-names: {verb} {new_token} after the failed rename of {old_title}")
 
     registry.transact(build)
 
