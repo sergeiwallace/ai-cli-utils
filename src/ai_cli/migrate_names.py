@@ -128,6 +128,8 @@ def migrate_to_name(
         words=words,
         reserved_names=reserved_names,
     )
+    old_token = old.rsplit("-", 1)[-1]
+    keeps_name = reservation.name == old_token
     try:
         result = migrate(
             repo_root, old, reservation.title, dry_run=False, regenerate_script=regenerate_script, new_is_reserved=True
@@ -136,9 +138,10 @@ def migrate_to_name(
         survivors = artifacts_under(reservation.title, repo_root, adapters)
         if not survivors:
             reg.release_failed_migration(registry, old, slot.machine)
+            kept = f"{reservation.name} stays held by {old}" if keeps_name else f"{reservation.name} was released"
             raise MigrationError(
                 f"the rename of {old} to {reservation.title} failed ({exc}); nothing was left under the new name, "
-                f"so {reservation.name} was released"
+                f"so {kept}"
             ) from exc
         reg.mark_migration_incomplete(registry, old, slot.machine, survivors)
         listed = ", ".join(f"{item['kind']} {item['identifier']}" for item in survivors)
@@ -158,7 +161,9 @@ def migrate_to_name(
             f"{old} was renamed to {reservation.title}, but the completion could not be published ({exc}); "
             "the next `ai reconcile-names` or `ai migrate-session` publishes it"
         ) from exc
-    return NamedMigration(old=old, new=reservation.title, released_old=old.rsplit("-", 1)[-1].isalpha(), result=result)
+    return NamedMigration(
+        old=old, new=reservation.title, released_old=old_token.isalpha() and not keeps_name, result=result
+    )
 
 
 def recover_intents(
