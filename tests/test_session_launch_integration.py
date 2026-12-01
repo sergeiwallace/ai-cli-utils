@@ -100,6 +100,22 @@ def _new_live_session(
     return server.sessions.get(session_name=session_name)
 
 
+def _replace_with_live_session(
+    server: "libtmux.Server", session: "libtmux.Session", session_name: str
+) -> "libtmux.Session":
+    """Kill *session* and create a live session named *session_name* in its place.
+
+    Killing a server's only session makes tmux exit (`exit-empty` is on by default), and a
+    `new-session` sent while that server shuts down fails with "server exited unexpectedly".
+    A keepalive session holds the server up across the swap and is removed afterwards.
+    """
+    keepalive = _new_live_session(server, f"{session_name}-keepalive")
+    session.kill()
+    replacement = _new_live_session(server, session_name)
+    keepalive.kill()
+    return replacement
+
+
 @pytest.fixture
 def patched_subprocess(tmux_server, tmp_path):
     """Intercept tmux calls made by ``_do_session_launch`` and route them
@@ -1017,8 +1033,7 @@ def test_given_dead_session_replaced_after_observation_when_relaunched_then_live
     def replace_dead_session_with_live_replacement() -> None:
         nonlocal replacement_id
         original = next(session for session in server.sessions if session.name == session_name)
-        original.kill()
-        replacement = _new_live_session(server, session_name)
+        replacement = _replace_with_live_session(server, original, session_name)
         assert (
             server.cmd(
                 "set-option", "-t", session_name, "@ai_cli_session_generation", "replacement-generation"
@@ -1064,8 +1079,7 @@ def test_given_new_session_replaced_after_configuration_failure_when_cleanup_run
         nonlocal replacement_id, session_name
         original = next(iter(server.sessions))
         session_name = original.name
-        original.kill()
-        replacement = _new_live_session(server, session_name)
+        replacement = _replace_with_live_session(server, original, session_name)
         assert (
             server.cmd(
                 "set-option", "-t", session_name, "@ai_cli_session_generation", "replacement-generation"
@@ -1101,7 +1115,11 @@ def test_given_new_session_replaced_after_configuration_failure_when_cleanup_run
 def test_given_new_session_replaced_before_ownership_mark_when_launching_then_replacement_survives_unmarked(
     patched_subprocess,
 ):
-    """Creation ownership must bind to tmux's returned opaque ID, never its reusable name."""
+    """Creation ownership must bind to tmux's returned opaque ID, never its reusable name.
+
+    The consumer session is created before the original is killed so the isolated server
+    never goes empty and exits mid-swap (see `_replace_with_live_session`).
+    """
     server = patched_subprocess
     session_name = None
     replacement_id = None
@@ -1110,8 +1128,8 @@ def test_given_new_session_replaced_before_ownership_mark_when_launching_then_re
         nonlocal replacement_id, session_name
         original = next(iter(server.sessions))
         session_name = original.name
-        original.kill()
         consumed_id = _new_live_session(server, "creation-race-consumer")
+        original.kill()
         replacement = _new_live_session(server, original.name)
         consumed_id.kill()
         replacement_id = replacement.id
