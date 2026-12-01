@@ -1133,6 +1133,8 @@ apart, and the batch's own global paths need dispatched runs of the batch head m
 <!-- decision-record: chosen-option=(c); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
 <!-- decision-lineage: decision-id=AI-CLI-bzehj/D-11; decision-topic=merge-queue-candidate-disposition; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a merge-queue candidate's verdict is the ordinary plan of its whole diff, and naming the queued pull request behind each refusal is diagnostics that never change the verdict; applicability=scope:ci; outcome-id=union-verdict-attribution-diagnostics; relation=amends; related-decision-id=AI-CLI-bzehj/D-10; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
+> **Post-build review:** declared deviation from the shared contract: "Keep REST only for each queued PR's base and head shas". Mergify's captured drafts list only the batch under `pull_requests`, so a pull request ahead cannot be named from the yaml block. Attribution adds one REST read, `/commits/<sha>/pulls`, for each commit behind a refusal that no listed pull request explains. It is diagnostics only: a failed read marks the carrier unavailable, and the verdict never depends on it. Whether Mergify's draft branch keeps the ahead pull requests' own commits, so that this read finds them, is unverified until the first live run with two candidates in flight.
+
 (c) meets the owner's contract with the least code that can change a verdict: none beyond the
 ordinary plan. (a) and (b) were built first and replaced before either shipped.
 
