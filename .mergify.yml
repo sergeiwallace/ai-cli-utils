@@ -2,7 +2,7 @@
 
 merge_queue:
   mode: serial
-  max_parallel_checks: 2
+  max_parallel_checks: 1
   reset_on_external_merge: always
   skip_intermediate_results: false
   status_comments: none

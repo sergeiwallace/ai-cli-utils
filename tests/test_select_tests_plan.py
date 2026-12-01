@@ -38,6 +38,12 @@ files_per_shard = 2
 max_shards = 3
 
 [[full_triggers]]
+name = "selector"
+paths = ["tools/chooser.py"]
+tests = ["tests/test_selection_*.py"]
+reason = "the selector's own contract tests cover it"
+
+[[full_triggers]]
 name = "root-conftest"
 paths = ["tests/conftest.py"]
 reason = "fixtures every test uses"
@@ -79,6 +85,7 @@ FILES = {
     "README.md": "# myapp\n",
     "docs/guide.md": "# Guide\n",
     "rules/base.txt": "rule\n",
+    "tools/chooser.py": "def choose():\n    return []\n",
     "data/schema.yml": "key: value\n",
     "src/myapp/__init__.py": "",
     "src/myapp/core.py": "from myapp import util\n\n\ndef greet():\n    return util.word()\n",
@@ -105,6 +112,7 @@ FILES = {
     ),
     "tests/test_fixture_reader.py": 'def load(name):\n    return name\n\n\ndef test_reads():\n    assert load("sample.json")\n',
     "tests/test_rules_scan.py": "def test_rules():\n    assert True\n",
+    "tests/test_selection_contract.py": "def test_contract():\n    assert True\n",
     "tests/test_legacy.py": "from myapp.old import legacy\n\n\ndef test_legacy():\n    assert legacy()\n",
 }
 
@@ -367,23 +375,82 @@ def test_given_only_no_test_paths_when_planned_then_zero_files_are_selected_with
     assert all(info["count"] == 0 for info in data["shards"].values())
 
 
-def test_given_a_full_trigger_path_when_planned_then_mode_is_full_with_that_path_as_reason(repo: Path):
+def test_given_a_global_trigger_path_when_planned_for_a_pull_request_then_the_plan_fails_closed_naming_the_route(
+    repo: Path,
+):
     commit(repo, {"tests/conftest.py": "import os\n"})
 
     code, data, result = plan(repo)
 
-    assert code == 0, result.stderr
-    assert data["mode"] == "full"
-    assert data["full_reasons"] == [
+    assert code == 1
+    assert data["mode"] == "failed"
+    assert data["full_reasons"] == []
+    assert data["unmapped"] == []
+    assert [{k: v for k, v in item.items() if k != "message"} for item in data["global_impact"]] == [
         {
-            "rule": "full-trigger",
+            "rule": "global-impact",
             "changed_path": "tests/conftest.py",
             "evidence": "config/test-selection.toml [[full_triggers]] root-conftest: tests/conftest.py",
             "detail": "fixtures every test uses",
         }
     ]
+    for text in (result.stderr, result.stdout, data["global_impact"][0]["message"]):
+        assert "tests/conftest.py" in text
+        assert "never runs the whole suite automatically" in text
+        assert "workflow_dispatch" in text
+    assert [(item["path"], item["rules"]) for item in data["changed"]] == [("tests/conftest.py", ["global-impact"])]
+    assert all(info["count"] == 0 for info in data["shards"].values())
+
+
+def test_given_a_global_trigger_path_when_planned_for_a_push_then_mode_is_still_full(repo: Path):
+    commit(repo, {"tests/conftest.py": "import os\n"})
+
+    code, data, result = plan(repo, "-e", "push")
+
+    assert code == 0, result.stderr
+    assert data["mode"] == "full"
+    assert data["global_impact"] == []
     assert data["shards"]["windows"]["count"] == 3
     assert data["shards"]["linux"]["count"] == 1
+
+
+def test_given_a_bounded_trigger_path_when_planned_for_a_pull_request_then_only_its_declared_tests_are_selected(
+    repo: Path,
+):
+    commit(repo, {"tools/chooser.py": "def choose():\n    return [1]\n"})
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    assert data["mode"] == "selected"
+    assert data["full_reasons"] == []
+    assert data["global_impact"] == []
+    assert selected(data) == {
+        "tests/test_selection_contract.py": [
+            {
+                "rule": "bounded-trigger",
+                "changed_path": "tools/chooser.py",
+                "evidence": "config/test-selection.toml [[full_triggers]] selector: tools/chooser.py",
+                "detail": "the selector's own contract tests cover it",
+            }
+        ]
+    }
+    assert data["shards"]["windows"]["count"] == 1
+
+
+def test_given_a_bounded_trigger_whose_tests_match_no_file_when_planned_then_the_plan_fails_naming_the_row(
+    repo: Path,
+):
+    unmatched = CONFIG.replace('tests = ["tests/test_selection_*.py"]', 'tests = ["tests/test_missing_*.py"]')
+    commit(repo, {"tools/chooser.py": "def choose():\n    return [1]\n", "config/test-selection.toml": unmatched})
+
+    code, data, result = plan(repo)
+
+    assert code == 1
+    assert data["mode"] == "failed"
+    assert [item["path"] for item in data["unmapped"]] == ["tools/chooser.py"]
+    assert "[[full_triggers]] row selector" in data["unmapped"][0]["message"]
+    assert "tools/chooser.py" in result.stderr
 
 
 def test_given_a_pyproject_change_only_in_tool_ruff_when_planned_then_it_is_not_a_full_trigger(repo: Path):
@@ -400,9 +467,9 @@ def test_given_a_pyproject_change_only_in_tool_ruff_when_planned_then_it_is_not_
 
     code, data, result = plan(repo)
 
-    assert code == 0, result.stderr
-    assert data["mode"] == "full"
-    assert [r["changed_path"] for r in data["full_reasons"]] == ["pyproject.toml"]
+    assert code == 1
+    assert data["mode"] == "failed"
+    assert [r["changed_path"] for r in data["global_impact"]] == ["pyproject.toml"]
 
 
 def test_given_a_deleted_module_when_planned_then_tests_importing_it_at_the_base_are_selected(repo: Path):

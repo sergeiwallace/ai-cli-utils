@@ -380,6 +380,7 @@ def _exec_tmux(args: list[str]) -> NoReturn:
     never clears a kitty keyboard flag, so nothing else repairs that (AI-CLI-ftxh6).
     """
     _transport.restore_terminal()
+    _transport.flush_terminal_input()
     _exec_handoff(args[0], args)
 
 
@@ -3315,6 +3316,18 @@ def build_tmux_env_flags(env: "Mapping[str, str]", *, launch_reason: str = "") -
         value = env.get(var)
         if var == "XDG_STATE_HOME":
             value = value or str(Path.home() / ".local" / "state")
+        if var == "LC_TERMINAL" and not _iterm2._is_iterm2(env):
+            term_program = env.get("TERM_PROGRAM", "")
+            if value and value != "iTerm2":
+                flags += ["-e", f"LC_TERMINAL={value}"]
+            elif (
+                value == "iTerm2"
+                or env.get("WT_SESSION")
+                or (term_program and term_program not in _iterm2._MULTIPLEXER_TERM_PROGRAMS)
+                or (term_program in _iterm2._MULTIPLEXER_TERM_PROGRAMS and "LC_TERMINAL" in env)
+            ):
+                flags += ["-e", "LC_TERMINAL="]
+            continue
         if value:
             flags += ["-e", f"{var}={value}"]
     flags += ["-e", f"{_LAUNCH_REASON_VAR}={launch_reason}"]
@@ -4355,6 +4368,9 @@ def _do_color(color_arg: str) -> None:
     _iterm2_cfg_c = _iterm2._load_iterm2_config()
     _palette_c = dict(_iterm2._iterm2_palette(_iterm2_cfg_c))
     if color_arg.startswith("#"):
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", color_arg):
+            _out.emit(Tag.COLOR, "set", f"unknown color '{color_arg}'. Use a palette name or #RRGGBB.", err=True)
+            sys.exit(1)
         _new_hex = color_arg
     elif color_arg in _palette_c:
         _new_hex = f"#{_palette_c[color_arg]}"
@@ -4373,11 +4389,13 @@ def _do_color(color_arg: str) -> None:
         _ig_c.generate_dynamic_profile(_ai_name_env, _new_hex, _session_type_c, _icon_path_c)
     except Exception as e:
         _out.emit(Tag.COLOR, "set", f"icon generation failed: {e}", err=True)
-    _color_no_hash_c = _new_hex.lstrip("#")
-    _profile_name_c = f"ai-cli:{_ai_name_env}"
-    _out.raw(Untagged.TERMINAL_CONTROL, f"\033]1337;SetProfile={_profile_name_c}\007", nl=False)
-    _out.raw(Untagged.TERMINAL_CONTROL, f"\033]1337;SetColors=tab={_color_no_hash_c}\007", nl=False)
-    sys.stdout.flush()
+    if _iterm2._is_iterm2():
+        _color_no_hash_c = _new_hex.lstrip("#")
+        _safe_name_c = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", _ai_name_env)
+        _profile_name_c = f"ai-cli:{_safe_name_c}"
+        _out.raw(Untagged.TERMINAL_CONTROL, f"\033]1337;SetProfile={_profile_name_c}\007", nl=False)
+        _out.raw(Untagged.TERMINAL_CONTROL, f"\033]1337;SetColors=tab={_color_no_hash_c}\007", nl=False)
+        sys.stdout.flush()
     _out.emit(Tag.COLOR, "set", f"Color updated to {_new_hex}")
     sys.exit(0)
 
@@ -7505,6 +7523,9 @@ def _do_session_launch(
                 _refresh_claude_plugins()
             reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
             agy_print_bare = engine == "g" and _agy_session.is_print_mode([*shlex.split(agy_cmd)[1:], *extra_args])
+            if not agy_print_bare:
+                _transport.restore_terminal()
+                _transport.flush_terminal_input()
             on_pty = compact_transport is not None and compact_transport.kind == "pty" and not agy_print_bare
             if engine == "cx":
                 fifo = None
