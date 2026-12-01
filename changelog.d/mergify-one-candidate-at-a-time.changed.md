@@ -1,1 +1,1 @@
-- The merge queue checks one candidate at a time for now. With two in parallel, a candidate also carried the changes of the pull request ahead of it, so one change that reaches every test failed every pull request queued behind it.
+- The merge queue checks two candidates in parallel again, after a short period of checking one at a time. Each candidate is judged on its whole diff, and the plan names the queued pull request behind a refusal.
