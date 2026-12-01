@@ -44,9 +44,6 @@ fixture_dirs = []
 full = ["push", "workflow_dispatch"]
 selected = ["pull_request"]
 
-[dispatch_evidence]
-workflows = ["ci.yml", "ci-macos.yml", "ci-windows.yml"]
-
 [shards.linux]
 files_per_shard = 100
 max_shards = 1
@@ -507,3 +504,38 @@ def test_given_a_body_with_shell_metacharacters_when_planned_then_they_reach_the
     assert "'$(touch pwned-subst) `touch pwned-tick`'" in data["merge_queue"]["problem"]
     assert sorted(p.name for p in tmp_path.rglob("pwned*")) == []
     assert sorted(p.name for p in Path.cwd().glob("pwned*")) == []
+
+
+def test_given_a_global_impact_candidate_with_green_dispatched_runs_of_every_tree_when_planned_then_it_still_fails(
+    tmp_path: Path, github: tuple[FakeGitHub, str]
+):
+    fake, api = github
+    queue = build_queue(tmp_path, batch={"deps.lock": "locked 2\n", **BATCH_CHANGES})
+    _, body = captured_body("draft-763.json", queue)
+    records(fake, queue)
+    trees = {_git(queue.repo, "rev-parse", f"{sha}^{{tree}}") for sha in (queue.head, queue.batch_head)}
+    trees.add(_git(queue.repo, "merge-tree", "--write-tree", queue.queue_base, queue.batch_head))
+    fake.runs = {
+        workflow: [
+            {
+                "id": 100 + i,
+                "path": f".github/workflows/{workflow}",
+                "event": "workflow_dispatch",
+                "status": "completed",
+                "conclusion": "success",
+                "head_sha": "a" * 40,
+                "head_commit": {"id": "a" * 40, "tree_id": tree},
+            }
+            for i, tree in enumerate(sorted(trees))
+        ]
+        for workflow in ("ci.yml", "ci-macos.yml", "ci-windows.yml")
+    }
+
+    code, data, result = plan(queue, api, body)
+
+    assert code == 1
+    assert data["mode"] == "failed"
+    assert [item["changed_path"] for item in data["global_impact"]] == ["deps.lock"]
+    assert "dispatch_evidence" not in data
+    assert all(info["count"] == 0 for info in data["shards"].values())
+    assert [path for path in fake.queries if path.endswith("/runs")] == []
