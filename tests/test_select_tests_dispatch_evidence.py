@@ -69,6 +69,7 @@ class FakeActions:
     def __init__(self) -> None:
         self.runs: dict[str, list[dict]] = {}
         self.status = 200
+        self.raw: bytes | None = None
         self.queries: list[tuple[str, dict[str, list[str]], str]] = []
 
     def handler(self) -> type[BaseHTTPRequestHandler]:
@@ -80,7 +81,11 @@ class FakeActions:
                 fake.queries.append((url.path, parse_qs(url.query), self.headers.get("Authorization", "")))
                 prefix = f"/repos/{GITHUB_REPO}/actions/workflows/"
                 workflow = url.path.removeprefix(prefix).removesuffix("/runs")
-                body = json.dumps({"workflow_runs": fake.runs.get(workflow, [])}).encode()
+                body = (
+                    fake.raw
+                    if fake.raw is not None
+                    else json.dumps({"workflow_runs": fake.runs.get(workflow, [])}).encode()
+                )
                 self.send_response(fake.status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -218,6 +223,7 @@ def test_given_green_dispatched_runs_of_the_same_tree_when_planned_then_the_glob
         ("red", "ci-windows.yml"),
         ("pull-request-event", "ci-windows.yml"),
         ("other-tree", "ci-windows.yml"),
+        ("parent-tree", "ci-windows.yml"),
     ],
 )
 def test_given_one_workflow_without_a_green_dispatched_run_of_the_tree_when_planned_then_the_plan_waits(
@@ -232,6 +238,7 @@ def test_given_one_workflow_without_a_green_dispatched_run_of_the_tree_when_plan
         "red": [{**windows, "conclusion": "failure"}],
         "pull-request-event": [{**windows, "event": "pull_request"}],
         "other-tree": [run(102, "ci-windows.yml", "b" * 40)],
+        "parent-tree": [run(102, "ci-windows.yml", _git(repo, "rev-parse", "HEAD^^{tree}"))],
     }[change]
 
     code, data, result = plan(repo, api, "-R", GITHUB_REPO)
@@ -259,6 +266,21 @@ def test_given_an_api_error_when_planned_then_the_plan_fails_closed_without_prin
     assert data["dispatch_evidence"]["accepted"] is False
     assert "500" in data["dispatch_evidence"]["problem"]
     assert "test-token" not in result.stdout + result.stderr + json.dumps(data)
+
+
+@pytest.mark.parametrize("raw", [b"not json", b'{"workflow_runs": "none"}', b"[]"])
+def test_given_a_malformed_api_response_when_planned_then_the_plan_fails_closed(
+    repo: Path, actions: tuple[FakeActions, str], raw: bytes
+):
+    fake, api = actions
+    fake.raw = raw
+
+    code, data, result = plan(repo, api, "-R", GITHUB_REPO)
+
+    assert code == 1
+    assert data["mode"] == "failed"
+    assert data["dispatch_evidence"]["accepted"] is False
+    assert "ci.yml" in data["dispatch_evidence"]["problem"]
 
 
 @pytest.mark.parametrize(("args", "token"), [((), "test-token"), (("-R", GITHUB_REPO), None)])
