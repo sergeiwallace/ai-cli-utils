@@ -78,6 +78,7 @@ No requirement in the ask is narrowed by this plan.
   - [D-8: Coverage upload](#d-8)
   - [D-9: Shard count](#d-9)
   - [D-10: No full suite on a pull request](#d-10)
+  - [D-11: A merge-queue candidate is judged on its own pull request's diff](#d-11)
 - [Open Questions](#open-questions)
 - [Task Breakdown](#task-breakdown)
 - [Verification](#verification)
@@ -216,6 +217,7 @@ unmapped paths are covered by the fixture rule in D-2; the rest are seeded as de
 | D-8 coverage | (a) full runs only | | | A partial figure reads as a drop |
 | D-9 shard count | (a) file count, capped at today's | | | Worst case is today's layout |
 | D-10 full triggers on a PR | (b) bounded rows select their tests; global rows wait for dispatched full runs of the same tree | | | The maintainer forbids an automatic full run on a PR; Mergify stays the only publisher |
+| D-11 merge-queue candidate | (b) disposition from the batch's own diff; evidence on its head merged onto `main` | | | A pull request ahead must not refuse the candidates behind it |
 
 <a id="d-1"></a>
 
@@ -1033,6 +1035,94 @@ sound: in the baseline the conftest was in 12 of 150 commits, `pyproject.toml` i
 plugin in 3 and `uv.lock` in 2, with some overlap, so splitting such a change into its own
 pull request keeps the wait short. The catch-all (D-6) still runs the full matrix on every
 merge to `main`.
+
+---
+
+<a id="d-11"></a>
+
+#### D-11: A merge-queue candidate is judged on its own pull request's diff: ✅ Resolved by Opus chief
+
+**Context.** Mergify checks pull requests in parallel: each candidate is a draft pull request
+(head branch `mergify/merge-queue/<id>`) whose code is `main`, then every pull request queued
+ahead, then the batch under test. The plan diffed the candidate against its first parent,
+`main`, so its changed set carried every pull request ahead. A global-impact path that only a
+pull request ahead changed (a root pytest plugin, in the case that raised this) failed the
+candidate closed, though its own pull request never touched that path, and the refusal
+cascaded down the queue. The maintainer approved the rule below on 2026-12-01 with three
+conditions: the disposition is the batch's own diff, the dispatched-run evidence matches the
+batch head merged onto `main`, and the draft body is read only through its structured block.
+
+##### (a) Judge every path in the candidate
+
+**Cons:**
+
+- Every candidate behind a global-impact pull request fails closed: the cascade above.
+
+##### (b) Disposition from the batch's own diff; selection from the whole candidate
+
+A candidate is a `pull_request` event whose head ref starts with `mergify/merge-queue/`. Its plan
+reads the draft's body from the REST API and parses only the fenced `yaml` block of the
+`<details>` section "Metadata for CI tooling, read by `mergify ci`": `pull_requests` (the
+batch), `queue_base_sha` (`main`) and `checking_base_sha` (the tip after the pull requests
+ahead). It reads each batch pull request's record (`/pulls/<n>`) for its base and head commits;
+its own diff is merge-base(base, head)..head.
+
+- Selection is the candidate's whole diff, merge-base(`queue_base_sha`, head)..head, as for any
+  pull request.
+- A path in no batch pull request's own diff is ahead-only. It still selects the tests its
+  normal rows name, but a global or unknown impact on it neither refuses the plan nor widens the
+  selection.
+- Global impact, unknown impact and the D-10 dispatched-run requirement come from the batch's own
+  paths only.
+- D-10's evidence for a batch pull request must match the tree of its head merged onto
+  `queue_base_sha` (`git merge-tree --write-tree`; a conflict fails closed), not the candidate's
+  tree, which also carries the pull requests ahead.
+- Body parsing is a contract with Mergify's draft format. No free text, title or prose is read.
+  An unreadable body or record, a missing or unparseable block, an empty `pull_requests`, a
+  number that is not an integer, a missing or unfetchable commit, or a merge conflict fails the
+  plan closed with the reason in the summary.
+
+**Pros:**
+
+- A pull request ahead can no longer refuse the candidates behind it.
+- A global-impact batch still needs green dispatched full runs, of the tree it adds to `main`.
+
+**Cons:**
+
+- Rests on Mergify resetting the candidates behind one that fails.
+- A real red test from a pull request ahead can dequeue the pull request behind it.
+- Adds one read of the draft and one per batch pull request, and `pull-requests: read` on the
+  plan jobs.
+
+##### (c) One candidate at a time (`max_parallel_checks: 1`)
+
+**Cons:**
+
+- The queue checks one pull request at a time, so throughput falls to one per CI run.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus chief (2026-12-01): (b) a candidate's disposition comes from its batch pull requests' own diffs, and their dispatched-run evidence must match each head merged onto `main`
+<!-- decision-record: chosen-option=(b); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-11; decision-topic=merge-queue-candidate-disposition; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a merge-queue candidate's global and unknown impact come from its batch pull requests' own diffs, read from the draft's yaml metadata, and its dispatched-run evidence matches each head merged onto main; applicability=scope:ci; outcome-id=own-diff-disposition; relation=amends; related-decision-id=AI-CLI-bzehj/D-10; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(b) stops the cascade and keeps D-10 whole for the batch's own change. Its first Con rests on
+Mergify's documented behaviour. The
+[parallel checks](https://docs.mergify.com/merge-queue/parallel-checks/) page says that when a
+check fails, the pull request it added leaves the queue, and every check running on top of it
+is cancelled and starts again without it. The draft body says the same: "If a pull request
+ahead fails or leaves the queue without merging, this batch is requeued and checked again on a
+new draft". So a pull request that its own candidate refuses never merges, and a candidate
+behind it that was judged green is checked again without it. This must be confirmed on the
+first live run with two candidates in flight; if Mergify does not reset them, (b) is wrong and
+the queue goes back to (c).
+
+The second Con is a race: if pull request 1 adds a real red test and candidate 2 reports red
+before candidate 1 does, Mergify dequeues pull request 2 wrongly. The chance grows with
+`max_parallel_checks`. The fix is to queue pull request 2 again (`mergify queue add`). The
+third Con is bounded: the reads use the job's read-only token, and
+`tests/test_select_tests_merge_queue.py` drives the plan through a fake API, including a
+captured draft body and altered ones that must fail closed.
 
 ---
 
