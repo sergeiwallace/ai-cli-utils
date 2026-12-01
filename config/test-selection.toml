@@ -112,6 +112,26 @@ modules = ["nats"]
 package = "markdown-it-py"
 modules = ["markdown_it"]
 
+[[lock_packages]]
+package = "ruff"
+tests = ["tests/test_ruff_pin_integrity.py", "tests/test_check_ruff_version_sync.py"]
+reason = "these tests run ruff and check its pinned version; the lint job runs it on every pull request"
+
+[[lock_packages]]
+package = "pyright"
+tests = ["tests/test_local_gate_matches_ci_lint.py"]
+reason = "this test checks the pyright hook against CI's lint job, which runs pyright on every pull request"
+
+[[lock_packages]]
+package = "pre-commit"
+tests = ["tests/test_commit_msg_hook.py", "tests/test_local_gate_matches_ci_lint.py"]
+reason = "these tests run the commit-msg hook through the pre-commit framework and read its config; the lint job runs pre-commit on every pull request"
+
+[[lock_packages]]
+package = "copier"
+tests = ["tests/test_copier_update.py", "tests/test_copier_update_parity_whitespace.py", "tests/test_copier_update_unchanged_conflicts.py"]
+reason = "these tests run the copier command that copier-update drives"
+
 [[pyproject_tables]]
 tables = ["project.name", "project.version", "project.description", "project.readme", "project.authors", "project.keywords", "project.classifiers", "project.license", "project.requires-python", "tool.ai-cli"]
 effect = "readers"

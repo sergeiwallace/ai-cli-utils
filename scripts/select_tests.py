@@ -131,6 +131,13 @@ class Row:
 
 
 @dataclass(frozen=True)
+class LockRow:
+    package: str
+    tests: tuple[str, ...]
+    reason: str
+
+
+@dataclass(frozen=True)
 class TableRow:
     tables: tuple[str, ...]
     effect: str
@@ -165,6 +172,7 @@ class Config:
     import_names: dict[str, tuple[str, ...]] = field(default_factory=dict)
     pyproject_path: str = ""
     pyproject_tables: tuple[TableRow, ...] = ()
+    lock_packages: dict[str, LockRow] = field(default_factory=dict)
 
 
 def glob_regex(pattern: str) -> re.Pattern[str]:
@@ -241,6 +249,21 @@ def _import_names(data: dict) -> dict[str, tuple[str, ...]]:
     return found
 
 
+def _lock_rows(data: dict) -> dict[str, LockRow]:
+    found = {}
+    for i, raw in enumerate(data.get("lock_packages", [])):
+        where = f"[[lock_packages]] row {i + 1}"
+        package = raw.get("package") if isinstance(raw, dict) else None
+        reason = raw.get("reason") if isinstance(raw, dict) else None
+        if not isinstance(package, str) or not package or not isinstance(reason, str) or not reason:
+            raise PlanError(f"{where} needs a package and a reason")
+        tests = _strings(raw, "tests", where)
+        if not tests:
+            raise PlanError(f"{where} ({package}) needs at least one tests glob")
+        found[package] = LockRow(package, tests, reason)
+    return found
+
+
 def _table_rows(data: dict) -> tuple[TableRow, ...]:
     rows = []
     for i, raw in enumerate(data.get("pyproject_tables", [])):
@@ -304,6 +327,7 @@ def load_config(path: Path, display: str) -> Config:
         import_names=_import_names(data),
         pyproject_path=data.get("pyproject", {}).get("path", ""),
         pyproject_tables=_table_rows(data),
+        lock_packages=_lock_rows(data),
     )
     if not isinstance(config.local_budget, int | float) or config.local_budget < 0:
         raise PlanError("[local] budget_seconds must be a number of seconds, 0 or more")
@@ -1608,6 +1632,8 @@ class Planner:
                             found.setdefault(alias.name, []).append((path, node.lineno))
                     elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
                         found.setdefault(node.module, []).append((path, node.lineno))
+                        for alias in node.names:
+                            found.setdefault(f"{node.module}.{alias.name}", []).append((path, node.lineno))
             self._external_imports = found
         return self._external_imports
 
@@ -1631,7 +1657,10 @@ class Planner:
             for inner in ast.walk(node):
                 if not isinstance(inner, ast.Import | ast.ImportFrom) or getattr(inner, "level", 0):
                     continue
-                names = [a.name for a in inner.names] if isinstance(inner, ast.Import) else [inner.module or ""]
+                if isinstance(inner, ast.Import):
+                    names = [a.name for a in inner.names]
+                else:
+                    names = [inner.module or "", *(f"{inner.module}.{a.name}" for a in inner.names)]
                 if not any(n == m or n.startswith(m + ".") for n in names for m in modules):
                     continue
                 note = f"{detail} (line {inner.lineno})"
@@ -1710,10 +1739,22 @@ class Planner:
                         frontier.append(parent)
             reached = False
             for package, link in sorted(chain.items()):
+                via = f"{change}" + (f" <- {link.split(' <- ', 1)[1]}" if " <- " in link else "")
+                row = self.config.lock_packages.get(package)
+                if row is not None:
+                    reached = True
+                    tests = [test for test in self.head.test_files if first_match(test, row.tests)]
+                    if not tests:
+                        self.fail_unknown(
+                            path,
+                            f"{path}: the [[lock_packages]] row for {package} in {self.config.path} names tests "
+                            f"({', '.join(row.tests)}) that match no test file. Fix the row's tests.",
+                        )
+                    evidence = f"{self.config.path} [[lock_packages]] {package}"
+                    found += [Reason("lock-package", path, evidence, f"{via}; {row.reason}", test) for test in tests]
                 modules = self.config.import_names.get(package) or (package.lower().replace("-", "_"),)
                 for module, (importer, line) in self.importers_of(modules):
                     reached = True
-                    via = f"{change}" + (f" <- {link.split(' <- ', 1)[1]}" if " <- " in link else "")
                     detail = f"{via}; {importer}:{line} imports {module}"
                     if importer == self.config.conftest or importer in plugins:
                         return Reason("global-impact", path, f"{importer}:{line}", detail), []
@@ -1722,7 +1763,8 @@ class Planner:
                 self.fail_unknown(
                     path,
                     f"{path}: unknown impact: {change}, and no file imports it or a package depending on it. "
-                    f"Declare the modules it provides in {self.config.path} under [[import_names]].",
+                    f"Declare the modules it provides in {self.config.path} under [[import_names]], or the tests "
+                    "that run it under [[lock_packages]].",
                 )
         return None, found
 

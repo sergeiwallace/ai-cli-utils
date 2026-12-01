@@ -122,7 +122,9 @@ source modules that do (`locked-package`). It fails closed as global when it is 
 runner's closure (`[lock] runner` and their dependencies), when the root conftest or a root
 plugin imports it, or when anything outside `[[package]]` but `revision` changed. A package
 nothing imports, such as a command-line tool, fails as unknown impact; declare its modules under
-`[[import_names]]` when they are named differently from the package.
+`[[import_names]]` when they are named differently from the package. A package that is run rather than
+imported, such as a command-line tool, gets a `[[lock_packages]]` row naming the tests that run it
+(D-16); a change to it, or to a package it depends on, then selects those tests.
 
 A modified `pyproject.toml` is planned per table under `[[pyproject_tables]]`. pytest's options,
 the build and the console scripts are global; a marker change selects the tests naming the
