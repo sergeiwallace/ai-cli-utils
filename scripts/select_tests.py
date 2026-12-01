@@ -36,9 +36,11 @@ requests ahead. When the plan fails, the author is exactly ``mergify[bot]`` (``-
 and the head repository (``-P/--head-repo``) is ``-R``, ``plan`` adds diagnostics: it parses
 only the fenced ``yaml`` block of the body's (``-F/--body-file``) "Metadata for CI tooling"
 section, plans each listed pull request's own merge-base..head diff from its REST record, and
-names the pull request that carries each refusal, through the commits API for one queued ahead
-and not listed. Diagnostics never change the mode, the shards or the exit status; any read or
-parse problem leaves them out or marks a carrier unavailable.
+names the pull request that carries each refusal; one no listed pull request carries is checked
+against a plan of the span the pull requests ahead add (``queue_base_sha`` to
+``checking_base_sha``). Diagnostics run after the GitHub outputs are written and never change the
+mode, the shards or the exit status; any read or parse problem, or a commit fetch over
+``[merge_queue] fetch_timeout_seconds``, leaves them out or marks a carrier unavailable.
 
 ``miss-report`` reads the JUnit XML of a failed full run on the default branch, re-plans the
 pushed commit's own diff (``TO^1..TO``, the squash-merged pull request) and classifies each
@@ -151,6 +153,7 @@ class Config:
     local_budget: float = 600.0
     local_workers: int = 2
     local_batch: int = 10
+    fetch_timeout: float = 120.0
 
 
 def glob_regex(pattern: str) -> re.Pattern[str]:
@@ -258,6 +261,7 @@ def load_config(path: Path, display: str) -> Config:
         local_budget=data.get("local", {}).get("budget_seconds", 600.0),
         local_workers=data.get("local", {}).get("workers", 2),
         local_batch=data.get("local", {}).get("batch_files", 10),
+        fetch_timeout=data.get("merge_queue", {}).get("fetch_timeout_seconds", 120.0),
     )
     if not isinstance(config.local_budget, int | float) or config.local_budget < 0:
         raise PlanError("[local] budget_seconds must be a number of seconds, 0 or more")
@@ -265,6 +269,8 @@ def load_config(path: Path, display: str) -> Config:
         raise PlanError("[local] workers must be an integer, 0 or more")
     if not isinstance(config.local_batch, int) or config.local_batch < 1:
         raise PlanError("[local] batch_files must be a positive integer")
+    if not isinstance(config.fetch_timeout, int | float) or config.fetch_timeout <= 0:
+        raise PlanError("[merge_queue] fetch_timeout_seconds must be a positive number of seconds")
     if not isinstance(config.caller_depth, int) or config.caller_depth < 1:
         raise PlanError("[symbols] caller_depth must be a positive integer")
     if not isinstance(config.conftest, str):
@@ -2049,17 +2055,27 @@ def has_commit(repo: Path, sha: str) -> bool:
     return result.returncode == 0
 
 
-def ensure_commits(repo: Path, shas: list[str]) -> None:
-    """Fetch the commits a candidate needs, and its full history when the checkout is shallow."""
+def ensure_commits(repo: Path, shas: list[str], timeout: float) -> None:
+    """Fetch the commits a candidate needs, and its full history when the checkout is shallow, within ``timeout`` seconds."""
     missing = [sha for sha in dict.fromkeys(shas) if not has_commit(repo, sha)]
     shallow = git(repo, "rev-parse", "--is-shallow-repository").strip() == b"true"
     if missing or shallow:
         unshallow = ["--unshallow"] if shallow else []
-        subprocess.run(
-            ["git", "-C", str(repo), "fetch", "--no-tags", "--quiet", *unshallow, "origin", *missing],
-            capture_output=True,
-            check=False,
-        )
+        command = ["git", "-C", str(repo), "fetch", "--no-tags", "--quiet", *unshallow, "origin", *missing]
+        if sys.platform == "win32":
+            flags = subprocess.CREATE_NEW_PROCESS_GROUP
+            proc = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
+        else:
+            proc = subprocess.Popen(
+                command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
+            )
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            stop_group(proc)
+            raise CandidateError(
+                f"fetching {', '.join(missing) or 'the full history'} took over {timeout:g} s"
+            ) from None
     absent = [sha for sha in missing if not has_commit(repo, sha)]
     if absent:
         raise CandidateError(f"commit {', '.join(absent)} is not in the repository and could not be fetched")
@@ -2077,33 +2093,17 @@ def pull_request(api: str, token: str, github_repo: str, number: int) -> dict:
     return data
 
 
-def queued_pulls(api: str, token: str, github_repo: str, sha: str) -> list[int]:
-    """The pull requests a commit belongs to, from the commits API, leaving out Mergify's drafts."""
+def refusals(plan: dict) -> set[str]:
+    return {item["changed_path"] for item in plan["global_impact"]} | {item["path"] for item in plan["unmapped"]}
+
+
+def ahead_refusals(repo: Path, config: Config, meta: dict) -> set[str] | None:
+    """The paths that refuse a plan of the span the pull requests queued ahead add, queue base to checking base."""
     try:
-        pulls = api_json(api, token, f"/repos/{github_repo}/commits/{sha}/pulls")
-    except ApiError:
-        return []
-    numbers = []
-    for item in pulls if isinstance(pulls, list) else []:
-        number = item.get("number") if isinstance(item, dict) else None
-        head = item.get("head") if isinstance(item, dict) else None
-        ref = head.get("ref", "") if isinstance(head, dict) else ""
-        if type(number) is int and not str(ref).startswith(MERGE_QUEUE_REF):
-            numbers.append(number)
-    return numbers
-
-
-def ahead_carriers(repo: Path, api: str, token: str, github_repo: str, meta: dict, path: str) -> list[int]:
-    """The pull requests ahead whose commits between the queue base and the checking base change ``path``."""
-    span = f"{meta['queue_base_sha']}..{meta['checking_base_sha']}"
-    result = subprocess.run(
-        ["git", "-C", str(repo), "log", "--format=%H", span, "--", path], capture_output=True, check=False
-    )
-    shas = result.stdout.decode("utf-8", "replace").split() if result.returncode == 0 else []
-    numbers: set[int] = set()
-    for sha in shas[:20]:
-        numbers.update(queued_pulls(api, token, github_repo, sha))
-    return sorted(numbers - set(meta["pull_requests"]))
+        ensure_commits(repo, [meta["queue_base_sha"], meta["checking_base_sha"]], config.fetch_timeout)
+        return refusals(build_plan(repo, config, "pull_request", meta["checking_base_sha"], meta["queue_base_sha"]))
+    except (CandidateError, PlanError):
+        return None
 
 
 def own_refusals(repo: Path, config: Config, api: str, token: str, github_repo: str, number: int) -> set[str]:
@@ -2112,9 +2112,8 @@ def own_refusals(repo: Path, config: Config, api: str, token: str, github_repo: 
     shas = [side.get("sha") if isinstance(side, dict) else None for side in (record.get("base"), record.get("head"))]
     if not all(isinstance(sha, str) and COMMIT_ID.match(sha) for sha in shas):
         raise CandidateError(f"the record of pull request #{number} has no base or head commit id")
-    ensure_commits(repo, [str(sha) for sha in shas])
-    own = build_plan(repo, config, "pull_request", str(shas[1]), str(shas[0]))
-    return {item["changed_path"] for item in own["global_impact"]} | {item["path"] for item in own["unmapped"]}
+    ensure_commits(repo, [str(sha) for sha in shas], config.fetch_timeout)
+    return refusals(build_plan(repo, config, "pull_request", str(shas[1]), str(shas[0])))
 
 
 def queue_diagnostics(repo: Path, config: Config, args: argparse.Namespace, plan: dict) -> dict | None:
@@ -2140,15 +2139,18 @@ def queue_diagnostics(repo: Path, config: Config, args: argparse.Namespace, plan
             own[number] = None
     under_test = meta["pull_requests"][-1]
     paths = [item["changed_path"] for item in plan["global_impact"]] + [item["path"] for item in plan["unmapped"]]
+    ahead: set[str] | None = None
+    span = f"the pull requests queued ahead ({meta['queue_base_sha'][:12]}..{meta['checking_base_sha'][:12]})"
     for path in dict.fromkeys(paths):
         listed = [n for n in meta["pull_requests"] if own[n] is not None and path in own[n]]
-        ahead = [] if listed or not token else ahead_carriers(repo, api, token, args.github_repo, meta, path)
         names = [f"#{n}, the pull request under test" if n == under_test else f"#{n}, queued ahead" for n in listed]
-        names += [f"#{n}, queued ahead" for n in ahead]
+        if not listed:
+            ahead = ahead_refusals(repo, config, meta) if ahead is None else ahead
+            names = [span] if path in ahead else []
         record["refusals"].append(
             {
                 "path": path,
-                "carried_by": listed + ahead,
+                "carried_by": listed,
                 "message": f"{path}: carried by {'; '.join(names)}" if names else f"{path}: carrier unavailable",
             }
         )
@@ -2340,13 +2342,13 @@ def run_plan(args: argparse.Namespace) -> int:
     if args.github_output and not args.os:
         raise PlanError("--github-output needs --os, the OS whose shard count to write")
     plan = build_plan(repo, config, args.event, args.to, args.base, args.all_tracked)
+    if args.github_output:
+        with Path(args.github_output).open("a", encoding="utf-8") as out:
+            out.write(github_outputs(plan, args.os))
     if not args.all_tracked:
         diagnostics = queue_diagnostics(repo, config, args, plan)
         if diagnostics is not None:
             plan["merge_queue"] = diagnostics
-    if args.github_output:
-        with Path(args.github_output).open("a", encoding="utf-8") as out:
-            out.write(github_outputs(plan, args.os))
     if args.json:
         Path(args.json).write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
     summary = markdown(plan)
