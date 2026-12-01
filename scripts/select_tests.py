@@ -31,6 +31,17 @@ run ids under ``dispatch_evidence``. Any API error, missing, red or other-tree r
 ``failed`` too: unknown impact is never run as everything and never skipped. Only a push,
 schedule or dispatch event plans ``full``.
 
+A ``pull_request`` whose head branch (``-H/--head-ref``) starts with ``mergify/merge-queue/`` is a
+merge-queue candidate (D-11): main, then the pull requests queued ahead, then the one under
+test. Its verdict is the ordinary plan of its whole diff; nothing is dropped for the pull
+requests ahead. When the plan fails, the author is exactly ``mergify[bot]`` (``-A/--author``)
+and the head repository (``-P/--head-repo``) is ``-R``, ``plan`` adds diagnostics: it parses
+only the fenced ``yaml`` block of the body's (``-F/--body-file``) "Metadata for CI tooling"
+section, plans each listed pull request's own merge-base..head diff from its REST record, and
+names the pull request that carries each refusal, through the commits API for one queued ahead
+and not listed. Diagnostics never change the mode, the shards or the exit status; any read or
+parse problem leaves them out or marks a carrier unavailable.
+
 ``miss-report`` reads the JUnit XML of a failed full run on the default branch, re-plans the
 pushed commit's own diff (``TO^1..TO``, the squash-merged pull request) and classifies each
 failing test file: ``selected on the PR`` (the pull request ran it, so the failure is a flake
@@ -1414,10 +1425,17 @@ class EvidenceError(Exception):
     """The dispatched runs could not be read or did not prove the tree."""
 
 
-def dispatched_runs(api: str, github_repo: str, token: str, workflow: str) -> list[dict]:
-    url = f"{api.rstrip('/')}/repos/{github_repo}/actions/workflows/{workflow}/runs?event=workflow_dispatch&status=success&per_page=100"
+class ApiError(Exception):
+    """A GitHub REST API read failed; ``code`` is the HTTP status, or None when no answer came."""
+
+    def __init__(self, code: int | None, detail: str) -> None:
+        super().__init__(detail)
+        self.code = code
+
+
+def api_json(api: str, token: str, path: str) -> object:
     request = urllib.request.Request(
-        url,
+        f"{api.rstrip('/')}{path}",
         headers={
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {token}",
@@ -1426,11 +1444,21 @@ def dispatched_runs(api: str, github_repo: str, token: str, workflow: str) -> li
     )
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
-            data = json.load(response)
+            return json.load(response)
     except urllib.error.HTTPError as exc:
-        raise EvidenceError(f"the Actions API answered {exc.code} for the runs of {workflow}") from None
+        raise ApiError(exc.code, str(exc.code)) from None
     except (urllib.error.URLError, OSError, ValueError) as exc:
-        raise EvidenceError(f"the runs of {workflow} could not be read: {type(exc).__name__}") from None
+        raise ApiError(None, type(exc).__name__) from None
+
+
+def dispatched_runs(api: str, github_repo: str, token: str, workflow: str) -> list[dict]:
+    path = f"/repos/{github_repo}/actions/workflows/{workflow}/runs?event=workflow_dispatch&status=success&per_page=100"
+    try:
+        data = api_json(api, token, path)
+    except ApiError as exc:
+        if exc.code is not None:
+            raise EvidenceError(f"the Actions API answered {exc.code} for the runs of {workflow}") from None
+        raise EvidenceError(f"the runs of {workflow} could not be read: {exc}") from None
     runs = data.get("workflow_runs") if isinstance(data, dict) else None
     if not isinstance(runs, list):
         raise EvidenceError(f"the Actions API returned no workflow_runs list for {workflow}")
@@ -1481,6 +1509,238 @@ def dispatch_evidence(config: Config, github_repo: str | None, tree: str) -> dic
         record["problem"] = str(exc)
         return record
     record["accepted"] = True
+    return record
+
+
+MERGE_QUEUE_REF = "mergify/merge-queue/"
+METADATA_SUMMARY = "<summary>Metadata for CI tooling, read by <code>mergify ci</code></summary>"
+COMMIT_ID = re.compile(r"^[0-9a-f]{40}$")
+YAML_KEY = re.compile(r"^([A-Za-z_][\w-]*):(?: (.*))?$")
+YAML_PLAIN = re.compile(r"^[A-Za-z0-9_./+-][^#:]*$")
+
+
+MERGIFY_LOGIN = "mergify[bot]"
+
+
+class CandidateError(Exception):
+    """The draft metadata or a queued pull request could not be read, so there are no diagnostics."""
+
+
+def yaml_scalar(text: str, number: int) -> object:
+    text = text.strip()
+    if text == "[]":
+        return []
+    if text == "{}":
+        return {}
+    if text in {"true", "false"}:
+        return text == "true"
+    if text in {"null", "~"}:
+        return None
+    if re.fullmatch(r"-?\d+", text):
+        return int(text)
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"" and "\\" not in text and text[0] not in text[1:-1]:
+        return text[1:-1]
+    if YAML_PLAIN.match(text) and not text.endswith(" "):
+        return text
+    raise CandidateError(f"the yaml metadata block does not parse: line {number}: {text!r} is not a plain value")
+
+
+def yaml_block(lines: list[tuple[int, int, str]], i: int, indent: int) -> tuple[object, int]:
+    """Parse the block mappings, block sequences and plain values Mergify's metadata block uses, nothing more."""
+    if lines[i][2].startswith("-"):
+        items: list[object] = []
+        while i < len(lines) and lines[i][1] == indent and lines[i][2].startswith("-"):
+            number, _, text = lines[i]
+            rest = text[1:]
+            if rest and not rest.startswith(" "):
+                raise CandidateError(f"the yaml metadata block does not parse: line {number}: {text!r}")
+            content = rest.lstrip()
+            if not content:
+                raise CandidateError(f"the yaml metadata block does not parse: line {number}: an empty item")
+            if YAML_KEY.match(content):
+                lines[i] = (number, indent + len(text) - len(content), content)
+                value, i = yaml_block(lines, i, lines[i][1])
+            else:
+                value, i = yaml_scalar(content, number), i + 1
+            items.append(value)
+        return items, i
+    mapping: dict[str, object] = {}
+    while i < len(lines) and lines[i][1] == indent and not lines[i][2].startswith("-"):
+        number, _, text = lines[i]
+        match = YAML_KEY.match(text)
+        if match is None or match.group(1) in mapping:
+            raise CandidateError(f"the yaml metadata block does not parse: line {number}: {text!r}")
+        i += 1
+        if match.group(2) is not None and match.group(2).strip():
+            value: object = yaml_scalar(match.group(2), number)
+        elif i < len(lines) and (lines[i][1] > indent or (lines[i][1] == indent and lines[i][2].startswith("-"))):
+            value, i = yaml_block(lines, i, lines[i][1])
+        else:
+            value = None
+        mapping[match.group(1)] = value
+    return mapping, i
+
+
+def parse_metadata(body: object) -> dict:
+    """Read the fenced yaml block of the draft's "Metadata for CI tooling" section; no prose is read."""
+    if not isinstance(body, str) or not body:
+        raise CandidateError("the draft pull request has no body")
+    body = body.replace("\r\n", "\n")
+    start = body.find(METADATA_SUMMARY)
+    end = body.find("</details>", start)
+    if start < 0 or end < 0:
+        raise CandidateError("the draft body has no <details> section 'Metadata for CI tooling, read by mergify ci'")
+    fence = re.search(r"^```yaml\n(.*?)^```$", body[start:end], re.DOTALL | re.MULTILINE)
+    if fence is None:
+        raise CandidateError("the draft body's metadata section has no fenced yaml block")
+    lines = []
+    for number, raw in enumerate(fence.group(1).split("\n"), 1):
+        text = raw.rstrip()
+        if not text.strip() or (raw == text and text in {"---", "..."}):
+            continue
+        if "\t" in raw[: len(raw) - len(raw.lstrip())]:
+            raise CandidateError(f"the yaml metadata block does not parse: line {number}: a tab indent")
+        lines.append((number, len(text) - len(text.lstrip(" ")), text.lstrip(" ")))
+    if not lines or lines[0][1] != 0:
+        raise CandidateError("the yaml metadata block does not parse: it is empty or indented")
+    data, i = yaml_block(lines, 0, 0)
+    if i != len(lines):
+        raise CandidateError(f"the yaml metadata block does not parse: line {lines[i][0]}: {lines[i][2]!r}")
+    if not isinstance(data, dict):
+        raise CandidateError("the yaml metadata block is not a mapping")
+    batch = data.get("pull_requests")
+    if not isinstance(batch, list) or not batch:
+        raise CandidateError("the yaml metadata block's pull_requests is missing or empty")
+    numbers = []
+    for item in batch:
+        value = item.get("number") if isinstance(item, dict) else None
+        if type(value) is not int or value <= 0:
+            raise CandidateError(f"a pull_requests entry of the yaml metadata block has no integer number: {item!r}")
+        numbers.append(value)
+    for key in ("queue_base_sha", "checking_base_sha"):
+        if not isinstance(data.get(key), str) or not COMMIT_ID.match(data[key]):
+            raise CandidateError(f"the yaml metadata block's {key} is not a 40-character commit id")
+    return {
+        "pull_requests": numbers,
+        "queue_base_sha": data["queue_base_sha"],
+        "checking_base_sha": data["checking_base_sha"],
+    }
+
+
+def is_candidate(event: str, head_ref: str) -> bool:
+    return event == "pull_request" and head_ref.startswith(MERGE_QUEUE_REF)
+
+
+def has_commit(repo: Path, sha: str) -> bool:
+    result = subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "-e", f"{sha}^{{commit}}"], capture_output=True, check=False
+    )
+    return result.returncode == 0
+
+
+def ensure_commits(repo: Path, shas: list[str]) -> None:
+    """Fetch the commits a candidate needs, and its full history when the checkout is shallow."""
+    missing = [sha for sha in dict.fromkeys(shas) if not has_commit(repo, sha)]
+    shallow = git(repo, "rev-parse", "--is-shallow-repository").strip() == b"true"
+    if missing or shallow:
+        unshallow = ["--unshallow"] if shallow else []
+        subprocess.run(
+            ["git", "-C", str(repo), "fetch", "--no-tags", "--quiet", *unshallow, "origin", *missing],
+            capture_output=True,
+            check=False,
+        )
+    absent = [sha for sha in missing if not has_commit(repo, sha)]
+    if absent:
+        raise CandidateError(f"commit {', '.join(absent)} is not in the repository and could not be fetched")
+
+
+def pull_request(api: str, token: str, github_repo: str, number: int) -> dict:
+    try:
+        data = api_json(api, token, f"/repos/{github_repo}/pulls/{number}")
+    except ApiError as exc:
+        if exc.code is not None:
+            raise CandidateError(f"the GitHub API answered {exc.code} for pull request #{number}") from None
+        raise CandidateError(f"pull request #{number} could not be read: {exc}") from None
+    if not isinstance(data, dict):
+        raise CandidateError(f"the GitHub API returned no record for pull request #{number}")
+    return data
+
+
+def queued_pulls(api: str, token: str, github_repo: str, sha: str) -> list[int]:
+    """The pull requests a commit belongs to, from the commits API, leaving out Mergify's drafts."""
+    try:
+        pulls = api_json(api, token, f"/repos/{github_repo}/commits/{sha}/pulls")
+    except ApiError:
+        return []
+    numbers = []
+    for item in pulls if isinstance(pulls, list) else []:
+        number = item.get("number") if isinstance(item, dict) else None
+        head = item.get("head") if isinstance(item, dict) else None
+        ref = head.get("ref", "") if isinstance(head, dict) else ""
+        if type(number) is int and not str(ref).startswith(MERGE_QUEUE_REF):
+            numbers.append(number)
+    return numbers
+
+
+def ahead_carriers(repo: Path, api: str, token: str, github_repo: str, meta: dict, path: str) -> list[int]:
+    """The pull requests ahead whose commits between the queue base and the checking base change ``path``."""
+    span = f"{meta['queue_base_sha']}..{meta['checking_base_sha']}"
+    result = subprocess.run(
+        ["git", "-C", str(repo), "log", "--format=%H", span, "--", path], capture_output=True, check=False
+    )
+    shas = result.stdout.decode("utf-8", "replace").split() if result.returncode == 0 else []
+    numbers: set[int] = set()
+    for sha in shas[:20]:
+        numbers.update(queued_pulls(api, token, github_repo, sha))
+    return sorted(numbers - set(meta["pull_requests"]))
+
+
+def own_refusals(repo: Path, config: Config, api: str, token: str, github_repo: str, number: int) -> set[str]:
+    """The paths that refuse a queued pull request's own merge-base..head plan."""
+    record = pull_request(api, token, github_repo, number)
+    shas = [side.get("sha") if isinstance(side, dict) else None for side in (record.get("base"), record.get("head"))]
+    if not all(isinstance(sha, str) and COMMIT_ID.match(sha) for sha in shas):
+        raise CandidateError(f"the record of pull request #{number} has no base or head commit id")
+    ensure_commits(repo, [str(sha) for sha in shas])
+    own = build_plan(repo, config, "pull_request", str(shas[1]), str(shas[0]))
+    return {item["changed_path"] for item in own["global_impact"]} | {item["path"] for item in own["unmapped"]}
+
+
+def queue_diagnostics(repo: Path, config: Config, args: argparse.Namespace, plan: dict) -> dict | None:
+    """D-11: name the queued pull request that carries each refusal of a candidate; never the verdict."""
+    trusted = args.author == MERGIFY_LOGIN and bool(args.github_repo) and args.head_repo == args.github_repo
+    if not is_candidate(args.event, args.head_ref) or not trusted or plan["mode"] != "failed":
+        return None
+    record: dict = {"pull_requests": [], "refusals": [], "problem": ""}
+    try:
+        body = Path(args.body_file).read_text(encoding="utf-8") if args.body_file else ""
+        meta = parse_metadata(body)
+    except (OSError, UnicodeDecodeError, CandidateError) as exc:
+        record["problem"] = f"no diagnostics: {exc}"
+        return record
+    record["pull_requests"] = meta["pull_requests"]
+    api = os.environ.get("GITHUB_API_URL") or "https://api.github.com"
+    token = os.environ.get("GITHUB_TOKEN", "")
+    own: dict[int, set[str] | None] = {}
+    for number in meta["pull_requests"]:
+        try:
+            own[number] = own_refusals(repo, config, api, token, args.github_repo, number) if token else None
+        except (CandidateError, PlanError):
+            own[number] = None
+    under_test = meta["pull_requests"][-1]
+    paths = [item["changed_path"] for item in plan["global_impact"]] + [item["path"] for item in plan["unmapped"]]
+    for path in dict.fromkeys(paths):
+        listed = [n for n in meta["pull_requests"] if own[n] is not None and path in own[n]]
+        ahead = [] if listed or not token else ahead_carriers(repo, api, token, args.github_repo, meta, path)
+        names = [f"#{n}, the pull request under test" if n == under_test else f"#{n}, queued ahead" for n in listed]
+        names += [f"#{n}, queued ahead" for n in ahead]
+        record["refusals"].append(
+            {
+                "path": path,
+                "carried_by": listed + ahead,
+                "message": f"{path}: carried by {'; '.join(names)}" if names else f"{path}: carrier unavailable",
+            }
+        )
     return record
 
 
@@ -1624,6 +1884,12 @@ def markdown(plan: dict) -> str:
             lines += [f"- {cell(item['message'])}" for item in plan["global_impact"]]
             if plan.get("dispatch_evidence"):
                 lines += ["", f"Dispatched full runs: {cell(plan['dispatch_evidence']['problem'])}."]
+        queue = plan.get("merge_queue")
+        if queue:
+            lines += ["", "Merge-queue diagnostics, which never change this verdict:", ""]
+            if queue["problem"]:
+                lines.append(f"- {cell(queue['problem'])}")
+            lines += [f"- {cell(item['message'])}" for item in queue["refusals"]]
     elif plan["mode"] == "full":
         lines.append(f"All {total} test files run.")
         lines.append("")
@@ -1679,6 +1945,9 @@ def run_plan(args: argparse.Namespace) -> int:
     plan = build_plan(repo, config, args.event, args.to, args.base, args.all_tracked)
     if not args.all_tracked:
         accept_dispatched(repo, config, plan, args.github_repo)
+        diagnostics = queue_diagnostics(repo, config, args, plan)
+        if diagnostics is not None:
+            plan["merge_queue"] = diagnostics
     if args.github_output:
         with Path(args.github_output).open("a", encoding="utf-8") as out:
             out.write(github_outputs(plan, args.os))
@@ -1998,6 +2267,15 @@ def parser() -> argparse.ArgumentParser:
     )
     plan.add_argument("-o", "--os", help="the OS whose outputs --github-output writes, such as linux")
     plan.add_argument("-g", "--github-output", help="append mode, shard_count and shards to this output file")
+    plan.add_argument(
+        "-H",
+        "--head-ref",
+        default="",
+        help=f"the pull request's head branch; {MERGE_QUEUE_REF}* on a pull_request event is a merge-queue candidate",
+    )
+    plan.add_argument("-A", "--author", default="", help="the pull request author's login, for a candidate")
+    plan.add_argument("-P", "--head-repo", default="", help="the pull request head's owner/name, for a candidate")
+    plan.add_argument("-F", "--body-file", help="a file holding the pull request body, for a candidate's diagnostics")
     plan.add_argument(
         "-R", "--github-repo", help="owner/name whose dispatched full runs may accept a global-impact plan"
     )

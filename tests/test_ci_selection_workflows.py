@@ -7,6 +7,7 @@ an aggregator that always runs and judges both. ``push``, ``schedule`` and
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -52,8 +53,16 @@ def test_given_each_ci_workflow_when_parsed_then_its_required_check_job_runs_alw
     }
     assert f'-e "${{{{ github.event_name }}}}" -o {os_key} -g "$GITHUB_OUTPUT"' in plan_step["run"]
     assert '-R "${{ github.repository }}"' in plan_step["run"]
-    assert plan_step["env"] == {"GITHUB_TOKEN": "${{ github.token }}"}
-    assert jobs["plan"]["permissions"] == {"contents": "read", "actions": "read"}
+    assert '-H "$HEAD_REF" -A "$PR_AUTHOR" -P "$PR_HEAD_REPO" -F "$RUNNER_TEMP/pr-body.md"' in plan_step["run"]
+    assert plan_step["run"].startswith('printf \'%s\' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"\n')
+    assert plan_step["env"] == {
+        "GITHUB_TOKEN": "${{ github.token }}",
+        "HEAD_REF": "${{ github.head_ref }}",
+        "PR_AUTHOR": "${{ github.event.pull_request.user.login }}",
+        "PR_HEAD_REPO": "${{ github.event.pull_request.head.repo.full_name }}",
+        "PR_BODY": "${{ github.event.pull_request.body }}",
+    }
+    assert jobs["plan"]["permissions"] == {"contents": "read", "actions": "read", "pull-requests": "read"}
 
 
 def test_given_the_shipped_config_when_read_then_dispatch_evidence_names_every_ci_workflow():
@@ -95,3 +104,14 @@ def test_given_each_ci_workflow_when_parsed_then_coverage_uploads_only_in_full_m
                     assert "--cov" not in step.get("run", ""), f"{name}:{job_name} measures coverage"
 
     assert uploads == [("ci.yml", "test-linux-shard", "needs.plan.outputs.mode == 'full'")]
+
+
+@pytest.mark.parametrize("name", [entry[0] for entry in REQUIRED])
+def test_given_each_ci_workflow_when_parsed_then_no_plan_run_script_expands_pull_request_text(name: str):
+    steps = workflow(name)["jobs"]["plan"]["steps"]
+    expansions = [expr for step in steps for expr in re.findall(r"\$\{\{(.*?)\}\}", step.get("run", ""), re.DOTALL)]
+
+    assert expansions
+    for expr in expansions:
+        for name_part in ("github.event.pull_request.body", ".user.login", "head_ref"):
+            assert name_part not in expr, f"{name}: {expr!r} expands {name_part} inside a run script"

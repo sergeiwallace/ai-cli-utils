@@ -78,6 +78,7 @@ No requirement in the ask is narrowed by this plan.
   - [D-8: Coverage upload](#d-8)
   - [D-9: Shard count](#d-9)
   - [D-10: No full suite on a pull request](#d-10)
+  - [D-11: A merge-queue candidate is judged on its whole diff, with diagnostics naming each refusal's carrier](#d-11)
 - [Open Questions](#open-questions)
 - [Task Breakdown](#task-breakdown)
 - [Verification](#verification)
@@ -216,6 +217,7 @@ unmapped paths are covered by the fixture rule in D-2; the rest are seeded as de
 | D-8 coverage | (a) full runs only | | | A partial figure reads as a drop |
 | D-9 shard count | (a) file count, capped at today's | | | Worst case is today's layout |
 | D-10 full triggers on a PR | (b) bounded rows select their tests; global rows wait for dispatched full runs of the same tree | | | The maintainer forbids an automatic full run on a PR; Mergify stays the only publisher |
+| D-11 merge-queue candidate | (c) the verdict is the ordinary plan of the whole diff; attribution to the queued pull request is diagnostics only | | | Cumulative coverage must include every included predecessor's impact |
 
 <a id="d-1"></a>
 
@@ -1039,6 +1041,116 @@ sound: in the baseline the conftest was in 12 of 150 commits, `pyproject.toml` i
 plugin in 3 and `uv.lock` in 2, with some overlap, so splitting such a change into its own
 pull request keeps the wait short. The catch-all (D-6) still runs the full matrix on every
 merge to `main`.
+
+---
+
+<a id="d-11"></a>
+
+#### D-11: A merge-queue candidate is judged on its whole diff, with diagnostics naming each refusal's carrier: ✅ Resolved by Opus chief
+
+**Context.** Mergify checks pull requests in parallel: each candidate is a draft pull request
+(head branch `mergify/merge-queue/<id>`) whose code is `main`, then every pull request queued
+ahead, then the one under test. Its diff from `main` carries every pull request ahead, so a
+global-impact path that only a pull request ahead changed (a root pytest plugin, in the case
+that raised this) refused the candidate, and the summary read as if the pull request under test
+had caused it. The owner's correctness contract sets the bar: "cumulative selected coverage must
+still include every included predecessor's impact; a genuinely unknown cumulative test-impact
+calculation cannot become green because the unknown path was introduced by another PR". The
+contract below was agreed on 2026-12-01 for this planner and the companion one, and replaces
+two rules built earlier the same day.
+
+##### (a) Judge the pull request under test on its own diff
+
+Selection from the union, but global and unknown impact judged only on the batch's own diff.
+
+**Cons:**
+
+- Breaks the owner's contract: a predecessor's unknown or global impact never counts.
+
+##### (b) Judge the union, and split refusals by carrier
+
+Every path selects and refuses, but a global path only a pull request ahead carries is listed
+apart, and the batch's own global paths need dispatched runs of the batch head merged onto `main`.
+
+**Cons:**
+
+- Two planners would compute two verdicts; the split and the extra tree rule add code that the
+  verdict does not need.
+
+##### (c) Judge the union; attribution is diagnostics only
+
+- The verdict is the ordinary plan of the candidate's whole diff, merge-base(`main`, candidate
+  head)..candidate head: selection, global impact and unknown impact exactly as for any pull
+  request. Nothing is dropped for the pull requests ahead. There is no rejection by fraction and
+  no fallback to the full suite.
+- A planner failure on the union, or any unreadable input, is unknown impact and fails closed. No
+  classification of one pull request's own diff hides an unknown path in the candidate.
+- When the candidate is refused, diagnostics name the queued pull request that carries each
+  refusal, for example "pytest_select_plan.py: carried by #754, queued ahead". They never change
+  the mode, the shards or the exit status.
+- The queued pull requests come from the `pull_requests` list of the fenced `yaml` block in the
+  draft body's `<details>` section "Metadata for CI tooling, read by `mergify ci`", in queue
+  order with the pull request under test last. Each one's own merge-base..head plan, read from
+  its REST record's base and head commits, names the refusals it carries. Mergify's captured
+  drafts list only the batch there, so a refusal no listed pull request carries is traced
+  through the commits between `queue_base_sha` and `checking_base_sha` that change the path, and
+  the commits API's pull requests for them, leaving out Mergify's own drafts. A failed read
+  marks the carrier unavailable; malformed yaml means no diagnostics. The verdict never depends
+  on the body.
+- The body is trusted only when the event's `pull_request.user.login` is exactly
+  `mergify[bot]` and its head repository is this repository. Any other author or a fork, even on
+  a `mergify/merge-queue/` branch, plans as an ordinary pull request with no diagnostics. The
+  body, the author and the head repository reach the plan step through its `env:` block; the
+  step writes the body to a file the planner reads, and no `${{ }}` inside `run:` expands pull
+  request text.
+- The batch-tree rule of the earlier (b) is dropped: the dispatched-run rule of D-10(b) is being
+  removed by a separate change, so a candidate's global impact is handled like any pull
+  request's.
+
+**Pros:**
+
+- Meets the owner's contract: the verdict covers every included pull request's impact.
+- One verdict rule for both planners, identical to an ordinary plan of the same union.
+- The cause of a refusal is visible without any input able to change the verdict.
+
+**Cons:**
+
+- A candidate behind a global-impact pull request fails until that pull request leaves the
+  queue; the wait rests on Mergify resetting the candidates behind a failed one.
+- A real red test from a pull request ahead can dequeue the pull request behind it.
+- The carrier of a pull request ahead comes from the commits API, an extra read per commit
+  behind a refusal, and from fetching the queued pull requests' commits.
+
+##### (d) One candidate at a time (`max_parallel_checks: 1`)
+
+**Cons:**
+
+- The queue checks one pull request at a time, so throughput falls to one per CI run.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus chief (2026-12-01, the contract shared with the companion planner): (c) the verdict is the ordinary plan of the candidate's whole diff; attribution of each refusal to its queued pull request is diagnostics only
+<!-- decision-record: chosen-option=(c); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-11; decision-topic=merge-queue-candidate-disposition; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a merge-queue candidate's verdict is the ordinary plan of its whole diff, and naming the queued pull request behind each refusal is diagnostics that never change the verdict; applicability=scope:ci; outcome-id=union-verdict-attribution-diagnostics; relation=amends; related-decision-id=AI-CLI-bzehj/D-10; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+> **Post-build review:** declared deviation from the shared contract: "Keep REST only for each queued PR's base and head shas". Mergify's captured drafts list only the batch under `pull_requests`, so a pull request ahead cannot be named from the yaml block. Attribution adds one REST read, `/commits/<sha>/pulls`, for each commit behind a refusal that no listed pull request explains. It is diagnostics only: a failed read marks the carrier unavailable, and the verdict never depends on it. Whether Mergify's draft branch keeps the ahead pull requests' own commits, so that this read finds them, is unverified until the first live run with two candidates in flight.
+
+(c) meets the owner's contract with the least code that can change a verdict: none beyond the
+ordinary plan. (a) and (b) were built first and replaced before either shipped.
+
+The first two Cons are inputs to the concurrency decision, not to this one. The
+[parallel checks](https://docs.mergify.com/merge-queue/parallel-checks/) page says a failed
+candidate dequeues "the pull request it added ... right away, without waiting for the checks
+ahead of it", and every check running on top of it starts again without it. The draft body
+says: "If a pull request ahead fails or leaves the queue without merging, this batch is
+requeued and checked again on a new draft". So a candidate refused for a pull request ahead is
+planned again once that pull request leaves, but a red caused by pull request 1 can dequeue
+pull request 2 if candidate 2 reports first. The chance grows with `max_parallel_checks`; the
+fix is to queue pull request 2 again (`mergify queue add`). Both must be confirmed on the first
+live run with two candidates in flight. The third Con is bounded: the reads use the job's
+read-only token, every failure only marks a carrier unavailable, and
+`tests/test_select_tests_merge_queue.py` compares every candidate verdict with the ordinary plan
+of the same commit, including a captured draft body and altered ones.
 
 ---
 
