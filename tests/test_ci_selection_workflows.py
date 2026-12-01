@@ -19,7 +19,7 @@ WORKFLOWS = REPO / ".github" / "workflows"
 REQUIRED = [
     ("ci.yml", "test", "test-linux-shard", "linux", 1),
     ("ci-windows.yml", "test-windows", "test-windows-shard", "windows", 12),
-    ("ci-macos.yml", "test-macos", "test-macos-shard", "macos", 3),
+    ("ci-macos.yml", "test-macos", "test-macos-shard", "macos", 2),
 ]
 FULL_EVENTS = ["push", "schedule", "workflow_dispatch"]
 
@@ -51,6 +51,15 @@ def test_given_each_ci_workflow_when_parsed_then_its_required_check_job_runs_alw
         "shards": "${{ steps.plan.outputs.shards }}",
     }
     assert f'-e "${{{{ github.event_name }}}}" -o {os_key} -g "$GITHUB_OUTPUT"' in plan_step["run"]
+    assert '-R "${{ github.repository }}"' in plan_step["run"]
+    assert plan_step["env"] == {"GITHUB_TOKEN": "${{ github.token }}"}
+    assert jobs["plan"]["permissions"] == {"contents": "read", "actions": "read"}
+
+
+def test_given_the_shipped_config_when_read_then_dispatch_evidence_names_every_ci_workflow():
+    config = select_tests.load_config(REPO / select_tests.DEFAULT_CONFIG, select_tests.DEFAULT_CONFIG)
+
+    assert sorted(config.dispatch_workflows) == sorted(name for name, *_ in REQUIRED)
 
 
 @pytest.mark.parametrize("event", FULL_EVENTS)

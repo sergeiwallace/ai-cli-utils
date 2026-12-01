@@ -30,6 +30,12 @@ from ai_cli.main import (
 from ai_cli.session_naming import name_number
 
 
+@pytest.fixture(autouse=True)
+def _clean_terminal_env(monkeypatch):
+    for var in ("LC_TERMINAL", "TERM_PROGRAM", "WT_SESSION"):
+        monkeypatch.delenv(var, raising=False)
+
+
 class TestResolveIterm2Config:
     """Tests for _resolve_iterm2_config."""
 

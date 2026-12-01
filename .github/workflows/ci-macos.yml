@@ -32,6 +32,9 @@ concurrency:
 jobs:
   plan:
     runs-on: ${{ github.run_attempt > 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_FALLBACK_RUNS_ON || '{}')[format('{0}-{1}-macos', github.run_id, github.run_attempt)] || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      actions: read
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
       shard_count: ${{ steps.plan.outputs.shard_count }}
@@ -64,7 +67,9 @@ jobs:
           echo "$UV_INSTALL_DIR" >> "$GITHUB_PATH"
       - id: plan
         name: Plan the test selection
-        run: uv run --no-project python scripts/select_tests.py plan -e "${{ github.event_name }}" -o macos -g "$GITHUB_OUTPUT" -j select-plan.json -m "$GITHUB_STEP_SUMMARY"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run --no-project python scripts/select_tests.py plan -e "${{ github.event_name }}" -o macos -g "$GITHUB_OUTPUT" -R "${{ github.repository }}" -j select-plan.json -m "$GITHUB_STEP_SUMMARY"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -72,8 +77,8 @@ jobs:
           path: select-plan.json
           if-no-files-found: ignore
 
-  # The macOS suite runs as up to three shards in parallel, like Windows, and `test-macos`
-  # below is the one check that reports for all of them, so the required-check name did not
+  # The macOS suite runs as two shards in parallel, like Windows, and `test-macos`
+  # below is the one check that reports for both, so the required-check name did not
   # change. Healthy single runs on main took 42 minutes by 2026-11-15 against the
   # 45-minute cap, and the session-name registry's real-Dolt cases pushed a pull
   # request run past it at 83% with no failing test.

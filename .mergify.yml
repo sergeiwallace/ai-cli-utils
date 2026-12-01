@@ -1,0 +1,56 @@
+# yaml-language-server: $schema=https://docs.mergify.com/mergify-configuration-schema.json
+
+merge_queue:
+  mode: serial
+  max_parallel_checks: 1
+  reset_on_external_merge: always
+  skip_intermediate_results: false
+  status_comments: none
+  queue_controls_comment: false
+
+queue_rules:
+  - name: default
+    queue_conditions:
+      - "base = main"
+      - "-draft"
+      - "-closed"
+      - "-conflict"
+      - "-from-fork"
+      - "-label = do-not-merge"
+      - "check-success = lint"
+      - "check-success = test"
+      - "check-success = test-macos"
+      - "check-success = test-windows"
+    merge_conditions:
+      - "check-success = lint"
+      - "check-success = test"
+      - "check-success = test-macos"
+      - "check-success = test-windows"
+    merge_method: squash
+    batch_size: 1
+    max_checks_retries: 0
+    checks_timeout: 90 minutes
+
+priority_rules:
+  - name: owner priority
+    conditions:
+      - "label = merge-priority"
+    priority: high
+    allow_checks_interruption: false
+
+pull_request_rules:
+  - name: queue every eligible pull request
+    conditions:
+      - "base = main"
+      - "-draft"
+      - "-closed"
+      - "-conflict"
+      - "-from-fork"
+      - "-label = do-not-merge"
+      - "check-success = lint"
+      - "check-success = test"
+      - "check-success = test-macos"
+      - "check-success = test-windows"
+    actions:
+      queue:
+        name: default
