@@ -84,20 +84,27 @@ tracked path is unmapped, so the shipped config always covers the tree.
 ### A global-impact pull request
 
 The plan never runs the whole suite on a pull request or a merge-queue candidate. A
-`global-impact` plan fails closed. Each `plan` job reads the dispatched runs from the Actions
-API with the job's token (`actions: read`), and accepts the plan only when global impact is its
-only blocker and `ci.yml`, `ci-macos.yml` and `ci-windows.yml` each have a completed, successful
-`workflow_dispatch` run whose head SHA is the commit under test. It records those run ids under
-`dispatch_evidence` in the plan JSON and its summary. An API error, a missing or red run, a run
-of another event or a SHA mismatch leaves the plan failed, and the summary names the problem.
+`global-impact` plan fails closed and waits until green `workflow_dispatch` full runs of
+`ci.yml`, `ci-macos.yml` and `ci-windows.yml` exist on a commit with the same tree as the commit
+under test. Mergify stays the only publisher; there is no merge beside the queue.
 
-Today such a pull request waits. The commit under test on a pull request is GitHub's merge
-commit (`refs/pull/N/merge`), and a merge-queue candidate is tested on the merge commit of
-Mergify's draft pull request. Both are made for that run, and a `workflow_dispatch` run can only
-run on a branch or tag head, so no dispatched run can exist for either. A global-impact pull
-request therefore keeps the disposition until a sound route exists. Mergify stays the only
-publisher; there is no merge outside the queue. Split such a change into its own pull request so
-the wait covers only the global-impact path.
+1. Split the global-impact change into its own pull request, and bring its branch up to date
+   with `main`.
+2. Dispatch each workflow on the branch: `gh workflow run ci.yml -r <branch>`, then the same for
+   `ci-macos.yml` and `ci-windows.yml`. A dispatch run is full mode. Nothing dispatches
+   automatically.
+3. When all three are green, re-run the pull request's checks. Each `plan` job reads the
+   dispatched runs from the Actions API with the job's token (`actions: read`). It accepts the
+   plan when every workflow has a completed, successful dispatch run whose head commit has the
+   commit under test's tree, and records the run ids under `dispatch_evidence` in the plan
+   JSON and its summary.
+4. The merge-queue candidate has the same tree while `main` has not moved, so its plan accepts
+   the same runs. If `main` moves first, the trees differ: update the branch and dispatch again.
+
+The tree is compared, not the commit, because the commit under test is a fresh merge commit
+(`refs/pull/N/merge`, or the merge commit of Mergify's draft pull request), which no dispatch
+can run on. An API error, a missing or red run, a run of another event or a run of another tree
+leaves the plan failed, and the summary names the problem.
 
 ### When a full run on `main` fails
 
@@ -111,8 +118,7 @@ failing test file:
   that would have selected the file. Fix the test, and add the rule or row with a test.
 - `environment drift`: a scheduled run with no change since the last green run.
 - `global impact`: the merged pull request changed a path that reaches every test, so its
-  pull request plan selected only the other paths and relied on dispatched full runs of its
-  commit.
+  pull request plan selected only the other paths and relied on the dispatched full runs.
 
 Coverage is uploaded only from full runs, so every figure is a whole-suite figure.
 
@@ -121,8 +127,8 @@ Coverage is uploaded only from full runs, so every figure is a whole-suite figur
 The `selected-tests` hook runs `select_tests.py run` locally. For now it ships at pre-commit's
 `manual` stage, so it runs only when asked:
 `pre-commit run --hook-stage manual selected-tests`. It plans the commit, `HEAD` by default,
-and fails on an unmapped path. A global-impact path does not refuse the push; the hook says
-the pull request's plan waits with the global-impact disposition.
+and fails on an unmapped path. A global-impact path does not refuse the push, since the
+dispatched full runs need the branch pushed; the hook says the pull request's plan waits for them.
 When that commit is `HEAD` and the tree is clean, it runs the
 changed test files every time and the rest of the selection within a 600-second budget,
 reporting anything it left to CI. It moves to the pre-push stage once machines that serialise
