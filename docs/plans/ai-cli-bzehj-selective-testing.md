@@ -78,7 +78,7 @@ No requirement in the ask is narrowed by this plan.
   - [D-8: Coverage upload](#d-8)
   - [D-9: Shard count](#d-9)
   - [D-10: No full suite on a pull request](#d-10)
-  - [D-11: A merge-queue candidate is judged on its own pull request's diff](#d-11)
+  - [D-11: A merge-queue candidate's refusals name the pull request that carries them](#d-11)
 - [Open Questions](#open-questions)
 - [Task Breakdown](#task-breakdown)
 - [Verification](#verification)
@@ -217,7 +217,7 @@ unmapped paths are covered by the fixture rule in D-2; the rest are seeded as de
 | D-8 coverage | (a) full runs only | | | A partial figure reads as a drop |
 | D-9 shard count | (a) file count, capped at today's | | | Worst case is today's layout |
 | D-10 full triggers on a PR | (b) bounded rows select their tests; global rows wait for dispatched full runs of the same tree | | | The maintainer forbids an automatic full run on a PR; Mergify stays the only publisher |
-| D-11 merge-queue candidate | (b) disposition from the batch's own diff; evidence on its head merged onto `main` | | | A pull request ahead must not refuse the candidates behind it |
+| D-11 merge-queue candidate | (c) every included pull request's impact selects and refuses; ahead-only refusals name their carrier; evidence on the batch head merged onto `main` | | | Cumulative coverage must include every included predecessor's impact |
 
 <a id="d-1"></a>
 
@@ -1040,25 +1040,39 @@ merge to `main`.
 
 <a id="d-11"></a>
 
-#### D-11: A merge-queue candidate is judged on its own pull request's diff: ✅ Resolved by Opus chief
+#### D-11: A merge-queue candidate's refusals name the pull request that carries them: ✅ Resolved by Opus chief
 
 **Context.** Mergify checks pull requests in parallel: each candidate is a draft pull request
 (head branch `mergify/merge-queue/<id>`) whose code is `main`, then every pull request queued
 ahead, then the batch under test. The plan diffed the candidate against its first parent,
 `main`, so its changed set carried every pull request ahead. A global-impact path that only a
 pull request ahead changed (a root pytest plugin, in the case that raised this) failed the
-candidate closed, though its own pull request never touched that path, and the refusal
-cascaded down the queue. The maintainer approved the rule below on 2026-12-01 with three
-conditions: the disposition is the batch's own diff, the dispatched-run evidence matches the
-batch head merged onto `main`, and the draft body is read only through its structured block.
+candidate closed, and the summary blamed the candidate's own pull request, which never touched
+that path. The maintainer approved a rule on 2026-12-01 with three conditions: the disposition
+is the batch's own diff, the dispatched-run evidence matches the batch head merged onto `main`,
+and the draft body is read only through its structured block. The owner's correctness contract
+then revised the first condition the same day: "cumulative selected coverage must still include
+every included predecessor's impact; a genuinely unknown cumulative test-impact calculation
+cannot become green because the unknown path was introduced by another PR". The options below
+are judged against that contract.
 
-##### (a) Judge every path in the candidate
+##### (a) Judge every path in the candidate, attributing nothing
 
 **Cons:**
 
-- Every candidate behind a global-impact pull request fails closed: the cascade above.
+- A refusal from a pull request ahead reads as the batch's own, so the cause is hidden.
 
-##### (b) Disposition from the batch's own diff; selection from the whole candidate
+##### (b) Drop the impact of paths only a pull request ahead carries
+
+The first rule built: a path in no batch pull request's own diff selected its bounded tests,
+but a global or unknown impact on it neither refused the candidate nor selected anything.
+
+**Cons:**
+
+- Breaks the owner's contract: a candidate could go green with a predecessor's unknown or
+  global impact never covered.
+
+##### (c) Every included pull request's impact counts; the refusal names its carrier
 
 A candidate is a `pull_request` event whose head ref starts with `mergify/merge-queue/`. Its plan
 reads the draft's body from the REST API and parses only the fenced `yaml` block of the
@@ -1067,22 +1081,28 @@ batch), `queue_base_sha` (`main`) and `checking_base_sha` (the tip after the pul
 ahead). It reads each batch pull request's record (`/pulls/<n>`) for its base and head commits;
 its own diff is merge-base(base, head)..head.
 
-- Selection is the candidate's whole diff, merge-base(`queue_base_sha`, head)..head, as for any
-  pull request.
-- A path in no batch pull request's own diff is ahead-only. It still selects the tests its
-  normal rows name, but a global or unknown impact on it neither refuses the plan nor widens the
-  selection.
-- Global impact, unknown impact and the D-10 dispatched-run requirement come from the batch's own
-  paths only.
-- D-10's evidence for a batch pull request must match the tree of its head merged onto
-  `queue_base_sha` (`git merge-tree --write-tree`; a conflict fails closed), not the candidate's
-  tree, which also carries the pull requests ahead.
+- Selection and refusal come from the candidate's whole diff, merge-base(`queue_base_sha`,
+  head)..head. A path only a pull request ahead changed (ahead-only) selects its tests by its
+  normal rows, exactly as if the batch had changed it.
+- A genuinely unknown-impact path fails the candidate closed, whichever pull request introduced
+  it.
+- A known global-impact path that only a pull request ahead carries refuses the candidate, since
+  no complete selected set exists for it yet. It is listed under `ahead_global_impact`, apart
+  from the batch's own refusals, and no dispatched run accepts it. Mergify's reset re-plans the
+  candidate once that pull request leaves the queue.
+- Each ahead-only refusal names its carrier, for example "carried by #754, queued ahead". The
+  carrier comes from the commits between `queue_base_sha` and `checking_base_sha` that change
+  the path, through the commits API's associated pull requests. When none is found, the message
+  names that commit range instead; the refusal stands either way.
+- The batch's own global paths keep D-10: they pass only on dispatched full runs whose tree is
+  the batch pull request's head merged onto `queue_base_sha` (`git merge-tree --write-tree`; a
+  conflict fails closed), not the candidate's tree, which also carries the pull requests ahead.
 - The body is trusted only when the draft's own record, the one the body comes from, has the
   author `mergify[bot]` exactly and the repository under test as its head repository. Any other
   author or a fork, even on a `mergify/merge-queue/` branch, is planned as an ordinary pull
   request; otherwise anyone able to open such a branch could write a metadata block naming a
-  harmless batch and skip the global refusal. The body, author and head ref never reach a shell:
-  the body comes from the REST API, and the head ref and number pass through the step's `env:`.
+  harmless batch. The body, author and head ref never reach a shell: the body comes from the
+  REST API, and the head ref and number pass through the step's `env:`.
 - Body parsing is a contract with Mergify's draft format. No free text, title or prose is read.
   An unreadable body or record, a missing or unparseable block, an empty `pull_requests`, a
   number that is not an integer, a missing or unfetchable commit, or a merge conflict fails the
@@ -1090,17 +1110,19 @@ its own diff is merge-base(base, head)..head.
 
 **Pros:**
 
-- A pull request ahead can no longer refuse the candidates behind it.
+- Meets the owner's contract: every included pull request's obligations stay in the selection.
+- The summary names the pull request ahead that causes a refusal, apart from the batch's own.
 - A global-impact batch still needs green dispatched full runs, of the tree it adds to `main`.
 
 **Cons:**
 
-- Rests on Mergify resetting the candidates behind one that fails.
+- A candidate behind a global-impact pull request still fails closed until that pull request
+  leaves the queue; the wait rests on Mergify resetting the candidates behind it.
 - A real red test from a pull request ahead can dequeue the pull request behind it.
-- Adds one read of the draft and one per batch pull request, and `pull-requests: read` on the
-  plan jobs.
+- Adds one read of the draft, one per batch pull request and one per commit behind an ahead-only
+  refusal, and `pull-requests: read` on the plan jobs.
 
-##### (c) One candidate at a time (`max_parallel_checks: 1`)
+##### (d) One candidate at a time (`max_parallel_checks: 1`)
 
 **Cons:**
 
@@ -1108,20 +1130,20 @@ its own diff is merge-base(base, head)..head.
 
 ##### Recommendation
 
-> **Decision:** ✅ Resolved by Opus chief (2026-12-01): (b) a candidate's disposition comes from its batch pull requests' own diffs, and their dispatched-run evidence must match each head merged onto `main`
-<!-- decision-record: chosen-option=(b); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
-<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-11; decision-topic=merge-queue-candidate-disposition; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a merge-queue candidate's global and unknown impact come from its batch pull requests' own diffs, read from the draft's yaml metadata, and its dispatched-run evidence matches each head merged onto main; applicability=scope:ci; outcome-id=own-diff-disposition; relation=amends; related-decision-id=AI-CLI-bzehj/D-10; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+> **Decision:** ✅ Resolved by Opus chief (2026-12-01, revised the same day by the owner's correctness contract): (c) every included pull request's impact selects and refuses; ahead-only refusals name their carrier; the batch's own dispatched-run evidence must match its head merged onto `main`
+<!-- decision-record: chosen-option=(c); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-11; decision-topic=merge-queue-candidate-disposition; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a merge-queue candidate's whole diff selects and refuses, a refusal carried only by a pull request ahead names that pull request, and the batch's dispatched-run evidence matches each head merged onto main; applicability=scope:ci; outcome-id=cumulative-impact-attributed; relation=amends; related-decision-id=AI-CLI-bzehj/D-10; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
-(b) stops the cascade and keeps D-10 whole for the batch's own change. Its first Con rests on
-Mergify's documented behaviour. The
-[parallel checks](https://docs.mergify.com/merge-queue/parallel-checks/) page says that when a
-check fails, the pull request it added leaves the queue, and every check running on top of it
-is cancelled and starts again without it. The draft body says the same: "If a pull request
-ahead fails or leaves the queue without merging, this batch is requeued and checked again on a
-new draft". So a pull request that its own candidate refuses never merges, and a candidate
-behind it that was judged green is checked again without it. This must be confirmed on the
-first live run with two candidates in flight; if Mergify does not reset them, (b) is wrong and
-the queue goes back to (c).
+(c) is the only option that meets the owner's contract and still shows the cause of a refusal.
+(b) was built first and replaced by (c) before it shipped. The first Con rests on Mergify's
+documented behaviour. The [parallel checks](https://docs.mergify.com/merge-queue/parallel-checks/)
+page says that when a check fails, the pull request it added leaves the queue, and every check
+running on top of it is cancelled and starts again without it. The draft body says the same: "If
+a pull request ahead fails or leaves the queue without merging, this batch is requeued and
+checked again on a new draft". So a candidate refused for a pull request ahead is planned again
+without it. This must be confirmed on the first live run with two candidates in flight; if
+Mergify does not reset them, the candidates behind a refused one stay red and the queue goes
+back to (d).
 
 The second Con is a race: if pull request 1 adds a real red test and candidate 2 reports red
 before candidate 1 does, Mergify dequeues pull request 2 wrongly. The chance grows with

@@ -111,7 +111,8 @@ leaves the plan failed, and the summary names the problem.
 
 A candidate is a `pull_request` run whose head branch starts with `mergify/merge-queue/`. Its code
 is `main`, then every pull request queued ahead, then the batch under test, so its diff from
-`main` carries the pull requests ahead too. The plan judges it on the batch's own diff (D-11 in
+`main` carries the pull requests ahead too. Every included pull request's impact counts, and a
+refusal that only a pull request ahead causes names it (D-11 in
 `docs/plans/ai-cli-bzehj-selective-testing.md`):
 
 - The draft is trusted only when its record names `mergify[bot]` as the author and this
@@ -122,10 +123,13 @@ is `main`, then every pull request queued ahead, then the batch under test, so i
   fenced `yaml` block of its "Metadata for CI tooling, read by `mergify ci`" section:
   `pull_requests`, `queue_base_sha` and `checking_base_sha`. It then reads each batch pull
   request's base and head, and diffs them for that pull request's own paths.
-- The candidate's whole diff from `queue_base_sha` selects tests. A path no batch pull request
-  changes is marked `ahead-only` in the summary's table: it still selects its bounded tests,
-  but a global or unknown impact on it neither fails the plan nor selects anything. That path
-  is judged on its own pull request's candidate.
+- The candidate's whole diff from `queue_base_sha` selects tests and decides refusal. A path
+  no batch pull request changes is marked ahead-only: it selects its tests by its normal rows,
+  and an unknown impact on it fails the candidate closed.
+- A global-impact path that only a pull request ahead carries refuses the candidate under its
+  own heading, naming the carrier ("carried by #754, queued ahead"), found through the commits
+  API. No dispatched run accepts it; Mergify plans the candidate again once that pull request
+  leaves the queue.
 - A batch pull request's own global path still waits for dispatched full runs, and their tree
   must be that pull request's head merged onto `queue_base_sha`, not the candidate's tree.
 - An unreadable draft or record, a missing or unparseable metadata block, an empty batch, a

@@ -38,11 +38,14 @@ exactly ``mergify[bot]`` and its head repository is ``-R``, it is planned as an 
 request. Otherwise ``plan`` parses only the
 fenced ``yaml`` block of its "Metadata for CI tooling" section for ``pull_requests``,
 ``queue_base_sha`` and ``checking_base_sha``, then each batch pull request's record for its own
-base and head. The candidate's diff from ``queue_base_sha`` selects tests, but a path in no batch
-pull request's own diff is ahead-only: a global or unknown impact on it neither fails the plan
-nor selects anything. A batch pull request's global impact is accepted only on dispatched full
-runs of its head merged onto ``queue_base_sha`` (``git merge-tree --write-tree``). Any read,
-parse, fetch or merge problem fails the plan closed and names the problem.
+base and head. The candidate's diff from ``queue_base_sha`` selects tests and decides refusal. A
+path in no batch pull request's own diff is ahead-only: it selects by its normal rows, an
+unknown impact on it fails the plan, and a global impact on it fails the plan under
+``ahead_global_impact``, which no dispatched run accepts. Each ahead-only refusal names the pull
+request ahead that carries it, from the commits API. A batch pull request's own global impact
+is accepted only on dispatched full runs of its head merged onto ``queue_base_sha`` (``git
+merge-tree --write-tree``). Any read, parse, fetch or merge problem fails the plan closed and
+names the problem.
 
 ``miss-report`` reads the JUnit XML of a failed full run on the default branch, re-plans the
 pushed commit's own diff (``TO^1..TO``, the squash-merged pull request) and classifies each
@@ -1423,6 +1426,14 @@ def global_impact_message(path: str, detail: str, workflows: tuple[str, ...]) ->
     )
 
 
+def ahead_global_message(path: str, detail: str, carrier: str) -> str:
+    return (
+        f"{path}: this change reaches every test ({detail}). It is carried by {carrier}, queued ahead, "
+        "not by this batch, so this candidate has no complete selected set and fails closed. Mergify "
+        "checks this batch again on a new draft if that pull request leaves the queue."
+    )
+
+
 class EvidenceError(Exception):
     """The dispatched runs could not be read or did not prove the tree."""
 
@@ -1726,6 +1737,44 @@ def merged_tree(repo: Path, base: str, head: str) -> tuple[str, str]:
     return "", f"git merge-tree {base} {head} failed: {result.stderr.decode('utf-8', 'replace').strip()}"
 
 
+def carriers(repo: Path, github_repo: str, candidate: dict, path: str) -> list[int]:
+    """The pull requests ahead whose commits change ``path``, from the commits' associated pull requests."""
+    span = f"{candidate['queue_base_sha']}..{candidate['checking_base_sha']}"
+    result = subprocess.run(
+        ["git", "-C", str(repo), "log", "--format=%H", span, "--", path],
+        capture_output=True,
+        check=False,
+    )
+    shas = result.stdout.decode("utf-8", "replace").split() if result.returncode == 0 else []
+    api = os.environ.get("GITHUB_API_URL") or "https://api.github.com"
+    token = os.environ.get("GITHUB_TOKEN", "")
+    known = {candidate["draft"], *candidate["pull_requests"]}
+    numbers: set[int] = set()
+    for sha in shas[:20]:
+        try:
+            pulls = api_json(api, token, f"/repos/{github_repo}/commits/{sha}/pulls")
+        except ApiError:
+            continue
+        for item in pulls if isinstance(pulls, list) else []:
+            number = item.get("number") if isinstance(item, dict) else None
+            if type(number) is int and number not in known:
+                numbers.add(number)
+    return sorted(numbers)
+
+
+def attribute_ahead(repo: Path, github_repo: str, candidate: dict, plan: dict) -> None:
+    """Name the pull requests ahead that carry each ahead-only refusal; the refusal stands either way."""
+    span = f"a pull request between {candidate['queue_base_sha'][:12]} and {candidate['checking_base_sha'][:12]}"
+    for item in plan["ahead_global_impact"] + [u for u in plan["unmapped"] if u.get("ahead_only")]:
+        path = item.get("changed_path") or item["path"]
+        item["carried_by"] = carriers(repo, github_repo, candidate, path)
+        carrier = ", ".join(f"#{n}" for n in item["carried_by"]) or span
+        if "changed_path" in item:
+            item["message"] = ahead_global_message(path, item["detail"], carrier)
+        else:
+            item["message"] += f" It is carried by {carrier}, queued ahead, not by this batch."
+
+
 def candidate_evidence(repo: Path, config: Config, plan: dict, github_repo: str | None, candidate: dict) -> dict:
     """D-11(b): a batch pull request with a global path needs dispatched runs of its head merged onto main."""
     paths = {item["changed_path"] for item in plan["global_impact"]}
@@ -1761,6 +1810,8 @@ def accept_dispatched(
 ) -> None:
     """D-10: a plan whose only blocker is global impact passes on green dispatched full runs of its tree."""
     if plan["event"] not in config.selected_events or not plan["global_impact"] or plan["unmapped"]:
+        return
+    if plan.get("ahead_global_impact"):
         return
     if candidate is not None:
         evidence = candidate_evidence(repo, config, plan, github_repo, candidate)
@@ -1800,8 +1851,9 @@ def build_plan(
     """Compute the plan as a JSON-ready dict; the command line and the inventory tests both call this.
 
     ``own``, for a merge-queue candidate, is the set of paths its batch pull requests change
-    themselves. Any other changed path is ahead-only (D-11): it selects by its bounded rows, and a
-    global or unknown impact on it neither fails the plan nor selects anything.
+    themselves. Any other changed path is ahead-only (D-11): it selects and fails the plan exactly
+    as the batch's own paths do, but its global impact is listed under ``ahead_global_impact``,
+    which dispatched runs never accept, and its unknown impact is marked ``ahead_only``.
     """
     if event not in config.full_events + config.selected_events:
         raise PlanError(f"event {event!r} is in neither [modes] full nor [modes] selected of {config.path}")
@@ -1839,6 +1891,8 @@ def build_plan(
     plan["base"] = base_sha
     base_tree = head_tree if base_sha == head_sha else Tree(repo, base_sha)
     planner = Planner(repo, config, head_tree, base_tree)
+    if own is not None:
+        plan["ahead_global_impact"] = []
     plan["test_file_count"] = len(planner.head.test_files)
     head_tests = set(planner.head.test_files)
     selected: dict[str, list[Reason]] = {}
@@ -1848,25 +1902,17 @@ def build_plan(
         row, trigger = found if found is not None else (None, None)
         if trigger is None and not all_tracked:
             trigger = planner.conftest_trigger(path, status)
-        if trigger is not None and (row is None or not row.tests) and ahead:
-            plan["changed"].append(
-                {
-                    "path": path,
-                    "status": status,
-                    "rules": ["ahead-only"],
-                    "selects": 0,
-                    "ahead_only": True,
-                    "note": f"global impact ({trigger.detail}) carried by a pull request ahead",
-                }
-            )
-            continue
         if trigger is not None and (row is None or not row.tests):
             impact = trigger.as_json()
-            impact["message"] = global_impact_message(path, trigger.detail, config.dispatch_workflows)
-            plan["global_impact"].append(impact)
+            if ahead:
+                impact["message"] = ahead_global_message(path, trigger.detail, "a pull request queued ahead")
+                plan["ahead_global_impact"].append(impact)
+            else:
+                impact["message"] = global_impact_message(path, trigger.detail, config.dispatch_workflows)
+                plan["global_impact"].append(impact)
             plan["changed"].append({"path": path, "status": status, "rules": ["global-impact"], "selects": 0})
             if own is not None:
-                plan["changed"][-1]["ahead_only"] = False
+                plan["changed"][-1]["ahead_only"] = ahead
             continue
         reasons = planner.reasons(path, status, all_tracked)
         if row is not None and trigger is not None:
@@ -1882,14 +1928,13 @@ def build_plan(
             entry["note"] = fallback.detail
         if own is not None:
             entry["ahead_only"] = ahead
-        if ahead and (not reasons or planner.failures):
-            entry["rules"] = sorted({*entry["rules"], "ahead-only"})
-            entry.setdefault("note", "unknown impact carried by a pull request ahead")
-        elif not reasons and not planner.failures:
-            plan["unmapped"].append({"path": path, "message": unmapped_message(path, config.path)})
+        unknown = list(planner.failures)
+        if not reasons and not planner.failures:
+            unknown.append({"path": path, "message": unmapped_message(path, config.path)})
+        if ahead:
+            unknown = [{**item, "ahead_only": True} for item in unknown]
+        plan["unmapped"] += unknown
         plan["changed"].append(entry)
-        if not ahead:
-            plan["unmapped"] += planner.failures
         planner.failures = []
         for reason in reasons:
             if reason.test in head_tests:
@@ -1899,7 +1944,7 @@ def build_plan(
     plan["selected"] = [
         {"file": test, "reasons": [r.as_json() for r in reasons]} for test, reasons in sorted(selected.items())
     ]
-    if plan["unmapped"] or plan["global_impact"]:
+    if plan["unmapped"] or plan["global_impact"] or plan.get("ahead_global_impact"):
         plan["mode"] = "failed"
     plan["shards"] = shard_plan(config, 0 if plan["mode"] == "failed" else len(plan["selected"]), False)
     return plan
@@ -1924,9 +1969,9 @@ def markdown(plan: dict) -> str:
         ahead = sum(1 for item in plan["changed"] if item.get("ahead_only"))
         numbers = ", ".join(f"#{n}" for n in queue["pull_requests"])
         lines += [
-            f"Merge-queue draft #{queue['draft']} tests {numbers} on main {queue['queue_base_sha']}. Global and "
-            f"unknown impact are judged on that batch's own diff; {ahead} changed paths come only from the pull "
-            "requests ahead.",
+            f"Merge-queue draft #{queue['draft']} tests {numbers} on main {queue['queue_base_sha']}. Every "
+            f"included pull request's paths are selected and judged; {ahead} changed paths come only from the "
+            "pull requests ahead, and their refusals name the pull request that carries them.",
             "",
         ]
     if plan["mode"] == "failed":
@@ -1940,6 +1985,14 @@ def markdown(plan: dict) -> str:
             lines += [f"- {cell(item['message'])}" for item in plan["global_impact"]]
             if plan.get("dispatch_evidence"):
                 lines += ["", f"Dispatched full runs: {cell(plan['dispatch_evidence']['problem'])}."]
+        if plan.get("ahead_global_impact"):
+            if plan["unmapped"] or plan["global_impact"]:
+                lines.append("")
+            lines += [
+                "The plan failed closed: these paths, carried by pull requests queued ahead, reach every test.",
+                "",
+            ]
+            lines += [f"- {cell(item['message'])}" for item in plan["ahead_global_impact"]]
     elif plan["mode"] == "full":
         lines.append(f"All {total} test files run.")
         lines.append("")
@@ -2017,6 +2070,8 @@ def run_plan(args: argparse.Namespace) -> int:
         plan["mode"] = "failed"
         plan["shards"] = shard_plan(config, 0, False)
     elif not args.all_tracked:
+        if candidate is not None:
+            attribute_ahead(repo, args.github_repo, candidate, plan)
         accept_dispatched(repo, config, plan, args.github_repo, candidate)
     if args.github_output:
         with Path(args.github_output).open("a", encoding="utf-8") as out:
@@ -2030,7 +2085,7 @@ def run_plan(args: argparse.Namespace) -> int:
     if plan["mode"] == "failed":
         if problem:
             print(f"select_tests: merge-queue draft: {problem}", file=sys.stderr)
-        for item in plan["unmapped"] + plan["global_impact"]:
+        for item in plan["unmapped"] + plan["global_impact"] + plan.get("ahead_global_impact", []):
             print(f"select_tests: {item['message']}", file=sys.stderr)
         if plan.get("dispatch_evidence"):
             print(f"select_tests: dispatched full runs: {plan['dispatch_evidence']['problem']}", file=sys.stderr)
