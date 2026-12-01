@@ -23,6 +23,9 @@ batch_files = 10
 full = ["push", "schedule", "workflow_dispatch"]
 selected = ["pull_request"]
 
+[merge_queue]
+fetch_timeout_seconds = 120
+
 [shards.linux]
 files_per_shard = 334
 max_shards = 1
