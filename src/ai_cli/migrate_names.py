@@ -135,7 +135,7 @@ def migrate_to_name(
     except Exception as exc:
         survivors = artifacts_under(reservation.title, repo_root, adapters)
         if not survivors:
-            reg.release_failed_migration(registry, old, slot.machine)
+            reg.release_failed_migration(registry, old, slot.machine, retitled_from=reservation.retitled_from)
             raise MigrationError(
                 f"the rename of {old} to {reservation.title} failed ({exc}); nothing was left under the new name, "
                 f"so {reservation.name} was released"
@@ -158,7 +158,13 @@ def migrate_to_name(
             f"{old} was renamed to {reservation.title}, but the completion could not be published ({exc}); "
             "the next `ai reconcile-names` or `ai migrate-session` publishes it"
         ) from exc
-    return NamedMigration(old=old, new=reservation.title, released_old=old.rsplit("-", 1)[-1].isalpha(), result=result)
+    old_token = old.rsplit("-", 1)[-1]
+    return NamedMigration(
+        old=old,
+        new=reservation.title,
+        released_old=old_token.isalpha() and old_token != reservation.name,
+        result=result,
+    )
 
 
 def recover_intents(

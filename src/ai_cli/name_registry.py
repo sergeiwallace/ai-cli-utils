@@ -889,6 +889,8 @@ class Reservation:
     warnings: list[str] = field(default_factory=list)
     offline: bool = False
     added_to_database: bool = False
+    #: OLD's own row as it was, when the rename kept its first name and re-titled that row.
+    retitled_from: dict | None = None
 
 
 class HandChosenRefusedError(WriteRefusedError):
@@ -1213,7 +1215,9 @@ def check_hand_chosen(
 ) -> tuple[str, str]:
     """``(verdict, reason)`` for a name chosen by hand, under the snapshot's published policy.
 
-    A held name that is an unactivated spare of the slot's own machine, and not in that
+    A name held by ``session`` itself on the slot's machine is ``own``: a migration that
+    keeps the first name (only the host or repo alias changed) re-titles that row. A held
+    name that is an unactivated spare of the slot's own machine, and not in that
     machine's offline ``spool`` (read from disk when None), is ``spare``: the reservation
     takes it by activating the row. Any other held name is ``held``. Then ``rejected``
     (:func:`hand_choice_refusal`; ``session`` is the session a migration renames), then
@@ -1228,6 +1232,8 @@ def check_hand_chosen(
     policy = snapshot.policy
     holder = snapshot.holder(name)
     if holder:
+        if migrating_session_row(snapshot, name, slot, session) is not None:
+            return "own", f"{name} is held by {session}, the session being renamed"
         if _is_own_spare(snapshot, name, slot, read_spool() if spool is None else spool):
             return "spare", f"{name} is this machine's spare"
         return "held", f"{name} is held by {holder}"
@@ -1262,6 +1268,20 @@ def check_hand_chosen(
         return "unknown", f"{name} is not in the name database"
     reason = limits_reason(name, policy)
     return ("limits", reason) if reason else ("ok", "")
+
+
+def migrating_session_row(snapshot: Snapshot, name: str, slot: Slot, session: str | None) -> dict | None:
+    """The row holding ``name`` when it is ``session``'s own on the slot's machine, else None."""
+    row = snapshot.rows.get(name)
+    if (
+        session
+        and row is not None
+        and row["kind"] == "session"
+        and row.get("title") == session
+        and session_naming.machine_identity(slot.machine).holds(row)
+    ):
+        return row
+    return None
 
 
 def _is_own_spare(snapshot: Snapshot, name: str, slot: Slot, spool: dict[str, dict]) -> bool:
@@ -2349,6 +2369,8 @@ def reserve_for_migration(
         else:
             spool = read_spool()
             verdict, reason = check_hand_chosen(snapshot, name, slot, words, spool=spool, session=old_title)
+            if verdict == "own":
+                return _retitle_for_migration(snapshot.rows[name], slot, old_title)
             if verdict == "spare":
                 if not locked:
                     raise _SpoolLockNeeded
@@ -2392,6 +2414,32 @@ def reserve_for_migration(
     return _transact_hand_chosen(registry, build_for).result  # type: ignore[return-value]
 
 
+def _retitle_for_migration(previous: dict, slot: Slot, old_title: str) -> Change:
+    """Move ``old_title``'s own row to the slot's title: the rename keeps the first name.
+
+    The reservation keeps the row as it was, so a failed rename restores it rather than
+    releasing a name the session still holds.
+    """
+    name = previous["name"]
+    title = slot.title_for(name)
+    row = {
+        **previous,
+        "title": title,
+        "repo": slot.repo,
+        "repo_alias": slot.repo_alias,
+        "host_alias": slot.host_alias,
+        "label": slot.label,
+        "machine": slot.machine,
+        "worktree": slot.worktree_for(title),
+    }
+    record = migration_record(old_title, title, slot.machine, slot.client)
+    return Change(
+        {row_path(name): checked_row(row), migration_path(old_title): encode_json(record)},
+        f"session-names: re-title {name} ({old_title} -> {title}@{slot.machine}) for its rename",
+        result=Reservation(name, title, row, retitled_from=previous),
+    )
+
+
 def complete_migration(registry: Registry, old_title: str, machine: str) -> bool:
     """Mark the rename ``complete``, set its row active, and release a human-named old row, in one commit.
 
@@ -2424,8 +2472,14 @@ def complete_migration(registry: Registry, old_title: str, machine: str) -> bool
     return registry.transact(build) is not None
 
 
-def release_failed_migration(registry: Registry, old_title: str, machine: str) -> None:
-    """After a failed rename whose rollback is proved, release the new row and delete its intent record."""
+def release_failed_migration(
+    registry: Registry, old_title: str, machine: str, *, retitled_from: dict | None = None
+) -> None:
+    """After a failed rename whose rollback is proved, release the new row and delete its intent record.
+
+    A rename that kept the first name re-titled OLD's own row (:attr:`Reservation.retitled_from`
+    is that row as it was): it is put back from ``retitled_from``, and never released.
+    """
 
     def build(snapshot: Snapshot) -> Change:
         record = snapshot.migrations.get(old_title)
@@ -2440,7 +2494,14 @@ def release_failed_migration(registry: Registry, old_title: str, machine: str) -
                 f"{new_token} is migration-incomplete: its recorded survivors are under {record['new_title']}, so it "
                 "is not released; run the same `ai migrate-session` command again"
             )
-        if row is not None and row.get("title") == record["new_title"] and here.holds(row):
+        if new_token == old_title.rsplit("-", 1)[-1]:
+            if retitled_from is None:
+                raise WriteRefusedError(
+                    f"{new_token} was re-titled for the rename of {old_title}; it is restored, never released"
+                )
+            if row is not None and row.get("title") == record["new_title"] and here.holds(row):
+                writes[row_path(new_token)] = checked_row(retitled_from)
+        elif row is not None and row.get("title") == record["new_title"] and here.holds(row):
             writes[row_path(new_token)] = None
         return Change(writes, f"session-names: release {new_token} after the failed rename of {old_title}")
 

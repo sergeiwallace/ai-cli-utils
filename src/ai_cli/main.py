@@ -10226,9 +10226,20 @@ def _names_registry_or_exit(*, read_only: bool = False):
 
 
 def _migrate_one_to_name(
-    repo_root: Path, old: str, name: str | None, *, max_length: int | None, dry_run: bool, yes: bool = False
+    repo_root: Path,
+    old: str,
+    name: str | None,
+    *,
+    max_length: int | None,
+    dry_run: bool,
+    yes: bool = False,
+    expected_title: str | None = None,
 ) -> int:
-    """``ai migrate-session OLD --to-name [NAME]``: reserve, rename, complete; 0 on success."""
+    """``ai migrate-session OLD --to-name [NAME]``: reserve, rename, complete; 0 on success.
+
+    ``expected_title`` is the NEW a positional ``ai migrate-session OLD NEW`` named: the
+    run refuses unless NAME's title on this host is exactly that.
+    """
     from . import migrate_names, session_clients
     from . import name_registry as _names
     from . import session_title as _session_title
@@ -10259,6 +10270,15 @@ def _migrate_one_to_name(
         if dry_run:
             snapshot, notes = _names.dry_run_snapshot(registry, snapshot)
         migrate_names.bounded_max_length(max_length, snapshot.policy)
+        own_row = _names.migrating_session_row(snapshot, old.rsplit("-", 1)[-1], slot, old)
+        if own_row is not None:
+            # OLD's row records its label; a former host alias left in OLD is not one.
+            slot = replace(slot, label=own_row.get("label"))
+        if expected_title is not None and name and slot.title_for(name.lower()) != expected_title:
+            raise ValueError(
+                f"{expected_title} is not this host's title for {name.lower()} ({slot.title_for(name.lower())}); "
+                f"use `ai migrate-session {old} --to-name {name.lower()}`"
+            )
     except (_session_naming.HostAliasError, _config.ProjectPrefixError, _names.RegistryError) as exc:
         _out.error(Tag.MIGRATE, "migrate", f"{exc}")
         _print_migration_refusal(str(exc))
@@ -10312,7 +10332,7 @@ def _migrate_one_to_name(
         words = _names.common_words(snapshot.policy) if name or snapshot.manual else frozenset()
         if name:
             verdict, reason = _names.check_hand_chosen(snapshot, name, slot, words, session=old)
-            if verdict not in ("ok", "spare"):
+            if verdict not in ("ok", "spare", "own"):
                 if verdict == "unknown":
                     reason += f"; add it with `ai add-name {name}` first"
                 raise AdoptionError(reason)
@@ -11020,6 +11040,15 @@ def cmd_migrate_session(
         sys.exit(_migrate_one_to_name(repo_root, old, to_name or None, max_length=max_length, dry_run=dry_run, yes=yes))
     if not old or not new:
         raise click.UsageError("OLD and NEW are both required, or use --to-name or --all --to-names")
+    kept_name = new.rsplit("-", 1)[-1]
+    if not (finish or beads_only or accept_kept_hold) and kept_name.isalpha() and kept_name == old.rsplit("-", 1)[-1]:
+        # NEW keeps OLD's first name (a host or repo alias changed): OLD's own row moves with it.
+        _require_current_installed_build(dry_run=dry_run)
+        sys.exit(
+            _migrate_one_to_name(
+                repo_root, old, kept_name, max_length=None, dry_run=dry_run, yes=yes, expected_title=new
+            )
+        )
     if not beads_only and not accept_kept_hold:
         _require_current_installed_build(dry_run=dry_run)
 
