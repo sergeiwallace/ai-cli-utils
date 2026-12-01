@@ -527,6 +527,13 @@ the rename (`migrations/<old title>.json`), the session is migrated exactly as
 also releases a human-named old name. `-L/--max-length N` must lie between the configured
 limits, because a longer name would fail the next install's check.
 
+A session keeps its own name across a host alias change with the same flag:
+`ai migrate-session myrepo-old-cleo --to-name cleo` moves it to `myrepo-new-cleo`. The
+session's own row is retitled in place, so the name is never free during the rename, and
+the label comes from that row, never from the old title. `OLD NEW` with a human NEW is
+still refused and points here. A name held by any other session, or by the same title on
+another machine, is refused as held.
+
 A dry run (`-n/--dry-run`) on a registry with no published name list
 (`available/generation.json`) still prints its plan. It plans with the name list this
 version ships, under the policy `ai sync-names` would publish, says so, and names
@@ -536,7 +543,8 @@ generated under a different policy, the plan says the published names may differ
 
 A migration that fails after its name is reserved is checked for anything left under the
 new title (the worktree, a tmux session, a client record). When nothing is, the name and
-its intent record are released together. When something is, the name stays held as
+its intent record are released together; a session that was keeping its own name gets its
+row retitled back instead. When something is, the name stays held as
 `migration-incomplete` with the survivors listed, `ai reconcile-names` and
 `ai release-name` leave it alone, and running the same command again resumes the rename.
 A rename that finished but whose completion was never published completes itself at the
