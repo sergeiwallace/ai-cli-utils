@@ -205,7 +205,7 @@ ai -V          # same, short form
 ### Platform support
 
 - **Linux / macOS**: full feature set.
-- **Windows (MSYS2 / Git Bash)**: experimental. The Windows-specific session-launch paths exist, but real tmux-server integration is unverified and its integration suite is skipped after a Windows CI hang. Requires tmux installed via MSYS2 (`pacman -S tmux`). Remote sessions (`ai c -R`), SSH tunnels (`ai tunnel`), and iTerm2 color slot management are unavailable. Desktop notifications work when the `[notify-win]` optional extra is installed (`pip install "ai-cli-utils[notify-win]"`).
+- **Windows (MSYS2 / Git Bash)**: experimental. The Windows-specific session-launch paths exist, but real tmux-server integration is unverified and its integration suite is skipped after a Windows CI hang. Requires tmux installed via MSYS2 (`pacman -S tmux`). Remote sessions (`ai c -R`) and `ai ssh` work over a `transport = "ssh"` remote, using the `ssh` first on PATH (Git for Windows' or the Windows OpenSSH Client), with reconnect and the exit receipt as on POSIX; Windows has no SIGHUP, so closing the terminal window ends the launcher without its exit cleanup (detach instead). The mosh transport is untested on Windows; SSH tunnels (`ai tunnel`) and iTerm2 color slot management are unavailable. Desktop notifications work when the `[notify-win]` optional extra is installed (`pip install "ai-cli-utils[notify-win]"`).
 
 Subcommands are dispatched through a Click command-group tree, so `--help` works at every level (e.g. `ai tunnel --help`, `ai quota --help`). The only pre-Click fast path is `ai internal <action>`, which is reserved for machine-to-machine bash-hook callers.
 
