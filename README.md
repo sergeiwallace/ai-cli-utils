@@ -331,9 +331,11 @@ Bare launches (`-b/--bare`) keep returning the engine's exit status.
 Run from a terminal that is already inside tmux, a tmux launch switches that terminal's
 tmux client to the new session instead of nesting a second client, and when the session
 ends the client goes back to the session it came from, at the shell that ran `ai c`.
-Where the switch cannot work (no client shows the pane, or the server `TMUX` names does
-not know it), the launch refuses before it reserves a name or touches a worktree; launch
-from a terminal outside tmux, or use `-b/--bare` to run the agent in the current pane.
+Only a client attached to the pane's own session is switched: launched from a pane no
+client shows, the new session runs detached, no other terminal moves, and the launch
+returns 0 after printing how to attach. Where the server `TMUX` names does not know the
+pane, the launch refuses before it reserves a name or touches a worktree; launch from a
+terminal outside tmux, or use `-b/--bare` to run the agent in the current pane.
 
 However a tmux session ends, the terminal returns to the shell that ran `ai c` and the
 terminal pane stays open; no shell is left inside tmux.
@@ -368,6 +370,9 @@ separate from an in-flight launch and its process identity. Quitting before the 
 prompt no longer strands a slot: after the old writer exits, relaunch logs the abandoned
 launch and resumes confirmed history, or starts fresh if none was confirmed. A live
 writer collision or unreadable writer identity refuses. Old record schemas also refuse.
+A slot with no record resumes the thread that already carries the session's name in
+Codex's own index (named by `/rename`), when that thread's rollout is in the slot's
+directory. A launch that resumes no named thread is named once by typing `/rename <name>`.
 
 A null hook transcript path leaves the thread live-only. It becomes resumable only
 through a later event for that exact thread with a path, or an exact thread-ID rollout
