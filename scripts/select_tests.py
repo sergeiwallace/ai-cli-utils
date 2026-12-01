@@ -21,15 +21,13 @@ the rule, the changed path and the evidence (a file and line in a test, or a row
 ``config/test-selection.toml``). A pull request plan never runs the whole suite. A path in a
 ``[[full_triggers]]`` row that names ``tests`` selects those tests (``bounded-trigger``) as well
 as its own evidence. A path in a row without ``tests`` reaches every test, so the plan is
-``failed`` with a ``global-impact`` entry: the pull request waits until green
-``workflow_dispatch`` full runs of every workflow in ``[dispatch_evidence]`` exist on a commit
-with the same tree as the commit under test. Given ``-R/--github-repo``, ``plan`` reads those
-runs from the GitHub Actions REST API (``GITHUB_API_URL``, ``GITHUB_TOKEN``) and, when global
-impact is the only blocker and every workflow has such a run, accepts the plan and records the
-run ids under ``dispatch_evidence``. Any API error, missing, red or other-tree run leaves it
-``failed``. Dispatching is never automatic. A path no rule maps and no ``[[no_test]]`` row declares makes the plan
-``failed`` too: unknown impact is never run as everything and never skipped. Only a push,
-schedule or dispatch event plans ``full``.
+``failed`` with a ``global-impact`` entry, and nothing accepts it: the change has to be split or
+bounded. A change to a name the root conftest uses selects the tests that request the conftest
+fixtures or call the conftest helpers reaching it (``conftest-reach``, D-12); it is global impact
+only when a hook, an autouse fixture or the conftest's import-time code reaches it, or when it is
+a module-level statement in a module the conftest loads. A path no rule maps and no
+``[[no_test]]`` row declares makes the plan ``failed`` too: unknown impact is never run as
+everything and never skipped. Only a push, schedule or dispatch event plans ``full``.
 
 A ``pull_request`` whose head branch (``-H/--head-ref``) starts with ``mergify/merge-queue/`` is a
 merge-queue candidate (D-11): main, then the pull requests queued ahead, then the batch under
@@ -40,9 +38,8 @@ fenced ``yaml`` block of its "Metadata for CI tooling" section for ``pull_reques
 ``queue_base_sha`` and ``checking_base_sha``, then each batch pull request's record for its own
 base and head. The candidate's diff from ``queue_base_sha`` selects tests, but a path in no batch
 pull request's own diff is ahead-only: a global or unknown impact on it neither fails the plan
-nor selects anything. A batch pull request's global impact is accepted only on dispatched full
-runs of its head merged onto ``queue_base_sha`` (``git merge-tree --write-tree``). Any read,
-parse, fetch or merge problem fails the plan closed and names the problem.
+nor selects anything. A batch pull request's own global or unknown impact fails the candidate.
+Any read, parse or fetch problem fails the plan closed and names the problem.
 
 ``miss-report`` reads the JUnit XML of a failed full run on the default branch, re-plans the
 pushed commit's own diff (``TO^1..TO``, the squash-merged pull request) and classifies each
@@ -154,7 +151,6 @@ class Config:
     local_budget: float = 600.0
     local_workers: int = 2
     local_batch: int = 10
-    dispatch_workflows: tuple[str, ...] = ()
 
 
 def glob_regex(pattern: str) -> re.Pattern[str]:
@@ -261,7 +257,6 @@ def load_config(path: Path, display: str) -> Config:
         local_budget=data.get("local", {}).get("budget_seconds", 600.0),
         local_workers=data.get("local", {}).get("workers", 2),
         local_batch=data.get("local", {}).get("batch_files", 10),
-        dispatch_workflows=_strings(data.get("dispatch_evidence", {}), "workflows", "[dispatch_evidence]"),
     )
     if not isinstance(config.local_budget, int | float) or config.local_budget < 0:
         raise PlanError("[local] budget_seconds must be a number of seconds, 0 or more")
@@ -1759,19 +1754,13 @@ def unmapped_message(path: str, config: str) -> str:
     )
 
 
-def global_impact_message(path: str, detail: str, workflows: tuple[str, ...]) -> str:
-    names = ", ".join(workflows) or "the CI workflows (none is listed under [dispatch_evidence])"
+def global_impact_message(path: str, detail: str) -> str:
     return (
-        f"{path}: this change reaches every test ({detail}), and a pull request never runs the whole "
-        f"suite automatically. It waits until green workflow_dispatch full runs of {names} exist on a "
-        "commit with the same tree as the commit under test. Bring the branch up to date with main, "
-        "dispatch each workflow on it (gh workflow run <workflow> -r <branch>), then re-run this check; "
-        "if main moves first, update the branch and dispatch again."
+        f"{path}: this change reaches every test ({detail}). A pull request or merge-queue candidate never "
+        "runs the whole suite, and no run of it is accepted as proof, so this plan cannot pass. Split the "
+        "change so this path goes in a pull request of its own, or bound it: move the change out of what "
+        "reaches every test."
     )
-
-
-class EvidenceError(Exception):
-    """The dispatched runs could not be read or did not prove the tree."""
 
 
 class ApiError(Exception):
@@ -1798,67 +1787,6 @@ def api_json(api: str, token: str, path: str) -> object:
         raise ApiError(exc.code, str(exc.code)) from None
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise ApiError(None, type(exc).__name__) from None
-
-
-def dispatched_runs(api: str, github_repo: str, token: str, workflow: str) -> list[dict]:
-    path = f"/repos/{github_repo}/actions/workflows/{workflow}/runs?event=workflow_dispatch&status=success&per_page=100"
-    try:
-        data = api_json(api, token, path)
-    except ApiError as exc:
-        if exc.code is not None:
-            raise EvidenceError(f"the Actions API answered {exc.code} for the runs of {workflow}") from None
-        raise EvidenceError(f"the runs of {workflow} could not be read: {exc}") from None
-    runs = data.get("workflow_runs") if isinstance(data, dict) else None
-    if not isinstance(runs, list):
-        raise EvidenceError(f"the Actions API returned no workflow_runs list for {workflow}")
-    return runs
-
-
-def proving_run(runs: list[dict], workflow: str, tree: str) -> dict | None:
-    for item in runs:
-        if not isinstance(item, dict):
-            continue
-        head = item.get("head_commit") if isinstance(item.get("head_commit"), dict) else {}
-        if (
-            item.get("event") == "workflow_dispatch"
-            and item.get("status") == "completed"
-            and item.get("conclusion") == "success"
-            and item.get("path") == f".github/workflows/{workflow}"
-            and head.get("tree_id") == tree
-        ):
-            return item
-    return None
-
-
-def dispatch_evidence(config: Config, github_repo: str | None, tree: str) -> dict:
-    record: dict = {"accepted": False, "tree": tree, "runs": [], "problem": ""}
-    token = os.environ.get("GITHUB_TOKEN", "")
-    if not config.dispatch_workflows:
-        record["problem"] = f"{config.path} lists no [dispatch_evidence] workflows"
-    elif not github_repo or not token:
-        record["problem"] = "no repository (-R) or GITHUB_TOKEN was given, so no dispatched run was read"
-    if record["problem"]:
-        return record
-    api = os.environ.get("GITHUB_API_URL") or "https://api.github.com"
-    try:
-        for workflow in config.dispatch_workflows:
-            found = proving_run(dispatched_runs(api, github_repo, token, workflow), workflow, tree)
-            if found is None:
-                raise EvidenceError(f"{workflow} has no green workflow_dispatch run on a commit with tree {tree}")
-            record["runs"].append(
-                {
-                    "workflow": workflow,
-                    "id": found.get("id"),
-                    "head_sha": found.get("head_sha"),
-                    "url": found.get("html_url", ""),
-                }
-            )
-    except EvidenceError as exc:
-        record["runs"] = []
-        record["problem"] = str(exc)
-        return record
-    record["accepted"] = True
-    return record
 
 
 MERGE_QUEUE_REF = "mergify/merge-queue/"
@@ -2060,67 +1988,6 @@ def read_candidate(repo: Path, github_repo: str | None, draft: str) -> dict:
     return {"draft": int(draft), **meta, "batch": batch}
 
 
-def merged_tree(repo: Path, base: str, head: str) -> tuple[str, str]:
-    """The tree of ``head`` merged onto ``base``, or an empty tree and the reason there is none."""
-    result = subprocess.run(
-        ["git", "-C", str(repo), "merge-tree", "--write-tree", base, head], capture_output=True, check=False
-    )
-    tree = result.stdout.decode("utf-8", "replace").split("\n")[0].strip()
-    if result.returncode == 0 and COMMIT_ID.match(tree):
-        return tree, ""
-    if result.returncode == 1:
-        return "", f"{head} has a merge conflict with main ({base}) in git merge-tree"
-    return "", f"git merge-tree {base} {head} failed: {result.stderr.decode('utf-8', 'replace').strip()}"
-
-
-def candidate_evidence(repo: Path, config: Config, plan: dict, github_repo: str | None, candidate: dict) -> dict:
-    """D-11(b): a batch pull request with a global path needs dispatched runs of its head merged onto main."""
-    paths = {item["changed_path"] for item in plan["global_impact"]}
-    records = []
-    for pr in candidate["batch"]:
-        if not paths & pr["paths"]:
-            continue
-        tree, problem = merged_tree(repo, candidate["queue_base_sha"], pr["head"])
-        if problem:
-            return {
-                "accepted": False,
-                "tree": "",
-                "runs": [],
-                "problem": f"pull request #{pr['number']}: {problem}, so no tree can be proved",
-            }
-        record = {**dispatch_evidence(config, github_repo, tree), "pull_request": pr["number"]}
-        if not record["accepted"]:
-            return record
-        records.append(record)
-    if len(records) == 1:
-        return records[0]
-    return {
-        "accepted": True,
-        "tree": ", ".join(r["tree"] for r in records),
-        "runs": [run for r in records for run in r["runs"]],
-        "problem": "",
-        "pull_requests": [r["pull_request"] for r in records],
-    }
-
-
-def accept_dispatched(
-    repo: Path, config: Config, plan: dict, github_repo: str | None, candidate: dict | None = None
-) -> None:
-    """D-10: a plan whose only blocker is global impact passes on green dispatched full runs of its tree."""
-    if plan["event"] not in config.selected_events or not plan["global_impact"] or plan["unmapped"]:
-        return
-    if candidate is not None:
-        evidence = candidate_evidence(repo, config, plan, github_repo, candidate)
-    else:
-        evidence = dispatch_evidence(
-            config, github_repo, git(repo, "rev-parse", "--verify", f"{plan['head']}^{{tree}}").decode().strip()
-        )
-    plan["dispatch_evidence"] = evidence
-    if evidence["accepted"]:
-        plan["mode"] = "selected"
-        plan["shards"] = shard_plan(config, len(plan["selected"]), False)
-
-
 def shard_plan(config: Config, count: int, full: bool) -> dict[str, dict]:
     result = {}
     for os_name, (per, cap) in sorted(config.shards.items()):
@@ -2210,7 +2077,7 @@ def build_plan(
             continue
         if trigger is not None and (row is None or not row.tests):
             impact = trigger.as_json()
-            impact["message"] = global_impact_message(path, trigger.detail, config.dispatch_workflows)
+            impact["message"] = global_impact_message(path, trigger.detail)
             plan["global_impact"].append(impact)
             plan["changed"].append({"path": path, "status": status, "rules": ["global-impact"], "selects": 0})
             if own is not None:
@@ -2286,17 +2153,11 @@ def markdown(plan: dict) -> str:
                 lines.append("")
             lines += ["The plan failed closed: these changed paths reach every test.", ""]
             lines += [f"- {cell(item['message'])}" for item in plan["global_impact"]]
-            if plan.get("dispatch_evidence"):
-                lines += ["", f"Dispatched full runs: {cell(plan['dispatch_evidence']['problem'])}."]
     elif plan["mode"] == "full":
         lines.append(f"All {total} test files run.")
         lines.append("")
         lines += [f"- {cell(describe(r))}" for r in plan["full_reasons"]]
     else:
-        if plan.get("dispatch_evidence", {}).get("accepted"):
-            paths = ", ".join(item["changed_path"] for item in plan["global_impact"])
-            runs = ", ".join(f"{r['workflow']} run {r['id']} ({r['url']})" for r in plan["dispatch_evidence"]["runs"])
-            lines += [f"Global impact ({paths}) accepted on green dispatched full runs of this tree: {runs}.", ""]
         if not plan["selected"]:
             declared = []
             for item in plan["changed"]:
@@ -2364,8 +2225,6 @@ def run_plan(args: argparse.Namespace) -> int:
     if problem:
         plan["mode"] = "failed"
         plan["shards"] = shard_plan(config, 0, False)
-    elif not args.all_tracked:
-        accept_dispatched(repo, config, plan, args.github_repo, candidate)
     if args.github_output:
         with Path(args.github_output).open("a", encoding="utf-8") as out:
             out.write(github_outputs(plan, args.os))
@@ -2380,8 +2239,6 @@ def run_plan(args: argparse.Namespace) -> int:
             print(f"select_tests: merge-queue draft: {problem}", file=sys.stderr)
         for item in plan["unmapped"] + plan["global_impact"]:
             print(f"select_tests: {item['message']}", file=sys.stderr)
-        if plan.get("dispatch_evidence"):
-            print(f"select_tests: dispatched full runs: {plan['dispatch_evidence']['problem']}", file=sys.stderr)
         return 1
     return 0
 
@@ -2440,8 +2297,8 @@ def classify(plan: dict, failing: list[str]) -> list[dict]:
                     "file": file,
                     "class": "global impact",
                     "detail": (
-                        f"the pull request changed {paths}, which reaches every test, so its plan selected "
-                        "only the other paths and relied on dispatched full runs of its tree"
+                        f"the change touched {paths}, which reaches every test, so its pull request plan failed "
+                        "closed and no selected run covered it"
                     ),
                 }
             )
@@ -2662,8 +2519,8 @@ def run_local(args: argparse.Namespace) -> int:
     if plan["global_impact"]:
         paths = ", ".join(item["changed_path"] for item in plan["global_impact"])
         print(
-            f"selected-tests: {paths} reaches every test, so the pull request's plan fails closed and "
-            "waits for green workflow_dispatch full runs of the same tree."
+            f"selected-tests: {paths} reaches every test, so the pull request's plan fails closed; split the "
+            "change or bound it."
         )
     if failed:
         print("selected-tests: a selected test failed, so the push is refused.", file=sys.stderr)
@@ -2697,7 +2554,7 @@ def parser() -> argparse.ArgumentParser:
         "-N", "--pull-request", default="", help="the number of the pull request under test, read for a candidate"
     )
     plan.add_argument(
-        "-R", "--github-repo", help="owner/name whose dispatched full runs may accept a global-impact plan"
+        "-R", "--github-repo", help="owner/name of the repository, read for a merge-queue candidate's draft"
     )
     plan.set_defaults(handler=run_plan)
     verdict = commands.add_parser("verdict", help="judge a required check from the plan and its shards")

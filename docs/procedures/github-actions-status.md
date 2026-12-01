@@ -83,29 +83,25 @@ tracked path is unmapped, so the shipped config always covers the tree.
 
 ### A global-impact pull request
 
-The plan never runs the whole suite on a pull request or a merge-queue candidate. A
-`global-impact` plan fails closed and waits until green `workflow_dispatch` full runs of
-`ci.yml`, `ci-macos.yml` and `ci-windows.yml` exist on a commit with the same tree as the commit
-under test. Mergify stays the only publisher; there is no merge beside the queue.
+The plan never runs the whole suite on a pull request or a merge-queue candidate, and no run of
+the whole suite, dispatched or otherwise, is accepted as proof for one (D-12 in
+`docs/plans/ai-cli-bzehj-selective-testing.md`). A `global-impact` plan fails closed, and the
+only way through is to change the code. Mergify stays the only publisher; there is no merge
+beside the queue.
 
-1. Split the global-impact change into its own pull request, and bring its branch up to date
-   with `main`.
-2. Dispatch each workflow on the branch: `gh workflow run ci.yml -r <branch>`, then the same for
-   `ci-macos.yml` and `ci-windows.yml`. A dispatch run is full mode. Nothing dispatches
-   automatically.
-3. When all three are green, re-run the pull request's checks. Each `plan` job reads the
-   dispatched runs from the Actions API with the job's token (`actions: read`). It accepts the
-   plan when every workflow has a completed, successful dispatch run whose head commit has the
-   commit under test's tree, and records the run ids under `dispatch_evidence` in the plan
-   JSON and its summary.
-4. The merge-queue candidate accepts the same runs while the branch head merged onto `main`
-   has the dispatched tree, which holds while `main` has not moved. If `main` moves first, the
-   trees differ: update the branch and dispatch again.
+- Split the change so the global-impact path goes in a pull request of its own, and the rest
+  merges on its selected set.
+- Or bound it. A name the root conftest uses is global only when a hook, an autouse fixture or
+  the conftest's import-time code reaches it; reached only through plain fixtures and helpers,
+  it selects the tests that request or call them (`conftest-reach`). A module-level statement
+  (an `if`, a call) in a module the conftest loads reaches every test; moving that code into a
+  function bounds it.
+- The summary names the conftest unit and line that made the path global, or the construct the
+  planner could not follow (a star import, a computed attribute, the module object passed on
+  whole) for an unknown-impact path.
 
-The tree is compared, not the commit, because the commit under test is a fresh merge commit
-(`refs/pull/N/merge`, or the merge commit of Mergify's draft pull request), which no dispatch
-can run on. An API error, a missing or red run, a run of another event or a run of another tree
-leaves the plan failed, and the summary names the problem.
+A change to `pytest_select_plan.py` selects the plugin's own tests rather than failing the plan:
+the plugin chooses which test files are collected and changes no test body.
 
 ### A merge-queue candidate
 
@@ -126,11 +122,9 @@ is `main`, then every pull request queued ahead, then the batch under test, so i
   changes is marked `ahead-only` in the summary's table: it still selects its bounded tests,
   but a global or unknown impact on it neither fails the plan nor selects anything. That path
   is judged on its own pull request's candidate.
-- A batch pull request's own global path still waits for dispatched full runs, and their tree
-  must be that pull request's head merged onto `queue_base_sha`, not the candidate's tree.
-- An unreadable draft or record, a missing or unparseable metadata block, an empty batch, a
-  commit that cannot be fetched or a merge conflict fails the plan closed, and the summary names
-  the problem.
+- A batch pull request's own global or unknown impact fails the candidate closed.
+- An unreadable draft or record, a missing or unparseable metadata block, an empty batch or a
+  commit that cannot be fetched fails the plan closed, and the summary names the problem.
 
 This rests on Mergify checking every candidate behind a failed one again without it. If a pull
 request ahead adds a real red test and the candidate behind it reports first, Mergify dequeues
@@ -147,8 +141,8 @@ failing test file:
 - `not selected`: a selection miss. The report names the changed paths and the `[[map]]` row
   that would have selected the file. Fix the test, and add the rule or row with a test.
 - `environment drift`: a scheduled run with no change since the last green run.
-- `global impact`: the merged pull request changed a path that reaches every test, so its
-  pull request plan selected only the other paths and relied on the dispatched full runs.
+- `global impact`: the change touched a path that reaches every test, so its pull request
+  plan failed closed and no selected run covered it.
 
 Coverage is uploaded only from full runs, so every figure is a whole-suite figure.
 
@@ -157,8 +151,8 @@ Coverage is uploaded only from full runs, so every figure is a whole-suite figur
 The `selected-tests` hook runs `select_tests.py run` locally. For now it ships at pre-commit's
 `manual` stage, so it runs only when asked:
 `pre-commit run --hook-stage manual selected-tests`. It plans the commit, `HEAD` by default,
-and fails on an unmapped path. A global-impact path does not refuse the push, since the
-dispatched full runs need the branch pushed; the hook says the pull request's plan waits for them.
+and fails on an unmapped path. A global-impact path does not refuse the push; the hook says the
+pull request's plan will fail closed, so the change has to be split or bounded.
 When that commit is `HEAD` and the tree is clean, it runs the
 changed test files every time and the rest of the selection within a 600-second budget,
 reporting anything it left to CI. It moves to the pre-push stage once machines that serialise

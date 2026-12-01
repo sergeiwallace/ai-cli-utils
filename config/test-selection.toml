@@ -20,9 +20,6 @@ batch_files = 10
 full = ["push", "schedule", "workflow_dispatch"]
 selected = ["pull_request"]
 
-[dispatch_evidence]
-workflows = ["ci.yml", "ci-macos.yml", "ci-windows.yml"]
-
 [shards.linux]
 files_per_shard = 334
 max_shards = 1
