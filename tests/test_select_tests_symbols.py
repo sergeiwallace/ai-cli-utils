@@ -365,7 +365,8 @@ def test_given_a_name_the_root_conftest_imports_when_it_changes_then_the_pull_re
 
     assert code == 1
     assert data["mode"] == "failed"
-    assert data["global_impact"][0]["evidence"] == "tests/conftest.py:7"
+    assert data["global_impact"] == []
+    assert [(item["path"], item.get("symbol")) for item in data["unmapped"]] == [("src/myapp/cli.py", "boot")]
 
 
 def test_given_a_comment_only_change_in_a_hub_when_planned_then_nothing_is_selected_for_it(repo: Path):
