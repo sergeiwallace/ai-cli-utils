@@ -80,6 +80,7 @@ No requirement in the ask is narrowed by this plan.
   - [D-10: No full suite on a pull request](#d-10)
   - [D-11: A merge-queue candidate is judged on its whole diff, with diagnostics naming each refusal's carrier](#d-11)
   - [D-12: A derived selection for root-conftest name reach and the selection plugin](#d-12)
+  - [D-13: Patched-out autouse targets and edits to the root conftest](#d-13)
 - [Open Questions](#open-questions)
 - [Task Breakdown](#task-breakdown)
 - [Verification](#verification)
@@ -220,6 +221,7 @@ unmapped paths are covered by the fixture rule in D-2; the rest are seeded as de
 | D-10 full triggers on a PR | (b) bounded rows select their tests; global rows wait for dispatched full runs of the same tree. (b)'s dispatched runs are superseded by D-12 | | | The maintainer forbids an automatic full run on a PR; Mergify stays the only publisher |
 | D-11 merge-queue candidate | (c) the verdict is the ordinary plan of the whole diff; attribution to the queued pull request is diagnostics only | | | Cumulative coverage must include every included predecessor's impact |
 | D-12 conftest reach and the selection plugin | (a) derive a selected set; global and unknown impact fail closed with no way through | | | The maintainer's contract: never run the full suite on pull requests or candidates |
+| D-13 patched-out targets and conftest edits | (a) a replace-only reference counts by name; a conftest edit is planned per changed statement | | | A body change to a patched-out name, or a new conftest helper, does not run under every test |
 
 <a id="d-1"></a>
 
@@ -1265,6 +1267,93 @@ cases the planner cannot bound refuse. The first Con is mitigated by failing clo
 construct the analysis cannot resolve, and by the catch-all (D-6), whose miss report turns a real
 miss into a named rule change. The second is bounded by the entry-point tests in
 `tests/test_select_tests_global_rows.py`.
+
+---
+
+<a id="d-13"></a>
+
+#### D-13: Patched-out autouse targets and edits to the root conftest: ✅ Resolved by Opus chief
+
+**Context.** Under D-12 a real pull request still failed closed for two reasons. First, its
+`main.py` change touched the body of `_auto_update_if_stale`, which an autouse fixture names
+only to replace it: `with patch("ai_cli.main._auto_update_if_stale"): yield`. Second, it
+changed `tests/conftest.py` itself, by adding a plain helper that four tests call. The
+`root-conftest` row made any edit to that file global. Neither change runs under every test.
+
+##### (a) Count a replace-only reference by name, and classify each conftest hunk
+
+Replace-only references. A conftest reference is replace-only when it only swaps the name
+out:
+
+- the target string of `patch(...)`, `mock.patch(...)`, `mocker.patch(...)`, or the string form
+  of `monkeypatch.setattr` or `monkeypatch.delattr`;
+- the module and constant name of `setattr`, `delattr`, `monkeypatch.setattr`,
+  `monkeypatch.delattr` or `patch.object`.
+
+A `patch` carrying `wraps`, `autospec`, `spec` or `spec_set` reads the original, so it stays a
+full reference. So does reading the name anywhere else in the same part of the conftest
+(`real = main._dolt_server_script`). A replace-only reference reaches the changed name only
+when the change removes it: a definition, assignment or import binding that is gone at the
+head, where `patch` would fail for every test. A change to the body of a name still bound at
+the head does not reach it, so a patched-out target in an autouse fixture is not global.
+
+Edits to the root conftest. A modified `tests/conftest.py` is planned from its changed
+top-level statements, on both sides, instead of the `root-conftest` row:
+
+- a hook (`pytest_*` or a `hookimpl`) or an autouse fixture, on either side: global;
+- an import, or any other statement that binds no name (an `if`, a call, a `try`): global,
+  since it runs when the conftest loads;
+- an assignment whose value calls anything: global, for the same reason;
+- a plain helper, a non-autouse fixture, a class, or an assignment with no call: a changed
+  conftest name. Its reach is D-12's: every conftest unit naming it, transitively. If that
+  reach includes a hook, an autouse fixture or import-time code, the change is global.
+  Otherwise the selection is every test file naming a reaching unit, its fixture name or the
+  changed name, directly or through a test helper module, with the rule `conftest-edit`;
+- an `exec`, `eval`, a computed `getfixturevalue` or a computed import anywhere in the
+  conftest, a nested `conftest.py` naming a reaching unit, or a side that does not parse:
+  unknown impact.
+
+The conftest's own path-literal, scanner and map rows still apply. The import rule does not: a
+test importing `conftest` observes only the names it imports, and those are covered by the
+naming rule. An added or deleted `tests/conftest.py` stays on the `root-conftest` row, and so
+does the whole-tree inventory plan.
+
+The planner assumes:
+
+- A function-scoped autouse fixture that patches a name is active whenever a test body runs.
+  Code that runs before it sets up, such as a session fixture's setup, could still call the
+  real body. The planner does not look for that.
+- A default value or an annotation in a helper's signature matters only to the helper's
+  callers.
+
+**Pros:**
+
+- The real case plans a selected set, and every fail-closed case keeps its own test.
+- A conftest refusal names the unit, its kind and the line.
+
+**Cons:**
+
+- The two assumptions above are not checked by the planner.
+- Edits to the conftest are now judged by the planner, not by a declared row.
+
+##### (b) Keep both global (D-12 as built)
+
+**Cons:**
+
+- A change to any helper the conftest patches out, or any edit to the conftest, can never
+  merge.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus chief (2026-12-01): (a) a replace-only conftest reference reaches a change only when it removes the name, and an edit to the root conftest is planned from its changed statements, with hooks, autouse fixtures, import-time code and unresolvable references failing closed
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-13; decision-topic=patched-out-targets-and-conftest-edits; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a conftest reference that only patches a name out reaches a change only when the change removes that name, and an edit to the root conftest selects the tests naming its changed plain helpers and fixtures while hooks autouse fixtures import-time code and unresolvable references fail closed; applicability=scope:ci; outcome-id=replace-only-and-conftest-edits; relation=amends; related-decision-id=AI-CLI-bzehj/D-12; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) keeps D-12's rule that nothing on a pull request runs the full suite, and every case it
+cannot bound still refuses. The first Con is the cost of reading `patch` as replacement. A test
+that calls the real body before the autouse fixture is active names the body or its caller, so
+the symbol rules select it. The second Con is bounded by the entry-point tests in
+`tests/test_select_tests_conftest_edits.py`, one per fail-closed kind.
 
 ---
 
