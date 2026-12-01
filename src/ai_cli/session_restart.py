@@ -1028,6 +1028,11 @@ def _compatible(source: str, expected: str) -> bool:
             "",
             text,
         )
+        text = re.sub(
+            r"(?m)^(              && |          )_supervisor_run_promotion_step (python3 -c |sleep 0\.01$)",
+            r"\1\2",
+            text,
+        )
         # Codex launches through the bracketed _run_codex function, which resolves the
         # exact native thread. Its call site stands for the pre-feature newest-thread
         # branch, so a program launched before the feature is still certified.
