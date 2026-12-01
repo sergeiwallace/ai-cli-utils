@@ -57,7 +57,7 @@ def test_given_each_tracked_shell_suite_when_run_under_bash_then_it_exits_zero(s
 
 def test_given_the_tracked_shell_suites_when_inventoried_then_each_is_reached_by_the_runner():
     suites = tracked_suites()
-    config = select_tests.load_config(REPO / select_tests.DEFAULT_CONFIG, select_tests.DEFAULT_CONFIG)
+    config = select_tests.load_config(REPO / select_tests.DEFAULT_CONFIG, select_tests.DEFAULT_CONFIG, REPO)
     rows = [row for row in config.scanners if select_tests.first_match(RUNNER, row.tests)]
 
     assert suites, "no tracked shell suite was found, so the runner covers nothing"

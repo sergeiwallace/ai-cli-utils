@@ -3,7 +3,7 @@
 > GitHub Actions CI is **active** on this repository and its results are a real verification
 > signal. It is not billing-blocked.
 >
-> Last updated: 2026-11-28
+> Last updated: 2026-12-01
 
 ## Current state
 
@@ -39,7 +39,12 @@ in [the selective-testing plan](../plans/ai-cli-bzehj-selective-testing.md).
 The plan has one of three modes:
 
 - `selected`: the shards run only the selected files, through the `pytest_select_plan` plugin.
-  The shard count follows the number of selected files, capped at the full layout.
+  The shard count follows the number of selected files, capped at the full layout. Windows also
+  weighs each selected file by its measured seconds in `config/test-durations-windows.json` and
+  plans enough shards for `seconds_per_shard` each, so a selection of slow files gets more shards
+  than its file count gives. A file missing from the table weighs the table's mean. Refresh the
+  table from a green full run's `junit-windows-*` artifacts with
+  `python3 scripts/select_tests.py record-durations -o windows -x <junit.xml files>`.
 - `full`: the event is a push to `main`, the schedule or a dispatch. Every shard runs the whole
   suite. A pull request plan is never `full`.
 - `failed`: a changed path maps to no test and no table declares it, or a changed path reaches
