@@ -395,3 +395,31 @@ def test_given_windows_program_whose_agent_launch_was_edited_when_compared_then_
     edited = windows_program.replace(WINDOWS_AGENT_RUN, WINDOWS_AGENT_RUN.replace('"$@"\n', '"$@" &\n'))
     assert edited != windows_program
     assert not session_restart._compatible(edited, windows_program)
+
+
+def test_given_rejected_program_when_compared_then_each_rebuilt_template_is_normalized_once(
+    windows_program, monkeypatch
+):
+    normalize = session_restart._normalize_program
+    normalized: list[str] = []
+
+    def normalize_once(text):
+        assert text not in normalized, f"program normalized again after {len(normalized)} normalizations"
+        normalized.append(text)
+        return normalize(text)
+
+    reset = main._session_script.rendered_terminal_reset
+    visited = 0
+
+    def visit():
+        nonlocal visited
+        visited += 1
+        assert visited <= 2**6, "rebuilt templates revisited"
+        return reset()
+
+    monkeypatch.setattr(session_restart, "_normalize_program", normalize_once)
+    monkeypatch.setattr(main._session_script, "rendered_terminal_reset", visit)
+    edited = windows_program.replace(WINDOWS_AGENT_RUN, WINDOWS_AGENT_RUN.replace('"$@"\n', '"$@" &\n'))
+
+    assert not session_restart._compatible(edited, windows_program)
+    assert len(normalized) <= 1 + 3 * 2**6
