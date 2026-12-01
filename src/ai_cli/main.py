@@ -2075,6 +2075,11 @@ def _refresh_live_session_scripts(quiet: bool = False) -> int:
 _REMOTE_SHELL_PROBE_CMD = "command -v zsh || command -v bash || echo /bin/sh"
 
 
+def _missing_ssh_message(program: str) -> str:
+    hint = "the Windows OpenSSH Client feature or Git for Windows" if sys.platform == "win32" else "OpenSSH"
+    return f"'{program}' not found on PATH; install {hint}, then re-run"
+
+
 def _resolve_remote_shell(preflight_ssh_args: list[str]) -> str:
     """Probe the remote host for an available login shell.
 
@@ -6593,11 +6598,17 @@ def _do_session_launch(
                 _transport._maybe_stop_vpn_watcher()
             sys.exit(_transport_code or 0)
         else:
-            # Pure SSH transport — no VPN switching.
-            if sys.platform == "win32":
-                reporter.error("transport", "remote SSH transport is not supported on Windows")
-                sys.exit(1)
-            reporter.phase("transport").outcome("SSH selected")
+            # Pure SSH transport — no VPN switching. It runs ssh as a child of this process,
+            # never an exec, so native Windows takes the same path. The shell probe above
+            # swallows a missing ssh, so name it here rather than die on FileNotFoundError.
+            if shutil.which(ssh_args[0]) is None:
+                reporter.error("transport", _missing_ssh_message(ssh_args[0]))
+                sys.exit(127)
+            reporter.phase("transport").outcome(
+                "SSH selected (Windows has no SIGHUP: closing the window skips the exit cleanup; detach instead)"
+                if sys.platform == "win32"
+                else "SSH selected"
+            )
             _record_id = _track_launch(
                 reporter, kind="remote", name=name, session_name=_r_ai_name, remote=_registry_remote
             )
@@ -11599,10 +11610,6 @@ def cmd_reconnect(sessions):
 @click.argument("alias", required=False, default="", metavar="[ALIAS]")
 def cmd_ssh(alias):
     """Connect to ALIAS, or the configured default remote machine."""
-    if sys.platform == "win32":
-        _out.error(Tag.REMOTE, "connect", "SSH shells are not supported on Windows")
-        sys.exit(1)
-
     config = _config.load_config()
     try:
         remote_cfg = _config.get_remote_machine(config, alias)
@@ -11620,6 +11627,9 @@ def cmd_ssh(alias):
     if id_file := remote_cfg.get("identity_file", ""):
         ssh_args += ["-i", str(Path(id_file).expanduser())]
     ssh_args.append(f"{user}@{host}")
+    if shutil.which("ssh") is None:
+        _out.error(Tag.REMOTE, "connect", _missing_ssh_message("ssh"))
+        sys.exit(127)
     _exec_handoff("ssh", ssh_args)
 
 

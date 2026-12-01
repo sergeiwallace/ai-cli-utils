@@ -149,9 +149,8 @@ def test_given_no_current_remote_host_when_launcher_allocates_then_naming_config
 def supported_platform_for_remote_unit_tests():
     """Exercise remote command construction independently of the host OS.
 
-    Remote transport is deliberately rejected on native Windows. These tests
-    mock every transport boundary and verify command construction, so they must
-    use a supported platform to reach that code path.
+    These tests mock every transport boundary and verify command construction, so
+    they pin one platform; the Windows tests patch it back explicitly.
     """
     with (
         patch("ai_cli.main.sys.platform", "linux"),
@@ -160,44 +159,55 @@ def supported_platform_for_remote_unit_tests():
         yield
 
 
-def test_given_windows_when_remote_flag_used_then_exits_with_documented_error(capsys):
-    # transport must be "ssh" -- the default (mosh) never reaches the Windows
-    # check at all, since that check only guards the pure-SSH branch.
-    config = {
-        "remote": {
-            "host": "example.com",
-            "user": "user",
-            "port": 22,
-            "identity_file": "",
-            "transport": "ssh",
-        }
-    }
+_WINDOWS_SSH_REMOTE = {
+    "remote": {"host": "example.com", "user": "user", "port": 22, "identity_file": "", "transport": "ssh"}
+}
 
+
+def _which_without(missing):
+    """A ``shutil.which`` stand-in that finds every program except ``missing``."""
+    return lambda program, *_a, **_k: None if program == missing else f"/usr/bin/{program}"
+
+
+def test_given_windows_and_ssh_transport_when_remote_flag_used_then_runs_ssh_with_tty(capsys):
+    # The pure-SSH branch once refused native Windows outright; it runs ssh as a child
+    # of this process (no exec), which works there, so the launch must reach the runner.
     with (
         patch("ai_cli.main.sys.platform", "win32"),
-        # shutil.which()'s own stdlib implementation branches on the real
-        # sys.platform too, and its win32 branch needs the (real-Windows-only)
-        # _winapi module -- patching platform alone crashes it on a non-Windows
-        # test host before the code under test even reaches the Windows check.
-        patch("ai_cli.main.shutil.which", return_value="/usr/bin/tmux"),
+        # shutil.which()'s own win32 branch needs the real-Windows-only _winapi module.
+        patch("ai_cli.main.shutil.which", side_effect=_which_without("")),
+        patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=0),
+    ):
+        runner = _run_cli_with_args(["ai", "c", "1", "--remote"], _WINDOWS_SSH_REMOTE, capture_ssh_runner=True)
+
+    err = capsys.readouterr().err
+    assert "not supported on Windows" not in err
+    runner.assert_called_once()
+    ssh_args = runner.call_args[0][0]
+    assert ssh_args[0] == "ssh"
+    assert "-t" in ssh_args
+    assert "user@example.com" in ssh_args
+    assert "no SIGHUP" in err
+
+
+def test_given_ssh_binary_missing_when_remote_flag_used_then_exits_naming_it(capsys):
+    with (
+        patch("ai_cli.main.sys.platform", "win32"),
+        patch("ai_cli.main.shutil.which", side_effect=_which_without("ssh")),
+        patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=0),
         patch("sys.argv", ["ai", "c", "1", "--remote"]),
-        patch("ai_cli.config.load_config", return_value=config),
+        patch("ai_cli.config.load_config", return_value=_WINDOWS_SSH_REMOTE),
         patch("ai_cli.session.get_project_prefix", return_value="test-project"),
         patch("ai_cli.main.trigger_background_update"),
-        patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=0),
-        # The remote-shell probe runs before the Windows check below it, and
-        # would otherwise make a real, unmocked SSH connection attempt to
-        # "example.com" during this test.
-        patch(
-            "ai_cli.main.subprocess.run", side_effect=_answering_allocation(lambda *_a, **_k: MagicMock())
-        ) as mock_probe,
+        patch("ai_cli.main.subprocess.run", side_effect=_answering_allocation(lambda *_a, **_k: MagicMock())),
+        patch("ai_cli.transport.run_ssh_with_reconnect") as runner,
         pytest.raises(SystemExit) as exc_info,
     ):
         cli()
 
-    assert exc_info.value.code == 1
-    assert "remote SSH transport is not supported on Windows" in capsys.readouterr().err
-    assert mock_probe.called
+    assert exc_info.value.code == 127
+    assert "'ssh' not found on PATH" in capsys.readouterr().err
+    runner.assert_not_called()
 
 
 def test_remote_flag_when_host_configured_then_sshs_to_host():
@@ -328,18 +338,39 @@ def test_given_unknown_remote_alias_when_ssh_called_then_exits_without_exec(caps
     mock_exec.assert_not_called()
 
 
-def test_given_windows_when_ssh_called_then_exits_without_exec(capsys):
+def test_given_windows_when_ssh_called_then_runs_ssh_on_this_console(capsys):
+    config = {"remote": {"host": "primary.example.com", "user": "user", "port": 22}}
     with (
         patch("ai_cli.main.sys.platform", "win32"),
+        patch("ai_cli.main.shutil.which", side_effect=_which_without("")),
         patch("sys.argv", ["ai", "ssh"]),
-        patch("ai_cli.main.os.execvp") as mock_exec,
+        patch("ai_cli.config.load_config", return_value=config),
+        patch("ai_cli.main._run_on_this_console", return_value=0) as mock_console,
         pytest.raises(SystemExit) as exc_info,
     ):
         cli()
 
-    assert exc_info.value.code == 1
-    assert "SSH shells are not supported on Windows" in capsys.readouterr().err
+    assert exc_info.value.code == 0
+    assert "not supported on Windows" not in capsys.readouterr().err
+    mock_console.assert_called_once_with("ssh", ["ssh", "-p", "22", "user@primary.example.com"])
+
+
+def test_given_ssh_binary_missing_when_ssh_called_then_exits_naming_it(capsys):
+    config = {"remote": {"host": "primary.example.com"}}
+    with (
+        patch("ai_cli.main.shutil.which", side_effect=_which_without("ssh")),
+        patch("sys.argv", ["ai", "ssh"]),
+        patch("ai_cli.config.load_config", return_value=config),
+        patch("ai_cli.main.os.execvp") as mock_exec,
+        patch("ai_cli.main._run_on_this_console") as mock_console,
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        cli()
+
+    assert exc_info.value.code == 127
+    assert "'ssh' not found on PATH" in capsys.readouterr().err
     mock_exec.assert_not_called()
+    mock_console.assert_not_called()
 
 
 def test_given_alias_with_no_host_when_ssh_called_then_exits_without_exec(capsys):
