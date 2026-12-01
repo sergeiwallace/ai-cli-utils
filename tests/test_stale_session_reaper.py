@@ -2913,15 +2913,32 @@ def test_given_child_receives_ctrl_c_during_preflight_when_single_press_then_wra
         lambda: any(escape_dir.glob("session-int-escape-*")) or process.poll() is not None,
     )
     assert process.poll() is None, "a single Ctrl+C during preflight killed the child wrapper (AI-CLI-s5cs)"
+    assert process.stderr is not None
+    stderr_fd = process.stderr.fileno()
+    early_stderr = bytearray()
+
+    def _hint_rendered_or_exited() -> bool:
+        with contextlib.suppress(BlockingIOError):
+            early_stderr.extend(os.read(stderr_fd, 65536))
+        return b"Ctrl+C again within" in early_stderr or process.poll() is not None
+
+    os.set_blocking(stderr_fd, False)
+    _wait_for_condition(
+        "the first Ctrl+C's double-press hint on stderr, which a second Ctrl+C sent sooner kills unrendered",
+        _hint_rendered_or_exited,
+    )
+    os.set_blocking(stderr_fd, True)
+    assert b"Ctrl+C again within" in early_stderr, f"no double-press hint after one Ctrl+C: {bytes(early_stderr)!r}"
 
     # The window has served its purpose; let the child leave it so the second press can
     # take the deliberate-exit path rather than racing a still-blocked child.
     (tmp_path / "child-ready.release").write_text("go\n", encoding="utf-8")
     os.killpg(process.pid, signal.SIGINT)
-    stdout, stderr = _communicate_supervisor(process)
+    stdout, late_stderr = _communicate_supervisor(process)
+    stderr = early_stderr.decode("utf-8") + late_stderr
 
     assert process.returncode == 0, f"supervisor did not exit cleanly: {stdout!r} {stderr!r}"
-    assert "Ctrl+C again within" in stderr
+    assert "Auto-restart stopped" in stderr
 
 
 def _child_launch_loop_anchor(script: str) -> str:
