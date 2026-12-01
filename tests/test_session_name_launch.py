@@ -391,6 +391,22 @@ def test_given_a_terminal_inside_tmux_when_a_tmux_launch_starts_then_it_refuses_
     assert "already inside a tmux session" in capsys.readouterr().err
 
 
+def test_given_a_terminal_inside_tmux_when_a_tmux_launch_is_dry_run_then_it_plans_instead_of_refusing(
+    tmp_path, monkeypatch, launch, capsys
+):
+    # A dry run attaches nothing, so the client switch it would need is not its concern.
+    fleet = build_fleet(tmp_path, monkeypatch)
+    before = fleet.tip()
+    monkeypatch.setenv("TMUX", "/tmp/tmux-1000/default,1234,0")
+
+    launch(dry_run=True, bare=False)
+
+    output = capsys.readouterr()
+    assert "already inside a tmux session" not in output.err
+    assert "reserves nothing" in output.out + output.err
+    assert fleet.tip() == before
+
+
 def test_given_a_terminal_inside_tmux_when_a_bare_launch_starts_then_it_is_named_as_usual(
     tmp_path, monkeypatch, launch
 ):

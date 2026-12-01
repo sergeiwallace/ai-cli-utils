@@ -6231,9 +6231,11 @@ def _do_session_launch(
     # the client already showing this pane to the new session (_attach_terminal), and the
     # session sends it back here when it ends. Where that switch cannot work, refuse here,
     # above every write: refused at the handoff, a name would be held by a session that
-    # never ran, after the worktree was synchronized.
+    # never ran, after the worktree was synchronized. A dry run attaches nothing.
     _tmux_here = (
-        _tmux_client_here() if not remote and not bare and attach and not detached and os.environ.get("TMUX") else None
+        _tmux_client_here()
+        if not remote and not bare and attach and not detached and not dry_run and os.environ.get("TMUX")
+        else None
     )
     if isinstance(_tmux_here, str):
         reporter.error(

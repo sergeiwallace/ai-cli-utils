@@ -1855,7 +1855,7 @@ with open(path, 'w') as f:
         _bg_prompted=""
         _bg_conversation=""
         if [[ -n "$_cc_restart" && -n "$matched_file" ]]; then
-          _bg_conversation="--session-id=${{matched_file##*/}}"
+          _bg_conversation="--session-id=${{matched_file##*[/\\\\]}}"
           _bg_conversation="${{_bg_conversation%.jsonl}}"
         fi
         if [[ -n "$matched_file" && ( $resolve_status -eq 0 || -n "$_cc_restart" ) ]]; then _bg_resume="--resume-follows"; fi
@@ -1995,7 +1995,7 @@ with open(path, 'w') as f:
       # Every resume path below takes $matched_file. Restore the session's transcripts
       # (its sub-agents' included) first; a failed restore stops before claude starts.
       if [[ "$engine" == "c" && -z "$bg_target" && $resolve_status -eq 0 && -n "$matched_file" ]]; then
-        _restore_id="${{matched_file##*/}}"
+        _restore_id="${{matched_file##*[/\\\\]}}"
         if ! ai internal restore-transcript "${{_restore_id%.jsonl}}"; then
           _ai_emit error resume "Resume of $ai_name stopped: the transcript restore failed (output above). Fix it, then run 'ai c $ai_name'."
           _ai_persist_exit unknown '{{"reason":"transcript restore failed"}}'
@@ -2015,7 +2015,7 @@ with open(path, 'w') as f:
         rm -f "$prompt_file"
         if [[ "$engine" == "c" ]]; then
           if [[ $resolve_status -eq 0 && -n "$matched_file" ]]; then
-            session_id="${{matched_file##*/}}"
+            session_id="${{matched_file##*[/\\\\]}}"
             session_id="${{session_id%.jsonl}}"
             run_agent claude $claude_perms_flag --resume "$session_id" --name "$ai_name" "$resume_msg"
           else
@@ -2040,7 +2040,7 @@ with open(path, 'w') as f:
           if [[ -n "$bg_target" ]]; then
             run_agent claude attach "$bg_target"
           elif [[ $resolve_status -eq 0 && -n "$matched_file" ]]; then
-            session_id="${{matched_file##*/}}"
+            session_id="${{matched_file##*[/\\\\]}}"
             session_id="${{session_id%.jsonl}}"
             run_agent claude $claude_perms_flag --resume "$session_id" --name "$ai_name"
           else
