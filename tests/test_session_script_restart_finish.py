@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 import test_session_migrate
 import test_session_migrate_on_launch
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from process_ownership import bounded_supervisor, owned_sleeper, watch_session
 from test_restart_transcript_resolution import LATEST_ID, _record_exit
 from test_session_migrate import NEW, OLD
@@ -36,6 +37,7 @@ migrated = test_session_migrate_on_launch.migrated
 SESSION = f"c-{NEW}"
 
 pytestmark = [
+    pytest.mark.usefixtures("refuse_the_hosts_naming_registry"),
     pytest.mark.skipif(sys.platform == "win32", reason="POSIX supervisor fixture"),
     # Allows the fixture executable named tmux; no tmux server is used.
     pytest.mark.real_tmux,

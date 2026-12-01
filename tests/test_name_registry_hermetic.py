@@ -1,21 +1,20 @@
 """The suite cannot depend on a session-name registry policy the host happens to have.
 
-The autouse ``projects_dir`` fixture points at the checkout's parent. For a main-tree
-checkout at ``~/projects/<repo>`` that parent is the operator's real projects directory,
-so registry discovery found a sibling repository's ``config/session-names.toml`` and
-launch tests talked to that repository's git registry through their own subprocess stub.
-A linked worktree's parent is a worktree container holding only checkouts of this repo,
-so the same tests passed there and in CI.
+Covers the guard in ``host_naming_registry``: a policy the host ships is ignored, and one a
+test plants in its own temp tree is still discovered.
 """
 
 from __future__ import annotations
 
-import conftest
+import host_naming_registry
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import name_registry
 from ai_cli.name_registry import POLICY_MARKER, GitRegistry
 from ai_cli.name_sqlite import SqliteRegistry
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 
 @pytest.fixture
@@ -31,7 +30,7 @@ def projects_dir_with_a_git_policy(tmp_path, monkeypatch):
 def test_given_the_hosts_policy_beside_the_checkout_when_registry_discovered_then_local_registry_is_used(
     projects_dir_with_a_git_policy, monkeypatch
 ):
-    monkeypatch.setattr(conftest, "naming_repo_is_the_hosts", lambda _repo: True)
+    monkeypatch.setattr(host_naming_registry, "naming_repo_is_the_hosts", lambda _repo: True)
 
     assert isinstance(name_registry.discover().registry, SqliteRegistry)
 
