@@ -1467,6 +1467,10 @@ Static tests over this repository's own tree; no subprocess beyond git.
   run this test only to catch a regression (measured and recorded in the test's failure message).
   The first Windows run took 10.12 s on a shard runner, so a 10-second bound there would fail on
   runner speed rather than on the planner.
+  The bound reads CPU time (the test process plus the git children it waited for), not wall
+  time: on a loaded host the wall time measured the host, failing at 11.05 s while the same
+  version planned in 7.6 to 13.0 s from run to run. On a quiet runner the two agree, because the
+  planner is single-threaded and waits for each git read.
 
 Tests (`tests/test_select_tests_repo_inventory.py`):
 

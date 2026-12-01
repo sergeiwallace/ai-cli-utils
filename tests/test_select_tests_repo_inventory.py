@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -28,10 +28,21 @@ ENUMERATING_METHODS = {"rglob", "glob", "iglob", "walk", "iterdir"}
 @pytest.fixture(scope="module")
 def whole_tree_plan(tmp_path_factory: pytest.TempPathFactory) -> tuple[int, dict, float]:
     out = tmp_path_factory.mktemp("select-plan") / "plan.json"
-    started = time.perf_counter()
+    started = _cpu_seconds()
     code = select_tests.main(["plan", "-a", "-r", str(REPO), "-j", str(out)])
-    elapsed = time.perf_counter() - started
+    elapsed = _cpu_seconds() - started
     return code, json.loads(out.read_text(encoding="utf-8")), elapsed
+
+
+def _cpu_seconds() -> float:
+    """CPU time of this process and of the git children it has waited for.
+
+    Wall time on a loaded host measures the host, not the planner, so the bound reads CPU time.
+    The planner is single-threaded and waits for each git read, so on a quiet runner the two
+    agree. Windows reports no child CPU time, so there the bound covers the planner alone.
+    """
+    times = os.times()
+    return times.user + times.system + times.children_user + times.children_system
 
 
 def _mentions_repository(node: ast.AST, anchors: set[str]) -> bool:
@@ -188,6 +199,6 @@ def test_given_the_whole_tree_when_planned_then_it_finishes_within_the_time_boun
 
     assert plan["changed"]
     assert elapsed < TIME_BOUND_SECONDS, (
-        f"planning all {len(plan['changed'])} tracked paths took {elapsed:.2f} s, "
+        f"planning all {len(plan['changed'])} tracked paths took {elapsed:.2f} s of CPU time, "
         f"over the {TIME_BOUND_SECONDS:.0f} s bound"
     )
