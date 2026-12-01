@@ -313,8 +313,8 @@ def test_given_a_change_to_the_body_of_cli_when_planned_then_the_conftest_helper
 @pytest.mark.parametrize(
     ("path", "old", "new", "name", "unit"),
     [
-        ("src/myapp/main.py", "    return None\n", "    return 1\n", "_auto_update", "_quiet_updates"),
-        ("src/myapp/main.py", '    return "sh"\n', '    return "bash"\n', "_probe_shell", "_probe"),
+        ("src/myapp/main.py", "def _auto_update():\n", "def _auto_update_once():\n", "_auto_update", "_quiet_updates"),
+        ("src/myapp/main.py", "def _probe_shell():\n", "def _probe_sh():\n", "_probe_shell", "_probe"),
         ("src/myapp/main.py", 'PROBE_CMD = "echo probe"\n', 'PROBE_CMD = "echo"\n', "PROBE_CMD", "_probe"),
         (
             "src/myapp/engine.py",
