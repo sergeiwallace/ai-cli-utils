@@ -37,7 +37,7 @@ from pathlib import Path
 
 import portalocker
 
-from . import output
+from . import output, tmux_binary
 from .output import Untagged
 from .process_probe import StartTimeMatch, normalize_proc_start, probe_for
 from .session_clients import PRESENT, Codex
@@ -507,7 +507,7 @@ def _named_since(home: Path, name: str, offset: int) -> bool:
 
 
 def _tmux(*args: str) -> subprocess.CompletedProcess | None:
-    tmux = shutil.which("tmux")
+    tmux = tmux_binary.which()
     if not tmux:
         return None
     try:
