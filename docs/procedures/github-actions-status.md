@@ -355,8 +355,29 @@ request, so the selective plan applies to it too.
 - A pull request from a fork is never admitted, because its code would run with this repository's
   credentials.
 
-The queue is the normal merge route. A direct merge is for recovery only: label every queued pull
-request `do-not-merge` first, so the queue is empty, then merge by hand.
+The queue is the only normal merge route, so nothing else merges a pull request beside it.
+
+### Merging directly when the queue is broken
+
+A direct merge is for recovery only: Mergify, its GitHub App or the queue itself is broken, and
+merges must continue. It is never a way past a red check; a pull request whose own checks are red
+waits for a fix whatever the state of the queue.
+
+1. Pause the queue, so it cannot merge at the same time as you. Queued pull requests keep their
+   places.
+
+   ```sh
+   mergify queue pause -r <owner>/<repo> --reason "<why the queue is broken>" --yes-i-am-sure
+   ```
+
+   Read `mergify queue status -r <owner>/<repo>` back and confirm it reports the pause before you
+   go on.
+2. Merge the pull request directly, with its four required checks green on its head.
+3. Unpause the queue with `mergify queue unpause -r <owner>/<repo>`. It carries on with the pull
+   requests still queued, testing each on top of the new `main`.
+
+Pause the queue rather than labelling every queued pull request `do-not-merge`: a pause keeps the
+queue's order, and lifting it cannot re-admit a pull request someone held on purpose.
 
 ## `test-windows` survives an MSYS2 download outage
 
