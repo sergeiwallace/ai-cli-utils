@@ -67,7 +67,7 @@ def test_given_each_ci_workflow_when_parsed_then_its_required_check_job_runs_alw
 
 @pytest.mark.parametrize("event", FULL_EVENTS)
 def test_given_each_ci_workflow_when_parsed_then_push_schedule_and_dispatch_run_full_mode(event: str, tmp_path: Path):
-    config = select_tests.load_config(REPO / select_tests.DEFAULT_CONFIG, select_tests.DEFAULT_CONFIG)
+    config = select_tests.load_config(REPO / select_tests.DEFAULT_CONFIG, select_tests.DEFAULT_CONFIG, REPO)
     for name, *_ in REQUIRED:
         triggers = workflow(name).get("on", workflow(name).get(True))
         assert event in triggers, f"{name} does not run on {event}"

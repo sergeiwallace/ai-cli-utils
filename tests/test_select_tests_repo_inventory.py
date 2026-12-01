@@ -148,7 +148,7 @@ def _tracked_test_files() -> list[str]:
     listing = subprocess.run(
         ["git", "-C", str(REPO), "ls-files", "-z", "tests"], capture_output=True, check=True
     ).stdout.decode()
-    config = select_tests.load_config(CONFIG, select_tests.DEFAULT_CONFIG)
+    config = select_tests.load_config(CONFIG, select_tests.DEFAULT_CONFIG, REPO)
     return [path for path in listing.split("\0") if path and select_tests.first_match(path, config.test_globs)]
 
 
@@ -167,7 +167,7 @@ def test_given_each_full_trigger_row_when_the_whole_tree_is_planned_for_a_pull_r
     whole_tree_plan,
 ):
     _, plan, *_ = whole_tree_plan
-    config = select_tests.load_config(CONFIG, select_tests.DEFAULT_CONFIG)
+    config = select_tests.load_config(CONFIG, select_tests.DEFAULT_CONFIG, REPO)
     rules = {item["path"]: item["rules"] for item in plan["changed"]}
     chosen = {
         (reason["changed_path"], item["file"])
@@ -205,7 +205,7 @@ def test_given_each_full_trigger_row_when_the_whole_tree_is_planned_for_a_pull_r
 
 
 def test_given_every_test_that_walks_a_directory_when_inventoried_then_each_has_a_scanner_row():
-    config = select_tests.load_config(CONFIG, select_tests.DEFAULT_CONFIG)
+    config = select_tests.load_config(CONFIG, select_tests.DEFAULT_CONFIG, REPO)
     rows = [row.tests for row in config.scanners]
     enumerating = {}
     for path in _tracked_test_files():
