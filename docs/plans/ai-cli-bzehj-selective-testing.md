@@ -1381,7 +1381,13 @@ changed when its `[[package]]` entry differs, or when it is added or removed:
 - Any change outside `[[package]]` except `revision` (`requires-python`,
   `resolution-markers`, `manifest`) is global.
 - A package in the test runner's closure is global: the `[lock] runner` packages and every
-  package they depend on, on either side.
+  package they depend on, on either side. `[lock] runner` lists pytest and every distribution
+  in the test environment that registers a `pytest11` entry point, since pytest loads those
+  plugins into every session (today `pytest-xdist`, `pytest-cov`, `pytest-randomly`,
+  `pytest-timeout`, `anyio`, `libtmux` and `platformdirs`).
+  `tests/test_select_tests_runner_plugins.py` reads the entry points from `importlib.metadata`,
+  plans a lock change to each such package and fails unless the plan is global, so a newly
+  added plugin package fails CI rather than under-selecting.
 - A package imported by the root conftest or by a root pytest plugin is global.
 - Otherwise the package and every package that depends on it, on either side, are walked
   to their import names: `[[import_names]]` rows, else the package name lower-cased with `-`

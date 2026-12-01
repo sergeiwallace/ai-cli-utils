@@ -22,7 +22,7 @@ selected = ["pull_request"]
 
 [lock]
 path = "uv.lock"
-runner = ["pytest", "pytest-xdist", "pytest-cov", "pytest-randomly", "pytest-timeout"]
+runner = ["pytest", "pytest-xdist", "pytest-cov", "pytest-randomly", "pytest-timeout", "anyio", "libtmux", "platformdirs"]
 
 [pyproject]
 path = "pyproject.toml"
