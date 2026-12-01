@@ -335,6 +335,24 @@ Repository admins keep `bypass_mode: always`. That is what preserves the direct-
 commits touching only `.beads/`, and it means a flaky required check holds a merge rather than
 hard-locking the repo.
 
+## Merging through the queue
+
+Pull requests to `main` merge through a [Mergify](https://docs.mergify.com/) merge queue, configured
+in `.mergify.yml`. Add the `merge-queue` label to a ready pull request. Mergify tests it on top of
+`main` and every pull request queued ahead of it, and squashes it once `lint`, `test`, `test-macos`
+and `test-windows` are green on that combined candidate. Those are the four required checks above,
+so the queue and the branch rules agree. The candidate runs on the same workflows as any pull
+request, so the selective plan applies to it too.
+
+- A new push takes the pull request out of the queue; label it again once its own checks are green.
+- `do-not-merge` keeps a labelled pull request out of the queue.
+- `merge-priority` moves a pull request to the front, for a fix to a red `main`.
+- A red candidate drops its pull request from the queue and the rest carry on. Fix it, push, and
+  label it again.
+
+The queue is the normal merge route. A direct merge is for recovery only: remove the label from
+every queued pull request first, so the queue is empty, then merge by hand.
+
 ## `test-windows` survives an MSYS2 download outage
 
 `test-windows` runs its tests in an MSYS2 shell set up by `msys2/setup-msys2`. Its default,
