@@ -1471,14 +1471,32 @@ bump of one fails its pull request.
 ##### (a) A declared row maps a lock package to the tests that exercise it
 
 A `[[lock_packages]]` row in `config/test-selection.toml` names a `package`, the `tests` that run
-it (in the `[[scanners]]` glob form), and a non-empty `reason`. A changed package that a row
-declares selects those tests with the rule `lock-package`, alongside anything its importers
-select. A row whose tests match no test file fails the plan, naming the row. A package nothing
-imports and no row declares stays unknown impact. A row does not override the test-runner
-closure or the conftest's imports, which stay global.
+it (in the `[[scanners]]` glob form), and a non-empty `reason`. D-14's walk up the packages that
+depend on a changed one also stops at a declared row, so a changed package that a row declares,
+or a package one of them depends on, selects that row's tests with the rule `lock-package`,
+alongside anything its importers select. A row whose tests match no test file fails the plan,
+naming the row. A package nothing imports and no row reaches stays unknown impact. A row does
+not override the test-runner closure or the conftest's imports, which stay global.
 
-Each shipped row lists the tests that run the tool or read its pinned version. The lint job,
-which runs the tool on every pull request, covers the rest of its behaviour.
+Measured on the shipped lock (2026-12-01): a version bump of each of its 81 packages, planned one
+at a time, left 34 unknown. They come from five roots, the development dependencies that
+nothing imports as their package name: `ruff`, `pyright`, `pre-commit`, `copier` and
+`google-genai`, with the 29 other packages each of them pulls in. `google-genai` was not a tool. The source
+imports it as `from google import genai`, and the import walk recorded only `google`, so an
+import of a submodule from its parent now also counts as an import of `<parent>.<name>`. The
+other four get rows, each naming the tests that run the tool or check its configuration:
+
+| Package | Tests | Why |
+|---|---|---|
+| `ruff` | `test_ruff_pin_integrity.py`, `test_check_ruff_version_sync.py` | run ruff and check its pin |
+| `pyright` | `test_local_gate_matches_ci_lint.py` | checks the pyright hook against the lint job |
+| `pre-commit` | `test_commit_msg_hook.py`, `test_local_gate_matches_ci_lint.py` | run a hook through pre-commit, read its config |
+| `copier` | `test_copier_update.py`, `test_copier_update_parity_whitespace.py`, `test_copier_update_unchanged_conflicts.py` | run the copier command |
+
+The lint job runs `ruff`, `pyright` and `pre-commit` on every pull request, which covers the rest
+of their behaviour. After the rows and the import fix, the same per-package replay leaves no
+package unknown: 62 select a bounded set and 19 stay global (the runner closure and packages the
+conftest or a root plugin imports).
 
 **Pros:**
 
