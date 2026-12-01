@@ -529,6 +529,9 @@ def _bare_agent_handoff(
 ) -> Callable[[str, list[str]], NoReturn]:
     """The bare launch's handoff, recording the agent it starts on the session's row.
 
+    Only an interactive agent is recorded: a headless Antigravity print run is a piped,
+    one-shot process, so the caller keeps the plain exec for it instead of this handoff.
+
     On the pty the agent is the pty host's child, recorded on a background thread once it
     is spawned, so waiting for its exec never delays the terminal relay. On a POSIX
     exec the exec (and direnv's own exec) keeps this pid and its start time for the agent,
@@ -7534,11 +7537,15 @@ def _do_session_launch(
 
                     fifo = submit_fifo_path(session_id)
                 _name_new_codex_session(command, ai_name, reporter, tmux_target=None, fifo=fifo)
-            handoff = _bare_agent_handoff(
-                session_id,
-                on_pty=on_pty,
-                launch_log=launch_log_path or "",
-                diagnostic_path=agent_diagnostic_path,
+            handoff = (
+                _exec_handoff
+                if agy_print_bare
+                else _bare_agent_handoff(
+                    session_id,
+                    on_pty=on_pty,
+                    launch_log=launch_log_path or "",
+                    diagnostic_path=agent_diagnostic_path,
+                )
             )
             _exec_with_direnv(
                 target_root,
