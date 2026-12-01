@@ -120,14 +120,17 @@ def _add_worktree(repo: Path, ai_name: str) -> Path:
 
 
 @pytest.fixture
-def world(tmp_path):
+def world(tmp_path, monkeypatch):
     """A real repo with .worktrees/, a fake ~/.claude, and one adoptable session.
 
     The session ``myrepo-tst-2`` was started at the repo root (the mistake this
     command exists to correct), so its transcript sits in the *root's* project
-    directory. Nothing is live: ``proc`` is an empty fake /proc.
+    directory. Nothing is live: ``proc`` is an empty fake /proc. ``projects_dir`` is
+    the temp ``projects`` directory, so a retitle's Beads and agent-worktree scans
+    never reach this checkout or its siblings.
     """
     (tmp_path / "projects").mkdir()
+    monkeypatch.setattr("ai_cli.config._get_projects_dir", lambda: tmp_path / "projects")
     repo = _init_repo(tmp_path / "projects" / "myproject")
     (repo / ".worktrees").mkdir(parents=True, exist_ok=True)
     home = tmp_path / "claude-home"
