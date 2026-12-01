@@ -215,7 +215,7 @@ unmapped paths are covered by the fixture rule in D-2; the rest are seeded as de
 | D-7 required checks | (a) always-running aggregators with a tested verdict | | | A skipped required check passes |
 | D-8 coverage | (a) full runs only | | | A partial figure reads as a drop |
 | D-9 shard count | (a) file count, capped at today's | | | Worst case is today's layout |
-| D-10 full triggers on a PR | (b) bounded rows select their tests; global rows wait for dispatched full runs of the same tree | | | The maintainer forbids an automatic full run on a PR; Mergify stays the only publisher |
+| D-10 full triggers on a PR | (b) bounded rows select their tests; global rows wait for dispatched full runs of the same head SHA | | | The maintainer forbids an automatic full run on a PR; Mergify stays the only publisher |
 
 <a id="d-1"></a>
 
@@ -979,38 +979,37 @@ publishes it.
 
 - A global-impact pull request can never merge through the queue, the only publisher.
 
-##### (b) Fail closed until green dispatched full runs of the same tree exist
+##### (b) Fail closed until green dispatched full runs of the same head SHA exist
 
 As (a), but the plan passes when global impact is its only blocker and every workflow in
 `[dispatch_evidence]` (`ci.yml`, `ci-macos.yml`, `ci-windows.yml`) has a completed, successful
-`workflow_dispatch` run whose head commit has the same tree as the commit under test. The plan
-job reads the runs from the Actions REST API with the job's token and `actions: read`. It
-records the accepting run ids, commits and URLs under `dispatch_evidence` in the plan JSON, and
-the plan's other paths are selected as usual. Any API error, missing run, red run, run of
-another event or run of another tree leaves the plan failed. Dispatching is an explicit act:
-`gh workflow run <workflow> -r <branch>` for each workflow, then a re-run of the pull request's
-checks.
+`workflow_dispatch` run whose `head_sha` is the commit under test. The plan job reads the runs
+from the Actions REST API with the job's token and `actions: read`. It records the accepting run
+ids, the SHA and the run URLs under `dispatch_evidence` in the plan JSON, and the plan's other
+paths are selected as usual. Any API error, missing run, red run, run of another event or SHA
+mismatch leaves the plan failed. Dispatching is an explicit act; nothing dispatches
+automatically.
 
-The evidence is the tree, not the commit. On `pull_request` the commit under test is GitHub's
-merge commit `refs/pull/N/merge`, created fresh for each run. On a merge-queue candidate it is
-the merge commit of a draft pull request whose head Mergify creates at queue time. Neither can
-carry a dispatched run, since a dispatch runs on a branch head before either exists. When the
-branch is up to date with `main`, though, the pull request's merge commit and the candidate both
-have the branch head's tree, so a dispatch on the branch head proves exactly the files they test.
-If `main` moves first, the trees differ and the plan waits for a new dispatch.
+Which SHA is under test: on `pull_request` the plan job checks out GitHub's merge commit
+`refs/pull/N/merge`, created fresh for each run. A merge-queue candidate is tested the same way,
+on the merge commit of the draft pull request whose head Mergify creates at queue time. A
+`workflow_dispatch` run runs on a branch or tag head, so no dispatched run can exist for either
+commit. Matching the pull request's head commit instead would not cover the candidate. In
+practice, then, (b) accepts nothing on a pull request today, and a global-impact pull request
+waits with the disposition, as in (a), until a sound route exists.
 
 **Pros:**
 
-- Meets the ruling, and keeps global-impact pull requests on the queue.
-- Equal trees mean equal files; the workflow files are part of the tree, so the dispatched runs
-  used the same CI definition.
+- Meets the ruling: no automatic full run, and evidence only for the exact commit tested.
 - Fails closed on every read problem, and the plan JSON names the runs it trusted.
+- The API read, the evidence record and their tests are in place for a route that can produce
+  runs of the tested commit.
 
 **Cons:**
 
+- A global-impact pull request cannot merge through the queue, the only publisher, until such a
+  route exists.
 - Adds a network read and a token to the plan job.
-- Only the 100 most recent dispatched runs of each workflow are read.
-- The author must keep the branch up to date with `main` until the candidate is tested.
 
 ##### (c) Keep running the full suite for global rows
 
@@ -1018,21 +1017,35 @@ If `main` moves first, the trees differ and the plan waits for a new dispatch.
 
 - The automatic full run on a pull request that the ruling forbids.
 
+##### (d) Accept dispatched runs of a commit with the same tree
+
+As (b), but a run counts when its head commit has the same tree as the commit under test. When
+the branch is up to date with `main`, the pull request's merge commit and the merge-queue
+candidate both have the branch head's tree, so a dispatch on the branch head would prove
+exactly the files both test, workflow files included.
+
+**Pros:**
+
+- Lets a global-impact pull request reach the queue.
+
+**Cons:**
+
+- Evidence by content rather than by commit, which the ruling did not choose; proposed for the
+  maintainer's review, not built.
+
 ##### Recommendation
 
-> **Decision:** ✅ Resolved by Opus driver (2026-12-01): (b) bounded rows select their declared tests; a global-impact plan fails closed until green dispatched full runs of the same tree exist
+> **Decision:** ✅ Resolved by Opus driver (2026-12-01): (b) bounded rows select their declared tests; a global-impact plan fails closed until green dispatched full runs of the same head SHA exist, so for now it waits
 <!-- decision-record: chosen-option=(b); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=engineer -->
-<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-10; decision-topic=full-triggers-on-pull-requests; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a pull request plan never runs the full suite and a global-impact path fails it closed until green dispatched full runs of the same tree exist; applicability=scope:ci; outcome-id=dispatched-runs-of-same-tree; relation=amends; related-decision-id=AI-CLI-bzehj/D-2; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-10; decision-topic=full-triggers-on-pull-requests; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a pull request plan never runs the full suite and a global-impact path fails it closed until green dispatched full runs of the same head sha exist; applicability=scope:ci; outcome-id=dispatched-runs-of-same-sha; relation=amends; related-decision-id=AI-CLI-bzehj/D-2; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
-(b) is the only option that meets the ruling and still lets a global-impact pull request reach
-the one publisher. Its first Con is bounded: the read uses the job's own read-only token, and
+(b) is the ruling. Its first Con is stated in the plan message and the CI doc: a global-impact
+pull request waits, and nothing publishes it outside the queue. It is bounded by splitting such
+a change into its own pull request: in the baseline the conftest was in 12 of 150 commits,
+`pyproject.toml` in 10, a root plugin in 3 and `uv.lock` in 2, with some overlap. (d) is the
+proposed sound route for those waits. The second Con is bounded by the job's read-only token, and
 `tests/test_select_tests_dispatch_evidence.py` drives the plan through a fake API for every
-failure path. The second is mitigated by dispatching shortly before queueing, which is when
-the evidence is wanted. The third is the cost of tree identity, and is what makes the evidence
-sound: in the baseline the conftest was in 12 of 150 commits, `pyproject.toml` in 10, a root
-plugin in 3 and `uv.lock` in 2, with some overlap, so splitting such a change into its own
-pull request keeps the wait short. The catch-all (D-6) still runs the full matrix on every
-merge to `main`.
+failure path. The catch-all (D-6) still runs the full matrix on every merge to `main`.
 
 ---
 
@@ -1290,7 +1303,7 @@ Tests (`tests/test_ci_minutes.py`, on recorded API JSON):
 |---|---|
 | A regression in an unselected test merges | Catch-all on every merge and daily (D-6); the miss report names the rule gap |
 | The plan job breaks and every PR goes red | Fails loudly by design (D-7); a PR changing the selector runs the planner's tests, the CI selection contract and the whole-tree plan (D-10), and the next push to `main` runs the full matrix |
-| A global-impact PR waits for dispatched full runs | D-10: the plan names the route; the change is split so the wait covers only that path |
+| A global-impact PR waits, since no dispatched run can exist for its merge commit | D-10: the plan says it waits; the change is split so the wait covers only that path; (d) is proposed as the route |
 | A new file type fails a PR | T-03 keeps the shipped tree fully mapped; the message names the line to add |
 | The local hook runs pytest outside a machine-wide test lock | `SELECT_TESTS_WRAPPER` (D-5); a machine with such a lock sets it before the hook ships there |
 | The `-n auto` default oversubscribes a small local machine | The hook passes the configured worker count, default 2 |
