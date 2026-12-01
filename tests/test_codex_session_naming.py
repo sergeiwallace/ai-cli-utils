@@ -486,7 +486,8 @@ def test_given_named_codex_thread_when_bare_launching_ai_cx_then_resumes_that_th
     _index(codex_home, (THREAD, NAME))
     _rollout(codex_home, THREAD)
 
-    command = _bare_engine_command("cx", NAME, Path.cwd(), None, "--no-sandbox", [])
+    with patch("ai_cli.codex_session.exclusive_process_flags", return_value=[]):
+        command = _bare_engine_command("cx", NAME, Path.cwd(), None, "--no-sandbox", [])
 
     assert command == ["codex", "resume", THREAD]
 
