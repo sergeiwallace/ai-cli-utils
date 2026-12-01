@@ -895,6 +895,35 @@ def get_engine_script(
         done
         return "$_child_wait_status"
       }}
+    # BEGIN RUN STATE promotion-step-wait
+      _supervisor_run_promotion_step() {{
+        # Every command the promotion loop runs is started in the background and
+        # collected here with the `wait` builtin, never run in the foreground. bash 3.2
+        # (macOS /bin/bash) without job control defers a SIGINT that arrives during a
+        # foreground command until that command ends, and then drops it unless the
+        # command exited normally or died of SIGINT; a press landing after the command
+        # was reaped is dropped too. The INT trap never ran, the loop never saw the
+        # press, and it retried for its whole budget and reported a promotion failure.
+        # A SIGINT during `wait` always runs the trap, in every shell. The step reads
+        # the terminal from fd 9, the copy kept for the exec wrapper, because zsh gives
+        # a background command /dev/null on fd 0. A trap ends `wait` early, so this
+        # waits again while the step lives and then collects a status still owed, the
+        # same pattern as _supervisor_wait_for_child.
+        "$@" <&9 &
+        _promotion_step_pid=$!
+        while :; do
+          wait "$_promotion_step_pid"
+          _promotion_step_status=$?
+          if ! kill -0 "$_promotion_step_pid" 2>/dev/null; then
+            wait "$_promotion_step_pid" 2>/dev/null
+            _promotion_step_reaped_status=$?
+            (( _promotion_step_reaped_status != 127 )) && _promotion_step_status=$_promotion_step_reaped_status
+            break
+          fi
+        done
+        return "$_promotion_step_status"
+      }}
+    # END RUN STATE
       _supervisor_promote_child() {{
         # A terminal-backed child becomes its own process group in the exec
         # wrapper and then reports that group. Promote the group the child
@@ -945,14 +974,14 @@ def get_engine_script(
             _child_pgid=""
             {{ read -r _child_pgid < "$_supervisor_child_ready_path"; }} 2>/dev/null || true
             if [[ "$_child_pgid" =~ ^[0-9]+$ ]] \\
-              && python3 -c '{PROMOTE_CHILD_SNIPPET}' "$_child_pgid" 2>/dev/null; then
+              && _supervisor_run_promotion_step python3 -c '{PROMOTE_CHILD_SNIPPET}' "$_child_pgid" 2>/dev/null; then
               rm -f "$_supervisor_child_ready_path"
               return 0
             fi
           elif ! kill -0 "$_child_pid" 2>/dev/null; then
             return 1
           fi
-          sleep 0.01
+          _supervisor_run_promotion_step sleep 0.01
           _promotion_attempt=$((_promotion_attempt + 1))
     # BEGIN RUN STATE promotion-deadline-check
           # A press counted during the attempt that used up the budget is still a press.

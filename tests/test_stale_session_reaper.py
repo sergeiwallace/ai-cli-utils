@@ -2458,6 +2458,9 @@ def test_given_ctrl_c_after_the_child_reports_but_before_promotion_starts_when_s
     already held the press, the loop retried for its whole budget, and the supervisor
     reported a promotion failure, or outlived the test's wait as one CI run measured. The
     gap is held open here until the press is in, so the order is fixed rather than raced.
+    The hold sleeps in the background and collects the sleep with `wait`: bash 3.2 can drop
+    a SIGINT that lands while it waits on a foreground command (see the test below), and a
+    press this hold dropped would fail the test for its own harness, not the supervisor.
     """
     pressed = tmp_path / "pressed"
     with _terminal_owned_elsewhere() as slave_name:
@@ -2466,7 +2469,7 @@ def test_given_ctrl_c_after_the_child_reports_but_before_promotion_starts_when_s
             tmp_path,
             supported_session_shell,
             promotion_budget_seconds=10,
-            after_child_spawn=f"        while [ ! -e {shlex.quote(str(pressed))} ]; do sleep 0.01; done",
+            after_child_spawn=f"        while [ ! -e {shlex.quote(str(pressed))} ]; do sleep 0.01 & wait $!; done",
         )
         try:
             _wait_for_child_report(tmp_path, process)
@@ -3302,6 +3305,8 @@ _supervisor_int_count=0
 printf 'harness %s\\n' "$$" >> {shlex.quote(str(trace))}
 _child_pid=$$
 _supervisor_child_ready_path={shlex.quote(str(ready))}
+exec 9<&0
+{_supervisor_function(script, "_supervisor_run_promotion_step")}
 {promote}
 _supervisor_promote_child
 printf '%s\\n' "$?" > {shlex.quote(str(status))}
@@ -3351,7 +3356,8 @@ def test_given_a_promoted_child_that_exits_77_when_the_supervisor_waits_on_a_pty
     status = tmp_path / "status"
     harness = tmp_path / "harness.sh"
     harness.write_text(
-        f"""{_supervisor_function(script, "_supervisor_promote_child")}
+        f"""{_supervisor_function(script, "_supervisor_run_promotion_step")}
+{_supervisor_function(script, "_supervisor_promote_child")}
 {_supervisor_function(script, "_supervisor_wait_for_child")}
 trap ':' INT
 _supervisor_int_count=0
