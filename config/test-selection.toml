@@ -11,6 +11,9 @@ conftest = "tests/conftest.py"
 caller_depth = 3
 reference_roots = ["src", "tests"]
 
+[hooks]
+session_end = ["pytest_sessionfinish", "pytest_unconfigure", "pytest_terminal_summary"]
+
 [local]
 budget_seconds = 600
 workers = 2
