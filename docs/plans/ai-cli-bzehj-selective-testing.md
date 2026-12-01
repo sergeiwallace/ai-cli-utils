@@ -81,6 +81,7 @@ No requirement in the ask is narrowed by this plan.
   - [D-11: A merge-queue candidate is judged on its whole diff, with diagnostics naming each refusal's carrier](#d-11)
   - [D-12: A derived selection for root-conftest name reach and the selection plugin](#d-12)
   - [D-13: Patched-out autouse targets and edits to the root conftest](#d-13)
+  - [D-15: Code only session-end hooks reach](#d-15)
 - [Open Questions](#open-questions)
 - [Task Breakdown](#task-breakdown)
 - [Verification](#verification)
@@ -222,6 +223,7 @@ unmapped paths are covered by the fixture rule in D-2; the rest are seeded as de
 | D-11 merge-queue candidate | (c) the verdict is the ordinary plan of the whole diff; attribution to the queued pull request is diagnostics only | | | Cumulative coverage must include every included predecessor's impact |
 | D-12 conftest reach and the selection plugin | (a) derive a selected set; global and unknown impact fail closed with no way through | | | The maintainer's contract: never run the full suite on pull requests or candidates |
 | D-13 patched-out targets and conftest edits | (a) a replace-only reference counts by name; a conftest edit is planned per changed statement | | | A body change to a patched-out name, or a new conftest helper, does not run under every test |
+| D-15 session-end hook reach | (a) reach by session-end hooks alone selects the tests naming the code | | | Session-end hooks run after every test; the pull request's own run exercises them |
 
 <a id="d-1"></a>
 
@@ -1360,6 +1362,67 @@ the symbol rules select it. The second Con is bounded by the entry-point tests i
 
 ---
 
+<a id="d-15"></a>
+
+#### D-15: Code only session-end hooks reach: ✅ Resolved by Opus driver
+
+**Context.** A change to code that a root-conftest pytest hook reaches fails closed as global
+impact (D-12, D-13). Since no full-suite run is merge proof, such a change can never merge. The
+case that raised this was a process-leak guard: `pytest_sessionfinish` in `tests/conftest.py`
+reaches `find_surviving_pytest_processes`, and a fix to that helper was refused.
+
+Three hooks run only after every test has finished: `pytest_sessionfinish`,
+`pytest_unconfigure` and `pytest_terminal_summary`. Code they reach cannot change how a test
+body runs, whether it is collected, or its outcome. It can still fail the session, and so fail
+the CI job.
+
+##### (a) Session-end reach selects the tests naming it
+
+A conftest unit whose name is listed under `[hooks] session_end` in
+`config/test-selection.toml` is a session-end hook. Reach by a session-end hook alone is no
+longer global. A change that only session-end hooks reach selects the test files naming the
+changed unit, or a conftest unit reaching it, with D-12's `conftest-reach` rule, and D-13's
+`conftest-edit` rule for a change to the hook's own body. Reach by any other hook (configure,
+collection, runtest, fixture or makereport hooks), by an autouse fixture or by import-time code
+stays global.
+
+The evidence is the pull request's own selected run. Every pytest session runs the session-end
+hooks, so each OS lane's selected run executes the changed code once its tests finish. A
+session-end failure fails that lane. The tests naming the code check what it does.
+
+**Pros:**
+
+- A session-lifecycle guard can be fixed and merged on its own tests.
+- The hook list is config, so adding a hook is a reviewed config change.
+
+**Cons:**
+
+- A session-end hook can still set the session's exit status. A change that wrongly cleared a
+  failure would pass its own run; only the tests naming the code check that.
+- A session-end hook that writes state a later session reads, such as a cache file, is not
+  followed across sessions.
+
+##### (b) Move session-lifecycle guards into their own plugin module
+
+Give the module a bounded row, as D-12 does for the selection plugin.
+
+**Cons:**
+
+- The move itself removes a hook from the conftest, and that edit fails closed.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus driver (2026-12-01): (a) code that only the session-end hooks `pytest_sessionfinish`, `pytest_unconfigure` and `pytest_terminal_summary` reach selects the tests naming it, with the pull request's own selected run exercising the hooks; any other hook, an autouse fixture or import-time code stays global
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=driver -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-15; decision-topic=session-end-hook-reach; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a change only root-conftest session-end hooks reach selects the tests naming it with the pull request's own selected run as the exercise while reach by any other hook an autouse fixture or import-time code stays global; applicability=scope:ci; outcome-id=session-end-reach-selected; relation=amends; related-decision-id=AI-CLI-bzehj/D-12; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) keeps every hook that can change a test's run failing closed. (b) cannot pass the planner
+it is meant to satisfy. The Cons are bounded. The shipped session-end hook reports leaked
+processes and reaps them, and it only ever turns a session red. It writes nothing a later
+session reads, and the leak-guard tests name the helpers it calls.
+
+---
+
 ## Open Questions
 
 None. Every decision above is resolved; points for the maintainer's post-build review are in
@@ -1470,6 +1533,10 @@ Static tests over this repository's own tree; no subprocess beyond git.
   run this test only to catch a regression (measured and recorded in the test's failure message).
   The first Windows run took 10.12 s on a shard runner, so a 10-second bound there would fail on
   runner speed rather than on the planner.
+  The bound reads CPU time (the test process plus the git children it waited for), not wall
+  time: on a loaded host the wall time measured the host, failing at 11.05 s while the same
+  version planned in 7.6 to 13.0 s from run to run. On a quiet runner the two agree, because the
+  planner is single-threaded and waits for each git read.
 
 Tests (`tests/test_select_tests_repo_inventory.py`):
 
