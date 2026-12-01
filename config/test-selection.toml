@@ -120,6 +120,12 @@ paths = [".github/workflows/*.yml", ".github/workflows/*.yaml"]
 reason = "reads every workflow file"
 
 [[scanners]]
+name = "merge-queue"
+tests = ["tests/test_mergify_queue_contract.py"]
+paths = [".mergify.yml", ".github/workflows/*.yml"]
+reason = "reads the merge queue config and every workflow's job names"
+
+[[scanners]]
 name = "cli-doc-examples"
 tests = ["tests/test_cli_docs.py"]
 paths = ["README.md", "docs/tools/*.md", "docs/guides/*.md"]

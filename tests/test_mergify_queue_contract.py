@@ -1,0 +1,71 @@
+"""The merge queue merges only on the checks the workflows actually report.
+
+A queue condition naming a check that no job reports never passes, so every queued pull
+request would wait forever. These tests read the real `.mergify.yml` and the real
+workflow files, so renaming a required job, or the queue's label, fails here first.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import yaml
+
+REPO = Path(__file__).resolve().parent.parent
+MERGIFY = REPO / ".mergify.yml"
+WORKFLOWS = REPO / ".github" / "workflows"
+REQUIRED_CHECKS = {"lint", "test", "test-macos", "test-windows"}
+QUEUE_LABEL = "label = merge-queue"
+HOLD_LABEL = "-label = do-not-merge"
+
+
+def _config() -> dict:
+    return yaml.safe_load(MERGIFY.read_text(encoding="utf-8"))
+
+
+def _default_queue() -> dict:
+    return next(rule for rule in _config()["queue_rules"] if rule["name"] == "default")
+
+
+def _reported_check_names() -> set[str]:
+    names: set[str] = set()
+    for workflow in sorted(WORKFLOWS.glob("*.yml")):
+        jobs = yaml.safe_load(workflow.read_text(encoding="utf-8")).get("jobs", {})
+        for job_id, job in jobs.items():
+            names.add(job.get("name", job_id) if isinstance(job, dict) else job_id)
+    return names
+
+
+def test_given_the_default_queue_when_its_merge_conditions_are_read_then_they_are_the_four_required_checks() -> None:
+    conditions = _default_queue()["merge_conditions"]
+
+    assert {condition.removeprefix("check-success = ") for condition in conditions} == REQUIRED_CHECKS
+    assert all(condition.startswith("check-success = ") for condition in conditions)
+
+
+def test_given_the_workflows_when_their_jobs_are_read_then_every_required_check_is_reported_by_a_job() -> None:
+    assert REQUIRED_CHECKS.issubset(_reported_check_names())
+
+
+def test_given_the_queue_and_its_label_rule_when_read_then_both_require_the_queue_label_and_refuse_the_hold_label() -> (
+    None
+):
+    queue = _default_queue()["queue_conditions"]
+    labelled = next(
+        rule
+        for rule in _config()["pull_request_rules"]
+        if rule.get("actions", {}).get("queue", {}).get("name") == "default"
+    )
+
+    for conditions in (queue, labelled["conditions"]):
+        assert QUEUE_LABEL in conditions
+        assert HOLD_LABEL in conditions
+        assert "base = main" in conditions
+    assert "disabled" not in labelled
+
+
+def test_given_the_queue_settings_when_read_then_it_squashes_and_never_checks_in_place() -> None:
+    queue = _default_queue()
+
+    assert queue["merge_method"] == "squash"
+    assert _config()["merge_queue"]["max_parallel_checks"] != 1
