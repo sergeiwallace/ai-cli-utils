@@ -1000,7 +1000,12 @@ Options and defaults: [`ai cdp start`](../reference/cli.md#ai-cdp-start) and
 [cdp]
 # binary_path = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 # port = 9222
+# wm_class = "cdp-chrome"
 ```
+
+On Linux, `wm_class` sets the browser window class and Wayland app ID. It defaults to
+`cdp-chrome`. Match it to your desktop launcher's `StartupWMClass` to group the window
+under that launcher in the dock.
 
 Browser binary auto-detected in this order: `binary_path` config key → well-known
 macOS/Linux/Windows paths → `shutil.which` across common executable names. Within the
