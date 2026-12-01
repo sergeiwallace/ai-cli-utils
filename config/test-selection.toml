@@ -41,6 +41,12 @@ paths = ["tests/conftest.py"]
 reason = "the root conftest's fixtures and autouse hooks run for every test"
 
 [[full_triggers]]
+name = "selection-plugin"
+paths = ["pytest_select_plan.py"]
+tests = ["tests/test_pytest_select_plan.py"]
+reason = "loaded only by -p pytest_select_plan, it chooses which test files are collected and changes no test body; its own tests drive it through pytest with real plans (D-12)"
+
+[[full_triggers]]
 name = "pytest-plugins"
 paths = ["pytest_*.py"]
 reason = "a root pytest plugin runs for every test"

@@ -1185,7 +1185,8 @@ test, so it fails closed as `global-impact` too.
 Unknown impact fails closed, naming the conftest line: a star import from the module, a computed
 `getattr`/`setattr` name on it, the module object passed on whole (`vars(module)`, an argument),
 a computed `getfixturevalue`, `exec`, `eval` or a computed `import_module` anywhere in the
-conftest, or a changed module that does not parse.
+conftest, a nested `conftest.py` naming a reaching fixture or helper (only the root conftest is
+followed), or a changed module that does not parse.
 
 The selection plugin. `pytest_select_plan.py` moves out of the global `pytest-plugins` row into
 a bounded row naming `tests/test_pytest_select_plan.py`; its other rules (name convention, path

@@ -842,6 +842,279 @@ class Index:
         return self.source_importers
 
 
+ATTRIBUTE_BUILTINS = {"setattr", "getattr", "delattr", "hasattr"}
+ATTRIBUTE_METHODS = {"setattr", "delattr", "object"}
+DYNAMIC_BUILTINS = {"exec", "eval", "compile", "__import__"}
+UNIT_KINDS = {"hook": "a pytest hook", "autouse": "an autouse fixture", "fixture": "a fixture", "helper": "a helper"}
+
+
+@dataclass
+class Unit:
+    """One top-level function or class of the root conftest, as the reach rule sees it."""
+
+    name: str
+    kind: str
+    fixture: str = ""
+    refs: dict[tuple[str, str], int] = field(default_factory=dict)
+    words: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass
+class ConftestGraph:
+    """D-12: what each part of the root conftest names, and what the conftest imports when it loads.
+
+    ``module`` is the conftest's import-time code: every top-level statement but a function or
+    class body, with the decorators, defaults and annotations of those. ``unknown`` maps a module
+    path, or ``*`` for any module, to the first construct the analysis cannot follow.
+    """
+
+    units: dict[str, Unit] = field(default_factory=dict)
+    module: Unit = field(default_factory=lambda: Unit("import-time code", "module"))
+    unknown: dict[str, tuple[int, str]] = field(default_factory=dict)
+    exported: dict[tuple[str, str], set[str]] = field(default_factory=dict)
+    seeds: set[str] = field(default_factory=set)
+    used: set[str] = field(default_factory=set)
+
+    def reach(self, targets: set[tuple[str, str]]) -> dict[str, tuple[int, str, str]]:
+        """Each unit reaching a target, or ``module`` for import-time code: the line, the name it reaches and how."""
+        found: dict[str, tuple[int, str, str]] = {}
+        parts = [*self.units.values(), self.module]
+        for unit in parts:
+            for target in sorted(targets & unit.refs.keys(), key=lambda t: unit.refs[t]):
+                found.setdefault(unit.name, (unit.refs[target], target[1], target[1]))
+        words = {alias: (target[1], alias) for target in targets for alias in self.exported.get(target, ())}
+        grew = True
+        while grew:
+            grew = False
+            for name, (_line, origin, _via) in list(found.items()):
+                unit = self.units.get(name)
+                if unit is not None:
+                    words.setdefault(unit.name, (origin, unit.name))
+                    if unit.fixture:
+                        words.setdefault(unit.fixture, (origin, unit.name))
+            for unit in parts:
+                if unit.name in found:
+                    continue
+                hits = sorted((unit.words[word], word) for word in unit.words.keys() & words.keys())
+                if hits:
+                    line, word = hits[0]
+                    found[unit.name] = (line, words[word][0], words[word][1])
+                    grew = True
+        return found
+
+    def kind(self, name: str) -> str:
+        return self.units[name].kind if name in self.units else "module"
+
+    def names_in(self, path: str) -> set[str]:
+        return {name for unit in [*self.units.values(), self.module] for p, name in unit.refs if p == path}
+
+
+def dotted_name(node: ast.AST) -> str | None:
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    return ".".join([node.id, *reversed(parts)])
+
+
+def fixture_kind(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, str]:
+    """``(kind, fixture name)`` of a conftest function: a hook, an autouse fixture, a fixture or a helper."""
+    if node.name.startswith("pytest_"):
+        return "hook", ""
+    for decorator in node.decorator_list:
+        call = decorator if isinstance(decorator, ast.Call) else None
+        name = dotted_name(call.func if call is not None else decorator) or ""
+        if name.endswith("hookimpl"):
+            return "hook", ""
+        if name.split(".")[-1] != "fixture":
+            continue
+        fixture, autouse = node.name, False
+        for keyword in call.keywords if call is not None else []:
+            if keyword.arg == "autouse":
+                autouse = not (isinstance(keyword.value, ast.Constant) and keyword.value.value is False)
+            elif keyword.arg == "name" and isinstance(keyword.value, ast.Constant):
+                fixture = str(keyword.value.value)
+        return ("autouse" if autouse else "fixture"), fixture
+    return "helper", ""
+
+
+def import_time_parts(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+    arguments = node.args
+    every = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]
+    every += [arg for arg in (arguments.vararg, arguments.kwarg) if arg is not None]
+    parts: list[ast.AST] = [*node.decorator_list, *arguments.defaults]
+    parts += [value for value in arguments.kw_defaults if value is not None]
+    parts += [arg.annotation for arg in every if arg.annotation is not None]
+    return parts + ([node.returns] if node.returns is not None else [])
+
+
+def top_level_imports(body: list[ast.stmt]) -> list[ast.Import | ast.ImportFrom]:
+    """The imports a module runs when it loads: outside any function or class, and not under ``TYPE_CHECKING``."""
+    found: list[ast.Import | ast.ImportFrom] = []
+    for node in body:
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            found.append(node)
+        elif isinstance(node, ast.If):
+            found += top_level_imports(node.orelse if is_type_checking(node.test) else node.body + node.orelse)
+        elif isinstance(node, ast.Try | ast.TryStar):
+            for block in (node.body, node.orelse, node.finalbody, *(h.body for h in node.handlers)):
+                found += top_level_imports(block)
+        elif isinstance(node, ast.With | ast.AsyncWith):
+            found += top_level_imports(node.body)
+    return found
+
+
+class ConftestScanner:
+    """Builds a :class:`ConftestGraph` from the root conftest's syntax tree."""
+
+    def __init__(self, module: ast.Module, known: dict[str, str], package: str) -> None:
+        self.known = known
+        self.package = package
+        self.graph = ConftestGraph()
+        self.aliases: dict[str, str] = {}
+        self.roots: set[str] = set()
+        for node in ast.walk(module):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.asname:
+                        self.aliases[alias.asname] = alias.name
+                    else:
+                        self.roots.add(alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom):
+                base = self.import_base(node)
+                for alias in node.names:
+                    if alias.name == "*":
+                        if base in known:
+                            self.unknown(known[base], node.lineno, "a star import")
+                    else:
+                        self.aliases[alias.asname or alias.name] = f"{base}.{alias.name}" if base else alias.name
+        for node in top_level_imports(module.body):
+            for target in imported_modules(node, package, known):
+                self.graph.seeds.add(known[target])
+            if isinstance(node, ast.ImportFrom):
+                base = self.import_base(node)
+                for alias in node.names:
+                    resolved = self.resolve(f"{base}.{alias.name}") if base and alias.name != "*" else None
+                    if resolved is not None and resolved[1] is not None:
+                        self.graph.exported.setdefault(resolved, set()).add(alias.asname or alias.name)
+        for node in module.body:
+            self.statement(node)
+
+    def import_base(self, node: ast.ImportFrom) -> str:
+        if not node.level:
+            return node.module or ""
+        parts = self.package.split(".") if self.package else []
+        keep = len(parts) - (node.level - 1)
+        return ".".join([*parts[: max(keep, 0)], *([node.module] if node.module else [])])
+
+    def unknown(self, path: str, line: int, construct: str) -> None:
+        self.graph.unknown.setdefault(path, (line, construct))
+
+    def resolve(self, dotted: str, absolute: bool = False) -> tuple[str, str | None] | None:
+        """The module path and the name in it that a reference reaches; the name is None for the module itself.
+
+        ``absolute`` is for a dotted string such as a ``patch`` target, which names a module path
+        and never a local alias.
+        """
+        parts = dotted.split(".")
+        if not absolute and parts[0] in self.aliases:
+            parts = [*self.aliases[parts[0]].split("."), *parts[1:]]
+        elif not absolute and parts[0] not in self.roots:
+            return None
+        module = resolve_dotted(".".join(parts), self.known)
+        if module is None:
+            return None
+        depth = len(module.split("."))
+        path = self.known[module]
+        self.graph.used.add(path)
+        return path, parts[depth] if len(parts) > depth else None
+
+    def statement(self, node: ast.stmt) -> None:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            kind, fixture = fixture_kind(node)
+            unit = self.graph.units.setdefault(node.name, Unit(node.name, kind, fixture))
+            self.scan(import_time_parts(node), self.graph.module)
+            every = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
+            for arg in every:
+                unit.words.setdefault(arg.arg, arg.lineno)
+            self.scan(node.body, unit)
+        elif isinstance(node, ast.ClassDef):
+            unit = self.graph.units.setdefault(node.name, Unit(node.name, "helper"))
+            self.scan([*node.decorator_list, *node.bases, *node.keywords], self.graph.module)
+            for inner in node.body:
+                if isinstance(inner, ast.FunctionDef | ast.AsyncFunctionDef):
+                    self.scan(import_time_parts(inner), self.graph.module)
+                    self.scan(inner.body, unit)
+                else:
+                    self.scan([inner], self.graph.module)
+        elif not isinstance(node, ast.Import | ast.ImportFrom):
+            self.scan([node], self.graph.module)
+
+    def scan(self, roots: list[ast.AST], unit: Unit) -> None:
+        nodes = [inner for root in roots for inner in ast.walk(root)]
+        allowed: set[int] = set()
+        for node in nodes:
+            if isinstance(node, ast.Attribute):
+                allowed.add(id(node.value))
+            elif isinstance(node, ast.Call) and self.attribute_call(node) and node.args:
+                allowed.add(id(node.args[0]))
+        for node in nodes:
+            line = getattr(node, "lineno", 0)
+            if isinstance(node, ast.Call):
+                self.call(node, line, unit)
+            elif isinstance(node, ast.Attribute | ast.Name) and isinstance(node.ctx, ast.Load):
+                if isinstance(node, ast.Name):
+                    unit.words.setdefault(node.id, line)
+                dotted = dotted_name(node)
+                resolved = self.resolve(dotted) if dotted is not None else None
+                if resolved is None:
+                    continue
+                path, name = resolved
+                if name == "__dict__":
+                    self.unknown(path, line, "the module object passed on whole")
+                elif name is not None:
+                    unit.refs.setdefault((path, name), line)
+                elif id(node) not in allowed:
+                    self.unknown(path, line, "the module object passed on whole")
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if node.value.isidentifier():
+                    unit.words.setdefault(node.value, line)
+                elif DOTTED.match(node.value):
+                    resolved = self.resolve(node.value, absolute=True)
+                    if resolved is not None and resolved[1] is not None:
+                        unit.refs.setdefault((resolved[0], resolved[1]), line)
+
+    @staticmethod
+    def attribute_call(node: ast.Call) -> bool:
+        func = node.func
+        if isinstance(func, ast.Name):
+            return func.id in ATTRIBUTE_BUILTINS
+        return isinstance(func, ast.Attribute) and func.attr in ATTRIBUTE_METHODS
+
+    def call(self, node: ast.Call, line: int, unit: Unit) -> None:
+        func = node.func
+        name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+        constant = bool(node.args) and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)
+        if isinstance(func, ast.Name) and name in DYNAMIC_BUILTINS:
+            self.unknown("*", line, f"{name}()")
+        elif name == "import_module":
+            module = resolve_dotted(str(node.args[0].value), self.known) if constant else None
+            self.unknown(self.known[module] if module else "*", line, "a dynamic import")
+        elif name == "getfixturevalue" and not constant:
+            self.unknown("*", line, "a computed fixture name")
+        elif self.attribute_call(node) and node.args:
+            dotted = dotted_name(node.args[0])
+            resolved = self.resolve(dotted) if dotted is not None else None
+            if resolved is None or resolved[1] is not None:
+                return
+            if len(node.args) > 1 and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str):
+                unit.refs.setdefault((resolved[0], node.args[1].value), line)
+            else:
+                self.unknown(resolved[0], line, "a computed attribute name")
+
+
 class Planner:
     def __init__(self, repo: Path, config: Config, head: Tree, base: Tree | None) -> None:
         self.repo = repo
@@ -851,7 +1124,8 @@ class Planner:
         self._base_index: Index | None = None
         self.failures: list[dict[str, str]] = []
         self._statements: dict[tuple[str, str], list[Statement] | None] = {}
-        self._conftest_uses: dict[str, dict[str, int]] | None = None
+        self._conftest_graph: ConftestGraph | None = None
+        self._conftest_imports: set[str] | None = None
         self._hub_references: dict[str, dict[str, Site]] = {}
         self._moved: dict[str, set[str]] = {}
         self._annotation_profiles: dict[str, tuple[set[str], set[str]]] = {}
@@ -1237,65 +1511,138 @@ class Planner:
                         found += self.definition_reasons(hub, stmt, f"{detail}, inside {stmt.label}", among, True)
         return [Reason("nearest-importer", path, r.evidence, r.detail, r.test) for r in found]
 
-    def conftest_uses(self) -> dict[str, dict[str, int]]:
-        """Module path -> the names the root conftest imports or patches from it -> the conftest line."""
-        if self._conftest_uses is not None:
-            return self._conftest_uses
-        uses: dict[str, dict[str, int]] = {}
+    def conftest_graph(self) -> ConftestGraph | None:
         conftest = self.config.conftest
-        module = parse(self.head.tree.text(conftest) or "") if conftest else None
-        known = self.head.known
-        aliases: dict[str, str] = {}
+        if self._conftest_graph is None and conftest:
+            module = parse(self.head.tree.text(conftest) or "")
+            if module is not None:
+                scanner = ConftestScanner(module, self.head.known, self.head.package_of(conftest))
+                self._conftest_graph = scanner.graph
+        return self._conftest_graph
 
-        def record(dotted: str, line: int) -> None:
-            parts = dotted.split(".")
-            if parts[0] in aliases:
-                parts = [*aliases[parts[0]].split("."), *parts[1:]]
-            target = resolve_dotted(".".join(parts), known)
-            if target is not None and len(parts) > len(target.split(".")):
-                uses.setdefault(known[target], {}).setdefault(parts[len(target.split("."))], line)
+    def conftest_imports(self, graph: ConftestGraph) -> set[str]:
+        """Every module loading the root conftest imports: its own top-level imports, theirs, and their packages."""
+        if self._conftest_imports is None:
+            seen: set[str] = set()
+            frontier = sorted(graph.seeds)
+            while frontier:
+                path = frontier.pop()
+                if path in seen:
+                    continue
+                seen.add(path)
+                for name in self.own_names(self.head, path):
+                    parts = name.split(".")
+                    frontier += [
+                        self.head.known[p]
+                        for p in (".".join(parts[:end]) for end in range(1, len(parts)))
+                        if p in self.head.known
+                    ]
+                module = parse(self.head.tree.text(path) or "")
+                for node in top_level_imports(module.body) if module is not None else []:
+                    for target in imported_modules(node, self.head.package_of(path), self.head.known):
+                        frontier.append(self.head.known[target])
+            self._conftest_imports = seen
+        return self._conftest_imports
 
-        for node in ast.walk(module) if module is not None else []:
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.asname and alias.name in known:
-                        aliases[alias.asname] = alias.name
-            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                for alias in node.names:
-                    sub = f"{node.module}.{alias.name}"
-                    if sub in known:
-                        aliases[alias.asname or alias.name] = sub
-                    elif node.module in known:
-                        uses.setdefault(known[node.module], {}).setdefault(alias.name, node.lineno)
-        for node in ast.walk(module) if module is not None else []:
-            if isinstance(node, ast.Attribute):
-                chain = []
-                current: ast.expr = node
-                while isinstance(current, ast.Attribute):
-                    chain.append(current.attr)
-                    current = current.value
-                if isinstance(current, ast.Name):
-                    record(".".join([current.id, *reversed(chain)]), node.lineno)
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and DOTTED.match(node.value):
-                record(node.value, node.lineno)
-        self._conftest_uses = uses
-        return uses
+    def fail_unknown(self, path: str, message: str) -> None:
+        self.failures.append({"path": path, "message": message})
 
-    def conftest_trigger(self, path: str, status: str) -> Reason | None:
-        """D-4: a change to a name the root conftest imports or patches reaches every test (D-10)."""
-        used = self.conftest_uses().get(path) if status == "M" else None
-        if not used:
-            return None
-        for stmt, low, high in self.changed_statements(path) or []:
-            for name in stmt.names:
-                if name in used:
-                    return Reason(
-                        "global-impact",
+    def conftest_reach(self, path: str, status: str) -> tuple[Reason | None, list[Reason]]:
+        """D-12: the tests reaching a change through the root conftest, or a global-impact reason when every test does."""
+        graph = self.conftest_graph() if status == "M" else None
+        if graph is None:
+            return None, []
+        loaded = path in self.conftest_imports(graph)
+        if not loaded and path not in graph.used:
+            return None, []
+        conftest = self.config.conftest
+        changed = self.changed_statements(path)
+        if changed is None:
+            self.fail_unknown(path, f"{path}: unknown impact: it does not parse on one side, and {conftest} uses it.")
+            return None, []
+        names: dict[str, str] = {}
+        for stmt, low, high in changed:
+            if stmt.kind == "other" and loaded:
+                detail = f"module-level statement changed at line {stmt.start}, which runs when {conftest} loads"
+                return Reason("global-impact", path, f"{path}:{stmt.start}", detail), []
+            bound = list(stmt.names)
+            if stmt.kind == "import":
+                bound = [name for name in bound if name in self.moved_bindings(path)]
+            elif stmt.kind == "other":
+                bound = sorted(graph.names_in(path))
+            for name in bound:
+                names.setdefault(name, span(low, high))
+        found = graph.reach({(path, name) for name in names})
+        for unit, (line, origin, _via) in sorted(found.items(), key=lambda item: item[1][0]):
+            kind = graph.kind(unit)
+            if kind in ("hook", "autouse", "module"):
+                what = "import-time code" if kind == "module" else f"{unit}, {UNIT_KINDS[kind]},"
+                detail = f"{conftest} {what} reaches {origin}, changed ({names[origin]})"
+                return Reason("global-impact", path, f"{conftest}:{line}", detail), []
+        unknown = graph.unknown.get(path) or graph.unknown.get("*")
+        if unknown is not None and names:
+            line, construct = unknown
+            self.fail_unknown(
+                path,
+                f"{path}: unknown impact: {conftest}:{line} reaches this module through {construct}, which the "
+                "planner cannot follow. Name the attribute in the conftest, or keep the change out of what it reaches.",
+            )
+            return None, []
+        return None, self.reach_reasons(path, graph, found, names)
+
+    def reach_reasons(
+        self, path: str, graph: ConftestGraph, found: dict[str, tuple[int, str, str]], names: dict[str, str]
+    ) -> list[Reason]:
+        """The test files naming a conftest fixture or helper that reaches the change, directly or through a test helper."""
+        conftest = self.config.conftest
+        words: dict[str, tuple[str, str]] = {}
+        for name, (_line, origin, _via) in sorted(found.items()):
+            unit = graph.units[name]
+            for word in sorted({unit.name, unit.fixture} - {""}):
+                words.setdefault(word, (unit.name, origin))
+        for (target, name), aliases in sorted(graph.exported.items()):
+            if target == path and name in names:
+                for alias in sorted(aliases):
+                    words.setdefault(alias, (alias, name))
+        if not words:
+            return []
+        for other in self.head.tree.paths:
+            if PurePosixPath(other).name == "conftest.py" and other != conftest:
+                hits = sorted(set(IDENTIFIER.findall(self.head.tree.text(other) or "")) & words.keys())
+                if hits:
+                    self.fail_unknown(
                         path,
-                        f"{self.config.conftest}:{used[name]}",
-                        f"{self.config.conftest} uses {name}, changed ({span(low, high)})",
+                        f"{path}: unknown impact: {other} names {hits[0]}, which reaches this change through "
+                        f"{conftest}, and the planner follows only the root conftest.",
                     )
-        return None
+                    return []
+        found_reasons: list[Reason] = []
+        index = self.head.words()
+        for word, (unit, origin) in sorted(words.items()):
+            detail = f"{conftest} {unit} reaches {origin}, changed ({names[origin]}); the test names {word}"
+            for test, line in sorted(index.get(word, {}).items()):
+                found_reasons.append(Reason("conftest-reach", path, f"{test}:{line}", detail, test))
+        helpers = {
+            helper
+            for helper in self.head.helpers
+            if set(IDENTIFIER.findall(self.head.tree.text(helper) or "")) & words.keys()
+        }
+        frontier = sorted(helpers)
+        while frontier:
+            helper = frontier.pop()
+            for name in self.own_names(self.head, helper):
+                for importer, _site in self.head.helper_edges.get(name, []):
+                    if importer not in helpers:
+                        helpers.add(importer)
+                        frontier.append(importer)
+        origins = ", ".join(sorted({origin for _unit, origin in words.values()}))
+        for helper in sorted(helpers):
+            detail = f"{conftest} reaches {origins}, changed; through the test helper {helper}"
+            for name in self.own_names(self.head, helper):
+                for site in self.head.imports.get(name, []):
+                    evidence, _ = self.site(self.head, site)
+                    found_reasons.append(Reason("conftest-reach", path, evidence, detail, site[0]))
+        return found_reasons
 
     def literal_reasons(self, index: Index, path: str, convention: bool = True) -> list[Reason]:
         found = []
@@ -1846,8 +2193,9 @@ def build_plan(
         ahead = own is not None and path not in own
         found = planner.full_trigger(path, status, all_tracked)
         row, trigger = found if found is not None else (None, None)
+        derived: list[Reason] = []
         if trigger is None and not all_tracked:
-            trigger = planner.conftest_trigger(path, status)
+            trigger, derived = planner.conftest_reach(path, status)
         if trigger is not None and (row is None or not row.tests) and ahead:
             plan["changed"].append(
                 {
@@ -1868,7 +2216,7 @@ def build_plan(
             if own is not None:
                 plan["changed"][-1]["ahead_only"] = False
             continue
-        reasons = planner.reasons(path, status, all_tracked)
+        reasons = derived + planner.reasons(path, status, all_tracked)
         if row is not None and trigger is not None:
             reasons = planner.bounded_reasons(row, trigger) + reasons
         fallback = planner.lint_only(path, status) if not reasons else None
