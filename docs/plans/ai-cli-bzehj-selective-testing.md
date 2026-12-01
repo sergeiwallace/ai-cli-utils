@@ -81,6 +81,7 @@ No requirement in the ask is narrowed by this plan.
   - [D-11: A merge-queue candidate is judged on its whole diff, with diagnostics naming each refusal's carrier](#d-11)
   - [D-12: A derived selection for root-conftest name reach and the selection plugin](#d-12)
   - [D-13: Patched-out autouse targets and edits to the root conftest](#d-13)
+  - [D-14: A uv.lock diff walked to its importers, and pyproject.toml planned per table](#d-14)
 - [Open Questions](#open-questions)
 - [Task Breakdown](#task-breakdown)
 - [Verification](#verification)
@@ -222,6 +223,7 @@ unmapped paths are covered by the fixture rule in D-2; the rest are seeded as de
 | D-11 merge-queue candidate | (c) the verdict is the ordinary plan of the whole diff; attribution to the queued pull request is diagnostics only | | | Cumulative coverage must include every included predecessor's impact |
 | D-12 conftest reach and the selection plugin | (a) derive a selected set; global and unknown impact fail closed with no way through | | | The maintainer's contract: never run the full suite on pull requests or candidates |
 | D-13 patched-out targets and conftest edits | (a) a replace-only reference counts by name; a conftest edit is planned per changed statement | | | A body change to a patched-out name, or a new conftest helper, does not run under every test |
+| D-14 uv.lock and pyproject.toml | (a) each changed package walked to its importers; pyproject.toml per table | | | Most lock and pyproject changes move one package or one table |
 
 <a id="d-1"></a>
 
@@ -1357,6 +1359,84 @@ cannot bound still refuses. The first Con is the cost of reading `patch` as repl
 that calls the real body before the autouse fixture is active names the body or its caller, so
 the symbol rules select it. The second Con is bounded by the entry-point tests in
 `tests/test_select_tests_conftest_edits.py`, one per fail-closed kind.
+
+---
+
+<a id="d-14"></a>
+
+#### D-14: A uv.lock diff walked to its importers, and pyproject.toml planned per table: ✅ Resolved by Opus chief
+
+**Context.** After D-12 and D-13, `uv.lock` and `pyproject.toml` were still whole-file global
+rows. A modified one made every pull request touching it fail closed, though most lock changes
+move one package and most `pyproject.toml` changes touch one table. An added or deleted file,
+and `.python-version`, stay global.
+
+##### (a) Plan each file from what its diff changes
+
+`uv.lock`, named under `[lock] path`. Both sides are parsed with `tomllib`. A package is
+changed when its `[[package]]` entry differs, or when it is added or removed:
+
+- The project's own entry (an `editable` or `virtual` source) selects nothing. Its changes
+  mirror `pyproject.toml`, which is planned on its own.
+- Any change outside `[[package]]` except `revision` (`requires-python`,
+  `resolution-markers`, `manifest`) is global.
+- A package in the test runner's closure is global: the `[lock] runner` packages and every
+  package they depend on, on either side.
+- A package imported by the root conftest or by a root pytest plugin is global.
+- Otherwise the package and every package that depends on it, on either side, are walked
+  to their import names: `[[import_names]]` rows, else the package name lower-cased with `-`
+  as `_`. A test importing one is selected. A source module importing one selects what a change
+  to that module selects (D-2; for a symbol hub, the names its import binds, as in D-4's
+  nearest-importer rule). Each selection carries the rule `locked-package` and the chain, for
+  example `pygments 2.19 -> 2.20 <- rich`.
+- A package nothing imports is unknown impact: the plan fails naming it and the
+  `[[import_names]]` row that would map it.
+
+`pyproject.toml`, named under `[pyproject] path`. Both sides are flattened to dotted keys,
+and each changed key goes to the longest `[[pyproject_tables]]` row, or a
+`[[lint_only_tables]]` row, whose table prefixes it:
+
+- `global` (the build system, the console scripts, the package build, pytest's options) is
+  global.
+- `markers` (`tool.pytest.ini_options.markers`) selects the tests naming each marker added,
+  removed or redescribed.
+- Every other row, and a lint-only table, selects only the tests that read the file (its
+  path-literal, scanner and map rows). A dependency table's installed effect is in `uv.lock`,
+  which CI syncs with `--locked`, so a table changed without its lock fails that step.
+- A key no row covers is unknown impact, naming the table.
+
+The planner assumes:
+
+- A package's import names are its `[[import_names]]` modules, or its normalised name. A
+  package whose modules are named otherwise and that no row declares is reported unknown, not
+  missed.
+- Importing a package outside the runner closure and the conftest affects only the code that
+  imports it.
+
+**Pros:**
+
+- A one-package bump or a version or marker edit selects a bounded set.
+- The runner closure, the conftest's imports and pytest's options still fail closed.
+
+**Cons:**
+
+- The `[[import_names]]` table needs a row for every package whose module name differs.
+- A package used only through a plugin entry point that nothing imports is reported unknown.
+
+##### (b) Keep both files global
+
+**Cons:**
+
+- Every dependency bump blocks its pull request.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus chief (2026-12-01): (a) a modified uv.lock selects the tests reaching each changed package through its importers, and a modified pyproject.toml is planned per table; the runner closure, the conftest's imports, pytest's options, the build and unmapped packages or tables fail closed
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-14; decision-topic=lock-and-pyproject-derivation; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a modified uv.lock selects the tests importing each changed package or a package depending on it while the test-runner closure conftest imports and unmapped packages fail closed and a modified pyproject.toml is planned per table with pytest options and the build global; applicability=scope:ci; outcome-id=lock-and-pyproject-per-change; relation=amends; related-decision-id=AI-CLI-bzehj/D-10; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) keeps every unbounded case failing closed. The first Con is bounded by the unknown-impact
+failure, which names the row to add. The second is the same failure working as intended.
 
 ---
 
