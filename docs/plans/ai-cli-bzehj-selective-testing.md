@@ -77,6 +77,7 @@ No requirement in the ask is narrowed by this plan.
   - [D-7: Required check names](#d-7)
   - [D-8: Coverage upload](#d-8)
   - [D-9: Shard count](#d-9)
+  - [D-10: No full suite on a pull request](#d-10)
 - [Open Questions](#open-questions)
 - [Task Breakdown](#task-breakdown)
 - [Verification](#verification)
@@ -214,6 +215,7 @@ unmapped paths are covered by the fixture rule in D-2; the rest are seeded as de
 | D-7 required checks | (a) always-running aggregators with a tested verdict | | | A skipped required check passes |
 | D-8 coverage | (a) full runs only | | | A partial figure reads as a drop |
 | D-9 shard count | (a) file count, capped at today's | | | Worst case is today's layout |
+| D-10 full triggers on a PR | (a) bounded rows select their tests; global rows fail closed | | | The maintainer forbids an automatic full run on a PR |
 
 <a id="d-1"></a>
 
@@ -313,11 +315,11 @@ Every rule is static and one hop. A changed path `p` adds test files by:
 
 Two declared tables complete the picture:
 
-- `full_triggers`: a path that changes how every test runs, so the plan is full mode with
-  that path as the reason: `tests/conftest.py`, `pytest_*.py`, `uv.lock`, `.python-version`,
-  the three CI workflows, the selector and its config. `pyproject.toml` is full only when the
-  diff touches a table other than `[tool.ruff*]`, `[tool.pyright]` or `[project.urls]`
-  (compared with `tomllib` on both sides); lint covers those three.
+- `full_triggers`: a path that changes how every test runs: `tests/conftest.py`,
+  `pytest_*.py`, `uv.lock`, `.python-version`, the three CI workflows, the selector and its
+  config. `pyproject.toml` counts only when the diff touches a table other than `[tool.ruff*]`,
+  `[tool.pyright]` or `[project.urls]` (compared with `tomllib` on both sides); lint covers
+  those three. On a pull request, D-10 decides what such a path does.
 - `no_test`: globs with a stated reason that select nothing, such as `docs/**`,
   `changelog.d/*`, `.beads/**`, `assets/**`, `*.md` outside the paths a test reads. A
   `no_test` path that another rule maps still selects those tests: the rules run first, and
@@ -934,6 +936,95 @@ The proxy Con is mitigated by the cap, which bounds the worst case to today's wa
 the existing `--durations=15` output, which T-09 reads to retune `files_per_shard` from
 measurement. The node-id hash spreads one slow file's tests across shards.
 
+---
+
+<a id="d-10"></a>
+
+#### D-10: No full suite on a pull request: ✅ Resolved by Opus driver
+
+**Context.** The maintainer ruled (2026-12-01) that a pull request or merge-queue candidate never
+runs the whole suite automatically, and that a partial or unverified run is never reported green.
+Before this decision, a `[[full_triggers]]` path turned a pull request plan into `full`. Merge-queue
+candidates run on `pull_request` events too, so the candidate also ran everything. Push,
+schedule and dispatch runs (D-6) are diagnostic work on `main` and stay full.
+
+The six rows split into two kinds:
+
+- The selector rows (`scripts/select_tests.py`, `config/test-selection.toml`) and the CI
+  workflow rows change how tests are chosen or launched. They do not change what a test body
+  does. A bounded set of tests can observe them: the planner's tests, the CI selection
+  contract, the whole-tree plan in `tests/test_select_tests_repo_inventory.py`, and the CI
+  workflow contract tests. The pull request's own CI run also exercises the edited workflow.
+- The root conftest, a root pytest plugin, `uv.lock`, `.python-version` and the non-lint tables
+  of `pyproject.toml` run under every test. Their impact is known, and it is global.
+
+##### (a) Bounded rows select their tests; global rows fail closed with a resolution route
+
+A `[[full_triggers]]` row may name `tests`, in the `[[scanners]]` glob form. On a pull request,
+a path in such a row selects those tests with the rule `bounded-trigger`, plus whatever its own
+evidence selects. A row whose `tests` match no test file fails the plan, naming the row. A path
+in a row without `tests` fails the plan closed. So does a change to a name the root conftest
+uses (D-4). The plan records the path under `global_impact`, and its message names the route:
+
+1. Split the global-impact change into its own pull request.
+2. Run the full suite on that branch by hand with `workflow_dispatch`
+   (`gh workflow run ci.yml -r <branch>`, then the same for `ci-macos.yml` and
+   `ci-windows.yml`).
+3. A maintainer merges it once all three dispatched runs are green on the pull request's head
+   commit.
+
+No size threshold rejects a selection. A large valid selection is sharded like any other (D-9).
+
+**Pros:**
+
+- Meets the ruling. No pull request or candidate runs the whole suite automatically.
+- A red or skipped run never passes. A global-impact plan has zero shards and a failed plan,
+  so every required check stays red (D-7).
+- Selector and workflow edits run their contract tests instead of 334 files. A CI workflow
+  was in 8 of the 22 full-trigger commits in the baseline.
+
+**Cons:**
+
+- A global-impact pull request needs a maintainer to dispatch the runs and to merge it outside
+  the merge queue, since its required checks are red.
+- The dispatched run tests the branch head, not the merge with a newer `main`.
+
+##### (b) Accept a green dispatched full run of the same head automatically
+
+The plan job would query the Actions API for a successful `workflow_dispatch` run of each
+workflow on the pull request's head commit, and accept the global-impact path when all three
+are found.
+
+**Pros:**
+
+- Keeps global-impact pull requests in the merge queue.
+
+**Cons:**
+
+- The plan job tests the merge commit, and the candidate tests another commit, so the head the
+  evidence covers has to be derived on each event. That is unverified against the queue's
+  candidate refs.
+- Adds a network read and a token scope to a job that is standard library only today.
+
+##### (c) Keep running the full suite for global rows
+
+**Cons:**
+
+- The automatic full run on a pull request that the ruling forbids.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus driver (2026-12-01): (a) bounded rows select their declared tests; global rows fail the pull request plan closed and name the hand-dispatched route
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=engineer -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-10; decision-topic=full-triggers-on-pull-requests; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a pull request plan never runs the full suite and a global-impact path fails it closed naming a hand-dispatched full run; applicability=scope:ci; outcome-id=bounded-or-fail-closed; relation=amends; related-decision-id=AI-CLI-bzehj/D-2; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) is the only option that meets the ruling and is sound today. The first Con is mitigated by
+the route's first step: splitting the change keeps the wait to the global-impact path alone, and
+in the baseline the conftest was in 12 of 150 commits, `pyproject.toml` in 10, a root plugin in
+3 and `uv.lock` in 2, with some overlap. The second Con is mitigated by the
+catch-all (D-6): the merge's push to `main` runs the full matrix on the merged tree. (b) is a
+follow-up once the candidate's head can be read reliably on each event.
+
 ## Open Questions
 
 None. Every decision above is resolved; points for the maintainer's post-build review are in
@@ -1187,7 +1278,8 @@ Tests (`tests/test_ci_minutes.py`, on recorded API JSON):
 | Risk | Mitigation |
 |---|---|
 | A regression in an unselected test merges | Catch-all on every merge and daily (D-6); the miss report names the rule gap |
-| The plan job breaks and every PR goes red | Fails loudly by design (D-7); the selector's own changes are full triggers, so a PR changing it runs the full matrix |
+| The plan job breaks and every PR goes red | Fails loudly by design (D-7); a PR changing the selector runs the planner's tests, the CI selection contract and the whole-tree plan (D-10), and the next push to `main` runs the full matrix |
+| A global-impact PR waits for a hand-dispatched full run | D-10: the plan names the route; the change is split so the wait covers only that path |
 | A new file type fails a PR | T-03 keeps the shipped tree fully mapped; the message names the line to add |
 | The local hook runs pytest outside a machine-wide test lock | `SELECT_TESTS_WRAPPER` (D-5); a machine with such a lock sets it before the hook ships there |
 | The `-n auto` default oversubscribes a small local machine | The hook passes the configured worker count, default 2 |

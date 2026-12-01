@@ -40,10 +40,18 @@ The plan has one of three modes:
 
 - `selected`: the shards run only the selected files, through the `pytest_select_plan` plugin.
   The shard count follows the number of selected files, capped at the full layout.
-- `full`: a path in `[[full_triggers]]` changed (the root conftest, a root pytest plugin, the
-  lock file, a CI workflow, the selector itself), or the event is a push, schedule or dispatch.
-  Every shard runs the whole suite.
-- `failed`: a changed path maps to no test and no table declares it. No shard runs.
+- `full`: the event is a push to `main`, the schedule or a dispatch. Every shard runs the whole
+  suite. A pull request plan is never `full`.
+- `failed`: a changed path maps to no test and no table declares it, or a changed path reaches
+  every test (see below). No shard runs.
+
+A path in `[[full_triggers]]` is handled in one of two ways on a pull request. A change to a CI
+workflow or the selector selects the tests its row names: the CI workflow contract tests, or
+the planner's tests, the CI selection contract and the whole-tree plan. It also selects
+whatever its own evidence selects. A change that reaches every test fails the plan closed with
+a `global-impact` entry. That covers the root conftest or a name it uses, a root pytest plugin,
+`uv.lock`, `.python-version`, and `pyproject.toml` outside its lint tables. No selection size
+rejects a plan.
 
 The required checks `test`, `test-windows` and `test-macos` are aggregator jobs that always run.
 Each passes only when the plan job succeeded and either every shard passed or the plan selected
@@ -73,6 +81,18 @@ A test that walks a directory needs a `[[scanners]]` row naming the paths it rea
 `tests/test_select_tests_repo_inventory.py` fails when one is missing, and it also fails when any
 tracked path is unmapped, so the shipped config always covers the tree.
 
+### A global-impact pull request
+
+The plan never runs the whole suite on a pull request or a merge-queue candidate, so a
+`global-impact` plan stays red until the full suite has run by hand:
+
+1. Split the global-impact change into its own pull request.
+2. Run the full suite on that branch by hand: `gh workflow run ci.yml -r <branch>`, then the
+   same for `ci-macos.yml` and `ci-windows.yml`. A dispatch run is full mode.
+3. Once all three dispatched runs are green on the pull request's head commit, a maintainer
+   merges it outside the merge queue. The push to `main` then runs the full matrix on the
+   merged tree.
+
 ### When a full run on `main` fails
 
 Every shard uploads its JUnit XML. When a full run fails on `main`, the aggregator runs
@@ -84,6 +104,8 @@ failing test file:
 - `not selected`: a selection miss. The report names the changed paths and the `[[map]]` row
   that would have selected the file. Fix the test, and add the rule or row with a test.
 - `environment drift`: a scheduled run with no change since the last green run.
+- `global impact`: the merged pull request changed a path that reaches every test, so only a
+  full run dispatched by hand could have tested it.
 
 Coverage is uploaded only from full runs, so every figure is a whole-suite figure.
 
@@ -92,7 +114,9 @@ Coverage is uploaded only from full runs, so every figure is a whole-suite figur
 The `selected-tests` hook runs `select_tests.py run` locally. For now it ships at pre-commit's
 `manual` stage, so it runs only when asked:
 `pre-commit run --hook-stage manual selected-tests`. It plans the commit, `HEAD` by default,
-and fails on an unmapped path. When that commit is `HEAD` and the tree is clean, it runs the
+and fails on an unmapped path. A global-impact path does not refuse the push, since the
+dispatched full run needs the branch pushed; the hook says the pull request's plan fails closed.
+When that commit is `HEAD` and the tree is clean, it runs the
 changed test files every time and the rest of the selection within a 600-second budget,
 reporting anything it left to CI. It moves to the pre-push stage once machines that serialise
 test runs set `SELECT_TESTS_WRAPPER` to the command prefix that does it.
