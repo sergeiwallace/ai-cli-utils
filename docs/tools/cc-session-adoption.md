@@ -448,6 +448,35 @@ stable, so keying the tree by UUID would make a rename free and delete this bug
 class. That change spans every producer of a key, so this code is expected to be
 **deleted** rather than extended once it lands. Tracked as `AI-CLI-p6tw`.
 
+### 4c. Carry the name-keyed state `ai migrate-session` carries
+
+Only on a **retitle**. The adoption runs the same steps `ai migrate-session` runs for a
+new name, planned before the first write (and listed by `-n`) and applied after the
+transcript, tasks and memory have moved:
+
+- **Beads issues** assigned to exactly the old title and not closed, in the repo's store
+  and every store under `[project] projects_dir`, are re-keyed with
+  `bd --sandbox --actor OLD update <id> --assignee NEW --if-assignee OLD` and commented,
+  then published by the configured publish command when there is one
+  (`beads issue: <id> [OLD] (<store>) -> NEW`).
+- **Agent worktrees** under `<repo>/.worktrees/OLD-agents/`, their `wt/OLD/*` branches
+  and their Claude Code project directories move to the new title's names, in every
+  repo under the projects dir.
+- **Held items**: the `migrate-session.d/` hooks run with `--old OLD --new NEW` (a held
+  store joins through one), and the held-output replay files
+  `memory/.held-output-OLD-NN-<slug>.md` in the main tree's and the slot's project
+  directories are renamed.
+
+A step it cannot finish is a warning naming the exact command that does, and the
+command exits 1:
+
+| Left undone | Command printed |
+|---|---|
+| A Beads store bd cannot read | `bd list --assignee OLD --all`, then `bd update ID --assignee NEW --if-assignee OLD` for each issue, in that store |
+| An issue still on OLD after the run | `bd update <id> --assignee NEW --if-assignee OLD`, in its store |
+| An agent worktree a live process works in, or one whose move failed | `git -C <repo> worktree move <old path> <new path>` and `git -C <repo> branch -m wt/OLD/<leaf> wt/NEW/<leaf>`, for once nothing works in it (the new container is created so the move can run) |
+| A hook that failed live | the hook's own command, `<argv> --old OLD --new NEW` |
+
 ### 5. Verify that resume actually resolves it
 
 Adoption runs the **same lookup the launcher performs** — a newest-first scan of
