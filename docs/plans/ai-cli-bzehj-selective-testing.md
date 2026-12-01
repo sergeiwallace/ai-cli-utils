@@ -81,7 +81,9 @@ No requirement in the ask is narrowed by this plan.
   - [D-11: A merge-queue candidate is judged on its whole diff, with diagnostics naming each refusal's carrier](#d-11)
   - [D-12: A derived selection for root-conftest name reach and the selection plugin](#d-12)
   - [D-13: Patched-out autouse targets and edits to the root conftest](#d-13)
+  - [D-14: A uv.lock diff walked to its importers, and pyproject.toml planned per table](#d-14)
   - [D-15: Code only session-end hooks reach](#d-15)
+  - [D-16: Lock packages nothing imports, declared with the tests that run them](#d-16)
 - [Open Questions](#open-questions)
 - [Task Breakdown](#task-breakdown)
 - [Verification](#verification)
@@ -223,7 +225,9 @@ unmapped paths are covered by the fixture rule in D-2; the rest are seeded as de
 | D-11 merge-queue candidate | (c) the verdict is the ordinary plan of the whole diff; attribution to the queued pull request is diagnostics only | | | Cumulative coverage must include every included predecessor's impact |
 | D-12 conftest reach and the selection plugin | (a) derive a selected set; global and unknown impact fail closed with no way through | | | The maintainer's contract: never run the full suite on pull requests or candidates |
 | D-13 patched-out targets and conftest edits | (a) a replace-only reference counts by name; a conftest edit is planned per changed statement | | | A body change to a patched-out name, or a new conftest helper, does not run under every test |
+| D-14 uv.lock and pyproject.toml | (a) each changed package walked to its importers; pyproject.toml per table | | | Most lock and pyproject changes move one package or one table |
 | D-15 session-end hook reach | (a) reach by session-end hooks alone selects the tests naming the code | | | Session-end hooks run after every test; the pull request's own run exercises them |
+| D-16 declared lock packages | (a) a `[[lock_packages]]` row maps a tool package to the tests that run it | | | A command-line tool is run, not imported |
 
 <a id="d-1"></a>
 
@@ -1362,6 +1366,101 @@ the symbol rules select it. The second Con is bounded by the entry-point tests i
 
 ---
 
+<a id="d-14"></a>
+
+#### D-14: A uv.lock diff walked to its importers, and pyproject.toml planned per table: ✅ Resolved by Opus chief
+
+**Context.** After D-12 and D-13, `uv.lock` and `pyproject.toml` were still whole-file global
+rows. A modified one made every pull request touching it fail closed, though most lock changes
+move one package and most `pyproject.toml` changes touch one table. An added or deleted file,
+and `.python-version`, stay global.
+
+##### (a) Plan each file from what its diff changes
+
+`uv.lock`, named under `[lock] path`. Both sides are parsed with `tomllib`. A package is
+changed when its `[[package]]` entry differs, or when it is added or removed:
+
+- The project's own entry (an `editable` or `virtual` source) selects nothing. Its changes
+  mirror `pyproject.toml`, which is planned on its own.
+- Any change outside `[[package]]` except `revision` (`requires-python`,
+  `resolution-markers`, `manifest`) is global.
+- A package in the test runner's closure is global: the `[lock] runner` packages and every
+  package they depend on, on either side. `[lock] runner` lists pytest and every distribution
+  in the test environment that registers a `pytest11` entry point, since pytest loads those
+  plugins into every session (today `pytest-xdist`, `pytest-cov`, `pytest-randomly`,
+  `pytest-timeout`, `anyio`, `libtmux` and `platformdirs`).
+  `tests/test_select_tests_runner_plugins.py` reads the entry points from `importlib.metadata`,
+  plans a lock change to each such package and fails unless the plan is global, so a newly
+  added plugin package fails CI rather than under-selecting.
+- A package imported by the root conftest or by a root pytest plugin is global.
+- Otherwise the package and every package that depends on it, on either side, are walked
+  to their import names: `[[import_names]]` rows, else the package name lower-cased with `-`
+  as `_`. A test importing one is selected. A source module importing one selects what a change
+  to that module selects (D-2; for a symbol hub, the names its import binds, as in D-4's
+  nearest-importer rule). Each selection carries the rule `locked-package` and the chain, for
+  example `pygments 2.19 -> 2.20 <- rich`.
+- A package nothing imports is unknown impact: the plan fails naming it and the
+  `[[import_names]]` row that would map it.
+
+`pyproject.toml`, named under `[pyproject] path`. Both sides are flattened to dotted keys,
+and each changed key goes to the longest `[[pyproject_tables]]` row, or a
+`[[lint_only_tables]]` row, whose table prefixes it:
+
+- `global` (the build system, the console scripts, the package build, pytest's options) is
+  global.
+- `markers` (`tool.pytest.ini_options.markers`) selects the tests naming each marker added,
+  removed or redescribed.
+- Every other row, and a lint-only table, selects only the tests that read the file (its
+  path-literal, scanner and map rows). A dependency table's installed effect is in `uv.lock`,
+  which CI syncs with `--locked`, so a table changed without its lock fails that step.
+- A key no row covers is unknown impact, naming the table.
+
+CI workflow hunks are not mapped to their jobs. A change to `ci.yml`, `ci-macos.yml` or
+`ci-windows.yml` keeps the bounded `ci-workflows` row (D-10), which selects five contract test
+files: `test_ci_runner_fallback_contract.py` (946 lines), `test_ci_lock_assertion.py` (183),
+`test_ci_selection_workflows.py` (111), `test_mergify_queue_contract.py` (68) and
+`test_ci_minutes.py` (54), about 14 s together, measured 2026-12-01. Mapping each hunk to the job
+it sits in would drop at most three of those files. It would also risk a miss: a contract test
+that loops over every job names none of them, so a job-name match cannot tell it from an
+unrelated test. The planner is standard-library only, with no YAML parser, so the mapping
+would rest on indentation and on matching job names as words. And the pull request's own CI run
+exercises the edited workflow anyway.
+
+The planner assumes:
+
+- A package's import names are its `[[import_names]]` modules, or its normalised name. A
+  package whose modules are named otherwise and that no row declares is reported unknown, not
+  missed.
+- Importing a package outside the runner closure and the conftest affects only the code that
+  imports it.
+
+**Pros:**
+
+- A one-package bump or a version or marker edit selects a bounded set.
+- The runner closure, the conftest's imports and pytest's options still fail closed.
+
+**Cons:**
+
+- The `[[import_names]]` table needs a row for every package whose module name differs.
+- A package used only through a plugin entry point that nothing imports is reported unknown.
+
+##### (b) Keep both files global
+
+**Cons:**
+
+- Every dependency bump blocks its pull request.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus chief (2026-12-01): (a) a modified uv.lock selects the tests reaching each changed package through its importers, and a modified pyproject.toml is planned per table; the runner closure, the conftest's imports, pytest's options, the build and unmapped packages or tables fail closed
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-14; decision-topic=lock-and-pyproject-derivation; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a modified uv.lock selects the tests importing each changed package or a package depending on it while the test-runner closure conftest imports and unmapped packages fail closed and a modified pyproject.toml is planned per table with pytest options and the build global; applicability=scope:ci; outcome-id=lock-and-pyproject-per-change; relation=amends; related-decision-id=AI-CLI-bzehj/D-10; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) keeps every unbounded case failing closed. The first Con is bounded by the unknown-impact
+failure, which names the row to add. The second is the same failure working as intended.
+
+---
+
 <a id="d-15"></a>
 
 #### D-15: Code only session-end hooks reach: ✅ Resolved by Opus driver
@@ -1420,6 +1519,71 @@ Give the module a bounded row, as D-12 does for the selection plugin.
 it is meant to satisfy. The Cons are bounded. The shipped session-end hook reports leaked
 processes and reaps them, and it only ever turns a session red. It writes nothing a later
 session reads, and the leak-guard tests name the helpers it calls.
+
+---
+
+<a id="d-16"></a>
+
+#### D-16: Lock packages nothing imports, declared with the tests that run them: ✅ Resolved by Opus chief
+
+**Context.** Under D-14 a changed `uv.lock` package that no file imports, and that no imported
+package depends on, is unknown impact. Command-line tools are in that state, such as the linter,
+the type checker and the hook runner: tests and CI run them as programs, not as imports. So every
+bump of one fails its pull request.
+
+##### (a) A declared row maps a lock package to the tests that exercise it
+
+A `[[lock_packages]]` row in `config/test-selection.toml` names a `package`, the `tests` that run
+it (in the `[[scanners]]` glob form), and a non-empty `reason`. D-14's walk up the packages that
+depend on a changed one also stops at a declared row, so a changed package that a row declares,
+or a package one of them depends on, selects that row's tests with the rule `lock-package`,
+alongside anything its importers select. A row whose tests match no test file fails the plan,
+naming the row. A package nothing imports and no row reaches stays unknown impact. A row does
+not override the test-runner closure or the conftest's imports, which stay global.
+
+Measured on the shipped lock (2026-12-01): a version bump of each of its 81 packages, planned one
+at a time, left 34 unknown. They come from five roots, the development dependencies that
+nothing imports as their package name: `ruff`, `pyright`, `pre-commit`, `copier` and
+`google-genai`, with the 29 other packages each of them pulls in. `google-genai` was not a tool. The source
+imports it as `from google import genai`, and the import walk recorded only `google`, so an
+import of a submodule from its parent now also counts as an import of `<parent>.<name>`. The
+other four get rows, each naming the tests that run the tool or check its configuration:
+
+| Package | Tests | Why |
+|---|---|---|
+| `ruff` | `test_ruff_pin_integrity.py`, `test_check_ruff_version_sync.py` | run ruff and check its pin |
+| `pyright` | `test_local_gate_matches_ci_lint.py` | checks the pyright hook against the lint job |
+| `pre-commit` | `test_commit_msg_hook.py`, `test_local_gate_matches_ci_lint.py` | run a hook through pre-commit, read its config |
+| `copier` | `test_copier_update.py`, `test_copier_update_parity_whitespace.py`, `test_copier_update_unchanged_conflicts.py` | run the copier command |
+
+The lint job runs `ruff`, `pyright` and `pre-commit` on every pull request, which covers the rest
+of their behaviour. After the rows and the import fix, the same per-package replay leaves no
+package unknown: 62 select a bounded set and 19 stay global (the runner closure and packages the
+conftest or a root plugin imports).
+
+**Pros:**
+
+- A tool bump plans a bounded set, named in a reviewed config row.
+- An undeclared tool still fails closed.
+
+**Cons:**
+
+- A row's tests are declared by hand, so a new test that runs the tool needs the row updated.
+
+##### (b) Keep tool packages unknown
+
+**Cons:**
+
+- Every tool bump blocks its pull request.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus chief (2026-12-01): (a) a `[[lock_packages]]` row maps a lock package nothing imports to the tests that run it; an undeclared one stays unknown impact
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-16; decision-topic=declared-lock-packages; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a changed uv.lock package nothing imports selects the tests a lock_packages row declares for it and stays unknown impact when no row declares it; applicability=scope:ci; outcome-id=declared-lock-package-rows; relation=amends; related-decision-id=AI-CLI-bzehj/D-14; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) keeps the unknown case failing closed and names the remedy. The Con is the same cost a
+`[[map]]` row carries, and the catch-all (D-6) names a missed test as a rule change.
 
 ---
 
