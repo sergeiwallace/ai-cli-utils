@@ -155,6 +155,7 @@ class Config:
     shards: dict[str, tuple[int, int]]
     conftest: str = ""
     caller_depth: int = 1
+    session_end_hooks: tuple[str, ...] = ()
     reference_roots: tuple[str, ...] = ()
     local_budget: float = 600.0
     local_workers: int = 2
@@ -294,6 +295,7 @@ def load_config(path: Path, display: str) -> Config:
         shards=shards,
         conftest=tree.get("conftest", ""),
         caller_depth=data.get("symbols", {}).get("caller_depth", 1),
+        session_end_hooks=_strings(data.get("hooks", {}), "session_end", "[hooks]"),
         reference_roots=_strings(data.get("symbols", {}), "reference_roots", "[symbols]"),
         local_budget=data.get("local", {}).get("budget_seconds", 600.0),
         local_workers=data.get("local", {}).get("workers", 2),
@@ -891,7 +893,13 @@ ATTRIBUTE_METHODS = {"setattr", "delattr", "object"}
 DYNAMIC_BUILTINS = {"exec", "eval", "compile", "__import__"}
 REPLACE_CALLS = {"patch", "setattr", "delattr"}
 READS_ORIGINAL = {"wraps", "autospec", "spec", "spec_set"}
-UNIT_KINDS = {"hook": "a pytest hook", "autouse": "an autouse fixture", "fixture": "a fixture", "helper": "a helper"}
+UNIT_KINDS = {
+    "hook": "a pytest hook",
+    "session-end": "a session-end hook",
+    "autouse": "an autouse fixture",
+    "fixture": "a fixture",
+    "helper": "a helper",
+}
 
 
 @dataclass
@@ -1038,8 +1046,11 @@ def top_level_imports(body: list[ast.stmt]) -> list[ast.Import | ast.ImportFrom]
 class ConftestScanner:
     """Builds a :class:`ConftestGraph` from the root conftest's syntax tree."""
 
-    def __init__(self, module: ast.Module, known: dict[str, str], package: str) -> None:
+    def __init__(
+        self, module: ast.Module, known: dict[str, str], package: str, session_end: tuple[str, ...] = ()
+    ) -> None:
         self.known = known
+        self.session_end = set(session_end)
         self.package = package
         self.graph = ConftestGraph()
         self.aliases: dict[str, str] = {}
@@ -1103,6 +1114,8 @@ class ConftestScanner:
     def statement(self, node: ast.stmt) -> None:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             kind, fixture = fixture_kind(node)
+            if kind == "hook" and node.name in self.session_end:
+                kind = "session-end"
             unit = self.graph.units.setdefault(node.name, Unit(node.name, kind, fixture, node.lineno))
             self.scan(import_time_parts(node), self.graph.module)
             every = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
@@ -1796,7 +1809,8 @@ class Planner:
         if self._conftest_graph is None and conftest:
             module = parse(self.head.tree.text(conftest) or "")
             if module is not None:
-                scanner = ConftestScanner(module, self.head.known, self.head.package_of(conftest))
+                package = self.head.package_of(conftest)
+                scanner = ConftestScanner(module, self.head.known, package, self.config.session_end_hooks)
                 self._conftest_graph = scanner.graph
         return self._conftest_graph
 
@@ -1890,7 +1904,7 @@ class Planner:
         if graph is None or base is None or changed is None:
             self.fail_unknown(path, f"{path}: unknown impact: the root conftest does not parse on one side.")
             return None, []
-        before = ConftestScanner(base, self.head.known, self.head.package_of(path)).graph
+        before = ConftestScanner(base, self.head.known, self.head.package_of(path), self.config.session_end_hooks).graph
         head = parse(self.head.tree.text(path) or "")
         sides = [module.body for module in (base, head) if module is not None]
         names: dict[str, str] = {}

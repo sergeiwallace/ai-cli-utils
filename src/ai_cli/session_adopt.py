@@ -48,6 +48,9 @@ Adoption is the whole job, in one pass:
 5c. **External rekey hooks** — a retitle renames the session, so the
    ``migrate-session.d/`` hooks (:mod:`ai_cli.session_migrate_hooks`) plan before
    the first write and run after the core moves, exactly as for ``migrate-session``.
+5d. **Beads issues, agent worktrees and held-output files** keyed by the old title
+   follow a retitle through migrate-session's own steps
+   (:mod:`ai_cli.session_adopt_renames`); each one left undone names its finishing command.
 6. **Everything else** — inventoried in ``docs/tools/cc-session-adoption.md``.
    UUID-keyed state (``~/.claude/teams/session-<uuid8>/``,
    ``~/.claude/session-env/<uuid>/``, ``~/.claude/file-history/<uuid>/``) is
@@ -83,6 +86,7 @@ from .cc_migrate import (
     transcript_title,
     transcript_titles,
 )
+from .session_adopt_renames import RenamePlan, apply_renames, hook_failure_warning, plan_renames
 
 #: Headroom demanded on top of the bytes an adoption actually plans to write.
 #: An adoption copies before it verifies and only then removes the source, so a
@@ -179,7 +183,11 @@ class TaskMove:
 
 @dataclass
 class AdoptionResult:
-    """What an adoption (or dry run) did / would do."""
+    """What an adoption (or dry run) did / would do.
+
+    ``rename_lines`` names each Beads issue, agent worktree and held-output file a retitle
+    re-keys (or would), and ``incomplete`` is whether a retitle left one of them undone.
+    """
 
     ai_name: str
     source_root: Path
@@ -201,6 +209,8 @@ class AdoptionResult:
     #: ``hook <name>: <line>`` for every line the external rekey hooks planned (dry
     #: run) or reported (real run); empty when the adoption keeps the session's name.
     hook_lines: list[str] = field(default_factory=list)
+    rename_lines: list[str] = field(default_factory=list)
+    incomplete: bool = False
 
 
 # --- refusals ---------------------------------------------------------------
@@ -1142,7 +1152,8 @@ def adopt_session(
     # unaffected. Rejecting those too would mask real errors behind a
     # live-session message: an unknown title reported "still running".
     live_uuid = src_jsonl.stem if src_jsonl is not None else None
-    for session in live_sessions(home, proc_dir):
+    running = live_sessions(home, proc_dir)
+    for session in running:
         adopting_this_one = bool(session.name) and session.name in {ai_name, target_title}
         same_transcript = bool(live_uuid) and session.session_id == live_uuid
         holds_destination = session.cwd == str(dest_root_guess)
@@ -1204,6 +1215,7 @@ def adopt_session(
     # retitle the name is unchanged and there is nothing name-keyed to carry.
     hooks: list[_hooks.Hook] = []
     hook_lines: list[str] = []
+    renames: RenamePlan | None = None
     if retitled_from:
         try:
             hooks, runs = _hooks.plan_hooks(retitled_from, target_title, cwd=repo_root)
@@ -1211,6 +1223,16 @@ def adopt_session(
             raise AdoptionError(str(exc)) from exc
         if dry_run:
             hook_lines = [f"hook {run.hook.name}: {line}" for run in runs for line in run.lines]
+        renames = plan_renames(
+            repo_root,
+            retitled_from,
+            target_title,
+            dest_root=dest_root_guess,
+            source_project_dir=source_dir,
+            claude_home=home,
+            live_cwds=[(s.pid, Path(s.cwd).resolve(strict=False)) for s in running if s.cwd],
+            dry_run=dry_run,
+        )
 
     dest_root, worktree_created = _ensure_worktree(repo_root, target_title, dry_run)
     if not dry_run:
@@ -1283,10 +1305,12 @@ def adopt_session(
     if not dry_run:
         assert migration is not None
         if retitled_from:
+            if renames is not None:
+                apply_renames(renames, dest_project_dir)
             for run in _hooks.run_hooks(hooks, retitled_from, target_title, cwd=repo_root):
                 hook_lines += [f"hook {run.hook.name}: {line}" for line in run.lines]
                 if not run.ok:
-                    warnings.append(_hooks.failure_warning(run))
+                    warnings.append(hook_failure_warning(run, retitled_from, target_title))
         resolved = probe_resolves(dest_root, target_title, home)
         if resolved != migration.dest_jsonl:
             warnings.append(
@@ -1334,8 +1358,10 @@ def adopt_session(
         worktree_records_cleared=worktree_records_cleared,
         resolved=resolved,
         dry_run=dry_run,
-        warnings=warnings,
+        warnings=warnings + (renames.warnings if renames is not None else []),
         hook_lines=hook_lines,
+        rename_lines=renames.lines if renames is not None else [],
+        incomplete=renames is not None and not dry_run and renames.report.failed,
     )
 
 
