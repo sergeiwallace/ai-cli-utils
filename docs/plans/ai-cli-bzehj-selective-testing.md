@@ -927,6 +927,20 @@ zero shards.
 > the 45-minute cap. The second of the three shards also waited for a free macOS runner until the
 > first finished, so the third shard did not cut wall time either.
 
+> **Amendment (2026-12-01):** Windows now adds (b) on top of (a). A pull request changing the
+> session-name registry selected 140 of 361 files, so (a) gave 5 Windows shards. Those 140 files
+> hold 23,159 of the 25,247 test-seconds of a full Windows run on `main` (92%), because the
+> Dolt-backed registry tests are among them. Each shard carried about 4,200 test-seconds on two
+> workers, and three of the five reached the 40-minute job cap; a full run's 12 shards average
+> 2,104. The cap bounds the shard count, not a shard's time, so the mitigation below did not hold.
+> `[shards.windows]` now names `durations = "config/test-durations-windows.json"`, each test
+> file's summed seconds from a full run's JUnit reports, and `seconds_per_shard = 2100`, the full
+> layout's mean. The count is the larger of the file-count rule and the seconds rule, still
+> capped at 12, so a stale table never plans fewer shards than (a). A file missing from the table
+> weighs the table's mean. `select_tests.py record-durations` rewrites the table from a green full
+> run's artifacts. That pull request now plans 12 Windows shards. Full mode, macOS and Linux are
+> unchanged: their selected shards finished well under their caps.
+
 **Pros:**
 
 - Simple and deterministic; the worst case is today's layout.

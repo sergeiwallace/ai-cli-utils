@@ -540,3 +540,121 @@ def test_given_the_planner_source_when_its_imports_are_read_then_each_is_in_the_
 
     assert imported
     assert sorted(imported - set(sys.stdlib_module_names) - {"__future__"}) == []
+
+
+WEIGHTED_WINDOWS = """\
+[shards.windows]
+files_per_shard = 2
+max_shards = 6
+seconds_per_shard = 100
+durations = "config/durations-windows.json"
+"""
+
+
+def weighted(repo: Path, table: dict[str, float]) -> None:
+    config = CONFIG.replace("[shards.windows]\nfiles_per_shard = 2\nmax_shards = 3\n", WEIGHTED_WINDOWS)
+    commit(
+        repo,
+        {"config/test-selection.toml": config, "config/durations-windows.json": json.dumps(table)},
+        "weigh the windows shards",
+    )
+
+
+def test_given_heavy_selected_files_when_planned_then_windows_gets_shards_for_their_measured_seconds(repo: Path):
+    weighted(repo, {"tests/test_core.py": 150, "tests/test_app.py": 150, "tests/test_other.py": 1})
+    commit(repo, {"src/myapp/core.py": FILES["src/myapp/core.py"] + "\n\ndef extra():\n    return 1\n"})
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    assert set(selected(data)) == {"tests/test_core.py", "tests/test_app.py"}
+    assert data["shards"]["windows"] == {"count": 3, "shards": ["1/3", "2/3", "3/3"], "estimated_seconds": 300}
+    assert data["shards"]["linux"] == {"count": 1, "shards": ["1/1"]}
+
+
+def test_given_light_selected_files_when_planned_then_the_file_count_still_sets_the_floor(repo: Path):
+    bulk = {f"tests/test_bulk_{i}.py": f"def test_bulk_{i}():\n    assert True\n" for i in range(5)}
+    commit(repo, bulk, "add bulk tests")
+    weighted(repo, dict.fromkeys(bulk, 1))
+    commit(repo, {name: text.replace("True", "1") for name, text in bulk.items()})
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    assert len(data["selected"]) == 5
+    assert data["shards"]["windows"]["count"] == 3
+
+
+def test_given_a_selected_file_missing_from_the_table_when_planned_then_it_weighs_the_table_mean(repo: Path):
+    weighted(repo, {"tests/test_core.py": 50, "tests/test_app.py": 250})
+    commit(repo, {"tests/test_other.py": "def test_other():\n    assert 1\n"})
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    assert set(selected(data)) == {"tests/test_other.py"}
+    assert data["shards"]["windows"]["estimated_seconds"] == 150
+    assert data["shards"]["windows"]["count"] == 2
+
+
+def test_given_a_duration_table_when_a_push_is_planned_then_full_mode_keeps_the_cap(repo: Path):
+    weighted(repo, {"tests/test_core.py": 5000})
+
+    code, data, result = plan(repo, "-e", "push")
+
+    assert code == 0, result.stderr
+    assert data["mode"] == "full"
+    assert data["shards"]["windows"] == {"count": 6, "shards": [f"{i}/6" for i in range(1, 7)]}
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("seconds_per_shard = 100\n", "", "seconds_per_shard"),
+        ("durations-windows.json", "missing.json", "missing.json"),
+    ],
+    ids=["no-budget", "no-table"],
+)
+def test_given_a_broken_duration_setting_when_planned_then_the_config_is_refused(
+    repo: Path, old: str, new: str, message: str
+):
+    weighted(repo, {"tests/test_core.py": 1})
+    config = repo / "config" / "test-selection.toml"
+    config.write_text(config.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+
+    code, _, result = plan(repo)
+
+    assert code == 2
+    assert message in result.stderr
+
+
+def test_given_junit_reports_when_durations_are_recorded_then_the_plan_weighs_each_file_by_them(repo: Path):
+    weighted(repo, {"tests/test_core.py": 1})
+    reports = []
+    runs = [
+        [("tests.test_core", 120.25), ("tests.test_app", 30.0), ("", 0.0)],
+        [("tests.test_core", 60.0), ("tests.test_app.TestApp", 10.0), ("tests.test_gone", 4.0)],
+    ]
+    for index, cases in enumerate(runs):
+        body = "".join(f'<testcase classname="{name}" name="case" time="{seconds}"/>' for name, seconds in cases)
+        report = repo.parent / f"junit-{index}.xml"
+        report.write_text(f'<testsuites><testsuite name="pytest">{body}</testsuite></testsuites>', encoding="utf-8")
+        reports.append(str(report))
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "record-durations", "-r", str(repo), "-o", "windows", "-x", *reports],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    table = json.loads((repo / "config" / "durations-windows.json").read_text(encoding="utf-8"))
+    assert table == {"tests/test_app.py": 40.0, "tests/test_core.py": 180.2}
+    assert "tests.test_gone" in result.stderr
+
+    commit(repo, {"src/myapp/core.py": FILES["src/myapp/core.py"] + "\n\ndef extra():\n    return 1\n"})
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    assert data["shards"]["windows"]["count"] == 3
