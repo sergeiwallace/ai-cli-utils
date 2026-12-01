@@ -132,6 +132,13 @@ marker; every other declared table, and a lint table, selects the tests that rea
 undeclared table fails as unknown impact. `.python-version`, and an added or deleted `uv.lock` or
 `pyproject.toml`, stay global.
 
+Code that only the session-end hooks reach is not global (D-15). The hooks are listed under
+`[hooks] session_end` in `config/test-selection.toml`: `pytest_sessionfinish`,
+`pytest_unconfigure` and `pytest_terminal_summary`. They run after every test has finished, so a
+change they alone reach, or a change to their own body, selects the tests naming the changed
+code, and the pull request's own selected run executes the hook on every OS lane. Code any other
+hook, an autouse fixture or import-time code also reaches stays global.
+
 A change to `pytest_select_plan.py` selects the plugin's own tests rather than failing the plan:
 the plugin chooses which test files are collected and changes no test body.
 
