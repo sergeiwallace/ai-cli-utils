@@ -4,7 +4,7 @@ A child body that finds its session script rewritten exits 78, and the superviso
 one. Each reload used to print the same `[session] session script updated — reloading...` line,
 so a loop of them scrolled one identical row per iteration with no count and no elapsed time.
 The supervisor now owns one in-place row with the reason, the attempt and the time since the
-first consecutive reload, escalating to a warning and then to a persistent error.
+first of the consecutive reloads, escalating to a warning and then to a persistent error.
 
 These tests run the generated script the way `ai c` hands it to tmux: the stable script under the
 state directory is both the supervisor and every child body, on a real pseudo-terminal it controls
