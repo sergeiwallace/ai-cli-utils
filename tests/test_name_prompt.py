@@ -24,11 +24,16 @@ from ai_cli import name_registry as reg
 
 pytestmark = pytest.mark.usefixtures("registry_backend")
 
-WORDS = frozenset({"may", "sun"})
+WORDS = frozenset({"may", "sun", "dirk", "valleys"})
 SLOT = reg.Slot(repo=REPO, repo_alias=REPO, host_alias="box", label=None, machine=HOST, client="claude-code")
 OTHER_SLOT = reg.Slot(repo=REPO, repo_alias=REPO, host_alias="two", label=None, machine=OTHER_HOST, client="codex")
 QUESTION = name_prompt.QUESTION
 LIMITS = "the configured limit is 3 to 4 letters (config/session-names.toml [limits])"
+ADD_ZARA = "zara is not in the name database. Add it? [y/n, or type another name]"
+
+
+def word_question(name: str) -> str:
+    return f"{name} is also an English word. Use it as a name anyway? [y/n, or type another name]"
 
 
 class Reader:
@@ -62,16 +67,27 @@ def fleet(tmp_path, monkeypatch):
     return build_fleet(tmp_path, monkeypatch)
 
 
-def run(fleet, value: str, reader: Reader) -> reg.Reservation:
+def run(fleet, value: str, reader: Reader, *, allow_name: bool = False) -> reg.Reservation:
     return name_prompt.choose_by_hand(
-        fleet.registry, SLOT, value, io=reader.io, words=WORDS, added_by="t@box", rng=random.Random(0)
+        fleet.registry,
+        SLOT,
+        value,
+        io=reader.io,
+        words=WORDS,
+        added_by="t@box",
+        rng=random.Random(0),
+        allow_name=allow_name,
     )
 
 
-def exits(fleet, value: str, reader: Reader) -> name_prompt.PromptExit:
+def exits(fleet, value: str, reader: Reader, *, allow_name: bool = False) -> name_prompt.PromptExit:
     with pytest.raises(name_prompt.PromptExit) as caught:
-        run(fleet, value, reader)
+        run(fleet, value, reader, allow_name=allow_name)
     return caught.value
+
+
+def keep_names(fleet) -> list[str]:
+    return fleet.registry.snapshot().policy["confusable"]["keep_names"]
 
 
 def hold(fleet, name: str) -> None:
@@ -101,7 +117,7 @@ def test_t1_given_a_held_name_with_a_terminal_when_started_then_the_holder_is_na
     [
         ("cleo", f"held by {REPO}-two-cleo@{OTHER_HOST}"),
         ("clea", "one edit from the held name cleo"),
-        ("sun", "keep_names"),
+        ("sun", "--allow-name"),
     ],
 )
 def test_t2_given_a_held_or_confusable_name_without_a_terminal_when_started_then_it_exits_two(fleet, value, reason):
@@ -151,7 +167,7 @@ def test_t6_given_an_unknown_name_with_a_terminal_when_started_then_it_asks_to_a
 
     exits(fleet, "zara", reader)
 
-    assert reader.asked == ["zara is not in the name database. Add it? [y/n]"]
+    assert reader.asked == [ADD_ZARA]
 
 
 def test_t7_given_an_unknown_name_without_a_terminal_when_started_then_it_exits_two_naming_add_name(fleet):
@@ -189,15 +205,15 @@ def test_t10_given_no_when_answered_then_the_free_text_question_is_asked(fleet, 
 
     exits(fleet, "zara", reader)
 
-    assert reader.asked == ["zara is not in the name database. Add it? [y/n]", QUESTION]
+    assert reader.asked == [ADD_ZARA, QUESTION]
 
 
-def test_t11_given_another_answer_to_the_y_n_question_when_answered_then_it_asks_again(fleet):
-    reader = Reader("maybe", "", None)
+def test_t11_given_an_empty_answer_to_the_y_n_question_when_answered_then_it_asks_again(fleet):
+    reader = Reader("", "  ", None)
 
     exits(fleet, "zara", reader)
 
-    assert reader.asked == ["zara is not in the name database. Add it? [y/n]"] * 3
+    assert reader.asked == [ADD_ZARA] * 3
 
 
 def test_t12_given_auto_at_the_free_text_question_when_answered_then_a_name_is_picked(fleet):
@@ -248,7 +264,7 @@ def test_t16_given_an_unknown_in_limit_value_at_the_free_text_question_when_answ
     reservation = run(fleet, "zara", reader)
 
     assert reservation.name == "zoe"
-    assert reader.asked == ["zara is not in the name database. Add it? [y/n]", QUESTION]
+    assert reader.asked == [ADD_ZARA, QUESTION]
     assert fleet.changed() == {"available/manual/zoe.json", "names/zoe.json"}
 
 
@@ -396,6 +412,124 @@ def test_given_the_registry_unreachable_at_the_start_when_a_name_is_chosen_then_
     assert reg.read_spool() == {}
 
 
+# --- dictionary words and the three-way answer -----------------------------------------
+
+
+def test_given_a_dictionary_word_with_a_terminal_when_yes_then_one_commit_keeps_adds_and_holds_it(fleet):
+    reader = Reader("y")
+
+    reservation = run(fleet, "dirk", reader)
+
+    assert reader.asked == [word_question("dirk")]
+    assert reader.said == []
+    assert reservation.name == "dirk" and reservation.kept_word and reservation.added_to_database
+    assert fleet.changed() == {"available/generation.json", "available/manual/dirk.json", "names/dirk.json"}
+    assert keep_names(fleet) == ["dirk"]
+
+
+def test_given_a_dictionary_word_when_no_then_another_name_then_the_other_is_held_and_the_word_not_kept(fleet):
+    reader = Reader("n", "zoe")
+
+    reservation = run(fleet, "dirk", reader)
+
+    assert reader.asked == [word_question("dirk"), QUESTION]
+    assert reservation.name == "zoe"
+    assert fleet.changed() == {"available/manual/zoe.json", "names/zoe.json"}
+    assert keep_names(fleet) == []
+
+
+def test_given_a_known_name_typed_at_the_word_question_when_answered_then_it_is_held_without_another_question(fleet):
+    reader = Reader("cleo")
+
+    reservation = run(fleet, "dirk", reader)
+
+    assert reader.asked == [word_question("dirk")]
+    assert reservation.name == "cleo"
+    assert fleet.changed() == {"names/cleo.json"}
+
+
+def test_given_an_unknown_name_typed_at_the_add_question_when_answered_then_it_is_checked_and_asked_about(fleet):
+    reader = Reader("zoe", "y")
+
+    reservation = run(fleet, "zara", reader)
+
+    assert reader.asked == [ADD_ZARA, "zoe is not in the name database. Add it? [y/n, or type another name]"]
+    assert reservation.name == "zoe"
+    assert fleet.changed() == {"available/manual/zoe.json", "names/zoe.json"}
+
+
+def test_given_auto_typed_at_the_word_question_when_answered_then_a_name_is_picked(fleet):
+    reservation = run(fleet, "dirk", Reader("auto"))
+
+    assert reservation.row["source"] == "picked"
+    assert keep_names(fleet) == []
+
+
+def test_given_a_dictionary_word_over_the_limit_when_started_then_the_limits_are_shown_without_the_word_question(
+    fleet,
+):
+    reader = Reader(None)
+
+    exits(fleet, "valleys", reader)
+
+    assert reader.said == [f'"valleys" is 7 letters; {LIMITS}.']
+    assert reader.asked == [QUESTION]
+
+
+def test_given_a_dictionary_word_without_a_terminal_when_started_then_it_exits_two_naming_both_overrides(fleet):
+    before = fleet.tip()
+
+    outcome = exits(fleet, "dirk", Reader(terminal=False))
+
+    assert outcome.code == 2
+    assert "--allow-name" in outcome.message and "ai add-name --allow-word dirk" in outcome.message
+    assert fleet.tip() == before
+
+
+def test_given_a_dictionary_word_and_allow_name_without_a_terminal_when_started_then_it_is_kept_and_held(fleet):
+    reservation = run(fleet, "dirk", Reader(terminal=False), allow_name=True)
+
+    assert reservation.name == "dirk" and reservation.kept_word
+    assert fleet.changed() == {"available/generation.json", "available/manual/dirk.json", "names/dirk.json"}
+    assert keep_names(fleet) == ["dirk"]
+
+
+def test_given_an_unknown_name_without_a_terminal_when_started_then_the_message_names_allow_name(fleet):
+    outcome = exits(fleet, "zara", Reader(terminal=False))
+
+    assert outcome.code == 2
+    assert "--allow-name" in outcome.message
+
+
+def test_given_an_unknown_name_and_allow_name_without_a_terminal_when_started_then_it_is_added_and_held(fleet):
+    reservation = run(fleet, "zara", Reader(terminal=False), allow_name=True)
+
+    assert reservation.added_to_database and not reservation.kept_word
+    assert fleet.changed() == {"available/manual/zara.json", "names/zara.json"}
+
+
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        ("cleo", "held by"),
+        ("clea", "one edit from the held name cleo"),
+        ("box", "repo or host alias"),
+        ("rebecca", "is 7 letters"),
+    ],
+)
+def test_given_a_held_confusable_alias_or_over_limit_name_and_allow_name_when_started_then_it_still_exits_two(
+    fleet, value, reason
+):
+    hold(fleet, "cleo")
+    before = fleet.tip()
+
+    outcome = exits(fleet, value, Reader(terminal=False), allow_name=True)
+
+    assert outcome.code == 2
+    assert reason in outcome.message
+    assert fleet.tip() == before
+
+
 # --- through a pseudo-terminal --------------------------------------------------------
 
 _CHILD = textwrap.dedent(
@@ -477,7 +611,7 @@ pty_only = pytest.mark.skipif(
 @pty_only
 @pytest.mark.real_pty
 def test_given_a_terminal_when_an_unknown_name_is_added_then_the_y_n_question_reaches_the_terminal(fleet):
-    result, _ = _converse(fleet, "zara", [("Add it? [y/n]", "y")])
+    result, _ = _converse(fleet, "zara", [(ADD_ZARA, "y")])
 
     assert result == {"name": "zara"}
     assert fleet.changed() == {"available/manual/zara.json", "names/zara.json"}
@@ -486,7 +620,7 @@ def test_given_a_terminal_when_an_unknown_name_is_added_then_the_y_n_question_re
 @pty_only
 @pytest.mark.real_pty
 def test_given_a_terminal_when_no_then_a_value_over_the_limit_then_a_valid_one_then_each_message_is_shown(fleet):
-    result, seen = _converse(fleet, "zara", [("Add it? [y/n]", "n"), (QUESTION, "rebecca"), ("3 to 4 letters", "zoe")])
+    result, seen = _converse(fleet, "zara", [(ADD_ZARA, "n"), (QUESTION, "rebecca"), ("3 to 4 letters", "zoe")])
 
     assert result == {"name": "zoe"}
     assert '"rebecca" is 7 letters' in seen
@@ -497,7 +631,7 @@ def test_given_a_terminal_when_no_then_a_value_over_the_limit_then_a_valid_one_t
 def test_given_a_terminal_when_input_ends_at_the_question_then_it_exits_130_writing_nothing(fleet):
     before = fleet.tip()
 
-    result, _ = _converse(fleet, "zara", [("Add it? [y/n]", None)])
+    result, _ = _converse(fleet, "zara", [(ADD_ZARA, None)])
 
     assert result == {"code": 130}
     assert fleet.tip() == before

@@ -442,7 +442,7 @@ def test_given_a_held_session_name_when_its_title_is_parsed_then_the_name_is_spl
 
 @pytest.mark.parametrize(
     ("value", "reason"),
-    [("clea", "one edit from the held name cleo"), ("sun", "common English word")],
+    [("clea", "one edit from the held name cleo"), ("sun", "English dictionary word")],
 )
 def test_given_a_confusable_or_word_name_without_a_terminal_when_chosen_then_it_is_refused(fleet, value, reason):
     resolve(custom="cleo")

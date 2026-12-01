@@ -956,6 +956,7 @@ class Reservation:
     warnings: list[str] = field(default_factory=list)
     offline: bool = False
     added_to_database: bool = False
+    kept_word: bool = False
 
 
 class HandChosenRefusedError(WriteRefusedError):
@@ -1025,6 +1026,36 @@ def common_words(
     words = frozenset(name_list.parse_common_words(member.decode("utf-8")))
     _WORDS_CACHE[digest] = words
     return words
+
+
+def word_reason(name: str) -> str:
+    """Why a dictionary word is refused as a name, naming both ways to allow it."""
+    return (
+        f"{name} is an English dictionary word, which the name list leaves out; to use it as a name anyway, "
+        f"launch with --allow-name or run `ai add-name --allow-word {name}`"
+    )
+
+
+def keep_as_name(snapshot: Snapshot, name: str) -> tuple[Snapshot, dict[str, bytes | None]]:
+    """``snapshot`` with ``name`` added to the published policy's ``keep_names``, and the write publishing it.
+
+    The name is also recorded under ``allowed_words`` in the generation record, so a
+    regeneration from the policy file carries it over (:func:`sync_names`).
+    """
+    generation = json.loads(json.dumps({**(snapshot.generation or {}), "policy": snapshot.policy}))
+    confusable = generation["policy"].setdefault("confusable", {})
+    keep = list(confusable.get("keep_names", []))
+    if name not in keep:
+        keep.append(name)
+    confusable["keep_names"] = keep
+    generation["policy_digest"] = name_list.policy_digest(generation["policy"])
+    allowed = list(generation.get("allowed_words", []))
+    if name not in allowed:
+        allowed.append(name)
+    generation["allowed_words"] = allowed
+    return replace(snapshot, generation=generation), {
+        GENERATION_JSON: name_list.render_record(generation).encode("utf-8")
+    }
 
 
 def is_common_word(name: str, policy: dict, words: frozenset[str]) -> bool:
@@ -1284,9 +1315,10 @@ def check_hand_chosen(
     machine's offline ``spool`` (read from disk when None), is ``spare``: the reservation
     takes it by activating the row. Any other held name is ``held``. Then ``rejected``
     (:func:`hand_choice_refusal`; ``session`` is the session a migration renames), then
-    reserved aliases and ``agents`` are refused as ``word``. Other names are checked for
-    ``confusable`` (one edit from a held name, or a strict-prefix title pair) and common
-    words. A name in the database is then ``ok`` inside the limits and ``limits``
+    reserved aliases and ``agents`` are refused as ``alias``. Other names are checked for
+    ``confusable`` (one edit from a held name, or a strict-prefix title pair), then a
+    dictionary word not in ``keep_names`` is ``word``, which :func:`keep_as_name` can
+    allow. A name in the database is then ``ok`` inside the limits and ``limits``
     outside them; a name not in the database is ``unknown`` whatever its length,
     because the flow asks whether to add it before it checks the limits.
     """
@@ -1302,7 +1334,7 @@ def check_hand_chosen(
     if refusal:
         return refusal
     if name in alias_words() | {slot.repo_alias, slot.host_alias, "agents"}:
-        return "word", f"reserved name rule refused {name!r}: it is a repo or host alias; choose another name"
+        return "alias", f"reserved name rule refused {name!r}: it is a repo or host alias; choose another name"
     if _TOKEN_RE.fullmatch(name):
         held = held_tokens(snapshot)
         if int(policy.get("confusable", {}).get("max_edit_distance", 1)):
@@ -1321,10 +1353,7 @@ def check_hand_chosen(
                     f"the title {title} and the held title {other} ({snapshot.holder(other.rsplit('-', 1)[-1]) or 'held'}) are a prefix pair",
                 )
         if is_common_word(name, policy, words):
-            return "word", (
-                f"{name} is a common English word; to allow it as a name, add it to keep_names in "
-                "config/session-names.toml"
-            )
+            return "word", word_reason(name)
     if name not in snapshot.available:
         return "unknown", f"{name} is not in the name database"
     reason = limits_reason(name, policy)
@@ -1417,9 +1446,12 @@ def reserve_hand_chosen(
     added_by: str,
     words: frozenset[str],
     reserved_names: frozenset[str] | None = None,
+    allow_word: bool = False,
 ) -> Reservation:
     """Reserve a name chosen by hand, adding it to the database in the same commit when ``add``.
 
+    With ``allow_word``, a dictionary word is added to the published ``keep_names`` in
+    that same commit (:func:`keep_as_name`), so it is a name from then on.
     The checks run again on every fetched tip; a name another writer made unusable in
     the meantime raises :class:`HandChosenRefusedError` with the reason the new tip gave.
     A name that is this machine's own spare is activated in place, under ``spool.lock``
@@ -1431,12 +1463,17 @@ def reserve_hand_chosen(
 
     def build(snapshot: Snapshot, locked: bool) -> Change:
         spool = read_spool()
+        kept: dict[str, bytes | None] = {}
         verdict, reason = check_hand_chosen(snapshot, name, slot, words, spool=spool)
+        if verdict == "word" and allow_word:
+            snapshot, kept = keep_as_name(snapshot, name)
+            verdict, reason = check_hand_chosen(snapshot, name, slot, words, spool=spool)
         if verdict == "spare":
             if not locked:
                 raise _SpoolLockNeeded
             row, writes, added = _take_own_spare(snapshot, name, slot, spool, words, reserved_names=reserved_names)
-            reservation = Reservation(name, row["title"], row, spares_added=added)
+            reservation = Reservation(name, row["title"], row, spares_added=added, kept_word=bool(kept))
+            writes.update(kept)
             return Change(writes, f"session-names: activate {name} ({row['title']}@{slot.machine})", result=reservation)
         if verdict not in ("ok", "unknown") or (verdict == "unknown" and not add):
             raise HandChosenRefusedError(verdict, reason)
@@ -1459,11 +1496,12 @@ def reserve_hand_chosen(
             tier=None,
             worktree=slot.worktree_for(title),
         )
-        writes: dict[str, bytes | None] = {row_path(name): checked_row(row)}
+        writes: dict[str, bytes | None] = {row_path(name): checked_row(row), **kept}
         if verdict == "unknown":
             writes[manual_path(name)] = encode_json(_manual_record(name, added_by, via, None))
-        reservation = Reservation(name, title, row, added_to_database=verdict == "unknown")
-        return Change(writes, f"session-names: reserve {name} ({title}@{slot.machine})", result=reservation)
+        reservation = Reservation(name, title, row, added_to_database=verdict == "unknown", kept_word=bool(kept))
+        kept_note = ", keeping the word as a name" if kept else ""
+        return Change(writes, f"session-names: reserve {name} ({title}@{slot.machine}){kept_note}", result=reservation)
 
     return _transact_hand_chosen(registry, build_for).result  # type: ignore[return-value]
 
@@ -1479,8 +1517,13 @@ def add_name(
     added_by: str,
     reason: str | None,
     words_for: Callable[[dict], frozenset[str]] | None = None,
+    allow_word: bool = False,
 ) -> bool:
-    """Add ``name`` to the database without reserving it; False when it was already there."""
+    """Add ``name`` to the database without reserving it; False when it was already there.
+
+    A dictionary word is refused unless ``allow_word``, which also adds it to the
+    published ``keep_names`` in the same commit (:func:`keep_as_name`).
+    """
     words_for = words_for or common_words
 
     def build(snapshot: Snapshot) -> Change | None:
@@ -1488,18 +1531,17 @@ def add_name(
         out_of_limits = limits_reason(name, policy)
         if out_of_limits:
             raise HandChosenRefusedError("limits", out_of_limits)
+        writes: dict[str, bytes | None] = {}
         if is_common_word(name, policy, words_for(policy)):
-            raise HandChosenRefusedError(
-                "word",
-                f"{name} is a common English word; to allow it as a name, add it to keep_names in "
-                "config/session-names.toml",
-            )
-        if name in snapshot.available:
+            if not allow_word:
+                raise HandChosenRefusedError("word", word_reason(name))
+            snapshot, writes = keep_as_name(snapshot, name)
+        if name not in snapshot.available:
+            writes[manual_path(name)] = encode_json(_manual_record(name, added_by, "add-name", reason))
+        if not writes:
             return None
-        return Change(
-            {manual_path(name): encode_json(_manual_record(name, added_by, "add-name", reason))},
-            f"session-names: add-name {name} ({added_by})",
-        )
+        kept_note = ", keeping the word as a name" if GENERATION_JSON in writes else ""
+        return Change(writes, f"session-names: add-name {name} ({added_by}){kept_note}")
 
     return registry.transact(build) is not None
 
@@ -1911,7 +1953,7 @@ def sync_names(
         with contextlib.suppress(RegistryError):
             registry.retrying_fetch(fetch_policy_history)
         commit, committed_at = policy_revision(registry)
-    generated: dict[str, name_list.Generation] = {}
+    generated: dict[tuple[str, tuple[str, ...]], name_list.Generation] = {}
 
     def decide(snapshot: Snapshot) -> tuple[str, bool]:
         if snapshot.generation is None:
@@ -1935,11 +1977,10 @@ def sync_names(
         outcome["state"] = state
         if not regenerate:
             return None
-        if digest not in generated:
-            generated[digest] = name_list.generate(
-                local_policy, fetch=fetch, policy_commit=commit, policy_committed_at=committed_at
-            )
-        generation = generated[digest]
+        allowed = tuple((snapshot.generation or {}).get("allowed_words", []))
+        if (digest, allowed) not in generated:
+            generated[digest, allowed] = _generate_keeping(local_policy, allowed, fetch, commit, committed_at)
+        generation = generated[digest, allowed]
         return Change(
             {
                 NAMES_TXT: name_list.render_names(generation.names).encode("utf-8"),
@@ -1963,6 +2004,24 @@ def sync_names(
         ),
     }
     return SyncResult(state, False, messages[state])
+
+
+def _generate_keeping(
+    policy: dict,
+    allowed: tuple[str, ...],
+    fetch: Callable[[str], bytes] | None,
+    commit: str | None,
+    committed_at: str | None,
+) -> name_list.Generation:
+    """A regeneration under ``policy`` that also keeps the words allowed as names by hand."""
+    if allowed:
+        policy = json.loads(json.dumps(policy))
+        keep = policy.setdefault("confusable", {}).setdefault("keep_names", [])
+        keep += [name for name in allowed if name not in keep]
+    generation = name_list.generate(policy, fetch=fetch, policy_commit=commit, policy_committed_at=committed_at)
+    if allowed:
+        generation.record["allowed_words"] = list(allowed)
+    return generation
 
 
 def local_policy(registry: Registry) -> dict:

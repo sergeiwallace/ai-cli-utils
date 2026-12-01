@@ -4771,7 +4771,17 @@ def _exit_missing_project_dir(project_name: str, project_dir: Path, source: str,
 
 
 _NAMING_FLAGS_WITH_VALUE = ("-N", "--name")
-_NAMING_FLAGS = ("-w", "--with-name", "-u", "--no-name", "-S", "--session-names", "-I", "--no-session-names")
+_NAMING_FLAGS = (
+    "-w",
+    "--with-name",
+    "-u",
+    "--no-name",
+    "-S",
+    "--session-names",
+    "-I",
+    "--no-session-names",
+    "--allow-name",
+)
 
 
 def _without_naming_flags(argv: list[str]) -> list[str]:
@@ -5324,6 +5334,7 @@ class _NamingRequest:
     with_name: bool = False
     no_name: bool = False
     session_names: bool | None = None
+    allow_name: bool = False
 
     @property
     def label_flag(self) -> str | None:
@@ -5342,6 +5353,7 @@ class _NamingRequest:
             with_name=options.pop("with_name", False),
             no_name=options.pop("no_name", False),
             session_names=True if enabled else False if disabled else None,
+            allow_name=options.pop("allow_name", False),
         )
 
 
@@ -5354,6 +5366,8 @@ def _naming_cli_args(naming: _NamingRequest) -> list[str]:
         args.append("--with-name")
     if naming.no_name:
         args.append("--no-name")
+    if naming.allow_name:
+        args.append("--allow-name")
     if naming.session_names is True:
         args.append("--session-names")
     if naming.session_names is False:
@@ -5394,6 +5408,7 @@ def _naming_from_internal_args(args: list[str]) -> tuple[_NamingRequest, str]:
             with_name="--with-name" in flags,
             no_name="--no-name" in flags,
             session_names=True if "--session-names" in flags else False if "--no-session-names" in flags else None,
+            allow_name="--allow-name" in flags,
         ),
         project or "",
     )
@@ -5623,6 +5638,7 @@ def _resolve_session_identity(
                 dry_run=dry_run,
                 reporter=reporter,
                 reserved_names=reserved_names,
+                allow_name=naming.allow_name,
             )
         return _reserve_picked_title(
             engine,
@@ -6103,6 +6119,7 @@ def _reserve_custom_title(
     dry_run: bool,
     reporter,
     reserved_names: frozenset[str] | None = None,
+    allow_name: bool = False,
 ):
     """The ``--name`` flow: the checks, the prompts and the reservation of AC-SM-1."""
     from . import name_prompt
@@ -6120,11 +6137,16 @@ def _reserve_custom_title(
     if dry_run:
         verdict, reason = _names.check_hand_chosen(snapshot, value.lower(), slot, words)
         title = slot.title_for(value.lower())
-        if verdict in ("held", "rejected", "confusable", "word", "limits"):
+        if verdict in ("held", "rejected", "confusable", "alias", "limits"):
             _naming_exit(reporter, f"dry run: {reason}", 2)
-        note = {"unknown": "would ask to add it to the name database", "spare": "this machine's spare"}.get(
-            verdict, "free"
-        )
+        notes = {
+            "unknown": "would add it to the name database"
+            if allow_name
+            else "would ask to add it to the name database",
+            "word": "would keep the word as a name" if allow_name else "would ask to use the word as a name",
+            "spare": "this machine's spare",
+        }
+        note = notes.get(verdict, "free")
         reporter.phase("session").outcome(f"planned {title} ({note}; reserves nothing)")
         return _session_id(engine, title, is_remote), title
     io = name_prompt.PromptIO(
@@ -6140,8 +6162,11 @@ def _reserve_custom_title(
         words=words,
         added_by=f"{os.environ.get('AI_TMUX_SESSION') or 'cli'}@{slot.machine}",
         reserved_names=reserved_names,
+        allow_name=allow_name,
     )
     added = " and added it to the name database" if reservation.added_to_database else ""
+    if reservation.kept_word:
+        added += " and to keep_names in the published naming policy"
     reporter.detail("session", f"reserved {reservation.name}{added}")
     return _session_id(engine, reservation.title, is_remote), reservation.title
 
@@ -8705,6 +8730,11 @@ def _session_options(func):
         "human_name",
         default=None,
         help="Use this first name for the new session",
+    )(func)
+    func = click.option(
+        "--allow-name",
+        is_flag=True,
+        help="With -N: add the name to the name database without asking, even when it is an English word",
     )(func)
     func = click.option("-w", "--with-name", is_flag=True, help="With a label, keep a first name after it")(func)
     func = click.option("-u", "--no-name", is_flag=True, help="With a label, drop the first name")(func)

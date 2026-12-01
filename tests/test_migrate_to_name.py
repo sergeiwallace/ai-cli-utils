@@ -61,7 +61,7 @@ def test_given_a_refused_target_when_migration_dry_runs_then_real_refusal_is_rep
     expected = {
         "held": "held",
         "unknown": "name database",
-        "word": "common English word",
+        "word": "English dictionary word",
         "destination": "already exists",
         "live": "still hosts",
     }

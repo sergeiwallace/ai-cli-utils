@@ -761,6 +761,7 @@ ai c 3              # an index slot, exactly as before
 | Flag | Effect for this launch |
 |---|---|
 | `-N/--name NAME` | Use this first name. It is never passed to the engine. |
+| `--allow-name` | With `-N`: add the name to the database without asking, keeping a dictionary word in `keep_names`. |
 | `-w/--with-name` | With a label, keep a first name after it. |
 | `-u/--no-name` | With a label, drop the first name: `myrepo-box-review`. |
 | `-S/--session-names` | Use a first name, whatever the config says. |
@@ -776,12 +777,22 @@ or rejected for one repository, host or session only. The picker hands out only 
 names that no verdict rejects for the launch, and refuses when the status data cannot be
 read. A name you choose needs no approval, but a rejected one needs a session approval,
 and a scoped rejection always refuses it. If it is not in the database yet, `ai` asks
-`cleo is not in the name database. Add it? [y/n]`. Answering `n`, or choosing a name
-that is refused, leads to `Name to use instead, or "auto" to pick one:`, which takes
-another name (added without a second question) or `auto`. A value outside the limits
-is refused with the limits printed, and the question repeats until a valid answer,
-end of input or Ctrl-C (exit 130, nothing created). Without a terminal there is no
-one to ask, so a refused or unknown name exits 2; `ai add-name NAME` adds one first.
+`cleo is not in the name database. Add it? [y/n, or type another name]`. The generated
+list leaves out every lower-case word in a pinned spell-checker dictionary, so a real
+first name that is also a word (dale, dirk) is left out too; choosing one asks
+`dale is also an English word. Use it as a name anyway? [y/n, or type another name]`,
+and `y` adds it to the name database and to `keep_names` in the published naming
+policy in the same registry commit as the reservation, so it is a name for every host
+from then on, and a later `ai sync-names` keeps it. At either question, typing another
+name checks that name instead. Answering `n`, or choosing a name that is refused, leads
+to `Name to use instead, or "auto" to pick one:`, which takes another name (added
+without a second question) or `auto`. A value outside the limits is refused with the
+limits printed, and the question repeats until a valid answer, end of input or Ctrl-C
+(exit 130, nothing created). Without a terminal there is no one to ask, so a refused or
+unknown name exits 2: `ai c -N NAME --allow-name` answers yes to either question
+without asking, and `ai add-name NAME` (with `--allow-word` for a dictionary word) adds
+one first. A name held by another session, one edit from a held name, a repo or host
+alias, or outside the limits is refused whatever the flags.
 
 Settings live in `[session_names]` in `config.toml`. A new config file ships every
 key there commented out, so the shared registry's `[hosts.<host id>]` and

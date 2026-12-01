@@ -1014,11 +1014,52 @@ def test_given_a_name_over_the_limit_when_added_then_it_exits_two_printing_its_l
     assert _tip(fleet) == before
 
 
-def test_given_a_common_word_when_added_then_it_exits_two_naming_keep_names(fleet, no_words):
+def test_given_a_common_word_when_added_then_it_exits_two_naming_the_override_flags(fleet, no_words):
+    before = _tip(fleet)
+
     result = CliRunner().invoke(_cli_group, ["add-name", "may"])
 
     assert result.exit_code == 2
-    assert "keep_names" in result.output
+    assert "ai add-name --allow-word may" in result.output
+    assert "--allow-name" in result.output
+    assert _tip(fleet) == before
+
+
+def test_given_a_common_word_with_allow_word_when_added_then_one_commit_keeps_it_and_adds_it(fleet, no_words):
+    before = _tip(fleet)
+
+    result = CliRunner().invoke(_cli_group, ["add-name", "--allow-word", "may"])
+
+    assert result.exit_code == 0, result.output
+    tip = _tip(fleet)
+    assert git(fleet.remote, "rev-parse", f"{tip}^") == before
+    assert _changed_paths(fleet, tip) == {reg.GENERATION_JSON, "available/manual/may.json"}
+    record = json.loads(_remote_file(fleet, reg.GENERATION_JSON))
+    assert "may" in record["policy"]["confusable"]["keep_names"]
+    assert record["allowed_words"] == ["may"]
+    assert record["policy_digest"] == name_list.policy_digest(record["policy"])
+    assert reg.check_hand_chosen(fleet.registry.snapshot(), "may", _slot(), frozenset(no_words))[0] == "ok"
+
+
+def test_given_a_word_allowed_by_hand_when_a_newer_policy_regenerates_then_the_word_stays_a_name(fleet, downloads):
+    reg.add_name(
+        fleet.registry,
+        "bob",
+        added_by="t@box",
+        reason=None,
+        words_for=lambda policy: frozenset({"bob"}),
+        allow_word=True,
+    )
+    _commit_policy(fleet.repo, lambda text: _pin_downloads(text, downloads))
+    git(fleet.repo, "push", "-q", "origin", "HEAD:main")
+
+    result = CliRunner().invoke(_cli_group, ["sync-names"])
+
+    assert result.exit_code == 0, result.output
+    record = json.loads(_remote_file(fleet, reg.GENERATION_JSON))
+    assert "bob" in record["policy"]["confusable"]["keep_names"]
+    assert record["allowed_words"] == ["bob"]
+    assert _remote_file(fleet, reg.NAMES_TXT).split() == ["ada", "anna", "bob", "eve", "ida", "otto"]
 
 
 def test_given_a_name_already_in_the_database_when_added_then_it_exits_zero_and_says_so(fleet, no_words):

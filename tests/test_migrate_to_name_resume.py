@@ -52,7 +52,7 @@ def test_given_a_recorded_named_pair_without_local_ledger_when_retried_then_regi
 
 
 @pytest.mark.parametrize(
-    ("name", "reason"), [("unknown", "not in the name database"), ("ken", "common English word"), ("cleo", "held by")]
+    ("name", "reason"), [("unknown", "not in the name database"), ("ken", "English dictionary word"), ("cleo", "held by")]
 )
 def test_given_an_invalid_requested_name_when_previewed_then_same_refusal_as_real_run(fleet, name, reason):
     if name == "cleo":

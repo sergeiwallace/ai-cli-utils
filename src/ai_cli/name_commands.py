@@ -106,11 +106,16 @@ def sync_names_command(dry_run: bool) -> None:
 @click.command("add-name", help="Session names: add a name to the name database without a prompt")
 @click.argument("name")
 @click.option("-r", "--reason", default=None, help="Why the name is added, recorded with it")
-def add_name_command(name: str, reason: str | None) -> None:
+@click.option(
+    "--allow-word",
+    is_flag=True,
+    help="Add the name even when it is an English dictionary word, keeping it in the published keep_names",
+)
+def add_name_command(name: str, reason: str | None, allow_word: bool) -> None:
     registry = open_registry()
     value = name.lower()
     try:
-        added = reg.add_name(registry, value, added_by=_added_by(), reason=reason)
+        added = reg.add_name(registry, value, added_by=_added_by(), reason=reason, allow_word=allow_word)
     except reg.RegistryError as exc:
         _fail(exc)
         return
