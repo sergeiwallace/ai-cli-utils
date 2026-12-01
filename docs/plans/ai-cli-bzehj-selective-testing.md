@@ -1701,6 +1701,13 @@ Static tests over this repository's own tree; no subprocess beyond git.
   time: on a loaded host the wall time measured the host, failing at 11.05 s while the same
   version planned in 7.6 to 13.0 s from run to run. On a quiet runner the two agree, because the
   planner is single-threaded and waits for each git read.
+  Off a CI runner the bound is the larger of that fixed figure and six times the CPU time the
+  same host takes to parse every tracked Python file, the mean of one parse before the plan and
+  one after it. A 4-core development host planned in 13.4 to 18.7 s of CPU time against the
+  runner's 6.8 s, while its plan-to-parse ratio held at 4.3 to 4.6 inside the test: the fixed
+  figure measured the host's per-core speed, and the ratio measures the planner. A planner
+  that re-parsed the sources on every nearest-importer climb took 63.95 s, 19.7 times its
+  parse floor, and failed the multiple.
 
 Tests (`tests/test_select_tests_repo_inventory.py`):
 
