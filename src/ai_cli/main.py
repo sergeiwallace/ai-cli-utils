@@ -10135,6 +10135,8 @@ def _print_adoption(result, out=None) -> None:
     )
     for conflict in result.memory_conflicts:
         _out.emit(Tag.ADOPT, "adopt", f"    kept existing {conflict}", file=stream)
+    for line in result.rename_lines:
+        _out.emit(Tag.ADOPT, "adopt", f"  {line}", file=stream)
     for line in result.hook_lines:
         _out.emit(Tag.ADOPT, "adopt", f"  {line}", file=stream)
     if result.resolved is not None:
@@ -10484,7 +10486,7 @@ def cmd_adopt_session(
     _print_adoption(result)
     for warning in result.warnings:
         _out.emit(Tag.ADOPT, "adopt", f"  warning: {warning}", err=True)
-    sys.exit(1 if any("FAILED" in w for w in result.warnings) else 0)
+    sys.exit(1 if result.incomplete or any("FAILED" in w for w in result.warnings) else 0)
 
 
 def _print_migration(result) -> None:
@@ -12093,7 +12095,7 @@ def cli() -> None:
             sys.exit(1)
         return
     try:
-        _cli_group(standalone_mode=False, windows_expand_args=_windows_expand_args(sys.argv[1:]))
+        _cli_group(prog_name="ai", standalone_mode=False, windows_expand_args=_windows_expand_args(sys.argv[1:]))
     except click.exceptions.UsageError as exc:
         _out.click_failure(exc)
         sys.exit(1)
