@@ -98,13 +98,39 @@ under test. Mergify stays the only publisher; there is no merge beside the queue
    plan when every workflow has a completed, successful dispatch run whose head commit has the
    commit under test's tree, and records the run ids under `dispatch_evidence` in the plan
    JSON and its summary.
-4. The merge-queue candidate has the same tree while `main` has not moved, so its plan accepts
-   the same runs. If `main` moves first, the trees differ: update the branch and dispatch again.
+4. The merge-queue candidate accepts the same runs while the branch head merged onto `main`
+   has the dispatched tree, which holds while `main` has not moved. If `main` moves first, the
+   trees differ: update the branch and dispatch again.
 
 The tree is compared, not the commit, because the commit under test is a fresh merge commit
 (`refs/pull/N/merge`, or the merge commit of Mergify's draft pull request), which no dispatch
 can run on. An API error, a missing or red run, a run of another event or a run of another tree
 leaves the plan failed, and the summary names the problem.
+
+### A merge-queue candidate
+
+A candidate is a `pull_request` run whose head branch starts with `mergify/merge-queue/`. Its code
+is `main`, then every pull request queued ahead, then the batch under test, so its diff from
+`main` carries the pull requests ahead too. The plan judges it on the batch's own diff (D-11 in
+`docs/plans/ai-cli-bzehj-selective-testing.md`):
+
+- The plan job reads the draft through the REST API (`pull-requests: read`) and parses only the
+  fenced `yaml` block of its "Metadata for CI tooling, read by `mergify ci`" section:
+  `pull_requests`, `queue_base_sha` and `checking_base_sha`. It then reads each batch pull
+  request's base and head, and diffs them for that pull request's own paths.
+- The candidate's whole diff from `queue_base_sha` selects tests. A path no batch pull request
+  changes is marked `ahead-only` in the summary's table: it still selects its bounded tests,
+  but a global or unknown impact on it neither fails the plan nor selects anything. That path
+  is judged on its own pull request's candidate.
+- A batch pull request's own global path still waits for dispatched full runs, and their tree
+  must be that pull request's head merged onto `queue_base_sha`, not the candidate's tree.
+- An unreadable draft or record, a missing or unparseable metadata block, an empty batch, a
+  commit that cannot be fetched or a merge conflict fails the plan closed, and the summary names
+  the problem.
+
+This rests on Mergify checking every candidate behind a failed one again without it. If a pull
+request ahead adds a real red test and the candidate behind it reports first, Mergify dequeues
+the pull request behind it wrongly; queue it again with `mergify queue add`.
 
 ### When a full run on `main` fails
 
@@ -381,7 +407,8 @@ than a fork, and has `lint`, `test`, `test-macos` and `test-windows` green on it
 then tests it on top of `main` and every pull request queued ahead of it, and squashes it once the
 same four checks are green on that combined candidate. Those are the four required checks above,
 so the queue and the branch rules agree. The candidate runs on the same workflows as any pull
-request, so the selective plan applies to it too.
+request, so the selective plan applies to it too, judged on the batch's own diff (see
+[A merge-queue candidate](#a-merge-queue-candidate)).
 
 - A new push takes the pull request out of the queue; it is admitted again once its own checks are
   green on the new head.
