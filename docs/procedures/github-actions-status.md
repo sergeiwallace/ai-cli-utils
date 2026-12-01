@@ -100,6 +100,22 @@ beside the queue.
   planner could not follow (a star import, a computed attribute, the module object passed on
   whole) for an unknown-impact path.
 
+A conftest reference that only patches a name out (`patch("pkg.mod.name")`,
+`monkeypatch.setattr(mod, "name", ...)`, `patch.object`) does not run the original, so a body
+change to that name is not global even when an autouse fixture patches it. Renaming or removing
+the name is global, because the patch then fails for every test. A `patch` with `wraps`,
+`autospec`, `spec` or `spec_set`, or a fixture that also reads the name, still counts as a use
+(D-13).
+
+An edit to `tests/conftest.py` itself is planned from the statements it touches (D-13). A plain
+helper, a non-autouse fixture, a class or an assignment that calls nothing selects the tests that
+name it and the conftest units reaching it (`conftest-edit`), along with the tests that read the
+conftest file. A hook, an autouse fixture (or a fixture that gains or loses `autouse`), a helper
+an autouse fixture or hook reaches, an import, an assignment that calls something, and any other
+top-level statement fail closed as global. `exec` or `eval` in the conftest, or a nested
+`conftest.py` naming a reaching unit, fail closed as unknown impact. Adding or deleting the
+conftest still fails on the `root-conftest` row.
+
 A change to `pytest_select_plan.py` selects the plugin's own tests rather than failing the plan:
 the plugin chooses which test files are collected and changes no test body.
 
