@@ -26,10 +26,13 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli.config import resolve_project_prefix
 from ai_cli.session import build_session_name, create_worktree, registered_worktrees
 from ai_cli.session_naming import naming_prefix, resolve_host_alias
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 
 def _git(*args, cwd, check=True):

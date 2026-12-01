@@ -14,8 +14,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from conftest import make_iterm2_config
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import iterm2, main, notifications, session_restart, session_script, transport
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 _TERMINAL_QUERY_PATTERNS = (
     re.compile(r"\x1b\[[0-9;?]*n"),

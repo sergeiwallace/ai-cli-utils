@@ -13,6 +13,7 @@ from copy import deepcopy
 import pytest
 from click.testing import CliRunner
 from conftest import run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_restart_supervisor import SESSION, _wait_for
 from test_restart_supervisor import supervisor_fixture as supervisor_fixture
 from test_session_boot_relaunch import boot_cli as boot_cli
@@ -23,6 +24,8 @@ from test_sessions_stop import _launches, _list_slot_while_supervisor_runs
 from ai_cli import main, session_commands
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 NAME = "c-myproject-host-1"
 GENERATION = "generation-1"

@@ -15,10 +15,13 @@ from types import SimpleNamespace
 import click
 import pytest
 from click.testing import CliRunner
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import config, main, session_enrol, session_naming
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 _LOAD_CONFIG = config.load_config
 

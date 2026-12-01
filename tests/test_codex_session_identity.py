@@ -14,6 +14,7 @@ from pathlib import Path
 import psutil
 import pytest
 from click.testing import CliRunner
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from process_ownership import reap_tree, spawn_owned_python
 
 from ai_cli import session_launch_state as launch_state
@@ -23,6 +24,8 @@ from ai_cli.main import _cli_group as cli
 from ai_cli.main import _handle_internal
 from ai_cli.process_probe import StartTimeMatch, probe_for
 from ai_cli.session_script import get_engine_script
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 CANONICAL = "myproject-box-session-1"
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the session script runs under bash")

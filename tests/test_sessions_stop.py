@@ -14,10 +14,13 @@ import time
 
 import pytest
 from conftest import run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_restart_supervisor import _wait_for
 from test_restart_supervisor import supervisor_fixture as supervisor_fixture
 
 from ai_cli.process_probe import probe_for
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 NAME = "myproject-box-1"
 

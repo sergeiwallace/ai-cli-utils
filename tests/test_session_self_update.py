@@ -17,10 +17,13 @@ import shlex
 from pathlib import Path
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from session_state_isolation import require_isolated_session_state
 
 from ai_cli.main import _write_launch_script_if_changed, _write_stable_session_script
 from ai_cli.session_script import get_engine_script
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 
 @pytest.fixture(autouse=True)

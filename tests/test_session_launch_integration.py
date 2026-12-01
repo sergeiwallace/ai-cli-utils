@@ -24,6 +24,7 @@ from unittest.mock import MagicMock, patch
 import libtmux
 import pytest
 from conftest import tmux_runnable
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from process_ownership import watch_tmux_directory
 from process_wait import process_wait_seconds
 
@@ -47,6 +48,7 @@ _LIVE_CHILD_COMMAND = "sleep 600"
 _DEAD_PANE_WAIT_SECONDS = process_wait_seconds()
 
 pytestmark = [
+    pytest.mark.usefixtures("refuse_the_hosts_naming_registry"),
     pytest.mark.real_tmux,
     # This drives a REAL tmux server (libtmux.Server) against MSYS2's tmux, same
     # mechanism as test_session_launch_shell_resolution.py -- that file's skip

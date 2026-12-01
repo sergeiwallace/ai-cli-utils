@@ -8,11 +8,14 @@ from unittest.mock import Mock, patch
 
 import pytest
 from conftest import run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_session_restart import pre_step_world as pre_step_world
 from test_session_restart import world as world
 
 from ai_cli import config
 from ai_cli import session_restart as restart
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 
 @pytest.fixture

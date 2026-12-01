@@ -30,9 +30,12 @@ from unittest.mock import patch
 
 import pyte
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import compact_transport
 from ai_cli.main import cli
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 if sys.platform != "win32":
     import fcntl
