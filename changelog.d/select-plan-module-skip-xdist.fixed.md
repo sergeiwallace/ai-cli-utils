@@ -1,0 +1,1 @@
+- `pytest_select_plan` no longer fails a pull-request run when a selected test file skips itself at module level, as POSIX-only modules do on Windows. Under pytest-xdist that refusal had surfaced as `INTERNALERROR> assert not crashitem` seconds into every shard; a selected file that really collects nothing now stops an xdist run with the plugin's own usage error naming the file.
