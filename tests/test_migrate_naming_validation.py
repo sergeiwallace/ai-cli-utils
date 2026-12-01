@@ -3,8 +3,11 @@
 import subprocess
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import config, session
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 
 @pytest.fixture

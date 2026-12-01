@@ -23,9 +23,12 @@ from unittest.mock import patch
 import pytest
 from conftest import CHIEF_PROJECT, with_environment_config
 from conftest import run_cli as _run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import chief_of_staff as cos
 from ai_cli.transport import REMOTE_LAUNCH_REFUSED_EXIT
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 VALID_POLICY = '{"schema_version":1,"primary":"native","fallbacks":["agent-mail","fm-send"]}\n'
 

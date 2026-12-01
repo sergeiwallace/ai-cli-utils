@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 
 import psutil
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from process_ownership import owned_sleeper
 
 from ai_cli import direnv_exec, direnv_setup
@@ -36,6 +37,8 @@ from ai_cli.main import (
 )
 from ai_cli.session_script import resolve_session_shell
 from ai_cli.tmux_ownership import TmuxSessionIdentity
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 
 def _venv_python(venv: Path) -> Path:

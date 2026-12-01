@@ -17,9 +17,12 @@ import sys
 from pathlib import Path
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 import ai_cli.config as config
 from ai_cli.session import create_worktree
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 FAKE_UV = """\
 import json, os, sys

@@ -22,6 +22,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_line_discipline import Terminal, _launch, _rows, posix_pty
 from test_output_rendering import _reattach_with_stale_launcher
 
@@ -29,6 +30,8 @@ from ai_cli import output as _out
 from ai_cli.config import get_xdg_config_home
 from ai_cli.main import cli
 from ai_cli.output import Level, Record, Tag
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 REPO = Path(__file__).resolve().parents[1]
 # Present so the launch's own config load does not append a [machine] table mid-test.

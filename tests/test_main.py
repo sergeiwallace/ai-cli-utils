@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from conftest import hold_file_lock, make_iterm2_config, run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import session_script as _session_script
 from ai_cli.main import (
@@ -37,6 +38,8 @@ from ai_cli.main import (
 )
 from ai_cli.native_deps import InstallResult
 from ai_cli.session_script import resolve_session_shell
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 # A thread rendezvous in a test needs a bound only so a broken implementation fails
 # instead of hanging the suite forever. The bound must not double as a performance

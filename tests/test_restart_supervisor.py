@@ -21,6 +21,7 @@ from unittest.mock import MagicMock, patch
 import psutil
 import pytest
 from conftest import run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from process_ownership import bounded_supervisor
 from process_wait import process_wait_seconds
 
@@ -40,7 +41,10 @@ _PROCESS_WAIT_SECONDS = process_wait_seconds()
 # chain several real-process waits of up to _PROCESS_WAIT_SECONDS each, which reaches 240 s on a
 # loaded runner, so their bound is derived from the same load scale.
 _TEST_TIMEOUT = 300 + 4 * _PROCESS_WAIT_SECONDS
-pytestmark = pytest.mark.timeout(_TEST_TIMEOUT)
+pytestmark = [
+    pytest.mark.usefixtures("refuse_the_hosts_naming_registry"),
+    pytest.mark.timeout(_TEST_TIMEOUT),
+]
 
 
 class _ModuleView:

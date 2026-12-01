@@ -39,10 +39,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli.direnv_setup import BYPASS_ENV
 from ai_cli.launch_reporter import LaunchReporter
 from ai_cli.main import _prepare_project_environment
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 _BODY = "export PROJECT_ENV=1\n"
 
