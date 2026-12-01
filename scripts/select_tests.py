@@ -33,7 +33,9 @@ schedule or dispatch event plans ``full``.
 
 A ``pull_request`` whose head branch (``-H/--head-ref``) starts with ``mergify/merge-queue/`` is a
 merge-queue candidate (D-11): main, then the pull requests queued ahead, then the batch under
-test. ``plan`` reads the draft (``-N/--pull-request``) from the REST API and parses only the
+test. ``plan`` reads the draft (``-N/--pull-request``) from the REST API. Unless its author is
+exactly ``mergify[bot]`` and its head repository is ``-R``, it is planned as an ordinary pull
+request. Otherwise ``plan`` parses only the
 fenced ``yaml`` block of its "Metadata for CI tooling" section for ``pull_requests``,
 ``queue_base_sha`` and ``checking_base_sha``, then each batch pull request's record for its own
 base and head. The candidate's diff from ``queue_base_sha`` selects tests, but a path in no batch
@@ -1519,8 +1521,15 @@ YAML_KEY = re.compile(r"^([A-Za-z_][\w-]*):(?: (.*))?$")
 YAML_PLAIN = re.compile(r"^[A-Za-z0-9_./+-][^#:]*$")
 
 
+MERGIFY_LOGIN = "mergify[bot]"
+
+
 class CandidateError(Exception):
     """The merge-queue draft or a batch pull request could not be read, so the plan fails closed."""
+
+
+class NotCandidate(Exception):
+    """The queue branch's pull request was not opened by Mergify on this repository: plan it as an ordinary one."""
 
 
 def yaml_scalar(text: str, number: int) -> object:
@@ -1671,7 +1680,16 @@ def read_candidate(repo: Path, github_repo: str | None, draft: str) -> dict:
     if not draft.isdigit() or int(draft) <= 0:
         raise CandidateError("no draft pull request number (-N) was given, so the merge-queue draft was not read")
     api = os.environ.get("GITHUB_API_URL") or "https://api.github.com"
-    meta = parse_metadata(pull_request(api, token, github_repo, int(draft)).get("body"))
+    record = pull_request(api, token, github_repo, int(draft))
+    user, head = record.get("user"), record.get("head")
+    author = user.get("login") if isinstance(user, dict) else None
+    source = head.get("repo") if isinstance(head, dict) else None
+    head_repo = source.get("full_name") if isinstance(source, dict) else None
+    if author != MERGIFY_LOGIN or head_repo != github_repo:
+        raise NotCandidate(
+            f"pull request #{draft} is by {author!r} from {head_repo!r}, not by {MERGIFY_LOGIN} from {github_repo}"
+        )
+    meta = parse_metadata(record.get("body"))
     batch = []
     for number in meta["pull_requests"]:
         record = pull_request(api, token, github_repo, number)
@@ -1981,6 +1999,9 @@ def run_plan(args: argparse.Namespace) -> int:
             candidate = read_candidate(repo, args.github_repo, args.pull_request)
         except CandidateError as exc:
             problem = str(exc)
+        except NotCandidate as exc:
+            queued = False
+            print(f"select_tests: {exc}, so it is planned as an ordinary pull request", file=sys.stderr)
     base = args.base if args.base is not None or candidate is None else candidate["queue_base_sha"]
     own = set().union(*(pr["paths"] for pr in candidate["batch"])) if candidate else None
     plan = build_plan(repo, config, args.event, args.to, base, args.all_tracked, own)

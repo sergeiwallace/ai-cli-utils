@@ -114,6 +114,10 @@ is `main`, then every pull request queued ahead, then the batch under test, so i
 `main` carries the pull requests ahead too. The plan judges it on the batch's own diff (D-11 in
 `docs/plans/ai-cli-bzehj-selective-testing.md`):
 
+- The draft is trusted only when its record names `mergify[bot]` as the author and this
+  repository as the head repository. Any other pull request on a `mergify/merge-queue/` branch,
+  a fork's included, is planned as an ordinary pull request. The head ref and number reach the
+  planner through the step's `env:` block, never expanded inside the `run:` script.
 - The plan job reads the draft through the REST API (`pull-requests: read`) and parses only the
   fenced `yaml` block of its "Metadata for CI tooling, read by `mergify ci`" section:
   `pull_requests`, `queue_base_sha` and `checking_base_sha`. It then reads each batch pull

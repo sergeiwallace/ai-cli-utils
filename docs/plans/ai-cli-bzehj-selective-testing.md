@@ -1077,6 +1077,12 @@ its own diff is merge-base(base, head)..head.
 - D-10's evidence for a batch pull request must match the tree of its head merged onto
   `queue_base_sha` (`git merge-tree --write-tree`; a conflict fails closed), not the candidate's
   tree, which also carries the pull requests ahead.
+- The body is trusted only when the draft's own record, the one the body comes from, has the
+  author `mergify[bot]` exactly and the repository under test as its head repository. Any other
+  author or a fork, even on a `mergify/merge-queue/` branch, is planned as an ordinary pull
+  request; otherwise anyone able to open such a branch could write a metadata block naming a
+  harmless batch and skip the global refusal. The body, author and head ref never reach a shell:
+  the body comes from the REST API, and the head ref and number pass through the step's `env:`.
 - Body parsing is a contract with Mergify's draft format. No free text, title or prose is read.
   An unreadable body or record, a missing or unparseable block, an empty `pull_requests`, a
   number that is not an integer, a missing or unfetchable commit, or a merge conflict fails the
