@@ -421,12 +421,11 @@ def _tmux_client_here() -> "tuple[str, str] | str | None":
     if listed.returncode != 0:
         detail = _decode_tmux_stderr(listed.stderr or "").strip() or "no answer"
         return f"tmux could not list the clients of this pane's session ({detail})"
-    clients = [line.split("\t", 1) for line in (listed.stdout or "").splitlines() if "\t" in line]
-    clients = [(activity, tty) for activity, tty in clients if tty]
+    rows = (line.partition("\t") for line in (listed.stdout or "").splitlines())
+    clients = [(int(activity), tty) for activity, _, tty in rows if activity.isdigit() and tty]
     if not clients:
         return None
-    _, client = max(clients, key=lambda entry: int(entry[0]) if entry[0].isdigit() else 0)
-    return session_id, client
+    return session_id, max(clients)[1]
 
 
 def _attach_terminal(target: str, *, detach_others: bool = False) -> NoReturn:
