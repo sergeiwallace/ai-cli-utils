@@ -9,6 +9,7 @@ Usage::
     python3 scripts/select_tests.py plan -a                    every tracked path as changed
     python3 scripts/select_tests.py plan -j plan.json -m summary.md
     python3 scripts/select_tests.py miss-report -x junit-*.xml  classify a red full run's failures
+    python3 scripts/select_tests.py record-durations -o windows -x junit-*.xml  per-file seconds
     python3 scripts/select_tests.py run -b origin/main           the pre-push hook: plan, then pytest
     python3 scripts/select_tests.py verdict -p success -m selected -n 0 -s skipped -o linux
 
@@ -148,6 +149,15 @@ class TableRow:
     reason: str
 
 
+@dataclass(frozen=True)
+class ShardLayout:
+    files_per_shard: int
+    max_shards: int
+    seconds_per_shard: float = 0.0
+    durations_path: str = ""
+    durations: dict[str, float] = field(default_factory=dict)
+
+
 @dataclass
 class Config:
     path: str
@@ -163,7 +173,7 @@ class Config:
     scanners: tuple[Row, ...]
     maps: tuple[Row, ...]
     symbol_hubs: tuple[str, ...]
-    shards: dict[str, tuple[int, int]]
+    shards: dict[str, ShardLayout]
     conftest: str = ""
     caller_depth: int = 1
     session_end_hooks: tuple[str, ...] = ()
@@ -285,7 +295,31 @@ def _table_rows(data: dict) -> tuple[TableRow, ...]:
     return tuple(rows)
 
 
-def load_config(path: Path, display: str) -> Config:
+def _shard_layout(os_name: str, raw: dict, repo: Path) -> ShardLayout:
+    where = f"[shards.{os_name}]"
+    per, cap = raw.get("files_per_shard"), raw.get("max_shards")
+    if not isinstance(per, int) or not isinstance(cap, int) or per < 1 or cap < 1:
+        raise PlanError(f"{where} needs positive integers files_per_shard and max_shards")
+    table = raw.get("durations")
+    if table is None:
+        return ShardLayout(per, cap)
+    seconds = raw.get("seconds_per_shard")
+    if not isinstance(table, str) or not isinstance(seconds, int | float) or seconds <= 0:
+        raise PlanError(f"{where} durations needs a path and a positive seconds_per_shard")
+    try:
+        durations = json.loads((repo / table).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise PlanError(f"{where} cannot read its duration table {table}: {exc}") from exc
+    if (
+        not isinstance(durations, dict)
+        or not durations
+        or not all(isinstance(v, int | float) and v >= 0 for v in durations.values())
+    ):
+        raise PlanError(f"{where} duration table {table} must map test files to seconds, 0 or more")
+    return ShardLayout(per, cap, float(seconds), table, {k: float(v) for k, v in durations.items()})
+
+
+def load_config(path: Path, display: str, repo: Path) -> Config:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
@@ -299,12 +333,7 @@ def load_config(path: Path, display: str) -> Config:
         if not isinstance(file, str):
             raise PlanError(f"{where} needs a path")
         lint_only[file] = _strings(raw, "tables", where)
-    shards = {}
-    for os_name, raw in data.get("shards", {}).items():
-        per, cap = raw.get("files_per_shard"), raw.get("max_shards")
-        if not isinstance(per, int) or not isinstance(cap, int) or per < 1 or cap < 1:
-            raise PlanError(f"[shards.{os_name}] needs positive integers files_per_shard and max_shards")
-        shards[os_name] = (per, cap)
+    shards = {os_name: _shard_layout(os_name, raw, repo) for os_name, raw in data.get("shards", {}).items()}
     hubs = data.get("symbol_hubs", [])
     if not isinstance(hubs, list) or not all(isinstance(h, str) for h in hubs):
         raise PlanError("symbol_hubs must be a list of paths")
@@ -2492,12 +2521,26 @@ def _selected_platforms(reasons: list[Reason], all_platforms: tuple[str, ...]) -
     return tuple(name for name in all_platforms if any(name in reason.platforms for reason in reasons))
 
 
-def shard_plan(config: Config, count: int | dict[str, int], full: bool) -> dict[str, dict]:
+def shard_plan(config: Config, files: list[str] | dict[str, list[str]], full: bool) -> dict[str, dict]:
+    """Shards per OS: the cap in full mode; otherwise enough for the file count and, with a duration
+    table, for the files' measured seconds, a file the table lacks weighing the table's mean."""
     result = {}
-    for os_name, (per, cap) in sorted(config.shards.items()):
-        selected_count = count if isinstance(count, int) else count.get(os_name, 0)
-        shards = cap if full else 0 if selected_count == 0 else max(1, min(cap, math.ceil(selected_count / per)))
-        result[os_name] = {"count": shards, "shards": [f"{i}/{shards}" for i in range(1, shards + 1)]}
+    for os_name, layout in sorted(config.shards.items()):
+        os_files = files if isinstance(files, list) else files.get(os_name, [])
+        entry: dict = {}
+        if full:
+            shards = layout.max_shards
+        elif not os_files:
+            shards = 0
+        else:
+            shards = math.ceil(len(os_files) / layout.files_per_shard)
+            if layout.durations:
+                mean = sum(layout.durations.values()) / len(layout.durations)
+                seconds = sum(layout.durations.get(file, mean) for file in os_files)
+                shards = max(shards, math.ceil(seconds / layout.seconds_per_shard))
+                entry["estimated_seconds"] = round(seconds)
+            shards = max(1, min(layout.max_shards, shards))
+        result[os_name] = {"count": shards, "shards": [f"{i}/{shards}" for i in range(1, shards + 1)], **entry}
     return result
 
 
@@ -2544,7 +2587,7 @@ def build_plan(
         plan["full_reasons"].append(
             {"rule": "event", "changed_path": "", "evidence": f"{config.path} [modes] full", "detail": event}
         )
-        plan["shards"] = shard_plan(config, plan["test_file_count"], True)
+        plan["shards"] = shard_plan(config, [], True)
         return plan
     if all_tracked:
         base_sha = head_sha
@@ -2607,13 +2650,13 @@ def build_plan(
                 if reason not in selected[reason.test]:
                     selected[reason.test].append(reason)
     all_platforms = tuple(sorted(config.shards))
-    os_counts = dict.fromkeys(all_platforms, 0)
+    os_files: dict[str, list[str]] = {name: [] for name in all_platforms}
     selected_entries = []
     other_os_selected = []
     for test, reasons in sorted(selected.items()):
         platforms = _selected_platforms(reasons, all_platforms)
         for name in platforms:
-            os_counts[name] += 1
+            os_files[name].append(test)
         entry: dict[str, object] = {"file": test, "reasons": [r.as_json() for r in reasons]}
         if platforms != all_platforms:
             entry["platforms"] = list(platforms)
@@ -2626,7 +2669,7 @@ def build_plan(
         plan["other_os_selected"] = other_os_selected
     if plan["unmapped"] or plan["global_impact"]:
         plan["mode"] = "failed"
-    plan["shards"] = shard_plan(config, 0 if plan["mode"] == "failed" else os_counts, False)
+    plan["shards"] = shard_plan(config, [] if plan["mode"] == "failed" else os_files, False)
     return plan
 
 
@@ -2704,7 +2747,7 @@ def repo_and_config(args: argparse.Namespace) -> tuple[Path, Config]:
         display = config_path.resolve().relative_to(repo).as_posix()
     except ValueError:
         display = str(config_path)
-    return repo, load_config(config_path, display)
+    return repo, load_config(config_path, display, repo)
 
 
 def github_outputs(plan: dict, os_name: str) -> str:
@@ -2739,41 +2782,83 @@ def run_plan(args: argparse.Namespace) -> int:
     return 0
 
 
-def failing_files(junit: list[str], test_files: list[str]) -> tuple[list[str], list[str]]:
-    """The test files with a failed or errored case in the JUnit reports, and the class names no file matched."""
-    by_module = {}
-    for test in test_files:
-        for name in module_names(test, (".",)):
-            by_module[name] = test
-    files: set[str] = set()
-    unresolved: set[str] = set()
+def junit_cases(junit: list[str]) -> list[ElementTree.Element]:
+    cases = []
     for report in junit:
         try:
             root = ElementTree.parse(report).getroot()
         except (OSError, ElementTree.ParseError) as exc:
             raise PlanError(f"cannot read the JUnit report {report}: {exc}") from exc
-        for case in root.iter("testcase"):
-            if case.find("failure") is None and case.find("error") is None:
-                continue
-            file = case.get("file", "").replace("\\", "/")
-            if file in test_files:
-                files.add(file)
-                continue
-            classname = case.get("classname", "")
-            parts = classname.split(".")
-            match = next(
-                (
-                    by_module[".".join(parts[:end])]
-                    for end in range(len(parts), 0, -1)
-                    if ".".join(parts[:end]) in by_module
-                ),
-                None,
-            )
-            if match is None:
-                unresolved.add(classname or case.get("name", ""))
-            else:
-                files.add(match)
+        cases += root.iter("testcase")
+    return cases
+
+
+def case_resolver(test_files: list[str]):
+    """A function from a JUnit case and its dotted name to the test file holding it, or None."""
+    by_module = {}
+    for test in test_files:
+        for name in module_names(test, (".",)):
+            by_module[name] = test
+    known = set(test_files)
+
+    def resolve(case: ElementTree.Element, dotted: str) -> str | None:
+        file = case.get("file", "").replace("\\", "/")
+        if file in known:
+            return file
+        parts = dotted.split(".")
+        return next(
+            (
+                by_module[".".join(parts[:end])]
+                for end in range(len(parts), 0, -1)
+                if ".".join(parts[:end]) in by_module
+            ),
+            None,
+        )
+
+    return resolve
+
+
+def failing_files(junit: list[str], test_files: list[str]) -> tuple[list[str], list[str]]:
+    """The test files with a failed or errored case in the JUnit reports, and the class names no file matched."""
+    resolve = case_resolver(test_files)
+    files: set[str] = set()
+    unresolved: set[str] = set()
+    for case in junit_cases(junit):
+        if case.find("failure") is None and case.find("error") is None:
+            continue
+        classname = case.get("classname", "")
+        match = resolve(case, classname)
+        if match is None:
+            unresolved.add(classname or case.get("name", ""))
+        else:
+            files.add(match)
     return sorted(files), sorted(unresolved)
+
+
+def run_record_durations(args: argparse.Namespace) -> int:
+    repo, config = repo_and_config(args)
+    layout = config.shards.get(args.os)
+    if layout is None or not layout.durations_path:
+        raise PlanError(f"[shards.{args.os}] in {config.path} names no durations table to record")
+    tests = sorted(p for p in Tree(repo, rev_parse(repo, args.to)).paths if first_match(p, config.test_globs))
+    resolve = case_resolver(tests)
+    seconds: dict[str, float] = {}
+    unresolved: set[str] = set()
+    for case in junit_cases(args.junit):
+        dotted = case.get("classname") or case.get("name", "")
+        file = resolve(case, dotted)
+        if file is None:
+            unresolved.add(dotted)
+            continue
+        seconds[file] = seconds.get(file, 0.0) + float(case.get("time") or 0)
+    if not seconds:
+        raise PlanError("the JUnit reports name no case of a tracked test file")
+    table = {file: round(value, 1) for file, value in sorted(seconds.items())}
+    (repo / layout.durations_path).write_text(json.dumps(table, indent=1) + "\n", encoding="utf-8")
+    print(f"record-durations: {len(table)} test files, {round(sum(table.values()))} s, to {layout.durations_path}")
+    if unresolved:
+        print(f"record-durations: cases no test file matched: {', '.join(sorted(unresolved))}", file=sys.stderr)
+    return 0
 
 
 def classify(plan: dict, failing: list[str]) -> list[dict]:
@@ -3073,6 +3158,15 @@ def parser() -> argparse.ArgumentParser:
     miss.add_argument("-j", "--json", help="write the JSON report to this file")
     miss.add_argument("-m", "--markdown", help="also write the Markdown report to this file")
     miss.set_defaults(handler=run_miss_report)
+    durations = commands.add_parser(
+        "record-durations", help="write an OS's per-file test seconds from a full run's JUnit reports"
+    )
+    durations.add_argument("-x", "--junit", nargs="+", required=True, help="the JUnit XML reports of every shard")
+    durations.add_argument("-o", "--os", required=True, help="the OS whose [shards.<os>] durations table to write")
+    durations.add_argument("-t", "--to", default="HEAD", help="the commit whose test files the cases map to")
+    durations.add_argument("-r", "--repo", default=".", help="the repository root; default the current directory")
+    durations.add_argument("-c", "--config", help=f"the selection config; default <repo>/{DEFAULT_CONFIG}")
+    durations.set_defaults(handler=run_record_durations)
     run = commands.add_parser("run", help="the pre-push gate: plan the pushed commit, then run its selection")
     run.add_argument("-b", "--base", help="the base revision; default the pushed commit's first parent")
     run.add_argument("-t", "--to", help="the pushed commit; default PRE_COMMIT_TO_REF, then HEAD")

@@ -21,9 +21,11 @@ from scripts import select_tests
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts" / "select_tests.py"
 REAL_CONFIG = REPO / select_tests.DEFAULT_CONFIG
+WINDOWS_DURATIONS = REPO / "config" / "test-durations-windows.json"
 
 BASE_FILES = {
     "config/test-selection.toml": REAL_CONFIG.read_text(encoding="utf-8"),
+    "config/test-durations-windows.json": WINDOWS_DURATIONS.read_text(encoding="utf-8"),
     "README.md": "# myapp\n",
     "CONTRIBUTING.md": "# Contributing\n",
     "LICENSE": "MIT\n",
@@ -321,4 +323,4 @@ def test_given_invalid_platforms_in_config_when_loaded_then_plan_fails_closed(
     cfg_path.write_text(REAL_CONFIG.read_text(encoding="utf-8") + extra_toml, encoding="utf-8")
 
     with pytest.raises(select_tests.PlanError, match=re.escape(expected_error)):
-        select_tests.load_config(cfg_path, str(cfg_path))
+        select_tests.load_config(cfg_path, str(cfg_path), REPO)
