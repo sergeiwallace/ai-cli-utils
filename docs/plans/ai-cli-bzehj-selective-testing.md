@@ -1100,11 +1100,14 @@ apart, and the batch's own global paths need dispatched runs of the batch head m
   draft body's `<details>` section "Metadata for CI tooling, read by `mergify ci`", in queue
   order with the pull request under test last. Each one's own merge-base..head plan, read from
   its REST record's base and head commits, names the refusals it carries. Mergify's captured
-  drafts list only the batch there, so a refusal no listed pull request carries is traced
-  through the commits between `queue_base_sha` and `checking_base_sha` that change the path, and
-  the commits API's pull requests for them, leaving out Mergify's own drafts. A failed read
-  marks the carrier unavailable; malformed yaml means no diagnostics. The verdict never depends
-  on the body.
+  drafts list only the batch there, so a refusal no listed pull request carries is named from an
+  ordinary plan of the span the pull requests ahead add, `queue_base_sha` to
+  `checking_base_sha`: "carried by the pull requests queued ahead (<queue base>..<checking
+  base>)". That span is in the candidate's own history, so it needs no API read. A failed read,
+  or a fetch over `[merge_queue] fetch_timeout_seconds` (120), marks the carrier unavailable;
+  malformed yaml means no diagnostics. The plan job writes its GitHub outputs before the
+  diagnostics run, so a slow or failing diagnostic cannot delay or lose the verdict. The
+  verdict never depends on the body.
 - The body is trusted only when the event's `pull_request.user.login` is exactly
   `mergify[bot]` and its head repository is this repository. Any other author or a fork, even on
   a `mergify/merge-queue/` branch, plans as an ordinary pull request with no diagnostics. The
@@ -1125,8 +1128,8 @@ apart, and the batch's own global paths need dispatched runs of the batch head m
 - A candidate behind a global-impact pull request fails until that pull request leaves the
   queue; the wait rests on Mergify resetting the candidates behind a failed one.
 - A real red test from a pull request ahead can dequeue the pull request behind it.
-- The carrier of a pull request ahead comes from the commits API, an extra read per commit
-  behind a refusal, and from fetching the queued pull requests' commits.
+- A refusal carried by an unlisted pull request ahead is named by its span, not its number,
+  and fetching the queued pull requests' commits costs up to the fetch timeout.
 
 ##### (d) One candidate at a time (`max_parallel_checks: 1`)
 
@@ -1140,7 +1143,7 @@ apart, and the batch's own global paths need dispatched runs of the batch head m
 <!-- decision-record: chosen-option=(c); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
 <!-- decision-lineage: decision-id=AI-CLI-bzehj/D-11; decision-topic=merge-queue-candidate-disposition; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a merge-queue candidate's verdict is the ordinary plan of its whole diff, and naming the queued pull request behind each refusal is diagnostics that never change the verdict; applicability=scope:ci; outcome-id=union-verdict-attribution-diagnostics; relation=amends; related-decision-id=AI-CLI-bzehj/D-10; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
-> **Post-build review:** declared deviation from the shared contract: "Keep REST only for each queued PR's base and head shas". Mergify's captured drafts list only the batch under `pull_requests`, so a pull request ahead cannot be named from the yaml block. Attribution adds one REST read, `/commits/<sha>/pulls`, for each commit behind a refusal that no listed pull request explains. It is diagnostics only: a failed read marks the carrier unavailable, and the verdict never depends on it. Whether Mergify's draft branch keeps the ahead pull requests' own commits, so that this read finds them, is unverified until the first live run with two candidates in flight.
+> **Post-build review:** the commits-API read this section once declared as a deviation from the shared contract ("Keep REST only for each queued PR's base and head shas") is gone: a refusal no listed pull request carries is now named from a plan of the `queue_base_sha`..`checking_base_sha` span, which is local git history. REST stays limited to each listed pull request's record.
 
 (c) meets the owner's contract with the least code that can change a verdict: none beyond the
 ordinary plan. (a) and (b) were built first and replaced before either shipped.

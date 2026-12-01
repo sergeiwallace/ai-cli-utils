@@ -136,9 +136,12 @@ global or unknown path fails it closed whichever pull request brought it (D-11 i
   its `env:` block and writes the body to `$RUNNER_TEMP/pr-body.md`; no `run:` line expands pull
   request text.
 - The planner reads only the fenced `yaml` block of the body's "Metadata for CI tooling" section,
-  plans each listed pull request's own diff from its REST record (`pull-requests: read`), and
-  traces a pull request ahead that the block does not list through the commits API. A read that
-  fails marks the carrier unavailable; malformed yaml means no diagnostics.
+  plans each listed pull request's own merge-base..head diff from its REST record
+  (`pull-requests: read`). A refusal none of them carries is checked against a plan of the span
+  the pull requests ahead add (queue base to checking base), and named "carried by the pull
+  requests queued ahead (<queue base>..<checking base>)". A read that fails, or a commit fetch
+  over `[merge_queue] fetch_timeout_seconds`, marks the carrier unavailable; malformed yaml
+  means no diagnostics. The GitHub outputs are written before the diagnostics run.
 
 A candidate refused for a pull request ahead is planned again once that pull request leaves the
 queue. If a pull request ahead adds a real red test and the candidate behind it reports first,
