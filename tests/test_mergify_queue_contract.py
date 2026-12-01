@@ -2,7 +2,7 @@
 
 A queue condition naming a check that no job reports never passes, so every queued pull
 request would wait forever. These tests read the real `.mergify.yml` and the real
-workflow files, so renaming a required job, or the queue's label, fails here first.
+workflow files, so renaming a required job, or reintroducing an opt-in label, fails here first.
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ REPO = Path(__file__).resolve().parent.parent
 MERGIFY = REPO / ".mergify.yml"
 WORKFLOWS = REPO / ".github" / "workflows"
 REQUIRED_CHECKS = {"lint", "test", "test-macos", "test-windows"}
-QUEUE_LABEL = "label = merge-queue"
 HOLD_LABEL = "-label = do-not-merge"
 
 
@@ -47,21 +46,19 @@ def test_given_the_workflows_when_their_jobs_are_read_then_every_required_check_
     assert REQUIRED_CHECKS.issubset(_reported_check_names())
 
 
-def test_given_the_queue_and_its_label_rule_when_read_then_both_require_the_queue_label_and_refuse_the_hold_label() -> (
-    None
-):
+def test_given_the_queue_and_its_admission_rule_when_read_then_both_admit_without_an_opt_in_label() -> None:
     queue = _default_queue()["queue_conditions"]
-    labelled = next(
+    admission = next(
         rule
         for rule in _config()["pull_request_rules"]
         if rule.get("actions", {}).get("queue", {}).get("name") == "default"
     )
 
-    for conditions in (queue, labelled["conditions"]):
-        assert QUEUE_LABEL in conditions
-        assert HOLD_LABEL in conditions
-        assert "base = main" in conditions
-    assert "disabled" not in labelled
+    for conditions in (queue, admission["conditions"]):
+        assert not [condition for condition in conditions if condition.startswith("label")]
+        assert {HOLD_LABEL, "base = main", "-draft", "-conflict", "-from-fork"} <= set(conditions)
+        assert {f"check-success = {check}" for check in REQUIRED_CHECKS} <= set(conditions)
+    assert "disabled" not in admission
 
 
 def test_given_the_queue_settings_when_read_then_it_squashes_and_never_checks_in_place() -> None:
