@@ -218,7 +218,13 @@ def captured_body(name: str, queue: Queue) -> tuple[int, str]:
 
 
 def serve(fake: FakeGitHub, queue: Queue, body: str | None, numbers: tuple[int, ...] = (761,)) -> None:
-    fake.pulls[763] = {"number": 763, "draft": True, "head": {"ref": QUEUE_REF}, "body": body}
+    fake.pulls[763] = {
+        "number": 763,
+        "draft": True,
+        "user": {"login": "mergify[bot]"},
+        "head": {"ref": QUEUE_REF, "repo": {"full_name": GITHUB_REPO}},
+        "body": body,
+    }
     for number in numbers:
         fake.pulls[number] = {
             "number": number,
@@ -511,3 +517,74 @@ def test_given_no_merge_queue_candidate_when_planned_then_the_plan_is_the_head_p
     assert data == expected
     if event == "pull_request":
         assert [item["changed_path"] for item in data["global_impact"]] == ["pytest_plugin.py"]
+
+
+def plain_plan(queue: Queue, tmp_path: Path, event: str = "pull_request") -> tuple[int, dict]:
+    out = tmp_path / "plain.json"
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "plan", "-r", str(queue.repo), "-j", str(out), "-e", event],
+        capture_output=True,
+        text=True,
+        env={k: v for k, v in os.environ.items() if k != "GITHUB_TOKEN"},
+        check=False,
+    )
+    return result.returncode, json.loads(out.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("author", "head_repo"),
+    [
+        ("someone", GITHUB_REPO),
+        ("mergify", GITHUB_REPO),
+        ("mergify[bot]", "fork-owner/myproject"),
+        ("mergify[bot]", None),
+        (None, GITHUB_REPO),
+    ],
+)
+def test_given_a_queue_branch_not_opened_by_mergify_on_this_repository_when_planned_then_it_plans_as_an_ordinary_pr(
+    tmp_path: Path, github: tuple[FakeGitHub, str], author: str | None, head_repo: str | None
+):
+    fake, api = github
+    queue = build_queue(tmp_path)
+    _, body = captured_body("draft-763.json", queue)
+    serve(fake, queue, body)
+    fake.pulls[763]["user"] = {"login": author} if author is not None else None
+    fake.pulls[763]["head"]["repo"] = {"full_name": head_repo} if head_repo is not None else None
+    expected_code, expected = plain_plan(queue, tmp_path)
+
+    code, data, result = plan(queue.repo, api, "-R", GITHUB_REPO)
+
+    assert code == expected_code == 1
+    assert data == expected
+    assert "merge_queue" not in data
+    assert [item["changed_path"] for item in data["global_impact"]] == ["pytest_plugin.py"]
+    assert fake.pull_paths() == [f"/repos/{GITHUB_REPO}/pulls/763"]
+    assert "ordinary pull request" in result.stderr
+
+
+SHELL_TEXT = '$(touch pwned-subst) `touch pwned-tick` "; touch pwned-quote; " ${{ github.token }} $HOME\nline two'
+
+
+def test_given_a_draft_body_with_shell_metacharacters_when_planned_then_they_reach_the_parser_unchanged_and_run_nothing(
+    tmp_path: Path, github: tuple[FakeGitHub, str]
+):
+    fake, api = github
+    queue = build_queue(tmp_path)
+    _, body = captured_body("draft-763.json", queue)
+    prose = body.replace("### What this draft tests\n", f"### What this draft tests\n\n{SHELL_TEXT}\n")
+    serve(fake, queue, prose)
+
+    code, data, result = plan(queue.repo, api, "-R", GITHUB_REPO)
+
+    assert code == 0, result.stderr
+    assert data["merge_queue"]["pull_requests"] == [761]
+    assert data["global_impact"] == []
+    hostile = body.replace("  - number: 761\n", "  - number: $(touch pwned-subst) `touch pwned-tick`\n")
+    serve(fake, queue, hostile)
+
+    code, data, result = plan(queue.repo, api, "-R", GITHUB_REPO)
+
+    assert code == 1
+    assert "'$(touch pwned-subst) `touch pwned-tick`'" in data["merge_queue"]["problem"]
+    assert sorted(p.name for p in tmp_path.rglob("pwned*")) == []
+    assert sorted(p.name for p in Path.cwd().glob("pwned*")) == []
