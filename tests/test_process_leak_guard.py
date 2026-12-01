@@ -936,10 +936,10 @@ def test_given_spawned_parent_whose_environ_read_fails_when_sessionfinish_runs_t
 
         suite_conftest._run_sessionfinish_guards(session)
         monkeypatch.setattr(psutil.Process, "environ", real_environ)
-        leaked.wait(timeout=10)
 
         assert _pid_is_gone(leaked.pid)
         assert _pid_is_gone(child_pid)
+        leaked.wait(timeout=10)
         assert session.exitstatus == pytest.ExitCode.TESTS_FAILED
         message = reporter.write_line.call_args.args[0]
         assert f"pid {leaked.pid}: python (matched via parent of a leaked process)" in message
