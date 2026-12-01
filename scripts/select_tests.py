@@ -1840,7 +1840,8 @@ def run_local(args: argparse.Namespace) -> int:
     failed = False
     with tempfile.TemporaryDirectory(prefix="select-tests-") as scratch:
         plan_path = Path(scratch) / "plan.json"
-        plan_path.write_text(json.dumps(plan), encoding="utf-8")
+        local_plan = {**plan, "mode": "selected"} if plan["global_impact"] else plan
+        plan_path.write_text(json.dumps(local_plan), encoding="utf-8")
         if tier_one:
             failed = run_pytest(repo, plan_path, tier_one, workers, None) != 0
             ran += tier_one
