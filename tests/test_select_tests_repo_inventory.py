@@ -118,9 +118,45 @@ def test_given_every_tracked_path_when_planned_as_changed_then_none_is_unmapped(
 
     unmapped = [item["message"] for item in plan["unmapped"]]
     assert unmapped == [], "\n".join(unmapped)
-    assert code == 0
+    assert plan["global_impact"], "the whole tree includes the global-impact paths"
+    assert (code, plan["mode"]) == (1, "failed")
     tracked = subprocess.run(["git", "-C", str(REPO), "ls-files", "-z"], capture_output=True, check=True).stdout
     assert len(plan["changed"]) == len([p for p in tracked.decode().split("\0") if p])
+
+
+def test_given_each_full_trigger_row_when_the_whole_tree_is_planned_for_a_pull_request_then_none_runs_the_full_suite(
+    whole_tree_plan,
+):
+    _, plan, _ = whole_tree_plan
+    config = select_tests.load_config(CONFIG, select_tests.DEFAULT_CONFIG)
+    rules = {item["path"]: item["rules"] for item in plan["changed"]}
+    chosen = {
+        (reason["changed_path"], item["file"])
+        for item in plan["selected"]
+        for reason in item["reasons"]
+        if reason["rule"] == "bounded-trigger"
+    }
+
+    assert plan["mode"] != "full"
+    assert plan["full_reasons"] == []
+    assert {row.name for row in config.full_triggers if not row.tests} == {
+        "root-conftest",
+        "pytest-plugins",
+        "dependencies",
+        "project",
+    }
+    for row in config.full_triggers:
+        paths = [path for path in rules if select_tests.first_match(path, row.paths)]
+        assert paths, f"[[full_triggers]] {row.name} matches no tracked path"
+        for path in paths:
+            if row.tests:
+                assert "bounded-trigger" in rules[path], path
+                assert "global-impact" not in rules[path], path
+            else:
+                assert rules[path] == ["global-impact"], path
+    assert ("config/test-selection.toml", "tests/test_select_tests_repo_inventory.py") in chosen
+    assert ("scripts/select_tests.py", "tests/test_select_tests_plan.py") in chosen
+    assert (".github/workflows/ci.yml", "tests/test_ci_selection_workflows.py") in chosen
 
 
 def test_given_every_test_that_walks_a_directory_when_inventoried_then_each_has_a_scanner_row():
