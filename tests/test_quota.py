@@ -1591,13 +1591,22 @@ class TestStatuslineScript:
         """When the quota cache file is fresh (<30s), ai quota statusline-part is not called.
 
         Cache format: line 1 = Unix timestamp, line 2 = quota output (no stat() dependency).
+
+        The sentinel matches the Claude quota call exactly, because the agy segment runs its own
+        `ai quota statusline-part -p agy` in the background on every render without an agy cache.
+        The test waits for that refresh to write its cache, so the assertion cannot race it.
         """
         self._quota_cache().write_text(f"{int(time.time())}\n42% on-track")
         sentinel = self._tmpdir / "ai_statusline_called"
-        self._fake_ai(f'if [[ "$*" == *"statusline-part"* ]]; then touch "{sentinel}"; fi')
+        self._fake_ai(f'if [[ "$*" == "quota statusline-part" ]]; then touch "{sentinel}"; fi')
 
         result = self._run()
         assert result.returncode == 0
+        agy_cache = self._tmpdir / self._quota_cache().name.replace(".ai-sl-quota-", ".ai-sl-agy-quota-")
+        deadline = time.monotonic() + 15
+        while not agy_cache.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert agy_cache.exists(), "the agy background refresh should have finished"
         assert not sentinel.exists(), "ai quota statusline-part should NOT be called when cache is fresh"
 
     def test_given_stale_quota_cache_when_run_then_ai_statusline_part_called(self):
@@ -1605,11 +1614,13 @@ class TestStatuslineScript:
 
         Stale-while-revalidate: the stale value is returned immediately, and one background refresh
         fires asynchronously, so the test waits for its sentinel rather than for a fixed interval.
+        The sentinel matches the Claude quota call exactly, so the agy segment's own background
+        refresh cannot satisfy it.
         """
         # Timestamp 35s in the past — stale zone (30s–300s).
         self._quota_cache().write_text(f"{int(time.time()) - 35}\nstale-value")
         sentinel = self._tmpdir / "ai_statusline_called"
-        self._fake_ai(f'if [[ "$*" == *"statusline-part"* ]]; then touch "{sentinel}"; echo ""; fi')
+        self._fake_ai(f'if [[ "$*" == "quota statusline-part" ]]; then touch "{sentinel}"; echo ""; fi')
 
         result = self._run()
         assert result.returncode == 0
