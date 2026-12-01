@@ -403,11 +403,16 @@ Pull requests to `main` merge through a [Mergify](https://docs.mergify.com/) mer
 in `.mergify.yml`. Every pull request is admitted on its own, with no label to add, once it is
 open against `main`, is not a draft, has no conflict, comes from a branch of this repository rather
 than a fork, and has `lint`, `test`, `test-macos` and `test-windows` green on its own head. Mergify
-then tests it on top of `main` and every pull request queued ahead of it, and squashes it once the
-same four checks are green on that combined candidate. Those are the four required checks above,
+then tests it on top of `main`, one pull request at a time, and squashes it once the same four
+checks are green on that candidate. Those are the four required checks above,
 so the queue and the branch rules agree. The candidate runs on the same workflows as any pull
 request, so the selective plan applies to it too (see
 [A merge-queue candidate](#a-merge-queue-candidate)).
+
+The queue checks one candidate at a time for now. With two in parallel, the second candidate also
+carries the first pull request's changes, so the test plan reads them as its own: one pull request
+that reaches every test then fails every candidate queued behind it. Parallel checks return once
+the plan reads only the queued pull request's own changes.
 
 - A new push takes the pull request out of the queue; it is admitted again once its own checks are
   green on the new head.
@@ -418,8 +423,29 @@ request, so the selective plan applies to it too (see
 - A pull request from a fork is never admitted, because its code would run with this repository's
   credentials.
 
-The queue is the normal merge route. A direct merge is for recovery only: label every queued pull
-request `do-not-merge` first, so the queue is empty, then merge by hand.
+The queue is the only normal merge route, so nothing else merges a pull request beside it.
+
+### Merging directly when the queue is broken
+
+A direct merge is for recovery only: Mergify, its GitHub App or the queue itself is broken, and
+merges must continue. It is never a way past a red check; a pull request whose own checks are red
+waits for a fix whatever the state of the queue.
+
+1. Pause the queue, so it cannot merge at the same time as you. Queued pull requests keep their
+   places.
+
+   ```sh
+   mergify queue pause -r <owner>/<repo> --reason "<why the queue is broken>" --yes-i-am-sure
+   ```
+
+   Read `mergify queue status -r <owner>/<repo>` back and confirm it reports the pause before you
+   go on.
+2. Merge the pull request directly, with its four required checks green on its head.
+3. Unpause the queue with `mergify queue unpause -r <owner>/<repo>`. It carries on with the pull
+   requests still queued, testing each on top of the new `main`.
+
+Pause the queue rather than labelling every queued pull request `do-not-merge`: a pause keeps the
+queue's order, and lifting it cannot re-admit a pull request someone held on purpose.
 
 ## `test-windows` survives an MSYS2 download outage
 
@@ -519,7 +545,7 @@ kill as a crashed worker. Real-Dolt cases now get a 900-second bound of their ow
 `(shard 1/12)` to `(12/12)`. At shard 5/8's pace, about 42 minutes for an eighth of the
 suite, a twelfth takes about 28 minutes.
 
-## macOS suite runtime: up to three shards
+## macOS suite runtime: two shards
 
 `test-macos` had a 45-minute cap and one job. Healthy runs on `main` took 42 minutes by
 2026-11-15 (PR #583: 16:54 to 17:36 UTC), and a pull request adding the session-name
@@ -527,8 +553,10 @@ registry's real-Dolt test cases was cancelled at the cap at 83% with no failing 
 runs the same way as Windows: `test-macos (shard 1/2)` and `(shard 2/2)` split the suite with
 `pytest_ci_shard`, and a small `test-macos` job that `needs` both reports the required check
 under `always()`. The 45-minute cap stays and applies to each shard. A full run passed that cap
-at 94% on two shards in 2026-11, so the planner now splits a full macOS run into up to three
-shards of 115 files (`[shards.macos]` in `config/test-selection.toml`).
+at 94% on two shards in 2026-11, before a fix stopped restart tests waiting out a relaunch
+timeout. After that fix a full run's tests take about 46 minutes in all, so the planner splits a
+full macOS run into up to two shards of 167 files (`[shards.macos]` in
+`config/test-selection.toml`).
 
 ## Session checklist
 

@@ -1,0 +1,1 @@
+- The merge queue checks one candidate at a time for now. With two in parallel, a candidate also carried the changes of the pull request ahead of it, so one change that reaches every test failed every pull request queued behind it.
