@@ -10,6 +10,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import uuid as uuid_module
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
@@ -28,6 +29,7 @@ import portalocker
 from . import agy_session as _agy_session
 from . import background_attach as _background_attach
 from . import chief_of_staff as _chief_of_staff
+from . import codex_session as _codex_session
 from . import compact_transport as _compact_transport
 from . import config as _config
 from . import direnv_setup as _direnv_setup
@@ -481,7 +483,11 @@ def _refresh_claude_plugins() -> None:
 
 
 def _pty_handoff(
-    session: str, *, launch_log: str = "", diagnostic_path: str = ""
+    session: str,
+    *,
+    launch_log: str = "",
+    diagnostic_path: str = "",
+    on_start: Callable[[int], None] | None = None,
 ) -> Callable[[str, list[str]], NoReturn]:
     """A handoff that runs the agent on a launcher-owned pty instead of exec'ing it (AI-CLI-0nvi).
 
@@ -494,7 +500,16 @@ def _pty_handoff(
         from . import pty_host
 
         try:
-            sys.exit(pty_host.host(file, args, session=session, launch_log=launch_log, diagnostic_path=diagnostic_path))
+            sys.exit(
+                pty_host.host(
+                    file,
+                    args,
+                    session=session,
+                    launch_log=launch_log,
+                    diagnostic_path=diagnostic_path,
+                    on_start=on_start,
+                )
+            )
         except FileNotFoundError:
             raise
         except OSError as exc:
@@ -502,6 +517,71 @@ def _pty_handoff(
             sys.exit(1)
 
     return handoff
+
+
+def _name_new_codex_session(
+    command: list[str], ai_name: str, reporter: LaunchReporter, *, tmux_target: str | None, fifo: Path | None
+) -> None:
+    """Have a detached helper type ``/rename <ai_name>`` into a Codex that resumes no named thread.
+
+    ``tmux_target`` is the pane the session runs in, ``fifo`` the bare pty's submission
+    FIFO. With neither (a native Windows bare launch, or a bare exec), nothing can type into
+    the session, so the operator is told once how to name it; later launches then resume it
+    by name.
+    """
+    if command[:2] == ["codex", "resume"] and "--last" not in command:
+        return
+    if tmux_target is None and fifo is None:
+        reporter.warning(
+            "session", f"this terminal cannot be typed into; type /rename {ai_name} once in Codex to name it"
+        )
+        return
+    where = ["-f", str(fifo)] if fifo is not None else [str(tmux_target)]
+    try:
+        _iterm2._spawn_detached(
+            [sys.executable, "-m", "ai_cli.main", "internal", "name-codex-session", *where, ai_name]
+        )
+    except OSError as exc:
+        reporter.warning("session", f"could not start the Codex namer ({exc}); type /rename {ai_name} once in Codex")
+
+
+def _bare_agent_handoff(
+    session_id: str, *, on_pty: bool, launch_log: str, diagnostic_path: str
+) -> Callable[[str, list[str]], NoReturn]:
+    """The bare launch's handoff, recording the agent it starts on the session's row.
+
+    Only an interactive agent is recorded: a headless Antigravity print run is a piped,
+    one-shot process, so the caller keeps the plain exec for it instead of this handoff.
+
+    On the pty the agent is the pty host's child, recorded on a background thread once it
+    is spawned, so waiting for its exec never delays the terminal relay. On a POSIX
+    exec the exec (and direnv's own exec) keeps this pid and its start time for the agent,
+    so this process is recorded inside the handoff, once the row's generation has begun,
+    and from the argv about to run: its own command line is still the launcher's and
+    cannot change while the call blocks. Windows has no exec (``execvp`` starts a new
+    process), so nothing is recorded there. A failure to record never stops the launch.
+    """
+    from . import session_run_state as _run_state
+
+    def record(pid: int, cmdline: list[str] | None = None) -> None:
+        with contextlib.suppress(Exception):
+            _run_state.record_agent(session_id, pid, cmdline=cmdline)
+
+    def record_in_background(pid: int) -> None:
+        threading.Thread(target=record, args=(pid,), daemon=True).start()
+
+    if on_pty:
+        return _pty_handoff(
+            session_id, launch_log=launch_log, diagnostic_path=diagnostic_path, on_start=record_in_background
+        )
+    if sys.platform == "win32":
+        return _exec_handoff
+
+    def record_then_exec(file: str, args: list[str]) -> NoReturn:
+        record(os.getpid(), list(args))
+        _exec_handoff(file, args)
+
+    return record_then_exec
 
 
 def _exec_with_direnv(
@@ -1330,25 +1410,23 @@ def _bare_engine_command(
         return command + extra_args
 
     if engine == "p":
-        # Pi scopes its saved sessions to the current worktree.  Continuing here
-        # therefore resumes this session's prior conversation without needing a
-        # provider-specific UUID registry.
+        # Pi scopes its saved sessions to the current worktree, and --continue starts a
+        # fresh session when the worktree holds none, so every launch continues.
         # AI-CLI-1rk1: pi's own default provider (google) is silently unready on
         # a fresh/typical setup, so an explicit --provider is required on every
         # launch -- omitting it makes pi fail (near-)silently on every attempt.
-        command = ["pi"]
-        if resume:
-            command.append("--continue")
-        return [*command, "--provider", pi_provider, "--name", ai_name, *extra_args]
+        return ["pi", "--continue", "--provider", pi_provider, "--name", ai_name, *extra_args]
 
     if engine == "cx":
-        # Codex does not offer a launch-time session-name option. Its resume
-        # command scopes --last to the current working directory by default,
-        # which is this session's isolated worktree.
-        command = ["codex"]
+        # Codex has no launch-time name option: resume the thread this session's name
+        # already carries, by id (Codex's own by-name lookup skips a thread with no turn).
+        own = _codex_session.exclusive_process_flags()
+        thread = _codex_session.find_thread(ai_name)
+        if thread:
+            return ["codex", "resume", *own, thread, *extra_args]
         if resume:
-            command += ["resume", "--last"]
-        return [*command, *extra_args]
+            return ["codex", "resume", *own, "--last", *extra_args]
+        return ["codex", *own, *extra_args]
 
     effective_agy_cmd = agy_cmd if agy_cmd is not None else "agy"
     effective_sandbox = (sandbox_flag == "-s") if sandbox is None else sandbox
@@ -2410,6 +2488,54 @@ def _internal_progress(args: list[str]) -> int:
     return 0
 
 
+def _name_codex_session_command(args: list[str]) -> NoReturn:
+    """``ai internal name-codex-session``: name a new Codex session, reporting into the launch log."""
+    usage = (
+        "Usage: ai internal name-codex-session <tmux_session> <ai_name> [-p|--prompt-file FILE]\n"
+        "       ai internal name-codex-session -f|--fifo FIFO <ai_name>"
+    )
+    fifo_arg: str | None = None
+    prompt_arg: str | None = None
+    positional: list[str] = []
+    rest = iter(args)
+    for arg in rest:
+        if arg in ("-f", "--fifo"):
+            fifo_arg = next(rest, None)
+        elif arg in ("-p", "--prompt-file"):
+            prompt_arg = next(rest, None)
+        else:
+            positional.append(arg)
+    if len(positional) != (1 if fifo_arg else 2):
+        _out.emit(Tag.INTERNAL, "usage", usage, err=True)
+        sys.exit(1)
+    from .launch_logging import LAUNCH_LOG_ENV, open_launch_log
+
+    log_path = os.environ.get(LAUNCH_LOG_ENV, "")
+    launch_log = open_launch_log(log_path) if log_path else None
+    previous_sink = _out.attach_file_sink(launch_log.write_line if launch_log is not None else None)
+    codex_name = positional[-1]
+    try:
+        failure = _codex_session.name_session(
+            codex_name,
+            tmux_target=None if fifo_arg else positional[0],
+            fifo=Path(fifo_arg) if fifo_arg else None,
+            prompt_file=Path(prompt_arg) if prompt_arg else None,
+        )
+        if failure:
+            _out.emit(
+                Tag.INTERNAL,
+                "session",
+                f"{codex_name}: Codex session not named: {failure}; type /rename {codex_name} once in Codex",
+                err=True,
+            )
+    finally:
+        _out.flush_sinks()
+        _out.attach_file_sink(previous_sink)
+        if launch_log is not None:
+            launch_log.close()
+    sys.exit(1 if failure else 0)
+
+
 def _handle_internal(argv: list[str]) -> None:
     """Handle `ai internal <action> [args...]` — invoked from bash hooks.
 
@@ -2529,6 +2655,42 @@ def _dispatch_internal(argv: list[str]) -> None:
         for variable, value in resolution.values.items():
             _out.raw(Untagged.INTERNAL_REPLY, f"{variable}={value}")
         sys.exit(0)
+    elif action == "resolve-codex-session":
+        if len(argv) != 2:
+            _out.emit(Tag.INTERNAL, "usage", "Usage: ai internal resolve-codex-session <ai_name>", err=True)
+            sys.exit(1)
+        thread = _codex_session.find_thread(argv[1])
+        if thread:
+            _out.raw(Untagged.INTERNAL_REPLY, thread)
+        sys.exit(0)
+    elif action == "bind-codex-pane":
+        if len(argv) != 3:
+            _out.emit(Tag.INTERNAL, "usage", "Usage: ai internal bind-codex-pane <pane> <ai_name>", err=True)
+            sys.exit(1)
+        failure = _codex_session.bind_pane(argv[2], argv[1])
+        if failure:
+            _out.emit(Tag.INTERNAL, "session", f"{argv[2]}: Codex pane not recorded: {failure}", err=True)
+        sys.exit(1 if failure else 0)
+    elif action == "name-codex-session":
+        _name_codex_session_command(argv[1:])
+    elif action == "record-agent-identity":
+        if len(argv) not in (3, 4) or not argv[2].isdigit():
+            _out.emit(
+                Tag.INTERNAL,
+                "usage",
+                "Usage: ai internal record-agent-identity <tmux_session> <pid> [generation]",
+                err=True,
+            )
+            sys.exit(1)
+        from . import session_run_state as _run_state
+
+        try:
+            refusal = _run_state.record_agent(argv[1], int(argv[2]), argv[3] if len(argv) == 4 and argv[3] else None)
+        except Exception as exc:
+            refusal = type(exc).__name__
+        if refusal:
+            _out.emit(Tag.INTERNAL, "session", f"{argv[1]}: agent identity not recorded: {refusal}", err=True)
+        sys.exit(1 if refusal else 0)
     elif action == "resolve-background-target":
         if len(argv) < 3:
             _out.emit(
@@ -7336,9 +7498,11 @@ def _do_session_launch(
         except OSError as exc:
             reporter.error("session", f"cannot enter session directory {target_root}: {exc}")
             sys.exit(1)
-        if engine == "c":
-            # Pin the task-list namespace to ai_name, matching the tmux session
-            # script, so the CC task panel survives process restarts.
+        # Pin the identity the tmux session script exports: the canonical name for every
+        # agent, and the task-list namespace for Claude Code and Codex, so the CC task
+        # panel survives process restarts and a Codex session resolves its caller.
+        os.environ["AI_SESSION_NAME"] = ai_name
+        if engine in ("c", "cx"):
             os.environ["CLAUDE_CODE_TASK_LIST_ID"] = ai_name
         try:
             command = _bare_engine_command(
@@ -7392,10 +7556,22 @@ def _do_session_launch(
                 _transport.restore_terminal()
                 _transport.flush_terminal_input()
             on_pty = compact_transport is not None and compact_transport.kind == "pty" and not agy_print_bare
+            if engine == "cx":
+                fifo = None
+                if on_pty:
+                    from .pty_host import submit_fifo_path
+
+                    fifo = submit_fifo_path(session_id)
+                _name_new_codex_session(command, ai_name, reporter, tmux_target=None, fifo=fifo)
             handoff = (
-                _pty_handoff(session_id, launch_log=launch_log_path or "", diagnostic_path=agent_diagnostic_path)
-                if on_pty
-                else _exec_handoff
+                _exec_handoff
+                if agy_print_bare
+                else _bare_agent_handoff(
+                    session_id,
+                    on_pty=on_pty,
+                    launch_log=launch_log_path or "",
+                    diagnostic_path=agent_diagnostic_path,
+                )
             )
             _exec_with_direnv(
                 target_root,
@@ -7486,10 +7662,12 @@ def _do_session_launch(
                 sandbox=use_sandbox,
                 extra_args=extra_args,
             )
-        elif engine == "p":
-            command = ["pi", "--provider", pi_provider, "--name", ai_name]
         else:
-            command = ["codex"]
+            command = _bare_engine_command(
+                engine, ai_name, target_root, uuid, sandbox_flag, [], pi_provider=pi_provider
+            )
+            if engine == "cx":
+                _name_new_codex_session(command, ai_name, reporter, tmux_target=session_id, fifo=None)
         once_pane_cmd = cd_prefix + _session_launch_state.single_run_shell(
             session_id, command if replay_bare else [*_direnv, *command], launch_log_path
         )
@@ -7533,11 +7711,15 @@ def _do_session_launch(
             reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
             _exec_tmux(tmux_binary.argv("attach-session", "-t", once_identity.session_id))
             return
+        identity_flags = ["-e", f"AI_SESSION_NAME={ai_name}"]
+        if engine in ("c", "cx"):
+            identity_flags += ["-e", f"CLAUDE_CODE_TASK_LIST_ID={ai_name}"]
         once_argv = tmux_binary.argv(
             "new-session",
             "-s",
             session_id,
             *_tmux_env_flags,
+            *identity_flags,
             "--",
             _session_shell,
             "-c",
