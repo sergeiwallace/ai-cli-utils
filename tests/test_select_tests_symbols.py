@@ -327,6 +327,7 @@ def test_given_a_changed_def_with_no_tested_caller_when_planned_then_it_fails_na
 def test_given_a_module_level_if_statement_change_in_a_hub_when_planned_then_every_hub_importer_is_selected(
     repo: Path,
 ):
+    commit(repo, {"tests/conftest.py": "def pytest_configure(config):\n    return None\n"})
     change_hub(repo, "if engine.READY:\n", "if engine.READY and LIMIT:\n")
 
     code, data, result = plan(repo)
@@ -350,8 +351,10 @@ def test_given_a_name_the_root_conftest_imports_when_it_changes_then_the_pull_re
         {
             "rule": "global-impact",
             "changed_path": "src/myapp/cli.py",
-            "evidence": "tests/conftest.py:3",
-            "detail": f"tests/conftest.py uses PROBE, changed (line {line_of('PROBE =')})",
+            "evidence": "tests/conftest.py:7",
+            "detail": (
+                f"tests/conftest.py pytest_configure, a pytest hook, reaches PROBE, changed (line {line_of('PROBE =')})"
+            ),
         }
     ]
 
@@ -362,7 +365,8 @@ def test_given_a_name_the_root_conftest_imports_when_it_changes_then_the_pull_re
 
     assert code == 1
     assert data["mode"] == "failed"
-    assert data["global_impact"][0]["evidence"] == "tests/conftest.py:7"
+    assert data["global_impact"] == []
+    assert [(item["path"], item.get("symbol")) for item in data["unmapped"]] == [("src/myapp/cli.py", "boot")]
 
 
 def test_given_a_comment_only_change_in_a_hub_when_planned_then_nothing_is_selected_for_it(repo: Path):

@@ -1,8 +1,9 @@
-"""A global-impact pull request plan accepted on dispatched full runs, read from a fake Actions API.
+"""A global-impact pull request plan is never accepted on dispatched full runs (D-12).
 
-Each test commits a change to a small repository, serves the runs the GitHub Actions REST API
-would return from a local HTTP server, runs ``scripts/select_tests.py plan`` as a subprocess
-with ``GITHUB_API_URL`` pointing at that server, and reads the JSON plan it writes.
+The test commits a change to a small repository, serves green dispatched runs of its tree the GitHub Actions REST
+API would return from a local HTTP server, runs ``scripts/select_tests.py plan`` as a subprocess
+with ``GITHUB_API_URL`` pointing at that server, and reads the JSON plan it writes. The config still lists
+``[dispatch_evidence]`` workflows, and the planner reads none of them.
 """
 
 from __future__ import annotations
@@ -187,7 +188,7 @@ def head_tree(repo: Path) -> str:
     return _git(repo, "rev-parse", "HEAD^{tree}")
 
 
-def test_given_green_dispatched_runs_of_the_same_tree_when_planned_then_the_global_impact_path_is_accepted(
+def test_given_green_dispatched_runs_of_the_same_tree_when_planned_then_the_global_impact_plan_still_fails(
     repo: Path, actions: tuple[FakeActions, str]
 ):
     fake, api = actions
@@ -195,129 +196,10 @@ def test_given_green_dispatched_runs_of_the_same_tree_when_planned_then_the_glob
 
     code, data, result = plan(repo, api, "-R", GITHUB_REPO)
 
-    assert code == 0, result.stderr
-    assert data["mode"] == "selected"
+    assert code == 1
+    assert data["mode"] == "failed"
     assert [item["changed_path"] for item in data["global_impact"]] == ["deps.lock"]
-    assert data["dispatch_evidence"]["accepted"] is True
-    assert data["dispatch_evidence"]["tree"] == head_tree(repo)
-    assert [(r["workflow"], r["id"]) for r in data["dispatch_evidence"]["runs"]] == [
-        ("ci.yml", 100),
-        ("ci-macos.yml", 101),
-        ("ci-windows.yml", 102),
-    ]
-    assert [item["file"] for item in data["selected"]] == ["tests/test_core.py"]
-    assert data["shards"]["linux"]["count"] == 1
-    assert "https://example.com/runs/100" in result.stdout
-    paths = sorted(path for path, _, _ in fake.queries)
-    assert paths == sorted(f"/repos/{GITHUB_REPO}/actions/workflows/{w}/runs" for w in WORKFLOWS)
-    for _, query, authorization in fake.queries:
-        assert query["event"] == ["workflow_dispatch"]
-        assert authorization == "Bearer test-token"
-    assert "test-token" not in result.stdout + result.stderr
-
-
-@pytest.mark.parametrize(
-    ("change", "problem"),
-    [
-        ("missing", "ci-windows.yml"),
-        ("red", "ci-windows.yml"),
-        ("pull-request-event", "ci-windows.yml"),
-        ("other-tree", "ci-windows.yml"),
-        ("parent-tree", "ci-windows.yml"),
-    ],
-)
-def test_given_one_workflow_without_a_green_dispatched_run_of_the_tree_when_planned_then_the_plan_waits(
-    repo: Path, actions: tuple[FakeActions, str], change: str, problem: str
-):
-    fake, api = actions
-    tree = head_tree(repo)
-    green_runs(fake, tree)
-    windows = run(102, "ci-windows.yml", tree)
-    fake.runs["ci-windows.yml"] = {
-        "missing": [],
-        "red": [{**windows, "conclusion": "failure"}],
-        "pull-request-event": [{**windows, "event": "pull_request"}],
-        "other-tree": [run(102, "ci-windows.yml", "b" * 40)],
-        "parent-tree": [run(102, "ci-windows.yml", _git(repo, "rev-parse", "HEAD^^{tree}"))],
-    }[change]
-
-    code, data, result = plan(repo, api, "-R", GITHUB_REPO)
-
-    assert code == 1
-    assert data["mode"] == "failed"
-    assert data["dispatch_evidence"]["accepted"] is False
-    assert problem in data["dispatch_evidence"]["problem"]
-    assert "waits" in data["global_impact"][0]["message"]
-    assert "waits" in result.stderr
+    assert "dispatch_evidence" not in data
     assert all(info["count"] == 0 for info in data["shards"].values())
-
-
-def test_given_an_api_error_when_planned_then_the_plan_fails_closed_without_printing_the_token(
-    repo: Path, actions: tuple[FakeActions, str]
-):
-    fake, api = actions
-    green_runs(fake, head_tree(repo))
-    fake.status = 500
-
-    code, data, result = plan(repo, api, "-R", GITHUB_REPO)
-
-    assert code == 1
-    assert data["mode"] == "failed"
-    assert data["dispatch_evidence"]["accepted"] is False
-    assert "500" in data["dispatch_evidence"]["problem"]
-    assert "test-token" not in result.stdout + result.stderr + json.dumps(data)
-
-
-@pytest.mark.parametrize("raw", [b"not json", b'{"workflow_runs": "none"}', b"[]"])
-def test_given_a_malformed_api_response_when_planned_then_the_plan_fails_closed(
-    repo: Path, actions: tuple[FakeActions, str], raw: bytes
-):
-    fake, api = actions
-    fake.raw = raw
-
-    code, data, result = plan(repo, api, "-R", GITHUB_REPO)
-
-    assert code == 1
-    assert data["mode"] == "failed"
-    assert data["dispatch_evidence"]["accepted"] is False
-    assert "ci.yml" in data["dispatch_evidence"]["problem"]
-
-
-@pytest.mark.parametrize(("args", "token"), [((), "test-token"), (("-R", GITHUB_REPO), None)])
-def test_given_no_repository_or_no_token_when_planned_then_the_plan_waits_without_reading_the_api(
-    repo: Path, actions: tuple[FakeActions, str], args: tuple[str, ...], token: str | None
-):
-    fake, api = actions
-    green_runs(fake, head_tree(repo))
-
-    code, data, result = plan(repo, api, *args, token=token)
-
-    assert code == 1
-    assert data["mode"] == "failed"
-    assert data["dispatch_evidence"]["accepted"] is False
     assert fake.queries == []
-
-
-def test_given_an_unmapped_path_beside_the_global_one_when_planned_then_dispatched_runs_do_not_rescue_it(
-    repo: Path, actions: tuple[FakeActions, str]
-):
-    fake, api = actions
-    commit(repo, {"notes/ideas.txt": "an idea\n"})
-    green_runs(fake, head_tree(repo))
-
-    code, data, result = plan(repo, api, "-R", GITHUB_REPO, "-b", "HEAD~2")
-
-    assert code == 1
-    assert data["mode"] == "failed"
-    assert [item["path"] for item in data["unmapped"]] == ["notes/ideas.txt"]
-    assert fake.queries == []
-
-
-def test_given_a_push_event_when_planned_then_no_dispatched_run_is_read(repo: Path, actions: tuple[FakeActions, str]):
-    fake, api = actions
-
-    code, data, result = plan(repo, api, "-R", GITHUB_REPO, "-e", "push")
-
-    assert code == 0, result.stderr
-    assert data["mode"] == "full"
-    assert fake.queries == []
+    assert "workflow_dispatch" not in result.stdout + result.stderr
