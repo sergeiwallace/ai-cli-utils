@@ -856,8 +856,8 @@ def discover() -> Discovery:
     """The registry for this machine: the shared ref, the local directory, or none.
 
     None when a sibling ships the project registry but not ``config/session-names.toml``:
-    that repository's checkout predates human names, and a human-named session there
-    could be read as scratch by its own tooling, so index names stay.
+    that repository's checkout predates human names and ships no name list, so a launch
+    refuses until it is updated.
     """
     repos = _sibling_repos()
     for repo in repos:
@@ -886,7 +886,7 @@ def discover() -> Discovery:
         return Discovery(
             None,
             f"the repository that ships {FLEET_PROJECTS_MARKER.as_posix()} has no {POLICY_MARKER.as_posix()}: "
-            "its checkout predates human session names, so index names are kept",
+            "its checkout predates human session names, so it ships no name list",
         )
     from .name_sqlite import SqliteRegistry
 

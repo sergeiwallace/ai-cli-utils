@@ -207,7 +207,8 @@ def test_given_tmux_legacy_supervisor_when_begin_stops_then_pane_accepts_shell_i
     import tempfile
     from pathlib import Path
 
-    from conftest import tmux_runnable
+    from conftest import TMUX_ISOLATION_PARENT, tmux_runnable
+    from process_ownership import watch_tmux_directory
 
     runnable, reason = tmux_runnable()
     if not runnable:
@@ -224,38 +225,35 @@ def test_given_tmux_legacy_supervisor_when_begin_stops_then_pane_accepts_shell_i
         + shlex.join([shell, "-c", wrapper, "wrapper", shell, str(child)])
         + f"; printf stopped > {shlex.quote(str(done))}; exec {shlex.quote(shell)} -f"
     )
-    with tempfile.TemporaryDirectory(prefix="ai-cli-begin-") as directory:
-        sock = str(Path(directory) / "tmux.sock")
+    sock_dir = Path(tempfile.mkdtemp(prefix="ai-cli-begin-", dir=TMUX_ISOLATION_PARENT))
+    sock = str(sock_dir / "tmux.sock")
 
-        def tmux(*args):
-            result = subprocess.run(
-                ["tmux", "-S", sock, *args], env=env, capture_output=True, text=True, check=False, timeout=5
-            )
-            assert result.returncode == 0, result.stderr
-            return result
+    def tmux(*args):
+        result = subprocess.run(
+            ["tmux", "-S", sock, *args], env=env, capture_output=True, text=True, check=False, timeout=5
+        )
+        assert result.returncode == 0, result.stderr
+        return result
 
-        try:
-            tmux("new-session", "-d", "-s", "session-1", shell, "-c", command)
-            deadline = time.monotonic() + scaled(5)
-            if interrupt:
-                while not (tmp_path / "ready").exists() and time.monotonic() < deadline:
-                    time.sleep(0.02)
-                assert (tmp_path / "ready").exists()
-                tmux("send-keys", "-t", "=session-1:", "C-c")
-            while not done.exists() and time.monotonic() < deadline:
+    with watch_tmux_directory(sock_dir):
+        tmux("new-session", "-d", "-s", "session-1", shell, "-c", command)
+        deadline = time.monotonic() + scaled(5)
+        if interrupt:
+            while not (tmp_path / "ready").exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
-            assert done.exists(), tmux("capture-pane", "-p", "-t", "=session-1:").stdout
-            assert (tmp_path / "calls").read_text() == "call"
-            tmux("send-keys", "-t", "=session-1:", f"printf usable > {shlex.quote(str(usable))}", "Enter")
-            deadline = time.monotonic() + scaled(5)
-            while time.monotonic() < deadline:
-                if usable.exists() and usable.read_text() == "usable":
-                    break
-                time.sleep(0.02)
-            assert usable.read_text() == "usable"
-        finally:
-            # This test creates no detached descendants; its private server owns all children.
-            subprocess.run(["tmux", "-S", sock, "kill-server"], env=env, capture_output=True, check=False, timeout=5)
+            assert (tmp_path / "ready").exists()
+            tmux("send-keys", "-t", "=session-1:", "C-c")
+        while not done.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert done.exists(), tmux("capture-pane", "-p", "-t", "=session-1:").stdout
+        assert (tmp_path / "calls").read_text() == "call"
+        tmux("send-keys", "-t", "=session-1:", f"printf usable > {shlex.quote(str(usable))}", "Enter")
+        deadline = time.monotonic() + scaled(5)
+        while time.monotonic() < deadline:
+            if usable.exists() and usable.read_text() == "usable":
+                break
+            time.sleep(0.02)
+        assert usable.read_text() == "usable"
 
 
 @pytest.mark.parametrize("engine", ["c", "g", "p", "cx"])

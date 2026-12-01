@@ -20,8 +20,12 @@ resident memory and kills it when over the limit. It is not enforced with `RLIMI
   pipe on Windows.
 - After an unconstrained test the guard waits for resident memory to fall below the limit
   before restarting the watchdog: macOS keeps a large freed allocation in the process's RSS
-  for about two seconds, and a watchdog restarted at once would kill the process for memory
-  already released. The tests reproduce this with an allocator that retains freed pages.
+  for about two seconds, and libmalloc's large-allocation cache can retain freed heap blocks
+  even longer under low memory pressure. On macOS the xdist controller sets
+  `MallocLargeCache=0` in the environment its workers inherit unless the caller already set
+  it, so workers release freed large blocks immediately before the watchdog restarts. A
+  serial pytest run cannot change its own allocator once started; callers running serial
+  macOS suites with unconstrained heap tests must set `MallocLargeCache=0` before launch.
 - The watchdog is the parent's direct child, so a changed parent pid means the parent has
   exited and its pid may already belong to another process; the probe then stops. On Linux
   a pidfd names the exact process, so a reused pid is never signalled.

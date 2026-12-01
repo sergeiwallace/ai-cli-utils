@@ -268,6 +268,13 @@ repos:
         stages: [pre-push]
         pass_filenames: false
         always_run: true
+      - id: selected-tests
+        name: selected tests (plan the pushed commit, run its selection within the local budget)
+        entry: uv run --no-sync python scripts/select_tests.py run -b origin/main
+        language: system
+        stages: [manual]
+        pass_filenames: false
+        always_run: true
       - id: bd-precommit-validate
         name: bd dual-ID invariant (a staged .beads/issues.jsonl mirror, if tracked)
         entry: bd-precommit-validate

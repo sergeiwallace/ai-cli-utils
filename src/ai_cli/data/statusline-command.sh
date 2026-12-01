@@ -41,6 +41,15 @@ fi
 echo $$ > "$_sl_lock" 2>/dev/null
 trap 'rm -f "$_sl_lock" 2>/dev/null' EXIT
 
+_sl_claim_lock() {
+  local lock="$1" now="$2" ttl="$3" held=""
+  ( set -C; printf '%d' "$now" > "$lock" ) 2>/dev/null && return 0
+  IFS= read -r held < "$lock" 2>/dev/null
+  [[ "$held" =~ ^[0-9]+$ ]] && (( now - held <= ttl )) && return 1
+  rm -f "$lock" 2>/dev/null
+  ( set -C; printf '%d' "$now" > "$lock" ) 2>/dev/null
+}
+
 # Windows Git Bash (msys/cygwin): CC doesn't close the stdin pipe, so plain `cat`
 # blocks forever → the script hangs → lock file persists with a live PID → every
 # subsequent render just replays _sl_last → statusline freezes. Add a 2-second
@@ -366,13 +375,7 @@ if [[ "$_billing_mode" == "api" ]]; then
       if (( _ch_age < 600 )); then
         _ch_valid=1
         if (( _ch_age >= 300 )); then   # stale — trigger background refresh
-          _ch_need=1
-          if [[ -f "$_chlock" ]]; then
-            IFS= read -r _chtl < "$_chlock" 2>/dev/null
-            [[ "$_chtl" =~ ^[0-9]+$ ]] && (( _dc_now - _chtl <= 180 )) && _ch_need=0
-          fi
-          (( _ch_need )) && {
-            printf '%d' "$_dc_now" > "$_chlock" 2>/dev/null
+          _sl_claim_lock "$_chlock" "$_dc_now" 180 && {
             ( python3 "$HOME/.claude/cache-stats-worker.py" > "$_chcache" 2>/dev/null
               rm -f "$_chlock" ) >/dev/null 2>&1 &
           }
@@ -491,19 +494,18 @@ else
       elif (( _qage < 300 )); then
         _quota_cache_valid=1  # stale — serve this cycle, refresh in background
         # Only launch one background refresh at a time (lock file dedup)
-        _need_refresh=1
-        if [[ -f "$_qlock" ]]; then
-          IFS= read -r _qlts < "$_qlock" 2>/dev/null
-          [[ "$_qlts" =~ ^[0-9]+$ ]] && (( _qnow - _qlts <= 120 )) && _need_refresh=0
-          (( _need_refresh )) && rm -f "$_qlock" 2>/dev/null
-        fi
-        if (( _need_refresh )); then
-          printf '%d' "$_qnow" > "$_qlock" 2>/dev/null
-          ( _qfresh=$(AI_CLI_STATUSLINE_COLS="${COLUMNS:-0}" ai quota statusline-part 2>/dev/null)
-            _qfresh="${_qfresh//$'\n'/ }"
-            printf '%d\n%s\n' "$(date +%s)" "$_qfresh" > "$_qcache" 2>/dev/null
+        if _sl_claim_lock "$_qlock" "$_qnow" 120; then
+          _qts_seen=""
+          IFS= read -r _qts_seen < "$_qcache" 2>/dev/null
+          if [[ "$_qts_seen" =~ ^[0-9]+$ ]] && (( _qnow - _qts_seen < 30 )); then
             rm -f "$_qlock" 2>/dev/null
-          ) >/dev/null 2>&1 &
+          else
+            ( _qfresh=$(AI_CLI_STATUSLINE_COLS="${COLUMNS:-0}" ai quota statusline-part 2>/dev/null)
+              _qfresh="${_qfresh//$'\n'/ }"
+              printf '%d\n%s\n' "$(date +%s)" "$_qfresh" > "$_qcache" 2>/dev/null
+              rm -f "$_qlock" 2>/dev/null
+            ) >/dev/null 2>&1 &
+          fi
         fi
       fi
     fi
@@ -709,14 +711,7 @@ if [[ -f "$_agyqcache" ]]; then
   fi
 fi
 if (( _agyq_need_bg )); then
-  _agyq_spawn=1
-  if [[ -f "$_agyqlock" ]]; then
-    IFS= read -r _agyqlts < "$_agyqlock" 2>/dev/null
-    [[ "$_agyqlts" =~ ^[0-9]+$ ]] && (( _agyq_now - _agyqlts <= 120 )) && _agyq_spawn=0
-    (( _agyq_spawn )) && rm -f "$_agyqlock" 2>/dev/null
-  fi
-  if (( _agyq_spawn )); then
-    printf '%d' "$_agyq_now" > "$_agyqlock" 2>/dev/null
+  if _sl_claim_lock "$_agyqlock" "$_agyq_now" 120; then
     ( _agyqfresh=$(ai quota statusline-part -p agy 2>/dev/null)
       _agyqfresh="${_agyqfresh//$'\n'/ }"
       printf '%d\n%s\n' "$(date +%s)" "$_agyqfresh" > "$_agyqcache" 2>/dev/null
