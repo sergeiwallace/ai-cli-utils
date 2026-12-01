@@ -20,6 +20,13 @@ batch_files = 10
 full = ["push", "schedule", "workflow_dispatch"]
 selected = ["pull_request"]
 
+[lock]
+path = "uv.lock"
+runner = ["pytest", "pytest-xdist", "pytest-cov", "pytest-randomly", "pytest-timeout"]
+
+[pyproject]
+path = "pyproject.toml"
+
 [merge_queue]
 fetch_timeout_seconds = 120
 
@@ -72,6 +79,58 @@ name = "selector"
 paths = ["scripts/select_tests.py", "config/test-selection.toml"]
 tests = ["tests/test_select_tests*.py", "tests/test_ci_selection*.py", "tests/test_pytest_select_plan.py"]
 reason = "the planner's own tests, the CI selection contract and the whole-tree plan in the inventory test check a selector or config change"
+
+[[import_names]]
+package = "pyyaml"
+modules = ["yaml"]
+
+[[import_names]]
+package = "pillow"
+modules = ["PIL"]
+
+[[import_names]]
+package = "python-dateutil"
+modules = ["dateutil"]
+
+[[import_names]]
+package = "pyzmq"
+modules = ["zmq"]
+
+[[import_names]]
+package = "google-genai"
+modules = ["google.genai"]
+
+[[import_names]]
+package = "google-auth"
+modules = ["google.auth", "google.oauth2"]
+
+[[import_names]]
+package = "nats-py"
+modules = ["nats"]
+
+[[import_names]]
+package = "markdown-it-py"
+modules = ["markdown_it"]
+
+[[pyproject_tables]]
+tables = ["project.name", "project.version", "project.description", "project.readme", "project.authors", "project.keywords", "project.classifiers", "project.license", "project.requires-python", "tool.ai-cli"]
+effect = "readers"
+reason = "package metadata only the tests that read pyproject.toml observe"
+
+[[pyproject_tables]]
+tables = ["project.dependencies", "project.optional-dependencies", "dependency-groups", "tool.uv"]
+effect = "readers"
+reason = "the installed versions come from uv.lock, whose own diff carries the effect, and CI syncs with --locked"
+
+[[pyproject_tables]]
+tables = ["build-system", "project.scripts", "tool.hatch", "tool.pytest.ini_options"]
+effect = "global"
+reason = "the package build, its console scripts and pytest's own options apply to every test"
+
+[[pyproject_tables]]
+tables = ["tool.pytest.ini_options.markers"]
+effect = "markers"
+reason = "a marker registration matters only to the tests that use the marker"
 
 [[lint_only_tables]]
 path = "pyproject.toml"

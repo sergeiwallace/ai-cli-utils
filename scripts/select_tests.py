@@ -130,6 +130,13 @@ class Row:
     symbols: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class TableRow:
+    tables: tuple[str, ...]
+    effect: str
+    reason: str
+
+
 @dataclass
 class Config:
     path: str
@@ -153,6 +160,11 @@ class Config:
     local_workers: int = 2
     local_batch: int = 10
     fetch_timeout: float = 120.0
+    lock_path: str = ""
+    runner: tuple[str, ...] = ()
+    import_names: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    pyproject_path: str = ""
+    pyproject_tables: tuple[TableRow, ...] = ()
 
 
 def glob_regex(pattern: str) -> re.Pattern[str]:
@@ -215,6 +227,33 @@ def _rows(data: dict, table: str) -> tuple[Row, ...]:
     return tuple(rows)
 
 
+def _import_names(data: dict) -> dict[str, tuple[str, ...]]:
+    found = {}
+    for i, raw in enumerate(data.get("import_names", [])):
+        where = f"[[import_names]] row {i + 1}"
+        package = raw.get("package") if isinstance(raw, dict) else None
+        if not isinstance(package, str) or not package:
+            raise PlanError(f"{where} needs a package")
+        modules = _strings(raw, "modules", where)
+        if not modules:
+            raise PlanError(f"{where} ({package}) needs at least one module")
+        found[package] = modules
+    return found
+
+
+def _table_rows(data: dict) -> tuple[TableRow, ...]:
+    rows = []
+    for i, raw in enumerate(data.get("pyproject_tables", [])):
+        where = f"[[pyproject_tables]] row {i + 1}"
+        if not isinstance(raw, dict):
+            raise PlanError(f"{where} must be a table")
+        effect, reason = raw.get("effect"), raw.get("reason")
+        if effect not in ("readers", "markers", "global") or not isinstance(reason, str) or not reason:
+            raise PlanError(f"{where} needs an effect of readers, markers or global, and a reason")
+        rows.append(TableRow(_strings(raw, "tables", where), effect, reason))
+    return tuple(rows)
+
+
 def load_config(path: Path, display: str) -> Config:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -260,6 +299,11 @@ def load_config(path: Path, display: str) -> Config:
         local_workers=data.get("local", {}).get("workers", 2),
         local_batch=data.get("local", {}).get("batch_files", 10),
         fetch_timeout=data.get("merge_queue", {}).get("fetch_timeout_seconds", 120.0),
+        lock_path=data.get("lock", {}).get("path", ""),
+        runner=_strings(data.get("lock", {}), "runner", "[lock]"),
+        import_names=_import_names(data),
+        pyproject_path=data.get("pyproject", {}).get("path", ""),
+        pyproject_tables=_table_rows(data),
     )
     if not isinstance(config.local_budget, int | float) or config.local_budget < 0:
         raise PlanError("[local] budget_seconds must be a number of seconds, 0 or more")
@@ -1164,6 +1208,7 @@ class Planner:
         self._statements: dict[tuple[str, str], list[Statement] | None] = {}
         self._conftest_graph: ConftestGraph | None = None
         self._conftest_imports: set[str] | None = None
+        self._external_imports: dict[str, list[Site]] | None = None
         self._hub_references: dict[str, dict[str, Site]] = {}
         self._moved: dict[str, set[str]] = {}
         self._annotation_profiles: dict[str, tuple[set[str], set[str]]] = {}
@@ -1548,6 +1593,203 @@ class Planner:
                     if stmt is not None and stmt.kind == "def":
                         found += self.definition_reasons(hub, stmt, f"{detail}, inside {stmt.label}", among, True)
         return [Reason("nearest-importer", path, r.evidence, r.detail, r.test) for r in found]
+
+    def external_imports(self) -> dict[str, list[Site]]:
+        """Each dotted module a repository Python file imports, at any scope, with the importing file and line."""
+        if self._external_imports is None:
+            found: dict[str, list[Site]] = {}
+            paths = [p for p in self.head.tree.paths if module_names(p, self.config.import_roots)]
+            self.head.tree.load(paths)
+            for path in paths:
+                module = parse(self.head.tree.text(path) or "")
+                for node in ast.walk(module) if module is not None else []:
+                    if isinstance(node, ast.Import):
+                        for alias in node.names:
+                            found.setdefault(alias.name, []).append((path, node.lineno))
+                    elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                        found.setdefault(node.module, []).append((path, node.lineno))
+            self._external_imports = found
+        return self._external_imports
+
+    def importers_of(self, modules: tuple[str, ...]) -> list[tuple[str, Site]]:
+        """The files importing one of ``modules`` or a submodule of one, with the module each imports."""
+        found = []
+        for name, sites in sorted(self.external_imports().items()):
+            module = next((m for m in modules if name == m or name.startswith(m + ".")), None)
+            if module is not None:
+                found += [(module, site) for site in sites]
+        return found
+
+    def external_hub_reasons(self, hub: str, modules: tuple[str, ...], detail: str) -> list[Reason]:
+        """D-14: in a symbol hub, the names its imports of ``modules`` bind, or the definitions importing them."""
+        hub_module = parse(self.head.tree.text(hub) or "")
+        if hub_module is None:
+            return self.every_importer(hub, self.importer_tests(hub), detail)
+        among = self.importer_tests(hub)
+        found: list[Reason] = []
+        for node in hub_module.body:
+            for inner in ast.walk(node):
+                if not isinstance(inner, ast.Import | ast.ImportFrom) or getattr(inner, "level", 0):
+                    continue
+                names = [a.name for a in inner.names] if isinstance(inner, ast.Import) else [inner.module or ""]
+                if not any(n == m or n.startswith(m + ".") for n in names for m in modules):
+                    continue
+                note = f"{detail} (line {inner.lineno})"
+                stmt = next(
+                    (s for s in self.module_statements(self.head.tree, hub) or [] if s.start <= node.lineno <= s.end),
+                    None,
+                )
+                if inner is node:
+                    for name in bound_names(inner):
+                        found += self.bound_name_reasons(hub, name, f"{note}, name {name}", among)
+                elif stmt is not None and stmt.kind == "def":
+                    found += self.definition_reasons(hub, stmt, f"{note}, inside {stmt.label}", among, True)
+                else:
+                    found += self.every_importer(hub, among, f"{note}, at module level")
+        return found
+
+    def lock_change(self, path: str) -> tuple[Reason | None, list[Reason]]:
+        """D-14: the tests reaching each package a modified uv.lock changes, or why the change reaches every test."""
+        sides = []
+        for tree in (self.base_tree, self.head.tree):
+            try:
+                sides.append(tomllib.loads((tree.text(path) if tree is not None else None) or ""))
+            except tomllib.TOMLDecodeError as exc:
+                self.fail_unknown(path, f"{path}: unknown impact: it does not parse on one side ({exc}).")
+                return None, []
+        before, after = sides
+        for key in sorted((before.keys() | after.keys()) - {"package", "revision"}):
+            if before.get(key) != after.get(key):
+                detail = f"{path} {key} changed, which changes how every package resolves"
+                return Reason("global-impact", path, path, detail), []
+        entries = [{p.get("name"): p for p in side.get("package", []) if isinstance(p, dict)} for side in sides]
+        changed = sorted(n for n in entries[0].keys() | entries[1].keys() if entries[0].get(n) != entries[1].get(n))
+        if not changed:
+            return None, [Reason("lock-unchanged", path, path, "no [[package]] entry changed")]
+        project = {
+            name
+            for side in entries
+            for name, entry in side.items()
+            if isinstance(entry.get("source"), dict) and ({"editable", "virtual"} & entry["source"].keys())
+        }
+        deps: dict[str, set[str]] = {}
+        for side in entries:
+            for name, entry in side.items():
+                for dep in entry.get("dependencies", []):
+                    if isinstance(dep, dict) and isinstance(dep.get("name"), str):
+                        deps.setdefault(name, set()).add(dep["name"])
+        runner = set(self.config.runner)
+        frontier = sorted(runner)
+        while frontier:
+            for dep in deps.get(frontier.pop(), ()):
+                if dep not in runner:
+                    runner.add(dep)
+                    frontier.append(dep)
+        dependents: dict[str, set[str]] = {}
+        for name, children in deps.items():
+            for child in children:
+                dependents.setdefault(child, set()).add(name)
+        found: list[Reason] = []
+        if project & set(changed):
+            note = "the project's own entry; pyproject.toml's own rules plan its change"
+            found.append(Reason("lock-project", path, path, note))
+        plugins = {p for p in self.head.tree.paths if "/" not in p and glob_match(p, "pytest_*.py")}
+        for name in [n for n in changed if n not in project]:
+            versions = [entries[i].get(name, {}).get("version", "absent") for i in (0, 1)]
+            change = f"{name} {versions[0]} -> {versions[1]}"
+            if name in runner:
+                detail = f"{change}: in the test runner's closure ({', '.join(self.config.runner)})"
+                return Reason("global-impact", path, path, detail), []
+            chain = {name: name}
+            frontier = [name]
+            while frontier:
+                current = frontier.pop()
+                for parent in sorted(dependents.get(current, ())):
+                    if parent not in chain and parent not in project:
+                        chain[parent] = f"{chain[current]} <- {parent}"
+                        frontier.append(parent)
+            reached = False
+            for package, link in sorted(chain.items()):
+                modules = self.config.import_names.get(package) or (package.lower().replace("-", "_"),)
+                for module, (importer, line) in self.importers_of(modules):
+                    reached = True
+                    via = f"{change}" + (f" <- {link.split(' <- ', 1)[1]}" if " <- " in link else "")
+                    detail = f"{via}; {importer}:{line} imports {module}"
+                    if importer == self.config.conftest or importer in plugins:
+                        return Reason("global-impact", path, f"{importer}:{line}", detail), []
+                    found += self.package_reasons(path, importer, line, modules, detail)
+            if not reached:
+                self.fail_unknown(
+                    path,
+                    f"{path}: unknown impact: {change}, and no file imports it or a package depending on it. "
+                    f"Declare the modules it provides in {self.config.path} under [[import_names]].",
+                )
+        return None, found
+
+    def package_reasons(
+        self, lock: str, importer: str, line: int, modules: tuple[str, ...], detail: str
+    ) -> list[Reason]:
+        """What a change to ``importer`` selects, as ``locked-package`` reasons for the lock file."""
+        if self.head.is_test(importer):
+            return [Reason("locked-package", lock, f"{importer}:{line}", detail, importer)]
+        if importer in self.config.symbol_hubs:
+            found = self.external_hub_reasons(importer, modules, detail)
+        else:
+            found = self.reasons(importer, "M")
+        return [Reason("locked-package", lock, r.evidence, f"{detail}; {r.rule}: {r.detail}", r.test) for r in found]
+
+    def pyproject_change(self, path: str) -> tuple[Reason | None, list[Reason]]:
+        """D-14: plan a modified pyproject.toml from the tables its diff changes."""
+        sides = []
+        for tree in (self.base_tree, self.head.tree):
+            try:
+                sides.append(tomllib.loads((tree.text(path) if tree is not None else None) or ""))
+            except tomllib.TOMLDecodeError as exc:
+                self.fail_unknown(path, f"{path}: unknown impact: it does not parse on one side ({exc}).")
+                return None, []
+
+        def leaves(table: dict, prefix: str = "") -> dict[str, object]:
+            found: dict[str, object] = {}
+            for key, value in table.items():
+                if isinstance(value, dict):
+                    found.update(leaves(value, f"{prefix}{key}."))
+                else:
+                    found[f"{prefix}{key}"] = value
+            return found
+
+        before, after = (leaves(side) for side in sides)
+        rows = [(table, row.effect, row.reason) for row in self.config.pyproject_tables for table in row.tables]
+        rows += [
+            (table, "readers", "a lint table the lint job covers")
+            for table in self.config.lint_only_tables.get(path, ())
+        ]
+        found: list[Reason] = []
+        for key in sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k)):
+            match = max(
+                (row for row in rows if key == row[0] or key.startswith(row[0] + ".")),
+                key=lambda row: len(row[0]),
+                default=None,
+            )
+            if match is None:
+                self.fail_unknown(
+                    path,
+                    f"{path}: unknown impact: {key} changed and no [[pyproject_tables]] row in {self.config.path} "
+                    "covers it. Declare its table, with the effect a change to it has.",
+                )
+                return None, []
+            table, effect, reason = match
+            if effect == "global":
+                return Reason("global-impact", path, path, f"{table} changed ({key}): {reason}"), []
+            found.append(Reason("pyproject-table", path, path, f"{table} changed ({key}): {reason}"))
+            if effect == "markers":
+                names = set()
+                for entry in set(map(str, before.get(key) or [])) ^ set(map(str, after.get(key) or [])):
+                    names.add(entry.split(":", 1)[0].split("(", 1)[0].strip())
+                for name in sorted(names):
+                    for test, line in sorted(self.head.words().get(name, {}).items()):
+                        detail = f"marker {name} changed in {table}"
+                        found.append(Reason("pyproject-marker", path, f"{test}:{line}", detail, test))
+        return None, found
 
     def conftest_graph(self) -> ConftestGraph | None:
         conftest = self.config.conftest
@@ -2206,12 +2448,20 @@ def build_plan(
     head_tests = set(planner.head.test_files)
     selected: dict[str, list[Reason]] = {}
     for status, path in changes:
-        edited = path == config.conftest and status == "M" and not all_tracked
-        found = None if edited else planner.full_trigger(path, status, all_tracked)
+        planned = status == "M" and not all_tracked and bool(path)
+        edited = planned and path == config.conftest
+        locked = planned and path == config.lock_path
+        project = planned and path == config.pyproject_path
+        derived_file = edited or locked or project
+        found = None if derived_file else planner.full_trigger(path, status, all_tracked)
         row, trigger = found if found is not None else (None, None)
         derived: list[Reason] = []
         if edited:
             trigger, derived = planner.conftest_edit(path)
+        elif locked:
+            trigger, derived = planner.lock_change(path)
+        elif project:
+            trigger, derived = planner.pyproject_change(path)
         elif trigger is None and not all_tracked:
             trigger, derived = planner.conftest_reach(path, status)
         if trigger is not None and (row is None or not row.tests):
@@ -2220,7 +2470,7 @@ def build_plan(
             plan["global_impact"].append(impact)
             plan["changed"].append({"path": path, "status": status, "rules": ["global-impact"], "selects": 0})
             continue
-        own = planner.conftest_file_reasons(path) if edited else planner.reasons(path, status, all_tracked)
+        own = planner.conftest_file_reasons(path) if derived_file else planner.reasons(path, status, all_tracked)
         reasons = derived + own
         if row is not None and trigger is not None:
             reasons = planner.bounded_reasons(row, trigger) + reasons
