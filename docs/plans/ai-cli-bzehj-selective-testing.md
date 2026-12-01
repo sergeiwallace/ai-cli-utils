@@ -82,6 +82,7 @@ No requirement in the ask is narrowed by this plan.
   - [D-12: A derived selection for root-conftest name reach and the selection plugin](#d-12)
   - [D-13: Patched-out autouse targets and edits to the root conftest](#d-13)
   - [D-14: A uv.lock diff walked to its importers, and pyproject.toml planned per table](#d-14)
+  - [D-16: Lock packages nothing imports, declared with the tests that run them](#d-16)
 - [Open Questions](#open-questions)
 - [Task Breakdown](#task-breakdown)
 - [Verification](#verification)
@@ -224,6 +225,7 @@ unmapped paths are covered by the fixture rule in D-2; the rest are seeded as de
 | D-12 conftest reach and the selection plugin | (a) derive a selected set; global and unknown impact fail closed with no way through | | | The maintainer's contract: never run the full suite on pull requests or candidates |
 | D-13 patched-out targets and conftest edits | (a) a replace-only reference counts by name; a conftest edit is planned per changed statement | | | A body change to a patched-out name, or a new conftest helper, does not run under every test |
 | D-14 uv.lock and pyproject.toml | (a) each changed package walked to its importers; pyproject.toml per table | | | Most lock and pyproject changes move one package or one table |
+| D-16 declared lock packages | (a) a `[[lock_packages]]` row maps a tool package to the tests that run it | | | A command-line tool is run, not imported |
 
 <a id="d-1"></a>
 
@@ -1454,6 +1456,53 @@ The planner assumes:
 
 (a) keeps every unbounded case failing closed. The first Con is bounded by the unknown-impact
 failure, which names the row to add. The second is the same failure working as intended.
+
+---
+
+<a id="d-16"></a>
+
+#### D-16: Lock packages nothing imports, declared with the tests that run them: ✅ Resolved by Opus chief
+
+**Context.** Under D-14 a changed `uv.lock` package that no file imports, and that no imported
+package depends on, is unknown impact. Command-line tools are in that state, such as the linter,
+the type checker and the hook runner: tests and CI run them as programs, not as imports. So every
+bump of one fails its pull request.
+
+##### (a) A declared row maps a lock package to the tests that exercise it
+
+A `[[lock_packages]]` row in `config/test-selection.toml` names a `package`, the `tests` that run
+it (in the `[[scanners]]` glob form), and a non-empty `reason`. A changed package that a row
+declares selects those tests with the rule `lock-package`, alongside anything its importers
+select. A row whose tests match no test file fails the plan, naming the row. A package nothing
+imports and no row declares stays unknown impact. A row does not override the test-runner
+closure or the conftest's imports, which stay global.
+
+Each shipped row lists the tests that run the tool or read its pinned version. The lint job,
+which runs the tool on every pull request, covers the rest of its behaviour.
+
+**Pros:**
+
+- A tool bump plans a bounded set, named in a reviewed config row.
+- An undeclared tool still fails closed.
+
+**Cons:**
+
+- A row's tests are declared by hand, so a new test that runs the tool needs the row updated.
+
+##### (b) Keep tool packages unknown
+
+**Cons:**
+
+- Every tool bump blocks its pull request.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus chief (2026-12-01): (a) a `[[lock_packages]]` row maps a lock package nothing imports to the tests that run it; an undeclared one stays unknown impact
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-16; decision-topic=declared-lock-packages; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a changed uv.lock package nothing imports selects the tests a lock_packages row declares for it and stays unknown impact when no row declares it; applicability=scope:ci; outcome-id=declared-lock-package-rows; relation=amends; related-decision-id=AI-CLI-bzehj/D-14; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) keeps the unknown case failing closed and names the remedy. The Con is the same cost a
+`[[map]]` row carries, and the catch-all (D-6) names a missed test as a rule change.
 
 ---
 
