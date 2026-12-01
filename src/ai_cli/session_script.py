@@ -300,6 +300,27 @@ def _current_update_commit() -> str:
         return ""
 
 
+_CODEX_PUBLISHER_START = '        # The optional notification publisher (docs/designs/codex-notification-publisher.md).\n        # The monitor is this shell\'s child, so its finish still descends from this shell after\n        # the TUI exits; the trampoline calls begin and running and hands it what it attached.\n        # With no [codex.publisher] command neither calls anything and the launch is unchanged.\n        local _cx_publisher_launch="$$-$RANDOM$RANDOM" _cx_monitor_pid=""\n        ai internal codex-publisher monitor "$tmux_session" "$$" "$_cx_publisher_launch" </dev/null >/dev/null &\n        _cx_monitor_pid=$!\n        export AI_CLI_CODEX_PUBLISHER="$$:$_cx_publisher_launch"\n'
+_CODEX_PUBLISHER_END = '        unset AI_CLI_CODEX_PUBLISHER\n        # The monitor calls finish on TERM, bounded by the publisher timeout, then stops the engine.\n        kill -TERM "$_cx_monitor_pid" 2>/dev/null || true\n        while kill -0 "$_cx_monitor_pid" 2>/dev/null; do wait "$_cx_monitor_pid" 2>/dev/null; done\n'
+
+
+def _codex_publisher_configured() -> bool:
+    """Whether ``[codex.publisher] command`` is set now, read by the loader the monitor uses.
+
+    The publisher's lines go into a Codex session script only then, so with no command the
+    script is the one a launcher without the publisher writes. A script outlives a config
+    change: one built with a command still calls the monitor and the trampoline, which read
+    the config again at call time and do nothing once it is unset; one built without a
+    command never calls the publisher until the script is next generated.
+    docs/designs/codex-notification-publisher.md.
+    """
+    if sys.platform == "win32":
+        return False
+    from .codex_publisher import load_settings
+
+    return load_settings(report=True) is not None
+
+
 def get_engine_script(
     engine: str,
     ai_name: str,
@@ -488,6 +509,9 @@ def get_engine_script(
         }
     )
 
+    _codex_publisher_start, _codex_publisher_end = (
+        (_CODEX_PUBLISHER_START, _CODEX_PUBLISHER_END) if engine == "cx" and _codex_publisher_configured() else ("", "")
+    )
     _posix_child_run = f"""        # With job control disabled, Bash backgrounds a command with SIGINT and
         # SIGQUIT ignored and redirects stdin unless it is explicit. Reset the
         # dispositions in a short exec wrapper before the child shell starts,
@@ -2021,20 +2045,8 @@ with open(path, 'w') as f:
         elif [[ $# -gt 0 ]]; then
           export AI_CLI_CODEX_PROMPT_FILE="$prompt_file.codex"
         fi
-        # The optional notification publisher (docs/designs/codex-notification-publisher.md).
-        # The monitor is this shell's child, so its finish still descends from this shell after
-        # the TUI exits; the trampoline calls begin and running and hands it what it attached.
-        # With no [codex.publisher] command neither calls anything and the launch is unchanged.
-        local _cx_publisher_launch="$$-$RANDOM$RANDOM" _cx_monitor_pid=""
-        ai internal codex-publisher monitor "$tmux_session" "$$" "$_cx_publisher_launch" </dev/null >/dev/null &
-        _cx_monitor_pid=$!
-        export AI_CLI_CODEX_PUBLISHER="$$:$_cx_publisher_launch"
-        run_agent {shlex.quote(sys.executable)} -m ai_cli.codex_session launch "$_ai_state_dir/sessions/$tmux_session.codex.json" "$PWD" "$tmux_session" "$first_run" {"paired-host-tmux" if is_remote else "local-tmux"}
-        unset AI_CLI_CODEX_PUBLISHER
-        # The monitor calls finish on TERM, bounded by the publisher timeout, then stops the engine.
-        kill -TERM "$_cx_monitor_pid" 2>/dev/null || true
-        while kill -0 "$_cx_monitor_pid" 2>/dev/null; do wait "$_cx_monitor_pid" 2>/dev/null; done
-        if [[ -n "${{AI_CLI_CODEX_PROMPT_FILE:-}}" ]]; then rm -f "$AI_CLI_CODEX_PROMPT_FILE"; unset AI_CLI_CODEX_PROMPT_FILE; fi
+{_codex_publisher_start}        run_agent {shlex.quote(sys.executable)} -m ai_cli.codex_session launch "$_ai_state_dir/sessions/$tmux_session.codex.json" "$PWD" "$tmux_session" "$first_run" {"paired-host-tmux" if is_remote else "local-tmux"}
+{_codex_publisher_end}        if [[ -n "${{AI_CLI_CODEX_PROMPT_FILE:-}}" ]]; then rm -f "$AI_CLI_CODEX_PROMPT_FILE"; unset AI_CLI_CODEX_PROMPT_FILE; fi
         if [[ "${{agent_exit_code:-0}}" == 76 ]]; then exit 76; fi
       }}
     # END CODEX THREAD

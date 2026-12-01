@@ -37,8 +37,6 @@ from . import config as _config
 from . import output as _out
 from .output import Tag
 
-PUBLISHER_ENV = "AI_CLI_CODEX_PUBLISHER"
-"""``<wrapper pid>:<launch id>``, exported by the session script for the trampoline only."""
 SCHEMA_VERSION = 1
 MAX_REQUEST_BYTES = 16384
 MAX_RESPONSE_BYTES = 65536

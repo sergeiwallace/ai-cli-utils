@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import patch
@@ -28,7 +29,7 @@ import pytest
 
 from ai_cli.codex_session import HOOK_DECLARATION
 from ai_cli.main import _bare_engine_command
-from ai_cli.session_script import get_engine_script
+from ai_cli.session_script import _CODEX_PUBLISHER_END, _CODEX_PUBLISHER_START, get_engine_script
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the session script and Unix sockets are POSIX-only")
 
@@ -203,9 +204,18 @@ def _read_log(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def _codex_thread_block() -> str:
-    script = get_engine_script("cx", NAME, SESSION, "cx-myproject-", "myproject")
-    return script.split("# BEGIN CODEX THREAD", 1)[1].split("# END CODEX THREAD", 1)[0]
+def _world_config(world) -> dict:
+    path = world["tmp"] / "config" / "ai-cli-utils" / "config.toml"
+    return tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def _script(config: dict, engine: str = "cx") -> str:
+    with patch("ai_cli.config.load_config", return_value=config):
+        return get_engine_script(engine, NAME, f"{engine}-{NAME}", f"{engine}-myproject-", "myproject")
+
+
+def _codex_thread_block(config: dict) -> str:
+    return _script(config).split("# BEGIN CODEX THREAD", 1)[1].split("# END CODEX THREAD", 1)[0]
 
 
 def _environment(world, generation: str, tui_seconds: float, tmux: tuple[str, str] | None) -> dict:
@@ -236,9 +246,15 @@ def _reset_logs(world) -> None:
 
 
 def _launch(
-    world, *, tui_seconds: float = 0.0, generation: str = "gen-1", tmux: tuple[str, str] | None = None
+    world,
+    *,
+    tui_seconds: float = 0.0,
+    generation: str = "gen-1",
+    tmux: tuple[str, str] | None = None,
+    built_with: dict | None = None,
 ) -> Launch:
     tmp = world["tmp"]
+    block = _codex_thread_block(_world_config(world) if built_with is None else built_with)
     _reset_logs(world)
     wrapper_file = tmp / "wrapper.pid"
     state_dir = tmp / "state" / "ai-cli-utils"
@@ -261,7 +277,7 @@ ai() {{
   return 0
 }}
 tmux() {{ :; }}
-{_codex_thread_block()}
+{block}
 _run_codex
 wait
 """,
@@ -548,7 +564,9 @@ def test_given_no_publisher_command_configured_when_launching_then_no_phase_is_c
 
 
 @posix_only
-def test_given_an_invalid_timeout_when_launching_then_the_publisher_is_off_with_one_message_and_codex_starts(world):
+def test_given_an_invalid_timeout_when_launching_then_the_publisher_is_off_with_one_message_and_codex_starts(
+    world, capsys
+):
     _write_config(world, _publisher_settings(world, {"begin": [_accepted_begin(world)]}, timeout_ms=0))
 
     launch = _launch(world)
@@ -556,7 +574,57 @@ def test_given_an_invalid_timeout_when_launching_then_the_publisher_is_off_with_
     assert launch.returncode == 0, launch.stderr
     assert launch.publisher == []
     assert launch.tui_args() == [TODAY]
-    assert launch.stderr.count("timeout_ms") == 1, launch.stderr
+    messages = capsys.readouterr().err + launch.stderr
+    assert messages.count("timeout_ms") == 1, messages
+
+
+@posix_only
+def test_given_a_script_built_with_a_command_when_the_command_is_removed_before_launch_then_nothing_is_called(world):
+    built_with = {"codex": {"publisher": _publisher_settings(world, {"begin": [_accepted_begin(world)]})}}
+    _write_config(world, None)
+
+    launch = _launch(world, built_with=built_with)
+
+    assert launch.returncode == 0, launch.stderr
+    assert launch.publisher == []
+    assert launch.engines() == []
+    [tui] = launch.tuis()
+    assert tui["tui"] == TODAY and PUBLISHER_ENV not in tui["keys"]
+    assert launch.notices() == 0 and "publisher" not in launch.stderr
+
+
+def test_given_no_publisher_command_when_the_codex_script_is_built_then_it_has_no_publisher_line(world):
+    command = {"codex": {"publisher": _publisher_settings(world, {})}}
+
+    without, with_command = _script({}), _script(command)
+
+    assert all(marker not in without for marker in ("internal codex-publisher", PUBLISHER_ENV, "_cx_monitor_pid"))
+    assert "ai internal codex-publisher monitor" in with_command
+    assert f"export {PUBLISHER_ENV}=" in with_command and f"unset {PUBLISHER_ENV}" in with_command
+    assert with_command.replace(_CODEX_PUBLISHER_START, "").replace(_CODEX_PUBLISHER_END, "") == without
+
+
+@pytest.mark.parametrize("engine", ["c", "g", "p"])
+def test_given_a_publisher_command_when_another_engines_script_is_built_then_it_has_no_publisher_line(world, engine):
+    command = {"codex": {"publisher": _publisher_settings(world, {})}}
+
+    assert _script(command, engine) == _script({}, engine)
+
+
+def test_given_windows_when_a_codex_script_would_be_built_with_a_command_then_the_publisher_is_left_out(
+    world, monkeypatch
+):
+    from ai_cli.session_script import _codex_publisher_configured
+
+    command = {"codex": {"publisher": _publisher_settings(world, {})}}
+    host_is_windows = sys.platform == "win32"
+    with patch("ai_cli.config.load_config", return_value=command):
+        on_posix = _codex_publisher_configured()
+        monkeypatch.setattr("ai_cli.session_script.sys.platform", "win32")
+        on_windows = _codex_publisher_configured()
+
+    assert on_posix is not host_is_windows
+    assert on_windows is False
 
 
 @pytest.fixture

@@ -33,9 +33,26 @@ The code is `src/ai_cli/codex_publisher.py`, called from two places in a supervi
 
 The session script passes the trampoline `AI_CLI_CODEX_PUBLISHER=<wrapper pid>:<launch id>`.
 The trampoline removes it from its environment before anything else runs, so Codex never sees
-it. With no `[codex.publisher] command`, `attach` and the monitor both return at once, call
-nothing and write nothing. The TUI's argv and environment are then the same as a launch with
-no handoff at all.
+it.
+
+These lines (the monitor start, the export, the unset and the TERM and wait) go into a Codex
+session script only when `[codex.publisher] command` is set when the script is built, read
+through the same settings loader the monitor uses. With no command the generated script is
+byte-identical to a launcher without the publisher: no monitor starts, nothing is exported,
+and the trampoline never imports the publisher module. Other engines' scripts and Windows
+never carry them.
+
+A script can outlive a config change, since the supervisor restarts the agent from the script
+it already runs:
+
+- Built with a command that is later removed: the monitor and `attach` read the config again
+  at call time, find no command, and return at once. Nothing is called and the TUI launches
+  as before; only the short-lived monitor process remains.
+- Built without a command that is later added: the publisher is not used until the script is
+  next generated (a new `ai cx` launch, or a restart path that regenerates the script from the
+  session's metadata).
+- An invalid value when the script is built prints one message naming the key and leaves the
+  lines out.
 
 The engine is the trampoline's child for a reason. Codex runs the slot's `SessionStart` hook
 inside the app-server, and the hook confirms the slot only when it carries the launch's record
