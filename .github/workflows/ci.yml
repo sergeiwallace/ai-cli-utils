@@ -254,6 +254,31 @@ jobs:
           tar -xzf "$RUNNER_TEMP/dolt.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/dolt-linux-amd64/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/dolt-linux-amd64/bin/dolt" version
+      - name: Restore bash 3.2
+        id: bash32-cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/bash32
+          key: bash-3.2.57-${{ runner.os }}-${{ runner.arch }}
+      - name: Build bash 3.2
+        if: runner.environment == 'github-hosted' && steps.bash32-cache.outputs.cache-hit != 'true'
+        env:
+          BASH32_SHA256: 3fa9daf85ebf35068f090ce51283ddeeb3c75eb5bc70b1a4a7cb05868bfe06a4
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/bash-3.2.57.tar.gz" https://ftp.gnu.org/gnu/bash/bash-3.2.57.tar.gz
+          echo "$BASH32_SHA256  $RUNNER_TEMP/bash-3.2.57.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/bash-3.2.57.tar.gz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/bash-3.2.57"
+          ./configure --quiet --without-bash-malloc --disable-nls CFLAGS="-O1 -std=gnu89 -fcommon -w"
+          make
+          mkdir -p "$RUNNER_TEMP/bash32/bin"
+          cp bash "$RUNNER_TEMP/bash32/bin/bash"
+      - name: Point the tests at bash 3.2
+        if: runner.environment == 'github-hosted'
+        run: |
+          "$RUNNER_TEMP/bash32/bin/bash" --version
+          echo "AI_CLI_TEST_BASH32=$RUNNER_TEMP/bash32/bin/bash" >> "$GITHUB_ENV"
       - run: uv sync --locked --dev
       # CI_TEST_WRAPPER is a command prefix a self-hosted runner may export, for
       # example to run the suite in its own network namespace. It is unset on
