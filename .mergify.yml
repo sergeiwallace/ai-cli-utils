@@ -27,6 +27,9 @@ queue_rules:
       - "check-success = test-macos"
       - "check-success = test-windows"
     merge_method: squash
+    commit_message_format:
+      title: pr-title
+      body: pr-body
     batch_size: 1
     max_checks_retries: 0
     checks_timeout: 90 minutes
