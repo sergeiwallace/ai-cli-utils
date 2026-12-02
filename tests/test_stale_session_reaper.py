@@ -1681,7 +1681,9 @@ def _bash32_shell() -> str:
         pytest.skip(f"{BASH32_ENV_VAR} is unset; set it to a bash 3.2 binary to run the bash 3.2 lane")
     if not (Path(shell).is_file() and os.access(shell, os.X_OK)):
         pytest.skip(f"{BASH32_ENV_VAR}={shell} is not an executable file")
-    result = subprocess.run([shell, "--version"], capture_output=True, text=True, check=False, timeout=10)
+    result = subprocess.run(
+        [shell, "--version"], capture_output=True, text=True, check=False, timeout=_PROCESS_WAIT_SECONDS
+    )
     first_line = result.stdout.splitlines()[0] if result.stdout else ""
     if result.returncode != 0 or "version 3.2." not in first_line:
         pytest.skip(f"{BASH32_ENV_VAR}={shell} does not report bash 3.2: {first_line or result.stderr.strip()}")
