@@ -371,6 +371,10 @@ launch continues.
 
 Auto-runs `git pull --rebase --autostash` at session start to keep worktree current.
 
+Before setting up the virtual environment, the launcher initializes submodules recursively
+in the session worktree. If Git cannot initialize a submodule, the launch reports the
+failure. Fix the submodule access and relaunch to retry setup in the same worktree.
+
 **How the launcher decides between tmux and bare.** In order: `[session] use_tmux`
 wins outright if the machine sets it; with no setting tmux is the default rather than
 an opt-in; a tmux that cannot be used gets one recovery attempt, described below; and
