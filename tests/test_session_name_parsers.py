@@ -210,6 +210,8 @@ def test_given_index_named_sessions_when_colours_are_assigned_then_the_lowest_fr
     [
         (["c", "-N", "cleo", "probe"], "probe", ["ai", "c", f"{STEM}-probe-cleo"]),
         (["c", "--name", "cleo", "-w"], "", ["ai", "c", f"{STEM}-probe-cleo"]),
+        (["c", "-N", "cleo", "-a", "probe"], "probe", ["ai", "c", f"{STEM}-probe-cleo"]),
+        (["c", "--allow-name", "--name", "cleo"], "", ["ai", "c", f"{STEM}-probe-cleo"]),
         (["c", "3"], "3", ["ai", "c", "3"]),
     ],
 )
