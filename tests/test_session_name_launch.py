@@ -394,7 +394,6 @@ def test_given_a_terminal_inside_tmux_when_a_tmux_launch_starts_then_it_refuses_
 def test_given_a_terminal_inside_tmux_when_a_tmux_launch_is_dry_run_then_it_plans_instead_of_refusing(
     tmp_path, monkeypatch, launch, capsys
 ):
-    # A dry run attaches nothing, so the client switch it would need is not its concern.
     fleet = build_fleet(tmp_path, monkeypatch)
     before = fleet.tip()
     monkeypatch.setenv("TMUX", "/tmp/tmux-1000/default,1234,0")

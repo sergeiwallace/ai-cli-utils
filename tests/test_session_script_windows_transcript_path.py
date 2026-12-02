@@ -27,7 +27,6 @@ POSIX_PATH = f"/home/someone/.claude/projects/-home-someone-projects-demo/{SESSI
 _DERIVATION = re.compile(r'^\s*(\w+)="(\$\{matched_file##[^}]*\})"\s*$')
 _SESSION_ID_FLAG = re.compile(r'^\s*(_bg_conversation)="--session-id=(\$\{matched_file##[^}]*\})"\s*$')
 
-# A bare "bash" on Windows starts System32's WSL launcher, which drops the arguments.
 _BASH = shutil.which("bash")
 
 pytestmark = pytest.mark.skipif(_BASH is None, reason="needs bash")
@@ -44,7 +43,6 @@ def _derivations() -> list[str]:
 
 
 def _evaluate(expansion: str, matched_file: str, tmp_path: Path) -> str:
-    # A file, as the launcher runs it: a Windows command line would re-parse the backslashes.
     script = tmp_path / "derive.sh"
     script.write_text(f'matched_file="$1"\nprintf "%s" "{expansion}"\n', encoding="utf-8", newline="\n")
     result = subprocess.run([_BASH, str(script), matched_file], capture_output=True, text=True, check=True)
@@ -52,7 +50,6 @@ def _evaluate(expansion: str, matched_file: str, tmp_path: Path) -> str:
 
 
 def test_the_script_derives_session_ids_from_matched_file():
-    # Four sites: background restart, transcript restore, prompted resume, plain resume.
     assert len(_derivations()) == 4
 
 
