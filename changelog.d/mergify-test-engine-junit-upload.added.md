@@ -1,0 +1,1 @@
+- CI now sends the Linux test reports to Mergify Test Engine from a separate, non-blocking job that authenticates with GitHub OIDC and never checks out the code. Pull requests from forks skip it.
