@@ -1460,10 +1460,13 @@ def test_given_wrapper_running_inner_pytest_when_sweeping_then_inner_pytest_is_e
 
             def test_pause():
                 pid = os.getpid()
-                Path({str(inner_ready)!r}).write_text(
+                ready = Path({str(inner_ready)!r})
+                partial = ready.with_name(ready.name + ".partial")
+                partial.write_text(
                     json.dumps({{"pid": pid, "create_time": float(psutil.Process(pid).create_time())}}),
                     encoding="utf-8",
                 )
+                os.replace(partial, ready)
                 time.sleep(60)
         """),
         encoding="utf-8",
