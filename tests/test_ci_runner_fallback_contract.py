@@ -895,6 +895,7 @@ HOSTED_PARITY = {
         ],
         "run": [
             "sudo apt-get install -y tmux",
+            "zsh --version",
             "dolt-linux-amd64.tar.gz",
             "bash-3.2.57.tar.gz",
             "AI_CLI_TEST_BASH32=",

@@ -233,12 +233,13 @@ jobs:
       # step rather than a nicety: an install that succeeds while producing a binary
       # that cannot run is a real failure mode here (AI-CLI-i2ih), and it would
       # otherwise surface as unexplained test failures much later in the job.
-      - name: Install tmux
+      - name: Install tmux and zsh
         if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update
-          sudo apt-get install -y tmux
+          sudo apt-get install -y tmux zsh
           tmux -V
+          zsh --version
       # A self-hosted runner has no privilege to install packages, so the host
       # provides tmux and this step proves it runs.
       - name: Require tmux on a self-hosted runner
