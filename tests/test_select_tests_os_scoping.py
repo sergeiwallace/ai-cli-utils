@@ -12,6 +12,7 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -295,6 +296,34 @@ def test_given_full_mode_event_when_planned_then_platform_scoping_does_not_reduc
         assert code == 0, text
         assert outputs["mode"] == "full"
         assert outputs["shard_count"] == count
+
+
+def test_given_heavy_macos_files_under_one_shards_file_count_when_planned_then_macos_gets_two_shards(
+    sample_repo: Path,
+    tmp_path: Path,
+) -> None:
+    layout = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["shards"]["macos"]
+    assert "durations" in layout, "[shards.macos] weighs no measured durations"
+    table = json.loads((REPO / layout["durations"]).read_text(encoding="utf-8"))
+    heavy: list[str] = []
+    for name, _seconds in sorted(table.items(), key=lambda item: -item[1]):
+        heavy.append(name)
+        if sum(table[file] for file in heavy) > layout["seconds_per_shard"]:
+            break
+    assert len(heavy) <= layout["files_per_shard"]
+    body = "from ai_cli.registry import value\n\n\ndef test_value():\n    assert value() == 1\n"
+    _commit(
+        sample_repo,
+        {"src/ai_cli/registry.py": "def value():\n    return 1\n", **dict.fromkeys(heavy, body)},
+        "add registry tests",
+    )
+    _commit(sample_repo, {"src/ai_cli/registry.py": "def value():\n    return 2 - 1\n"})
+
+    code, plan, outputs, text = _plan_for_os(sample_repo, tmp_path, "macos")
+
+    assert code == 0, text
+    assert set(heavy) <= {item["file"] for item in plan["selected"]}
+    assert outputs["shard_count"] == str(layout["max_shards"]) == "2"
 
 
 @pytest.mark.parametrize(
