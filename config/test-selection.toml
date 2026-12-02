@@ -11,6 +11,9 @@ conftest = "tests/conftest.py"
 caller_depth = 3
 reference_roots = ["src", "tests"]
 
+[hooks]
+session_end = ["pytest_sessionfinish", "pytest_unconfigure", "pytest_terminal_summary"]
+
 [local]
 budget_seconds = 600
 workers = 2
@@ -20,22 +23,40 @@ batch_files = 10
 full = ["push", "schedule", "workflow_dispatch"]
 selected = ["pull_request"]
 
+[lock]
+path = "uv.lock"
+runner = ["pytest", "pytest-xdist", "pytest-cov", "pytest-randomly", "pytest-timeout", "anyio", "libtmux", "platformdirs"]
+
+[pyproject]
+path = "pyproject.toml"
+
+[merge_queue]
+fetch_timeout_seconds = 120
+
 [shards.linux]
 files_per_shard = 334
 max_shards = 1
 
 [shards.macos]
-files_per_shard = 115
-max_shards = 3
+files_per_shard = 167
+max_shards = 2
 
 [shards.windows]
 files_per_shard = 28
 max_shards = 12
+seconds_per_shard = 2100
+durations = "config/test-durations-windows.json"
 
 [[full_triggers]]
 name = "root-conftest"
 paths = ["tests/conftest.py"]
 reason = "the root conftest's fixtures and autouse hooks run for every test"
+
+[[full_triggers]]
+name = "selection-plugin"
+paths = ["pytest_select_plan.py"]
+tests = ["tests/test_pytest_select_plan.py"]
+reason = "loaded only by -p pytest_select_plan, it chooses which test files are collected and changes no test body; its own tests drive it through pytest with real plans (D-12)"
 
 [[full_triggers]]
 name = "pytest-plugins"
@@ -55,12 +76,86 @@ reason = "pytest options, dependencies and the package build are read from it"
 [[full_triggers]]
 name = "ci-workflows"
 paths = [".github/workflows/ci.yml", ".github/workflows/ci-macos.yml", ".github/workflows/ci-windows.yml"]
-reason = "the CI workflows decide how every test runs"
+tests = ["tests/test_ci_*.py", "tests/test_mergify_queue_contract.py"]
+reason = "the CI workflow contract tests read the workflows, and the pull request's own CI run exercises the edited workflow"
 
 [[full_triggers]]
 name = "selector"
-paths = ["scripts/select_tests.py", "config/test-selection.toml"]
-reason = "a change to the selector itself is checked against the full suite"
+paths = ["scripts/select_tests.py", "config/test-selection.toml", "config/test-durations-*.json"]
+tests = ["tests/test_select_tests*.py", "tests/test_ci_selection*.py", "tests/test_pytest_select_plan.py"]
+reason = "the planner's own tests, the CI selection contract and the whole-tree plan in the inventory test check a selector or config change"
+
+[[import_names]]
+package = "pyyaml"
+modules = ["yaml"]
+
+[[import_names]]
+package = "pillow"
+modules = ["PIL"]
+
+[[import_names]]
+package = "python-dateutil"
+modules = ["dateutil"]
+
+[[import_names]]
+package = "pyzmq"
+modules = ["zmq"]
+
+[[import_names]]
+package = "google-genai"
+modules = ["google.genai"]
+
+[[import_names]]
+package = "google-auth"
+modules = ["google.auth", "google.oauth2"]
+
+[[import_names]]
+package = "nats-py"
+modules = ["nats"]
+
+[[import_names]]
+package = "markdown-it-py"
+modules = ["markdown_it"]
+
+[[lock_packages]]
+package = "ruff"
+tests = ["tests/test_ruff_pin_integrity.py", "tests/test_check_ruff_version_sync.py"]
+reason = "these tests run ruff and check its pinned version; the lint job runs it on every pull request"
+
+[[lock_packages]]
+package = "pyright"
+tests = ["tests/test_local_gate_matches_ci_lint.py"]
+reason = "this test checks the pyright hook against CI's lint job, which runs pyright on every pull request"
+
+[[lock_packages]]
+package = "pre-commit"
+tests = ["tests/test_commit_msg_hook.py", "tests/test_local_gate_matches_ci_lint.py"]
+reason = "these tests run the commit-msg hook through the pre-commit framework and read its config; the lint job runs pre-commit on every pull request"
+
+[[lock_packages]]
+package = "copier"
+tests = ["tests/test_copier_update.py", "tests/test_copier_update_parity_whitespace.py", "tests/test_copier_update_unchanged_conflicts.py"]
+reason = "these tests run the copier command that copier-update drives"
+
+[[pyproject_tables]]
+tables = ["project.name", "project.version", "project.description", "project.readme", "project.authors", "project.keywords", "project.classifiers", "project.license", "project.requires-python", "tool.ai-cli"]
+effect = "readers"
+reason = "package metadata only the tests that read pyproject.toml observe"
+
+[[pyproject_tables]]
+tables = ["project.dependencies", "project.optional-dependencies", "dependency-groups", "tool.uv"]
+effect = "readers"
+reason = "the installed versions come from uv.lock, whose own diff carries the effect, and CI syncs with --locked"
+
+[[pyproject_tables]]
+tables = ["build-system", "project.scripts", "tool.hatch", "tool.pytest.ini_options"]
+effect = "global"
+reason = "the package build, its console scripts and pytest's own options apply to every test"
+
+[[pyproject_tables]]
+tables = ["tool.pytest.ini_options.markers"]
+effect = "markers"
+reason = "a marker registration matters only to the tests that use the marker"
 
 [[lint_only_tables]]
 path = "pyproject.toml"
@@ -111,6 +206,7 @@ reason = "runs every tracked shell suite, and they test these hooks and this scr
 name = "public-repo-hygiene"
 tests = ["tests/test_public_repo_hygiene.py"]
 paths = ["src/**", "tests/**", "docs/**", "scripts/**", "changelog.d/**", "README.md", "CONTRIBUTING.md", "LICENSE", "pyproject.toml", ".github/**"]
+platforms = ["linux"]
 reason = "scans every tracked file under these paths for private names and ids"
 
 [[scanners]]
@@ -129,6 +225,7 @@ reason = "reads the merge queue config and every workflow's job names"
 name = "cli-doc-examples"
 tests = ["tests/test_cli_docs.py"]
 paths = ["README.md", "docs/tools/*.md", "docs/guides/*.md"]
+platforms = ["linux"]
 reason = "resolves every ai command example in the hand-written docs"
 
 [[scanners]]
@@ -177,6 +274,7 @@ reason = "finds the restart plan by glob and checks its criteria"
 name = "wiki"
 tests = ["tests/test_wiki_build.py"]
 paths = ["docs/**/*.md", "README.md"]
+platforms = ["linux"]
 reason = "builds the wiki from the docs and checks every built link"
 
 [[scanners]]

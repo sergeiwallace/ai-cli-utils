@@ -10,7 +10,9 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
+import tomllib
 import uuid as uuid_module
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, replace
@@ -28,6 +30,7 @@ import portalocker
 from . import agy_session as _agy_session
 from . import background_attach as _background_attach
 from . import chief_of_staff as _chief_of_staff
+from . import codex_session as _codex_session
 from . import compact_transport as _compact_transport
 from . import config as _config
 from . import direnv_setup as _direnv_setup
@@ -37,6 +40,7 @@ from . import launch_reporter as _launch_reporter
 from . import native_deps as _native_deps
 from . import output as _out
 from . import process_manager as _process_manager
+from . import retry as _retry
 from . import session as _session
 from . import session_launch_state as _session_launch_state
 from . import session_naming as _session_naming
@@ -207,19 +211,37 @@ def _ensure_dolt_server() -> None:
     visible embedded fallback itself and always permits the requested session.
     Its output is relayed as ``[dolt_server]`` lines rather than inherited, so a
     child's ``dolt_server: healthy`` never reaches the terminal untagged.
+
+    The wait is bounded under ``[retry.dolt_server]``. Stopping the ensure stops only this
+    wait: a server it asked the unit manager to start keeps starting, and the launch
+    continues as it does when the supervisor reports its embedded fallback.
     """
     script = _dolt_server_script()
     if script is None:
         return
-    _out.run_relayed(
-        Tag.DOLT_SERVER,
-        "ensure",
-        [sys.executable, str(script), "ensure", "--repo", str(Path.cwd())],
-        check=False,
-    )
+
+    def attempt(current: _retry.Attempt) -> None:
+        try:
+            _out.run_relayed(
+                Tag.DOLT_SERVER,
+                "ensure",
+                [sys.executable, str(script), "ensure", "--repo", str(Path.cwd())],
+                check=False,
+                timeout=current.timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise _DoltEnsureTimeoutError(
+                f"the Dolt server ensure did not finish within {current.timeout:g} s"
+            ) from exc
+
+    try:
+        _retry.run("dolt_server", attempt, transient=lambda exc: isinstance(exc, _DoltEnsureTimeoutError))
+    except _retry.RetryExhaustedError as exc:
+        _out.error(Tag.DOLT_SERVER, "ensure", f"{exc}; launch continues")
 
 
-_WAKE_SIDECAR_TIMEOUT_SECONDS = 3
+class _DoltEnsureTimeoutError(Exception):
+    """The Dolt supervisor's ensure did not answer within its attempt's timeout."""
 
 
 def _wake_sidecar_script() -> Path | None:
@@ -242,6 +264,44 @@ def _sidecar_unit_manager_available() -> bool:
     return False
 
 
+def _run_wake_sidecar(script: Path, command: str) -> subprocess.CompletedProcess[str]:
+    """``<script> <command> --json`` under the ``wake_sidecar`` retry policy, read now.
+
+    Only a timeout is retried: both commands are idempotent reads or ensures, so a second
+    try cannot start the unit twice, and any answer the CLI gives is definite.
+    """
+
+    def attempt(current: _retry.Attempt) -> subprocess.CompletedProcess[str]:
+        try:
+            return subprocess.run(
+                [sys.executable, str(script), command, "--json"],
+                capture_output=True,
+                text=True,
+                timeout=current.timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise _WakeSidecarTimeoutError(f"{command} did not finish within {current.timeout:g} s") from exc
+
+    def retrying(current: _retry.Attempt, exc: Exception, next_timeout: float) -> None:
+        message = f"wake sidecar {exc} (attempt {current.number} of {current.of}); retrying with {next_timeout:g} s"
+        if command == "ensure":
+            _out.warning(Tag.DAEMON, "ensure", message)
+        else:
+            _out.warning(Tag.DAEMON, "watch", message)
+
+    return _retry.run(
+        "wake_sidecar",
+        attempt,
+        transient=lambda exc: isinstance(exc, _WakeSidecarTimeoutError),
+        on_retry=retrying,
+    )
+
+
+class _WakeSidecarTimeoutError(Exception):
+    """One wake-sidecar call that did not answer within its attempt's timeout."""
+
+
 def _ensure_wake_sidecar(config: dict) -> None:
     """Ask the optional sidecar CLI to idempotently ensure its machine unit."""
     if not _sidecar_unit_manager_available():
@@ -253,15 +313,9 @@ def _ensure_wake_sidecar(config: dict) -> None:
         return
 
     try:
-        completed = subprocess.run(
-            [sys.executable, str(script), "ensure", "--json"],
-            capture_output=True,
-            text=True,
-            timeout=_WAKE_SIDECAR_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        _out.error(Tag.DAEMON, "ensure", "wake sidecar failed: ensure timed out; launch continues")
+        completed = _run_wake_sidecar(script, "ensure")
+    except _retry.RetryExhaustedError as exc:
+        _out.error(Tag.DAEMON, "ensure", f"wake sidecar failed: {exc}; launch continues")
         return
     except OSError as exc:
         _out.error(Tag.DAEMON, "ensure", f"wake sidecar failed: {exc}; launch continues")
@@ -290,13 +344,7 @@ def _session_wake_watch_loop(config: dict, slug: str) -> str | None:
         if script is None:
             result = _config.get_sidecar_config(config)
         else:
-            completed = subprocess.run(
-                [sys.executable, str(script), "show", "--json"],
-                capture_output=True,
-                text=True,
-                timeout=_WAKE_SIDECAR_TIMEOUT_SECONDS,
-                check=False,
-            )
+            completed = _run_wake_sidecar(script, "show")
             if completed.returncode != 0:
                 return None
             result = json.loads(completed.stdout)
@@ -312,13 +360,17 @@ def _session_wake_watch_loop(config: dict, slug: str) -> str | None:
         command = shlex.join([sys.executable, str(script), "watch", "--session", slug])
         # POSIX-only: the shell belongs to the tmux window and retries every exit.
         return f"while :; do {command}; sleep 2; done"
-    except (OSError, subprocess.TimeoutExpired, ValueError, TypeError):
+    except (OSError, _retry.RetryExhaustedError, ValueError, TypeError):
         _out.warning(Tag.DAEMON, "watch", "wake watcher unavailable; launch continues")
         return None
 
 
 def _start_session_wake_watcher(config: dict, tmux_session: str, slug: str, *, loop: str | None = None) -> None:
-    """Run the optional session watcher under tmux, independent of the agent."""
+    """Run the optional session watcher under tmux, independent of the agent.
+
+    The new-window call is bounded by one attempt's timeout and never retried: a second
+    new-window would open a second watcher.
+    """
     loop = loop or _session_wake_watch_loop(config, slug)
     if loop is None:
         return
@@ -326,7 +378,7 @@ def _start_session_wake_watcher(config: dict, tmux_session: str, slug: str, *, l
         created = subprocess.run(
             tmux_binary.argv("new-window", "-d", "-t", f"{tmux_session}:", "-n", "wake-watch", "sh", "-c", loop),
             capture_output=True,
-            timeout=_WAKE_SIDECAR_TIMEOUT_SECONDS,
+            timeout=_retry.policy("wake_sidecar").timeout_for(1),
             check=False,
         )
         if created.returncode != 0:
@@ -378,21 +430,26 @@ def _exec_tmux(args: list[str]) -> NoReturn:
     never clears a kitty keyboard flag, so nothing else repairs that (AI-CLI-ftxh6).
     """
     _transport.restore_terminal()
+    _transport.flush_terminal_input()
     _exec_handoff(args[0], args)
 
 
-def _tmux_client_here() -> "tuple[str, str] | str":
-    """The tmux client showing this process's pane, as ``(session id, client tty)``; else why there is none.
+def _tmux_client_here() -> "tuple[str, str] | str | None":
+    """The tmux client showing this process's pane, as ``(session id, client tty)``.
 
-    Asked only inside tmux (``TMUX`` set). The pane is the one ``TMUX_PANE`` names, on the
-    server ``TMUX`` names, which is the server every ``tmux`` call from here reaches.
+    ``None`` when no client is attached to the pane's session, and a string saying why
+    when tmux cannot answer. Asked only inside tmux (``TMUX`` set). The pane is the one
+    ``TMUX_PANE`` names, on the server ``TMUX`` names, which is the server every ``tmux``
+    call from here reaches. Only a client attached to the pane's own session counts:
+    ``#{client_tty}`` in a pane's format is expanded from some other client when its
+    session has none, and switching that client moves an unrelated terminal.
     """
     pane = os.environ.get("TMUX_PANE", "")
     if not pane:
         return "TMUX is set but TMUX_PANE is not, so tmux cannot say which pane this is"
     try:
         shown = subprocess.run(
-            tmux_binary.argv("display-message", "-p", "-t", pane, "#{session_id}\t#{client_tty}"),
+            tmux_binary.argv("display-message", "-p", "-t", pane, "#{session_id}"),
             capture_output=True,
             text=True,
             timeout=10,
@@ -400,13 +457,28 @@ def _tmux_client_here() -> "tuple[str, str] | str":
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return f"tmux could not be asked which client shows this pane ({exc})"
-    session_id, _, client = (shown.stdout or "").strip().partition("\t")
+    session_id = (shown.stdout or "").strip()
     if shown.returncode != 0 or not session_id.startswith("$"):
         detail = _decode_tmux_stderr(shown.stderr or "").strip() or "no answer"
         return f"the tmux server that TMUX names does not know pane {pane} ({detail})"
-    if not client:
-        return "no tmux client shows this pane's session, so there is no terminal to switch"
-    return session_id, client
+    try:
+        listed = subprocess.run(
+            tmux_binary.argv("list-clients", "-t", session_id, "-F", "#{client_activity}\t#{client_tty}"),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"tmux could not be asked which client shows this pane ({exc})"
+    if listed.returncode != 0:
+        detail = _decode_tmux_stderr(listed.stderr or "").strip() or "no answer"
+        return f"tmux could not list the clients of this pane's session ({detail})"
+    rows = (line.partition("\t") for line in (listed.stdout or "").splitlines())
+    clients = [(int(activity), tty) for activity, _, tty in rows if activity.isdigit() and tty]
+    if not clients:
+        return None
+    return session_id, max(clients)[1]
 
 
 def _attach_terminal(target: str, *, detach_others: bool = False) -> NoReturn:
@@ -428,6 +500,8 @@ def _attach_terminal(target: str, *, detach_others: bool = False) -> NoReturn:
 def _switch_tmux_client(target: str) -> NoReturn:
     """Switch the tmux client showing this pane to ``target``, recording where it came from; exit."""
     here = _tmux_client_here()
+    if here is None:
+        here = "no tmux client shows this pane's session, so there is no terminal to switch"
     refusal = here if isinstance(here, str) else ""
     if not refusal:
         origin, client = here
@@ -459,7 +533,11 @@ def _refresh_claude_plugins() -> None:
 
 
 def _pty_handoff(
-    session: str, *, launch_log: str = "", diagnostic_path: str = ""
+    session: str,
+    *,
+    launch_log: str = "",
+    diagnostic_path: str = "",
+    on_start: Callable[[int], None] | None = None,
 ) -> Callable[[str, list[str]], NoReturn]:
     """A handoff that runs the agent on a launcher-owned pty instead of exec'ing it (AI-CLI-0nvi).
 
@@ -472,7 +550,16 @@ def _pty_handoff(
         from . import pty_host
 
         try:
-            sys.exit(pty_host.host(file, args, session=session, launch_log=launch_log, diagnostic_path=diagnostic_path))
+            sys.exit(
+                pty_host.host(
+                    file,
+                    args,
+                    session=session,
+                    launch_log=launch_log,
+                    diagnostic_path=diagnostic_path,
+                    on_start=on_start,
+                )
+            )
         except FileNotFoundError:
             raise
         except OSError as exc:
@@ -480,6 +567,71 @@ def _pty_handoff(
             sys.exit(1)
 
     return handoff
+
+
+def _name_new_codex_session(
+    command: list[str], ai_name: str, reporter: LaunchReporter, *, tmux_target: str | None, fifo: Path | None
+) -> None:
+    """Have a detached helper type ``/rename <ai_name>`` into a Codex that resumes no named thread.
+
+    ``tmux_target`` is the pane the session runs in, ``fifo`` the bare pty's submission
+    FIFO. With neither (a native Windows bare launch, or a bare exec), nothing can type into
+    the session, so the operator is told once how to name it; later launches then resume it
+    by name.
+    """
+    if command[:2] == ["codex", "resume"] and "--last" not in command:
+        return
+    if tmux_target is None and fifo is None:
+        reporter.warning(
+            "session", f"this terminal cannot be typed into; type /rename {ai_name} once in Codex to name it"
+        )
+        return
+    where = ["-f", str(fifo)] if fifo is not None else [str(tmux_target)]
+    try:
+        _iterm2._spawn_detached(
+            [sys.executable, "-m", "ai_cli.main", "internal", "name-codex-session", *where, ai_name]
+        )
+    except OSError as exc:
+        reporter.warning("session", f"could not start the Codex namer ({exc}); type /rename {ai_name} once in Codex")
+
+
+def _bare_agent_handoff(
+    session_id: str, *, on_pty: bool, launch_log: str, diagnostic_path: str
+) -> Callable[[str, list[str]], NoReturn]:
+    """The bare launch's handoff, recording the agent it starts on the session's row.
+
+    Only an interactive agent is recorded: a headless Antigravity print run is a piped,
+    one-shot process, so the caller keeps the plain exec for it instead of this handoff.
+
+    On the pty the agent is the pty host's child, recorded on a background thread once it
+    is spawned, so waiting for its exec never delays the terminal relay. On a POSIX
+    exec the exec (and direnv's own exec) keeps this pid and its start time for the agent,
+    so this process is recorded inside the handoff, once the row's generation has begun,
+    and from the argv about to run: its own command line is still the launcher's and
+    cannot change while the call blocks. Windows has no exec (``execvp`` starts a new
+    process), so nothing is recorded there. A failure to record never stops the launch.
+    """
+    from . import session_run_state as _run_state
+
+    def record(pid: int, cmdline: list[str] | None = None) -> None:
+        with contextlib.suppress(Exception):
+            _run_state.record_agent(session_id, pid, cmdline=cmdline)
+
+    def record_in_background(pid: int) -> None:
+        threading.Thread(target=record, args=(pid,), daemon=True).start()
+
+    if on_pty:
+        return _pty_handoff(
+            session_id, launch_log=launch_log, diagnostic_path=diagnostic_path, on_start=record_in_background
+        )
+    if sys.platform == "win32":
+        return _exec_handoff
+
+    def record_then_exec(file: str, args: list[str]) -> NoReturn:
+        record(os.getpid(), list(args))
+        _exec_handoff(file, args)
+
+    return record_then_exec
 
 
 def _exec_with_direnv(
@@ -1308,25 +1460,23 @@ def _bare_engine_command(
         return command + extra_args
 
     if engine == "p":
-        # Pi scopes its saved sessions to the current worktree.  Continuing here
-        # therefore resumes this session's prior conversation without needing a
-        # provider-specific UUID registry.
+        # Pi scopes its saved sessions to the current worktree, and --continue starts a
+        # fresh session when the worktree holds none, so every launch continues.
         # AI-CLI-1rk1: pi's own default provider (google) is silently unready on
         # a fresh/typical setup, so an explicit --provider is required on every
         # launch -- omitting it makes pi fail (near-)silently on every attempt.
-        command = ["pi"]
-        if resume:
-            command.append("--continue")
-        return [*command, "--provider", pi_provider, "--name", ai_name, *extra_args]
+        return ["pi", "--continue", "--provider", pi_provider, "--name", ai_name, *extra_args]
 
     if engine == "cx":
-        # Codex does not offer a launch-time session-name option. Its resume
-        # command scopes --last to the current working directory by default,
-        # which is this session's isolated worktree.
-        command = ["codex"]
+        # Codex has no launch-time name option: resume the thread this session's name
+        # already carries, by id (Codex's own by-name lookup skips a thread with no turn).
+        own = _codex_session.exclusive_process_flags()
+        thread = _codex_session.find_thread(ai_name)
+        if thread:
+            return ["codex", "resume", *own, thread, *extra_args]
         if resume:
-            command += ["resume", "--last"]
-        return [*command, *extra_args]
+            return ["codex", "resume", *own, "--last", *extra_args]
+        return ["codex", *own, *extra_args]
 
     effective_agy_cmd = agy_cmd if agy_cmd is not None else "agy"
     effective_sandbox = (sandbox_flag == "-s") if sandbox is None else sandbox
@@ -1684,6 +1834,9 @@ def _clear_update_failure_record() -> None:
         _update_failure_record_path().unlink(missing_ok=True)
 
 
+_UPDATE_CHILD = (sys.executable, "-P", "-m", "ai_cli.main")
+
+
 def _auto_update_if_stale(config: dict) -> bool:
     """Reinstall at session launch only when the packaged source has changed, and
     report whether the invoking launcher must restart.
@@ -1698,6 +1851,20 @@ def _auto_update_if_stale(config: dict) -> bool:
 
     A successful reinstall rewrote this process's own installed tree, so the
     caller must re-exec: True says so. Every other outcome returns False.
+
+    The child is this running package (``_UPDATE_CHILD``), never the ``ai`` first on PATH:
+    that can be another, older install, which would reject ``--package-only``. ``-P`` keeps
+    the checkout the child runs in off ``sys.path``, so nothing there can shadow a module.
+    ``--package-only`` reinstalls this package alone, since the bumped version already
+    defeats uv's cache for it, and leaves the dependencies as they are.
+
+    The child is deliberately unbounded and not on the retry policy. It runs
+    ``uv pip install`` or ``uv tool install --force`` into this launcher's own environment,
+    and uv is not atomic about it: killed part way it can leave the environment with no
+    packages and ``ai`` unable to start, so a timeout would turn a slow launch into a broken
+    install, and a retry would repeat a whole pull and install. The launch reports progress
+    with its "still checking" heartbeat instead, and the one-line summary times the pull,
+    the install and the work after it.
     """
     if _auto_update_skipped():
         return False
@@ -1761,8 +1928,7 @@ def _auto_update_if_stale(config: dict) -> bool:
         # means a failed install is retried on the next launch rather than being
         # remembered as done.
         verbose = _update_verbose_requested()
-        ai_bin = shutil.which("ai") or "ai"
-        cmd = [ai_bin, "update", "--force"] + ([] if verbose else ["--quiet"])
+        cmd = [*_UPDATE_CHILD, "update", "--force", "--package-only"] + ([] if verbose else ["--quiet"])
         # Captured even when verbose: the child's lines are replayed through the
         # tagged relay below rather than inherited raw.
         result = subprocess.run(
@@ -2151,7 +2317,18 @@ def _update_remote_ai_cli(preflight_ssh_args: list[str], remote_shell: str) -> t
     return True, output or "current"
 
 
-_REMOTE_ALLOCATION_RETRY_DELAY_S = 1.0
+class _RemoteCallCutOffError(Exception):
+    """A remote call ended without an answer: it overran its timeout or was killed from outside.
+
+    ``result`` is the call's completed process when there is one, so an exhausted retry can
+    still report the call's own exit status.
+    """
+
+    def __init__(self, message: str, result: subprocess.CompletedProcess | None) -> None:
+        super().__init__(message)
+        self.result = result
+
+
 # Platform difference: Python's ``signal`` module on Windows has no SIGKILL, SIGHUP or
 # SIGQUIT, so signal names come from this fixed POSIX table instead. It is also the
 # right table for a remote status: the remote shell numbers signals the POSIX way
@@ -2221,14 +2398,35 @@ def _request_remote_session_allocation(
         + "".join(f" {shlex.quote(arg)}" for arg in naming_args)
     )
     ssh_command = [*ssh_args, f"{remote_shell} -l -c {shlex.quote(remote_command)}"]
-    result = subprocess.run(ssh_command, capture_output=True, text=True, check=False)
-    if _remote_call_killed_silently(result):
-        exit_text = _remote_exit_text(result.returncode)
+
+    def attempt(current: _retry.Attempt) -> subprocess.CompletedProcess:
+        try:
+            result = subprocess.run(ssh_command, capture_output=True, text=True, timeout=current.timeout, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise _RemoteCallCutOffError(f"no answer within {current.timeout:g} s", None) from exc
+        if _remote_call_killed_silently(result):
+            raise _RemoteCallCutOffError(_remote_exit_text(result.returncode), result)
+        return result
+
+    def retrying(current: _retry.Attempt, exc: Exception, next_timeout: float) -> None:
         _launch_reporter.active().warning(
-            "session", f"remote session-name allocation was cut off ({exit_text}); retrying once"
+            "session",
+            f"remote session-name allocation was cut off ({exc}); "
+            f"retrying (attempt {current.number + 1} of {current.of}, {next_timeout:g} s)",
         )
-        time.sleep(_REMOTE_ALLOCATION_RETRY_DELAY_S)
-        result = subprocess.run(ssh_command, capture_output=True, text=True, check=False)
+
+    try:
+        result = _retry.run(
+            "remote_allocation",
+            attempt,
+            transient=lambda exc: isinstance(exc, _RemoteCallCutOffError),
+            on_retry=retrying,
+        )
+    except _retry.RetryExhaustedError as exhausted:
+        cut_off = exhausted.last
+        if not isinstance(cut_off, _RemoteCallCutOffError) or cut_off.result is None:
+            raise RuntimeError(f"remote session-name allocation failed: {exhausted}") from exhausted
+        result = cut_off.result
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip() or "no output"
         raise RuntimeError(f"remote session-name allocation failed ({_remote_exit_text(result.returncode)}): {detail}")
@@ -2393,6 +2591,54 @@ def _internal_progress(args: list[str]) -> int:
     return 0
 
 
+def _name_codex_session_command(args: list[str]) -> NoReturn:
+    """``ai internal name-codex-session``: name a new Codex session, reporting into the launch log."""
+    usage = (
+        "Usage: ai internal name-codex-session <tmux_session> <ai_name> [-p|--prompt-file FILE]\n"
+        "       ai internal name-codex-session -f|--fifo FIFO <ai_name>"
+    )
+    fifo_arg: str | None = None
+    prompt_arg: str | None = None
+    positional: list[str] = []
+    rest = iter(args)
+    for arg in rest:
+        if arg in ("-f", "--fifo"):
+            fifo_arg = next(rest, None)
+        elif arg in ("-p", "--prompt-file"):
+            prompt_arg = next(rest, None)
+        else:
+            positional.append(arg)
+    if len(positional) != (1 if fifo_arg else 2):
+        _out.emit(Tag.INTERNAL, "usage", usage, err=True)
+        sys.exit(1)
+    from .launch_logging import LAUNCH_LOG_ENV, open_launch_log
+
+    log_path = os.environ.get(LAUNCH_LOG_ENV, "")
+    launch_log = open_launch_log(log_path) if log_path else None
+    previous_sink = _out.attach_file_sink(launch_log.write_line if launch_log is not None else None)
+    codex_name = positional[-1]
+    try:
+        failure = _codex_session.name_session(
+            codex_name,
+            tmux_target=None if fifo_arg else positional[0],
+            fifo=Path(fifo_arg) if fifo_arg else None,
+            prompt_file=Path(prompt_arg) if prompt_arg else None,
+        )
+        if failure:
+            _out.emit(
+                Tag.INTERNAL,
+                "session",
+                f"{codex_name}: Codex session not named: {failure}; type /rename {codex_name} once in Codex",
+                err=True,
+            )
+    finally:
+        _out.flush_sinks()
+        _out.attach_file_sink(previous_sink)
+        if launch_log is not None:
+            launch_log.close()
+    sys.exit(1 if failure else 0)
+
+
 def _handle_internal(argv: list[str]) -> None:
     """Handle `ai internal <action> [args...]` — invoked from bash hooks.
 
@@ -2512,6 +2758,42 @@ def _dispatch_internal(argv: list[str]) -> None:
         for variable, value in resolution.values.items():
             _out.raw(Untagged.INTERNAL_REPLY, f"{variable}={value}")
         sys.exit(0)
+    elif action == "resolve-codex-session":
+        if len(argv) != 2:
+            _out.emit(Tag.INTERNAL, "usage", "Usage: ai internal resolve-codex-session <ai_name>", err=True)
+            sys.exit(1)
+        thread = _codex_session.find_thread(argv[1])
+        if thread:
+            _out.raw(Untagged.INTERNAL_REPLY, thread)
+        sys.exit(0)
+    elif action == "bind-codex-pane":
+        if len(argv) != 3:
+            _out.emit(Tag.INTERNAL, "usage", "Usage: ai internal bind-codex-pane <pane> <ai_name>", err=True)
+            sys.exit(1)
+        failure = _codex_session.bind_pane(argv[2], argv[1])
+        if failure:
+            _out.emit(Tag.INTERNAL, "session", f"{argv[2]}: Codex pane not recorded: {failure}", err=True)
+        sys.exit(1 if failure else 0)
+    elif action == "name-codex-session":
+        _name_codex_session_command(argv[1:])
+    elif action == "record-agent-identity":
+        if len(argv) not in (3, 4) or not argv[2].isdigit():
+            _out.emit(
+                Tag.INTERNAL,
+                "usage",
+                "Usage: ai internal record-agent-identity <tmux_session> <pid> [generation]",
+                err=True,
+            )
+            sys.exit(1)
+        from . import session_run_state as _run_state
+
+        try:
+            refusal = _run_state.record_agent(argv[1], int(argv[2]), argv[3] if len(argv) == 4 and argv[3] else None)
+        except Exception as exc:
+            refusal = type(exc).__name__
+        if refusal:
+            _out.emit(Tag.INTERNAL, "session", f"{argv[1]}: agent identity not recorded: {refusal}", err=True)
+        sys.exit(1 if refusal else 0)
     elif action == "resolve-background-target":
         if len(argv) < 3:
             _out.emit(
@@ -3161,6 +3443,18 @@ def build_tmux_env_flags(env: "Mapping[str, str]", *, launch_reason: str = "") -
         value = env.get(var)
         if var == "XDG_STATE_HOME":
             value = value or str(Path.home() / ".local" / "state")
+        if var == "LC_TERMINAL" and not _iterm2._is_iterm2(env):
+            term_program = env.get("TERM_PROGRAM", "")
+            if value and value != "iTerm2":
+                flags += ["-e", f"LC_TERMINAL={value}"]
+            elif (
+                value == "iTerm2"
+                or env.get("WT_SESSION")
+                or (term_program and term_program not in _iterm2._MULTIPLEXER_TERM_PROGRAMS)
+                or (term_program in _iterm2._MULTIPLEXER_TERM_PROGRAMS and "LC_TERMINAL" in env)
+            ):
+                flags += ["-e", "LC_TERMINAL="]
+            continue
         if value:
             flags += ["-e", f"{var}={value}"]
     flags += ["-e", f"{_LAUNCH_REASON_VAR}={launch_reason}"]
@@ -3368,7 +3662,16 @@ def _should_use_uv_link_mode_copy(uv_bin: str, target_dir: "Path | None" = None)
 # --- Command implementations (invoked by Click handlers below) ---
 
 
-def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = False) -> None:
+def _project_name(pyproject: bytes) -> str | None:
+    """``[project] name`` from pyproject.toml's bytes, or None when it cannot be read."""
+    try:
+        name = tomllib.loads(pyproject.decode("utf-8")).get("project", {}).get("name")
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError, AttributeError):
+        return None
+    return name if isinstance(name, str) and name.strip() else None
+
+
+def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = False, package_only: bool = False) -> None:
     """Pull, bump the version so uv cannot serve a cached build, and install.
 
     ``quiet`` captures git's and uv's output instead of streaming it, and reports
@@ -3376,6 +3679,18 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
     session-launch auto-update, where the full transcript scrolled past every
     launch immediately before the session painted. Failures are never quiet: the
     captured transcript is printed in full on stderr.
+
+    The launch's own update (``package_only``) reinstalls this package alone; a hand-typed
+    ``ai update --force`` keeps uv's full ``--reinstall``, which also reinstalls every
+    dependency and revalidates each against the index (``--refresh``), so it can repair a
+    damaged dependency. On one Linux host, warm cache, an editable install of this package
+    took 0.87 to 0.91 s with ``--reinstall`` and 0.52 to 0.69 s with
+    ``--reinstall-package``, three runs each: a saving, but not the cost of a slow
+    launch-time reinstall, which the one-line summary's step times now name.
+
+    Stale bytecode is cleared only under ``src/``: the checkout root also holds
+    ``.worktrees/``, every other session's tree and virtualenv, whose caches are theirs,
+    and walking them cost a cold 10 s on one host.
     """
     project_path = _find_aicli_project_path(config)
     if project_path is None:
@@ -3387,6 +3702,7 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
             Tag.UPDATE, "update", f"pyproject.toml not found at {project_path}. Set [deploy] project_path in config."
         )
         sys.exit(1)
+    started = time.monotonic()
     # Restore pyproject.toml before pull — it may be dirty from an interrupted previous update
     restored = subprocess.run(
         ["git", "checkout", "--", "pyproject.toml"], cwd=project_path, capture_output=True, text=True, check=False
@@ -3465,6 +3781,14 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
         _out.error(Tag.UPDATE, "update", "could not find version in pyproject.toml")
         sys.exit(1)
     old_version = m.group(2).decode("utf-8", "replace")
+    pulled = time.monotonic()
+    package = _project_name(original) or "ai-cli-utils"
+    if not force_reinstall:
+        reinstall, full_reinstall = [], []
+    elif package_only:
+        reinstall = full_reinstall = ["--reinstall-package", package]
+    else:
+        reinstall, full_reinstall = ["--force-reinstall"], ["--reinstall"]
     base = re.sub(r"\.post\d+$", "", old_version)
     new_version = f"{base}.post{int(time.strftime('%Y%m%d%H%M%S'))}"
     if not quiet:
@@ -3494,14 +3818,11 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
                     _out.emit(Tag.UPDATE, "update", "Preserving editable install.")
                 uv_cmd.append("-e")
             uv_cmd.append(str(project_path))
-            if force_reinstall:
-                uv_cmd.append("--force-reinstall")
+            uv_cmd += reinstall
             if _should_use_uv_link_mode_copy(uv_bin, self_venv):
                 uv_cmd.append("--link-mode=copy")
         else:
-            uv_cmd = [uv_bin, "tool", "install", str(project_path), "--force"]
-            if force_reinstall:
-                uv_cmd.append("--reinstall")
+            uv_cmd = [uv_bin, "tool", "install", str(project_path), "--force", *full_reinstall]
             if _should_use_uv_link_mode_copy(uv_bin):
                 uv_cmd.append("--link-mode=copy")
         result = subprocess.run(uv_cmd, cwd=project_path, capture_output=True, text=True, check=False)
@@ -3518,9 +3839,7 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
         for venv_path_str in extra_venvs:
             venv_path = Path(venv_path_str).expanduser()
             if venv_path.exists():
-                pip_cmd = [uv_bin, "pip", "install", str(project_path)]
-                if force_reinstall:
-                    pip_cmd.append("--force-reinstall")
+                pip_cmd = [uv_bin, "pip", "install", str(project_path), *reinstall]
                 if _should_use_uv_link_mode_copy(uv_bin, venv_path):
                     pip_cmd.append("--link-mode=copy")
                 pip_result = subprocess.run(
@@ -3539,8 +3858,8 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
                         f"installing into {venv_path} failed (exit {pip_result.returncode}):\n"
                         f"{(pip_result.stdout or '') + (pip_result.stderr or '')}".rstrip(),
                     )
-        # Clear pycache (cross-platform)
-        for _cache_dir in project_path.rglob("__pycache__"):
+        installed = time.monotonic()
+        for _cache_dir in (project_path / "src").rglob("__pycache__"):
             if _cache_dir.is_dir():
                 shutil.rmtree(_cache_dir, ignore_errors=True)
         # Record HEAD hash so session start (and each running wrapper's self-update)
@@ -3584,7 +3903,14 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
             # The whole quiet path's output: one line, naming what is now installed
             # and why it was rebuilt.
             reason = "cache-bypassing reinstall" if force_reinstall else "fresh build"
-            _out.emit(Tag.UPDATE, "update", f"ai-cli-utils {new_version} installed ({reason})")
+            done = time.monotonic()
+            _out.emit(
+                Tag.UPDATE,
+                "update",
+                f"ai-cli-utils {new_version} installed ({reason}) in {done - started:.1f}s: "
+                f"pull {pulled - started:.1f}s, install {installed - pulled:.1f}s, "
+                f"post-install {done - installed:.1f}s",
+            )
     sys.exit(exit_code)
 
 
@@ -4201,6 +4527,9 @@ def _do_color(color_arg: str) -> None:
     _iterm2_cfg_c = _iterm2._load_iterm2_config()
     _palette_c = dict(_iterm2._iterm2_palette(_iterm2_cfg_c))
     if color_arg.startswith("#"):
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", color_arg):
+            _out.emit(Tag.COLOR, "set", f"unknown color '{color_arg}'. Use a palette name or #RRGGBB.", err=True)
+            sys.exit(1)
         _new_hex = color_arg
     elif color_arg in _palette_c:
         _new_hex = f"#{_palette_c[color_arg]}"
@@ -4219,11 +4548,13 @@ def _do_color(color_arg: str) -> None:
         _ig_c.generate_dynamic_profile(_ai_name_env, _new_hex, _session_type_c, _icon_path_c)
     except Exception as e:
         _out.emit(Tag.COLOR, "set", f"icon generation failed: {e}", err=True)
-    _color_no_hash_c = _new_hex.lstrip("#")
-    _profile_name_c = f"ai-cli:{_ai_name_env}"
-    _out.raw(Untagged.TERMINAL_CONTROL, f"\033]1337;SetProfile={_profile_name_c}\007", nl=False)
-    _out.raw(Untagged.TERMINAL_CONTROL, f"\033]1337;SetColors=tab={_color_no_hash_c}\007", nl=False)
-    sys.stdout.flush()
+    if _iterm2._is_iterm2():
+        _color_no_hash_c = _new_hex.lstrip("#")
+        _safe_name_c = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", _ai_name_env)
+        _profile_name_c = f"ai-cli:{_safe_name_c}"
+        _out.raw(Untagged.TERMINAL_CONTROL, f"\033]1337;SetProfile={_profile_name_c}\007", nl=False)
+        _out.raw(Untagged.TERMINAL_CONTROL, f"\033]1337;SetColors=tab={_color_no_hash_c}\007", nl=False)
+        sys.stdout.flush()
     _out.emit(Tag.COLOR, "set", f"Color updated to {_new_hex}")
     sys.exit(0)
 
@@ -4549,12 +4880,47 @@ def _tmux_session_has_live_pane(session_name: str) -> bool:
     return result.returncode == 0 and "0" in (result.stdout or "").split()
 
 
-def _report_detached_launch(session_name: str, reporter: LaunchReporter) -> None:
-    """Report success only after tmux confirms a live pane, without attaching."""
+def _report_detached_launch(session_name: str, reporter: LaunchReporter, split: bool = False) -> None:
+    """Report success only after tmux confirms a live pane; with ``split``, attach it in an iTerm2 split."""
     if not _tmux_session_has_live_pane(session_name):
         reporter.error("tmux", f"session '{session_name}' has no live pane after launch")
         sys.exit(1)
-    reporter.phase("session").outcome(f"{session_name} running detached")
+    reporter.phase("session").outcome(f"{session_name} running detached; attach with `tmux attach -t ={session_name}`")
+    if split:
+        _split_attach(session_name, reporter)
+
+
+def _caller_terminal_tty() -> str:
+    """The tty of the terminal pane this launch was typed in, or "".
+
+    Inside tmux the process's own tty is a tmux pane, so the tty of the tmux client
+    showing this pane (the terminal pane the user sees) is the one the terminal knows.
+    """
+    if os.environ.get("TMUX"):
+        here = _tmux_client_here()
+        return here[1] if isinstance(here, tuple) else ""
+    return _iterm2._current_pane_tty()
+
+
+def _split_attach(session_name: str, reporter: LaunchReporter) -> None:
+    """Attach ``session_name`` in a vertical iTerm2 split of the launching pane, keeping its focus.
+
+    Every failure only warns: the session is already running detached and stays so.
+    Platform-specific: iTerm2 exists only on macOS, so on Linux and Windows the split is
+    reported, never attempted.
+    """
+    attach_hint = f"attach with `ai attach {session_name}`"
+    if sys.platform != "darwin" or not _iterm2._is_iterm2():
+        reporter.warning("terminal", f"split needs iTerm2 on macOS; the session was started detached: {attach_hint}")
+        return
+    command = shlex.join(tmux_binary.argv("attach-session", "-t", f"={session_name}"))
+    failure = _iterm2.split_attach_by_tty(_caller_terminal_tty(), command)
+    if failure:
+        reporter.warning(
+            "terminal", f"iTerm2 split failed ({failure}); the session keeps running detached: {attach_hint}"
+        )
+        return
+    reporter.phase("session").outcome(f"{session_name} attached in an iTerm2 split pane")
 
 
 def _await_agy_resume_registration(
@@ -4588,6 +4954,7 @@ def _await_agy_resume_registration(
 #: config or the environment, and never written into a boot recipe.
 ALLOW_PARTIAL_MIGRATION_OPTS = ("-P", "--allow-partial-migration")
 PROBE_OPTS = ("-t", "--probe")
+SPLIT_OPTS = ("-A", "--split")
 
 
 class PartialMigrationRefusal(SystemExit):
@@ -5910,6 +6277,7 @@ def _do_session_launch(
     allow_partial_migration: bool = False,
     probe: bool = False,
     launch_reason: str = "",
+    split: bool = False,
 ) -> None:
     agent_diagnostic_path = os.environ.pop(AGENT_DIAGNOSTIC_ENV, "")
     # One reporter for every line this launch prints. Defaulting to the active one
@@ -6169,6 +6537,13 @@ def _do_session_launch(
             "cannot be established (a server restart does not change this)"
         )
 
+    if split and bare:
+        reporter.warning(
+            "terminal",
+            f"{SPLIT_OPTS[1]} needs a tmux session, and this launch runs bare"
+            f"{f' ({tmux_reason})' if tmux_reason else ''}, so nothing is split",
+        )
+
     # One block per launch: presence, path, client version, the running server's
     # version, the resolved mode and its reason. stderr so it never contaminates
     # anything parsing stdout. Client and server are separate lines on purpose --
@@ -6237,9 +6612,8 @@ def _do_session_launch(
     # session sends it back here when it ends. Where that switch cannot work, refuse here,
     # above every write: refused at the handoff, a name would be held by a session that
     # never ran, after the worktree was synchronized.
-    _tmux_here = (
-        _tmux_client_here() if not remote and not bare and attach and not detached and os.environ.get("TMUX") else None
-    )
+    _switches_tmux_client = bool(not remote and not bare and attach and not detached and os.environ.get("TMUX"))
+    _tmux_here = _tmux_client_here() if _switches_tmux_client else None
     if isinstance(_tmux_here, str):
         reporter.error(
             "tmux",
@@ -6250,6 +6624,12 @@ def _do_session_launch(
             "    - launch with -b/--bare to run the agent in this pane without tmux.",
         )
         sys.exit(1)
+    if _switches_tmux_client and _tmux_here is None:
+        reporter.warning(
+            "tmux",
+            "no tmux client shows this pane's session, so no terminal is switched to the new session; it runs detached",
+        )
+        attach = False
 
     # The session's auto-compact prompt is submitted through the terminal that owns
     # the engine process, and a running process's controlling terminal cannot be
@@ -6936,7 +7316,7 @@ def _do_session_launch(
         reporter.handoff(engine=_engine_display_name(engine), session=session)
         _resume_suspended_panes(session)
         if not attach:
-            _report_detached_launch(session, reporter)
+            _report_detached_launch(session, reporter, split=split)
             return
         _attach_terminal(session)
 
@@ -7303,9 +7683,11 @@ def _do_session_launch(
         except OSError as exc:
             reporter.error("session", f"cannot enter session directory {target_root}: {exc}")
             sys.exit(1)
-        if engine == "c":
-            # Pin the task-list namespace to ai_name, matching the tmux session
-            # script, so the CC task panel survives process restarts.
+        # Pin the identity the tmux session script exports: the canonical name for every
+        # agent, and the task-list namespace for Claude Code and Codex, so the CC task
+        # panel survives process restarts and a Codex session resolves its caller.
+        os.environ["AI_SESSION_NAME"] = ai_name
+        if engine in ("c", "cx"):
             os.environ["CLAUDE_CODE_TASK_LIST_ID"] = ai_name
         try:
             command = _bare_engine_command(
@@ -7355,11 +7737,26 @@ def _do_session_launch(
                 _refresh_claude_plugins()
             reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
             agy_print_bare = engine == "g" and _agy_session.is_print_mode([*shlex.split(agy_cmd)[1:], *extra_args])
+            if not agy_print_bare:
+                _transport.restore_terminal()
+                _transport.flush_terminal_input()
             on_pty = compact_transport is not None and compact_transport.kind == "pty" and not agy_print_bare
+            if engine == "cx":
+                fifo = None
+                if on_pty:
+                    from .pty_host import submit_fifo_path
+
+                    fifo = submit_fifo_path(session_id)
+                _name_new_codex_session(command, ai_name, reporter, tmux_target=None, fifo=fifo)
             handoff = (
-                _pty_handoff(session_id, launch_log=launch_log_path or "", diagnostic_path=agent_diagnostic_path)
-                if on_pty
-                else _exec_handoff
+                _exec_handoff
+                if agy_print_bare
+                else _bare_agent_handoff(
+                    session_id,
+                    on_pty=on_pty,
+                    launch_log=launch_log_path or "",
+                    diagnostic_path=agent_diagnostic_path,
+                )
             )
             _exec_with_direnv(
                 target_root,
@@ -7450,10 +7847,12 @@ def _do_session_launch(
                 sandbox=use_sandbox,
                 extra_args=extra_args,
             )
-        elif engine == "p":
-            command = ["pi", "--provider", pi_provider, "--name", ai_name]
         else:
-            command = ["codex"]
+            command = _bare_engine_command(
+                engine, ai_name, target_root, uuid, sandbox_flag, [], pi_provider=pi_provider
+            )
+            if engine == "cx":
+                _name_new_codex_session(command, ai_name, reporter, tmux_target=session_id, fifo=None)
         once_pane_cmd = cd_prefix + _session_launch_state.single_run_shell(
             session_id, command if replay_bare else [*_direnv, *command], launch_log_path
         )
@@ -7484,7 +7883,7 @@ def _do_session_launch(
             if detached:
                 return
             if not attach:
-                _report_detached_launch(session_id, reporter)
+                _report_detached_launch(session_id, reporter, split=split)
                 return
             if (
                 _tmux_ownership.capture_tmux_session_identity(
@@ -7497,11 +7896,15 @@ def _do_session_launch(
             reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
             _exec_tmux(tmux_binary.argv("attach-session", "-t", once_identity.session_id))
             return
+        identity_flags = ["-e", f"AI_SESSION_NAME={ai_name}"]
+        if engine in ("c", "cx"):
+            identity_flags += ["-e", f"CLAUDE_CODE_TASK_LIST_ID={ai_name}"]
         once_argv = tmux_binary.argv(
             "new-session",
             "-s",
             session_id,
             *_tmux_env_flags,
+            *identity_flags,
             "--",
             _session_shell,
             "-c",
@@ -7533,7 +7936,7 @@ def _do_session_launch(
             sys.exit(1)
         _start_session_wake_watcher(config, f"={session_id}", ai_name, loop=loop)
         if not attach:
-            _report_detached_launch(session_id, reporter)
+            _report_detached_launch(session_id, reporter, split=split)
             return
         reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
         _attach_terminal(f"={session_id}")
@@ -7669,7 +8072,7 @@ def _do_session_launch(
         reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
         _resume_suspended_panes(session_id)
         if not attach:
-            _report_detached_launch(session_id, reporter)
+            _report_detached_launch(session_id, reporter, split=split)
             return
         _attach_terminal(session_id, detach_others=True)
     else:
@@ -7828,7 +8231,7 @@ def _do_session_launch(
         if not is_remote and not probe:
             _track_launch(reporter, kind="local", name=name, session_name=session_id)
         if not attach:
-            _report_detached_launch(session_id, reporter)
+            _report_detached_launch(session_id, reporter, split=split)
             return
         reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
         _attach_terminal(identity.session_id, detach_others=True)
@@ -7869,6 +8272,7 @@ def _session_command(engine: str):
         naming=None,
         allow_partial_migration=False,
         probe=False,
+        split=False,
     ):
         if remote_machine and not remote:
             raise click.UsageError("--remote-machine requires -R/--remote")
@@ -7955,11 +8359,12 @@ def _session_command(engine: str):
                 launch_log_path=str(launch_log.path) if launch_log.path is not None else None,
                 dry_run=dry_run,
                 remote_args=list(remote_args),
-                attach=sys.stdin.isatty(),
+                attach=sys.stdin.isatty() and not split,
                 naming=naming,
                 allow_partial_migration=allow_partial_migration,
                 probe=probe,
                 launch_reason=launch_reason,
+                split=split,
             )
         finally:
             _launch_reporter.activate(previous_reporter)
@@ -8363,6 +8768,15 @@ def _session_options(func):
     func = click.option("-S", "--session-names", is_flag=True, help="Use a first name for this launch")(func)
     func = click.option("-I", "--no-session-names", is_flag=True, help="Use an index for this launch")(func)
     func = click.option("-R", "--remote", is_flag=True, help="Run session on the default remote machine")(func)
+    func = click.option(
+        *SPLIT_OPTS,
+        "split",
+        is_flag=True,
+        help=(
+            "Start the session detached and attach it in a vertical iTerm2 split of this pane, "
+            "keeping the focus here (macOS iTerm2; elsewhere the session is only started detached)"
+        ),
+    )(func)
     func = click.option("-m", "--remote-machine", default="", help="Remote-machine alias to use with -R/--remote")(func)
     func = click.option(
         "-p",
@@ -8626,6 +9040,9 @@ def _prepare_chief_launch(
                 sys.exit(0)
             if not registered:
                 register(agent, target)
+            if options.get("split"):
+                _split_attach(target, _launch_reporter.active())
+                sys.exit(0)
             _out.emit(
                 Tag.COS, "attach", f"attaching to the running chief-of-staff {agent} (tmux session {target})", err=True
             )
@@ -8788,6 +9205,11 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
         raise click.UsageError(
             f"NAME {name!r} contains whitespace, and no session name does. If it holds options, "
             f"pass each as its own argument: `ai {engine} {' '.join(name.split())}`"
+        )
+    if options.get("split") and (options.get("remote") or options.get("bare")):
+        conflict = "-R/--remote" if options.get("remote") else "-b/--bare"
+        raise click.UsageError(
+            f"{SPLIT_OPTS[1]} attaches a local tmux session in an iTerm2 split and cannot be combined with {conflict}"
         )
     chief = options.pop("chief", False)
     machine_key = options.pop("machine_key", "")
@@ -9787,6 +10209,8 @@ def _print_adoption(result, out=None) -> None:
     )
     for conflict in result.memory_conflicts:
         _out.emit(Tag.ADOPT, "adopt", f"    kept existing {conflict}", file=stream)
+    for line in result.rename_lines:
+        _out.emit(Tag.ADOPT, "adopt", f"  {line}", file=stream)
     for line in result.hook_lines:
         _out.emit(Tag.ADOPT, "adopt", f"  {line}", file=stream)
     if result.resolved is not None:
@@ -10136,7 +10560,7 @@ def cmd_adopt_session(
     _print_adoption(result)
     for warning in result.warnings:
         _out.emit(Tag.ADOPT, "adopt", f"  warning: {warning}", err=True)
-    sys.exit(1 if any("FAILED" in w for w in result.warnings) else 0)
+    sys.exit(1 if result.incomplete or any("FAILED" in w for w in result.warnings) else 0)
 
 
 def _print_migration(result) -> None:
@@ -10269,6 +10693,9 @@ def _migrate_one_to_name(
         notes: list[str] = []
         if dry_run:
             snapshot, notes = _names.dry_run_snapshot(registry, snapshot)
+        own = snapshot.rows.get(old.rsplit("-", 1)[-1])
+        if own and own.get("title") == old and _session_naming.machine_identity(host).holds(own):
+            slot = replace(slot, label=own.get("label"))
         migrate_names.bounded_max_length(max_length, snapshot.policy)
     except (_session_naming.HostAliasError, _config.ProjectPrefixError, _names.RegistryError) as exc:
         _out.error(Tag.MIGRATE, "migrate", f"{exc}")
@@ -11634,21 +12061,33 @@ def cmd_ssh(alias):
 
 
 @_cli_group.command("update", help="Update ai-cli-utils from the source tree (git pull + uv tool install)")
-@click.option("-f", "--force", is_flag=True, help="Pass --reinstall to uv tool install (bypass uv's cache and deps)")
+@click.option(
+    "-f",
+    "--force",
+    is_flag=True,
+    help="Reinstall with uv's --reinstall: bypass its cache and reinstall every dependency, repairing them",
+)
 @click.option("-q", "--quiet", is_flag=True, help="Capture git/uv output; report one line naming the new version")
 @click.option("-v", "--verbose", is_flag=True, help="Show the full git/uv transcript even when --quiet is passed")
-def cmd_update(force, quiet, verbose):
+@click.option("--package-only", is_flag=True, hidden=True)
+def cmd_update(force, quiet, verbose, package_only):
     config = _config.load_config()
-    _do_update_or_deploy(force_reinstall=force, config=config, quiet=quiet and not verbose)
+    _do_update_or_deploy(force_reinstall=force, config=config, quiet=quiet and not verbose, package_only=package_only)
 
 
 @_cli_group.command("deploy", help="Alias for update (historical)")
-@click.option("-f", "--force", is_flag=True, help="Pass --reinstall to uv tool install (bypass uv's cache and deps)")
+@click.option(
+    "-f",
+    "--force",
+    is_flag=True,
+    help="Reinstall with uv's --reinstall: bypass its cache and reinstall every dependency, repairing them",
+)
 @click.option("-q", "--quiet", is_flag=True, help="Capture git/uv output; report one line naming the new version")
 @click.option("-v", "--verbose", is_flag=True, help="Show the full git/uv transcript even when --quiet is passed")
-def cmd_deploy(force, quiet, verbose):
+@click.option("--package-only", is_flag=True, hidden=True)
+def cmd_deploy(force, quiet, verbose, package_only):
     config = _config.load_config()
-    _do_update_or_deploy(force_reinstall=force, config=config, quiet=quiet and not verbose)
+    _do_update_or_deploy(force_reinstall=force, config=config, quiet=quiet and not verbose, package_only=package_only)
 
 
 @_cli_group.command(
@@ -11732,7 +12171,7 @@ def cli() -> None:
             sys.exit(1)
         return
     try:
-        _cli_group(standalone_mode=False, windows_expand_args=_windows_expand_args(sys.argv[1:]))
+        _cli_group(prog_name="ai", standalone_mode=False, windows_expand_args=_windows_expand_args(sys.argv[1:]))
     except click.exceptions.UsageError as exc:
         _out.click_failure(exc)
         sys.exit(1)

@@ -34,6 +34,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import tempfile
 import tomllib
@@ -41,17 +42,23 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import TypeVar
 
 import portalocker
 
-from . import __version__, name_list, session_naming
+from . import __version__, git_transport, name_list, session_naming
 from . import config as _config
+from . import output as _out
+from . import retry as _retry
 from .git_repair import _GIT_TARGETING_VARS
+from .output import Tag
 
 POLICY_FILENAME = "session-names.toml"
 POLICY_MARKER = Path("config") / POLICY_FILENAME
 FLEET_PROJECTS_MARKER = _config.FLEET_REGISTRY_MARKER
 PRIVATE_REF = "refs/session-names/registry"
+
+_T = TypeVar("_T")
 
 NAMES_DIR = "names"
 NAMES_TXT = "available/names.txt"
@@ -126,7 +133,41 @@ class RegistryError(RuntimeError):
 
 
 class RegistryUnreachableError(RegistryError):
-    """A fetch or push did not complete within the budget: offline, auth, or the remote is down."""
+    """A fetch or push did not complete: offline, auth, or the remote is down.
+
+    ``transient`` marks the failures asking again can cure, a timeout or a lost connection;
+    the fetch's retry policy retries only those.
+    """
+
+    def __init__(self, message: str, *, transient: bool = False) -> None:
+        super().__init__(message)
+        self.transient = transient
+
+
+class RegistryAuthError(RegistryUnreachableError):
+    """The remote refused this host's credential: a definite answer, reported once and never retried."""
+
+
+def fetch_failure(what: str, stderr: str) -> RegistryUnreachableError:
+    """The error for a failed registry fetch, told apart by what the transport printed.
+
+    A refused credential becomes :class:`RegistryAuthError` naming git's own final line and the
+    helper's first, never a credential helper's whole restore walkthrough, which is advice for
+    a human at a prompt the launch does not have. A lost connection, or a credential helper's
+    ``<name>: transient: <cause>`` line (see ``git_transport``), is marked transient, and the
+    helper's line is the cause it names. Any other failure is a definite answer and is
+    reported in full, once.
+    """
+    refusal = git_transport.auth_refusal(stderr)
+    if refusal is not None:
+        lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+        helper = next((line for line in lines if not line.lower().startswith(("fatal:", "error:"))), "")
+        said = f" (the credential helper said: {helper})" if helper and helper != refusal else ""
+        return RegistryAuthError(f"{what}: authentication refused: {refusal}{said}")
+    marker = git_transport.transient_marker(stderr)
+    if marker is not None:
+        return RegistryUnreachableError(f"{what}: {marker}", transient=True)
+    return RegistryUnreachableError(f"{what}: {stderr.strip()}", transient=git_transport.is_transient(stderr))
 
 
 class RegistryContendedError(RegistryError):
@@ -548,6 +589,19 @@ class Registry:
         raise WriteRefusedError("name history needs the fleet registry on Dolt; this registry keeps no history")
 
 
+def _git_failure_cause(result: subprocess.CompletedProcess[bytes]) -> str:
+    """Why a git call failed: its signal or exit status, then its stderr, so a silent death still reads."""
+    if result.returncode < 0:
+        try:
+            status = f"killed by {signal.Signals(-result.returncode).name}"
+        except ValueError:
+            status = f"killed by signal {-result.returncode}"
+    else:
+        status = f"exit status {result.returncode}"
+    stderr = result.stderr.decode(errors="replace").strip()
+    return f"{status}: {stderr}" if stderr else f"{status}, nothing on stderr"
+
+
 class FleetRegistry(Registry):
     """A registry shared through a sibling repository that ships ``config/session-names.toml``."""
 
@@ -583,10 +637,10 @@ class FleetRegistry(Registry):
         except subprocess.TimeoutExpired as exc:
             self._clear_own_lock()
             raise RegistryUnreachableError(
-                f"`git {args[0]}` against {self.remote} did not finish within {timeout:g} s"
+                f"`git {args[0]}` against {self.remote} did not finish within {timeout:g} s", transient=True
             ) from exc
         if check and result.returncode != 0:
-            raise RegistryError(f"git {' '.join(args[:2])} failed: {result.stderr.decode(errors='replace').strip()}")
+            raise RegistryError(f"git {' '.join(args[:2])} failed: {_git_failure_cause(result)}")
         return result
 
     def _git_dir(self) -> Path:
@@ -600,11 +654,35 @@ class FleetRegistry(Registry):
             (self._git_dir() / f"{PRIVATE_REF}.lock").unlink(missing_ok=True)
 
     def fetch_timeout_s(self) -> float:
-        """The fetch budget from config.toml, read on every fetch."""
+        """The first attempt's budget under ``[retry.registry_fetch]``, read now, for a single bounded fetch."""
+        return _retry.policy("registry_fetch").timeout_for(1)
+
+    def retrying_fetch(self, fetch_once: Callable[[float], _T]) -> _T:
+        """``fetch_once(timeout)`` under the ``registry_fetch`` retry policy, read now.
+
+        A timeout or a lost connection is retried with the next attempt's longer timeout, and
+        each retry says so; a refused credential or any other definite answer is raised at
+        once. Exhausted attempts raise :class:`RegistryUnreachableError` naming the count and
+        the last cause, so every caller's offline fallback still applies.
+        """
+
+        def retrying(attempt: _retry.Attempt, exc: Exception, next_timeout: float) -> None:
+            _out.warning(
+                Tag.NAMES,
+                "fetch",
+                f"registry fetch attempt {attempt.number} of {attempt.of} failed: {exc}; "
+                f"retrying with {next_timeout:g} s",
+            )
+
         try:
-            return _config.read_registry_fetch_timeout(_config.load_config(read_only=True))
-        except ValueError as exc:
-            raise RegistryError(str(exc)) from exc
+            return _retry.run(
+                "registry_fetch",
+                lambda attempt: fetch_once(attempt.timeout),
+                transient=lambda exc: isinstance(exc, RegistryUnreachableError) and exc.transient,
+                on_retry=retrying,
+            )
+        except _retry.RetryExhaustedError as exc:
+            raise RegistryUnreachableError(str(exc)) from exc
 
     def push_timeout_s(self) -> float:
         """The push budget from config.toml, read on every push."""
@@ -625,6 +703,9 @@ class GitRegistry(FleetRegistry):
         self.location = f"{remote} {ref} ({repo})"
 
     def _fetch(self) -> str | None:
+        return self.retrying_fetch(self._fetch_once)
+
+    def _fetch_once(self, timeout: float) -> str | None:
         # Offering only the last fetched tip keeps negotiation from walking every local ref,
         # which in a checkout with thousands of refs measured at over a third of the fetch's time.
         negotiation = [f"--negotiation-tip={PRIVATE_REF}"] if self._last_fetched() else []
@@ -636,7 +717,7 @@ class GitRegistry(FleetRegistry):
             *negotiation,
             self.remote,
             f"+{self.ref}:{PRIVATE_REF}",
-            timeout=self.fetch_timeout_s(),
+            timeout=timeout,
             check=False,
         )
         if result.returncode != 0:
@@ -644,7 +725,7 @@ class GitRegistry(FleetRegistry):
             if _MISSING_REMOTE_REF.search(stderr):
                 self._git("update-ref", "-d", PRIVATE_REF, check=False)
                 return None
-            raise RegistryUnreachableError(f"could not fetch {self.ref} from {self.remote}: {stderr.strip()}")
+            raise fetch_failure(f"could not fetch {self.ref} from {self.remote}", stderr)
         return self._last_fetched()
 
     def _last_fetched(self) -> str | None:
@@ -1215,7 +1296,9 @@ def check_hand_chosen(
 
     A held name that is an unactivated spare of the slot's own machine, and not in that
     machine's offline ``spool`` (read from disk when None), is ``spare``: the reservation
-    takes it by activating the row. Any other held name is ``held``. Then ``rejected``
+    takes it by activating the row. A name held by ``session`` itself on the slot's machine
+    (a migration keeping its own name under a new title) goes on to the checks below. Any
+    other held name is ``held``. Then ``rejected``
     (:func:`hand_choice_refusal`; ``session`` is the session a migration renames), then
     reserved aliases and ``agents`` are refused as ``word``. Other names are checked for
     ``confusable`` (one edit from a held name, or a strict-prefix title pair) and common
@@ -1230,7 +1313,8 @@ def check_hand_chosen(
     if holder:
         if _is_own_spare(snapshot, name, slot, read_spool() if spool is None else spool):
             return "spare", f"{name} is this machine's spare"
-        return "held", f"{name} is held by {holder}"
+        if not _held_by_session(snapshot, name, slot, session):
+            return "held", f"{name} is held by {holder}"
     refusal = hand_choice_refusal(snapshot, name, slot, session)
     if refusal:
         return refusal
@@ -1246,7 +1330,7 @@ def check_hand_chosen(
         for other in sorted(held_titles(snapshot)):
             if (
                 other.startswith(f"{slot.stem}-")
-                and other != title
+                and other not in (title, session)
                 and (other.startswith(title) or title.startswith(other))
             ):
                 return (
@@ -1262,6 +1346,17 @@ def check_hand_chosen(
         return "unknown", f"{name} is not in the name database"
     reason = limits_reason(name, policy)
     return ("limits", reason) if reason else ("ok", "")
+
+
+def _held_by_session(snapshot: Snapshot, name: str, slot: Slot, session: str | None) -> bool:
+    row = snapshot.rows.get(name)
+    return (
+        session is not None
+        and row is not None
+        and row["kind"] == "session"
+        and row.get("title") == session
+        and session_naming.machine_identity(slot.machine).holds(row)
+    )
 
 
 def _is_own_spare(snapshot: Snapshot, name: str, slot: Slot, spool: dict[str, dict]) -> bool:
@@ -1835,10 +1930,14 @@ def sync_names(
     digest = name_list.policy_digest(local_policy)
     commit = committed_at = None
     if isinstance(registry, FleetRegistry):
+
+        def fetch_policy_history(timeout: float) -> None:
+            result = registry._git("fetch", "--no-tags", "--quiet", registry.remote, timeout=timeout, check=False)
+            if result.returncode != 0:
+                raise fetch_failure(f"could not fetch {registry.remote}", result.stderr.decode(errors="replace"))
+
         with contextlib.suppress(RegistryError):
-            registry._git(
-                "fetch", "--no-tags", "--quiet", registry.remote, timeout=registry.fetch_timeout_s(), check=False
-            )
+            registry.retrying_fetch(fetch_policy_history)
         commit, committed_at = policy_revision(registry)
     generated: dict[str, name_list.Generation] = {}
 
@@ -2314,6 +2413,23 @@ def migration_record(old_title: str, new_title: str, machine: str, client: str) 
     }
 
 
+_KEPT_ON_RETITLE = ("source", "tier", "reserved_at", "activated_at")
+
+
+def _retitled_back(row: dict, old_title: str) -> dict:
+    """``row``, a session's own name retitled by a rename, as it was under ``old_title``."""
+    prefix = f"{row['repo_alias']}-"
+    suffix = f"-{row['label']}-{row['token']}" if row.get("label") else f"-{row['token']}"
+    middle = old_title[len(prefix) : -len(suffix)]
+    fits = old_title.startswith(prefix) and old_title.endswith(suffix) and middle
+    return {
+        **row,
+        "title": old_title,
+        "host_alias": middle if fits else row["host_alias"],
+        "worktree": f"{_config.WORKTREE_DIR}/{old_title}" if row.get("worktree") else None,
+    }
+
+
 def reserve_for_migration(
     registry: Registry,
     slot: Slot,
@@ -2382,6 +2498,9 @@ def reserve_for_migration(
             tier=tier,
             worktree=slot.worktree_for(title),
         )
+        kept = snapshot.rows.get(chosen)
+        if kept is not None:
+            row.update({key: kept.get(key) for key in _KEPT_ON_RETITLE})
         record = migration_record(old_title, title, slot.machine, slot.client)
         return Change(
             {row_path(chosen): checked_row(row), migration_path(old_title): encode_json(record)},
@@ -2425,7 +2544,10 @@ def complete_migration(registry: Registry, old_title: str, machine: str) -> bool
 
 
 def release_failed_migration(registry: Registry, old_title: str, machine: str) -> None:
-    """After a failed rename whose rollback is proved, release the new row and delete its intent record."""
+    """After a failed rename whose rollback is proved, release the new row and delete its intent record.
+
+    A rename that kept the session's own name retitles its row back instead of releasing it.
+    """
 
     def build(snapshot: Snapshot) -> Change:
         record = snapshot.migrations.get(old_title)
@@ -2434,6 +2556,7 @@ def release_failed_migration(registry: Registry, old_title: str, machine: str) -
             raise WriteRefusedError(f"the intent record for {old_title} is not as this migration wrote it")
         new_token = str(record["new_title"]).rsplit("-", 1)[-1]
         writes: dict[str, bytes | None] = {migration_path(old_title): None}
+        verb = "release"
         row = snapshot.rows.get(new_token)
         if row is not None and row.get("state") == "migration-incomplete":
             raise WriteRefusedError(
@@ -2441,8 +2564,12 @@ def release_failed_migration(registry: Registry, old_title: str, machine: str) -
                 "is not released; run the same `ai migrate-session` command again"
             )
         if row is not None and row.get("title") == record["new_title"] and here.holds(row):
-            writes[row_path(new_token)] = None
-        return Change(writes, f"session-names: release {new_token} after the failed rename of {old_title}")
+            if new_token == old_title.rsplit("-", 1)[-1]:
+                writes[row_path(new_token)] = checked_row(_retitled_back(row, old_title))
+                verb = "restore"
+            else:
+                writes[row_path(new_token)] = None
+        return Change(writes, f"session-names: {verb} {new_token} after the failed rename of {old_title}")
 
     registry.transact(build)
 

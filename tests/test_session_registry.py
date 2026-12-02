@@ -14,11 +14,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from conftest import TEST_BOOT_ID, remote_allocation_reply, run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from process_ownership import reap, spawn_owned
 
 from ai_cli import session_registry
 from ai_cli.iterm2 import _PERSISTENCE_DEFAULTS
 from ai_cli.main import _REMOTE_SHELL_PROBE_CMD, _do_session_launch, cli
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 # Taken at import, before conftest's autouse fixture pins the reader for every test.
 _REAL_CURRENT_BOOT_ID = session_registry.current_boot_id

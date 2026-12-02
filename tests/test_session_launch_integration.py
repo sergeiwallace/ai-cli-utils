@@ -24,6 +24,7 @@ from unittest.mock import MagicMock, patch
 import libtmux
 import pytest
 from conftest import tmux_runnable
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from process_ownership import watch_tmux_directory
 from process_wait import process_wait_seconds
 
@@ -47,6 +48,7 @@ _LIVE_CHILD_COMMAND = "sleep 600"
 _DEAD_PANE_WAIT_SECONDS = process_wait_seconds()
 
 pytestmark = [
+    pytest.mark.usefixtures("refuse_the_hosts_naming_registry"),
     pytest.mark.real_tmux,
     # This drives a REAL tmux server (libtmux.Server) against MSYS2's tmux, same
     # mechanism as test_session_launch_shell_resolution.py -- that file's skip
@@ -96,6 +98,22 @@ def _new_live_session(
     created = server.cmd("new-session", "-d", "-s", session_name, *directory, _LIVE_CHILD_COMMAND)
     assert created.returncode == 0, created.stderr
     return server.sessions.get(session_name=session_name)
+
+
+def _replace_with_live_session(
+    server: "libtmux.Server", session: "libtmux.Session", session_name: str
+) -> "libtmux.Session":
+    """Kill *session* and create a live session named *session_name* in its place.
+
+    Killing a server's only session makes tmux exit (`exit-empty` is on by default), and a
+    `new-session` sent while that server shuts down fails with "server exited unexpectedly".
+    A keepalive session holds the server up across the swap and is removed afterwards.
+    """
+    keepalive = _new_live_session(server, f"{session_name}-keepalive")
+    session.kill()
+    replacement = _new_live_session(server, session_name)
+    keepalive.kill()
+    return replacement
 
 
 @pytest.fixture
@@ -1015,8 +1033,7 @@ def test_given_dead_session_replaced_after_observation_when_relaunched_then_live
     def replace_dead_session_with_live_replacement() -> None:
         nonlocal replacement_id
         original = next(session for session in server.sessions if session.name == session_name)
-        original.kill()
-        replacement = _new_live_session(server, session_name)
+        replacement = _replace_with_live_session(server, original, session_name)
         assert (
             server.cmd(
                 "set-option", "-t", session_name, "@ai_cli_session_generation", "replacement-generation"
@@ -1062,8 +1079,7 @@ def test_given_new_session_replaced_after_configuration_failure_when_cleanup_run
         nonlocal replacement_id, session_name
         original = next(iter(server.sessions))
         session_name = original.name
-        original.kill()
-        replacement = _new_live_session(server, session_name)
+        replacement = _replace_with_live_session(server, original, session_name)
         assert (
             server.cmd(
                 "set-option", "-t", session_name, "@ai_cli_session_generation", "replacement-generation"
@@ -1099,7 +1115,11 @@ def test_given_new_session_replaced_after_configuration_failure_when_cleanup_run
 def test_given_new_session_replaced_before_ownership_mark_when_launching_then_replacement_survives_unmarked(
     patched_subprocess,
 ):
-    """Creation ownership must bind to tmux's returned opaque ID, never its reusable name."""
+    """Creation ownership must bind to tmux's returned opaque ID, never its reusable name.
+
+    The consumer session is created before the original is killed so the isolated server
+    never goes empty and exits mid-swap (see `_replace_with_live_session`).
+    """
     server = patched_subprocess
     session_name = None
     replacement_id = None
@@ -1108,8 +1128,8 @@ def test_given_new_session_replaced_before_ownership_mark_when_launching_then_re
         nonlocal replacement_id, session_name
         original = next(iter(server.sessions))
         session_name = original.name
-        original.kill()
         consumed_id = _new_live_session(server, "creation-race-consumer")
+        original.kill()
         replacement = _new_live_session(server, original.name)
         consumed_id.kill()
         replacement_id = replacement.id
@@ -1163,6 +1183,7 @@ def test_given_new_session_replaced_after_identity_capture_when_launching_then_o
     server._after_identity_capture = replace_created_session_name
 
     with (
+        patch.dict(os.environ, {"LC_TERMINAL": "iTerm2", "TERM_PROGRAM": "", "WT_SESSION": ""}, clear=False),
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session.cleanup_stale_sessions"),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
@@ -1502,7 +1523,11 @@ def _reattach_launch_with_rename(spawn, tmp_path):
         with (
             patch("ai_cli.main.subprocess.run", side_effect=fake_run),
             patch("ai_cli.main.os.execvp", side_effect=SystemExit(0)) as execute,
-            patch.dict(os.environ, {"LC_TERMINAL": "iTerm2", "TMUX": ""}, clear=False),
+            patch.dict(
+                os.environ,
+                {"LC_TERMINAL": "iTerm2", "TERM_PROGRAM": "", "WT_SESSION": "", "TMUX": ""},
+                clear=False,
+            ),
             patch("ai_cli.config.get_xdg_state_home", return_value=tmp_path / "state"),
             patch("ai_cli.config.validate_registry_completeness", return_value=True),
             patch("ai_cli.session.cleanup_stale_sessions"),
@@ -1836,6 +1861,51 @@ def test_given_ai_c_run_inside_tmux_when_its_session_ends_then_the_client_is_swi
         time.sleep(0.05)
     assert launched not in sessions(), "the ended session stayed up in tmux"
     assert client_on() == [caller], "the client was not returned to the session it came from"
+
+
+def test_given_ai_c_run_in_a_pane_no_client_shows_when_another_session_has_a_client_then_that_client_stays_put(
+    attached_caller, tmp_path
+):
+    """`ai c` typed into a detached session's pane must not move a terminal showing another session.
+
+    tmux expands ``#{client_tty}`` for a pane whose session has no client from some other
+    client, so asking it that way named the operator's terminal, which was then switched.
+    """
+    tmux = attached_caller["tmux"]
+    caller = attached_caller["session_id"]
+    assert tmux("new-session", "-d", "-s", "launcher", "bash --norc -i").returncode == 0
+    launcher = tmux("display-message", "-p", "-t", "=launcher:", "#{session_id}").stdout.strip()
+    runner = tmp_path / "ai_c.py"
+    runner.write_text(_REAL_ENTRY_RUNNER.replace("sleep 4", _LIVE_CHILD_COMMAND), encoding="utf-8")
+    aliases = tmp_path / "machine-host-aliases.toml"
+    aliases.write_text('[aliases]\ntest-host = "tst"\n', encoding="utf-8")
+    after = tmp_path / "after"
+    errors = tmp_path / "ai-c.err"
+    project = tmp_path / "myproject"
+    project.mkdir()
+    (project / "pyproject.toml").write_text('[tool.ai-cli]\ntask_prefix = "myproject"\n', encoding="utf-8")
+    command = (
+        f"cd {shlex.quote(str(project))} && "
+        f"{shlex.quote(sys.executable)} {shlex.quote(str(runner))} {shlex.quote(str(aliases))}"
+        f" 2> {shlex.quote(str(errors))}; "
+        f"printf '%s' \"$?\" > {shlex.quote(str(after))}"
+    )
+    assert tmux("send-keys", "-t", "=launcher:", command, "Enter").returncode == 0
+
+    deadline = time.monotonic() + _DEAD_PANE_WAIT_SECONDS
+    while not (after.exists() and after.read_text()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    shown = errors.read_text(encoding="utf-8", errors="replace") if errors.exists() else ""
+    listed = tmux("list-sessions", "-F", "#{session_id} #{session_name}").stdout.splitlines()
+    launched = [line.split(" ", 1) for line in listed if line.split(" ", 1)[0] not in (caller, launcher)]
+
+    assert tmux("list-clients", "-F", "#{session_id}").stdout.split() == [caller], shown[-2000:]
+    assert after.read_text() == "0", shown[-2000:]
+    assert [name for _, name in launched] == ["c-myproject-tst-1"], (listed, shown[-2000:])
+    (launched_id, launched_name), *_ = launched
+    assert tmux("display-message", "-p", "-t", launched_id, "#{pane_dead}").stdout.strip() == "0"
+    assert tmux("show-options", "-qv", "-t", launched_id, "@ai_cli_return_session").stdout.strip() == ""
+    assert f"tmux attach -t ={launched_name}" in shown, shown[-2000:]
 
 
 def test_given_tmux_cuts_short_the_new_session_record_when_a_test_creates_a_session_then_it_is_still_created(

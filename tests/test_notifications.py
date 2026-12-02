@@ -396,12 +396,26 @@ class TestNotificationManager:
 
     def test_emit_badge_when_session_num_set_then_writes_escape(self, monkeypatch, capfd):
         monkeypatch.setenv("ITERM2_SESSION_NUM", "1")
+        monkeypatch.setenv("LC_TERMINAL", "iTerm2")
+        monkeypatch.delenv("TERM_PROGRAM", raising=False)
+        monkeypatch.delenv("WT_SESSION", raising=False)
         mgr = NotificationManager("test-session")
         mgr.lock_file = Path("/tmp/nonexistent-lock-file-xyz.lock")
         mgr.emit_badge("done")
         captured = capfd.readouterr()
         assert "\033]1337;SetBadgeFormat=" in captured.err
         assert "\007" in captured.err
+
+    def test_given_non_iterm2_terminal_when_emit_badge_runs_then_writes_nothing(self, monkeypatch, capfd):
+        monkeypatch.setenv("ITERM2_SESSION_NUM", "1")
+        monkeypatch.delenv("LC_TERMINAL", raising=False)
+        monkeypatch.delenv("TERM_PROGRAM", raising=False)
+        monkeypatch.delenv("WT_SESSION", raising=False)
+        mgr = NotificationManager("test-session")
+        mgr.lock_file = Path("/tmp/nonexistent-lock-file-xyz.lock")
+        mgr.emit_badge("done")
+        captured = capfd.readouterr()
+        assert captured.err == ""
 
     def test_emit_badge_when_no_session_num_then_silent(self, monkeypatch, capfd):
         monkeypatch.delenv("ITERM2_SESSION_NUM", raising=False)
@@ -424,6 +438,9 @@ class TestNotificationManager:
         import base64
 
         monkeypatch.setenv("ITERM2_SESSION_NUM", "1")
+        monkeypatch.setenv("LC_TERMINAL", "iTerm2")
+        monkeypatch.delenv("TERM_PROGRAM", raising=False)
+        monkeypatch.delenv("WT_SESSION", raising=False)
         mgr = NotificationManager("test-session")
         mgr.lock_file = Path("/tmp/nonexistent-lock-file-xyz.lock")
         mgr.emit_badge("hello")

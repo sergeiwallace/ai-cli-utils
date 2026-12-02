@@ -288,10 +288,9 @@ stale_session_timeout = 15
 ## even when no live session currently holds them. Read on every call and matched
 ## case-insensitively; explicit -N/--name still allows launching one directly.
 # reserved = ["ada", "max"]
-## Seconds one fetch, and one push, of a shared name registry may take before the
-## registry counts as unreachable, each read on every call. Separate from the
-## registry's publish timeout.
-# registry_fetch_timeout_seconds = 60
+## Seconds one push of a shared name registry may take before the registry counts as
+## unreachable, read on every push. Separate from the registry's publish timeout. A
+## fetch's budget and retries are the [retry.registry_fetch] policy (README, Retries).
 # registry_push_timeout_seconds = 60
 ## Seconds a host's first clone of a shared Dolt registry may take; 60 by default,
 ## 300 on Windows.
@@ -502,11 +501,11 @@ boot = false
 [cdp]
 ## Chrome/Chromium binary path for CDP debug server (auto-detected if not set)
 # binary_path = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-## Persistent Chrome profile directory for CDP sessions (survives restarts)
-## Defaults to ~/.local/share/ai-cli-utils/chrome-profiles/automation
+## Persistent Chrome profile directory for CDP sessions (default below)
 # profile_dir = "~/.local/share/ai-cli-utils/chrome-profiles/automation"
 ## Port `ai cdp start` opens when -p/--port is not given.
 # port = 9222
+# wm_class = "cdp-chrome"  # Linux window class and Wayland app ID
 
 [workspace]
 ## VS Code .code-workspace file paths for 'ai ws pull'

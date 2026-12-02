@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 import tomllib
+from collections.abc import Mapping
 from pathlib import Path
 
 import portalocker
@@ -223,8 +224,26 @@ def _iterm2_state_dir() -> Path:
     return d
 
 
-def _is_iterm2() -> bool:
-    return os.environ.get("LC_TERMINAL") == "iTerm2" or os.environ.get("TERM_PROGRAM") == "iTerm.app"
+_MULTIPLEXER_TERM_PROGRAMS = frozenset({"tmux", "screen"})
+
+
+def _is_iterm2(env: "Mapping[str, str] | None" = None) -> bool:
+    """Return True only when the active terminal is genuinely iTerm2.
+
+    Refuses to trust a leaked ``LC_TERMINAL=iTerm2`` (for example forwarded over SSH
+    or inherited from a tmux server environment) when another concrete terminal
+    emulator identifies itself via ``WT_SESSION`` or ``TERM_PROGRAM`` outside
+    multiplexer wrappers.
+    """
+    environ = os.environ if env is None else env
+    if environ.get("WT_SESSION"):
+        return False
+    term_program = environ.get("TERM_PROGRAM", "")
+    if term_program == "iTerm.app":
+        return True
+    if term_program and term_program not in _MULTIPLEXER_TERM_PROGRAMS:
+        return False
+    return environ.get("LC_TERMINAL") == "iTerm2"
 
 
 def _load_iterm2_config() -> dict:
@@ -552,6 +571,71 @@ def _set_iterm2_name_by_tty(tty: str, name: str) -> bool:
     return "ok" in (result.stdout or "")
 
 
+_SPLIT_TIMEOUT_SECONDS = 15
+
+
+def _split_attach_script(tty: str, command: str) -> str:
+    """AppleScript that splits the iTerm2 session on ``tty`` vertically to run ``command``.
+
+    The caller's session is selected again after the split, so the new pane opens beside
+    it without taking the keyboard focus. Prints ok, or miss when no session has ``tty``.
+    """
+    safe_tty = tty.replace("\\", "\\\\").replace('"', '\\"')
+    safe_command = command.replace("\\", "\\\\").replace('"', '\\"')
+    return f"""tell application "iTerm2"
+    set caller to missing value
+    repeat with w in windows
+        repeat with t in tabs of w
+            repeat with s in sessions of t
+                try
+                    if tty of s is "{safe_tty}" then set caller to s
+                end try
+            end repeat
+        end repeat
+    end repeat
+    if caller is missing value then return "miss"
+    tell caller to split vertically with same profile command "{safe_command}"
+    select caller
+    return "ok"
+end tell"""
+
+
+def split_attach_by_tty(tty: str, command: str) -> str:
+    """Open ``command`` in a vertical split of the iTerm2 pane on ``tty``, keeping its focus (macOS only).
+
+    Returns "" on success, else the reason the split did not happen. Never raises for
+    an osascript failure: the caller's session is already running and must stay so.
+
+    Platform-specific: iTerm2 and osascript exist only on macOS, so anywhere else this
+    returns a reason without running anything. The deadline is longer than the rename's
+    because a launch waits on this one to report whether the split happened, and a loaded
+    host's slow tail runs past 10 s; the session is already running detached, so waiting
+    costs no state.
+    """
+    if sys.platform != "darwin":
+        return "iTerm2 is macOS-only"
+    if not tty:
+        return "the launching terminal has no tty"
+    try:
+        result = subprocess.run(
+            ["osascript", "-e", _split_attach_script(tty, command)],
+            capture_output=True,
+            timeout=_SPLIT_TIMEOUT_SECONDS,
+            text=True,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return f"osascript did not answer within {_SPLIT_TIMEOUT_SECONDS}s"
+    except OSError as exc:
+        return f"osascript could not be run ({exc})"
+    if result.returncode != 0:
+        detail = (result.stderr or "").strip().splitlines()
+        return f"osascript exited {result.returncode}{f': {detail[-1]}' if detail else ''}"
+    if "ok" not in (result.stdout or ""):
+        return f"no iTerm2 pane has tty {tty}"
+    return ""
+
+
 class Iterm2PaneLookupError(RuntimeError):
     """iTerm2 could not be asked for its panes; the message says why."""
 
@@ -668,11 +752,11 @@ def _configure_tmux_for_iterm2(session_id: str) -> None:
 
     Both options are silently ignored on tmux versions that don't support them.
     """
-    subprocess.run(
-        tmux_binary.argv("set-option", "-p", "-t", session_id, "allow-passthrough", "all"),
-        capture_output=True,
-        check=False,
-    )
+    if _is_iterm2():
+        passthrough_cmd = tmux_binary.argv("set-option", "-p", "-t", session_id, "allow-passthrough", "all")
+    else:
+        passthrough_cmd = tmux_binary.argv("set-option", "-p", "-u", "-t", session_id, "allow-passthrough")
+    subprocess.run(passthrough_cmd, capture_output=True, check=False)
     subprocess.run(
         tmux_binary.argv("set-window-option", "-t", session_id, "automatic-rename", "off"),
         capture_output=True,

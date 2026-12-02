@@ -21,6 +21,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import compact_transport
 from ai_cli.launch_reporter import LaunchReporter
@@ -32,10 +33,13 @@ _NO_PTY_PLATFORM = compact_transport.PtyProbe(
     platform_supported=False,
 )
 
-pytestmark = pytest.mark.skipif(
-    not hasattr(os, "openpty"),
-    reason="the pty half of the requirement is POSIX-only; the refusal path is covered by unit tests",
-)
+pytestmark = [
+    pytest.mark.usefixtures("refuse_the_hosts_naming_registry"),
+    pytest.mark.skipif(
+        not hasattr(os, "openpty"),
+        reason="the pty half of the requirement is POSIX-only; the refusal path is covered by unit tests",
+    ),
+]
 
 
 def _git(*args, cwd):

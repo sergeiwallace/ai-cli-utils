@@ -23,9 +23,12 @@ from unittest.mock import patch
 import pytest
 from conftest import CHIEF_PROJECT, with_environment_config
 from conftest import run_cli as _run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import chief_of_staff as cos
 from ai_cli.transport import REMOTE_LAUNCH_REFUSED_EXIT
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 VALID_POLICY = '{"schema_version":1,"primary":"native","fallbacks":["agent-mail","fm-send"]}\n'
 
@@ -362,6 +365,23 @@ class TestCosCommand:
             launch.attach.assert_called_once_with("c-hub-chief-1")
         assert code == 0, err
         assert "attaching to the running chief-of-staff hub-chief-1" in err
+
+    def test_given_live_chief_when_launched_with_split_then_it_is_split_instead_of_attached(
+        self, seeded_home, monkeypatch
+    ):
+        registration = {"schema_version": 1, "native_agent_name": "hub-chief-1", "tmux_target": "c-hub-chief-1"}
+        cos.registration_path(seeded_home).write_text(json.dumps(registration))
+        monkeypatch.delenv("TERM_PROGRAM", raising=False)
+        monkeypatch.delenv("LC_TERMINAL", raising=False)
+        with ExitStack() as stack:
+            launch = _launch_patches(stack, live=True)
+            code, _out, err = run_cli(["ai", "cos", "-A"])
+            launch.assert_not_called()
+            launch.attach.assert_not_called()
+        assert code == 0, err
+        assert "split needs iTerm2 on macOS" in err
+        assert "attach with `ai attach c-hub-chief-1`" in err
+        assert "attaching to the running chief-of-staff" not in err
         assert json.loads(cos.registration_path(seeded_home).read_text()) == registration
         assert not cos.registry_path(seeded_home).exists()
 
