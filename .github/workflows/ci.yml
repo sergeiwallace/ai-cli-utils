@@ -359,3 +359,73 @@ jobs:
             last_green=$(gh run list --workflow "${{ github.workflow }}" --branch main --status success --limit 1 --json headSha --jq '.[0].headSha' || true)
           fi
           uv run --no-project python scripts/select_tests.py miss-report -x junit/*/junit.xml -e "${{ github.event_name }}" ${last_green:+-g "$last_green"} -m "$GITHUB_STEP_SUMMARY"
+
+  mergify-test-engine-upload:
+    needs: test-linux-shard
+    if: always() && !cancelled() && needs.test-linux-shard.result != 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    continue-on-error: true
+    runs-on: ${{ github.run_attempt > 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_FALLBACK_RUNS_ON || '{}')[format('{0}-{1}-linux', github.run_id, github.run_attempt)] || 'ubuntu-latest' }}
+    permissions:
+      id-token: write
+      actions: read
+    steps:
+      - name: Use a job-scoped home on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/dolt-root"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+          echo "DOLT_ROOT_PATH=$RUNNER_TEMP/dolt-root" >> "$GITHUB_ENV"
+      - name: Download Linux JUnit artifacts
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: junit-linux-*
+          path: junit
+      - if: runner.environment == 'github-hosted'
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e
+        with:
+          python-version: "3.14"
+          enable-cache: false
+      - name: Install uv on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        env:
+          UV_INSTALLER_GITHUB_BASE_URL: https://github.com
+          UV_INSTALL_DIR: ${{ runner.temp }}/uv-bin
+          UV_NO_MODIFY_PATH: "1"
+          UV_DISABLE_UPDATE: "1"
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh -o "$RUNNER_TEMP/uv-installer.sh"
+          sh "$RUNNER_TEMP/uv-installer.sh"
+          "$UV_INSTALL_DIR/uv" --version
+          echo "$UV_INSTALL_DIR" >> "$GITHUB_PATH"
+      - name: Upload Linux JUnit reports to Mergify Test Engine
+        continue-on-error: true
+        shell: bash
+        env:
+          SHARD_RESULT: ${{ needs.test-linux-shard.result }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+            echo "GitHub OIDC token endpoint is unavailable; skipping Mergify Test Engine upload."
+            exit 0
+          fi
+          reports=()
+          for report in junit/junit.xml junit/*/junit.xml; do
+            if [ -f "$report" ]; then reports+=("$report"); fi
+          done
+          if [ "${#reports[@]}" -eq 0 ]; then
+            echo "No Linux JUnit XML artifacts found; skipping Mergify Test Engine upload."
+            exit 0
+          fi
+          test_exit_code=0
+          if [ "${SHARD_RESULT:-}" != "success" ]; then
+            test_exit_code=1
+          fi
+          if ! uv tool run --from mergify-cli==2026.12.2 mergify ci junit-process \
+            --repository "${GITHUB_REPOSITORY}" \
+            --test-framework pytest \
+            --test-language python \
+            --test-exit-code "$test_exit_code" \
+            "${reports[@]}"; then
+            echo "::warning::Mergify Test Engine upload exited non-zero; continuing in read-only pilot mode."
+          fi

@@ -466,6 +466,9 @@ request from the queue and checks the candidates behind it again without it.
 - A red candidate drops its pull request from the queue and the rest carry on. Fix it and push.
 - A pull request from a fork is never admitted, because its code would run with this repository's
   credentials.
+- The squash commit is the pull request's title with its number, and its description as the body.
+  It lists no commits and adds no `Co-authored-by` trailers, so a commit made under another git
+  identity in the branch never puts that name or address on `main`.
 
 The queue is the only normal merge route, so nothing else merges a pull request beside it.
 
@@ -612,6 +615,19 @@ from the ftp.gnu.org tarball, checks it against a pinned SHA-256, caches the bin
 pytest. Locally, set `AI_CLI_TEST_BASH32` to a bash 3.2 binary to run those cases; without it, or
 with a binary that does not report version 3.2, they skip with the reason. A self-hosted attempt
 skips the build, so its bash 3.2 cases skip too.
+
+## Mergify Test Engine upload (pilot)
+
+`mergify-test-engine-upload` in `ci.yml` sends the Linux shards' JUnit reports to Mergify Test
+Engine. It runs after `test-linux-shard` (under `always()`, so failed runs are reported too),
+downloads only the `junit-linux-*` artifacts and never checks out the repository. It
+authenticates with the job's GitHub OIDC token: the job alone has `id-token: write` (and
+`actions: read`), and no Mergify secret is used. It runs on pushes and on pull requests from
+branches in this repository; a pull request from a fork skips it. The job and its upload step
+are `continue-on-error`, the step exits 0 when the OIDC endpoint or the reports are missing, and
+the job is not a required check, so a Mergify outage never blocks a merge. The CLI is pinned
+(`mergify-cli` in the job's `uv tool run --from`). `tests/test_ci_mergify_junit_upload_contract.py`
+holds all of this.
 
 ## Session checklist
 

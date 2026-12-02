@@ -57,6 +57,7 @@ EXPECTED_JOBS = {
         "plan": "ubuntu-latest",
         "test-linux-shard": "ubuntu-latest",
         "test": "ubuntu-latest",
+        "mergify-test-engine-upload": "ubuntu-latest",
     },
     "ci-windows.yml": {
         "plan": "ubuntu-latest",
