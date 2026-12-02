@@ -1176,6 +1176,9 @@ def _compatible(source: str, expected: str) -> bool:
         previous_windows_agent = expected.replace(WINDOWS_AGENT_RUN, POSIX_AGENT_RUN).replace(WINDOWS_CHILD_INT, "")
         if previous_windows_agent != expected and matches(previous_windows_agent):
             return True
+        previous_session_id = expected.replace("${matched_file##*[/\\\\]}", "${matched_file##*/}")
+        if previous_session_id != expected and matches(previous_session_id):
+            return True
         # Reconstruct the previous resolver in our trusted template. Replacing this
         # block in the running source would hide changes to its transcript safeguards.
         previous_resolver = re.sub(
