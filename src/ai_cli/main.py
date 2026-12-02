@@ -6978,9 +6978,7 @@ def _do_session_launch(
                 _transport._maybe_stop_vpn_watcher()
             sys.exit(_transport_code or 0)
         else:
-            # Pure SSH transport — no VPN switching. It runs ssh as a child of this process,
-            # never an exec, so native Windows takes the same path. The shell probe above
-            # swallows a missing ssh, so name it here rather than die on FileNotFoundError.
+            # Pure SSH transport — no VPN switching.
             if shutil.which(ssh_args[0]) is None:
                 reporter.error("transport", _missing_ssh_message(ssh_args[0]))
                 sys.exit(127)
