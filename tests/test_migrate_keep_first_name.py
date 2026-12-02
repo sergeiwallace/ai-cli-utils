@@ -1,12 +1,12 @@
 """Migrating a session whose host alias changed while its first name stays the same.
 
-The live case: a host's alias changed from ``kgw`` to ``bmsw``, so the stopped session
-``ai-cli-kgw-lana`` must become ``ai-cli-bmsw-lana``. The registry row ``lana`` is held
+A host's alias changed from ``old`` to ``new``, so the stopped session
+``myrepo-old-cleo`` must become ``myrepo-new-cleo``. The registry row ``cleo`` is held
 by OLD itself, so the migration re-titles that row and moves every artifact; it makes
-no fresh reservation. Both spellings of the request were refused before: the
-positional NEW by the suffix rule, ``--to-name lana`` as "held by" OLD.
+no fresh reservation. Both spellings of the request are covered: the positional NEW
+and ``--to-name cleo``.
 
-Here the fixture slot is moved to ``myrepo-kgw-cleo`` with its row ``cleo``, and this
+Here the fixture slot is moved to ``myrepo-old-cleo`` with its row ``cleo``, and this
 host's stem is ``myrepo-box``.
 """
 
@@ -22,7 +22,7 @@ from test_session_migrate import OLD, run_cli, slot  # noqa: F401  (slot is a fi
 
 from ai_cli import name_registry as reg
 
-OLD_TITLE = "myrepo-kgw-cleo"
+OLD_TITLE = "myrepo-old-cleo"
 NEW_TITLE = f"{STEM}-cleo"
 
 pytestmark = pytest.mark.usefixtures("registry_backend")
@@ -50,13 +50,13 @@ def _write_row(names, row: dict) -> None:
 
 @pytest.fixture
 def renamed_host(fleet):  # noqa: F811
-    """The slot as ``myrepo-kgw-cleo``, holding ``cleo`` under the host's former alias."""
+    """The slot as ``myrepo-old-cleo``, holding ``cleo`` under the host's former alias."""
     repo = fleet.slot["repo"]
     assert repo.name == "myrepo"
     with patch("ai_cli.config._get_projects_dir", return_value=fleet.projects):
         assert run_cli(["ai", "migrate-session", OLD, "myrepo-8", "-r", str(repo), "-y"])[0] == 0
     git(repo, "worktree", "move", str(repo / ".worktrees" / "myrepo-8"), str(repo / ".worktrees" / OLD_TITLE))
-    row = _row(OLD_TITLE, "kgw")
+    row = _row(OLD_TITLE, "old")
     _write_row(fleet, row)
     fleet.old_row = row
     return fleet
