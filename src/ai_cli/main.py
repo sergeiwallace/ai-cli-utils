@@ -2068,6 +2068,9 @@ def _engine_script_from_meta(meta: dict, *, expected_session: str | None = None)
     )
 
 
+_RUNNING_FILES_REFUSE_REPLACE = os.name == "nt"
+
+
 def _write_launch_script_if_changed(script_path: Path, script: str) -> bool:
     """Write a session launch script, leaving it alone when it is already current.
 
@@ -2091,7 +2094,16 @@ def _write_launch_script_if_changed(script_path: Path, script: str) -> bool:
     try:
         temporary.write_text(script, encoding="utf-8", newline="\n")
         temporary.chmod(0o700)
-        temporary.replace(script_path)
+        try:
+            temporary.replace(script_path)
+        except PermissionError:
+            if not _RUNNING_FILES_REFUSE_REPLACE:
+                raise
+            aside = script_path.with_name(f".{script_path.name}.{os.getpid()}.old")
+            script_path.replace(aside)
+            temporary.replace(script_path)
+            with contextlib.suppress(OSError):
+                aside.unlink()
     finally:
         temporary.unlink(missing_ok=True)
     return True
@@ -2771,6 +2783,10 @@ def _dispatch_internal(argv: list[str]) -> None:
         sys.exit(1 if failure else 0)
     elif action == "name-codex-session":
         _name_codex_session_command(argv[1:])
+    elif action == "codex-publisher":
+        from . import codex_publisher as _codex_publisher
+
+        sys.exit(_codex_publisher.main(argv[1:]))
     elif action == "record-agent-identity":
         if len(argv) not in (3, 4) or not argv[2].isdigit():
             _out.emit(
