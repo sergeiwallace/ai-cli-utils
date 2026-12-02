@@ -888,11 +888,18 @@ HOSTED_PARITY = {
         "uses": [
             "actions/checkout",
             "astral-sh/setup-uv",
+            "actions/cache",
             "actions/download-artifact",
             "actions/upload-artifact",
             "codecov/codecov-action",
         ],
-        "run": ["sudo apt-get install -y tmux", "dolt-linux-amd64.tar.gz", "uv run pytest --cov=ai_cli"],
+        "run": [
+            "sudo apt-get install -y tmux",
+            "dolt-linux-amd64.tar.gz",
+            "bash-3.2.57.tar.gz",
+            "AI_CLI_TEST_BASH32=",
+            "uv run pytest --cov=ai_cli",
+        ],
     },
     ("ci-windows.yml", "test-windows-shard"): {
         "uses": [
