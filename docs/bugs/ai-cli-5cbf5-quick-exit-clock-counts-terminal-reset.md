@@ -78,6 +78,11 @@ None for this symptom.
 the measured span is the agent's own run. The 3 s window is unchanged. The reset still
 runs before every start.
 
+Only the bracketed `RUN STATE agent-start-clock` block moves. The reset line itself stays
+where it was, because a running supervisor upgrades to a new program only when everything
+outside the bracketed regions matches the program it certified. A first version that
+moved the reset line instead failed six tests in `tests/test_restart_run_state.py`.
+
 ## Verification
 
 The quick-exit test now puts a `stty` stand-in on PATH that sleeps 4 s, which makes the
