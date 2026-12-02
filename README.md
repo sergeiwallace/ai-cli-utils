@@ -762,7 +762,7 @@ ai c 3              # an index slot, exactly as before
 | Flag | Effect for this launch |
 |---|---|
 | `-N/--name NAME` | Use this first name. It is never passed to the engine. |
-| `--allow-name` | With `-N`: add the name to the database without asking, keeping a dictionary word in `keep_names`. |
+| `-a/--allow-name` | With `-N`: add the name to the database without asking, keeping a dictionary word in `keep_names`. |
 | `-w/--with-name` | With a label, keep a first name after it. |
 | `-u/--no-name` | With a label, drop the first name: `myrepo-box-review`. |
 | `-S/--session-names` | Use a first name, whatever the config says. |

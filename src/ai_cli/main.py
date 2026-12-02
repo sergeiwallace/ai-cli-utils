@@ -4780,6 +4780,7 @@ _NAMING_FLAGS = (
     "--session-names",
     "-I",
     "--no-session-names",
+    "-a",
     "--allow-name",
 )
 
@@ -8778,6 +8779,7 @@ def _session_options(func):
         help="Use this first name for the new session",
     )(func)
     func = click.option(
+        "-a",
         "--allow-name",
         is_flag=True,
         help="With -N: add the name to the name database without asking, even when it is an English word",

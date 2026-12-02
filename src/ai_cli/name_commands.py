@@ -107,6 +107,7 @@ def sync_names_command(dry_run: bool) -> None:
 @click.argument("name")
 @click.option("-r", "--reason", default=None, help="Why the name is added, recorded with it")
 @click.option(
+    "-w",
     "--allow-word",
     is_flag=True,
     help="Add the name even when it is an English dictionary word, keeping it in the published keep_names",
