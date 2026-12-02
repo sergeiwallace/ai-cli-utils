@@ -12,6 +12,7 @@ from pathlib import Path
 
 import psutil
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_restart_supervisor import SESSION, _wait_for
 from test_restart_supervisor import supervisor_fixture as supervisor_fixture
 from test_session_lifecycle_script import shell_environment as shell_environment
@@ -22,6 +23,8 @@ from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
 from ai_cli.session_lifecycle_script import session_state_functions
 from ai_cli.session_script import POSIX_AGENT_RUN, WINDOWS_AGENT_RUN, WINDOWS_CHILD_INT, get_engine_script
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 
 @pytest.fixture
@@ -81,6 +84,24 @@ def test_given_program_launched_before_plugin_refresh_when_compared_then_it_is_c
     assert before_feature != current
     assert session_restart._compatible(before_feature, current)
     assert session_restart._compatible(current, before_feature)
+
+
+def test_given_program_launched_before_quota_watch_retired_when_compared_then_only_the_old_one_runs_it(programs):
+    legacy, current = programs
+    assert "ai quota watch" in legacy
+    assert "ai quota" not in current
+    anchor = "    ai memory watch &>/dev/null &\n"
+    retired = (
+        "\n"
+        "    # Auto-start quota-watch (idempotent — circusd skips if already registered).\n"
+        "    # Gated on [quota_watch] auto_start in config.toml (default off — see config.py).\n"
+        "    ai quota watch start --auto 2>/dev/null || true\n"
+    )
+    running = current.replace(anchor, anchor + retired, 1)
+    assert running != current
+    assert session_restart._compatible(running, current)
+    tampered = running.replace("ai quota watch start --auto", "ai quota scrape")
+    assert not session_restart._compatible(tampered, current)
 
 
 _STOP_ON_EVERY_CLEAN_EXIT = """    # BEGIN SHELL RETURN interrupt-exit
@@ -377,3 +398,31 @@ def test_given_windows_program_whose_agent_launch_was_edited_when_compared_then_
     edited = windows_program.replace(WINDOWS_AGENT_RUN, WINDOWS_AGENT_RUN.replace('"$@"\n', '"$@" &\n'))
     assert edited != windows_program
     assert not session_restart._compatible(edited, windows_program)
+
+
+def test_given_rejected_program_when_compared_then_each_rebuilt_template_is_normalized_once(
+    windows_program, monkeypatch
+):
+    normalize = session_restart._normalize_program
+    normalized: list[str] = []
+
+    def normalize_once(text):
+        assert text not in normalized, f"program normalized again after {len(normalized)} normalizations"
+        normalized.append(text)
+        return normalize(text)
+
+    reset = main._session_script.rendered_terminal_reset
+    visited = 0
+
+    def visit():
+        nonlocal visited
+        visited += 1
+        assert visited <= 2**6, "rebuilt templates revisited"
+        return reset()
+
+    monkeypatch.setattr(session_restart, "_normalize_program", normalize_once)
+    monkeypatch.setattr(main._session_script, "rendered_terminal_reset", visit)
+    edited = windows_program.replace(WINDOWS_AGENT_RUN, WINDOWS_AGENT_RUN.replace('"$@"\n', '"$@" &\n'))
+
+    assert not session_restart._compatible(edited, windows_program)
+    assert len(normalized) <= 1 + 3 * 2**6

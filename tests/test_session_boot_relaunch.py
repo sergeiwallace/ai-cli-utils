@@ -11,11 +11,14 @@ from unittest.mock import Mock
 
 import pytest
 from click.testing import CliRunner
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import main, session_commands
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
 from ai_cli.iterm2_restore import LAUNCH_REASON_VAR
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 #: The launch guard itself, captured before any fixture replaces it.
 _REAL_FINISH = main._finish_recorded_migrations

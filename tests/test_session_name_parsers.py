@@ -15,12 +15,15 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from name_fleet import STEM
 from test_iterm2 import make_iterm2_config
 
 from ai_cli import chief_of_staff, session, session_adopt, session_naming, session_registry, session_title
 from ai_cli.iterm2 import _assign_iterm2_color_slot, _iterm2_palette
 from ai_cli.session_script import get_engine_script
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 NAMES = frozenset({"ada", "cleo", "iris"})
 

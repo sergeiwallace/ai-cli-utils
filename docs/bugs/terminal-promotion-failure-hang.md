@@ -158,6 +158,48 @@ Two causes, both reproduced on macOS:
   tree before anything dies. With a forced 8 s timeout, the old teardown left two parked
   child shims under PID 1. The new one left none.
 
+## Follow-up: bash 3.2 dropped a Ctrl+C during a promotion attempt (AI-CLI-oyb7s, 2026-12-01)
+
+A macOS CI shard failed
+`test_given_ctrl_c_after_the_child_reports_but_before_promotion_starts_when_supervised_then_it_is_an_interrupt[bash]`
+on a change that did not touch the session code. The supervisor reported "could not
+promote the session shell's process group" once its whole scaled budget ran out (the test took 40.9 s), so its INT
+count never rose above the spawn-time baseline: the press was never counted at all. The
+baseline ordering was already correct; the trap never ran.
+
+The cause is in bash 3.2, macOS's `/bin/bash`. Without job control, bash 3.2 replaces its
+SIGINT handler while it waits on a foreground command and decides what to do with a
+SIGINT received then only once the command ends (`jobs.c`, `wait_for` and
+`set_job_status_and_cleanup`). It runs the trap if the command exited normally or died of
+SIGINT. It drops the press if the command died of any other signal, and also if the press
+lands after the command was reaped but before `wait_for` restores the handler, because the
+next `wait_for` clears the flag. bash 5 re-raises a press in that window and runs the trap
+in both cases; zsh counts it too. The promotion loop ran each `tcsetpgrp` attempt and each
+10 ms sleep in the foreground, and the test's own gap hold ran a foreground `sleep 0.01`,
+so a press had a small chance on every iteration of landing in the dropped window.
+Measured on Linux with bash 3.2.57 built from source: 2000 SIGINTs sent at 2 ms intervals
+to a loop of foreground `/bin/true` were counted 1906 times. A foreground command that
+sends SIGINT to its parent and then ends by SIGTERM left the count at 0 on every run under
+bash 3.2 and at 1 under bash 5.1 and zsh.
+
+The fix: the promotion loop starts each attempt and each sleep in the background and
+collects it with the `wait` builtin, through `_supervisor_run_promotion_step`. A SIGINT
+during `wait` always runs the trap, in every shell. A trap ends `wait` early, so the helper
+waits again while the step lives, the same pattern as `_supervisor_wait_for_child`. The
+attempt reads the terminal from descriptor 9, the copy the supervisor keeps for the exec
+wrapper, because zsh gives a background command `/dev/null` on fd 0 even with `<&0`.
+The helper sits in a `RUN STATE` bracket and `session_restart._compatible` reads its two
+call sites as the foreground commands they replaced, so a supervisor started before this
+change still certifies for a restart.
+
+`test_given_ctrl_c_while_a_promotion_attempt_runs_when_the_attempt_ends_by_another_signal_then_it_is_an_interrupt`
+runs the generated supervisor on a real pty with a promotion attempt that sends the press
+and then ends by SIGTERM. Under bash 3.2 it was red before the fix (promotion failure
+after the budget) and is green after; under bash 5 and zsh it passes either way. The
+repro is deterministic on any OS with bash 3.2, and Linux CI has no bash 3.2, so its red
+case shows only on macOS CI. The existing gap-hold test now collects its sleep with
+`wait` too, so its harness cannot drop the press it sends.
+
 ## Verification
 
 - Read the current generated supervisor and prior signal/terminal bug records.
@@ -187,3 +229,4 @@ trigger from the resulting cleanup deadlock.
 | 2026-09-21 | Live Linux evidence and macOS pty attempt recorded | Live stopped children had pending `SIGTERM` and Linux supervisors waited in `sigsuspend`. The macOS pty reached the real promotion error but exited, so Iron Gate 5 prevents a production edit until a Linux RED regression is run. |
 | 2026-09-22 | Fixed and verified on real Linux (AI-CLI-jpnd) | Built a deterministic non-controlling-pty RED regression, confirmed it hangs on current source, applied a `kill -CONT -"$_child_pid"` fix after the existing `kill -TERM`, re-verified GREEN, reverted-and-reconfirmed RED, then restored the fix. Full test suite run on both Linux (Framework) and macOS shows zero new failures beyond the pre-existing set tracked under `AI-CLI-u3zc`. |
 | 2026-10-19 | Retry budget is wall-clock time; timed-out test reaps its tree (AI-CLI-ozid) | The attempt-counted loop cost one interpreter start per attempt. A slow-attempt regression went red before the fix and green after, and a forced timeout no longer leaves a child running. |
+| 2026-12-01 | Promotion steps run in the background and are collected with `wait` (AI-CLI-oyb7s) | bash 3.2 dropped a SIGINT that arrived while it waited on a foreground attempt or sleep. A regression whose attempt sends the press and ends by SIGTERM went red on bash 3.2 before the fix and green after. |

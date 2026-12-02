@@ -8,7 +8,8 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from conftest import hold_file_lock, make_iterm2_config, run_cli
+from conftest import hold_file_lock, is_update_child, make_iterm2_config, run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import session_script as _session_script
 from ai_cli.main import (
@@ -37,6 +38,8 @@ from ai_cli.main import (
 )
 from ai_cli.native_deps import InstallResult
 from ai_cli.session_script import resolve_session_shell
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 # A thread rendezvous in a test needs a bound only so a broken implementation fails
 # instead of hanging the suite forever. The bound must not double as a performance
@@ -351,8 +354,7 @@ class TestGetEngineScript:
         )
 
         assert 'export PI_TMUX_SESSION="$tmux_session"' in script
-        assert 'run_agent pi --provider openai-codex --name "$ai_name"' in script
-        assert 'run_agent pi --continue --provider openai-codex --name "$ai_name"' in script
+        assert 'if true; then run_agent pi --continue --provider openai-codex --name "$ai_name"; else' in script
         assert '[[ "$engine" == "p" ]] && export CLAUDE_CODE_TASK_LIST_ID' not in script
 
     def test_given_pi_provider_configured_when_generating_script_then_uses_configured_provider(self):
@@ -367,7 +369,6 @@ class TestGetEngineScript:
             pi_provider="anthropic",
         )
 
-        assert 'run_agent pi --provider anthropic --name "$ai_name"' in script
         assert 'run_agent pi --continue --provider anthropic --name "$ai_name"' in script
 
     def test_given_codex_engine_when_generating_script_then_resumes_confirmed_thread(self):
@@ -702,10 +703,10 @@ class TestGetEngineScript:
         assert done.returncode == 0, done.stderr
 
 
-def test_given_pi_bare_launch_when_not_resuming_then_starts_named_session():
+def test_given_pi_bare_launch_when_not_resuming_then_still_continues_named_session():
     command = _bare_engine_command("p", "myproject-1", Path.cwd(), None, "--no-sandbox", [])
 
-    assert command == ["pi", "--provider", "openai-codex", "--name", "myproject-1"]
+    assert command == ["pi", "--continue", "--provider", "openai-codex", "--name", "myproject-1"]
 
 
 def test_given_pi_bare_launch_when_resuming_then_continues_named_session():
@@ -719,17 +720,19 @@ def test_given_pi_bare_launch_when_provider_configured_then_uses_configured_prov
     # everywhere -- ai-cli-utils must never launch pi without an explicit --provider.
     command = _bare_engine_command("p", "myproject-1", Path.cwd(), None, "--no-sandbox", [], pi_provider="anthropic")
 
-    assert command == ["pi", "--provider", "anthropic", "--name", "myproject-1"]
+    assert command == ["pi", "--continue", "--provider", "anthropic", "--name", "myproject-1"]
 
 
 def test_given_codex_bare_launch_when_not_resuming_then_starts_interactive_codex():
-    command = _bare_engine_command("cx", "myproject-1", Path.cwd(), None, "--no-sandbox", [])
+    with patch("ai_cli.codex_session.exclusive_process_flags", return_value=[]):
+        command = _bare_engine_command("cx", "myproject-1", Path.cwd(), None, "--no-sandbox", [])
 
     assert command == ["codex"]
 
 
 def test_given_codex_bare_launch_when_resuming_then_resumes_last_session_in_worktree():
-    command = _bare_engine_command("cx", "myproject-1", Path.cwd(), None, "--no-sandbox", [], resume=True)
+    with patch("ai_cli.codex_session.exclusive_process_flags", return_value=[]):
+        command = _bare_engine_command("cx", "myproject-1", Path.cwd(), None, "--no-sandbox", [], resume=True)
 
     assert command == ["codex", "resume", "--last"]
 
@@ -942,7 +945,7 @@ class TestAutoUpdateIfStaleLockContention:
         update_calls = []
 
         def fake_run(cmd, **kwargs):
-            if len(cmd) >= 2 and cmd[1] == "update":
+            if is_update_child(cmd):
                 update_calls.append(cmd)
             return MagicMock(returncode=0, stdout="", stderr="")
 
@@ -985,7 +988,7 @@ class TestAutoUpdateIfStaleLockContention:
             assert holder.stdout.readline().strip() == "held"
 
             def fake_run(cmd, **kwargs):
-                if len(cmd) >= 2 and cmd[1] == "update":
+                if is_update_child(cmd):
                     raise AssertionError("a live peer owns the update")
                 return MagicMock(returncode=0, stdout="", stderr="")
 
@@ -1102,7 +1105,7 @@ class TestAutoUpdateIfStaleLockContention:
         updates: list[list[str]] = []
 
         def fake_run(cmd, **_kwargs):
-            if len(cmd) >= 2 and cmd[1] == "update":
+            if is_update_child(cmd):
                 updates.append(list(cmd))
                 source.write_text('VALUE = "after"\n')
                 peer_pulled.set()
@@ -1132,7 +1135,7 @@ class TestAutoUpdateIfStaleLockContention:
                 # thread started inside it. An orphaned winner therefore resumed in
                 # `_auto_update_if_stale` against the REAL `subprocess.run` and the
                 # REAL `_find_aicli_project_path`, and the call it was about to make
-                # is `[ai, "update", "--force", "--quiet"]`, which reaches
+                # is `ai update --force --package-only --quiet`, which reaches
                 # `git_repair.pull_rebase_autostash` -- `git pull --rebase
                 # --autostash` against a live checkout. A test that fails must not
                 # rewrite the branch it is being run on.
@@ -1182,7 +1185,7 @@ class TestAutoUpdateRetryBackoff:
 
         def fake_run(cmd, **_kwargs):
             cmd = list(cmd)
-            if len(cmd) >= 2 and cmd[1] == "update":
+            if is_update_child(cmd):
                 updates.append(cmd)
                 return MagicMock(returncode=returncode, stdout="", stderr="uv: no space left on device\n")
             return MagicMock(returncode=0, stdout="", stderr="")

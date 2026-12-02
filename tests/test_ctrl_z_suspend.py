@@ -33,6 +33,7 @@ from pathlib import Path
 import psutil
 import pytest
 from conftest import tmux_runnable
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from legacy_run_state import legacy_run_state_helpers  # noqa: F401  (autouse fixture)
 from process_ownership import watch_tmux_directory
 from process_wait import process_wait_seconds
@@ -42,9 +43,12 @@ from ai_cli.session_script import get_engine_script
 _TMUX_RUNNABLE, _TMUX_SKIP_REASON = tmux_runnable()
 _HAS_PROC = Path("/proc/self/stat").exists()
 
-pytestmark = pytest.mark.skipif(
-    os.name != "posix" or not hasattr(signal, "SIGTSTP"), reason="job-control stop needs POSIX signals"
-)
+pytestmark = [
+    pytest.mark.usefixtures("refuse_the_hosts_naming_registry"),
+    pytest.mark.skipif(
+        os.name != "posix" or not hasattr(signal, "SIGTSTP"), reason="job-control stop needs POSIX signals"
+    ),
+]
 
 #: Generous because these run real shells under `-n auto`; every wait returns as soon as it is satisfied.
 _OBSERVE_SECONDS = process_wait_seconds()

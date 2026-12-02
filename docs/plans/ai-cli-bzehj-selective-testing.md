@@ -77,6 +77,13 @@ No requirement in the ask is narrowed by this plan.
   - [D-7: Required check names](#d-7)
   - [D-8: Coverage upload](#d-8)
   - [D-9: Shard count](#d-9)
+  - [D-10: No full suite on a pull request](#d-10)
+  - [D-11: A merge-queue candidate is judged on its whole diff, with diagnostics naming each refusal's carrier](#d-11)
+  - [D-12: A derived selection for root-conftest name reach and the selection plugin](#d-12)
+  - [D-13: Patched-out autouse targets and edits to the root conftest](#d-13)
+  - [D-14: A uv.lock diff walked to its importers, and pyproject.toml planned per table](#d-14)
+  - [D-15: Code only session-end hooks reach](#d-15)
+  - [D-16: Lock packages nothing imports, declared with the tests that run them](#d-16)
 - [Open Questions](#open-questions)
 - [Task Breakdown](#task-breakdown)
 - [Verification](#verification)
@@ -214,6 +221,13 @@ unmapped paths are covered by the fixture rule in D-2; the rest are seeded as de
 | D-7 required checks | (a) always-running aggregators with a tested verdict | | | A skipped required check passes |
 | D-8 coverage | (a) full runs only | | | A partial figure reads as a drop |
 | D-9 shard count | (a) file count, capped at today's | | | Worst case is today's layout |
+| D-10 full triggers on a PR | (b) bounded rows select their tests; global rows wait for dispatched full runs of the same tree. (b)'s dispatched runs are superseded by D-12 | | | The maintainer forbids an automatic full run on a PR; Mergify stays the only publisher |
+| D-11 merge-queue candidate | (c) the verdict is the ordinary plan of the whole diff; attribution to the queued pull request is diagnostics only | | | Cumulative coverage must include every included predecessor's impact |
+| D-12 conftest reach and the selection plugin | (a) derive a selected set; global and unknown impact fail closed with no way through | | | The maintainer's contract: never run the full suite on pull requests or candidates |
+| D-13 patched-out targets and conftest edits | (a) a replace-only reference counts by name; a conftest edit is planned per changed statement | | | A body change to a patched-out name, or a new conftest helper, does not run under every test |
+| D-14 uv.lock and pyproject.toml | (a) each changed package walked to its importers; pyproject.toml per table | | | Most lock and pyproject changes move one package or one table |
+| D-15 session-end hook reach | (a) reach by session-end hooks alone selects the tests naming the code | | | Session-end hooks run after every test; the pull request's own run exercises them |
+| D-16 declared lock packages | (a) a `[[lock_packages]]` row maps a tool package to the tests that run it | | | A command-line tool is run, not imported |
 
 <a id="d-1"></a>
 
@@ -313,11 +327,11 @@ Every rule is static and one hop. A changed path `p` adds test files by:
 
 Two declared tables complete the picture:
 
-- `full_triggers`: a path that changes how every test runs, so the plan is full mode with
-  that path as the reason: `tests/conftest.py`, `pytest_*.py`, `uv.lock`, `.python-version`,
-  the three CI workflows, the selector and its config. `pyproject.toml` is full only when the
-  diff touches a table other than `[tool.ruff*]`, `[tool.pyright]` or `[project.urls]`
-  (compared with `tomllib` on both sides); lint covers those three.
+- `full_triggers`: a path that changes how every test runs: `tests/conftest.py`,
+  `pytest_*.py`, `uv.lock`, `.python-version`, the three CI workflows, the selector and its
+  config. `pyproject.toml` counts only when the diff touches a table other than `[tool.ruff*]`,
+  `[tool.pyright]` or `[project.urls]` (compared with `tomllib` on both sides); lint covers
+  those three. On a pull request, D-10 decides what such a path does.
 - `no_test`: globs with a stated reason that select nothing, such as `docs/**`,
   `changelog.d/*`, `.beads/**`, `assets/**`, `*.md` outside the paths a test reads. A
   `no_test` path that another rule maps still selects those tests: the rules run first, and
@@ -458,7 +472,9 @@ statement holding it:
 
 The same symbol mapping applies to every module `tests/conftest.py` imports: a change to a
 name the conftest uses (`from ai_cli.main import _REMOTE_SHELL_PROBE_CMD`, a `patch` target in a
-fixture) is a full trigger; a change elsewhere in that module is mapped normally.
+fixture) is a full trigger; a change elsewhere in that module is mapped normally. D-12 replaces
+the full trigger with a derived selection, and keeps global impact only where the name reaches
+an autouse fixture, a hook or the conftest's import-time code.
 
 **Pros:**
 
@@ -905,6 +921,26 @@ zero shards.
 > to 32 minutes. The third shard runs on a free hosted runner, and cuts wall time rather than
 > raising the cap. Windows and Linux are unchanged.
 
+> **Amendment (2026-11-30, second):** macOS is back to 167 files per shard, up to 2. After the
+> restart fix in #746, a full three-shard macOS run on `main` took 11.1, 16.2 and 18.4 minutes
+> per shard, about 46 minutes of tests in all, so two shards take about 23 minutes each against
+> the 45-minute cap. The second of the three shards also waited for a free macOS runner until the
+> first finished, so the third shard did not cut wall time either.
+
+> **Amendment (2026-12-01):** Windows now adds (b) on top of (a). A pull request changing the
+> session-name registry selected 140 of 361 files, so (a) gave 5 Windows shards. Those 140 files
+> hold 23,159 of the 25,247 test-seconds of a full Windows run on `main` (92%), because the
+> Dolt-backed registry tests are among them. Each shard carried about 4,200 test-seconds on two
+> workers, and three of the five reached the 40-minute job cap; a full run's 12 shards average
+> 2,104. The cap bounds the shard count, not a shard's time, so the mitigation below did not hold.
+> `[shards.windows]` now names `durations = "config/test-durations-windows.json"`, each test
+> file's summed seconds from a full run's JUnit reports, and `seconds_per_shard = 2100`, the full
+> layout's mean. The count is the larger of the file-count rule and the seconds rule, still
+> capped at 12, so a stale table never plans fewer shards than (a). A file missing from the table
+> weighs the table's mean. `select_tests.py record-durations` rewrites the table from a green full
+> run's artifacts. That pull request now plans 12 Windows shards. Full mode, macOS and Linux are
+> unchanged: their selected shards finished well under their caps.
+
 **Pros:**
 
 - Simple and deterministic; the worst case is today's layout.
@@ -933,6 +969,637 @@ zero shards.
 The proxy Con is mitigated by the cap, which bounds the worst case to today's wall time, and by
 the existing `--durations=15` output, which T-09 reads to retune `files_per_shard` from
 measurement. The node-id hash spreads one slow file's tests across shards.
+
+---
+
+<a id="d-10"></a>
+
+#### D-10: No full suite on a pull request: ✅ Resolved by Opus driver
+
+**Context.** The maintainer ruled (2026-12-01) that a pull request or merge-queue candidate never
+runs the whole suite automatically, and that a partial or unverified run is never reported green.
+Mergify stays the only publisher, so there is no merge path beside the queue. Before this
+decision, a `[[full_triggers]]` path turned a pull request plan into `full`. Merge-queue
+candidates run on `pull_request` events too, so the candidate also ran everything. Push,
+schedule and dispatch runs (D-6) are diagnostic work on `main` and stay full.
+
+The six rows split into two kinds:
+
+- The selector rows (`scripts/select_tests.py`, `config/test-selection.toml`) and the CI
+  workflow rows change how tests are chosen or launched. They do not change what a test body
+  does. A bounded set of tests can observe them: the planner's tests, the CI selection
+  contract, the whole-tree plan in `tests/test_select_tests_repo_inventory.py`, and the CI
+  workflow contract tests. The pull request's own CI run also exercises the edited workflow.
+- The root conftest, a root pytest plugin, `uv.lock`, `.python-version` and the non-lint tables
+  of `pyproject.toml` run under every test. Their impact is known, and it is global.
+
+A `[[full_triggers]]` row may name `tests`, in the `[[scanners]]` glob form. On a pull request,
+a path in such a row selects those tests with the rule `bounded-trigger`, plus whatever its own
+evidence selects. A row whose `tests` match no test file fails the plan, naming the row. The
+options below are for the global rows, and for a change to a name the root conftest uses (D-4).
+None of them ever runs the full suite on a pull request, and no size threshold rejects a
+selection: a large valid selection is sharded like any other (D-9).
+
+##### (a) Fail closed and wait
+
+The plan records the path under `global_impact` and fails. The pull request waits; nothing
+publishes it.
+
+**Pros:**
+
+- Meets the ruling with no network read.
+
+**Cons:**
+
+- A global-impact pull request can never merge through the queue, the only publisher.
+
+##### (b) Fail closed until green dispatched full runs of the same tree exist
+
+As (a), but the plan passes when global impact is its only blocker and every workflow in
+`[dispatch_evidence]` (`ci.yml`, `ci-macos.yml`, `ci-windows.yml`) has a completed, successful
+`workflow_dispatch` run whose head commit has the same tree as the commit under test. The plan
+job reads the runs from the Actions REST API with the job's token and `actions: read`. It
+records the accepting run ids, commits and URLs under `dispatch_evidence` in the plan JSON, and
+the plan's other paths are selected as usual. Any API error, missing run, red run, run of
+another event or run of another tree leaves the plan failed. Dispatching is an explicit act:
+`gh workflow run <workflow> -r <branch>` for each workflow, then a re-run of the pull request's
+checks.
+
+The evidence is the tree, not the commit. On `pull_request` the commit under test is GitHub's
+merge commit `refs/pull/N/merge`, created fresh for each run. On a merge-queue candidate it is
+the merge commit of a draft pull request whose head Mergify creates at queue time. Neither can
+carry a dispatched run, since a dispatch runs on a branch head before either exists. When the
+branch is up to date with `main`, though, the pull request's merge commit and the candidate both
+have the branch head's tree, so a dispatch on the branch head proves exactly the files they test.
+If `main` moves first, the trees differ and the plan waits for a new dispatch.
+
+**Pros:**
+
+- Meets the ruling, and keeps global-impact pull requests on the queue.
+- Equal trees mean equal files; the workflow files are part of the tree, so the dispatched runs
+  used the same CI definition.
+- Fails closed on every read problem, and the plan JSON names the runs it trusted.
+
+**Cons:**
+
+- Adds a network read and a token to the plan job.
+- Only the 100 most recent dispatched runs of each workflow are read.
+- The author must keep the branch up to date with `main` until the candidate is tested.
+
+##### (c) Keep running the full suite for global rows
+
+**Cons:**
+
+- The automatic full run on a pull request that the ruling forbids.
+
+##### Recommendation
+
+> **Superseded in part by [D-12](#d-12) (2026-12-01):** the bounded rows stand. The dispatched-run acceptance in (b) is retired: a dispatched full run is a full-suite run, which the maintainer's contract rules out as proof for a pull request or a candidate. A global-impact plan now fails closed with no way through except changing the code, which is (a).
+
+> **Decision:** ✅ Resolved by Opus driver (2026-12-01): (b) bounded rows select their declared tests; a global-impact plan fails closed until green dispatched full runs of the same tree exist
+<!-- decision-record: chosen-option=(b); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=engineer -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-10; decision-topic=full-triggers-on-pull-requests; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a pull request plan never runs the full suite and a global-impact path fails it closed until green dispatched full runs of the same tree exist; applicability=scope:ci; outcome-id=dispatched-runs-of-same-tree; relation=amends; related-decision-id=AI-CLI-bzehj/D-2; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(b) is the only option that meets the ruling and still lets a global-impact pull request reach
+the one publisher. Its first Con is bounded: the read uses the job's own read-only token, and
+`tests/test_select_tests_dispatch_evidence.py` drives the plan through a fake API for every
+failure path. The second is mitigated by dispatching shortly before queueing, which is when
+the evidence is wanted. The third is the cost of tree identity, and is what makes the evidence
+sound: in the baseline the conftest was in 12 of 150 commits, `pyproject.toml` in 10, a root
+plugin in 3 and `uv.lock` in 2, with some overlap, so splitting such a change into its own
+pull request keeps the wait short. The catch-all (D-6) still runs the full matrix on every
+merge to `main`.
+
+---
+
+<a id="d-11"></a>
+
+#### D-11: A merge-queue candidate is judged on its whole diff, with diagnostics naming each refusal's carrier: ✅ Resolved by Opus chief
+
+**Context.** Mergify checks pull requests in parallel: each candidate is a draft pull request
+(head branch `mergify/merge-queue/<id>`) whose code is `main`, then every pull request queued
+ahead, then the one under test. Its diff from `main` carries every pull request ahead, so a
+global-impact path that only a pull request ahead changed (a root pytest plugin, in the case
+that raised this) refused the candidate, and the summary read as if the pull request under test
+had caused it. The owner's correctness contract sets the bar: "cumulative selected coverage must
+still include every included predecessor's impact; a genuinely unknown cumulative test-impact
+calculation cannot become green because the unknown path was introduced by another PR". The
+contract below was agreed on 2026-12-01 for this planner and the companion one, and replaces
+two rules built earlier the same day.
+
+##### (a) Judge the pull request under test on its own diff
+
+Selection from the union, but global and unknown impact judged only on the batch's own diff.
+
+**Cons:**
+
+- Breaks the owner's contract: a predecessor's unknown or global impact never counts.
+
+##### (b) Judge the union, and split refusals by carrier
+
+Every path selects and refuses, but a global path only a pull request ahead carries is listed
+apart, and the batch's own global paths need dispatched runs of the batch head merged onto `main`.
+
+**Cons:**
+
+- Two planners would compute two verdicts; the split and the extra tree rule add code that the
+  verdict does not need.
+
+##### (c) Judge the union; attribution is diagnostics only
+
+- The verdict is the ordinary plan of the candidate's whole diff, merge-base(`main`, candidate
+  head)..candidate head: selection, global impact and unknown impact exactly as for any pull
+  request. Nothing is dropped for the pull requests ahead. There is no rejection by fraction and
+  no fallback to the full suite.
+- A planner failure on the union, or any unreadable input, is unknown impact and fails closed. No
+  classification of one pull request's own diff hides an unknown path in the candidate.
+- When the candidate is refused, diagnostics name the queued pull request that carries each
+  refusal, for example "pytest_select_plan.py: carried by #754, queued ahead". They never change
+  the mode, the shards or the exit status.
+- The queued pull requests come from the `pull_requests` list of the fenced `yaml` block in the
+  draft body's `<details>` section "Metadata for CI tooling, read by `mergify ci`", in queue
+  order with the pull request under test last. Each one's own merge-base..head plan, read from
+  its REST record's base and head commits, names the refusals it carries. Mergify's captured
+  drafts list only the batch there, so a refusal no listed pull request carries is named from an
+  ordinary plan of the span the pull requests ahead add, `queue_base_sha` to
+  `checking_base_sha`: "carried by the pull requests queued ahead (<queue base>..<checking
+  base>)". That span is in the candidate's own history, so it needs no API read. A failed read,
+  or a fetch over `[merge_queue] fetch_timeout_seconds` (120), marks the carrier unavailable;
+  malformed yaml means no diagnostics. The plan job writes its GitHub outputs before the
+  diagnostics run, so a slow or failing diagnostic cannot delay or lose the verdict. The
+  verdict never depends on the body.
+- The body is trusted only when the event's `pull_request.user.login` is exactly
+  `mergify[bot]` and its head repository is this repository. Any other author or a fork, even on
+  a `mergify/merge-queue/` branch, plans as an ordinary pull request with no diagnostics. The
+  body, the author and the head repository reach the plan step through its `env:` block; the
+  step writes the body to a file the planner reads, and no `${{ }}` inside `run:` expands pull
+  request text.
+- The batch-tree rule of the earlier (b) is dropped: D-12 retires D-10(b)'s dispatched-run
+  rule, so a candidate's global impact is handled like any pull request's and fails closed.
+
+**Pros:**
+
+- Meets the owner's contract: the verdict covers every included pull request's impact.
+- One verdict rule for both planners, identical to an ordinary plan of the same union.
+- The cause of a refusal is visible without any input able to change the verdict.
+
+**Cons:**
+
+- A candidate behind a global-impact pull request fails until that pull request leaves the
+  queue; the wait rests on Mergify resetting the candidates behind a failed one.
+- A real red test from a pull request ahead can dequeue the pull request behind it.
+- A refusal carried by an unlisted pull request ahead is named by its span, not its number,
+  and fetching the queued pull requests' commits costs up to the fetch timeout.
+
+##### (d) One candidate at a time (`max_parallel_checks: 1`)
+
+**Cons:**
+
+- The queue checks one pull request at a time, so throughput falls to one per CI run.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus chief (2026-12-01, the contract shared with the companion planner): (c) the verdict is the ordinary plan of the candidate's whole diff; attribution of each refusal to its queued pull request is diagnostics only
+<!-- decision-record: chosen-option=(c); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-11; decision-topic=merge-queue-candidate-disposition; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a merge-queue candidate's verdict is the ordinary plan of its whole diff, and naming the queued pull request behind each refusal is diagnostics that never change the verdict; applicability=scope:ci; outcome-id=union-verdict-attribution-diagnostics; relation=amends; related-decision-id=AI-CLI-bzehj/D-10; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+> **Post-build review:** the commits-API read this section once declared as a deviation from the shared contract ("Keep REST only for each queued PR's base and head shas") is gone: a refusal no listed pull request carries is now named from a plan of the `queue_base_sha`..`checking_base_sha` span, which is local git history. REST stays limited to each listed pull request's record.
+
+(c) meets the owner's contract with the least code that can change a verdict: none beyond the
+ordinary plan. (a) and (b) were built first and replaced before either shipped.
+
+The first two Cons are inputs to the concurrency decision, not to this one. The
+[parallel checks](https://docs.mergify.com/merge-queue/parallel-checks/) page says a failed
+candidate dequeues "the pull request it added ... right away, without waiting for the checks
+ahead of it", and every check running on top of it starts again without it. The draft body
+says: "If a pull request ahead fails or leaves the queue without merging, this batch is
+requeued and checked again on a new draft". So a candidate refused for a pull request ahead is
+planned again once that pull request leaves, but a red caused by pull request 1 can dequeue
+pull request 2 if candidate 2 reports first. The chance grows with `max_parallel_checks`; the
+fix is to queue pull request 2 again (`mergify queue add`). Both must be confirmed on the first
+live run with two candidates in flight. The third Con is bounded: the reads use the job's
+read-only token, every failure only marks a carrier unavailable, and
+`tests/test_select_tests_merge_queue.py` compares every candidate verdict with the ordinary plan
+of the same commit, including a captured draft body and altered ones.
+
+---
+
+<a id="d-12"></a>
+
+#### D-12: A derived selection for root-conftest name reach and the selection plugin: ✅ Resolved by Opus chief
+
+**Context.** The maintainer's contract (2026-12-01): never run the full suite on pull requests
+or merge-queue candidates, and a candidate's cumulative selected coverage must still include
+every included predecessor's impact. A dispatched full run (D-10(b)) is a full-suite run, so it
+is not merge proof either. Two of D-10's global cases have an impact the planner can bound from
+the tree itself: a change to a name the root conftest uses (D-4), and a change to the
+`pytest_select_plan.py` plugin. The other global rows (the conftest file itself, the other root
+plugins, `uv.lock`, `.python-version`, the non-lint parts of `pyproject.toml`) are out of scope
+here and keep failing closed.
+
+##### (a) Derive a selected set; fail closed only where the impact cannot be bounded
+
+Root-conftest name reach. The planner parses `tests/conftest.py` at the head. Each top-level
+function or class is a unit: a hook (a `pytest_*` function), an autouse fixture, a fixture, or a
+plain helper. A fixture whose `autouse` is not the constant `False` counts as autouse.
+Decorators, default values and annotations run at import, so they belong to the conftest's
+import-time code, as do all other top-level statements except imports. A unit reaches a changed
+name when its body names it:
+
+- a name bound from the module (`from ai_cli.main import cli`, at any scope);
+- an attribute through an alias (`main.cli`, `ai_cli.main.cli`);
+- a dotted string (`patch("ai_cli.main._auto_update_if_stale")` names exactly that name);
+- `setattr`, `monkeypatch.setattr` or `patch.object` on the module with a constant name.
+
+A unit also reaches it when it names, or requests as a parameter, another unit that does. A
+changed name is a top-level definition or assignment the diff touches, or an import binding it
+moves, as D-4 computes. When the name's reach includes a hook, an autouse fixture or import-time
+code, the change runs for every test: the plan fails closed as `global-impact`. Otherwise the
+selection is the union of:
+
+- every test file naming a reaching fixture or helper (a parameter, `usefixtures`, a call or a
+  `from conftest import`), with the rule `conftest-reach`;
+- every test file importing a test helper module that names one;
+- every test the module's own rules select for the name (D-2, D-4).
+
+A changed statement that binds no name (an `if`, a call, a `try`) in a module the conftest
+imports at import time, directly or through those modules' own top-level imports, runs for every
+test, so it fails closed as `global-impact` too.
+
+Unknown impact fails closed, naming the conftest line: a star import from the module, a computed
+`getattr`/`setattr` name on it, the module object passed on whole (`vars(module)`, an argument),
+a computed `getfixturevalue`, `exec`, `eval` or a computed `import_module` anywhere in the
+conftest, a nested `conftest.py` naming a reaching fixture or helper (only the root conftest is
+followed), or a changed module that does not parse.
+
+The selection plugin. `pytest_select_plan.py` moves out of the global `pytest-plugins` row into
+a bounded row naming `tests/test_pytest_select_plan.py`; its other rules (name convention, path
+literals) still apply. It is loaded only by `-p pytest_select_plan` and decides which test files
+are collected and that each chosen file collected items. It changes no test body. Its own tests
+drive it through pytest with real plans, so a change that mis-selects or stops refusing a broken
+plan fails there. This assumes the plugin keeps that role: a change that made it alter what a
+test does at run time would no longer be covered by its own tests.
+
+Predecessors on a candidate. Both derivations are ordinary selection rules, and a candidate's
+verdict is the ordinary plan of its whole diff (D-11), so a path a pull request ahead changes
+selects them on the candidate behind it: its obligations are kept. A global or unknown impact
+on such a path refuses the candidate, and D-11's diagnostics name the pull request ahead that
+carries it.
+
+The planner assumes:
+
+- Test-file granularity. A file naming a reaching fixture or helper anywhere is selected whole.
+- Assignments and imports in an imported module bind names and do nothing else at import.
+- A unit's reach follows names textually inside the conftest, so a local variable sharing a
+  unit's name over-selects; it never under-selects.
+- A test reaches a conftest unit only by naming it. A fixture requested by a name built at run
+  time is not seen unless it is the conftest's own `getfixturevalue`, which fails closed.
+
+**Pros:**
+
+- A change to `cli()` in `main.py`, which today fails closed through `run_cli`, plans a selected
+  set.
+- The global and unknown cases still fail closed, and now name the conftest unit and line.
+
+**Cons:**
+
+- The assumptions above are not checked by the planner.
+- More conftest analysis code to keep correct.
+
+##### (b) Keep failing closed (D-10(a))
+
+**Cons:**
+
+- Every change to a name a conftest helper uses blocks its pull request, though the helper's
+  callers are known.
+
+##### (c) Accept dispatched full runs (D-10(b))
+
+**Cons:**
+
+- A full-suite run as merge proof, which the contract rules out.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus chief (2026-12-01): (a) derive a selected set for root-conftest name reach and the selection plugin; global and unknown impact fail closed, and no dispatched run is accepted
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-12; decision-topic=derived-selection-for-global-rows; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a change to a name the root conftest uses selects the tests reaching it through non-autouse fixtures and helpers and a change to the selection plugin selects its own tests while global and unknown impact fail closed with no dispatched-run acceptance; applicability=scope:ci; outcome-id=derived-selection; relation=supersedes; related-decision-id=AI-CLI-bzehj/D-10; supersedes=AI-CLI-bzehj/D-10; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) follows the contract: nothing on a pull request or a candidate runs the full suite, and the
+cases the planner cannot bound refuse. The first Con is mitigated by failing closed on every
+construct the analysis cannot resolve, and by the catch-all (D-6), whose miss report turns a real
+miss into a named rule change. The second is bounded by the entry-point tests in
+`tests/test_select_tests_global_rows.py`.
+
+---
+
+<a id="d-13"></a>
+
+#### D-13: Patched-out autouse targets and edits to the root conftest: ✅ Resolved by Opus chief
+
+**Context.** Under D-12 a real pull request still failed closed for two reasons. First, its
+`main.py` change touched the body of `_auto_update_if_stale`, which an autouse fixture names
+only to replace it: `with patch("ai_cli.main._auto_update_if_stale"): yield`. Second, it
+changed `tests/conftest.py` itself, by adding a plain helper that four tests call. The
+`root-conftest` row made any edit to that file global. Neither change runs under every test.
+
+##### (a) Count a replace-only reference by name, and classify each conftest hunk
+
+Replace-only references. A conftest reference is replace-only when it only swaps the name
+out:
+
+- the target string of `patch(...)`, `mock.patch(...)`, `mocker.patch(...)`, or the string form
+  of `monkeypatch.setattr` or `monkeypatch.delattr`;
+- the module and constant name of `setattr`, `delattr`, `monkeypatch.setattr`,
+  `monkeypatch.delattr` or `patch.object`.
+
+A `patch` carrying `wraps`, `autospec`, `spec` or `spec_set` reads the original, so it stays a
+full reference. So does reading the name anywhere else in the same part of the conftest
+(`real = main._dolt_server_script`). A replace-only reference reaches the changed name only
+when the change removes it: a definition, assignment or import binding that is gone at the
+head, where `patch` would fail for every test. A change to the body of a name still bound at
+the head does not reach it, so a patched-out target in an autouse fixture is not global.
+
+Edits to the root conftest. A modified `tests/conftest.py` is planned from its changed
+top-level statements, on both sides, instead of the `root-conftest` row:
+
+- a hook (`pytest_*` or a `hookimpl`) or an autouse fixture, on either side: global;
+- an import, or any other statement that binds no name (an `if`, a call, a `try`): global,
+  since it runs when the conftest loads;
+- an assignment whose value calls anything: global, for the same reason;
+- a plain helper, a non-autouse fixture, a class, or an assignment with no call: a changed
+  conftest name. Its reach is D-12's: every conftest unit naming it, transitively. If that
+  reach includes a hook, an autouse fixture or import-time code, the change is global.
+  Otherwise the selection is every test file naming a reaching unit, its fixture name or the
+  changed name, directly or through a test helper module, with the rule `conftest-edit`;
+- an `exec`, `eval`, a computed `getfixturevalue` or a computed import anywhere in the
+  conftest, a nested `conftest.py` naming a reaching unit, or a side that does not parse:
+  unknown impact.
+
+The conftest's own path-literal, scanner and map rows still apply. The import rule does not: a
+test importing `conftest` observes only the names it imports, and those are covered by the
+naming rule. An added or deleted `tests/conftest.py` stays on the `root-conftest` row, and so
+does the whole-tree inventory plan.
+
+The planner assumes:
+
+- A function-scoped autouse fixture that patches a name is active whenever a test body runs.
+  Code that runs before it sets up, such as a session fixture's setup, could still call the
+  real body. The planner does not look for that.
+- A default value or an annotation in a helper's signature matters only to the helper's
+  callers.
+
+**Pros:**
+
+- The real case plans a selected set, and every fail-closed case keeps its own test.
+- A conftest refusal names the unit, its kind and the line.
+
+**Cons:**
+
+- The two assumptions above are not checked by the planner.
+- Edits to the conftest are now judged by the planner, not by a declared row.
+
+##### (b) Keep both global (D-12 as built)
+
+**Cons:**
+
+- A change to any helper the conftest patches out, or any edit to the conftest, can never
+  merge.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus chief (2026-12-01): (a) a replace-only conftest reference reaches a change only when it removes the name, and an edit to the root conftest is planned from its changed statements, with hooks, autouse fixtures, import-time code and unresolvable references failing closed
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-13; decision-topic=patched-out-targets-and-conftest-edits; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a conftest reference that only patches a name out reaches a change only when the change removes that name, and an edit to the root conftest selects the tests naming its changed plain helpers and fixtures while hooks autouse fixtures import-time code and unresolvable references fail closed; applicability=scope:ci; outcome-id=replace-only-and-conftest-edits; relation=amends; related-decision-id=AI-CLI-bzehj/D-12; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) keeps D-12's rule that nothing on a pull request runs the full suite, and every case it
+cannot bound still refuses. The first Con is the cost of reading `patch` as replacement. A test
+that calls the real body before the autouse fixture is active names the body or its caller, so
+the symbol rules select it. The second Con is bounded by the entry-point tests in
+`tests/test_select_tests_conftest_edits.py`, one per fail-closed kind.
+
+---
+
+<a id="d-14"></a>
+
+#### D-14: A uv.lock diff walked to its importers, and pyproject.toml planned per table: ✅ Resolved by Opus chief
+
+**Context.** After D-12 and D-13, `uv.lock` and `pyproject.toml` were still whole-file global
+rows. A modified one made every pull request touching it fail closed, though most lock changes
+move one package and most `pyproject.toml` changes touch one table. An added or deleted file,
+and `.python-version`, stay global.
+
+##### (a) Plan each file from what its diff changes
+
+`uv.lock`, named under `[lock] path`. Both sides are parsed with `tomllib`. A package is
+changed when its `[[package]]` entry differs, or when it is added or removed:
+
+- The project's own entry (an `editable` or `virtual` source) selects nothing. Its changes
+  mirror `pyproject.toml`, which is planned on its own.
+- Any change outside `[[package]]` except `revision` (`requires-python`,
+  `resolution-markers`, `manifest`) is global.
+- A package in the test runner's closure is global: the `[lock] runner` packages and every
+  package they depend on, on either side. `[lock] runner` lists pytest and every distribution
+  in the test environment that registers a `pytest11` entry point, since pytest loads those
+  plugins into every session (today `pytest-xdist`, `pytest-cov`, `pytest-randomly`,
+  `pytest-timeout`, `anyio`, `libtmux` and `platformdirs`).
+  `tests/test_select_tests_runner_plugins.py` reads the entry points from `importlib.metadata`,
+  plans a lock change to each such package and fails unless the plan is global, so a newly
+  added plugin package fails CI rather than under-selecting.
+- A package imported by the root conftest or by a root pytest plugin is global.
+- Otherwise the package and every package that depends on it, on either side, are walked
+  to their import names: `[[import_names]]` rows, else the package name lower-cased with `-`
+  as `_`. A test importing one is selected. A source module importing one selects what a change
+  to that module selects (D-2; for a symbol hub, the names its import binds, as in D-4's
+  nearest-importer rule). Each selection carries the rule `locked-package` and the chain, for
+  example `pygments 2.19 -> 2.20 <- rich`.
+- A package nothing imports is unknown impact: the plan fails naming it and the
+  `[[import_names]]` row that would map it.
+
+`pyproject.toml`, named under `[pyproject] path`. Both sides are flattened to dotted keys,
+and each changed key goes to the longest `[[pyproject_tables]]` row, or a
+`[[lint_only_tables]]` row, whose table prefixes it:
+
+- `global` (the build system, the console scripts, the package build, pytest's options) is
+  global.
+- `markers` (`tool.pytest.ini_options.markers`) selects the tests naming each marker added,
+  removed or redescribed.
+- Every other row, and a lint-only table, selects only the tests that read the file (its
+  path-literal, scanner and map rows). A dependency table's installed effect is in `uv.lock`,
+  which CI syncs with `--locked`, so a table changed without its lock fails that step.
+- A key no row covers is unknown impact, naming the table.
+
+CI workflow hunks are not mapped to their jobs. A change to `ci.yml`, `ci-macos.yml` or
+`ci-windows.yml` keeps the bounded `ci-workflows` row (D-10), which selects five contract test
+files: `test_ci_runner_fallback_contract.py` (946 lines), `test_ci_lock_assertion.py` (183),
+`test_ci_selection_workflows.py` (111), `test_mergify_queue_contract.py` (68) and
+`test_ci_minutes.py` (54), about 14 s together, measured 2026-12-01. Mapping each hunk to the job
+it sits in would drop at most three of those files. It would also risk a miss: a contract test
+that loops over every job names none of them, so a job-name match cannot tell it from an
+unrelated test. The planner is standard-library only, with no YAML parser, so the mapping
+would rest on indentation and on matching job names as words. And the pull request's own CI run
+exercises the edited workflow anyway.
+
+The planner assumes:
+
+- A package's import names are its `[[import_names]]` modules, or its normalised name. A
+  package whose modules are named otherwise and that no row declares is reported unknown, not
+  missed.
+- Importing a package outside the runner closure and the conftest affects only the code that
+  imports it.
+
+**Pros:**
+
+- A one-package bump or a version or marker edit selects a bounded set.
+- The runner closure, the conftest's imports and pytest's options still fail closed.
+
+**Cons:**
+
+- The `[[import_names]]` table needs a row for every package whose module name differs.
+- A package used only through a plugin entry point that nothing imports is reported unknown.
+
+##### (b) Keep both files global
+
+**Cons:**
+
+- Every dependency bump blocks its pull request.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus chief (2026-12-01): (a) a modified uv.lock selects the tests reaching each changed package through its importers, and a modified pyproject.toml is planned per table; the runner closure, the conftest's imports, pytest's options, the build and unmapped packages or tables fail closed
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-14; decision-topic=lock-and-pyproject-derivation; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a modified uv.lock selects the tests importing each changed package or a package depending on it while the test-runner closure conftest imports and unmapped packages fail closed and a modified pyproject.toml is planned per table with pytest options and the build global; applicability=scope:ci; outcome-id=lock-and-pyproject-per-change; relation=amends; related-decision-id=AI-CLI-bzehj/D-10; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) keeps every unbounded case failing closed. The first Con is bounded by the unknown-impact
+failure, which names the row to add. The second is the same failure working as intended.
+
+---
+
+<a id="d-15"></a>
+
+#### D-15: Code only session-end hooks reach: ✅ Resolved by Opus driver
+
+**Context.** A change to code that a root-conftest pytest hook reaches fails closed as global
+impact (D-12, D-13). Since no full-suite run is merge proof, such a change can never merge. The
+case that raised this was a process-leak guard: `pytest_sessionfinish` in `tests/conftest.py`
+reaches `find_surviving_pytest_processes`, and a fix to that helper was refused.
+
+Three hooks run only after every test has finished: `pytest_sessionfinish`,
+`pytest_unconfigure` and `pytest_terminal_summary`. Code they reach cannot change how a test
+body runs, whether it is collected, or its outcome. It can still fail the session, and so fail
+the CI job.
+
+##### (a) Session-end reach selects the tests naming it
+
+A conftest unit whose name is listed under `[hooks] session_end` in
+`config/test-selection.toml` is a session-end hook. Reach by a session-end hook alone is no
+longer global. A change that only session-end hooks reach selects the test files naming the
+changed unit, or a conftest unit reaching it, with D-12's `conftest-reach` rule, and D-13's
+`conftest-edit` rule for a change to the hook's own body. Reach by any other hook (configure,
+collection, runtest, fixture or makereport hooks), by an autouse fixture or by import-time code
+stays global.
+
+The evidence is the pull request's own selected run. Every pytest session runs the session-end
+hooks, so each OS lane's selected run executes the changed code once its tests finish. A
+session-end failure fails that lane. The tests naming the code check what it does.
+
+**Pros:**
+
+- A session-lifecycle guard can be fixed and merged on its own tests.
+- The hook list is config, so adding a hook is a reviewed config change.
+
+**Cons:**
+
+- A session-end hook can still set the session's exit status. A change that wrongly cleared a
+  failure would pass its own run; only the tests naming the code check that.
+- A session-end hook that writes state a later session reads, such as a cache file, is not
+  followed across sessions.
+
+##### (b) Move session-lifecycle guards into their own plugin module
+
+Give the module a bounded row, as D-12 does for the selection plugin.
+
+**Cons:**
+
+- The move itself removes a hook from the conftest, and that edit fails closed.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus driver (2026-12-01): (a) code that only the session-end hooks `pytest_sessionfinish`, `pytest_unconfigure` and `pytest_terminal_summary` reach selects the tests naming it, with the pull request's own selected run exercising the hooks; any other hook, an autouse fixture or import-time code stays global
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=driver -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-15; decision-topic=session-end-hook-reach; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a change only root-conftest session-end hooks reach selects the tests naming it with the pull request's own selected run as the exercise while reach by any other hook an autouse fixture or import-time code stays global; applicability=scope:ci; outcome-id=session-end-reach-selected; relation=amends; related-decision-id=AI-CLI-bzehj/D-12; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) keeps every hook that can change a test's run failing closed. (b) cannot pass the planner
+it is meant to satisfy. The Cons are bounded. The shipped session-end hook reports leaked
+processes and reaps them, and it only ever turns a session red. It writes nothing a later
+session reads, and the leak-guard tests name the helpers it calls.
+
+---
+
+<a id="d-16"></a>
+
+#### D-16: Lock packages nothing imports, declared with the tests that run them: ✅ Resolved by Opus chief
+
+**Context.** Under D-14 a changed `uv.lock` package that no file imports, and that no imported
+package depends on, is unknown impact. Command-line tools are in that state, such as the linter,
+the type checker and the hook runner: tests and CI run them as programs, not as imports. So every
+bump of one fails its pull request.
+
+##### (a) A declared row maps a lock package to the tests that exercise it
+
+A `[[lock_packages]]` row in `config/test-selection.toml` names a `package`, the `tests` that run
+it (in the `[[scanners]]` glob form), and a non-empty `reason`. D-14's walk up the packages that
+depend on a changed one also stops at a declared row, so a changed package that a row declares,
+or a package one of them depends on, selects that row's tests with the rule `lock-package`,
+alongside anything its importers select. A row whose tests match no test file fails the plan,
+naming the row. A package nothing imports and no row reaches stays unknown impact. A row does
+not override the test-runner closure or the conftest's imports, which stay global.
+
+Measured on the shipped lock (2026-12-01): a version bump of each of its 81 packages, planned one
+at a time, left 34 unknown. They come from five roots, the development dependencies that
+nothing imports as their package name: `ruff`, `pyright`, `pre-commit`, `copier` and
+`google-genai`, with the 29 other packages each of them pulls in. `google-genai` was not a tool. The source
+imports it as `from google import genai`, and the import walk recorded only `google`, so an
+import of a submodule from its parent now also counts as an import of `<parent>.<name>`. The
+other four get rows, each naming the tests that run the tool or check its configuration:
+
+| Package | Tests | Why |
+|---|---|---|
+| `ruff` | `test_ruff_pin_integrity.py`, `test_check_ruff_version_sync.py` | run ruff and check its pin |
+| `pyright` | `test_local_gate_matches_ci_lint.py` | checks the pyright hook against the lint job |
+| `pre-commit` | `test_commit_msg_hook.py`, `test_local_gate_matches_ci_lint.py` | run a hook through pre-commit, read its config |
+| `copier` | `test_copier_update.py`, `test_copier_update_parity_whitespace.py`, `test_copier_update_unchanged_conflicts.py` | run the copier command |
+
+The lint job runs `ruff`, `pyright` and `pre-commit` on every pull request, which covers the rest
+of their behaviour. After the rows and the import fix, the same per-package replay leaves no
+package unknown: 62 select a bounded set and 19 stay global (the runner closure and packages the
+conftest or a root plugin imports).
+
+**Pros:**
+
+- A tool bump plans a bounded set, named in a reviewed config row.
+- An undeclared tool still fails closed.
+
+**Cons:**
+
+- A row's tests are declared by hand, so a new test that runs the tool needs the row updated.
+
+##### (b) Keep tool packages unknown
+
+**Cons:**
+
+- Every tool bump blocks its pull request.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus chief (2026-12-01): (a) a `[[lock_packages]]` row maps a lock package nothing imports to the tests that run it; an undeclared one stays unknown impact
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-16; decision-topic=declared-lock-packages; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a changed uv.lock package nothing imports selects the tests a lock_packages row declares for it and stays unknown impact when no row declares it; applicability=scope:ci; outcome-id=declared-lock-package-rows; relation=amends; related-decision-id=AI-CLI-bzehj/D-14; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) keeps the unknown case failing closed and names the remedy. The Con is the same cost a
+`[[map]]` row carries, and the catch-all (D-6) names a missed test as a rule change.
+
+---
 
 ## Open Questions
 
@@ -1008,7 +1675,9 @@ D-4 in the planner, and the seed declarations for the eight paths the replay lef
 - AC-2.2: a changed definition with no naming test and no tested ancestor within
   `[symbols] caller_depth` calls fails the plan, naming the symbol. This was "no tested caller"
   before the D-4 amendment.
-- AC-2.3: a change to a name `tests/conftest.py` imports or patches is a full trigger.
+- AC-2.3 (D-12): a change to a name `tests/conftest.py` uses selects the tests that request the
+  fixtures or call the helpers reaching it, and fails closed as global impact when an autouse
+  fixture, a hook or import-time code reaches it.
 - AC-2.4 (D-4 amendment): a deleted definition that no file under `[symbols] reference_roots`
   names at the head maps as `deleted-unreferenced` and selects nothing. One still named there
   fails the plan, naming the symbol and the line that names it.
@@ -1042,6 +1711,17 @@ Static tests over this repository's own tree; no subprocess beyond git.
   run this test only to catch a regression (measured and recorded in the test's failure message).
   The first Windows run took 10.12 s on a shard runner, so a 10-second bound there would fail on
   runner speed rather than on the planner.
+  The bound reads CPU time (the test process plus the git children it waited for), not wall
+  time: on a loaded host the wall time measured the host, failing at 11.05 s while the same
+  version planned in 7.6 to 13.0 s from run to run. On a quiet runner the two agree, because the
+  planner is single-threaded and waits for each git read.
+  Off a CI runner the bound is the larger of that fixed figure and six times the CPU time the
+  same host takes to parse every tracked Python file, the mean of one parse before the plan and
+  one after it. A 4-core development host planned in 13.4 to 18.7 s of CPU time against the
+  runner's 6.8 s, while its plan-to-parse ratio held at 4.3 to 4.6 inside the test: the fixed
+  figure measured the host's per-core speed, and the ratio measures the planner. A planner
+  that re-parsed the sources on every nearest-importer climb took 63.95 s, 19.7 times its
+  parse floor, and failed the multiple.
 
 Tests (`tests/test_select_tests_repo_inventory.py`):
 
@@ -1187,7 +1867,9 @@ Tests (`tests/test_ci_minutes.py`, on recorded API JSON):
 | Risk | Mitigation |
 |---|---|
 | A regression in an unselected test merges | Catch-all on every merge and daily (D-6); the miss report names the rule gap |
-| The plan job breaks and every PR goes red | Fails loudly by design (D-7); the selector's own changes are full triggers, so a PR changing it runs the full matrix |
+| The plan job breaks and every PR goes red | Fails loudly by design (D-7); a PR changing the selector runs the planner's tests, the CI selection contract and the whole-tree plan (D-10), and the next push to `main` runs the full matrix |
+| A global-impact PR cannot pass at all | D-12: the plan names the path and the reason; the change is split or bounded (a name moved out of an autouse fixture's reach, for example) so the rest merges |
+| The conftest-reach derivation misses a test that reaches a changed name | D-12's stated assumptions; anything it cannot resolve fails closed as unknown impact, and the catch-all (D-6) names a real miss |
 | A new file type fails a PR | T-03 keeps the shipped tree fully mapped; the message names the line to add |
 | The local hook runs pytest outside a machine-wide test lock | `SELECT_TESTS_WRAPPER` (D-5); a machine with such a lock sets it before the hook ships there |
 | The `-n auto` default oversubscribes a small local machine | The hook passes the configured worker count, default 2 |

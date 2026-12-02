@@ -477,6 +477,7 @@ def _cmd_cdp_start(port: int, incognito: bool, config: dict, tunnel: bool = Fals
     else:
         popen_env = None
         if sys.platform == "linux":
+            chrome_args.append(f"--class={cdp_cfg.get('wm_class', 'cdp-chrome')}")
             popen_env = {**os.environ, **_linux_display_env()}
         proc = subprocess.Popen(
             [chrome, *chrome_args],
