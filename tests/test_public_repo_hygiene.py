@@ -610,7 +610,7 @@ class TestTheEnvironmentNameGuardCanActuallyFail:
 # `AI-CLI-` is deliberately absent from the pattern: it is this repository's own prefix, its
 # issues ship in `.beads/issues.jsonl`, and the ids already appear in merged commit messages.
 # Forbidding them would delete references a reader can actually follow.
-# `src`, `scripts` and now `tests`. The omission of `docs` remains a measured scope
+# `src`, `scripts`, `tests` and `.github` (0 ids there by `grep -r`, 2026-12-02). Leaving out `docs` is a measured scope
 # decision rather than an oversight -- the mistake the `scripts` gap above taught.
 #
 # Measured 2026-09-27 with `grep -r`: after the shipped-source scrub `src` and `scripts`
@@ -625,7 +625,7 @@ class TestTheEnvironmentNameGuardCanActuallyFail:
 # `git grep -lE`. Re-confirmed on `tests` while scrubbing it -- 8 files under `grep -rlE`,
 # 0 under `git grep -lE`. A future reader re-measuring with `git grep` will wrongly conclude
 # the remaining work is already done.
-_TRACKER_ID_SCANNED_PATHS = ("src", "scripts", "tests")
+_TRACKER_ID_SCANNED_PATHS = ("src", "scripts", "tests", ".github")
 
 # One file inside a scanned path is held out, and it is named here rather than exempted
 # with an inline marker so the debt is visible in one place instead of hidden at the line.
@@ -674,6 +674,18 @@ def test_given_the_shipped_package_and_its_scripts_when_scanned_then_no_private_
     """Locks in the scrub so a future comment cannot quietly republish a private id."""
     findings = scan_for_private_tracker_ids(_repo_root())
     assert not findings, "private tracker ids in a public package:\n" + "\n".join(findings)
+
+
+def test_given_a_private_tracker_id_in_a_workflow_comment_when_scanned_then_it_is_flagged(tmp_path):
+    """Workflow files are public too, so the scan reaches `.github` and not only the package."""
+    workflow = tmp_path / ".github" / "workflows" / "ci.yml"
+    workflow.parent.mkdir(parents=True)
+    planted = "-".join(("CORE", "196"))
+    workflow.write_text(f"jobs:\n  # fixed in {planted}\n  test: {{}}\n", encoding="utf-8")
+
+    findings = scan_for_private_tracker_ids(tmp_path)
+
+    assert findings == [f".github/workflows/ci.yml:2: # fixed in {planted}"]
 
 
 class TestTheTrackerIdGuardCanActuallyFail:
