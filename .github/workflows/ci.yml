@@ -270,7 +270,7 @@ jobs:
           echo "$BASH32_SHA256  $RUNNER_TEMP/bash-3.2.57.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/bash-3.2.57.tar.gz" -C "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/bash-3.2.57"
-          ./configure --quiet --without-bash-malloc --disable-nls CFLAGS="-O1 -std=gnu89 -fcommon -w"
+          ./configure --quiet --without-bash-malloc --disable-nls CFLAGS="-O1 -std=gnu89 -fcommon -w" CFLAGS_FOR_BUILD="-O1 -std=gnu89 -fcommon -w"
           make
           mkdir -p "$RUNNER_TEMP/bash32/bin"
           cp bash "$RUNNER_TEMP/bash32/bin/bash"
