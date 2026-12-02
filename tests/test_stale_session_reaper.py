@@ -1665,14 +1665,39 @@ def test_given_shell_held_descriptor_when_python_lock_helper_exits_then_lease_re
         pass
 
 
-@pytest.fixture(params=("bash", "zsh"))
+BASH32_ENV_VAR = "AI_CLI_TEST_BASH32"
+
+
+def _bash32_shell() -> str:
+    """The bash 3.2 binary named by ``AI_CLI_TEST_BASH32``, or skip.
+
+    macOS ships bash 3.2 as ``/bin/bash``, and bash 3.2 drops a SIGINT that
+    arrives during a foreground command where bash 5 and zsh handle it. Linux CI
+    builds bash 3.2 and points this variable at it so that regression is caught
+    off macOS too.
+    """
+    shell = os.environ.get(BASH32_ENV_VAR, "")
+    if not shell:
+        pytest.skip(f"{BASH32_ENV_VAR} is unset; set it to a bash 3.2 binary to run the bash 3.2 lane")
+    if not (Path(shell).is_file() and os.access(shell, os.X_OK)):
+        pytest.skip(f"{BASH32_ENV_VAR}={shell} is not an executable file")
+    result = subprocess.run([shell, "--version"], capture_output=True, text=True, check=False, timeout=10)
+    first_line = result.stdout.splitlines()[0] if result.stdout else ""
+    if result.returncode != 0 or "version 3.2." not in first_line:
+        pytest.skip(f"{BASH32_ENV_VAR}={shell} does not report bash 3.2: {first_line or result.stderr.strip()}")
+    return shell
+
+
+@pytest.fixture(params=("bash", "zsh", "bash3.2"))
 def supported_session_shell(request: pytest.FixtureRequest) -> str:
     """Run each signal regression under every supported installed shell."""
+    if os.name == "nt" or not hasattr(signal, "SIGWINCH"):
+        pytest.skip("generated tmux session signals require a POSIX shell")
+    if request.param == "bash3.2":
+        return _bash32_shell()
     shell = shutil.which(request.param)
     if shell is None:
         pytest.skip(f"{request.param} is not installed")
-    if os.name == "nt" or not hasattr(signal, "SIGWINCH"):
-        pytest.skip("generated tmux session signals require a POSIX shell")
     return shell
 
 
