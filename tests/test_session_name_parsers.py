@@ -20,6 +20,7 @@ from name_fleet import STEM
 from test_iterm2 import make_iterm2_config
 
 from ai_cli import chief_of_staff, session, session_adopt, session_naming, session_registry, session_title
+from ai_cli import main as main_module
 from ai_cli.iterm2 import _assign_iterm2_color_slot, _iterm2_palette
 from ai_cli.session_script import get_engine_script
 
@@ -209,8 +210,6 @@ def test_given_index_named_sessions_when_colours_are_assigned_then_the_lowest_fr
     [
         (["c", "-N", "cleo", "probe"], "probe", ["ai", "c", f"{STEM}-probe-cleo"]),
         (["c", "--name", "cleo", "-w"], "", ["ai", "c", f"{STEM}-probe-cleo"]),
-        (["c", "-N", "cleo", "-a", "probe"], "probe", ["ai", "c", f"{STEM}-probe-cleo"]),
-        (["c", "--allow-name", "--name", "cleo"], "", ["ai", "c", f"{STEM}-probe-cleo"]),
         (["c", "3"], "3", ["ai", "c", "3"]),
     ],
 )
@@ -223,3 +222,10 @@ def test_given_a_launch_when_its_relaunch_command_is_recorded_then_a_human_title
     session_name = f"{STEM}-probe-cleo" if name != "3" else f"{STEM}-3"
 
     assert main._relaunch_argv(name, session_name) == expected
+
+
+@pytest.mark.parametrize("flag", main_module._NAMING_FLAGS)
+def test_given_a_naming_flag_when_a_human_named_relaunch_is_recorded_then_the_flag_is_dropped(monkeypatch, flag):
+    monkeypatch.setattr(sys, "argv", ["ai", "c", "-N", "cleo", flag, "probe"])
+
+    assert main_module._relaunch_argv("probe", f"{STEM}-probe-cleo") == ["ai", "c", f"{STEM}-probe-cleo"]
