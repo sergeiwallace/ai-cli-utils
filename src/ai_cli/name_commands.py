@@ -610,6 +610,46 @@ def list_migrations_command(as_json: bool) -> None:
 
 
 @click.command(
+    "resolve-name",
+    help="Session names: print the current title of a session title, following every recorded rename",
+)
+@click.argument("title")
+@click.option(
+    "-j", "--json", "as_json", is_flag=True, help="Print one JSON object with the title, current title and chain"
+)
+def resolve_name_command(title: str, as_json: bool) -> None:
+    """Exit 0 with the current title, 2 when the ledger loops, 75 when the registry cannot be read.
+
+    A title never renamed resolves to itself, so a caller cannot tell "no successor"
+    from an unread registry except by the exit code: any read failure exits 75.
+    """
+    title = title.lower()
+    try:
+        discovery = reg.discover()
+        if discovery.registry is None:
+            raise reg.RegistryUnreachableError(discovery.reason)
+        chain = reg.rename_chain(discovery.registry.snapshot(), title)
+    except reg.RenameCycleError as exc:
+        _out.error(Tag.NAMES, "check", str(exc))
+        sys.exit(EXIT_REFUSED)
+    except (reg.RegistryError, OSError, ValueError) as exc:
+        _out.error(Tag.NAMES, "locate", f"cannot read the rename ledger, so {title} is unresolved: {exc}")
+        sys.exit(EXIT_UNREACHABLE)
+    current = str(chain[-1]["new_title"]) if chain else title
+    if as_json:
+        hops = [
+            {key: record.get(key) for key in ("old_title", "new_title", "status", "completed_at")} for record in chain
+        ]
+        _out.raw(
+            Untagged.JSON,
+            json.dumps({"title": title, "current": current, "renamed": bool(chain), "chain": hops}, sort_keys=True),
+        )
+        return
+    path = " -> ".join([title, *(str(record["new_title"]) for record in chain)])
+    _out.emit(Tag.NAMES, "locate", path if chain else f"{title} (never renamed)")
+
+
+@click.command(
     "find-names",
     help="Session names: find pool names by status, verdict scope, holder and hold state, or show a name's history",
 )
@@ -973,6 +1013,7 @@ COMMANDS = (
     import_names_command,
     seed_name_verdicts_command,
     list_migrations_command,
+    resolve_name_command,
     find_names_command,
     reconcile_names_command,
     release_name_command,
