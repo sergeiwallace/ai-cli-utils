@@ -107,6 +107,13 @@ def test_given_upload_job_when_cli_invocation_is_read_then_mergify_cli_is_pinned
     assert "--test-language python" in step["run"]
 
 
+def test_given_upload_job_when_setup_uv_is_read_then_its_cache_is_off() -> None:
+    setup = [step for step in _upload_job()["steps"] if step.get("uses", "").startswith("astral-sh/setup-uv@")]
+
+    assert len(setup) == 1
+    assert setup[0].get("with", {}).get("enable-cache") is False
+
+
 def test_given_mergify_config_when_read_then_upload_job_is_not_a_required_check() -> None:
     config = yaml.safe_load(MERGIFY_CONFIG.read_text(encoding="utf-8"))
     all_conditions: list[str] = []
@@ -184,14 +191,15 @@ def test_given_upload_step_when_no_junit_reports_exist_then_it_skips_cleanly_wit
 
 @pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None, reason="runs step under bash")
 @pytest.mark.parametrize(("shard_result", "expected_exit_code"), [("success", "0"), ("failure", "1")])
+@pytest.mark.parametrize("report_path", ["junit/junit.xml", "junit/junit-linux-0/junit.xml"])
 def test_given_upload_step_when_oidc_and_junit_exist_then_pinned_mergify_runs_and_nonzero_exit_still_passes(
-    tmp_path: Path, shard_result: str, expected_exit_code: str
+    tmp_path: Path, shard_result: str, expected_exit_code: str, report_path: str
 ) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "uv.log"
     _write_stub(bin_dir, "uv", f'echo "uv $*" >> "{log}"\nexit 1')
-    report = tmp_path / "junit" / "junit-linux-0" / "junit.xml"
+    report = tmp_path / report_path
     report.parent.mkdir(parents=True)
     report.write_text("<testsuite tests='1'/>", encoding="utf-8")
 
@@ -217,4 +225,4 @@ def test_given_upload_step_when_oidc_and_junit_exist_then_pinned_mergify_runs_an
     assert len(calls) == 1
     assert f"tool run --from {PINNED_MERGIFY_CLI} mergify ci junit-process" in calls[0]
     assert f"--test-exit-code {expected_exit_code}" in calls[0]
-    assert "junit/junit-linux-*/junit.xml" in calls[0]
+    assert calls[0].endswith(f" {report_path}")
