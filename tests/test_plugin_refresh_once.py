@@ -3,9 +3,13 @@
 import json
 import shutil
 
+import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_session_wake_watcher import launch  # noqa: F401
 
 from ai_cli import config
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 
 def test_given_configured_plugin_when_one_shot_launcher_starts_then_update_precedes_tmux_start(

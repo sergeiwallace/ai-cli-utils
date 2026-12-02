@@ -9,6 +9,7 @@ Usage::
     python3 scripts/select_tests.py plan -a                    every tracked path as changed
     python3 scripts/select_tests.py plan -j plan.json -m summary.md
     python3 scripts/select_tests.py miss-report -x junit-*.xml  classify a red full run's failures
+    python3 scripts/select_tests.py record-durations -o windows -x junit-*.xml  per-file seconds
     python3 scripts/select_tests.py run -b origin/main           the pre-push hook: plan, then pytest
     python3 scripts/select_tests.py verdict -p success -m selected -n 0 -s skipped -o linux
 
@@ -18,9 +19,29 @@ pull request's paths. A deleted path is resolved against the base side.
 
 Each changed path is mapped to test files by static, one-hop evidence rules, each recording
 the rule, the changed path and the evidence (a file and line in a test, or a row of
-``config/test-selection.toml``). A path in ``[[full_triggers]]`` makes the plan ``full``. A
-path no rule maps and no ``[[no_test]]`` row declares makes the plan ``failed``: unknown
-impact is never run as everything and never skipped.
+``config/test-selection.toml``). A pull request plan never runs the whole suite. A path in a
+``[[full_triggers]]`` row that names ``tests`` selects those tests (``bounded-trigger``) as well
+as its own evidence. A path in a row without ``tests`` reaches every test, so the plan is
+``failed`` with a ``global-impact`` entry, and nothing accepts it: the change has to be split or
+bounded. A change to a name the root conftest uses selects the tests that request the conftest
+fixtures or call the conftest helpers reaching it (``conftest-reach``, D-12); it is global impact
+only when a hook, an autouse fixture or the conftest's import-time code reaches it, or when it is
+a module-level statement in a module the conftest loads. A path no rule maps and no
+``[[no_test]]`` row declares makes the plan ``failed`` too: unknown impact is never run as
+everything and never skipped. Only a push, schedule or dispatch event plans ``full``.
+
+A ``pull_request`` whose head branch (``-H/--head-ref``) starts with ``mergify/merge-queue/`` is a
+merge-queue candidate (D-11): main, then the pull requests queued ahead, then the one under
+test. Its verdict is the ordinary plan of its whole diff; nothing is dropped for the pull
+requests ahead. When the plan fails, the author is exactly ``mergify[bot]`` (``-A/--author``)
+and the head repository (``-P/--head-repo``) is ``-R``, ``plan`` adds diagnostics: it parses
+only the fenced ``yaml`` block of the body's (``-F/--body-file``) "Metadata for CI tooling"
+section, plans each listed pull request's own merge-base..head diff from its REST record, and
+names the pull request that carries each refusal; one no listed pull request carries is checked
+against a plan of the span the pull requests ahead add (``queue_base_sha`` to
+``checking_base_sha``). Diagnostics run after the GitHub outputs are written and never change the
+mode, the shards or the exit status; any read or parse problem, or a commit fetch over
+``[merge_queue] fetch_timeout_seconds``, leaves them out or marks a carrier unavailable.
 
 ``miss-report`` reads the JUnit XML of a failed full run on the default branch, re-plans the
 pushed commit's own diff (``TO^1..TO``, the squash-merged pull request) and classifies each
@@ -64,6 +85,8 @@ import sys
 import tempfile
 import time
 import tomllib
+import urllib.error
+import urllib.request
 import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -90,11 +113,14 @@ class Reason:
     evidence: str
     detail: str = ""
     test: str | None = None
+    platforms: tuple[str, ...] = ()
 
-    def as_json(self) -> dict[str, str]:
-        record = {"rule": self.rule, "changed_path": self.changed_path, "evidence": self.evidence}
+    def as_json(self) -> dict[str, object]:
+        record: dict[str, object] = {"rule": self.rule, "changed_path": self.changed_path, "evidence": self.evidence}
         if self.detail:
             record["detail"] = self.detail
+        if self.platforms:
+            record["platforms"] = list(self.platforms)
         return record
 
 
@@ -106,6 +132,30 @@ class Row:
     tests: tuple[str, ...]
     reason: str
     symbols: tuple[str, ...] = ()
+    platforms: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class LockRow:
+    package: str
+    tests: tuple[str, ...]
+    reason: str
+
+
+@dataclass(frozen=True)
+class TableRow:
+    tables: tuple[str, ...]
+    effect: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class ShardLayout:
+    files_per_shard: int
+    max_shards: int
+    seconds_per_shard: float = 0.0
+    durations_path: str = ""
+    durations: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -123,13 +173,21 @@ class Config:
     scanners: tuple[Row, ...]
     maps: tuple[Row, ...]
     symbol_hubs: tuple[str, ...]
-    shards: dict[str, tuple[int, int]]
+    shards: dict[str, ShardLayout]
     conftest: str = ""
     caller_depth: int = 1
+    session_end_hooks: tuple[str, ...] = ()
     reference_roots: tuple[str, ...] = ()
     local_budget: float = 600.0
     local_workers: int = 2
     local_batch: int = 10
+    fetch_timeout: float = 120.0
+    lock_path: str = ""
+    runner: tuple[str, ...] = ()
+    import_names: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    pyproject_path: str = ""
+    pyproject_tables: tuple[TableRow, ...] = ()
+    lock_packages: dict[str, LockRow] = field(default_factory=dict)
 
 
 def glob_regex(pattern: str) -> re.Pattern[str]:
@@ -188,11 +246,80 @@ def _rows(data: dict, table: str) -> tuple[Row, ...]:
         if not isinstance(name, str) or not name or not isinstance(reason, str) or not reason:
             raise PlanError(f"{where} needs a name and a reason")
         paths, tests = _strings(raw, "paths", where), _strings(raw, "tests", where)
-        rows.append(Row(table, name, paths, tests, reason, _strings(raw, "symbols", where)))
+        platforms = _strings(raw, "platforms", where)
+        if "platforms" in raw and not platforms:
+            raise PlanError(f"{where}: platforms must name at least one OS when set")
+        rows.append(Row(table, name, paths, tests, reason, _strings(raw, "symbols", where), platforms))
     return tuple(rows)
 
 
-def load_config(path: Path, display: str) -> Config:
+def _import_names(data: dict) -> dict[str, tuple[str, ...]]:
+    found = {}
+    for i, raw in enumerate(data.get("import_names", [])):
+        where = f"[[import_names]] row {i + 1}"
+        package = raw.get("package") if isinstance(raw, dict) else None
+        if not isinstance(package, str) or not package:
+            raise PlanError(f"{where} needs a package")
+        modules = _strings(raw, "modules", where)
+        if not modules:
+            raise PlanError(f"{where} ({package}) needs at least one module")
+        found[package] = modules
+    return found
+
+
+def _lock_rows(data: dict) -> dict[str, LockRow]:
+    found = {}
+    for i, raw in enumerate(data.get("lock_packages", [])):
+        where = f"[[lock_packages]] row {i + 1}"
+        package = raw.get("package") if isinstance(raw, dict) else None
+        reason = raw.get("reason") if isinstance(raw, dict) else None
+        if not isinstance(package, str) or not package or not isinstance(reason, str) or not reason:
+            raise PlanError(f"{where} needs a package and a reason")
+        tests = _strings(raw, "tests", where)
+        if not tests:
+            raise PlanError(f"{where} ({package}) needs at least one tests glob")
+        found[package] = LockRow(package, tests, reason)
+    return found
+
+
+def _table_rows(data: dict) -> tuple[TableRow, ...]:
+    rows = []
+    for i, raw in enumerate(data.get("pyproject_tables", [])):
+        where = f"[[pyproject_tables]] row {i + 1}"
+        if not isinstance(raw, dict):
+            raise PlanError(f"{where} must be a table")
+        effect, reason = raw.get("effect"), raw.get("reason")
+        if effect not in ("readers", "markers", "global") or not isinstance(reason, str) or not reason:
+            raise PlanError(f"{where} needs an effect of readers, markers or global, and a reason")
+        rows.append(TableRow(_strings(raw, "tables", where), effect, reason))
+    return tuple(rows)
+
+
+def _shard_layout(os_name: str, raw: dict, repo: Path) -> ShardLayout:
+    where = f"[shards.{os_name}]"
+    per, cap = raw.get("files_per_shard"), raw.get("max_shards")
+    if not isinstance(per, int) or not isinstance(cap, int) or per < 1 or cap < 1:
+        raise PlanError(f"{where} needs positive integers files_per_shard and max_shards")
+    table = raw.get("durations")
+    if table is None:
+        return ShardLayout(per, cap)
+    seconds = raw.get("seconds_per_shard")
+    if not isinstance(table, str) or not isinstance(seconds, int | float) or seconds <= 0:
+        raise PlanError(f"{where} durations needs a path and a positive seconds_per_shard")
+    try:
+        durations = json.loads((repo / table).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise PlanError(f"{where} cannot read its duration table {table}: {exc}") from exc
+    if (
+        not isinstance(durations, dict)
+        or not durations
+        or not all(isinstance(v, int | float) and v >= 0 for v in durations.values())
+    ):
+        raise PlanError(f"{where} duration table {table} must map test files to seconds, 0 or more")
+    return ShardLayout(per, cap, float(seconds), table, {k: float(v) for k, v in durations.items()})
+
+
+def load_config(path: Path, display: str, repo: Path) -> Config:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
@@ -206,12 +333,7 @@ def load_config(path: Path, display: str) -> Config:
         if not isinstance(file, str):
             raise PlanError(f"{where} needs a path")
         lint_only[file] = _strings(raw, "tables", where)
-    shards = {}
-    for os_name, raw in data.get("shards", {}).items():
-        per, cap = raw.get("files_per_shard"), raw.get("max_shards")
-        if not isinstance(per, int) or not isinstance(cap, int) or per < 1 or cap < 1:
-            raise PlanError(f"[shards.{os_name}] needs positive integers files_per_shard and max_shards")
-        shards[os_name] = (per, cap)
+    shards = {os_name: _shard_layout(os_name, raw, repo) for os_name, raw in data.get("shards", {}).items()}
     hubs = data.get("symbol_hubs", [])
     if not isinstance(hubs, list) or not all(isinstance(h, str) for h in hubs):
         raise PlanError("symbol_hubs must be a list of paths")
@@ -232,10 +354,18 @@ def load_config(path: Path, display: str) -> Config:
         shards=shards,
         conftest=tree.get("conftest", ""),
         caller_depth=data.get("symbols", {}).get("caller_depth", 1),
+        session_end_hooks=_strings(data.get("hooks", {}), "session_end", "[hooks]"),
         reference_roots=_strings(data.get("symbols", {}), "reference_roots", "[symbols]"),
         local_budget=data.get("local", {}).get("budget_seconds", 600.0),
         local_workers=data.get("local", {}).get("workers", 2),
         local_batch=data.get("local", {}).get("batch_files", 10),
+        fetch_timeout=data.get("merge_queue", {}).get("fetch_timeout_seconds", 120.0),
+        lock_path=data.get("lock", {}).get("path", ""),
+        runner=_strings(data.get("lock", {}), "runner", "[lock]"),
+        import_names=_import_names(data),
+        pyproject_path=data.get("pyproject", {}).get("path", ""),
+        pyproject_tables=_table_rows(data),
+        lock_packages=_lock_rows(data),
     )
     if not isinstance(config.local_budget, int | float) or config.local_budget < 0:
         raise PlanError("[local] budget_seconds must be a number of seconds, 0 or more")
@@ -243,6 +373,8 @@ def load_config(path: Path, display: str) -> Config:
         raise PlanError("[local] workers must be an integer, 0 or more")
     if not isinstance(config.local_batch, int) or config.local_batch < 1:
         raise PlanError("[local] batch_files must be a positive integer")
+    if not isinstance(config.fetch_timeout, int | float) or config.fetch_timeout <= 0:
+        raise PlanError("[merge_queue] fetch_timeout_seconds must be a positive number of seconds")
     if not isinstance(config.caller_depth, int) or config.caller_depth < 1:
         raise PlanError("[symbols] caller_depth must be a positive integer")
     if not isinstance(config.conftest, str):
@@ -251,6 +383,14 @@ def load_config(path: Path, display: str) -> Config:
         raise PlanError("[tree] test_files must name at least one glob")
     if not config.shards:
         raise PlanError("the config needs at least one [shards.<os>] table")
+    for row in config.no_test:
+        if row.platforms:
+            raise PlanError(f"[[no_test]] ({row.name}): platforms is not supported on [[no_test]] rows")
+    for row in (*config.full_triggers, *config.scanners, *config.maps):
+        unknown = [name for name in row.platforms if name not in config.shards]
+        if unknown:
+            known = ", ".join(sorted(config.shards))
+            raise PlanError(f"[[{row.table}]] ({row.name}): unknown platforms {', '.join(unknown)}; expected {known}")
     return config
 
 
@@ -277,6 +417,13 @@ class Tree:
         self.path_set = set(self.paths)
         self._text: dict[str, str] = {}
         self._lines: dict[str, list[str]] = {}
+        self._modules: dict[str, ast.Module | None] = {}
+
+    def module(self, path: str) -> ast.Module | None:
+        """The parsed text of ``path``, parsed once; callers must not mutate it."""
+        if path not in self._modules:
+            self._modules[path] = parse(self.text(path) or "")
+        return self._modules[path]
 
     def load(self, paths: list[str]) -> None:
         wanted = [p for p in paths if p not in self._text and p in self.path_set and "\n" not in p]
@@ -329,6 +476,33 @@ def parse(text: str) -> ast.Module | None:
         return ast.parse(text)
     except (SyntaxError, ValueError):
         return None
+
+
+def walk(root: ast.AST) -> list[ast.AST]:
+    """Every node under ``root``, in ``ast.walk`` order."""
+    nodes = [root]
+    for node in nodes:
+        for name in node._fields:
+            value = getattr(node, name, None)
+            if isinstance(value, ast.AST):
+                nodes.append(value)
+            elif isinstance(value, list):
+                nodes += [item for item in value if isinstance(item, ast.AST)]
+    return nodes
+
+
+STATEMENT_NODES = (ast.stmt, ast.excepthandler, ast.match_case)
+
+
+def import_nodes(root: ast.AST) -> list[ast.Import | ast.ImportFrom]:
+    """The import statements under ``root``, in ``ast.walk`` order, without visiting any expression."""
+    nodes = [root]
+    for node in nodes:
+        for name in node._fields:
+            value = getattr(node, name, None)
+            if isinstance(value, list):
+                nodes += [item for item in value if isinstance(item, STATEMENT_NODES)]
+    return [node for node in nodes if isinstance(node, ast.Import | ast.ImportFrom)]
 
 
 def line_text(lines: list[str], line: int) -> str:
@@ -721,13 +895,12 @@ class Index:
         return names[0].rpartition(".")[0] if names else ""
 
     def _scan_helper(self, path: str) -> None:
-        module = parse(self.tree.text(path) or "")
+        module = self.tree.module(path)
         if module is None:
             return
-        for node in ast.walk(module):
-            if isinstance(node, ast.Import | ast.ImportFrom):
-                for target in imported_modules(node, self.package_of(path), self.known):
-                    self.helper_edges.setdefault(target, []).append((path, (path, node.lineno)))
+        for node in import_nodes(module):
+            for target in imported_modules(node, self.package_of(path), self.known):
+                self.helper_edges.setdefault(target, []).append((path, (path, node.lineno)))
 
     def _scan_test(self, path: str) -> None:
         text = self.tree.text(path) or ""
@@ -736,11 +909,11 @@ class Index:
                 for variant in {token, token.rstrip("."), token.removeprefix("./")}:
                     if variant:
                         self.path_tokens.setdefault(variant, []).append((path, number))
-        module = parse(text)
+        module = self.tree.module(path)
         if module is None:
             return
         evaluator = PathEvaluator(path)
-        nodes = list(ast.walk(module))
+        nodes = walk(module)
         assigns = sorted(
             (n for n in nodes if isinstance(n, ast.Assign | ast.AnnAssign) and n.value is not None),
             key=lambda n: (n.lineno, n.col_offset),
@@ -804,16 +977,337 @@ class Index:
             ]
             self.tree.load(sources)
             for p in sources:
-                module = parse(self.tree.text(p) or "")
+                module = self.tree.module(p)
                 if module is None:
                     continue
-                for node in ast.walk(module):
-                    if isinstance(node, ast.Import | ast.ImportFrom):
-                        for target in imported_modules(node, self.package_of(p), self.known):
-                            if self.known.get(target) != p:
-                                graph.setdefault(target, []).append((p, node.lineno))
+                for node in import_nodes(module):
+                    for target in imported_modules(node, self.package_of(p), self.known):
+                        if self.known.get(target) != p:
+                            graph.setdefault(target, []).append((p, node.lineno))
             self.source_importers = graph
         return self.source_importers
+
+
+ATTRIBUTE_BUILTINS = {"setattr", "getattr", "delattr", "hasattr"}
+ATTRIBUTE_METHODS = {"setattr", "delattr", "object"}
+DYNAMIC_BUILTINS = {"exec", "eval", "compile", "__import__"}
+REPLACE_CALLS = {"patch", "setattr", "delattr"}
+READS_ORIGINAL = {"wraps", "autospec", "spec", "spec_set"}
+UNIT_KINDS = {
+    "hook": "a pytest hook",
+    "session-end": "a session-end hook",
+    "autouse": "an autouse fixture",
+    "fixture": "a fixture",
+    "helper": "a helper",
+}
+
+
+@dataclass
+class Unit:
+    """One top-level function or class of the root conftest, as the reach rule sees it."""
+
+    name: str
+    kind: str
+    fixture: str = ""
+    line: int = 0
+    refs: dict[tuple[str, str], int] = field(default_factory=dict)
+    replaces: dict[tuple[str, str], int] = field(default_factory=dict)
+    words: dict[str, int] = field(default_factory=dict)
+
+    def reference(self, target: tuple[str, str], removed: bool) -> int | None:
+        """D-13: the line naming ``target``; a reference that only patches it out counts only when it is removed."""
+        if target in self.refs:
+            return self.refs[target]
+        return self.replaces.get(target) if removed else None
+
+
+@dataclass
+class ConftestGraph:
+    """D-12: what each part of the root conftest names, and what the conftest imports when it loads.
+
+    ``module`` is the conftest's import-time code: every top-level statement but a function or
+    class body, with the decorators, defaults and annotations of those. ``unknown`` maps a module
+    path, or ``*`` for any module, to the first construct the analysis cannot follow.
+    """
+
+    units: dict[str, Unit] = field(default_factory=dict)
+    module: Unit = field(default_factory=lambda: Unit("import-time code", "module"))
+    unknown: dict[str, tuple[int, str]] = field(default_factory=dict)
+    exported: dict[tuple[str, str], set[str]] = field(default_factory=dict)
+    seeds: set[str] = field(default_factory=set)
+    used: set[str] = field(default_factory=set)
+
+    def reach(
+        self,
+        targets: set[tuple[str, str]],
+        removed: frozenset[tuple[str, str]] = frozenset(),
+        seeds: dict[str, str] | None = None,
+    ) -> dict[str, tuple[int, str, str]]:
+        """Each unit reaching a target, or ``module`` for import-time code: the line, the name it reaches and how.
+
+        ``removed`` are the targets the change removes; only those reach a unit that patches them
+        out. ``seeds`` are changed conftest names, each mapped to itself as its origin (D-13).
+        """
+        found: dict[str, tuple[int, str, str]] = {}
+        parts = [*self.units.values(), self.module]
+        for unit in parts:
+            hits = [(unit.reference(t, t in removed), t) for t in sorted(targets)]
+            hits = sorted((line, target) for line, target in hits if line is not None)
+            if hits:
+                found[unit.name] = (hits[0][0], hits[0][1][1], hits[0][1][1])
+        words = {alias: (target[1], alias) for target in targets for alias in self.exported.get(target, ())}
+        for word, origin in (seeds or {}).items():
+            words.setdefault(word, (origin, word))
+            if word in self.units:
+                found.setdefault(word, (self.units[word].line, origin, word))
+        grew = True
+        while grew:
+            grew = False
+            for name, (_line, origin, _via) in list(found.items()):
+                unit = self.units.get(name)
+                if unit is not None:
+                    words.setdefault(unit.name, (origin, unit.name))
+                    if unit.fixture:
+                        words.setdefault(unit.fixture, (origin, unit.name))
+            for unit in parts:
+                if unit.name in found:
+                    continue
+                hits = sorted((unit.words[word], word) for word in unit.words.keys() & words.keys())
+                if hits:
+                    line, word = hits[0]
+                    found[unit.name] = (line, words[word][0], words[word][1])
+                    grew = True
+        return found
+
+    def kind(self, name: str) -> str:
+        return self.units[name].kind if name in self.units else "module"
+
+    def names_in(self, path: str) -> set[str]:
+        return {name for unit in [*self.units.values(), self.module] for p, name in unit.refs if p == path}
+
+
+def dotted_name(node: ast.AST) -> str | None:
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    return ".".join([node.id, *reversed(parts)])
+
+
+def fixture_kind(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, str]:
+    """``(kind, fixture name)`` of a conftest function: a hook, an autouse fixture, a fixture or a helper."""
+    if node.name.startswith("pytest_"):
+        return "hook", ""
+    for decorator in node.decorator_list:
+        call = decorator if isinstance(decorator, ast.Call) else None
+        name = dotted_name(call.func if call is not None else decorator) or ""
+        if name.endswith("hookimpl"):
+            return "hook", ""
+        if name.split(".")[-1] != "fixture":
+            continue
+        fixture, autouse = node.name, False
+        for keyword in call.keywords if call is not None else []:
+            if keyword.arg == "autouse":
+                autouse = not (isinstance(keyword.value, ast.Constant) and keyword.value.value is False)
+            elif keyword.arg == "name" and isinstance(keyword.value, ast.Constant):
+                fixture = str(keyword.value.value)
+        return ("autouse" if autouse else "fixture"), fixture
+    return "helper", ""
+
+
+def import_time_parts(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+    arguments = node.args
+    every = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]
+    every += [arg for arg in (arguments.vararg, arguments.kwarg) if arg is not None]
+    parts: list[ast.AST] = [*node.decorator_list, *arguments.defaults]
+    parts += [value for value in arguments.kw_defaults if value is not None]
+    parts += [arg.annotation for arg in every if arg.annotation is not None]
+    return parts + ([node.returns] if node.returns is not None else [])
+
+
+def top_level_imports(body: list[ast.stmt]) -> list[ast.Import | ast.ImportFrom]:
+    """The imports a module runs when it loads: outside any function or class, and not under ``TYPE_CHECKING``."""
+    found: list[ast.Import | ast.ImportFrom] = []
+    for node in body:
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            found.append(node)
+        elif isinstance(node, ast.If):
+            found += top_level_imports(node.orelse if is_type_checking(node.test) else node.body + node.orelse)
+        elif isinstance(node, ast.Try | ast.TryStar):
+            for block in (node.body, node.orelse, node.finalbody, *(h.body for h in node.handlers)):
+                found += top_level_imports(block)
+        elif isinstance(node, ast.With | ast.AsyncWith):
+            found += top_level_imports(node.body)
+    return found
+
+
+class ConftestScanner:
+    """Builds a :class:`ConftestGraph` from the root conftest's syntax tree."""
+
+    def __init__(
+        self, module: ast.Module, known: dict[str, str], package: str, session_end: tuple[str, ...] = ()
+    ) -> None:
+        self.known = known
+        self.session_end = set(session_end)
+        self.package = package
+        self.graph = ConftestGraph()
+        self.aliases: dict[str, str] = {}
+        self.roots: set[str] = set()
+        for node in ast.walk(module):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.asname:
+                        self.aliases[alias.asname] = alias.name
+                    else:
+                        self.roots.add(alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom):
+                base = self.import_base(node)
+                for alias in node.names:
+                    if alias.name == "*":
+                        if base in known:
+                            self.unknown(known[base], node.lineno, "a star import")
+                    else:
+                        self.aliases[alias.asname or alias.name] = f"{base}.{alias.name}" if base else alias.name
+        for node in top_level_imports(module.body):
+            for target in imported_modules(node, package, known):
+                self.graph.seeds.add(known[target])
+            if isinstance(node, ast.ImportFrom):
+                base = self.import_base(node)
+                for alias in node.names:
+                    resolved = self.resolve(f"{base}.{alias.name}") if base and alias.name != "*" else None
+                    if resolved is not None and resolved[1] is not None:
+                        self.graph.exported.setdefault(resolved, set()).add(alias.asname or alias.name)
+        for node in module.body:
+            self.statement(node)
+
+    def import_base(self, node: ast.ImportFrom) -> str:
+        if not node.level:
+            return node.module or ""
+        parts = self.package.split(".") if self.package else []
+        keep = len(parts) - (node.level - 1)
+        return ".".join([*parts[: max(keep, 0)], *([node.module] if node.module else [])])
+
+    def unknown(self, path: str, line: int, construct: str) -> None:
+        self.graph.unknown.setdefault(path, (line, construct))
+
+    def resolve(self, dotted: str, absolute: bool = False) -> tuple[str, str | None] | None:
+        """The module path and the name in it that a reference reaches; the name is None for the module itself.
+
+        ``absolute`` is for a dotted string such as a ``patch`` target, which names a module path
+        and never a local alias.
+        """
+        parts = dotted.split(".")
+        if not absolute and parts[0] in self.aliases:
+            parts = [*self.aliases[parts[0]].split("."), *parts[1:]]
+        elif not absolute and parts[0] not in self.roots:
+            return None
+        module = resolve_dotted(".".join(parts), self.known)
+        if module is None:
+            return None
+        depth = len(module.split("."))
+        path = self.known[module]
+        self.graph.used.add(path)
+        return path, parts[depth] if len(parts) > depth else None
+
+    def statement(self, node: ast.stmt) -> None:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            kind, fixture = fixture_kind(node)
+            if kind == "hook" and node.name in self.session_end:
+                kind = "session-end"
+            unit = self.graph.units.setdefault(node.name, Unit(node.name, kind, fixture, node.lineno))
+            self.scan(import_time_parts(node), self.graph.module)
+            every = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
+            for arg in every:
+                unit.words.setdefault(arg.arg, arg.lineno)
+            self.scan(node.body, unit)
+        elif isinstance(node, ast.ClassDef):
+            unit = self.graph.units.setdefault(node.name, Unit(node.name, "helper", line=node.lineno))
+            self.scan([*node.decorator_list, *node.bases, *node.keywords], self.graph.module)
+            for inner in node.body:
+                if isinstance(inner, ast.FunctionDef | ast.AsyncFunctionDef):
+                    self.scan(import_time_parts(inner), self.graph.module)
+                    self.scan(inner.body, unit)
+                else:
+                    self.scan([inner], self.graph.module)
+        elif not isinstance(node, ast.Import | ast.ImportFrom):
+            self.scan([node], self.graph.module)
+
+    def scan(self, roots: list[ast.AST], unit: Unit) -> None:
+        nodes = [inner for root in roots for inner in ast.walk(root)]
+        allowed: set[int] = set()
+        replaced: set[int] = set()
+        for node in nodes:
+            if isinstance(node, ast.Attribute):
+                allowed.add(id(node.value))
+            elif isinstance(node, ast.Call) and self.attribute_call(node) and node.args:
+                allowed.add(id(node.args[0]))
+            if isinstance(node, ast.Call) and node.args and self.replaces_only(node):
+                replaced.add(id(node.args[0]))
+        for node in nodes:
+            line = getattr(node, "lineno", 0)
+            if isinstance(node, ast.Call):
+                self.call(node, line, unit)
+            elif isinstance(node, ast.Attribute | ast.Name) and isinstance(node.ctx, ast.Load):
+                if isinstance(node, ast.Name):
+                    unit.words.setdefault(node.id, line)
+                dotted = dotted_name(node)
+                resolved = self.resolve(dotted) if dotted is not None else None
+                if resolved is None:
+                    continue
+                path, name = resolved
+                if name == "__dict__":
+                    self.unknown(path, line, "the module object passed on whole")
+                elif name is not None:
+                    unit.refs.setdefault((path, name), line)
+                elif id(node) not in allowed:
+                    self.unknown(path, line, "the module object passed on whole")
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if node.value.isidentifier():
+                    unit.words.setdefault(node.value, line)
+                elif DOTTED.match(node.value):
+                    resolved = self.resolve(node.value, absolute=True)
+                    if resolved is not None and resolved[1] is not None:
+                        sink = unit.replaces if id(node) in replaced else unit.refs
+                        sink.setdefault((resolved[0], resolved[1]), line)
+
+    @staticmethod
+    def replaces_only(node: ast.Call) -> bool:
+        """A ``patch``, ``setattr``, ``delattr`` or ``patch.object`` call that swaps its target out without reading it."""
+        func = node.func
+        name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+        swaps = name in REPLACE_CALLS or (name == "object" and isinstance(func, ast.Attribute))
+        return swaps and not any(keyword.arg in READS_ORIGINAL for keyword in node.keywords)
+
+    @staticmethod
+    def attribute_call(node: ast.Call) -> bool:
+        func = node.func
+        if isinstance(func, ast.Name):
+            return func.id in ATTRIBUTE_BUILTINS
+        return isinstance(func, ast.Attribute) and func.attr in ATTRIBUTE_METHODS
+
+    def call(self, node: ast.Call, line: int, unit: Unit) -> None:
+        func = node.func
+        name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+        constant = bool(node.args) and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)
+        if isinstance(func, ast.Name) and name in DYNAMIC_BUILTINS:
+            self.unknown("*", line, f"{name}()")
+        elif name == "import_module":
+            module = resolve_dotted(str(node.args[0].value), self.known) if constant else None
+            self.unknown(self.known[module] if module else "*", line, "a dynamic import")
+        elif name == "getfixturevalue" and not constant:
+            self.unknown("*", line, "a computed fixture name")
+        elif self.attribute_call(node) and node.args:
+            dotted = dotted_name(node.args[0])
+            resolved = self.resolve(dotted) if dotted is not None else None
+            if resolved is None or resolved[1] is not None:
+                return
+            if len(node.args) > 1 and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str):
+                sink = unit.replaces if self.replaces_only(node) else unit.refs
+                sink.setdefault((resolved[0], node.args[1].value), line)
+            else:
+                self.unknown(resolved[0], line, "a computed attribute name")
 
 
 class Planner:
@@ -825,7 +1319,9 @@ class Planner:
         self._base_index: Index | None = None
         self.failures: list[dict[str, str]] = []
         self._statements: dict[tuple[str, str], list[Statement] | None] = {}
-        self._conftest_uses: dict[str, dict[str, int]] | None = None
+        self._conftest_graph: ConftestGraph | None = None
+        self._conftest_imports: set[str] | None = None
+        self._external_imports: dict[str, list[Site]] | None = None
         self._hub_references: dict[str, dict[str, Site]] = {}
         self._moved: dict[str, set[str]] = {}
         self._annotation_profiles: dict[str, tuple[set[str], set[str]]] = {}
@@ -1185,7 +1681,7 @@ class Planner:
 
     def hub_import_reasons(self, index: Index, path: str, hub: str, module_path: str, link: list[str]) -> list[Reason]:
         """The nearest-importer climb reaching a hub continues as the hub's names bound from the module."""
-        hub_module = parse(index.tree.text(hub) or "")
+        hub_module = index.tree.module(hub)
         if hub_module is None:
             return []
         among = self.importer_tests(hub)
@@ -1193,9 +1689,7 @@ class Planner:
         chain = " <- ".join(link)
         found: list[Reason] = []
         for node in hub_module.body:
-            for inner in ast.walk(node):
-                if not isinstance(inner, ast.Import | ast.ImportFrom):
-                    continue
+            for inner in import_nodes(node):
                 if not names & set(imported_modules(inner, index.package_of(hub), index.known)):
                     continue
                 detail = f"{chain} (line {inner.lineno})"
@@ -1211,65 +1705,437 @@ class Planner:
                         found += self.definition_reasons(hub, stmt, f"{detail}, inside {stmt.label}", among, True)
         return [Reason("nearest-importer", path, r.evidence, r.detail, r.test) for r in found]
 
-    def conftest_uses(self) -> dict[str, dict[str, int]]:
-        """Module path -> the names the root conftest imports or patches from it -> the conftest line."""
-        if self._conftest_uses is not None:
-            return self._conftest_uses
-        uses: dict[str, dict[str, int]] = {}
+    def external_imports(self) -> dict[str, list[Site]]:
+        """Each dotted module a repository Python file imports, at any scope, with the importing file and line."""
+        if self._external_imports is None:
+            found: dict[str, list[Site]] = {}
+            paths = [p for p in self.head.tree.paths if module_names(p, self.config.import_roots)]
+            self.head.tree.load(paths)
+            for path in paths:
+                module = parse(self.head.tree.text(path) or "")
+                for node in ast.walk(module) if module is not None else []:
+                    if isinstance(node, ast.Import):
+                        for alias in node.names:
+                            found.setdefault(alias.name, []).append((path, node.lineno))
+                    elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                        found.setdefault(node.module, []).append((path, node.lineno))
+                        for alias in node.names:
+                            found.setdefault(f"{node.module}.{alias.name}", []).append((path, node.lineno))
+            self._external_imports = found
+        return self._external_imports
+
+    def importers_of(self, modules: tuple[str, ...]) -> list[tuple[str, Site]]:
+        """The files importing one of ``modules`` or a submodule of one, with the module each imports."""
+        found = []
+        for name, sites in sorted(self.external_imports().items()):
+            module = next((m for m in modules if name == m or name.startswith(m + ".")), None)
+            if module is not None:
+                found += [(module, site) for site in sites]
+        return found
+
+    def external_hub_reasons(self, hub: str, modules: tuple[str, ...], detail: str) -> list[Reason]:
+        """D-14: in a symbol hub, the names its imports of ``modules`` bind, or the definitions importing them."""
+        hub_module = parse(self.head.tree.text(hub) or "")
+        if hub_module is None:
+            return self.every_importer(hub, self.importer_tests(hub), detail)
+        among = self.importer_tests(hub)
+        found: list[Reason] = []
+        for node in hub_module.body:
+            for inner in ast.walk(node):
+                if not isinstance(inner, ast.Import | ast.ImportFrom) or getattr(inner, "level", 0):
+                    continue
+                if isinstance(inner, ast.Import):
+                    names = [a.name for a in inner.names]
+                else:
+                    names = [inner.module or "", *(f"{inner.module}.{a.name}" for a in inner.names)]
+                if not any(n == m or n.startswith(m + ".") for n in names for m in modules):
+                    continue
+                note = f"{detail} (line {inner.lineno})"
+                stmt = next(
+                    (s for s in self.module_statements(self.head.tree, hub) or [] if s.start <= node.lineno <= s.end),
+                    None,
+                )
+                if inner is node:
+                    for name in bound_names(inner):
+                        found += self.bound_name_reasons(hub, name, f"{note}, name {name}", among)
+                elif stmt is not None and stmt.kind == "def":
+                    found += self.definition_reasons(hub, stmt, f"{note}, inside {stmt.label}", among, True)
+                else:
+                    found += self.every_importer(hub, among, f"{note}, at module level")
+        return found
+
+    def lock_change(self, path: str) -> tuple[Reason | None, list[Reason]]:
+        """D-14: the tests reaching each package a modified uv.lock changes, or why the change reaches every test."""
+        sides = []
+        for tree in (self.base_tree, self.head.tree):
+            try:
+                sides.append(tomllib.loads((tree.text(path) if tree is not None else None) or ""))
+            except tomllib.TOMLDecodeError as exc:
+                self.fail_unknown(path, f"{path}: unknown impact: it does not parse on one side ({exc}).")
+                return None, []
+        before, after = sides
+        for key in sorted((before.keys() | after.keys()) - {"package", "revision"}):
+            if before.get(key) != after.get(key):
+                detail = f"{path} {key} changed, which changes how every package resolves"
+                return Reason("global-impact", path, path, detail), []
+        entries = [{p.get("name"): p for p in side.get("package", []) if isinstance(p, dict)} for side in sides]
+        changed = sorted(n for n in entries[0].keys() | entries[1].keys() if entries[0].get(n) != entries[1].get(n))
+        if not changed:
+            return None, [Reason("lock-unchanged", path, path, "no [[package]] entry changed")]
+        project = {
+            name
+            for side in entries
+            for name, entry in side.items()
+            if isinstance(entry.get("source"), dict) and ({"editable", "virtual"} & entry["source"].keys())
+        }
+        deps: dict[str, set[str]] = {}
+        for side in entries:
+            for name, entry in side.items():
+                for dep in entry.get("dependencies", []):
+                    if isinstance(dep, dict) and isinstance(dep.get("name"), str):
+                        deps.setdefault(name, set()).add(dep["name"])
+        runner = set(self.config.runner)
+        frontier = sorted(runner)
+        while frontier:
+            for dep in deps.get(frontier.pop(), ()):
+                if dep not in runner:
+                    runner.add(dep)
+                    frontier.append(dep)
+        dependents: dict[str, set[str]] = {}
+        for name, children in deps.items():
+            for child in children:
+                dependents.setdefault(child, set()).add(name)
+        found: list[Reason] = []
+        if project & set(changed):
+            note = "the project's own entry; pyproject.toml's own rules plan its change"
+            found.append(Reason("lock-project", path, path, note))
+        plugins = {p for p in self.head.tree.paths if "/" not in p and glob_match(p, "pytest_*.py")}
+        for name in [n for n in changed if n not in project]:
+            versions = [entries[i].get(name, {}).get("version", "absent") for i in (0, 1)]
+            change = f"{name} {versions[0]} -> {versions[1]}"
+            if name in runner:
+                detail = f"{change}: in the test runner's closure ({', '.join(self.config.runner)})"
+                return Reason("global-impact", path, path, detail), []
+            chain = {name: name}
+            frontier = [name]
+            while frontier:
+                current = frontier.pop()
+                for parent in sorted(dependents.get(current, ())):
+                    if parent not in chain and parent not in project:
+                        chain[parent] = f"{chain[current]} <- {parent}"
+                        frontier.append(parent)
+            reached = False
+            for package, link in sorted(chain.items()):
+                via = f"{change}" + (f" <- {link.split(' <- ', 1)[1]}" if " <- " in link else "")
+                row = self.config.lock_packages.get(package)
+                if row is not None:
+                    reached = True
+                    tests = [test for test in self.head.test_files if first_match(test, row.tests)]
+                    if not tests:
+                        self.fail_unknown(
+                            path,
+                            f"{path}: the [[lock_packages]] row for {package} in {self.config.path} names tests "
+                            f"({', '.join(row.tests)}) that match no test file. Fix the row's tests.",
+                        )
+                    evidence = f"{self.config.path} [[lock_packages]] {package}"
+                    found += [Reason("lock-package", path, evidence, f"{via}; {row.reason}", test) for test in tests]
+                modules = self.config.import_names.get(package) or (package.lower().replace("-", "_"),)
+                for module, (importer, line) in self.importers_of(modules):
+                    reached = True
+                    detail = f"{via}; {importer}:{line} imports {module}"
+                    if importer == self.config.conftest or importer in plugins:
+                        return Reason("global-impact", path, f"{importer}:{line}", detail), []
+                    found += self.package_reasons(path, importer, line, modules, detail)
+            if not reached:
+                self.fail_unknown(
+                    path,
+                    f"{path}: unknown impact: {change}, and no file imports it or a package depending on it. "
+                    f"Declare the modules it provides in {self.config.path} under [[import_names]], or the tests "
+                    "that run it under [[lock_packages]].",
+                )
+        return None, found
+
+    def package_reasons(
+        self, lock: str, importer: str, line: int, modules: tuple[str, ...], detail: str
+    ) -> list[Reason]:
+        """What a change to ``importer`` selects, as ``locked-package`` reasons for the lock file."""
+        if self.head.is_test(importer):
+            return [Reason("locked-package", lock, f"{importer}:{line}", detail, importer)]
+        if importer in self.config.symbol_hubs:
+            found = self.external_hub_reasons(importer, modules, detail)
+        else:
+            found = self.reasons(importer, "M")
+        return [Reason("locked-package", lock, r.evidence, f"{detail}; {r.rule}: {r.detail}", r.test) for r in found]
+
+    def pyproject_change(self, path: str) -> tuple[Reason | None, list[Reason]]:
+        """D-14: plan a modified pyproject.toml from the tables its diff changes."""
+        sides = []
+        for tree in (self.base_tree, self.head.tree):
+            try:
+                sides.append(tomllib.loads((tree.text(path) if tree is not None else None) or ""))
+            except tomllib.TOMLDecodeError as exc:
+                self.fail_unknown(path, f"{path}: unknown impact: it does not parse on one side ({exc}).")
+                return None, []
+
+        def leaves(table: dict, prefix: str = "") -> dict[str, object]:
+            found: dict[str, object] = {}
+            for key, value in table.items():
+                if isinstance(value, dict):
+                    found.update(leaves(value, f"{prefix}{key}."))
+                else:
+                    found[f"{prefix}{key}"] = value
+            return found
+
+        before, after = (leaves(side) for side in sides)
+        rows = [(table, row.effect, row.reason) for row in self.config.pyproject_tables for table in row.tables]
+        rows += [
+            (table, "readers", "a lint table the lint job covers")
+            for table in self.config.lint_only_tables.get(path, ())
+        ]
+        found: list[Reason] = []
+        for key in sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k)):
+            match = max(
+                (row for row in rows if key == row[0] or key.startswith(row[0] + ".")),
+                key=lambda row: len(row[0]),
+                default=None,
+            )
+            if match is None:
+                self.fail_unknown(
+                    path,
+                    f"{path}: unknown impact: {key} changed and no [[pyproject_tables]] row in {self.config.path} "
+                    "covers it. Declare its table, with the effect a change to it has.",
+                )
+                return None, []
+            table, effect, reason = match
+            if effect == "global":
+                return Reason("global-impact", path, path, f"{table} changed ({key}): {reason}"), []
+            found.append(Reason("pyproject-table", path, path, f"{table} changed ({key}): {reason}"))
+            if effect == "markers":
+                names = set()
+                for entry in set(map(str, before.get(key) or [])) ^ set(map(str, after.get(key) or [])):
+                    names.add(entry.split(":", 1)[0].split("(", 1)[0].strip())
+                for name in sorted(names):
+                    for test, line in sorted(self.head.words().get(name, {}).items()):
+                        detail = f"marker {name} changed in {table}"
+                        found.append(Reason("pyproject-marker", path, f"{test}:{line}", detail, test))
+        return None, found
+
+    def conftest_graph(self) -> ConftestGraph | None:
         conftest = self.config.conftest
-        module = parse(self.head.tree.text(conftest) or "") if conftest else None
-        known = self.head.known
-        aliases: dict[str, str] = {}
+        if self._conftest_graph is None and conftest:
+            module = parse(self.head.tree.text(conftest) or "")
+            if module is not None:
+                package = self.head.package_of(conftest)
+                scanner = ConftestScanner(module, self.head.known, package, self.config.session_end_hooks)
+                self._conftest_graph = scanner.graph
+        return self._conftest_graph
 
-        def record(dotted: str, line: int) -> None:
-            parts = dotted.split(".")
-            if parts[0] in aliases:
-                parts = [*aliases[parts[0]].split("."), *parts[1:]]
-            target = resolve_dotted(".".join(parts), known)
-            if target is not None and len(parts) > len(target.split(".")):
-                uses.setdefault(known[target], {}).setdefault(parts[len(target.split("."))], line)
+    def conftest_imports(self, graph: ConftestGraph) -> set[str]:
+        """Every module loading the root conftest imports: its own top-level imports, theirs, and their packages."""
+        if self._conftest_imports is None:
+            seen: set[str] = set()
+            frontier = sorted(graph.seeds)
+            while frontier:
+                path = frontier.pop()
+                if path in seen:
+                    continue
+                seen.add(path)
+                for name in self.own_names(self.head, path):
+                    parts = name.split(".")
+                    frontier += [
+                        self.head.known[p]
+                        for p in (".".join(parts[:end]) for end in range(1, len(parts)))
+                        if p in self.head.known
+                    ]
+                module = parse(self.head.tree.text(path) or "")
+                for node in top_level_imports(module.body) if module is not None else []:
+                    for target in imported_modules(node, self.head.package_of(path), self.head.known):
+                        frontier.append(self.head.known[target])
+            self._conftest_imports = seen
+        return self._conftest_imports
 
-        for node in ast.walk(module) if module is not None else []:
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.asname and alias.name in known:
-                        aliases[alias.asname] = alias.name
-            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                for alias in node.names:
-                    sub = f"{node.module}.{alias.name}"
-                    if sub in known:
-                        aliases[alias.asname or alias.name] = sub
-                    elif node.module in known:
-                        uses.setdefault(known[node.module], {}).setdefault(alias.name, node.lineno)
-        for node in ast.walk(module) if module is not None else []:
-            if isinstance(node, ast.Attribute):
-                chain = []
-                current: ast.expr = node
-                while isinstance(current, ast.Attribute):
-                    chain.append(current.attr)
-                    current = current.value
-                if isinstance(current, ast.Name):
-                    record(".".join([current.id, *reversed(chain)]), node.lineno)
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and DOTTED.match(node.value):
-                record(node.value, node.lineno)
-        self._conftest_uses = uses
-        return uses
+    def fail_unknown(self, path: str, message: str) -> None:
+        self.failures.append({"path": path, "message": message})
 
-    def conftest_trigger(self, path: str, status: str) -> Reason | None:
-        """D-4: a change to a name the root conftest imports or patches is a full trigger."""
-        used = self.conftest_uses().get(path) if status == "M" else None
-        if not used:
-            return None
-        for stmt, low, high in self.changed_statements(path) or []:
-            for name in stmt.names:
-                if name in used:
-                    return Reason(
-                        "full-trigger",
-                        path,
-                        f"{self.config.conftest}:{used[name]}",
-                        f"{self.config.conftest} uses {name}, changed ({span(low, high)})",
-                    )
+    def conftest_reach(self, path: str, status: str) -> tuple[Reason | None, list[Reason]]:
+        """D-12: the tests reaching a change through the root conftest, or a global-impact reason when every test does."""
+        graph = self.conftest_graph() if status == "M" else None
+        if graph is None:
+            return None, []
+        loaded = path in self.conftest_imports(graph)
+        if not loaded and path not in graph.used:
+            return None, []
+        conftest = self.config.conftest
+        changed = self.changed_statements(path)
+        if changed is None:
+            self.fail_unknown(path, f"{path}: unknown impact: it does not parse on one side, and {conftest} uses it.")
+            return None, []
+        names: dict[str, str] = {}
+        for stmt, low, high in changed:
+            if stmt.kind == "other" and loaded:
+                detail = f"module-level statement changed at line {stmt.start}, which runs when {conftest} loads"
+                return Reason("global-impact", path, f"{path}:{stmt.start}", detail), []
+            bound = list(stmt.names)
+            if stmt.kind == "import":
+                bound = [name for name in bound if name in self.moved_bindings(path)]
+            elif stmt.kind == "other":
+                bound = sorted(graph.names_in(path))
+            for name in bound:
+                names.setdefault(name, span(low, high))
+        bound = self.head_bound(path)
+        targets = {(path, name) for name in names}
+        found = graph.reach(targets, frozenset((p, n) for p, n in targets if n not in bound))
+        everyone = self.reaches_everyone(path, graph, found, names)
+        if everyone is not None:
+            return everyone, []
+        unknown = graph.unknown.get(path) or graph.unknown.get("*")
+        if unknown is not None and names:
+            line, construct = unknown
+            self.fail_unknown(
+                path,
+                f"{path}: unknown impact: {conftest}:{line} reaches this module through {construct}, which the "
+                "planner cannot follow. Name the attribute in the conftest, or keep the change out of what it reaches.",
+            )
+            return None, []
+        return None, self.reach_reasons(path, graph, found, names)
+
+    def reaches_everyone(
+        self, path: str, graph: ConftestGraph, found: dict[str, tuple[int, str, str]], names: dict[str, str]
+    ) -> Reason | None:
+        """A global-impact reason when a hook, an autouse fixture or import-time code is in the reach."""
+        conftest = self.config.conftest
+        for unit, (line, origin, _via) in sorted(found.items(), key=lambda item: item[1][0]):
+            kind = graph.kind(unit)
+            if kind in ("hook", "autouse", "module"):
+                what = "import-time code" if kind == "module" else f"{unit}, {UNIT_KINDS[kind]},"
+                detail = f"{conftest} {what} reaches {origin}, changed ({names[origin]})"
+                return Reason("global-impact", path, f"{conftest}:{line}", detail)
         return None
+
+    def conftest_edit(self, path: str) -> tuple[Reason | None, list[Reason]]:
+        """D-13: plan a modified root conftest from the top-level statements its diff touches."""
+        graph = self.conftest_graph()
+        base = parse(self.base_tree.text(path) or "") if self.base_tree is not None else None
+        changed = self.changed_statements(path)
+        if graph is None or base is None or changed is None:
+            self.fail_unknown(path, f"{path}: unknown impact: the root conftest does not parse on one side.")
+            return None, []
+        before = ConftestScanner(base, self.head.known, self.head.package_of(path), self.config.session_end_hooks).graph
+        head = parse(self.head.tree.text(path) or "")
+        sides = [module.body for module in (base, head) if module is not None]
+        names: dict[str, str] = {}
+        for stmt, low, high in changed:
+            where = span(low, high)
+            if stmt.kind == "doc":
+                continue
+            if stmt.kind == "bind" and not any(
+                isinstance(inner, ast.Call | ast.Await | ast.Yield | ast.YieldFrom)
+                for body in sides
+                for node in body
+                if node.lineno == stmt.start
+                for inner in ast.walk(node)
+            ):
+                for name in stmt.names:
+                    names.setdefault(name, where)
+                continue
+            if stmt.kind != "def":
+                what = "an import" if stmt.kind == "import" else "a statement that runs"
+                detail = f"{path} import-time code changed ({where}): {what} when the conftest loads, for every test"
+                return Reason("global-impact", path, f"{path}:{low}", detail), []
+            name = stmt.names[0]
+            for unit in (graph.units.get(name), before.units.get(name)):
+                if unit is not None and unit.kind in ("hook", "autouse"):
+                    detail = f"{path} {name}, {UNIT_KINDS[unit.kind]}, changed ({where})"
+                    return Reason("global-impact", path, f"{path}:{low}", detail), []
+            names.setdefault(name, where)
+            for unit in (graph.units.get(name), before.units.get(name)):
+                if unit is not None and unit.fixture and unit.fixture != name:
+                    names.setdefault(unit.fixture, where)
+        if not names:
+            return None, []
+        found = graph.reach(set(), seeds={name: name for name in names})
+        everyone = self.reaches_everyone(path, graph, found, names)
+        if everyone is not None:
+            return everyone, []
+        if "*" in graph.unknown:
+            line, construct = graph.unknown["*"]
+            self.fail_unknown(
+                path,
+                f"{path}: unknown impact: {path}:{line} uses {construct}, so what reaches this change cannot be "
+                "followed.",
+            )
+            return None, []
+        extra = {name: (name, name) for name in names}
+        return None, self.reach_reasons(path, graph, found, names, "conftest-edit", extra)
+
+    def conftest_file_reasons(self, path: str) -> list[Reason]:
+        """The root conftest's own path-literal, scanner and map rows; the import rule does not apply (D-13)."""
+        found = self.literal_reasons(self.head, path)
+        found += self.table_reasons(path, self.config.scanners, "scanner", self.head)
+        return found + self.table_reasons(path, self.config.maps, "map", self.head)
+
+    def reach_reasons(
+        self,
+        path: str,
+        graph: ConftestGraph,
+        found: dict[str, tuple[int, str, str]],
+        names: dict[str, str],
+        rule: str = "conftest-reach",
+        extra: dict[str, tuple[str, str]] | None = None,
+    ) -> list[Reason]:
+        """The test files naming a conftest fixture or helper that reaches the change, directly or through a test helper."""
+        conftest = self.config.conftest
+        words: dict[str, tuple[str, str]] = dict(extra or {})
+        for name, (_line, origin, _via) in sorted(found.items()):
+            unit = graph.units.get(name)
+            if unit is None:
+                continue
+            for word in sorted({unit.name, unit.fixture} - {""}):
+                words.setdefault(word, (unit.name, origin))
+        for (target, name), aliases in sorted(graph.exported.items()):
+            if target == path and name in names:
+                for alias in sorted(aliases):
+                    words.setdefault(alias, (alias, name))
+        if not words:
+            return []
+        for other in self.head.tree.paths:
+            if PurePosixPath(other).name == "conftest.py" and other != conftest:
+                hits = sorted(set(IDENTIFIER.findall(self.head.tree.text(other) or "")) & words.keys())
+                if hits:
+                    self.fail_unknown(
+                        path,
+                        f"{path}: unknown impact: {other} names {hits[0]}, which reaches this change through "
+                        f"{conftest}, and the planner follows only the root conftest.",
+                    )
+                    return []
+        found_reasons: list[Reason] = []
+        index = self.head.words()
+        for word, (unit, origin) in sorted(words.items()):
+            reaches = f"{conftest} {unit} changed" if unit == origin else f"{conftest} {unit} reaches {origin}, changed"
+            detail = f"{reaches} ({names[origin]}); the test names {word}"
+            for test, line in sorted(index.get(word, {}).items()):
+                found_reasons.append(Reason(rule, path, f"{test}:{line}", detail, test))
+        helpers = {
+            helper
+            for helper in self.head.helpers
+            if set(IDENTIFIER.findall(self.head.tree.text(helper) or "")) & words.keys()
+        }
+        frontier = sorted(helpers)
+        while frontier:
+            helper = frontier.pop()
+            for name in self.own_names(self.head, helper):
+                for importer, _site in self.head.helper_edges.get(name, []):
+                    if importer not in helpers:
+                        helpers.add(importer)
+                        frontier.append(importer)
+        origins = ", ".join(sorted({origin for _unit, origin in words.values()}))
+        for helper in sorted(helpers):
+            detail = f"{conftest} reaches {origins}, changed; through the test helper {helper}"
+            for name in self.own_names(self.head, helper):
+                for site in self.head.imports.get(name, []):
+                    evidence, _ = self.site(self.head, site)
+                    found_reasons.append(Reason(rule, path, evidence, detail, site[0]))
+        return found_reasons
 
     def literal_reasons(self, index: Index, path: str, convention: bool = True) -> list[Reason]:
         found = []
@@ -1308,10 +2174,10 @@ class Planner:
             evidence = f"{self.config.path} [[{table}]] {row.name}: {pattern}"
             for test in self.head.test_files:
                 if first_match(test, row.tests):
-                    found.append(Reason(rule, path, evidence, row.reason, test))
+                    found.append(Reason(rule, path, evidence, row.reason, test, row.platforms))
         return found
 
-    def full_trigger(self, path: str, status: str, as_if_changed: bool) -> Reason | None:
+    def full_trigger(self, path: str, status: str, as_if_changed: bool) -> tuple[Row | None, Reason] | None:
         for row in self.config.full_triggers:
             pattern = first_match(path, row.paths)
             if pattern is None:
@@ -1320,8 +2186,26 @@ class Planner:
             tables = self.config.lint_only_tables.get(path)
             if tables and status == "M" and self.only_tables_changed(path, tables, as_if_changed):
                 return None
-            return Reason("full-trigger", path, evidence, row.reason)
+            return row, Reason("global-impact", path, evidence, row.reason)
         return None
+
+    def bounded_reasons(self, row: Row, trigger: Reason) -> list[Reason]:
+        found = [
+            Reason("bounded-trigger", trigger.changed_path, trigger.evidence, row.reason, test, row.platforms)
+            for test in self.head.test_files
+            if first_match(test, row.tests)
+        ]
+        if not found:
+            self.failures.append(
+                {
+                    "path": trigger.changed_path,
+                    "message": (
+                        f"{trigger.changed_path}: [[full_triggers]] row {row.name} in {self.config.path} names "
+                        f"tests ({', '.join(row.tests)}) that match no test file. Fix the row's tests."
+                    ),
+                }
+            )
+        return found
 
     def only_tables_changed(self, path: str, tables: tuple[str, ...], as_if_changed: bool) -> bool:
         if as_if_changed or self.base_tree is None:
@@ -1368,11 +2252,295 @@ def unmapped_message(path: str, config: str) -> str:
     )
 
 
-def shard_plan(config: Config, count: int, full: bool) -> dict[str, dict]:
+def global_impact_message(path: str, detail: str) -> str:
+    return (
+        f"{path}: this change reaches every test ({detail}). A pull request or merge-queue candidate never "
+        "runs the whole suite, and no run of it is accepted as proof, so this plan cannot pass. Split the "
+        "change so this path goes in a pull request of its own, or bound it: move the change out of what "
+        "reaches every test."
+    )
+
+
+class ApiError(Exception):
+    """A GitHub REST API read failed; ``code`` is the HTTP status, or None when no answer came."""
+
+    def __init__(self, code: int | None, detail: str) -> None:
+        super().__init__(detail)
+        self.code = code
+
+
+def api_json(api: str, token: str, path: str) -> object:
+    request = urllib.request.Request(
+        f"{api.rstrip('/')}{path}",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as exc:
+        raise ApiError(exc.code, str(exc.code)) from None
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise ApiError(None, type(exc).__name__) from None
+
+
+MERGE_QUEUE_REF = "mergify/merge-queue/"
+METADATA_SUMMARY = "<summary>Metadata for CI tooling, read by <code>mergify ci</code></summary>"
+COMMIT_ID = re.compile(r"^[0-9a-f]{40}$")
+YAML_KEY = re.compile(r"^([A-Za-z_][\w-]*):(?: (.*))?$")
+YAML_PLAIN = re.compile(r"^[A-Za-z0-9_./+-][^#:]*$")
+
+
+MERGIFY_LOGIN = "mergify[bot]"
+
+
+class CandidateError(Exception):
+    """The draft metadata or a queued pull request could not be read, so there are no diagnostics."""
+
+
+def yaml_scalar(text: str, number: int) -> object:
+    text = text.strip()
+    if text == "[]":
+        return []
+    if text == "{}":
+        return {}
+    if text in {"true", "false"}:
+        return text == "true"
+    if text in {"null", "~"}:
+        return None
+    if re.fullmatch(r"-?\d+", text):
+        return int(text)
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"" and "\\" not in text and text[0] not in text[1:-1]:
+        return text[1:-1]
+    if YAML_PLAIN.match(text) and not text.endswith(" "):
+        return text
+    raise CandidateError(f"the yaml metadata block does not parse: line {number}: {text!r} is not a plain value")
+
+
+def yaml_block(lines: list[tuple[int, int, str]], i: int, indent: int) -> tuple[object, int]:
+    """Parse the block mappings, block sequences and plain values Mergify's metadata block uses, nothing more."""
+    if lines[i][2].startswith("-"):
+        items: list[object] = []
+        while i < len(lines) and lines[i][1] == indent and lines[i][2].startswith("-"):
+            number, _, text = lines[i]
+            rest = text[1:]
+            if rest and not rest.startswith(" "):
+                raise CandidateError(f"the yaml metadata block does not parse: line {number}: {text!r}")
+            content = rest.lstrip()
+            if not content:
+                raise CandidateError(f"the yaml metadata block does not parse: line {number}: an empty item")
+            if YAML_KEY.match(content):
+                lines[i] = (number, indent + len(text) - len(content), content)
+                value, i = yaml_block(lines, i, lines[i][1])
+            else:
+                value, i = yaml_scalar(content, number), i + 1
+            items.append(value)
+        return items, i
+    mapping: dict[str, object] = {}
+    while i < len(lines) and lines[i][1] == indent and not lines[i][2].startswith("-"):
+        number, _, text = lines[i]
+        match = YAML_KEY.match(text)
+        if match is None or match.group(1) in mapping:
+            raise CandidateError(f"the yaml metadata block does not parse: line {number}: {text!r}")
+        i += 1
+        if match.group(2) is not None and match.group(2).strip():
+            value: object = yaml_scalar(match.group(2), number)
+        elif i < len(lines) and (lines[i][1] > indent or (lines[i][1] == indent and lines[i][2].startswith("-"))):
+            value, i = yaml_block(lines, i, lines[i][1])
+        else:
+            value = None
+        mapping[match.group(1)] = value
+    return mapping, i
+
+
+def parse_metadata(body: object) -> dict:
+    """Read the fenced yaml block of the draft's "Metadata for CI tooling" section; no prose is read."""
+    if not isinstance(body, str) or not body:
+        raise CandidateError("the draft pull request has no body")
+    body = body.replace("\r\n", "\n")
+    start = body.find(METADATA_SUMMARY)
+    end = body.find("</details>", start)
+    if start < 0 or end < 0:
+        raise CandidateError("the draft body has no <details> section 'Metadata for CI tooling, read by mergify ci'")
+    fence = re.search(r"^```yaml\n(.*?)^```$", body[start:end], re.DOTALL | re.MULTILINE)
+    if fence is None:
+        raise CandidateError("the draft body's metadata section has no fenced yaml block")
+    lines = []
+    for number, raw in enumerate(fence.group(1).split("\n"), 1):
+        text = raw.rstrip()
+        if not text.strip() or (raw == text and text in {"---", "..."}):
+            continue
+        if "\t" in raw[: len(raw) - len(raw.lstrip())]:
+            raise CandidateError(f"the yaml metadata block does not parse: line {number}: a tab indent")
+        lines.append((number, len(text) - len(text.lstrip(" ")), text.lstrip(" ")))
+    if not lines or lines[0][1] != 0:
+        raise CandidateError("the yaml metadata block does not parse: it is empty or indented")
+    data, i = yaml_block(lines, 0, 0)
+    if i != len(lines):
+        raise CandidateError(f"the yaml metadata block does not parse: line {lines[i][0]}: {lines[i][2]!r}")
+    if not isinstance(data, dict):
+        raise CandidateError("the yaml metadata block is not a mapping")
+    batch = data.get("pull_requests")
+    if not isinstance(batch, list) or not batch:
+        raise CandidateError("the yaml metadata block's pull_requests is missing or empty")
+    numbers = []
+    for item in batch:
+        value = item.get("number") if isinstance(item, dict) else None
+        if type(value) is not int or value <= 0:
+            raise CandidateError(f"a pull_requests entry of the yaml metadata block has no integer number: {item!r}")
+        numbers.append(value)
+    for key in ("queue_base_sha", "checking_base_sha"):
+        if not isinstance(data.get(key), str) or not COMMIT_ID.match(data[key]):
+            raise CandidateError(f"the yaml metadata block's {key} is not a 40-character commit id")
+    return {
+        "pull_requests": numbers,
+        "queue_base_sha": data["queue_base_sha"],
+        "checking_base_sha": data["checking_base_sha"],
+    }
+
+
+def is_candidate(event: str, head_ref: str) -> bool:
+    return event == "pull_request" and head_ref.startswith(MERGE_QUEUE_REF)
+
+
+def has_commit(repo: Path, sha: str) -> bool:
+    result = subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "-e", f"{sha}^{{commit}}"], capture_output=True, check=False
+    )
+    return result.returncode == 0
+
+
+def ensure_commits(repo: Path, shas: list[str], timeout: float) -> None:
+    """Fetch the commits a candidate needs, and its full history when the checkout is shallow, within ``timeout`` seconds."""
+    missing = [sha for sha in dict.fromkeys(shas) if not has_commit(repo, sha)]
+    shallow = git(repo, "rev-parse", "--is-shallow-repository").strip() == b"true"
+    if missing or shallow:
+        unshallow = ["--unshallow"] if shallow else []
+        command = ["git", "-C", str(repo), "fetch", "--no-tags", "--quiet", *unshallow, "origin", *missing]
+        if sys.platform == "win32":
+            flags = subprocess.CREATE_NEW_PROCESS_GROUP
+            proc = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
+        else:
+            proc = subprocess.Popen(
+                command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
+            )
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            stop_group(proc)
+            raise CandidateError(
+                f"fetching {', '.join(missing) or 'the full history'} took over {timeout:g} s"
+            ) from None
+    absent = [sha for sha in missing if not has_commit(repo, sha)]
+    if absent:
+        raise CandidateError(f"commit {', '.join(absent)} is not in the repository and could not be fetched")
+
+
+def pull_request(api: str, token: str, github_repo: str, number: int) -> dict:
+    try:
+        data = api_json(api, token, f"/repos/{github_repo}/pulls/{number}")
+    except ApiError as exc:
+        if exc.code is not None:
+            raise CandidateError(f"the GitHub API answered {exc.code} for pull request #{number}") from None
+        raise CandidateError(f"pull request #{number} could not be read: {exc}") from None
+    if not isinstance(data, dict):
+        raise CandidateError(f"the GitHub API returned no record for pull request #{number}")
+    return data
+
+
+def refusals(plan: dict) -> set[str]:
+    return {item["changed_path"] for item in plan["global_impact"]} | {item["path"] for item in plan["unmapped"]}
+
+
+def ahead_refusals(repo: Path, config: Config, meta: dict) -> set[str] | None:
+    """The paths that refuse a plan of the span the pull requests queued ahead add, queue base to checking base."""
+    try:
+        ensure_commits(repo, [meta["queue_base_sha"], meta["checking_base_sha"]], config.fetch_timeout)
+        return refusals(build_plan(repo, config, "pull_request", meta["checking_base_sha"], meta["queue_base_sha"]))
+    except (CandidateError, PlanError):
+        return None
+
+
+def own_refusals(repo: Path, config: Config, api: str, token: str, github_repo: str, number: int) -> set[str]:
+    """The paths that refuse a queued pull request's own merge-base..head plan."""
+    record = pull_request(api, token, github_repo, number)
+    shas = [side.get("sha") if isinstance(side, dict) else None for side in (record.get("base"), record.get("head"))]
+    if not all(isinstance(sha, str) and COMMIT_ID.match(sha) for sha in shas):
+        raise CandidateError(f"the record of pull request #{number} has no base or head commit id")
+    ensure_commits(repo, [str(sha) for sha in shas], config.fetch_timeout)
+    return refusals(build_plan(repo, config, "pull_request", str(shas[1]), str(shas[0])))
+
+
+def queue_diagnostics(repo: Path, config: Config, args: argparse.Namespace, plan: dict) -> dict | None:
+    """D-11: name the queued pull request that carries each refusal of a candidate; never the verdict."""
+    trusted = args.author == MERGIFY_LOGIN and bool(args.github_repo) and args.head_repo == args.github_repo
+    if not is_candidate(args.event, args.head_ref) or not trusted or plan["mode"] != "failed":
+        return None
+    record: dict = {"pull_requests": [], "refusals": [], "problem": ""}
+    try:
+        body = Path(args.body_file).read_text(encoding="utf-8") if args.body_file else ""
+        meta = parse_metadata(body)
+    except (OSError, UnicodeDecodeError, CandidateError) as exc:
+        record["problem"] = f"no diagnostics: {exc}"
+        return record
+    record["pull_requests"] = meta["pull_requests"]
+    api = os.environ.get("GITHUB_API_URL") or "https://api.github.com"
+    token = os.environ.get("GITHUB_TOKEN", "")
+    own: dict[int, set[str] | None] = {}
+    for number in meta["pull_requests"]:
+        try:
+            own[number] = own_refusals(repo, config, api, token, args.github_repo, number) if token else None
+        except (CandidateError, PlanError):
+            own[number] = None
+    under_test = meta["pull_requests"][-1]
+    paths = [item["changed_path"] for item in plan["global_impact"]] + [item["path"] for item in plan["unmapped"]]
+    ahead: set[str] | None = None
+    span = f"the pull requests queued ahead ({meta['queue_base_sha'][:12]}..{meta['checking_base_sha'][:12]})"
+    for path in dict.fromkeys(paths):
+        listed = [n for n in meta["pull_requests"] if own[n] is not None and path in own[n]]
+        names = [f"#{n}, the pull request under test" if n == under_test else f"#{n}, queued ahead" for n in listed]
+        if not listed:
+            ahead = ahead_refusals(repo, config, meta) if ahead is None else ahead
+            names = [span] if path in ahead else []
+        record["refusals"].append(
+            {
+                "path": path,
+                "carried_by": listed,
+                "message": f"{path}: carried by {'; '.join(names)}" if names else f"{path}: carrier unavailable",
+            }
+        )
+    return record
+
+
+def _selected_platforms(reasons: list[Reason], all_platforms: tuple[str, ...]) -> tuple[str, ...]:
+    if any(not reason.platforms for reason in reasons):
+        return all_platforms
+    return tuple(name for name in all_platforms if any(name in reason.platforms for reason in reasons))
+
+
+def shard_plan(config: Config, files: list[str] | dict[str, list[str]], full: bool) -> dict[str, dict]:
+    """Shards per OS: the cap in full mode; otherwise enough for the file count and, with a duration
+    table, for the files' measured seconds, a file the table lacks weighing the table's mean."""
     result = {}
-    for os_name, (per, cap) in sorted(config.shards.items()):
-        shards = cap if full else 0 if count == 0 else max(1, min(cap, math.ceil(count / per)))
-        result[os_name] = {"count": shards, "shards": [f"{i}/{shards}" for i in range(1, shards + 1)]}
+    for os_name, layout in sorted(config.shards.items()):
+        os_files = files if isinstance(files, list) else files.get(os_name, [])
+        entry: dict = {}
+        if full:
+            shards = layout.max_shards
+        elif not os_files:
+            shards = 0
+        else:
+            shards = math.ceil(len(os_files) / layout.files_per_shard)
+            if layout.durations:
+                mean = sum(layout.durations.values()) / len(layout.durations)
+                seconds = sum(layout.durations.get(file, mean) for file in os_files)
+                shards = max(shards, math.ceil(seconds / layout.seconds_per_shard))
+                entry["estimated_seconds"] = round(seconds)
+            shards = max(1, min(layout.max_shards, shards))
+        result[os_name] = {"count": shards, "shards": [f"{i}/{shards}" for i in range(1, shards + 1)], **entry}
     return result
 
 
@@ -1389,10 +2557,13 @@ def build_plan(
     to: str,
     base: str | None,
     all_tracked: bool = False,
+    os_name: str | None = None,
 ) -> dict:
     """Compute the plan as a JSON-ready dict; the command line and the inventory tests both call this."""
     if event not in config.full_events + config.selected_events:
         raise PlanError(f"event {event!r} is in neither [modes] full nor [modes] selected of {config.path}")
+    if os_name is not None and os_name not in config.shards:
+        raise PlanError(f"no [shards.{os_name}] table in the config, so there is no shard count for {os_name}")
     head_sha = rev_parse(repo, to)
     plan: dict = {
         "schema_version": SCHEMA_VERSION,
@@ -1402,10 +2573,13 @@ def build_plan(
         "head": head_sha,
         "test_file_count": 0,
         "full_reasons": [],
+        "global_impact": [],
         "changed": [],
         "selected": [],
         "unmapped": [],
     }
+    if os_name is not None:
+        plan["os"] = os_name
     head_tree = Tree(repo, head_sha)
     if event in config.full_events and not all_tracked:
         plan["mode"] = "full"
@@ -1413,7 +2587,7 @@ def build_plan(
         plan["full_reasons"].append(
             {"rule": "event", "changed_path": "", "evidence": f"{config.path} [modes] full", "detail": event}
         )
-        plan["shards"] = shard_plan(config, plan["test_file_count"], True)
+        plan["shards"] = shard_plan(config, [], True)
         return plan
     if all_tracked:
         base_sha = head_sha
@@ -1430,14 +2604,32 @@ def build_plan(
     head_tests = set(planner.head.test_files)
     selected: dict[str, list[Reason]] = {}
     for status, path in changes:
-        trigger = planner.full_trigger(path, status, all_tracked)
-        if trigger is None and not all_tracked:
-            trigger = planner.conftest_trigger(path, status)
-        if trigger is not None:
-            plan["full_reasons"].append(trigger.as_json())
-            plan["changed"].append({"path": path, "status": status, "rules": ["full-trigger"], "selects": 0})
+        planned = status == "M" and not all_tracked and bool(path)
+        edited = planned and path == config.conftest
+        locked = planned and path == config.lock_path
+        project = planned and path == config.pyproject_path
+        derived_file = edited or locked or project
+        found = None if derived_file else planner.full_trigger(path, status, all_tracked)
+        row, trigger = found if found is not None else (None, None)
+        derived: list[Reason] = []
+        if edited:
+            trigger, derived = planner.conftest_edit(path)
+        elif locked:
+            trigger, derived = planner.lock_change(path)
+        elif project:
+            trigger, derived = planner.pyproject_change(path)
+        elif trigger is None and not all_tracked:
+            trigger, derived = planner.conftest_reach(path, status)
+        if trigger is not None and (row is None or not row.tests):
+            impact = trigger.as_json()
+            impact["message"] = global_impact_message(path, trigger.detail)
+            plan["global_impact"].append(impact)
+            plan["changed"].append({"path": path, "status": status, "rules": ["global-impact"], "selects": 0})
             continue
-        reasons = planner.reasons(path, status, all_tracked)
+        own = planner.conftest_file_reasons(path) if derived_file else planner.reasons(path, status, all_tracked)
+        reasons = derived + own
+        if row is not None and trigger is not None:
+            reasons = planner.bounded_reasons(row, trigger) + reasons
         fallback = planner.lint_only(path, status) if not reasons else None
         if not reasons and fallback is None:
             fallback = planner.no_test(path)
@@ -1457,16 +2649,27 @@ def build_plan(
                 selected.setdefault(reason.test, [])
                 if reason not in selected[reason.test]:
                     selected[reason.test].append(reason)
-    plan["selected"] = [
-        {"file": test, "reasons": [r.as_json() for r in reasons]} for test, reasons in sorted(selected.items())
-    ]
-    if plan["unmapped"]:
+    all_platforms = tuple(sorted(config.shards))
+    os_files: dict[str, list[str]] = {name: [] for name in all_platforms}
+    selected_entries = []
+    other_os_selected = []
+    for test, reasons in sorted(selected.items()):
+        platforms = _selected_platforms(reasons, all_platforms)
+        for name in platforms:
+            os_files[name].append(test)
+        entry: dict[str, object] = {"file": test, "reasons": [r.as_json() for r in reasons]}
+        if platforms != all_platforms:
+            entry["platforms"] = list(platforms)
+        if os_name is None or os_name in platforms:
+            selected_entries.append(entry)
+        else:
+            other_os_selected.append({"file": test, "platforms": list(platforms)})
+    plan["selected"] = selected_entries
+    if other_os_selected:
+        plan["other_os_selected"] = other_os_selected
+    if plan["unmapped"] or plan["global_impact"]:
         plan["mode"] = "failed"
-    elif plan["full_reasons"]:
-        plan["mode"] = "full"
-    full = plan["mode"] == "full"
-    count = plan["test_file_count"] if full else len(plan["selected"])
-    plan["shards"] = shard_plan(config, 0 if plan["mode"] == "failed" else count, full)
+    plan["shards"] = shard_plan(config, [] if plan["mode"] == "failed" else os_files, False)
     return plan
 
 
@@ -1483,25 +2686,50 @@ def markdown(plan: dict) -> str:
     total = plan["test_file_count"]
     lines = [f"## Test selection: {plan['mode']}", ""]
     if plan["mode"] == "failed":
-        lines.append("The plan failed: these changed paths have no mapping.")
-        lines.append("")
-        lines += [f"- {cell(item['message'])}" for item in plan["unmapped"]]
+        if plan["unmapped"]:
+            lines += ["The plan failed: these changed paths have no mapping.", ""]
+            lines += [f"- {cell(item['message'])}" for item in plan["unmapped"]]
+        if plan.get("global_impact"):
+            if plan["unmapped"]:
+                lines.append("")
+            lines += ["The plan failed closed: these changed paths reach every test.", ""]
+            lines += [f"- {cell(item['message'])}" for item in plan["global_impact"]]
+        queue = plan.get("merge_queue")
+        if queue:
+            lines += ["", "Merge-queue diagnostics, which never change this verdict:", ""]
+            if queue["problem"]:
+                lines.append(f"- {cell(queue['problem'])}")
+            lines += [f"- {cell(item['message'])}" for item in queue["refusals"]]
     elif plan["mode"] == "full":
         lines.append(f"All {total} test files run.")
         lines.append("")
         lines += [f"- {cell(describe(r))}" for r in plan["full_reasons"]]
-    elif not plan["selected"]:
-        declared = []
-        for item in plan["changed"]:
-            note = f" ({item['note']})" if item.get("note") else ""
-            declared.append(f"{item['path']} is {', '.join(item['rules'])}{note}")
-        lines.append(f"0 of {total} test files selected: {'; '.join(declared) or 'no paths changed'}.")
     else:
-        lines.append(f"{len(plan['selected'])} of {total} test files selected.")
-        lines += ["", "| Test file | Reasons |", "|---|---|"]
-        for item in plan["selected"]:
-            reasons = "<br>".join(cell(describe(r)) for r in item["reasons"])
-            lines.append(f"| {item['file']} | {reasons} |")
+        target_os = plan.get("os")
+        other_os = plan.get("other_os_selected") or []
+        if not plan["selected"]:
+            if other_os:
+                scoped = ", ".join(f"{item['file']} [{', '.join(item['platforms'])}]" for item in other_os)
+                where = f" for {target_os}" if target_os else ""
+                lines.append(
+                    f"0 of {total} test files selected{where} ({len(other_os)} scoped to other OSes: {scoped})."
+                )
+            else:
+                declared = []
+                for item in plan["changed"]:
+                    note = f" ({item['note']})" if item.get("note") else ""
+                    declared.append(f"{item['path']} is {', '.join(item['rules'])}{note}")
+                lines.append(f"0 of {total} test files selected: {'; '.join(declared) or 'no paths changed'}.")
+        else:
+            where = f" for {target_os}" if target_os else ""
+            lines.append(f"{len(plan['selected'])} of {total} test files selected{where}.")
+            lines += ["", "| Test file | Reasons |", "|---|---|"]
+            for item in plan["selected"]:
+                reasons = "<br>".join(cell(describe(r)) for r in item["reasons"])
+                lines.append(f"| {item['file']} | {reasons} |")
+            if other_os:
+                scoped = ", ".join(f"{item['file']} [{', '.join(item['platforms'])}]" for item in other_os)
+                lines += ["", f"Scoped to other OSes (not run{where}): {scoped}."]
     if plan["changed"]:
         lines += ["", "| Changed path | Status | Rules | Selects |", "|---|---|---|---|"]
         for item in plan["changed"]:
@@ -1519,7 +2747,7 @@ def repo_and_config(args: argparse.Namespace) -> tuple[Path, Config]:
         display = config_path.resolve().relative_to(repo).as_posix()
     except ValueError:
         display = str(config_path)
-    return repo, load_config(config_path, display)
+    return repo, load_config(config_path, display, repo)
 
 
 def github_outputs(plan: dict, os_name: str) -> str:
@@ -1533,10 +2761,14 @@ def run_plan(args: argparse.Namespace) -> int:
     repo, config = repo_and_config(args)
     if args.github_output and not args.os:
         raise PlanError("--github-output needs --os, the OS whose shard count to write")
-    plan = build_plan(repo, config, args.event, args.to, args.base, args.all_tracked)
+    plan = build_plan(repo, config, args.event, args.to, args.base, args.all_tracked, os_name=args.os)
     if args.github_output:
         with Path(args.github_output).open("a", encoding="utf-8") as out:
             out.write(github_outputs(plan, args.os))
+    if not args.all_tracked:
+        diagnostics = queue_diagnostics(repo, config, args, plan)
+        if diagnostics is not None:
+            plan["merge_queue"] = diagnostics
     if args.json:
         Path(args.json).write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
     summary = markdown(plan)
@@ -1544,47 +2776,89 @@ def run_plan(args: argparse.Namespace) -> int:
         Path(args.markdown).write_text(summary, encoding="utf-8")
     print(summary)
     if plan["mode"] == "failed":
-        for item in plan["unmapped"]:
+        for item in plan["unmapped"] + plan["global_impact"]:
             print(f"select_tests: {item['message']}", file=sys.stderr)
         return 1
     return 0
 
 
-def failing_files(junit: list[str], test_files: list[str]) -> tuple[list[str], list[str]]:
-    """The test files with a failed or errored case in the JUnit reports, and the class names no file matched."""
-    by_module = {}
-    for test in test_files:
-        for name in module_names(test, (".",)):
-            by_module[name] = test
-    files: set[str] = set()
-    unresolved: set[str] = set()
+def junit_cases(junit: list[str]) -> list[ElementTree.Element]:
+    cases = []
     for report in junit:
         try:
             root = ElementTree.parse(report).getroot()
         except (OSError, ElementTree.ParseError) as exc:
             raise PlanError(f"cannot read the JUnit report {report}: {exc}") from exc
-        for case in root.iter("testcase"):
-            if case.find("failure") is None and case.find("error") is None:
-                continue
-            file = case.get("file", "").replace("\\", "/")
-            if file in test_files:
-                files.add(file)
-                continue
-            classname = case.get("classname", "")
-            parts = classname.split(".")
-            match = next(
-                (
-                    by_module[".".join(parts[:end])]
-                    for end in range(len(parts), 0, -1)
-                    if ".".join(parts[:end]) in by_module
-                ),
-                None,
-            )
-            if match is None:
-                unresolved.add(classname or case.get("name", ""))
-            else:
-                files.add(match)
+        cases += root.iter("testcase")
+    return cases
+
+
+def case_resolver(test_files: list[str]):
+    """A function from a JUnit case and its dotted name to the test file holding it, or None."""
+    by_module = {}
+    for test in test_files:
+        for name in module_names(test, (".",)):
+            by_module[name] = test
+    known = set(test_files)
+
+    def resolve(case: ElementTree.Element, dotted: str) -> str | None:
+        file = case.get("file", "").replace("\\", "/")
+        if file in known:
+            return file
+        parts = dotted.split(".")
+        return next(
+            (
+                by_module[".".join(parts[:end])]
+                for end in range(len(parts), 0, -1)
+                if ".".join(parts[:end]) in by_module
+            ),
+            None,
+        )
+
+    return resolve
+
+
+def failing_files(junit: list[str], test_files: list[str]) -> tuple[list[str], list[str]]:
+    """The test files with a failed or errored case in the JUnit reports, and the class names no file matched."""
+    resolve = case_resolver(test_files)
+    files: set[str] = set()
+    unresolved: set[str] = set()
+    for case in junit_cases(junit):
+        if case.find("failure") is None and case.find("error") is None:
+            continue
+        classname = case.get("classname", "")
+        match = resolve(case, classname)
+        if match is None:
+            unresolved.add(classname or case.get("name", ""))
+        else:
+            files.add(match)
     return sorted(files), sorted(unresolved)
+
+
+def run_record_durations(args: argparse.Namespace) -> int:
+    repo, config = repo_and_config(args)
+    layout = config.shards.get(args.os)
+    if layout is None or not layout.durations_path:
+        raise PlanError(f"[shards.{args.os}] in {config.path} names no durations table to record")
+    tests = sorted(p for p in Tree(repo, rev_parse(repo, args.to)).paths if first_match(p, config.test_globs))
+    resolve = case_resolver(tests)
+    seconds: dict[str, float] = {}
+    unresolved: set[str] = set()
+    for case in junit_cases(args.junit):
+        dotted = case.get("classname") or case.get("name", "")
+        file = resolve(case, dotted)
+        if file is None:
+            unresolved.add(dotted)
+            continue
+        seconds[file] = seconds.get(file, 0.0) + float(case.get("time") or 0)
+    if not seconds:
+        raise PlanError("the JUnit reports name no case of a tracked test file")
+    table = {file: round(value, 1) for file, value in sorted(seconds.items())}
+    (repo / layout.durations_path).write_text(json.dumps(table, indent=1) + "\n", encoding="utf-8")
+    print(f"record-durations: {len(table)} test files, {round(sum(table.values()))} s, to {layout.durations_path}")
+    if unresolved:
+        print(f"record-durations: cases no test file matched: {', '.join(sorted(unresolved))}", file=sys.stderr)
+    return 0
 
 
 def classify(plan: dict, failing: list[str]) -> list[dict]:
@@ -1596,6 +2870,18 @@ def classify(plan: dict, failing: list[str]) -> list[dict]:
             reasons = "; ".join(describe(r) for r in plan["full_reasons"])
             found.append(
                 {"file": file, "class": "selected on the PR", "detail": f"the plan ran the full suite: {reasons}"}
+            )
+        elif plan.get("global_impact"):
+            paths = ", ".join(item["changed_path"] for item in plan["global_impact"])
+            found.append(
+                {
+                    "file": file,
+                    "class": "global impact",
+                    "detail": (
+                        f"the change touched {paths}, which reaches every test, so its pull request plan failed "
+                        "closed and no selected run covered it"
+                    ),
+                }
             )
         elif plan["mode"] == "failed":
             found.append(
@@ -1767,7 +3053,7 @@ def run_local(args: argparse.Namespace) -> int:
     head_sha = rev_parse(repo, to)
     plan = build_plan(repo, config, config.selected_events[0], head_sha, args.base)
     print(markdown(plan))
-    if plan["mode"] == "failed":
+    if plan["unmapped"]:
         for item in plan["unmapped"]:
             print(f"selected-tests: {item['message']}", file=sys.stderr)
         print("selected-tests: the push is refused until every changed path maps.", file=sys.stderr)
@@ -1789,7 +3075,8 @@ def run_local(args: argparse.Namespace) -> int:
     failed = False
     with tempfile.TemporaryDirectory(prefix="select-tests-") as scratch:
         plan_path = Path(scratch) / "plan.json"
-        plan_path.write_text(json.dumps(plan), encoding="utf-8")
+        local_plan = {**plan, "mode": "selected"} if plan["global_impact"] else plan
+        plan_path.write_text(json.dumps(local_plan), encoding="utf-8")
         if tier_one:
             failed = run_pytest(repo, plan_path, tier_one, workers, None) != 0
             ran += tier_one
@@ -1810,8 +3097,12 @@ def run_local(args: argparse.Namespace) -> int:
     print(f"selected-tests: tier 2 ran {len(ran) - len(tier_one)} of {len(tier_two)} file(s) within {budget:g} s")
     if left:
         print(f"selected-tests: partial: left to CI: {', '.join(left)}")
-    if plan["mode"] == "full":
-        print("selected-tests: the plan is full, so CI runs the whole suite on this push.")
+    if plan["global_impact"]:
+        paths = ", ".join(item["changed_path"] for item in plan["global_impact"])
+        print(
+            f"selected-tests: {paths} reaches every test, so the pull request's plan fails closed; split the "
+            "change or bound it."
+        )
     if failed:
         print("selected-tests: a selected test failed, so the push is refused.", file=sys.stderr)
         return 1
@@ -1834,6 +3125,18 @@ def parser() -> argparse.ArgumentParser:
     )
     plan.add_argument("-o", "--os", help="the OS whose outputs --github-output writes, such as linux")
     plan.add_argument("-g", "--github-output", help="append mode, shard_count and shards to this output file")
+    plan.add_argument(
+        "-H",
+        "--head-ref",
+        default="",
+        help=f"the pull request's head branch; {MERGE_QUEUE_REF}* on a pull_request event is a merge-queue candidate",
+    )
+    plan.add_argument("-A", "--author", default="", help="the pull request author's login, for a candidate")
+    plan.add_argument("-P", "--head-repo", default="", help="the pull request head's owner/name, for a candidate")
+    plan.add_argument("-F", "--body-file", help="a file holding the pull request body, for a candidate's diagnostics")
+    plan.add_argument(
+        "-R", "--github-repo", help="owner/name of the repository, read for a merge-queue candidate's draft"
+    )
     plan.set_defaults(handler=run_plan)
     verdict = commands.add_parser("verdict", help="judge a required check from the plan and its shards")
     verdict.add_argument("-p", "--plan-result", required=True, help="the plan job's result, such as success")
@@ -1855,6 +3158,15 @@ def parser() -> argparse.ArgumentParser:
     miss.add_argument("-j", "--json", help="write the JSON report to this file")
     miss.add_argument("-m", "--markdown", help="also write the Markdown report to this file")
     miss.set_defaults(handler=run_miss_report)
+    durations = commands.add_parser(
+        "record-durations", help="write an OS's per-file test seconds from a full run's JUnit reports"
+    )
+    durations.add_argument("-x", "--junit", nargs="+", required=True, help="the JUnit XML reports of every shard")
+    durations.add_argument("-o", "--os", required=True, help="the OS whose [shards.<os>] durations table to write")
+    durations.add_argument("-t", "--to", default="HEAD", help="the commit whose test files the cases map to")
+    durations.add_argument("-r", "--repo", default=".", help="the repository root; default the current directory")
+    durations.add_argument("-c", "--config", help=f"the selection config; default <repo>/{DEFAULT_CONFIG}")
+    durations.set_defaults(handler=run_record_durations)
     run = commands.add_parser("run", help="the pre-push gate: plan the pushed commit, then run its selection")
     run.add_argument("-b", "--base", help="the base revision; default the pushed commit's first parent")
     run.add_argument("-t", "--to", help="the pushed commit; default PRE_COMMIT_TO_REF, then HEAD")

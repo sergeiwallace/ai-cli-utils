@@ -20,8 +20,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from conftest import run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import compact_transport, foreground, main
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 # Taken at import, before the suite's autouse fixture routes it to os.execvp.
 _RUN_ON_THIS_CONSOLE = main._run_on_this_console

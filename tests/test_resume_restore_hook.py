@@ -23,11 +23,14 @@ from unittest.mock import patch
 
 import pytest
 from conftest import run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from process_ownership import bounded_supervisor
 from test_bare_worktree import _launch_kwargs, _write_transcript, real_repo  # noqa: F401
 
 from ai_cli import main, session_run_state
 from ai_cli.main import _bare_engine_command, _cc_project_dir, _do_session_launch
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 SESSION_ID = "11111111-1111-4111-8111-111111111111"
 OLDER_ID = "22222222-2222-4222-8222-222222222222"

@@ -120,14 +120,17 @@ def _add_worktree(repo: Path, ai_name: str) -> Path:
 
 
 @pytest.fixture
-def world(tmp_path):
+def world(tmp_path, monkeypatch):
     """A real repo with .worktrees/, a fake ~/.claude, and one adoptable session.
 
     The session ``myrepo-tst-2`` was started at the repo root (the mistake this
     command exists to correct), so its transcript sits in the *root's* project
-    directory. Nothing is live: ``proc`` is an empty fake /proc.
+    directory. Nothing is live: ``proc`` is an empty fake /proc. ``projects_dir`` is
+    the temp ``projects`` directory, so a retitle's Beads and agent-worktree scans
+    never reach this checkout or its siblings.
     """
     (tmp_path / "projects").mkdir()
+    monkeypatch.setattr("ai_cli.config._get_projects_dir", lambda: tmp_path / "projects")
     repo = _init_repo(tmp_path / "projects" / "myproject")
     (repo / ".worktrees").mkdir(parents=True, exist_ok=True)
     home = tmp_path / "claude-home"
@@ -2011,13 +2014,161 @@ def test_migrate_given_a_lock_whose_holder_cannot_be_probed_when_migrated_then_i
     assert [m.action for m in moves if m.source == lock] == ["unprovable-lock"]
 
 
-def test_migrate_given_no_lsof_on_path_when_migrated_then_the_lock_is_left_alone(resume_tree, monkeypatch):
-    """Windows has no lsof, so the probe is unavailable rather than negative."""
+def _fake_proc(tmp_path, *, nspid="4242", locks=""):
+    """A ``/proc`` stand-in: a ``self/status`` and a ``locks`` table, no processes yet."""
+    proc = tmp_path / "proc"
+    (proc / "self").mkdir(parents=True)
+    (proc / "self" / "status").write_text(f"Name:\tpython\nNSpid:\t{nspid}\n", encoding="utf-8")
+    (proc / "locks").write_text(locks, encoding="utf-8")
+    return proc
+
+
+def _visible_process(proc, pid, *targets):
+    """A process whose fd table is readable, each fd a symlink to one of ``targets``."""
+    fd = proc / str(pid) / "fd"
+    fd.mkdir(parents=True)
+    for n, target in enumerate(targets):
+        (fd / str(n)).symlink_to(target)
+
+
+def _hidden_process(proc, pid):
+    """A process whose fd table cannot be listed, as another user's is to a non-root caller.
+
+    A regular file where the directory should be fails ``listdir`` for any caller,
+    root included, so the test does not depend on who runs it.
+    """
+    (proc / str(pid)).mkdir(parents=True)
+    (proc / str(pid) / "fd").write_text("", encoding="utf-8")
+
+
+def _locks_line(path, pid=4243):
+    """A ``/proc/locks`` row for an exclusive ``flock`` on ``path``, in the kernel's format."""
+    st = Path(path).stat()
+    return f"1: FLOCK  ADVISORY  WRITE {pid} {os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino} 0 EOF\n"
+
+
+@pytest.fixture
+def no_lsof(monkeypatch):
+    """No ``lsof`` on PATH; the returned setter points the fallback at a fake ``/proc``."""
+    from ai_cli import session_adopt
+
+    monkeypatch.setattr(session_adopt.shutil, "which", lambda _name: None)
+
+    def _use(proc):
+        monkeypatch.setattr(session_adopt, "_PROC", proc)
+
+    return _use
+
+
+linux_only = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the /proc fallback is Linux-only")
+
+
+@linux_only
+def test_migrate_given_no_lsof_and_a_process_with_the_lock_open_when_migrated_then_it_follows_the_new_key(
+    resume_tree, tmp_path, no_lsof
+):
+    """A holder found in a readable fd table proves the lock held."""
+    lock = resume_tree / "pollers" / f"{OLD_KEY}__{ATTEMPT}.lock"
+    lock.write_text("", encoding="utf-8")
+    proc = _fake_proc(tmp_path)
+    _visible_process(proc, 100, resume_tree / "outbox" / f"{OLD_KEY}.md")
+    _visible_process(proc, 101, "/dev/null", lock)
+    _hidden_process(proc, 1)
+    no_lsof(proc)
+
+    moves = migrate_resume_artifacts(OLD_KEY, NEW_KEY, resume_root=resume_tree)
+
+    assert [m.action for m in moves if m.source == lock] == ["move"]
+    assert (resume_tree / "pollers" / f"{NEW_KEY}__{ATTEMPT}.lock").exists()
+
+
+@linux_only
+def test_migrate_given_no_lsof_and_a_hidden_process_holding_the_flock_when_migrated_then_it_follows_the_new_key(
+    resume_tree, tmp_path, no_lsof
+):
+    """``/proc/locks`` lists every holder's lock by device and inode, readable fd table or not."""
+    lock = resume_tree / "pollers" / f"{OLD_KEY}__{ATTEMPT}.lock"
+    lock.write_text("", encoding="utf-8")
+    proc = _fake_proc(tmp_path, locks=_locks_line(lock))
+    _hidden_process(proc, 4243)
+    no_lsof(proc)
+
+    moves = migrate_resume_artifacts(OLD_KEY, NEW_KEY, resume_root=resume_tree)
+
+    assert [m.action for m in moves if m.source == lock] == ["move"]
+
+
+@linux_only
+def test_migrate_given_no_lsof_and_no_holder_anywhere_when_migrated_then_the_stale_lock_is_removed(
+    resume_tree, tmp_path, no_lsof
+):
+    """The reported defect: with no lsof every lock was left in place though none was held.
+
+    A hidden fd table does not block the answer here, because the caller is in the
+    host's own pid namespace, where ``/proc/locks`` shows every lock on the machine.
+    """
+    lock = resume_tree / "pollers" / f"{OLD_KEY}__{ATTEMPT}.lock"
+    lock.write_text("", encoding="utf-8")
+    other = tmp_path / "unrelated.lock"
+    other.write_text("", encoding="utf-8")
+    proc = _fake_proc(tmp_path, locks=_locks_line(other))
+    _visible_process(proc, 100, other)
+    _hidden_process(proc, 1)
+    no_lsof(proc)
+
+    moves = migrate_resume_artifacts(OLD_KEY, NEW_KEY, resume_root=resume_tree)
+
+    assert [m.action for m in moves if m.source == lock] == ["remove-stale-lock"]
+    assert not lock.exists()
+    assert not (resume_tree / "pollers" / f"{NEW_KEY}__{ATTEMPT}.lock").exists()
+
+
+@linux_only
+@pytest.mark.parametrize(
+    ("nspid", "locks_readable"),
+    [("4242\t7", True), ("4242", False)],
+    ids=["nested-pid-namespace", "no-proc-locks"],
+)
+def test_migrate_given_no_lsof_and_a_hidden_process_that_could_hold_it_when_migrated_then_the_lock_is_left_alone(
+    resume_tree, tmp_path, no_lsof, nspid, locks_readable
+):
+    """An unreadable fd table counts as a possible holder once ``/proc/locks`` cannot vouch for it."""
+    lock = resume_tree / "pollers" / f"{OLD_KEY}__{ATTEMPT}.lock"
+    lock.write_text("", encoding="utf-8")
+    proc = _fake_proc(tmp_path, nspid=nspid)
+    if not locks_readable:
+        (proc / "locks").unlink()
+    _visible_process(proc, 100, "/dev/null")
+    _hidden_process(proc, 1)
+    no_lsof(proc)
+
+    moves = migrate_resume_artifacts(OLD_KEY, NEW_KEY, resume_root=resume_tree)
+
+    assert lock.exists()
+    assert not (resume_tree / "pollers" / f"{NEW_KEY}__{ATTEMPT}.lock").exists()
+    assert [m.action for m in moves if m.source == lock] == ["unprovable-lock"]
+
+
+def test_migrate_given_no_lsof_and_no_proc_when_migrated_then_the_lock_is_left_alone(resume_tree, tmp_path, no_lsof):
+    """A host without ``/proc`` has no probe at all, so nothing is proved."""
+    lock = resume_tree / "pollers" / f"{OLD_KEY}__{ATTEMPT}.lock"
+    lock.write_text("", encoding="utf-8")
+    no_lsof(tmp_path / "no-proc-here")
+
+    moves = migrate_resume_artifacts(OLD_KEY, NEW_KEY, resume_root=resume_tree)
+
+    assert lock.exists()
+    assert [m.action for m in moves if m.source == lock] == ["unprovable-lock"]
+
+
+def test_migrate_given_windows_when_migrated_then_the_lock_is_left_alone(resume_tree, tmp_path, no_lsof, monkeypatch):
+    """Windows stays unprovable even where a ``/proc``-shaped directory happens to exist."""
     from ai_cli import session_adopt
 
     lock = resume_tree / "pollers" / f"{OLD_KEY}__{ATTEMPT}.lock"
     lock.write_text("", encoding="utf-8")
-    monkeypatch.setattr(session_adopt.shutil, "which", lambda _name: None)
+    no_lsof(_fake_proc(tmp_path))
+    monkeypatch.setattr(session_adopt.sys, "platform", "win32")
 
     moves = migrate_resume_artifacts(OLD_KEY, NEW_KEY, resume_root=resume_tree)
 

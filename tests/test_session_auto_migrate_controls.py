@@ -8,6 +8,7 @@ import os
 import pytest
 import test_session_migrate
 import test_session_migrate_hooks
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_session_auto_migrate import _launch
 from test_session_boot_relaunch import boot_record, detached_launch  # noqa: F401
 from test_session_migrate import NEW, OLD
@@ -15,6 +16,8 @@ from test_session_migrate import NEW, OLD
 from ai_cli import session_commands
 from ai_cli.config import read_naming_config
 from ai_cli.session_migrate import MIGRATION_LEDGER, queue_migration_context
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 slot = test_session_migrate.slot
 hooks = test_session_migrate_hooks.hooks

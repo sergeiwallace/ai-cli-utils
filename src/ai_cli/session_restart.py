@@ -975,193 +975,248 @@ _PREVIOUS_TERMINAL_RESET = (
 )
 
 
+def _strip_retired_metadata(match: re.Match[str]) -> str:
+    # Match only data emitted by the template, preserving comparison of any
+    # shell syntax outside the canonical quoted JSON argument.
+    quoted = match[2]
+    try:
+        (raw,) = shlex.split(quoted)
+        metadata = json.loads(raw)
+    except ValueError:
+        return match[0]
+    if isinstance(metadata, dict) and "gemini_cmd" in metadata and shlex.quote(json.dumps(metadata)) == quoted:
+        del metadata["gemini_cmd"]
+        return match[1] + shlex.quote(json.dumps(metadata)) + match[3]
+    return match[0]
+
+
+def _normalize_program(text: str) -> str:
+    text = re.sub(
+        r"""(?m)^(    printf '%s' )(.+)( > "\$_ai_state_dir/session-meta-\$tmux_session\.json")$""",
+        _strip_retired_metadata,
+        text,
+    )
+    # Teardown moved into EXIT cleanup so abnormal returns fence tmux too.
+    # Compare its body at the original location, rather than ignoring it:
+    # changing the ownership fence must still make a program uncertifiable.
+    cleanup = re.search(r"(?ms)^    # BEGIN TMUX CLEANUP\n(.*?)^    # END TMUX CLEANUP\n", text)
+    if cleanup:
+        text = text[: cleanup.start()] + text[cleanup.end() :]
+        body = re.sub(r"(?m)^  ", "", cleanup[1])
+        # The supervisor loop's end, in each form a supported program has had.
+        ending = next(
+            (
+                candidate
+                for candidate in (
+                    "      done\n      exit 0\n    fi\n",
+                    "      done\n    # BEGIN SHELL RETURN interactive\n",
+                    "      done\n    # BEGIN RUN STATE final-exit-message\n",
+                )
+                if candidate in text
+            ),
+            "      done\n      exit 0\n    fi\n",
+        )
+        text = text.replace(
+            ending,
+            "      done\n" + body + ending.removeprefix("      done\n"),
+            1,
+        )
+    text = re.sub(
+        r"(?ms)^    # BEGIN (PINNED RESTART|RUN STATE|BACKGROUND ATTACH|HOST REFRESH|PLUGIN REFRESH|MIGRATION FINISH|CODEX DISPLAY|CODEX THREAD|TRANSCRIPT RESTORE|PROJECT ENV|LAUNCH LOG|EMIT STAMP|TMUX BINARY)[^\n]*\n.*?^    # END \1\n",
+        "",
+        text,
+    )
+    text = re.sub(
+        r"(?m)^(              && |          )_supervisor_run_promotion_step (python3 -c |sleep 0\.01$)",
+        r"\1\2",
+        text,
+    )
+    # Codex launches through the bracketed _run_codex function, which resolves the
+    # exact native thread. Its call site stands for the pre-feature newest-thread
+    # branch, so a program launched before the feature is still certified.
+    text = re.sub(
+        r"(?m)^( *)_run_codex\n",
+        r"\1if $first_run; then run_agent codex\n\1else run_agent codex resume --last\n\1fi\n",
+        text,
+    )
+    # Antigravity launches through the bracketed _run_agy function; for non-g engines
+    # map its definition, call sites, and session-type tag back to the legacy g-engine
+    # form so running Claude Code / Pi / Codex supervisors remain certifiable across the
+    # client switch while edits inside _run_agy on an active g supervisor are still caught.
+    if not re.search(r"(?m)^    engine=g$", text):
+        text = re.sub(r"(?ms)^    # BEGIN AGY THREAD[^\n]*\n.*?^    # END AGY THREAD\n", "", text)
+        sandbox_flag = "-s" if '"sandbox": true' in text else "--no-sandbox"
+        text = re.sub(
+            r'(?m)^          _run_agy --prompt-interactive "\$resume_msg"\n',
+            '          (sleep 4; tmux send-keys -t "$tmux_session" "$resume_msg" C-m) &\n'
+            f'      if [[ -n "$uuid" ]]; then run_agent gemini -y {sandbox_flag} -r "$uuid"\n'
+            f'      else run_agent gemini -y {sandbox_flag} -i "/resume load $ai_name"\n'
+            "          fi\n",
+            text,
+        )
+        text = re.sub(
+            r"(?m)^          _run_agy\n",
+            f'      if [[ -n "$uuid" ]]; then run_agent gemini -y {sandbox_flag} -r "$uuid"\n'
+            f'      else run_agent gemini -y {sandbox_flag} -i "/resume load $ai_name"\n'
+            "          fi\n",
+            text,
+        )
+        text = text.replace(
+            '[[ "$stype" == "gemini" || "$stype" == "agy" ]] && type_sym="✦ "',
+            '[[ "$stype" == "gemini" ]] && type_sym="✦ "',
+        ).replace(
+            '[[ "$engine" == "g" ]] && _session_type="agy"',
+            '[[ "$engine" == "g" ]] && _session_type="gemini"',
+        )
+        if 'get-latest-gemini-id "$ai_name"' not in text:
+            text = text.replace(
+                "      first_run=false\n"
+                "      # Mark session as started so hot-reload exec skips first-run-only setup blocks.\n",
+                '      if [[ "$engine" == "g" ]]; then\n'
+                '        new_uuid=$(ai internal get-latest-gemini-id "$ai_name" 2>/dev/null)\n'
+                '        if [[ -n "$new_uuid" ]]; then\n'
+                '          uuid="$new_uuid"\n'
+                '          ai internal update-session-map g "$ai_name" "$uuid" 2>/dev/null\n'
+                "        fi\n"
+                "      fi\n"
+                "      first_run=false\n"
+                "      # Mark session as started so hot-reload exec skips first-run-only setup blocks.\n",
+                1,
+            )
+    # The background-attach branch is the head of the launch if/elif chain, so it
+    # cannot be bracketed; dropping it leaves the pre-feature chain.
+    text = re.sub(
+        r'(?m)^( *)if \[\[ -n "\$bg_target" \]\]; then\n *run_agent claude attach "\$bg_target"\n *elif ',
+        r"\1if ",
+        text,
+    )
+    text = re.sub(r"(?m)^    _template_(?:version|commit)=.*$", "", text)
+    # The fallback stamp is data for `date` with no control flow; before the EMIT STAMP
+    # insertion it was this fixed line, which certifies as the same program.
+    text = re.sub(r"(?m)^        _ai_emit_stamp=\$\(TZ=America/New_York date .*$", "", text)
+    # So was the comment above it, which named that fixed form; its successor is in the bracket.
+    text = re.sub(r"(?m)^        # The renderer's default datetime leads the plain line too\.$", "", text)
+    return "\n".join(line for line in text.splitlines() if line.strip())
+
+
 def _compatible(source: str, expected: str) -> bool:
     # Full program comparison, excluding package stamps. New restart insertions
     # are bracketed so the one supported pre-feature program can be certified too.
-    def strip_retired_metadata(match: re.Match[str]) -> str:
-        # Match only data emitted by the template, preserving comparison of any
-        # shell syntax outside the canonical quoted JSON argument.
-        quoted = match[2]
-        try:
-            (raw,) = shlex.split(quoted)
-            metadata = json.loads(raw)
-        except ValueError:
-            return match[0]
-        if isinstance(metadata, dict) and "gemini_cmd" in metadata and shlex.quote(json.dumps(metadata)) == quoted:
-            del metadata["gemini_cmd"]
-            return match[1] + shlex.quote(json.dumps(metadata)) + match[3]
-        return match[0]
+    seen: dict[str, str] = {}
 
-    def normalize(text: str) -> str:
-        text = re.sub(
-            r"""(?m)^(    printf '%s' )(.+)( > "\$_ai_state_dir/session-meta-\$tmux_session\.json")$""",
-            strip_retired_metadata,
-            text,
-        )
-        # Teardown moved into EXIT cleanup so abnormal returns fence tmux too.
-        # Compare its body at the original location, rather than ignoring it:
-        # changing the ownership fence must still make a program uncertifiable.
-        cleanup = re.search(r"(?ms)^    # BEGIN TMUX CLEANUP\n(.*?)^    # END TMUX CLEANUP\n", text)
-        if cleanup:
-            text = text[: cleanup.start()] + text[cleanup.end() :]
-            body = re.sub(r"(?m)^  ", "", cleanup[1])
-            # The supervisor loop's end, in each form a supported program has had.
-            ending = next(
-                (
-                    candidate
-                    for candidate in (
-                        "      done\n      exit 0\n    fi\n",
-                        "      done\n    # BEGIN SHELL RETURN interactive\n",
-                        "      done\n    # BEGIN RUN STATE final-exit-message\n",
-                    )
-                    if candidate in text
-                ),
-                "      done\n      exit 0\n    fi\n",
-            )
-            text = text.replace(
-                ending,
-                "      done\n" + body + ending.removeprefix("      done\n"),
-                1,
-            )
-        text = re.sub(
-            r"(?ms)^    # BEGIN (PINNED RESTART|RUN STATE|BACKGROUND ATTACH|HOST REFRESH|PLUGIN REFRESH|MIGRATION FINISH|CODEX DISPLAY|CODEX THREAD|TRANSCRIPT RESTORE|PROJECT ENV|LAUNCH LOG|EMIT STAMP|TMUX BINARY)[^\n]*\n.*?^    # END \1\n",
-            "",
-            text,
-        )
-        # Codex launches through the bracketed _run_codex function, which resolves the
-        # exact native thread. Its call site stands for the pre-feature newest-thread
-        # branch, so a program launched before the feature is still certified.
-        text = re.sub(
-            r"(?m)^( *)_run_codex\n",
-            r"\1if $first_run; then run_agent codex\n\1else run_agent codex resume --last\n\1fi\n",
-            text,
-        )
-        # Antigravity launches through the bracketed _run_agy function; for non-g engines
-        # map its definition, call sites, and session-type tag back to the legacy g-engine
-        # form so running Claude Code / Pi / Codex supervisors remain certifiable across the
-        # client switch while edits inside _run_agy on an active g supervisor are still caught.
-        if not re.search(r"(?m)^    engine=g$", text):
-            text = re.sub(r"(?ms)^    # BEGIN AGY THREAD[^\n]*\n.*?^    # END AGY THREAD\n", "", text)
-            sandbox_flag = "-s" if '"sandbox": true' in text else "--no-sandbox"
-            text = re.sub(
-                r'(?m)^          _run_agy --prompt-interactive "\$resume_msg"\n',
-                '          (sleep 4; tmux send-keys -t "$tmux_session" "$resume_msg" C-m) &\n'
-                f'      if [[ -n "$uuid" ]]; then run_agent gemini -y {sandbox_flag} -r "$uuid"\n'
-                f'      else run_agent gemini -y {sandbox_flag} -i "/resume load $ai_name"\n'
-                "          fi\n",
-                text,
-            )
-            text = re.sub(
-                r"(?m)^          _run_agy\n",
-                f'      if [[ -n "$uuid" ]]; then run_agent gemini -y {sandbox_flag} -r "$uuid"\n'
-                f'      else run_agent gemini -y {sandbox_flag} -i "/resume load $ai_name"\n'
-                "          fi\n",
-                text,
-            )
-            text = text.replace(
-                '[[ "$stype" == "gemini" || "$stype" == "agy" ]] && type_sym="✦ "',
-                '[[ "$stype" == "gemini" ]] && type_sym="✦ "',
-            ).replace(
-                '[[ "$engine" == "g" ]] && _session_type="agy"',
-                '[[ "$engine" == "g" ]] && _session_type="gemini"',
-            )
-            if 'get-latest-gemini-id "$ai_name"' not in text:
-                text = text.replace(
-                    "      first_run=false\n"
-                    "      # Mark session as started so hot-reload exec skips first-run-only setup blocks.\n",
-                    '      if [[ "$engine" == "g" ]]; then\n'
-                    '        new_uuid=$(ai internal get-latest-gemini-id "$ai_name" 2>/dev/null)\n'
-                    '        if [[ -n "$new_uuid" ]]; then\n'
-                    '          uuid="$new_uuid"\n'
-                    '          ai internal update-session-map g "$ai_name" "$uuid" 2>/dev/null\n'
-                    "        fi\n"
-                    "      fi\n"
-                    "      first_run=false\n"
-                    "      # Mark session as started so hot-reload exec skips first-run-only setup blocks.\n",
-                    1,
-                )
-        # The background-attach branch is the head of the launch if/elif chain, so it
-        # cannot be bracketed; dropping it leaves the pre-feature chain.
-        text = re.sub(
-            r'(?m)^( *)if \[\[ -n "\$bg_target" \]\]; then\n *run_agent claude attach "\$bg_target"\n *elif ',
-            r"\1if ",
-            text,
-        )
-        text = re.sub(r"(?m)^    _template_(?:version|commit)=.*$", "", text)
-        # The fallback stamp is data for `date` with no control flow; before the EMIT STAMP
-        # insertion it was this fixed line, which certifies as the same program.
-        text = re.sub(r"(?m)^        _ai_emit_stamp=\$\(TZ=America/New_York date .*$", "", text)
-        # So was the comment above it, which named that fixed form; its successor is in the bracket.
-        text = re.sub(r"(?m)^        # The renderer's default datetime leads the plain line too\.$", "", text)
-        return "\n".join(line for line in text.splitlines() if line.strip())
+    def normalized(text: str) -> str:
+        if text not in seen:
+            seen[text] = _normalize_program(text)
+        return seen[text]
 
-    normalized_source = normalize(source)
-    if normalized_source == normalize(expected):
-        return True
-    # Rebuild the trusted program before startup diagnostics moved the elapsed-time checks.
-    previous_diagnostics = re.sub(
-        r"(?ms)^    # BEGIN LAUNCH DIAGNOSTICS\n.*?^    # END LAUNCH DIAGNOSTICS\n", "", expected
-    )
-    if previous_diagnostics != expected:
-        previous_diagnostics = (
-            previous_diagnostics.replace("agent_elapsed < 3", "$(date +%s) - start_ts < 3")
-            .replace("agent_elapsed >= _healthy_agent_seconds", "$(date +%s) - start_ts >= _healthy_agent_seconds")
-            .replace("${agent_elapsed:-$(( $(date +%s) - start_ts ))}", "$(( $(date +%s) - start_ts ))")
-        )
-        if _compatible(source, previous_diagnostics):
+    normalized_source = normalized(source)
+    tried: set[str] = set()
+
+    def matches(expected: str) -> bool:
+        if expected in tried:
+            return False
+        tried.add(expected)
+        if normalized_source == normalized(expected):
             return True
-    # The terminal restore is printf data with no control flow, so a program that
-    # sends the retired bytes is the same program. Rebuilt in our trusted template.
-    from .session_script import POSIX_AGENT_RUN, WINDOWS_AGENT_RUN, WINDOWS_CHILD_INT, rendered_terminal_reset
-
-    previous_reset = expected.replace(rendered_terminal_reset(), _PREVIOUS_TERMINAL_RESET)
-    if previous_reset != expected and _compatible(source, previous_reset):
-        return True
-    # A Windows program launched before its agent ran in the foreground backgrounded it
-    # as on POSIX and took the double-press path for every Ctrl+C. Rebuilt in our trusted
-    # template, never ignored in the running source.
-    previous_windows_agent = expected.replace(WINDOWS_AGENT_RUN, POSIX_AGENT_RUN).replace(WINDOWS_CHILD_INT, "")
-    if previous_windows_agent != expected and _compatible(source, previous_windows_agent):
-        return True
-    # Reconstruct the previous resolver in our trusted template. Replacing this
-    # block in the running source would hide changes to its transcript safeguards.
-    previous_resolver = re.sub(
-        r"(?ms)^    # BEGIN RESTART TRANSCRIPT\n.*?^    # END RESTART TRANSCRIPT\n",
-        '        matched_file=$(ai internal resolve-continue-target "$PWD" "$ai_name")\n        resolve_status=$?\n',
-        expected,
-    )
-    if previous_resolver != expected and _compatible(source, previous_resolver):
-        return True
-    # The same for the clean-exit branch: rebuild its previous form in our template.
-    previous_interrupt_exit = re.sub(
-        r"(?ms)^    # BEGIN SHELL RETURN interrupt-exit\n.*?^    # END SHELL RETURN\n",
-        lambda _: _PREVIOUS_INTERRUPT_EXIT,
-        expected,
-    )
-    if previous_interrupt_exit != expected and _compatible(source, previous_interrupt_exit):
-        return True
-    # Like the earlier wrapper below, the retired block is added to our trusted
-    # template, never ignored in the running source.
-    if _RETIRED_QUOTA_WATCH_START not in expected and _RETIRED_QUOTA_WATCH_ANCHOR in expected:
-        expected = expected.replace(
-            _RETIRED_QUOTA_WATCH_ANCHOR, _RETIRED_QUOTA_WATCH_ANCHOR + _RETIRED_QUOTA_WATCH_START, 1
+        # Rebuild the trusted program before startup diagnostics moved the elapsed-time checks.
+        previous_diagnostics = re.sub(
+            r"(?ms)^    # BEGIN LAUNCH DIAGNOSTICS\n.*?^    # END LAUNCH DIAGNOSTICS\n", "", expected
         )
-        if normalized_source == normalize(expected):
+        if previous_diagnostics != expected:
+            previous_diagnostics = (
+                previous_diagnostics.replace("agent_elapsed < 3", "$(date +%s) - start_ts < 3")
+                .replace("agent_elapsed >= _healthy_agent_seconds", "$(date +%s) - start_ts >= _healthy_agent_seconds")
+                .replace("${agent_elapsed:-$(( $(date +%s) - start_ts ))}", "$(( $(date +%s) - start_ts ))")
+            )
+            if matches(previous_diagnostics):
+                return True
+        # The terminal restore is printf data with no control flow, so a program that
+        # sends the retired bytes is the same program. Rebuilt in our trusted template.
+        from .session_script import POSIX_AGENT_RUN, WINDOWS_AGENT_RUN, WINDOWS_CHILD_INT, rendered_terminal_reset
+
+        previous_reset = expected.replace(rendered_terminal_reset(), _PREVIOUS_TERMINAL_RESET)
+        if previous_reset != expected and matches(previous_reset):
             return True
-    # Also recognize the exact earlier wrapper. Transform only our trusted
-    # expected template: ignoring these regions in a running source would let
-    # arbitrary edits to its shell handoff or signal handling pass inspection.
-    earlier = re.sub(
-        r"(?ms)^    # BEGIN SHELL RETURN agent-wait\n.*?^    # END SHELL RETURN\n",
-        '      wait "$active_agent_pid"\n      agent_exit_code=$?\n',
-        expected,
-    )
-    earlier = re.sub(r"(?ms)^    # BEGIN SHELL RETURN[^\n]*\n.*?^    # END SHELL RETURN\n", "", earlier)
-    earlier = earlier.replace(
-        "if (( _child_status == 77 || _child_status == 79 || _child_status == 130 )); then",
-        "if (( _child_status == 77 || _child_status == 79 )); then",
-    )
-    return normalized_source == normalize(earlier)
+        previous_hygiene = (
+            expected.replace(
+                f"{shlex.quote(sys.executable)} -c 'from ai_cli.transport import flush_terminal_input; flush_terminal_input()' 2>/dev/null || true",
+                "python3 -c 'import termios; termios.tcflush(0, termios.TCIFLUSH)' 2>/dev/null || true",
+            )
+            .replace(
+                "    _is_iterm2_terminal() {\n"
+                '      [[ -n "${WT_SESSION:-}" ]] && return 1\n'
+                '      if [[ "${TERM_PROGRAM:-}" == "iTerm.app" ]]; then\n'
+                "        return 0\n"
+                "      fi\n"
+                '      if [[ -n "${TERM_PROGRAM:-}" && "$TERM_PROGRAM" != "tmux" && "$TERM_PROGRAM" != "screen" ]]; then\n'
+                "        return 1\n"
+                "      fi\n"
+                '      [[ "${LC_TERMINAL:-}" == "iTerm2" ]]\n'
+                "    }\n\n",
+                "",
+            )
+            .replace(
+                "        printf '\\033Ptmux;\\033%b\\033\\\\' \"$1\" || true\n      else\n        printf '%b' \"$1\" || true",
+                "        printf '\\033Ptmux;\\033%b\\033\\\\' \"$1\"\n      else\n        printf '%b' \"$1\"",
+            )
+            .replace(
+                'if [[ "$(uname -s 2>/dev/null)" == Darwin ]] && [[ $(tmux list-clients -t "$tmux_session" 2>/dev/null | wc -l) -gt 0 ]]; then',
+                'if [[ $(tmux list-clients -t "$tmux_session" 2>/dev/null | wc -l) -gt 0 ]]; then',
+            )
+            .replace(
+                "_is_iterm2_terminal || return 0",
+                '[[ "$LC_TERMINAL" != "iTerm2" && "$TERM_PROGRAM" != "iTerm.app" ]] && return 0',
+            )
+        )
+        if previous_hygiene != expected and matches(previous_hygiene):
+            return True
+        # A Windows program launched before its agent ran in the foreground backgrounded it
+        # as on POSIX and took the double-press path for every Ctrl+C. Rebuilt in our trusted
+        # template, never ignored in the running source.
+        previous_windows_agent = expected.replace(WINDOWS_AGENT_RUN, POSIX_AGENT_RUN).replace(WINDOWS_CHILD_INT, "")
+        if previous_windows_agent != expected and matches(previous_windows_agent):
+            return True
+        # Reconstruct the previous resolver in our trusted template. Replacing this
+        # block in the running source would hide changes to its transcript safeguards.
+        previous_resolver = re.sub(
+            r"(?ms)^    # BEGIN RESTART TRANSCRIPT\n.*?^    # END RESTART TRANSCRIPT\n",
+            '        matched_file=$(ai internal resolve-continue-target "$PWD" "$ai_name")\n        resolve_status=$?\n',
+            expected,
+        )
+        if previous_resolver != expected and matches(previous_resolver):
+            return True
+        # The same for the clean-exit branch: rebuild its previous form in our template.
+        previous_interrupt_exit = re.sub(
+            r"(?ms)^    # BEGIN SHELL RETURN interrupt-exit\n.*?^    # END SHELL RETURN\n",
+            lambda _: _PREVIOUS_INTERRUPT_EXIT,
+            expected,
+        )
+        if previous_interrupt_exit != expected and matches(previous_interrupt_exit):
+            return True
+        # Like the earlier wrapper below, the retired block is added to our trusted
+        # template, never ignored in the running source.
+        if _RETIRED_QUOTA_WATCH_START not in expected and _RETIRED_QUOTA_WATCH_ANCHOR in expected:
+            expected = expected.replace(
+                _RETIRED_QUOTA_WATCH_ANCHOR, _RETIRED_QUOTA_WATCH_ANCHOR + _RETIRED_QUOTA_WATCH_START, 1
+            )
+            if normalized_source == normalized(expected):
+                return True
+        # Also recognize the exact earlier wrapper. Transform only our trusted
+        # expected template: ignoring these regions in a running source would let
+        # arbitrary edits to its shell handoff or signal handling pass inspection.
+        earlier = re.sub(
+            r"(?ms)^    # BEGIN SHELL RETURN agent-wait\n.*?^    # END SHELL RETURN\n",
+            '      wait "$active_agent_pid"\n      agent_exit_code=$?\n',
+            expected,
+        )
+        earlier = re.sub(r"(?ms)^    # BEGIN SHELL RETURN[^\n]*\n.*?^    # END SHELL RETURN\n", "", earlier)
+        earlier = earlier.replace(
+            "if (( _child_status == 77 || _child_status == 79 || _child_status == 130 )); then",
+            "if (( _child_status == 77 || _child_status == 79 )); then",
+        )
+        return normalized_source == normalized(earlier)
+
+    return matches(expected)
 
 
 def _tmux_pane_environment(session: str) -> dict[str, str]:

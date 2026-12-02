@@ -23,10 +23,13 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import config as _config
 from ai_cli import tmux_binary, tmux_setup
 from ai_cli.main import cli
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 PSMUX_V = "tmux 3.4.0\npsmux 3.4.0 (a1b2c3d 2026-10-13)"
 SRC = Path(__file__).resolve().parent.parent / "src" / "ai_cli"
