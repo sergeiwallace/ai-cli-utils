@@ -28,11 +28,17 @@ FAKE_UV = """\
 import json, os, sys
 from pathlib import Path
 log = Path(os.environ["FAKE_UV_LOG"])
+dependency = Path("submodule-dep") / "package.txt"
 with log.open("a", encoding="utf-8") as handle:
     handle.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(),
                              "venv": os.environ.get("VIRTUAL_ENV"),
                              "project": os.environ.get("UV_PROJECT"),
-                             "workdir": os.environ.get("UV_WORKING_DIR")}) + "\\n")
+                             "workdir": os.environ.get("UV_WORKING_DIR"),
+                             "dependency": dependency.read_text(encoding="utf-8")
+                                           if dependency.is_file() else None}) + "\\n")
+if Path(".gitmodules").is_file() and not dependency.is_file():
+    sys.stderr.write("error: submodule-dep is empty\\n")
+    sys.exit(2)
 if os.environ.get("FAKE_UV_FAIL"):
     sys.stderr.write("error: failed to resolve the project\\n")
     sys.exit(2)
@@ -74,6 +80,25 @@ def repo(tmp_path):
     (checkout / ".venv" / "pyvenv.cfg").write_text("home = /usr/bin\n")
     (checkout / ".claude").mkdir()
     return checkout
+
+
+@pytest.fixture
+def repo_with_submodule(repo, tmp_path, monkeypatch):
+    dependency = tmp_path / "dependency"
+    dependency.mkdir()
+    _git("init", "-q", "-b", "main", cwd=dependency)
+    _git("config", "user.email", "user@example.com", cwd=dependency)
+    _git("config", "user.name", "User", cwd=dependency)
+    (dependency / "package.txt").write_text("dependency ready", encoding="utf-8")
+    _git("add", "package.txt", cwd=dependency)
+    _git("commit", "-qm", "Add dependency", cwd=dependency)
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    _git("config", "user.email", "user@example.com", cwd=repo)
+    _git("config", "user.name", "User", cwd=repo)
+    _git("submodule", "add", "--", str(dependency), "submodule-dep", cwd=repo)
+    _git("commit", "-qm", "Add submodule", cwd=repo)
+    _git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=repo)
+    return repo, dependency
 
 
 @pytest.fixture
@@ -137,6 +162,51 @@ def test_given_two_session_worktrees_when_one_environment_changes_then_the_other
 
     assert not (second / ".venv" / "marker.txt").exists()
     assert not (repo / ".venv" / "marker.txt").exists()
+
+
+def test_given_a_submodule_when_creating_a_worktree_then_uv_sees_its_files(repo_with_submodule, fake_uv):
+    repo, _ = repo_with_submodule
+
+    slot = create_worktree("myproject-tst-1", repo_root=repo)
+
+    assert slot is not None
+    assert (slot / "submodule-dep" / "package.txt").is_file()
+    assert (slot / ".venv" / "pyvenv.cfg").is_file()
+    assert [call["dependency"] for call in _calls(fake_uv)] == ["dependency ready"]
+
+
+def test_given_an_incomplete_worktree_when_relaunched_then_submodules_and_venv_are_ready(repo_with_submodule, fake_uv):
+    repo, _ = repo_with_submodule
+    slot = repo / ".worktrees" / "myproject-tst-1"
+    _git("worktree", "add", "-b", "wt-myproject-tst-1", str(slot), cwd=repo)
+    assert not (slot / "submodule-dep" / "package.txt").exists()
+    assert not (slot / ".venv").exists()
+
+    result = create_worktree(slot.name, repo_root=repo, with_status=True)
+
+    assert result == (slot, False)
+    assert (slot / "submodule-dep" / "package.txt").is_file()
+    assert (slot / ".venv" / "pyvenv.cfg").is_file()
+    assert [call["dependency"] for call in _calls(fake_uv)] == ["dependency ready"]
+
+
+def test_given_an_unavailable_submodule_when_creating_a_worktree_then_the_error_names_it(repo_with_submodule, fake_uv):
+    repo, dependency = repo_with_submodule
+    unavailable = dependency.with_name("unavailable")
+    dependency.rename(unavailable)
+
+    with pytest.raises(RuntimeError, match=r"git submodule update.*submodule-dep"):
+        create_worktree("myproject-tst-1", repo_root=repo)
+
+    assert _calls(fake_uv) == []
+    unavailable.rename(dependency)
+    result = create_worktree("myproject-tst-1", repo_root=repo, with_status=True)
+
+    assert result is not None
+    slot, created = result
+    assert not created
+    assert (slot / ".venv" / "pyvenv.cfg").is_file()
+    assert [call["dependency"] for call in _calls(fake_uv)] == ["dependency ready"]
 
 
 def test_given_the_shared_links_when_a_session_worktree_is_created_then_they_still_point_at_main(repo, fake_uv):
