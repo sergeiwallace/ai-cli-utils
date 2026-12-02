@@ -3,7 +3,7 @@
 > GitHub Actions CI is **active** on this repository and its results are a real verification
 > signal. It is not billing-blocked.
 >
-> Last updated: 2026-12-01
+> Last updated: 2026-12-02
 
 ## Current state
 
@@ -604,6 +604,19 @@ at 94% on two shards in 2026-11, before a fix stopped restart tests waiting out 
 timeout. After that fix a full run's tests take about 46 minutes in all, so the planner splits a
 full macOS run into up to two shards of 167 files (`[shards.macos]` in
 `config/test-selection.toml`).
+
+## Mergify Test Engine upload (pilot)
+
+`mergify-test-engine-upload` in `ci.yml` sends the Linux shards' JUnit reports to Mergify Test
+Engine. It runs after `test-linux-shard` (under `always()`, so failed runs are reported too),
+downloads only the `junit-linux-*` artifacts and never checks out the repository. It
+authenticates with the job's GitHub OIDC token: the job alone has `id-token: write` (and
+`actions: read`), and no Mergify secret is used. It runs on pushes and on pull requests from
+branches in this repository; a pull request from a fork skips it. The job and its upload step
+are `continue-on-error`, the step exits 0 when the OIDC endpoint or the reports are missing, and
+the job is not a required check, so a Mergify outage never blocks a merge. The CLI is pinned
+(`mergify-cli` in the job's `uv tool run --from`). `tests/test_ci_mergify_junit_upload_contract.py`
+holds all of this.
 
 ## Session checklist
 
