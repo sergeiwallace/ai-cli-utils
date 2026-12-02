@@ -74,6 +74,7 @@ the [CLI guide](../tools/ai-cli-usage.md).
 | [`ai register`](#ai-register) | Register a repository root and its task prefix |
 | [`ai release-name`](#ai-release-name) | Session names: release one name once its worktree and transcript are both gone |
 | [`ai remove-name`](#ai-remove-name) | Session names: remove a name that was added by hand |
+| [`ai resolve-name`](#ai-resolve-name) | Session names: print the current title of a session title, following every recorded rename |
 | [`ai retire-session`](#ai-retire-session) | Retire a dead session's worktree (its home slot `.worktrees/NAME`, or a probe's): anchor its branch tips, then remove the checkout and its registry entry. |
 | [`ai seed-name-verdicts`](#ai-seed-name-verdicts) | Session names: apply the owner's approvals from a seed file, after checking it part by part against the owner-approved oracle the cutover record pins |
 | [`ai session-reaper`](#ai-session-reaper) | Independently managed stale-session reaper |
@@ -1273,6 +1274,23 @@ Arguments:
 
 | Short | Long | Value | Description |
 |---|---|---|---|
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai resolve-name
+
+```text
+ai resolve-name [OPTIONS] TITLE
+```
+
+Session names: print the current title of a session title, following every recorded rename
+
+Arguments:
+
+- `TITLE`
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-j` | `--json` |  | Print one JSON object with the title, current title and chain |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai retire-session
