@@ -16,6 +16,7 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -593,6 +594,7 @@ def test_given_a_script_built_with_a_command_when_the_command_is_removed_before_
     assert launch.notices() == 0 and "publisher" not in launch.stderr
 
 
+@posix_only
 def test_given_no_publisher_command_when_the_codex_script_is_built_then_it_has_no_publisher_line(world):
     command = {"codex": {"publisher": _publisher_settings(world, {})}}
 
@@ -652,6 +654,7 @@ def _phases(world) -> list[str]:
 
 
 @pytest.mark.parametrize("value", [-5, True, 1.5, "15000", 10**9], ids=["negative", "bool", "float", "text", "huge"])
+@posix_only
 def test_given_an_invalid_timeout_value_when_beginning_then_no_phase_runs_and_one_message_says_why(
     attach_env, capsys, value
 ):
@@ -664,6 +667,7 @@ def test_given_an_invalid_timeout_value_when_beginning_then_no_phase_runs_and_on
     assert err.count("timeout_ms") == 1, err
 
 
+@posix_only
 def test_given_a_request_over_the_stdin_bound_when_beginning_then_the_publisher_is_never_called(attach_env, capsys):
     settings = _publisher_settings(attach_env, {"begin": [_accepted_begin(attach_env)]})
 
@@ -674,6 +678,7 @@ def test_given_a_request_over_the_stdin_bound_when_beginning_then_the_publisher_
     assert err.count(NOTICE) == 1, err
 
 
+@posix_only
 def test_given_a_request_just_under_the_stdin_bound_when_beginning_then_it_is_sent(attach_env, capsys):
     settings = _publisher_settings(attach_env, {"begin": [{"exit": 3, "status": "unavailable", "reason": "disabled"}]})
 
@@ -701,6 +706,7 @@ def test_given_a_request_just_under_the_stdin_bound_when_beginning_then_it_is_se
     ],
     ids=["empty", "missing-keys", "unknown-key", "duplicate-key", "two-values", "bool-version", "wrong-phase"],
 )
+@posix_only
 def test_given_a_response_that_does_not_match_the_fixed_keys_when_beginning_then_reconcile_runs(
     attach_env, capsys, stdout
 ):
@@ -740,6 +746,7 @@ def test_given_a_publisher_configured_when_bare_launching_ai_cx_then_no_phase_is
     ],
     ids=["possibly-persisted", "record-known"],
 )
+@posix_only
 def test_given_begin_refused_with_a_possible_effect_when_beginning_then_reconcile_runs_once_and_begin_is_never_retried(
     attach_env, capsys, answer
 ):
@@ -753,6 +760,7 @@ def test_given_begin_refused_with_a_possible_effect_when_beginning_then_reconcil
     assert _phases(attach_env) == ["begin", "reconcile"]
 
 
+@posix_only
 def test_given_begin_refused_with_no_effect_when_the_agent_restarts_then_begin_is_tried_again(attach_env, capsys):
     settings = _publisher_settings(attach_env, {"begin": [{"exit": 3, "status": "unavailable", "reason": "disabled"}]})
     config = {"codex": {"publisher": settings}}
@@ -763,6 +771,7 @@ def test_given_begin_refused_with_no_effect_when_the_agent_restarts_then_begin_i
     assert _phases(attach_env) == ["begin", "begin"]
 
 
+@posix_only
 def test_given_begin_accepted_with_a_record_id_that_is_not_a_uuid_when_beginning_then_reconcile_runs(
     attach_env, capsys
 ):
@@ -792,10 +801,14 @@ def test_given_the_session_shell_is_gone_when_the_monitor_sees_it_then_it_stops_
     wrapper.kill()
     wrapper.wait()
 
+    handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         with patch("ai_cli.config.load_config", return_value=config):
             code = codex_publisher.main(["monitor", SESSION, str(wrapper.pid), "launch-1"])
+        assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
     finally:
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
         if not _gone(engine, within=10):
             os.kill(engine, 9)
 
