@@ -412,9 +412,6 @@ def test_given_the_registry_unreachable_at_the_start_when_a_name_is_chosen_then_
     assert reg.read_spool() == {}
 
 
-# --- dictionary words and the three-way answer -----------------------------------------
-
-
 def test_given_a_dictionary_word_with_a_terminal_when_yes_then_one_commit_keeps_adds_and_holds_it(fleet):
     reader = Reader("y")
 
