@@ -41,6 +41,11 @@ selected = ["pull_request"]
 files_per_shard = 100
 max_shards = 1
 
+[[full_triggers]]
+name = "dependencies"
+paths = ["deps.lock"]
+reason = "the locked dependencies change how every test runs"
+
 [[no_test]]
 name = "setup"
 paths = ["config/*", "pytest.ini"]
@@ -128,6 +133,18 @@ def test_given_an_unmapped_path_when_the_hook_runs_then_the_push_is_refused_nami
     assert "notes/ideas.txt" in result.stderr
     assert "the push is refused" in result.stderr
     assert "passed" not in result.stdout
+
+
+def test_given_a_global_impact_path_when_the_hook_runs_then_the_rest_runs_and_it_says_ci_fails_closed(repo: Path):
+    commit(repo, {"deps.lock": "locked\n", "src/myapp/core.py": "def greet():\n    return 'hi'\n"})
+
+    result = run_hook(repo)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("1 passed") == 2
+    assert "deps.lock" in result.stdout
+    assert "the pull request's plan fails closed" in result.stdout
+    assert "the push is refused" not in result.stderr
 
 
 def test_given_a_dirty_tree_when_the_hook_runs_then_it_runs_nothing_and_says_why(repo: Path):

@@ -13,10 +13,12 @@ import time
 from pathlib import Path
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_session_registry import state_home  # noqa: F401
 from test_session_wake_watcher import launch  # noqa: F401
 
 pytestmark = [
+    pytest.mark.usefixtures("refuse_the_hosts_naming_registry"),
     pytest.mark.real_pty,
     pytest.mark.skipif(os.name == "nt", reason="the tmux --once handoff is POSIX-only"),
 ]

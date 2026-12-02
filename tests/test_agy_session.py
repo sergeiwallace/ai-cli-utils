@@ -12,9 +12,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import agy_session, main, session_clients
 from ai_cli.session_script import get_engine_script
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 CONV_1 = "11111111-2222-4333-8444-555555555555"
 CONV_2 = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"

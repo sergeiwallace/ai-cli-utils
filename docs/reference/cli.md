@@ -265,6 +265,7 @@ Arguments:
 |---|---|---|---|
 | `-p` | `--project` | `TEXT` | Project to open on remote server (directory name, e.g. 'myproject', 'webapp') |
 | `-m` | `--remote-machine` | `TEXT` | Remote-machine alias to use with -R/--remote |
+| `-A` | `--split` |  | Start the session detached and attach it in a vertical iTerm2 split of this pane, keeping the focus here (macOS iTerm2; elsewhere the session is only started detached) |
 | `-R` | `--remote` |  | Run session on the default remote machine |
 | `-I` | `--no-session-names` |  | Use an index for this launch |
 | `-S` | `--session-names` |  | Use a first name for this launch |
@@ -462,6 +463,7 @@ Arguments:
 |---|---|---|---|
 | `-p` | `--project` | `TEXT` | Project to open on remote server (directory name, e.g. 'myproject', 'webapp') |
 | `-m` | `--remote-machine` | `TEXT` | Remote-machine alias to use with -R/--remote |
+| `-A` | `--split` |  | Start the session detached and attach it in a vertical iTerm2 split of this pane, keeping the focus here (macOS iTerm2; elsewhere the session is only started detached) |
 | `-R` | `--remote` |  | Run session on the default remote machine |
 | `-I` | `--no-session-names` |  | Use an index for this launch |
 | `-S` | `--session-names` |  | Use a first name for this launch |
@@ -503,6 +505,7 @@ Arguments:
 |---|---|---|---|
 | `-p` | `--project` | `TEXT` | Project to open on remote server (directory name, e.g. 'myproject', 'webapp') |
 | `-m` | `--remote-machine` | `TEXT` | Remote-machine alias to use with -R/--remote |
+| `-A` | `--split` |  | Start the session detached and attach it in a vertical iTerm2 split of this pane, keeping the focus here (macOS iTerm2; elsewhere the session is only started detached) |
 | `-R` | `--remote` |  | Run session on the default remote machine |
 | `-I` | `--no-session-names` |  | Use an index for this launch |
 | `-S` | `--session-names` |  | Use a first name for this launch |
@@ -536,7 +539,7 @@ Alias for update (historical)
 
 | Short | Long | Value | Description |
 |---|---|---|---|
-| `-f` | `--force` |  | Pass --reinstall to uv tool install (bypass uv's cache and deps) |
+| `-f` | `--force` |  | Reinstall with uv's --reinstall: bypass its cache and reinstall every dependency, repairing them |
 | `-q` | `--quiet` |  | Capture git/uv output; report one line naming the new version |
 | `-v` | `--verbose` |  | Show the full git/uv transcript even when --quiet is passed |
 | `-h` | `--help` |  | Show this message and exit. |
@@ -610,6 +613,7 @@ Arguments:
 |---|---|---|---|
 | `-p` | `--project` | `TEXT` | Project to open on remote server (directory name, e.g. 'myproject', 'webapp') |
 | `-m` | `--remote-machine` | `TEXT` | Remote-machine alias to use with -R/--remote |
+| `-A` | `--split` |  | Start the session detached and attach it in a vertical iTerm2 split of this pane, keeping the focus here (macOS iTerm2; elsewhere the session is only started detached) |
 | `-R` | `--remote` |  | Run session on the default remote machine |
 | `-I` | `--no-session-names` |  | Use an index for this launch |
 | `-S` | `--session-names` |  | Use a first name for this launch |
@@ -990,6 +994,7 @@ Arguments:
 |---|---|---|---|
 | `-p` | `--project` | `TEXT` | Project to open on remote server (directory name, e.g. 'myproject', 'webapp') |
 | `-m` | `--remote-machine` | `TEXT` | Remote-machine alias to use with -R/--remote |
+| `-A` | `--split` |  | Start the session detached and attach it in a vertical iTerm2 split of this pane, keeping the focus here (macOS iTerm2; elsewhere the session is only started detached) |
 | `-R` | `--remote` |  | Run session on the default remote machine |
 | `-I` | `--no-session-names` |  | Use an index for this launch |
 | `-S` | `--session-names` |  | Use a first name for this launch |
@@ -1941,7 +1946,7 @@ Update ai-cli-utils from the source tree (git pull + uv tool install)
 
 | Short | Long | Value | Description |
 |---|---|---|---|
-| `-f` | `--force` |  | Pass --reinstall to uv tool install (bypass uv's cache and deps) |
+| `-f` | `--force` |  | Reinstall with uv's --reinstall: bypass its cache and reinstall every dependency, repairing them |
 | `-q` | `--quiet` |  | Capture git/uv output; report one line naming the new version |
 | `-v` | `--verbose` |  | Show the full git/uv transcript even when --quiet is passed |
 | `-h` | `--help` |  | Show this message and exit. |

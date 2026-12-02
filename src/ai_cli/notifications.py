@@ -259,7 +259,9 @@ class NotificationManager:
 
     def emit_badge(self, msg: str):
         """Update iTerm2 badge to show completion status."""
-        if self._is_suppressed():
+        from .iterm2 import _is_iterm2
+
+        if self._is_suppressed() or not _is_iterm2():
             return
         session_num = os.environ.get("ITERM2_SESSION_NUM", "")
         if not session_num:

@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 
 import psutil
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from process_ownership import owned_sleeper
 
 from ai_cli import direnv_exec, direnv_setup
@@ -36,6 +37,8 @@ from ai_cli.main import (
 )
 from ai_cli.session_script import resolve_session_shell
 from ai_cli.tmux_ownership import TmuxSessionIdentity
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 
 def _venv_python(venv: Path) -> Path:
@@ -750,6 +753,7 @@ class TestCliSessionSetupBranches:
                                                 "ITERM_SESSION_ID": "w0t1p0:abc",
                                                 "LC_TERMINAL": "iTerm2",
                                                 "TERM_PROGRAM": "iTerm.app",
+                                                "WT_SESSION": "",
                                                 "PATH": path,
                                                 "XDG_STATE_HOME": str(state_home),
                                             },
@@ -1211,10 +1215,32 @@ class TestCliOncePath:
 class TestConfigureTmuxForIterm2:
     def test_sets_allow_passthrough(self):
         run_calls = []
-        with patch("subprocess.run", side_effect=lambda cmd, **kw: run_calls.append(cmd)):
+        with (
+            patch.dict(os.environ, {"LC_TERMINAL": "iTerm2", "TERM_PROGRAM": "", "WT_SESSION": ""}, clear=False),
+            patch("subprocess.run", side_effect=lambda cmd, **kw: run_calls.append(cmd)),
+        ):
             _configure_tmux_for_iterm2("c-session-tst-1")
         assert any(
             cmd == ["tmux", "set-option", "-p", "-t", "c-session-tst-1", "allow-passthrough", "all"]
+            for cmd in run_calls
+        )
+
+    def test_given_non_iterm2_when_configuring_tmux_then_unsets_allow_passthrough_override(self):
+        run_calls = []
+        with (
+            patch.dict(os.environ, {"LC_TERMINAL": "", "TERM_PROGRAM": "mintty", "WT_SESSION": ""}, clear=False),
+            patch("subprocess.run", side_effect=lambda cmd, **kw: run_calls.append(cmd)),
+        ):
+            _configure_tmux_for_iterm2("c-session-tst-1")
+        assert any(
+            cmd == ["tmux", "set-option", "-p", "-u", "-t", "c-session-tst-1", "allow-passthrough"] for cmd in run_calls
+        )
+        assert not any(
+            cmd == ["tmux", "set-option", "-p", "-t", "c-session-tst-1", "allow-passthrough", "all"]
+            for cmd in run_calls
+        )
+        assert any(
+            cmd == ["tmux", "set-window-option", "-t", "c-session-tst-1", "automatic-rename", "off"]
             for cmd in run_calls
         )
 
@@ -3628,12 +3654,12 @@ class TestTmuxEnvForwardingNormalisesXdgStateHome:
     def test_given_populated_variables_when_flags_are_built_then_each_is_forwarded(self):
         """Positive control that the forwarding works at all for the other vars."""
         flags = build_tmux_env_flags(
-            {"PATH": "/usr/bin", "LC_TERMINAL": "iTerm2", "TERM_PROGRAM": "vscode", "XDG_STATE_HOME": "/s"}
+            {"PATH": "/usr/bin", "LC_TERMINAL": "iTerm2", "TERM_PROGRAM": "iTerm.app", "XDG_STATE_HOME": "/s"}
         )
 
         assert self._value_of(flags, "PATH") == "/usr/bin"
         assert self._value_of(flags, "LC_TERMINAL") == "iTerm2"
-        assert self._value_of(flags, "TERM_PROGRAM") == "vscode"
+        assert self._value_of(flags, "TERM_PROGRAM") == "iTerm.app"
 
     def test_given_the_direnv_bypass_when_flags_are_built_then_the_pane_receives_it(self):
         """The session script approves .envrc before every agent start; the bypass must reach it.

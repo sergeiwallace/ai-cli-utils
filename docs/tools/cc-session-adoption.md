@@ -448,6 +448,36 @@ stable, so keying the tree by UUID would make a rename free and delete this bug
 class. That change spans every producer of a key, so this code is expected to be
 **deleted** rather than extended once it lands. Tracked as `AI-CLI-p6tw`.
 
+### 4c. Carry the name-keyed state `ai migrate-session` carries
+
+Only on a **retitle**. The adoption runs the same steps `ai migrate-session` runs for a
+new name, planned before the first write (and listed by `-n`) and applied after the
+transcript, tasks and memory have moved:
+
+- **Beads issues** assigned to exactly the old title and not closed, in the repo's store
+  and every store under `[project] projects_dir`, are re-keyed with
+  `bd --sandbox --actor OLD update <id> --assignee NEW --if-assignee OLD` and commented,
+  then published by the configured publish command when there is one
+  (`beads issue: <id> [OLD] (<store>) -> NEW`).
+- **Agent worktrees** under `<repo>/.worktrees/OLD-agents/`, their `wt/OLD/*` branches
+  and their Claude Code project directories move to the new title's names, in every
+  repo under the projects dir.
+- **Held items**: the `migrate-session.d/` hooks run with `--old OLD --new NEW` (a held
+  store joins through one), and the held-output replay files
+  `memory/.held-output-OLD-NN-<slug>.md` in the main tree's and the slot's project
+  directories are renamed.
+
+A step it cannot finish is a warning naming the exact command that does, and the
+command exits 1:
+
+| Left undone | Command printed |
+|---|---|
+| A host with no `bd` installed (an info line; the adoption still exits 0) | for each store, `bd list --assignee OLD --all`, then `bd update ID --assignee NEW --if-assignee OLD`, from a host that has `bd` |
+| A Beads store bd cannot read | `bd list --assignee OLD --all`, then `bd update ID --assignee NEW --if-assignee OLD` for each issue, in that store |
+| An issue still on OLD after the run | `bd update <id> --assignee NEW --if-assignee OLD`, in its store |
+| An agent worktree a live process works in, or one whose move failed | `git -C <repo> worktree move <old path> <new path>` and `git -C <repo> branch -m wt/OLD/<leaf> wt/NEW/<leaf>`, for once nothing works in it (the new container is created so the move can run) |
+| A hook that failed live | the hook's own command, `<argv> --old OLD --new NEW` |
+
 ### 5. Verify that resume actually resolves it
 
 Adoption runs the **same lookup the launcher performs** — a newest-first scan of
@@ -497,6 +527,13 @@ the rename (`migrations/<old title>.json`), the session is migrated exactly as
 also releases a human-named old name. `-L/--max-length N` must lie between the configured
 limits, because a longer name would fail the next install's check.
 
+A session keeps its own name across a host alias change with the same flag:
+`ai migrate-session myrepo-old-cleo --to-name cleo` moves it to `myrepo-new-cleo`. The
+session's own row is retitled in place, so the name is never free during the rename, and
+the label comes from that row, never from the old title. `OLD NEW` with a human NEW is
+still refused and points here. A name held by any other session, or by the same title on
+another machine, is refused as held.
+
 A dry run (`-n/--dry-run`) on a registry with no published name list
 (`available/generation.json`) still prints its plan. It plans with the name list this
 version ships, under the policy `ai sync-names` would publish, says so, and names
@@ -506,7 +543,8 @@ generated under a different policy, the plan says the published names may differ
 
 A migration that fails after its name is reserved is checked for anything left under the
 new title (the worktree, a tmux session, a client record). When nothing is, the name and
-its intent record are released together. When something is, the name stays held as
+its intent record are released together; a session that was keeping its own name gets its
+row retitled back instead. When something is, the name stays held as
 `migration-incomplete` with the survivors listed, `ai reconcile-names` and
 `ai release-name` leave it alone, and running the same command again resumes the rename.
 A rename that finished but whose completion was never published completes itself at the

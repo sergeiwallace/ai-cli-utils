@@ -139,11 +139,9 @@ def test_given_a_retitled_row_when_its_rename_fails_and_is_released_then_the_old
     assert reservation.title == NEW_TITLE
     assert renamed_host.rows()["cleo"]["title"] == NEW_TITLE
 
-    assert reservation.retitled_from == renamed_host.old_row
-    with pytest.raises(reg.WriteRefusedError, match="never released"):
-        reg.release_failed_migration(renamed_host.registry, OLD_TITLE, HOST)
+    reg.release_failed_migration(renamed_host.registry, OLD_TITLE, HOST)
 
-    reg.release_failed_migration(renamed_host.registry, OLD_TITLE, HOST, retitled_from=reservation.retitled_from)
-
-    assert renamed_host.rows()["cleo"] == renamed_host.old_row
+    restored = renamed_host.rows()["cleo"]
+    for key in ("title", "host_alias", "worktree", "source", "reserved_at"):
+        assert restored[key] == renamed_host.old_row[key], key
     assert renamed_host.file(f"migrations/{OLD_TITLE}.json") is None

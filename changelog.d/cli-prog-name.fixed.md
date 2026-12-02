@@ -1,0 +1,1 @@
+- Usage and help text always name the command `ai`, also when the CLI runs under `python -m` or as `ai.exe`.
