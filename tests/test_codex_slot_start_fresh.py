@@ -32,6 +32,7 @@ def legacy_slot(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(argv, 0, "codex-cli 0.171.0\n", "")
 
     monkeypatch.setattr(identity.subprocess, "run", version)
+    monkeypatch.setattr(identity, "exclusive_process_flags", lambda *args, **kwargs: [])
     # Model a completed launch so a later prepare in this test is a relaunch.
     monkeypatch.setattr(identity, "_writer", lambda: {"pid": 99999999, "backend": "procfs", "start_time": 100})
     return cwd, record, old

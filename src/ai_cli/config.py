@@ -1254,11 +1254,11 @@ boot = false
 [cdp]
 ## Chrome/Chromium binary path for CDP debug server (auto-detected if not set)
 # binary_path = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-## Persistent Chrome profile directory for CDP sessions (survives restarts)
-## Defaults to ~/.local/share/ai-cli-utils/chrome-profiles/automation
+## Persistent Chrome profile directory for CDP sessions (default below)
 # profile_dir = "~/.local/share/ai-cli-utils/chrome-profiles/automation"
 ## Port `ai cdp start` opens when -p/--port is not given.
 # port = 9222
+# wm_class = "cdp-chrome"  # Linux window class and Wayland app ID
 
 [workspace]
 ## VS Code .code-workspace file paths for 'ai ws pull'
