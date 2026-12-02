@@ -4885,12 +4885,47 @@ def _tmux_session_has_live_pane(session_name: str) -> bool:
     return result.returncode == 0 and "0" in (result.stdout or "").split()
 
 
-def _report_detached_launch(session_name: str, reporter: LaunchReporter) -> None:
-    """Report success only after tmux confirms a live pane, without attaching."""
+def _report_detached_launch(session_name: str, reporter: LaunchReporter, split: bool = False) -> None:
+    """Report success only after tmux confirms a live pane; with ``split``, attach it in an iTerm2 split."""
     if not _tmux_session_has_live_pane(session_name):
         reporter.error("tmux", f"session '{session_name}' has no live pane after launch")
         sys.exit(1)
     reporter.phase("session").outcome(f"{session_name} running detached; attach with `tmux attach -t ={session_name}`")
+    if split:
+        _split_attach(session_name, reporter)
+
+
+def _caller_terminal_tty() -> str:
+    """The tty of the terminal pane this launch was typed in, or "".
+
+    Inside tmux the process's own tty is a tmux pane, so the tty of the tmux client
+    showing this pane (the terminal pane the user sees) is the one the terminal knows.
+    """
+    if os.environ.get("TMUX"):
+        here = _tmux_client_here()
+        return here[1] if isinstance(here, tuple) else ""
+    return _iterm2._current_pane_tty()
+
+
+def _split_attach(session_name: str, reporter: LaunchReporter) -> None:
+    """Attach ``session_name`` in a vertical iTerm2 split of the launching pane, keeping its focus.
+
+    Every failure only warns: the session is already running detached and stays so.
+    Platform-specific: iTerm2 exists only on macOS, so on Linux and Windows the split is
+    reported, never attempted.
+    """
+    attach_hint = f"attach with `ai attach {session_name}`"
+    if sys.platform != "darwin" or not _iterm2._is_iterm2():
+        reporter.warning("terminal", f"split needs iTerm2 on macOS; the session was started detached: {attach_hint}")
+        return
+    command = shlex.join(tmux_binary.argv("attach-session", "-t", f"={session_name}"))
+    failure = _iterm2.split_attach_by_tty(_caller_terminal_tty(), command)
+    if failure:
+        reporter.warning(
+            "terminal", f"iTerm2 split failed ({failure}); the session keeps running detached: {attach_hint}"
+        )
+        return
+    reporter.phase("session").outcome(f"{session_name} attached in an iTerm2 split pane")
 
 
 def _await_agy_resume_registration(
@@ -4924,6 +4959,7 @@ def _await_agy_resume_registration(
 #: config or the environment, and never written into a boot recipe.
 ALLOW_PARTIAL_MIGRATION_OPTS = ("-P", "--allow-partial-migration")
 PROBE_OPTS = ("-t", "--probe")
+SPLIT_OPTS = ("-A", "--split")
 
 
 class PartialMigrationRefusal(SystemExit):
@@ -6261,6 +6297,7 @@ def _do_session_launch(
     allow_partial_migration: bool = False,
     probe: bool = False,
     launch_reason: str = "",
+    split: bool = False,
 ) -> None:
     agent_diagnostic_path = os.environ.pop(AGENT_DIAGNOSTIC_ENV, "")
     # One reporter for every line this launch prints. Defaulting to the active one
@@ -6518,6 +6555,13 @@ def _do_session_launch(
         tmux_reason = (
             "tmux runs but does not expand format strings, so session ownership "
             "cannot be established (a server restart does not change this)"
+        )
+
+    if split and bare:
+        reporter.warning(
+            "terminal",
+            f"{SPLIT_OPTS[1]} needs a tmux session, and this launch runs bare"
+            f"{f' ({tmux_reason})' if tmux_reason else ''}, so nothing is split",
         )
 
     # One block per launch: presence, path, client version, the running server's
@@ -7286,7 +7330,7 @@ def _do_session_launch(
         reporter.handoff(engine=_engine_display_name(engine), session=session)
         _resume_suspended_panes(session)
         if not attach:
-            _report_detached_launch(session, reporter)
+            _report_detached_launch(session, reporter, split=split)
             return
         _attach_terminal(session)
 
@@ -7853,7 +7897,7 @@ def _do_session_launch(
             if detached:
                 return
             if not attach:
-                _report_detached_launch(session_id, reporter)
+                _report_detached_launch(session_id, reporter, split=split)
                 return
             if (
                 _tmux_ownership.capture_tmux_session_identity(
@@ -7906,7 +7950,7 @@ def _do_session_launch(
             sys.exit(1)
         _start_session_wake_watcher(config, f"={session_id}", ai_name, loop=loop)
         if not attach:
-            _report_detached_launch(session_id, reporter)
+            _report_detached_launch(session_id, reporter, split=split)
             return
         reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
         _attach_terminal(f"={session_id}")
@@ -8042,7 +8086,7 @@ def _do_session_launch(
         reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
         _resume_suspended_panes(session_id)
         if not attach:
-            _report_detached_launch(session_id, reporter)
+            _report_detached_launch(session_id, reporter, split=split)
             return
         _attach_terminal(session_id, detach_others=True)
     else:
@@ -8201,7 +8245,7 @@ def _do_session_launch(
         if not is_remote and not probe:
             _track_launch(reporter, kind="local", name=name, session_name=session_id)
         if not attach:
-            _report_detached_launch(session_id, reporter)
+            _report_detached_launch(session_id, reporter, split=split)
             return
         reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
         _attach_terminal(identity.session_id, detach_others=True)
@@ -8242,6 +8286,7 @@ def _session_command(engine: str):
         naming=None,
         allow_partial_migration=False,
         probe=False,
+        split=False,
     ):
         if remote_machine and not remote:
             raise click.UsageError("--remote-machine requires -R/--remote")
@@ -8328,11 +8373,12 @@ def _session_command(engine: str):
                 launch_log_path=str(launch_log.path) if launch_log.path is not None else None,
                 dry_run=dry_run,
                 remote_args=list(remote_args),
-                attach=sys.stdin.isatty(),
+                attach=sys.stdin.isatty() and not split,
                 naming=naming,
                 allow_partial_migration=allow_partial_migration,
                 probe=probe,
                 launch_reason=launch_reason,
+                split=split,
             )
         finally:
             _launch_reporter.activate(previous_reporter)
@@ -8741,6 +8787,15 @@ def _session_options(func):
     func = click.option("-S", "--session-names", is_flag=True, help="Use a first name for this launch")(func)
     func = click.option("-I", "--no-session-names", is_flag=True, help="Use an index for this launch")(func)
     func = click.option("-R", "--remote", is_flag=True, help="Run session on the default remote machine")(func)
+    func = click.option(
+        *SPLIT_OPTS,
+        "split",
+        is_flag=True,
+        help=(
+            "Start the session detached and attach it in a vertical iTerm2 split of this pane, "
+            "keeping the focus here (macOS iTerm2; elsewhere the session is only started detached)"
+        ),
+    )(func)
     func = click.option("-m", "--remote-machine", default="", help="Remote-machine alias to use with -R/--remote")(func)
     func = click.option(
         "-p",
@@ -9004,6 +9059,9 @@ def _prepare_chief_launch(
                 sys.exit(0)
             if not registered:
                 register(agent, target)
+            if options.get("split"):
+                _split_attach(target, _launch_reporter.active())
+                sys.exit(0)
             _out.emit(
                 Tag.COS, "attach", f"attaching to the running chief-of-staff {agent} (tmux session {target})", err=True
             )
@@ -9166,6 +9224,11 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
         raise click.UsageError(
             f"NAME {name!r} contains whitespace, and no session name does. If it holds options, "
             f"pass each as its own argument: `ai {engine} {' '.join(name.split())}`"
+        )
+    if options.get("split") and (options.get("remote") or options.get("bare")):
+        conflict = "-R/--remote" if options.get("remote") else "-b/--bare"
+        raise click.UsageError(
+            f"{SPLIT_OPTS[1]} attaches a local tmux session in an iTerm2 split and cannot be combined with {conflict}"
         )
     chief = options.pop("chief", False)
     machine_key = options.pop("machine_key", "")
@@ -10649,6 +10712,9 @@ def _migrate_one_to_name(
         notes: list[str] = []
         if dry_run:
             snapshot, notes = _names.dry_run_snapshot(registry, snapshot)
+        own = snapshot.rows.get(old.rsplit("-", 1)[-1])
+        if own and own.get("title") == old and _session_naming.machine_identity(host).holds(own):
+            slot = replace(slot, label=own.get("label"))
         migrate_names.bounded_max_length(max_length, snapshot.policy)
     except (_session_naming.HostAliasError, _config.ProjectPrefixError, _names.RegistryError) as exc:
         _out.error(Tag.MIGRATE, "migrate", f"{exc}")

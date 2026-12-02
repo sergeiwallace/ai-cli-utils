@@ -635,3 +635,86 @@ def test_given_a_migration_killed_at_a_durable_boundary_when_run_again_then_it_r
     tip = fleet.tip()
     assert migrate(fleet, OLD, "--to-name", "cleo")[0] == 0
     assert fleet.tip() == tip  # a third identical run changes nothing
+
+
+NEW_STEM = "myrepo-new"
+
+
+def _named_then_host_alias_changed(fleet, monkeypatch) -> str:
+    """Migrate OLD to the name cleo, then change the host alias from box to new; returns the session's title."""
+    code, out, err = migrate(fleet, OLD, "--to-name", "cleo")
+    assert code == 0, out + err
+    monkeypatch.setattr("ai_cli.main._migration_stem", lambda repo_root: NEW_STEM)
+    monkeypatch.setattr("ai_cli.session_naming.resolve_host_alias", lambda: "new")
+    return f"{STEM}-cleo"
+
+
+def test_given_a_host_alias_change_when_a_session_migrates_to_its_own_name_then_it_keeps_the_one_row(
+    fleet, monkeypatch
+):
+    titled = _named_then_host_alias_changed(fleet, monkeypatch)
+    before = fleet.rows()["cleo"]
+    start = fleet.tip()
+    commits_before = len(fleet.history())
+
+    dry = migrate(fleet, titled, "--to-name", "cleo", "--dry-run")
+    assert dry[0] == 0, dry[1] + dry[2]
+    assert f"would become {NEW_STEM}-cleo" in dry[1] + dry[2]
+    assert fleet.tip() == start
+
+    code, out, err = migrate(fleet, titled, "--to-name", "cleo")
+
+    assert code == 0, out + err
+    new = f"{NEW_STEM}-cleo"
+    assert (fleet.slot["repo"] / ".worktrees" / new).is_dir()
+    assert not (fleet.slot["repo"] / ".worktrees" / titled).exists()
+    assert json.loads(fleet.file(f"migrations/{titled}.json"))["status"] == "complete"
+    rows = fleet.rows()
+    assert rows["cleo"]["title"] == new and rows["cleo"]["state"] == "active"
+    assert rows["cleo"]["host_alias"] == "new" and rows["cleo"]["reserved_at"] == before["reserved_at"]
+    assert [row["token"] for row in rows.values() if row.get("title") in (titled, new)] == ["cleo"]
+    history = fleet.history()
+    since = history[: len(history) - commits_before]
+    assert since, "the rename wrote no registry commit"
+    for commit in since:
+        assert fleet.rows_at(commit)["cleo"]["title"] in (titled, new), f"cleo was freed at {commit}"
+
+
+def test_given_a_host_alias_change_when_the_own_name_rename_fails_with_nothing_left_then_the_old_row_is_restored(
+    fleet, monkeypatch
+):
+    titled = _named_then_host_alias_changed(fleet, monkeypatch)
+    before = fleet.rows()["cleo"]
+    real = main._migrate_session_for_names
+
+    def fail_before_writing(repo_root, old, new, **kwargs):
+        if not kwargs.get("dry_run"):
+            raise RuntimeError("simulated failure before the first write")
+        return real(repo_root, old, new, **kwargs)
+
+    monkeypatch.setattr(main, "_migrate_session_for_names", fail_before_writing)
+
+    code, out, err = migrate(fleet, titled, "--to-name", "cleo")
+
+    assert code != 0
+    assert f"cleo stays held by {titled}" in out + err
+    assert fleet.rows()["cleo"] == before
+    assert fleet.file(f"migrations/{titled}.json") is None
+
+
+@pytest.mark.parametrize("holder", ["another-session-here", "same-title-other-machine"])
+def test_given_a_name_held_by_another_holder_when_a_session_migrates_to_it_then_it_is_refused_as_held(
+    fleet, monkeypatch, holder
+):
+    titled = _named_then_host_alias_changed(fleet, monkeypatch)
+    session = "myrepo-9" if holder == "another-session-here" else titled
+    if holder == "same-title-other-machine":
+        row = {**fleet.rows()["cleo"], "machine": OTHER_HOST}
+        fleet.registry.transact(lambda s: reg.Change({reg.row_path("cleo"): reg.checked_row(row)}, "row (fixture)"))
+    tip = fleet.tip()
+
+    code, out, err = migrate(fleet, session, "--to-name", "cleo", "--dry-run")
+
+    assert code != 0
+    assert "cleo is held by" in out + err
+    assert fleet.tip() == tip
