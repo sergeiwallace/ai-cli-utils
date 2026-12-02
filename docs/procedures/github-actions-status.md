@@ -466,6 +466,9 @@ request from the queue and checks the candidates behind it again without it.
 - A red candidate drops its pull request from the queue and the rest carry on. Fix it and push.
 - A pull request from a fork is never admitted, because its code would run with this repository's
   credentials.
+- The squash commit is the pull request's title with its number, and its description as the body.
+  It lists no commits and adds no `Co-authored-by` trailers, so a commit made under another git
+  identity in the branch never puts that name or address on `main`.
 
 The queue is the only normal merge route, so nothing else merges a pull request beside it.
 
