@@ -51,6 +51,8 @@ SLOT_RECORD_ENV = "AI_CLI_CODEX_SLOT_RECORD"
 LAUNCH_TOKEN_ENV = "AI_CLI_CODEX_LAUNCH_TOKEN"
 SESSION_NAME_ENV = "AI_SESSION_NAME"
 PROMPT_FILE_ENV = "AI_CLI_CODEX_PROMPT_FILE"
+PUBLISHER_ENV = "AI_CLI_CODEX_PUBLISHER"
+"""``<wrapper pid>:<launch id>``, exported by a session script built with a notification publisher."""
 
 
 def hook_contract() -> dict:
@@ -686,6 +688,25 @@ def exclusive_process_flags(codex: str = "codex", cache_dir: Path | None = None)
     return flags
 
 
+def _publisher_attach(slot: str, config: str) -> list[str] | None:
+    """The TUI's app-server attach arguments when a notification publisher accepts this launch.
+
+    The session script hands the trampoline ``PUBLISHER_ENV`` only when it was built with a
+    ``[codex.publisher] command``; with none, the publisher module is not even imported.
+    docs/designs/codex-notification-publisher.md.
+    """
+    launch = os.environ.pop(PUBLISHER_ENV, "")
+    if not launch:
+        return None
+    from .codex_publisher import attach
+
+    try:
+        return attach(launch, slot, os.environ.get(SESSION_NAME_ENV, "").strip() or slot, config)
+    except (OSError, ValueError) as exc:
+        output.warning(output.Tag.SESSION, "notify", f"Codex notifications are unavailable for this session: {exc}")
+        return None
+
+
 def _flags_cache_dir() -> Path:
     from .config import get_xdg_state_home
 
@@ -722,7 +743,7 @@ def main(argv: list[str] | None = None) -> int:
                 from .codex_control import start
 
                 start(Path(record))
-                own = exclusive_process_flags()
+                own = _publisher_attach(args[3], config) or exclusive_process_flags()
                 command = ["codex", "-c", config]
                 command.extend(["resume", *own, target] if target != "new" else own)
                 prompt = _take_prompt()
