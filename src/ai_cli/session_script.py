@@ -1399,10 +1399,11 @@ def get_engine_script(
       # forked without it, and it is exported again once the agent has exited (below).
       unset {LAUNCH_LOG_ENV}
     # END LAUNCH LOG
+      _reset_agent_terminal
     # BEGIN RUN STATE agent-start-clock
       # The quick-exit and healthy-run checks measure the agent's own run time. The setup
-      # above (direnv, plugin refresh) can take seconds on a loaded host, so start the
-      # clock here rather than where the loop began.
+      # above (direnv, plugin refresh, the terminal reset's Python start) can take seconds
+      # on a loaded host, so start the clock just before the agent forks.
       start_ts=$(date +%s)
     # END RUN STATE
       # Non-interactive shells redirect a background job's stdin from /dev/null.
@@ -1410,7 +1411,6 @@ def get_engine_script(
       # reopening the controlling terminal works for both while preserving the
       # background PID used for signal forwarding. Prefer the resolved device:
       # macOS kqueue cannot poll an fd opened through the /dev/tty alias.
-      _reset_agent_terminal
 {_agent_run}      active_agent_pid=""
     # BEGIN LAUNCH LOG agent-exit
       # The agent is gone: this body's own `ai internal` calls after it (the version check,
