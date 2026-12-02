@@ -2068,7 +2068,6 @@ def _engine_script_from_meta(meta: dict, *, expected_session: str | None = None)
     )
 
 
-#: Whether renaming onto a file a running process holds open fails (Windows).
 _RUNNING_FILES_REFUSE_REPLACE = os.name == "nt"
 
 
@@ -2100,12 +2099,9 @@ def _write_launch_script_if_changed(script_path: Path, script: str) -> bool:
         except PermissionError:
             if not _RUNNING_FILES_REFUSE_REPLACE:
                 raise
-            # Windows refuses a rename onto a file a running shell holds open (WinError 5),
-            # but allows renaming that file: the shell keeps reading the moved copy.
             aside = script_path.with_name(f".{script_path.name}.{os.getpid()}.old")
             script_path.replace(aside)
             temporary.replace(script_path)
-            # Windows without POSIX delete semantics keeps it until the shell exits.
             with contextlib.suppress(OSError):
                 aside.unlink()
     finally:
