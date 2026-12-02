@@ -3,7 +3,7 @@
 > GitHub Actions CI is **active** on this repository and its results are a real verification
 > signal. It is not billing-blocked.
 >
-> Last updated: 2026-12-01
+> Last updated: 2026-12-02
 
 ## Current state
 
@@ -601,6 +601,17 @@ at 94% on two shards in 2026-11, before a fix stopped restart tests waiting out 
 timeout. After that fix a full run's tests take about 46 minutes in all, so the planner splits a
 full macOS run into up to two shards of 167 files (`[shards.macos]` in
 `config/test-selection.toml`).
+
+## bash 3.2 on Linux
+
+The session-shell signal tests in `tests/test_stale_session_reaper.py` run under bash, zsh and
+bash 3.2, the macOS `/bin/bash`, which drops a SIGINT that arrives during a foreground command
+where bash 5 and zsh handle it. On a GitHub-hosted Linux shard, `ci.yml` builds GNU bash 3.2.57
+from the ftp.gnu.org tarball, checks it against a pinned SHA-256, caches the binary with
+`actions/cache` keyed on the version, OS and architecture, and exports `AI_CLI_TEST_BASH32` for
+pytest. Locally, set `AI_CLI_TEST_BASH32` to a bash 3.2 binary to run those cases; without it, or
+with a binary that does not report version 3.2, they skip with the reason. A self-hosted attempt
+skips the build, so its bash 3.2 cases skip too.
 
 ## Session checklist
 
