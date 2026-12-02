@@ -66,3 +66,11 @@ def test_given_the_queue_settings_when_read_then_it_squashes_two_candidates_in_p
 
     assert queue["merge_method"] == "squash"
     assert _config()["merge_queue"]["max_parallel_checks"] == 2
+
+
+def test_given_the_squash_message_when_read_then_it_is_the_pull_request_text_with_no_commit_author_trailers() -> None:
+    message = _default_queue()["commit_message_format"]
+
+    assert message["title"] == "pr-title"
+    assert message["body"] == "pr-body"
+    assert "co-authored-by" not in message.get("trailers", [])
