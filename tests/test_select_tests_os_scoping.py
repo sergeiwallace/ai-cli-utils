@@ -22,11 +22,16 @@ from scripts import select_tests
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts" / "select_tests.py"
 REAL_CONFIG = REPO / select_tests.DEFAULT_CONFIG
-WINDOWS_DURATIONS = REPO / "config" / "test-durations-windows.json"
+DURATION_TABLES = {
+    f"config/test-durations-{os_name}.json": (REPO / "config" / f"test-durations-{os_name}.json").read_text(
+        encoding="utf-8"
+    )
+    for os_name in ("macos", "windows")
+}
 
 BASE_FILES = {
     "config/test-selection.toml": REAL_CONFIG.read_text(encoding="utf-8"),
-    "config/test-durations-windows.json": WINDOWS_DURATIONS.read_text(encoding="utf-8"),
+    **DURATION_TABLES,
     "README.md": "# myapp\n",
     "CONTRIBUTING.md": "# Contributing\n",
     "LICENSE": "MIT\n",
