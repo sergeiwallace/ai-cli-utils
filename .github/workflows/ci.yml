@@ -383,8 +383,10 @@ jobs:
             echo "GitHub OIDC token endpoint is unavailable; skipping Mergify Test Engine upload."
             exit 0
           fi
-          shopt -s nullglob globstar
-          reports=(junit/**/junit.xml)
+          reports=()
+          for report in junit/junit.xml junit/*/junit.xml; do
+            if [ -f "$report" ]; then reports+=("$report"); fi
+          done
           if [ "${#reports[@]}" -eq 0 ]; then
             echo "No Linux JUnit XML artifacts found; skipping Mergify Test Engine upload."
             exit 0
