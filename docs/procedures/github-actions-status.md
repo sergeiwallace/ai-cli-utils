@@ -614,7 +614,8 @@ from the ftp.gnu.org tarball, checks it against a pinned SHA-256, caches the bin
 `actions/cache` keyed on the version, OS and architecture, and exports `AI_CLI_TEST_BASH32` for
 pytest. Locally, set `AI_CLI_TEST_BASH32` to a bash 3.2 binary to run those cases; without it, or
 with a binary that does not report version 3.2, they skip with the reason. A self-hosted attempt
-skips the build, so its bash 3.2 cases skip too.
+skips the build, so its bash 3.2 cases skip too. The GitHub-hosted Linux shard does not install zsh,
+so the zsh cases run on macOS and on a developer host that has zsh, and skip on Linux CI.
 
 ## Mergify Test Engine upload (pilot)
 
