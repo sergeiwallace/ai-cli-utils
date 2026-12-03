@@ -40,6 +40,9 @@ SESSION = f"cx-{NAME}"
 RECORD = "0b9e7d64-2f43-4c2a-9d64-1f1d6f0a5c11"
 NOTICE = "Codex notifications are unavailable for this session"
 PUBLISHER_ENV = "AI_CLI_CODEX_PUBLISHER"
+ATTACHED_ENV = "AI_CLI_CODEX_ATTACHED"
+TUI_THREAD = "11111111-2222-4333-8444-555555555555"
+OTHER_THREAD = "66666666-7777-4888-8999-000000000000"
 
 FAKE_PUBLISHER = r"""
 import json, os, subprocess, sys, time
@@ -88,33 +91,111 @@ else:
 sys.exit(code)
 """
 
-FAKE_CODEX = """#!{python}
-import json, os, signal, socket, sys, time
+FAKE_CODEX = r"""
+import json, os, signal, subprocess, sys, time
+from pathlib import Path
 
 def note(**fields):
     with open(os.environ["FAKE_CODEX_LOG"], "a", encoding="utf-8") as handle:
-        handle.write(json.dumps({{"t": time.time(), **fields}}) + "\\n")
+        handle.write(json.dumps({"t": time.time(), **fields}) + "\n")
+
+def hook(thread, source):
+    record = Path(os.environ["AI_CLI_CODEX_SLOT_RECORD"])
+    before = record.read_bytes()
+    event = {"hook_event_name": "SessionStart", "session_id": thread, "source": source,
+             "cwd": os.getcwd(), "transcript_path": None}
+    done = subprocess.run([sys.executable, "-m", "ai_cli.main", "internal", "codex-session-confirm"],
+                          input=json.dumps(event), text=True, capture_output=True, timeout=10)
+    after = record.read_bytes()
+    note(hook=thread, source=source, status=done.returncode, unchanged=before == after,
+         confirmed=json.loads(after)["thread_id"])
+    return done.returncode
+
+def serve_thread_protocol(connection):
+    for raw in connection:
+        request = json.loads(raw)
+        method = request["method"]
+        params = request.get("params", {})
+        if method == "initialize":
+            result = {"userAgent": "fake-codex"}
+        elif method == "initialized":
+            continue
+        elif method == "thread/loaded/list":
+            threads = list(loaded)
+            note(loaded_count=len(threads))
+            result = {"data": threads, "nextCursor": None}
+        elif method == "thread/start":
+            thread = params["threadId"]
+            loaded.add(thread)
+            result = {"thread": {"id": thread}}
+        elif method == "turn/start":
+            result = {"hookStatus": hook(params["threadId"], "startup")}
+        else:
+            raise AssertionError(method)
+        connection.send(json.dumps({"id": request["id"], "result": result}))
+
+def rpc(connection, method, **params):
+    connection.send(json.dumps({"id": 1, "method": method, "params": params}))
+    return json.loads(connection.recv(timeout=10))["result"]
+
+def start_thread(connection, thread):
+    rpc(connection, "initialize", clientInfo={"name": "test-client", "version": "1"})
+    connection.send(json.dumps({"method": "initialized"}))
+    rpc(connection, "thread/start", threadId=thread)
+
+def wait_for_refresh():
+    log = Path(os.environ["FAKE_CODEX_LOG"]).with_name("publisher.log")
+    deadline = time.monotonic() + 15
+    while '"phase": "refresh"' not in log.read_text():
+        if time.monotonic() >= deadline:
+            raise TimeoutError("publisher did not reach refresh")
+        time.sleep(0.02)
 
 args = sys.argv[1:]
 if args == ["--version"]:
     print("codex-cli 0.169.0")
     sys.exit(0)
 if args == ["--help"]:
-    print("Options:\\n  --no-daemon  run without the shared daemon")
+    print("Options:\n  --no-daemon  run without the shared daemon")
     sys.exit(0)
-env = {{key: os.environ.get(key) for key in ("AI_CLI_CODEX_SLOT_RECORD", "AI_CLI_CODEX_LAUNCH_TOKEN")}}
+env = {key: bool(os.environ.get(key)) for key in ("AI_CLI_CODEX_SLOT_RECORD", "AI_CLI_CODEX_LAUNCH_TOKEN")}
+attached = "AI_CLI_CODEX_ATTACHED" in os.environ
 if "app-server" in args:
+    from websockets.sync.server import unix_serve
+
     listen = args[args.index("--listen") + 1]
-    server = socket.socket(socket.AF_UNIX)
-    server.bind(listen.removeprefix("unix://"))
-    server.listen(8)
-    signal.signal(signal.SIGTERM, lambda *_: (note(engine_end=os.getpid()), os._exit(0)))
-    note(engine=os.getpid(), argv=args, ppid=os.getppid(), env=env)
-    while True:
-        connection, _ = server.accept()
-        connection.close()
-note(tui=args, pid=os.getpid(), env=env, keys=sorted(os.environ))
-time.sleep(float(os.environ.get("FAKE_TUI_SECONDS", "0")))
+    loaded = set()
+    with unix_serve(serve_thread_protocol, path=listen.removeprefix("unix://")) as server:
+        signal.signal(signal.SIGTERM, lambda *_: (note(engine_end=os.getpid()), os._exit(0)))
+        note(engine=os.getpid(), argv=args, ppid=os.getppid(), env=env, attached=attached)
+        server.serve_forever()
+    sys.exit(0)
+note(tui=args, pid=os.getpid(), env=env, keys=sorted(os.environ), attached=attached)
+scenario = os.environ.get("FAKE_THREAD_SCENARIO", "")
+tui_id, second_id, resumed_id = json.loads(os.environ.get("FAKE_THREAD_IDS", "[null, null, null]"))
+if "--remote" in args:
+    from websockets.sync.client import unix_connect
+
+    path = args[args.index("--remote") + 1].removeprefix("unix://")
+    with unix_connect(path, close_timeout=1) as tui:
+        if scenario != "empty":
+            start_thread(tui, tui_id)
+        if scenario in {"before", "after", "ambiguous"}:
+            with unix_connect(path, close_timeout=1) as second:
+                if scenario == "ambiguous":
+                    start_thread(second, second_id)
+                else:
+                    wait_for_refresh()
+                    start_thread(second, second_id)
+                    turns = [(second, second_id), (tui, tui_id)]
+                    for connection, thread in reversed(turns) if scenario == "after" else turns:
+                        rpc(connection, "turn/start", threadId=thread)
+        time.sleep(float(os.environ.get("FAKE_TUI_SECONDS", "0")))
+elif "--no-daemon" in args and scenario == "switch":
+    for thread, source in [(tui_id, "startup"), (second_id, "new"), (resumed_id, "resume")]:
+        hook(thread, source)
+else:
+    time.sleep(float(os.environ.get("FAKE_TUI_SECONDS", "0")))
 note(tui_end=True)
 """
 
@@ -154,7 +235,7 @@ def world(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     codex = bin_dir / "codex"
-    codex.write_text(FAKE_CODEX.format(python=sys.executable), encoding="utf-8")
+    codex.write_text(f"#!{sys.executable}\n" + FAKE_CODEX, encoding="utf-8")
     codex.chmod(0o755)
     publisher = tmp_path / "fake_publisher.py"
     publisher.write_text(FAKE_PUBLISHER, encoding="utf-8")
@@ -219,7 +300,7 @@ def _codex_thread_block(config: dict) -> str:
     return _script(config).split("# BEGIN CODEX THREAD", 1)[1].split("# END CODEX THREAD", 1)[0]
 
 
-def _environment(world, generation: str, tui_seconds: float, tmux: tuple[str, str] | None) -> dict:
+def _environment(world, generation: str, tui_seconds: float, tmux: tuple[str, str] | None, scenario: str = "") -> dict:
     tmp = world["tmp"]
     env = {key: value for key, value in os.environ.items() if key not in ("TMUX", "TMUX_PANE", PUBLISHER_ENV)}
     env |= {
@@ -233,6 +314,8 @@ def _environment(world, generation: str, tui_seconds: float, tmux: tuple[str, st
         "AI_SESSION_NAME": NAME,
         "FAKE_CODEX_LOG": str(tmp / "codex.log"),
         "FAKE_TUI_SECONDS": str(tui_seconds),
+        "FAKE_THREAD_IDS": json.dumps([TUI_THREAD, OTHER_THREAD, RECORD]),
+        "FAKE_THREAD_SCENARIO": scenario,
     }
     if tmux:
         env |= {"TMUX": tmux[0], "TMUX_PANE": tmux[1]}
@@ -253,6 +336,7 @@ def _launch(
     generation: str = "gen-1",
     tmux: tuple[str, str] | None = None,
     built_with: dict | None = None,
+    scenario: str = "",
 ) -> Launch:
     tmp = world["tmp"]
     block = _codex_thread_block(_world_config(world) if built_with is None else built_with)
@@ -290,7 +374,7 @@ wait
         text=True,
         timeout=120,
         check=False,
-        env=_environment(world, generation, tui_seconds, tmux),
+        env=_environment(world, generation, tui_seconds, tmux, scenario),
         cwd=world["project"],
     )
     return Launch(
@@ -350,6 +434,49 @@ TODAY = ["-c", HOOK_DECLARATION, *UPDATE_CHECK_OFF, "--no-daemon"]
 TODAY_ROUTE = ("true", "local-tmux")
 
 
+def _slot_binding(world) -> tuple[str, str | None, str | None]:
+    record = world["tmp"] / "state" / "ai-cli-utils" / "sessions" / f"{SESSION}.codex.json"
+    doc = json.loads(record.read_bytes())
+    return doc["phase"], doc["thread_id"], doc["in_flight"].get("attached_thread_id")
+
+
+@posix_only
+@pytest.mark.parametrize("order", ["before", "after"])
+def test_given_two_clients_when_they_run_first_turns_then_only_the_tui_confirms_the_slot(world, order):
+    _write_config(world, _publisher_settings(world, {"begin": [_accepted_begin(world)]}))
+
+    launch = _launch(world, scenario=order)
+
+    hooks = [(entry["hook"], entry["status"], entry["unchanged"]) for entry in launch.codex if "hook" in entry]
+    other, tui = (OTHER_THREAD, 1, True), (TUI_THREAD, 0, False)
+    assert hooks == ([other, tui] if order == "before" else [tui, other])
+    assert _slot_binding(world) == ("confirmed", TUI_THREAD, TUI_THREAD)
+    assert launch.engines()[0]["attached"] is True
+    assert launch.tuis()[0]["attached"] is False
+
+
+@posix_only
+@pytest.mark.parametrize(("scenario", "loaded_count"), [("empty", 0), ("ambiguous", 2)])
+def test_given_no_unique_loaded_thread_when_enrolling_then_the_slot_stays_unconfirmed(world, scenario, loaded_count):
+    _write_config(world, _publisher_settings(world, {"begin": [_accepted_begin(world)]}))
+
+    launch = _launch(world, scenario=scenario, tui_seconds=4)
+
+    assert loaded_count in [entry["loaded_count"] for entry in launch.codex if "loaded_count" in entry]
+    assert _slot_binding(world) == ("unconfirmed", None, None)
+
+
+@posix_only
+def test_given_a_no_daemon_tui_when_starting_new_or_resuming_then_each_thread_confirms_under_the_same_launch(world):
+    launch = _launch(world, scenario="switch")
+
+    assert launch.tui_args() == [TODAY]
+    assert ATTACHED_ENV not in launch.tuis()[0]["keys"]
+    hooks = [(entry["source"], entry["status"], entry["confirmed"]) for entry in launch.codex if "hook" in entry]
+    assert hooks == [("startup", 0, TUI_THREAD), ("new", 0, OTHER_THREAD), ("resume", 0, RECORD)]
+    assert _slot_binding(world) == ("confirmed", RECORD, None)
+
+
 @posix_only
 def test_given_a_fresh_start_whose_first_two_enrolls_see_no_thread_when_the_third_sees_one_then_it_enrolls_and_refreshes(
     world,
@@ -386,7 +513,7 @@ def test_given_a_fresh_start_whose_first_two_enrolls_see_no_thread_when_the_thir
     [tui] = launch.tuis()
     assert engine["argv"] == ["-c", HOOK_DECLARATION, "app-server", "--listen", f"unix://{_socket(world)}"]
     assert engine["ppid"] == tui["pid"]
-    assert engine["env"] == tui["env"] and None not in engine["env"].values()
+    assert engine["env"] == tui["env"] and all(engine["env"].values())
     assert launch.requests("running") == [{"schemaVersion": 1, "recordId": RECORD, "enginePid": engine["engine"]}]
     assert launch.requests("enroll")[0] == {"schemaVersion": 1, "recordId": RECORD, "enginePid": engine["engine"]}
     assert launch.requests("finish") == [{"schemaVersion": 1, "recordId": RECORD}]
