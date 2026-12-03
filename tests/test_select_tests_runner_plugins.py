@@ -48,7 +48,7 @@ def test_given_each_pytest_plugin_the_environment_autoloads_when_its_lock_entry_
     assert plugins, "no distribution in the test environment registers a pytest11 entry point"
     repo = tmp_path / "myproject"
     (repo / "config").mkdir(parents=True)
-    for name in ("test-selection.toml", "test-durations-windows.json"):
+    for name in ("test-selection.toml", "test-durations-macos.json", "test-durations-windows.json"):
         (repo / "config" / name).write_text((REPO / "config" / name).read_text(encoding="utf-8"), encoding="utf-8")
     lock = (REPO / "uv.lock").read_text(encoding="utf-8")
     (repo / "uv.lock").write_text(lock, encoding="utf-8")

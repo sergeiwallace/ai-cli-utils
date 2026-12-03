@@ -403,9 +403,12 @@ def shipped_repo(root: Path) -> Path:
     shipped = (REPO / "config" / "test-selection.toml").read_text(encoding="utf-8")
     files = {
         "config/test-selection.toml": shipped,
-        "config/test-durations-windows.json": (REPO / "config" / "test-durations-windows.json").read_text(
-            encoding="utf-8"
-        ),
+        **{
+            f"config/test-durations-{os_name}.json": (REPO / "config" / f"test-durations-{os_name}.json").read_text(
+                encoding="utf-8"
+            )
+            for os_name in ("macos", "windows")
+        },
         "pytest_select_plan.py": FILES["pytest_select_plan.py"],
         "pytest_memory_guard.py": FILES["pytest_memory_guard.py"],
         "tests/test_pytest_select_plan.py": FILES["tests/test_pytest_select_plan.py"],
