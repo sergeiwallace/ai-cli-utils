@@ -1243,8 +1243,12 @@ ai sessions list --json
 ```
 
 For a source installation, replace the first command with
-`uv tool install --force .` from the updated package checkout. `ai update` is
-not required for this recovery. A package reinstall alone refreshes validated
+`uv pip install --python <tool python> .` from the updated package checkout,
+where `<tool python>` is the interpreter of the `ai` tool environment
+(`Scripts/python.exe` on Windows, `bin/python` elsewhere). It installs into the
+existing environment. On Windows, `uv tool install --force` deletes the
+environment's packages first and then fails while any `ai` process is running,
+leaving `ai` unable to start. `ai update` is not required for this recovery. A package reinstall alone refreshes validated
 sessions on their next existing heartbeat or acquisition call; the explicit
 enrolment commands also cover sessions without either call.
 

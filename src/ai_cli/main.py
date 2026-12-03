@@ -1948,7 +1948,8 @@ def _auto_update_if_stale(config: dict) -> bool:
                     "auto-update failed AND left the installation broken — "
                     f"{self_venv} can no longer import ai_cli.\n"
                     f"  Repair it with:\n"
-                    f"    uv tool install -e {project_path} --force --reinstall",
+                    f"    uv pip install --python {_venv_interpreter(self_venv)} "
+                    f"{'-e ' if _install_is_editable(self_venv) else ''}{project_path}",
                 )
             else:
                 _launch_reporter.active().warning(
