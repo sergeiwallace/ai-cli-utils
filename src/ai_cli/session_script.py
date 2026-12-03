@@ -1971,6 +1971,14 @@ with open(path, 'w') as f:
           _ai_persist_exit unknown '{{"reason":"restart transcript is still running"}}'
           exit 77
         fi
+        if [[ $resolve_status -eq 2 && -z "$bg_target" && $_bg_gave_up == false ]]; then
+          _ai_emit warning session "Launch held: $ai_name's Claude Code session is still running, so a second copy is not started beside it. Waiting for it to exit (run 'claude agents' to find it)."
+          while [[ $resolve_status -eq 2 ]]; do
+            sleep 5
+            _resolve_cc_transcript 2>/dev/null
+          done
+          if [[ $resolve_status -eq 74 ]]; then _resolve_cc_transcript; fi
+        fi
       fi
     # END BACKGROUND ATTACH
     # BEGIN TRANSCRIPT RESTORE resolve-failed
