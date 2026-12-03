@@ -55,6 +55,7 @@ PUBLISHER_ENV = "AI_CLI_CODEX_PUBLISHER"
 """``<wrapper pid>:<launch id>``, exported by a session script built with a notification publisher."""
 UPDATE_CHECK_OFF = ["-c", "check_for_update_on_startup=false"]
 """Keeps a supervised Codex from stopping at its interactive update prompt, which nothing in a detached pane can answer."""
+ATTACHED_ENV = "AI_CLI_CODEX_ATTACHED"
 
 
 def hook_contract() -> dict:
@@ -80,6 +81,10 @@ def hook_contract() -> dict:
 
 class IdentityError(ValueError):
     """The slot cannot safely identify a resumable native thread."""
+
+
+class AttachedThreadError(IdentityError):
+    """A marked hook lacks a matching enrollment for its launch."""
 
 
 def _thread_id(value: object) -> bool:
@@ -115,6 +120,8 @@ def _read(path: Path) -> dict:
         raise IdentityError("Codex launch time is malformed") from None
     if launched_at.tzinfo is None:
         raise IdentityError("Codex launch time has no timezone")
+    if "attached_thread_id" in launch and not _thread_id(launch["attached_thread_id"]):
+        raise IdentityError("Codex attached thread identity is malformed")
     if doc["phase"] == "confirmed":
         if not _thread_id(doc.get("thread_id")) or doc.get("result") not in ("confirmed", "live-only"):
             raise IdentityError("Codex confirmed identity is malformed")
@@ -296,6 +303,23 @@ def prepare(
         return target, HOOK_DECLARATION, str(path), doc["in_flight"]["token"]
 
 
+def enroll_attached_thread(path: Path, launch_digest: str, thread: str) -> None:
+    """Record the attached thread for the monitor's exact launch."""
+    if not _thread_id(thread):
+        raise IdentityError("Codex attached thread identity is malformed")
+    with portalocker.Lock(str(path) + ".lock", timeout=5):
+        doc = _read(path)
+        launch = doc["in_flight"]
+        if hashlib.sha256(launch["token"].encode()).hexdigest() != launch_digest:
+            raise IdentityError("stale Codex launch enrollment refused")
+        attached = launch.get("attached_thread_id")
+        if attached is None:
+            launch["attached_thread_id"] = thread
+            _write(path, doc)
+        elif attached != thread:
+            raise IdentityError("Codex launch already has an enrolled attached thread")
+
+
 def confirm(path: Path, token: str, event: object) -> None:
     """Bind a native SessionStart to the current launch, retaining resume proof."""
     if not token or not path.is_file():
@@ -317,6 +341,12 @@ def confirm(path: Path, token: str, event: object) -> None:
             or "transcript_path" not in event
         ):
             raise IdentityError("Codex confirmation identity is incompatible with the launch")
+        if ATTACHED_ENV in os.environ:
+            attached = doc["in_flight"].get("attached_thread_id")
+            if attached is None:
+                raise AttachedThreadError("Codex attached thread has not been enrolled")
+            if thread != attached:
+                raise AttachedThreadError("Codex confirmation does not match the enrolled attached thread")
         if not CLIENT_VERSION.fullmatch(str(doc["in_flight"]["client_version"])):
             raise IdentityError("unreadable Codex client confirmation")
         if rollout:
@@ -353,6 +383,9 @@ def confirm_from_environment(args: list[str]) -> int:
         if args or not record or not token:
             raise IdentityError("missing Codex launch environment")
         confirm(Path(record), token, json.load(sys.stdin))
+    except AttachedThreadError as exc:
+        output.error(output.Tag.SESSION, "session", f"Codex identity unknown: {exc}.")
+        return 1
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, portalocker.LockException):
         output.error(output.Tag.SESSION, "session", "Codex identity unknown: launch confirmation refused.")
         return 1
@@ -740,6 +773,7 @@ def main(argv: list[str] | None = None) -> int:
                 name=os.environ.get(SESSION_NAME_ENV, "").strip() or None,
             )
             if args[0] == "launch":
+                os.environ.pop(ATTACHED_ENV, None)
                 os.environ[SLOT_RECORD_ENV] = record
                 os.environ[LAUNCH_TOKEN_ENV] = token
                 from .codex_control import start

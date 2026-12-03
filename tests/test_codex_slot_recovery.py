@@ -109,6 +109,27 @@ def test_given_different_thread_confirmation_when_callback_arrives_then_only_cur
         assert record.read_bytes() == before
 
 
+def test_given_attached_thread_when_session_start_arrives_then_only_its_identity_is_confirmed(tmp_path, monkeypatch):
+    monkeypatch.setenv("AI_CLI_CODEX_ATTACHED", "1")
+    record = tmp_path / "slot.json"
+    _, _, _, token = identity.prepare(record, tmp_path, SLOT, fresh=True, route="local-tmux", client_version="0.172.0")
+    event = {"hook_event_name": "SessionStart", "session_id": THREAD, "cwd": str(tmp_path), "transcript_path": None}
+    before = record.read_bytes()
+    with pytest.raises(identity.IdentityError, match="attached thread has not been enrolled"):
+        identity.confirm(record, token, event)
+    assert record.read_bytes() == before
+
+    doc = json.loads(before)
+    doc["in_flight"]["attached_thread_id"] = THREAD
+    record.write_text(json.dumps(doc))
+    identity.confirm(record, token, event)
+    assert json.loads(record.read_bytes())["thread_id"] == THREAD
+    confirmed = record.read_bytes()
+    with pytest.raises(identity.IdentityError, match="does not match the enrolled attached thread"):
+        identity.confirm(record, token, {**event, "session_id": NEWER, "source": "resume"})
+    assert record.read_bytes() == confirmed
+
+
 @pytest.mark.parametrize("proof", ["none", "event", "exact-rollout", "other-rollout", "fallback"])
 def test_given_live_only_thread_when_relaunched_then_only_exact_proof_upgrades_it(collision, monkeypatch, proof):
     worktree, _, record = collision
