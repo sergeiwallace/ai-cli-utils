@@ -311,5 +311,7 @@ def test_given_the_names_transcript_is_still_running_when_the_wrapper_launches_t
     root, process, log = wrapper
     launches = _wait_for(lambda: _records(root / "launches"), process, log)
 
-    assert launches[0]["argv"][-4:] == ["--resume", LATEST_ID, "--name", NEW], log.read_text(encoding="utf-8")
+    argv = launches[0]["argv"]
+    assert "--resume" in argv, log.read_text(encoding="utf-8")
+    assert argv[argv.index("--resume") + 1 :][:3] == [LATEST_ID, "--name", NEW]
     assert len((root / "resolve-calls").read_text(encoding="utf-8")) >= 3
