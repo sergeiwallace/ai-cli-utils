@@ -1136,7 +1136,7 @@ def _cc_live_session_warning(title: str, pid: int | str | None) -> str:
     return (
         f"Cannot continue session '{title}': its Claude Code session is still running{pid_detail}.\n"
         "Run `claude agents` to find and attach to it, or use `--fork-session` to branch a copy.\n"
-        "Starting a fresh session instead to avoid resuming an unrelated transcript."
+        "This launch waits for it to exit, then resumes it, rather than start a second copy beside it."
     )
 
 
