@@ -53,6 +53,11 @@ HEARTBEAT_SECONDS = 30
 NOTICE = "Codex notifications are unavailable for this session"
 _POLL_SECONDS = 0.2
 _RETRY_DELAYS = (1, 2, 4)
+_PENDING_REASONS = {
+    "begin": ("registry-busy",),
+    "enroll": ("thread-not-loaded",),
+    "refresh": ("thread-not-loaded", "registry-busy"),
+}
 _ENGINE_STOP_SECONDS = 5.0
 _STATE_RETENTION_SECONDS = 7 * 86400
 
@@ -118,9 +123,8 @@ def _parse_response(raw: bytes, phase: str) -> dict | None:
     version = value["schemaVersion"]
     if type(version) is not int or version != SCHEMA_VERSION or value["phase"] != phase:
         return None
-    statuses = {"accepted", "unavailable", "pending"} if phase == "enroll" else {"accepted", "unavailable"}
     status = value["status"]
-    if not isinstance(status, str) or status not in statuses or not isinstance(value["reason"], str):
+    if status not in ("accepted", "unavailable", "pending") or not isinstance(value["reason"], str):
         return None
     if not isinstance(value["possiblyPersisted"], bool):
         return None
@@ -196,9 +200,17 @@ def run_phase(
     status, reason, code = response["status"], response["reason"], child.returncode
     if code == 0 and status == "accepted":
         return PhaseResult("accepted", reason, response)
-    if code == 2:
+    if code == 2 and status != "pending":
         return PhaseResult("invalid", reason, response)
-    if code == 3 and status == "pending" and reason == "thread-not-loaded":
+    if (
+        code == 3
+        and status == "pending"
+        and reason in _PENDING_REASONS.get(phase, ())
+        and (
+            phase != "begin"
+            or (not response["possiblyPersisted"] and response["recordId"] is None and response["socketPath"] is None)
+        )
+    ):
         return PhaseResult("pending", reason, response)
     if code == 3 and status == "unavailable":
         return PhaseResult("unavailable", reason, response)
@@ -381,7 +393,7 @@ def _begin(settings: Settings, path: Path, state: dict, generation: str, request
         )
         if reconcile.outcome != "accepted":
             _out.emit(Tag.SESSION, "notify", f"publisher reconcile: {reconcile.reason}", err=True, terminal=False)
-    if result.outcome in {"uncertain", "not-started"}:
+    if result.outcome in {"pending", "uncertain", "not-started"}:
         failures = min(state["begin_failures"] + 1, len(_RETRY_DELAYS))
         state.update(begin_failures=failures, begin_retry_at=time.monotonic() + _RETRY_DELAYS[failures - 1])
     else:
@@ -619,25 +631,15 @@ def monitor(tmux_session: str, wrapper_pid: int, launch_id: str) -> int:
                     next_tick = last_refresh + tick
                 elif result.outcome == "unavailable":
                     active = _give_up(settings, path, state, "refresh", result)
-                elif refresh_failures == len(_RETRY_DELAYS):
-                    active = _give_up(settings, path, state, "refresh", result, retry_exhausted=True)
                 else:
                     next_tick = time.monotonic() + _RETRY_DELAYS[refresh_failures]
-                    refresh_failures += 1
+                    refresh_failures = min(refresh_failures + 1, len(_RETRY_DELAYS) - 1)
         time.sleep(_POLL_SECONDS)
 
 
-def _give_up(
-    settings: Settings, path: Path, state: dict, phase: str, result: PhaseResult, *, retry_exhausted: bool = False
-) -> bool:
+def _give_up(settings: Settings, path: Path, state: dict, phase: str, result: PhaseResult) -> bool:
     _finish(settings, path, state)
-    detail = _refusal(phase, result)
-    if retry_exhausted:
-        detail = f"the publisher's {phase} retry limit was reached ({detail})"
-    if retry_exhausted and state["notice"]:
-        _out.warning(Tag.SESSION, "notify", f"Codex notification refresh stopped: {detail}.")
-    else:
-        _notice(path, state, detail)
+    _notice(path, state, _refusal(phase, result))
     return False
 
 

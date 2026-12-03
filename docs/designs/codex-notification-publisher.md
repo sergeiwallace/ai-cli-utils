@@ -86,9 +86,16 @@ no internal worker, so they do not cover this case.
 | Exit | Meaning | Launcher action |
 | --- | --- | --- |
 | 0 | accepted (`status` must be `accepted`) | continue |
-| 2 | invalid request | close begin for the generation; during refresh, use the retry budget |
-| 3 | known unavailable or refused (`status` is `unavailable` for a refusal) | unavailable; after begin, finish, except for a pending enroll |
+| 2 | invalid request | close begin for the generation or retry during refresh |
+| 3 | definite refusal (`status` is `unavailable`) | after begin, finish the publisher record |
+| 3 | retryable no-write result (`status` is `pending`) | retry begin, enroll or refresh on its phase schedule |
 | 4 | partial write may have persisted | handle the phase as uncertain |
+
+The launcher accepts `thread-not-loaded` on enroll and refresh, and `registry-busy` on begin and
+refresh. `registry-busy` means contention prevented the publisher from completing registry work
+within its time limit. A `pending` reply requires exit 3 and one of those reasons for the
+current phase. On begin it also requires `possiblyPersisted` set to `false` and null `recordId`
+and `socketPath`. Other `pending` replies leave the outcome uncertain.
 
 A timeout, an exit code outside these, or stdout that does not parse against the seven keys
 (an unknown, missing or duplicate key, two values, a non-integer `schemaVersion`, a `phase`
@@ -130,14 +137,15 @@ of git's common directory); outside git both are the working directory.
    and no next page. It records that ID under `in_flight.attached_thread_id` in the slot, using
    the slot lock and atomic write. An empty, ambiguous or unreadable list leaves the slot
    unchanged and finishes publisher enrollment with a notice.
-6. **refresh** every `refresh_seconds` once enrolled. A readable exit-3 refusal stops
-   refreshing immediately, calls finish and reports the reason. Other failures, including
-   timeouts, exit 4, unreadable answers and errors starting the publisher, use up to three
-   retries. The monitor schedules them on its polling loop 1, 2 and 4 seconds after each
-   failure. An accepted refresh resets the retry budget and starts a fresh refresh interval.
-   If all three retries fail, the monitor calls finish and warns with the last failure reason.
-   During an in-flight refresh the monitor checks for shutdown every 0.2 seconds and kills
-   the phase's process group if the session is ending.
+6. **refresh** every `refresh_seconds` once enrolled. The publisher uses exit 3 with
+   `unavailable` to report definite loss of the pinned identity. A validated refusal stops
+   refreshing immediately, calls finish and reports the reason. For other outcomes, including
+   `pending`, timeouts, exit 4, unreadable replies and errors starting the publisher, the
+   monitor retries after 1, 2 and then 4 seconds, with further retries every 4 seconds while
+   the launch is live. An accepted refresh resumes the normal interval and resets the next
+   retry delay to one second. Only an accepted refresh renews the publisher's delivery lease.
+   The monitor checks for shutdown every 0.2 seconds during backoff and in-flight refreshes.
+   If the session is ending during a refresh, the monitor kills the phase's process group.
 7. **finish** when the TUI exits: the script sends the monitor SIGTERM, and the monitor calls
    finish and then stops the engine (SIGTERM, then SIGKILL after 5 seconds, only while the
    pid still has the engine's start time). If the session script dies, the monitor sees
@@ -147,11 +155,14 @@ of git's common directory); outside git both are the working directory.
 
 Failure paths. Every one of them leaves the user's session running.
 
-- begin exit 3 with `possiblyPersisted` false and no `recordId`: Codex launches as before with
-  no app-server, and one notice. The next agent restart under the same supervisor may try
-  begin again.
-- begin exit 3 with `possiblyPersisted` true or a `recordId`: handled like exit 4 below, since
-  a record may exist.
+- begin `unavailable` with exit 3, `possiblyPersisted` false and no `recordId`: Codex launches
+  as before with no app-server and one notice. The next agent restart under the same supervisor
+  may try begin again.
+- begin `unavailable` with exit 3 and `possiblyPersisted` true or a `recordId`: handled like
+  exit 4 below, since a record may exist.
+- begin `pending`: Codex starts without an app-server, and the generation stays open for
+  the next restart. Pending uses the same backoff as an uncertain outcome. Reconciliation
+  applies when the outcome is uncertain and a reservation may exist.
 - begin exit 2, or a request over the stdin bound: the same, and no later begin for the
   generation.
 - begin exit 4, a timeout, or an unreadable answer (including a `recordId` that is not a
@@ -174,8 +185,7 @@ An attached TUI can start a turn before the monitor enrolls. If its hook arrives
 recording the thread ID later leaves a fresh slot unconfirmed until a matching hook arrives.
 
 The "Codex notifications are unavailable for this session" notice is printed at most once per
-run generation, across the agent restarts one supervisor makes. If the notice was already shown,
-refresh retry exhaustion logs its cause as a separate warning. The launcher never deletes a
+run generation, across the agent restarts one supervisor makes. The launcher never deletes a
 socket; socket cleanup is the publisher's, and only for its own generation. A refusal on
 stdout never revokes delivery by itself. Revocation is the publisher's job, and the launcher
 only stops calling refresh and calls finish.
