@@ -160,6 +160,7 @@ Arguments:
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-r` | `--reason` | `TEXT` | Why the name is added, recorded with it |
+| `-w` | `--allow-word` |  | Add the name even when it is an English dictionary word, keeping it in the published keep_names |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai adopt-session
@@ -272,6 +273,7 @@ Arguments:
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
+| `-a` | `--allow-name` |  | With -N: add the name to the name database without asking, even when it is an English word |
 | `-N` | `--name` | `TEXT` | Use this first name for the new session |
 | `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[chief_of_staff] homes_dir>/&lt;machine-key>) |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID) |
@@ -470,6 +472,7 @@ Arguments:
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
+| `-a` | `--allow-name` |  | With -N: add the name to the name database without asking, even when it is an English word |
 | `-N` | `--name` | `TEXT` | Use this first name for the new session |
 | `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[chief_of_staff] homes_dir>/&lt;machine-key>) |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID) |
@@ -512,6 +515,7 @@ Arguments:
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
+| `-a` | `--allow-name` |  | With -N: add the name to the name database without asking, even when it is an English word |
 | `-N` | `--name` | `TEXT` | Use this first name for the new session |
 | `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[chief_of_staff] homes_dir>/&lt;machine-key>) |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID) |
@@ -620,6 +624,7 @@ Arguments:
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
+| `-a` | `--allow-name` |  | With -N: add the name to the name database without asking, even when it is an English word |
 | `-N` | `--name` | `TEXT` | Use this first name for the new session |
 | `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[chief_of_staff] homes_dir>/&lt;machine-key>) |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID) |
@@ -1001,6 +1006,7 @@ Arguments:
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
+| `-a` | `--allow-name` |  | With -N: add the name to the name database without asking, even when it is an English word |
 | `-N` | `--name` | `TEXT` | Use this first name for the new session |
 | `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[chief_of_staff] homes_dir>/&lt;machine-key>) |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID) |

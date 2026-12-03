@@ -331,6 +331,6 @@ def test_given_the_readme_when_read_then_session_names_shows_the_form_flags_keys
         assert flag in section
     for key in ("enabled", "name_with_label", "min_name_length", "max_name_length"):
         assert key in section
-    assert "Add it? [y/n]" in section and 'or "auto" to pick one' in section
+    assert "Add it? [y/n, or type another name]" in section and 'or "auto" to pick one' in section
     for name in ADDED:
         assert f"ai {name}" in section, f"the README does not list ai {name}"
