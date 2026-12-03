@@ -4995,6 +4995,7 @@ def _finish_recorded_migrations(
     *,
     engine: str,
     allow_partial: bool = False,
+    offer_override: bool = True,
     attaching_live: Callable[[], bool] = lambda: False,
 ) -> None:
     """Refuse the launch of ``ai_name`` while any migration to it this host recorded is partial.
@@ -5006,10 +5007,11 @@ def _finish_recorded_migrations(
     session may have stopped, and that finish's own re-plan is the verdict. An unverified
     ``finished`` pair is also finished if its slot exists and the launch is starting NEW.
     Otherwise that pair is checked read-only. A finish that
-    refuses, raises or leaves any part refuses the launch with the parts left and both ways
-    on: the ``--finish`` command, and the same ``ai ENGINE NAME`` launch with
-    ``-P/--allow-partial-migration``. With ``allow_partial`` the session starts and the
-    parts left go into the launch log.
+    refuses, raises or leaves any part refuses the launch with the parts left and the
+    ``--finish`` command. With ``offer_override`` (an interactive launch) the refusal also
+    names the same ``ai ENGINE NAME`` launch with ``-P/--allow-partial-migration``; a
+    recipe replay such as a boot relaunch names only the finish. With ``allow_partial`` the
+    session starts and the parts left go into the launch log.
 
     A pending pair's finish still runs when ``ai_name`` is already live: it does every step
     except the ones that write the running session's own files, which it defers. A pair whose
@@ -5107,12 +5109,16 @@ def _finish_recorded_migrations(
                 f"parts left: {named}; once {ai_name} exits, finish it with `{finish_command(old, ai_name, repo)}`",
             )
             continue
+        override = (
+            f"; or launch it anyway with `ai {engine} {ai_name} {ALLOW_PARTIAL_MIGRATION_OPTS[0]}` "
+            f"({'/'.join(ALLOW_PARTIAL_MIGRATION_OPTS)}), which records the parts left in the launch log"
+            if offer_override
+            else ""
+        )
         reporter.error(
             "migrate",
             f"refusing to launch {ai_name}: the migration {old} -> {ai_name} is partial; parts left: {named}; "
-            f"finish it with `{finish_command(old, ai_name, repo)}`, then launch again; or launch it anyway "
-            f"with `ai {engine} {ai_name} {ALLOW_PARTIAL_MIGRATION_OPTS[0]}` "
-            f"({'/'.join(ALLOW_PARTIAL_MIGRATION_OPTS)}), which records the parts left in the launch log",
+            f"finish it with `{finish_command(old, ai_name, repo)}`, then launch again{override}",
         )
     if partial and not (allow_partial or live):
         raise PartialMigrationRefusal(
@@ -7420,6 +7426,7 @@ def _do_session_launch(
         reporter,
         engine=engine,
         allow_partial=allow_partial_migration,
+        offer_override=replay_recipe is None,
         attaching_live=lambda: (
             replay_recipe is None and not bare and not use_sandbox and _tmux_session_has_live_pane(session_id)
         ),
