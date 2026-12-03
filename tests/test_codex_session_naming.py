@@ -434,7 +434,7 @@ def test_given_session_named_by_hand_in_codex_before_slots_when_relaunching_with
     code, argv = launch(route="paired-host-tmux")
 
     assert code == 0
-    assert argv == ["codex", "-c", HOOK, "resume", "--no-daemon", THREAD]
+    assert argv == ["codex", "-c", HOOK, "-c", "check_for_update_on_startup=false", "resume", "--no-daemon", THREAD]
 
 
 @posix_only
@@ -458,7 +458,7 @@ def test_given_new_session_when_slot_launches_then_codex_runs_its_own_process_wi
     code, argv = launch()
 
     assert code == 0
-    assert argv == ["codex", "-c", HOOK, "--no-daemon"]
+    assert argv == ["codex", "-c", HOOK, "-c", "check_for_update_on_startup=false", "--no-daemon"]
 
 
 @posix_only
@@ -477,7 +477,17 @@ def test_given_resume_prompt_file_when_slot_launches_then_codex_gets_the_prompt_
     code, argv = launch()
 
     assert code == 0
-    assert argv == ["codex", "-c", HOOK, "resume", "--no-daemon", THREAD, "continue the task"]
+    assert argv == [
+        "codex",
+        "-c",
+        HOOK,
+        "-c",
+        "check_for_update_on_startup=false",
+        "resume",
+        "--no-daemon",
+        THREAD,
+        "continue the task",
+    ]
     assert not prompt.exists()
     assert codex_session.PROMPT_FILE_ENV not in os.environ
 

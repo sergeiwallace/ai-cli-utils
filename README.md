@@ -254,6 +254,7 @@ after changing a command's help, never edit it by hand.
 | [`ai register`](docs/reference/cli.md#ai-register) | Register a repository root and its task prefix |
 | [`ai release-name`](docs/reference/cli.md#ai-release-name) | Session names: release one name once its worktree and transcript are both gone |
 | [`ai remove-name`](docs/reference/cli.md#ai-remove-name) | Session names: remove a name that was added by hand |
+| [`ai resolve-name`](docs/reference/cli.md#ai-resolve-name) | Session names: print the current title of a session title, following every recorded rename |
 | [`ai retire-session`](docs/reference/cli.md#ai-retire-session) | Retire a dead session's worktree (its home slot `.worktrees/NAME`, or a probe's): anchor its branch tips, then remove the checkout and its registry entry. |
 | [`ai seed-name-verdicts`](docs/reference/cli.md#ai-seed-name-verdicts) | Session names: apply the owner's approvals from a seed file, after checking it part by part against the owner-approved oracle the cutover record pins |
 | [`ai session-reaper`](docs/reference/cli.md#ai-session-reaper) | Independently managed stale-session reaper |
@@ -763,6 +764,7 @@ ai c 3              # an index slot, exactly as before
 | Flag | Effect for this launch |
 |---|---|
 | `-N/--name NAME` | Use this first name. It is never passed to the engine. |
+| `-a/--allow-name` | With `-N`: add the name to the database without asking, keeping a dictionary word in `keep_names`. |
 | `-w/--with-name` | With a label, keep a first name after it. |
 | `-u/--no-name` | With a label, drop the first name: `myrepo-box-review`. |
 | `-S/--session-names` | Use a first name, whatever the config says. |
@@ -778,12 +780,22 @@ or rejected for one repository, host or session only. The picker hands out only 
 names that no verdict rejects for the launch, and refuses when the status data cannot be
 read. A name you choose needs no approval, but a rejected one needs a session approval,
 and a scoped rejection always refuses it. If it is not in the database yet, `ai` asks
-`cleo is not in the name database. Add it? [y/n]`. Answering `n`, or choosing a name
-that is refused, leads to `Name to use instead, or "auto" to pick one:`, which takes
-another name (added without a second question) or `auto`. A value outside the limits
-is refused with the limits printed, and the question repeats until a valid answer,
-end of input or Ctrl-C (exit 130, nothing created). Without a terminal there is no
-one to ask, so a refused or unknown name exits 2; `ai add-name NAME` adds one first.
+`cleo is not in the name database. Add it? [y/n, or type another name]`. The generated
+list leaves out every lower-case word in a pinned spell-checker dictionary, so a real
+first name that is also a word (dale, dirk) is left out too; choosing one asks
+`dale is also an English word. Use it as a name anyway? [y/n, or type another name]`,
+and `y` adds it to the name database and to `keep_names` in the published naming
+policy in the same registry commit as the reservation, so it is a name for every host
+from then on, and a later `ai sync-names` keeps it. At either question, typing another
+name checks that name instead. Answering `n`, or choosing a name that is refused, leads
+to `Name to use instead, or "auto" to pick one:`, which takes another name (added
+without a second question) or `auto`. A value outside the limits is refused with the
+limits printed, and the question repeats until a valid answer, end of input or Ctrl-C
+(exit 130, nothing created). Without a terminal there is no one to ask, so a refused or
+unknown name exits 2: `ai c -N NAME --allow-name` answers yes to either question
+without asking, and `ai add-name NAME` (with `--allow-word` for a dictionary word) adds
+one first. A name held by another session, one edit from a held name, a repo or host
+alias, or outside the limits is refused whatever the flags.
 
 Settings live in `[session_names]` in `config.toml`. A new config file ships every
 key there commented out, so the shared registry's `[hosts.<host id>]` and
@@ -1232,8 +1244,12 @@ ai sessions list --json
 ```
 
 For a source installation, replace the first command with
-`uv tool install --force .` from the updated package checkout. `ai update` is
-not required for this recovery. A package reinstall alone refreshes validated
+`uv pip install --python <tool python> .` from the updated package checkout,
+where `<tool python>` is the interpreter of the `ai` tool environment
+(`Scripts/python.exe` on Windows, `bin/python` elsewhere). It installs into the
+existing environment. On Windows, `uv tool install --force` deletes the
+environment's packages first and then fails while any `ai` process is running,
+leaving `ai` unable to start. `ai update` is not required for this recovery. A package reinstall alone refreshes validated
 sessions on their next existing heartbeat or acquisition call; the explicit
 enrolment commands also cover sessions without either call.
 

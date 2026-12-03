@@ -76,6 +76,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai register`](#ai-register) | Register a repository root and its task prefix |
 | [`ai release-name`](#ai-release-name) | Session names: release one name once its worktree and transcript are both gone |
 | [`ai remove-name`](#ai-remove-name) | Session names: remove a name that was added by hand |
+| [`ai resolve-name`](#ai-resolve-name) | Session names: print the current title of a session title, following every recorded rename |
 | [`ai retire-session`](#ai-retire-session) | Retire a dead session's worktree (its home slot `.worktrees/NAME`, or a probe's): anchor its branch tips, then remove the checkout and its registry entry. |
 | [`ai seed-name-verdicts`](#ai-seed-name-verdicts) | Session names: apply the owner's approvals from a seed file, after checking it part by part against the owner-approved oracle the cutover record pins |
 | [`ai session-reaper`](#ai-session-reaper) | Independently managed stale-session reaper |
@@ -167,6 +168,7 @@ Arguments:
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-r` | `--reason` | `TEXT` | Why the name is added, recorded with it |
+| `-w` | `--allow-word` |  | Add the name even when it is an English dictionary word, keeping it in the published keep_names |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai adopt-session
@@ -281,6 +283,7 @@ Arguments:
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
+| `-a` | `--allow-name` |  | With -N: add the name to the name database without asking, even when it is an English word |
 | `-N` | `--name` | `TEXT` | Use this first name for the new session |
 | `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[chief_of_staff] homes_dir>/&lt;machine-key>)  [default: ""] |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID)  [default: ""] |
@@ -481,6 +484,7 @@ Arguments:
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
+| `-a` | `--allow-name` |  | With -N: add the name to the name database without asking, even when it is an English word |
 | `-N` | `--name` | `TEXT` | Use this first name for the new session |
 | `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[chief_of_staff] homes_dir>/&lt;machine-key>)  [default: ""] |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID)  [default: ""] |
@@ -525,6 +529,7 @@ Arguments:
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
+| `-a` | `--allow-name` |  | With -N: add the name to the name database without asking, even when it is an English word |
 | `-N` | `--name` | `TEXT` | Use this first name for the new session |
 | `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[chief_of_staff] homes_dir>/&lt;machine-key>)  [default: ""] |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID)  [default: ""] |
@@ -636,6 +641,7 @@ Arguments:
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
+| `-a` | `--allow-name` |  | With -N: add the name to the name database without asking, even when it is an English word |
 | `-N` | `--name` | `TEXT` | Use this first name for the new session |
 | `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[chief_of_staff] homes_dir>/&lt;machine-key>)  [default: ""] |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID)  [default: ""] |
@@ -1033,6 +1039,7 @@ Arguments:
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
+| `-a` | `--allow-name` |  | With -N: add the name to the name database without asking, even when it is an English word |
 | `-N` | `--name` | `TEXT` | Use this first name for the new session |
 | `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[chief_of_staff] homes_dir>/&lt;machine-key>)  [default: ""] |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID)  [default: ""] |
@@ -1306,6 +1313,23 @@ Arguments:
 
 | Short | Long | Value | Description |
 |---|---|---|---|
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai resolve-name
+
+```text
+ai resolve-name [OPTIONS] TITLE
+```
+
+Session names: print the current title of a session title, following every recorded rename
+
+Arguments:
+
+- `TITLE`
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-j` | `--json` |  | Print one JSON object with the title, current title and chain |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai retire-session

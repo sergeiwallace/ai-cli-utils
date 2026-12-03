@@ -53,6 +53,8 @@ SESSION_NAME_ENV = "AI_SESSION_NAME"
 PROMPT_FILE_ENV = "AI_CLI_CODEX_PROMPT_FILE"
 PUBLISHER_ENV = "AI_CLI_CODEX_PUBLISHER"
 """``<wrapper pid>:<launch id>``, exported by a session script built with a notification publisher."""
+UPDATE_CHECK_OFF = ["-c", "check_for_update_on_startup=false"]
+"""Keeps a supervised Codex from stopping at its interactive update prompt, which nothing in a detached pane can answer."""
 
 
 def hook_contract() -> dict:
@@ -744,7 +746,7 @@ def main(argv: list[str] | None = None) -> int:
 
                 start(Path(record))
                 own = _publisher_attach(args[3], config) or exclusive_process_flags()
-                command = ["codex", "-c", config]
+                command = ["codex", "-c", config, *UPDATE_CHECK_OFF]
                 command.extend(["resume", *own, target] if target != "new" else own)
                 prompt = _take_prompt()
                 if prompt:

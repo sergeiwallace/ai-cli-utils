@@ -129,7 +129,7 @@ def test_given_legacy_slot_when_launch_approved_then_fake_handoff_starts_new_thr
     monkeypatch.setenv(identity.SLOT_RECORD_ENV, "fixture-record")
     monkeypatch.setenv(identity.LAUNCH_TOKEN_ENV, "fixture-token")
     assert identity.main(invocation(legacy_slot, operation="launch", options=("--start-fresh", SLOT))) == 0
-    assert calls == [record, ["codex", "-c", identity.HOOK_DECLARATION]]
+    assert calls == [record, ["codex", "-c", identity.HOOK_DECLARATION, *identity.UPDATE_CHECK_OFF]]
     assert os.environ[identity.SLOT_RECORD_ENV] == str(record)
     assert os.environ[identity.LAUNCH_TOKEN_ENV] == identity._read(record)["in_flight"]["token"]
 

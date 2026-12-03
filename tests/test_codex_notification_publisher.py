@@ -28,7 +28,7 @@ from unittest.mock import patch
 
 import pytest
 
-from ai_cli.codex_session import HOOK_DECLARATION
+from ai_cli.codex_session import HOOK_DECLARATION, UPDATE_CHECK_OFF
 from ai_cli.main import _bare_engine_command
 from ai_cli.session_script import _CODEX_PUBLISHER_END, _CODEX_PUBLISHER_START, get_engine_script
 
@@ -343,10 +343,10 @@ def _gone(pid: int, within: float = 5.0) -> bool:
 
 
 def _attached(world) -> list[str]:
-    return ["-c", HOOK_DECLARATION, "--remote", f"unix://{_socket(world)}"]
+    return ["-c", HOOK_DECLARATION, *UPDATE_CHECK_OFF, "--remote", f"unix://{_socket(world)}"]
 
 
-TODAY = ["-c", HOOK_DECLARATION, "--no-daemon"]
+TODAY = ["-c", HOOK_DECLARATION, *UPDATE_CHECK_OFF, "--no-daemon"]
 TODAY_ROUTE = ("true", "local-tmux")
 
 
