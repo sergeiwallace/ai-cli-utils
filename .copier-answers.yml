@@ -5,6 +5,7 @@ github_org_features: false
 include_ci: true
 include_python_tests: true
 include_session_config: true
+owns_ci_workflow: true
 owns_installer_hooks: false
 project_description: Unified AI session manager for Claude Code and Antigravity (agy)
 project_name: ai-cli-utils
