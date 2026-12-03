@@ -165,7 +165,8 @@ def reference_tree(group: click.Group, ctx: click.Context) -> list[tuple[click.C
     return rows
 
 
-def _option_record(param: click.Option, ctx: click.Context) -> tuple[str, str] | None:
+def option_record(param: click.Option, ctx: click.Context) -> tuple[str, str] | None:
+    """The option's help row with nothing withheld: shown even when hidden, its default shown when it has one."""
     shown = copy.copy(param)
     shown.hidden = False
     if not isinstance(shown.show_default, str):
@@ -187,7 +188,7 @@ def format_reference(root: click.Command, ctx: click.Context, formatter: click.H
         records = [
             record
             for param in command.get_params(command_ctx)
-            if isinstance(param, click.Option) and (record := _option_record(param, command_ctx))
+            if isinstance(param, click.Option) and (record := option_record(param, command_ctx))
         ]
         if records:
             with block.section("Options"):
@@ -195,6 +196,27 @@ def format_reference(root: click.Command, ctx: click.Context, formatter: click.H
         formatter.write_paragraph()
         formatter.write(f"  {command_ctx.command_path}\n")
         formatter.write(textwrap.indent(block.getvalue(), "    "))
+    formatter.write_paragraph()
+    formatter.write(f"  {ctx.command_path} internal\n")
+    formatter.write(textwrap.indent(_internal_block(ctx.command_path, formatter.width - 4), "    "))
+
+
+def _internal_block(prog: str, width: int) -> str:
+    from .internal_actions import INTERNAL_ACTIONS, INTERNAL_DESCRIPTION
+
+    block = click.HelpFormatter(width=width, max_width=width)
+    block.write_usage(f"{prog} internal", "ACTION [ARGS]...")
+    block.write_paragraph()
+    with block.indentation():
+        block.write_text(INTERNAL_DESCRIPTION)
+    with block.section("Actions"):
+        for index, (name, action) in enumerate(INTERNAL_ACTIONS.items()):
+            if index:
+                block.write_paragraph()
+            block.write_usage(f"{prog} internal {name}", action.arguments, prefix="")
+            with block.indentation():
+                block.write_text(action.description)
+    return block.getvalue()
 
 
 class RootHelpGroup(HelpGroup):

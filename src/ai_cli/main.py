@@ -102,6 +102,7 @@ from .git_repair import (
     sync_worktree_branch,
     unmerged_paths,
 )
+from .internal_actions import INTERNAL_ACTIONS, UNKNOWN_ACTION_USAGE, internal_usage
 from .iterm2 import (  # noqa: F401
     _DEFAULT_ITERM2_CONFIG,
     _assign_iterm2_color_slot,
@@ -2505,7 +2506,7 @@ def _internal_emit(args: list[str]) -> int:
     ``op`` must be in the configured operation vocabulary. The record is also sent
     to the launch log and to telemetry, under their ``[output.sinks.*]`` settings.
     """
-    usage = "Usage: ai internal emit <tag> <info|warning|error> <operation> <terminal|plain> <text>"
+    usage = internal_usage("emit")
     if len(args) < 5 or args[1] not in _EMIT_LEVELS or args[3] not in _EMIT_TARGETS:
         _out.emit(Tag.INTERNAL, "usage", usage, err=True)
         return 1
@@ -2553,7 +2554,7 @@ def _internal_progress(args: list[str]) -> int:
     row replaces; ``plain`` with ordinary lines. Only an escalated row, and the
     persistent error, is stored in the launch log and in telemetry.
     """
-    usage = "Usage: ai internal progress <tag> <operation> <terminal|plain> <attempt> <started> <reason>"
+    usage = internal_usage("progress")
     if (
         len(args) != 6
         or args[2] not in _EMIT_TARGETS
@@ -2605,10 +2606,7 @@ def _internal_progress(args: list[str]) -> int:
 
 def _name_codex_session_command(args: list[str]) -> NoReturn:
     """``ai internal name-codex-session``: name a new Codex session, reporting into the launch log."""
-    usage = (
-        "Usage: ai internal name-codex-session <tmux_session> <ai_name> [-p|--prompt-file FILE]\n"
-        "       ai internal name-codex-session -f|--fifo FIFO <ai_name>"
-    )
+    usage = internal_usage("name-codex-session")
     fifo_arg: str | None = None
     prompt_arg: str | None = None
     positional: list[str] = []
@@ -2684,9 +2682,12 @@ def _handle_internal(argv: list[str]) -> None:
 def _dispatch_internal(argv: list[str]) -> None:
     """The actions of :func:`_handle_internal`; every one ends in ``sys.exit``."""
     if not argv:
-        _out.emit(Tag.INTERNAL, "usage", "Usage: ai internal <action> [args...]", err=True)
+        _out.emit(Tag.INTERNAL, "usage", UNKNOWN_ACTION_USAGE, err=True)
         sys.exit(1)
     action = argv[0]
+    if action not in INTERNAL_ACTIONS:
+        _out.emit(Tag.INTERNAL, "usage", f"{UNKNOWN_ACTION_USAGE} (unknown action: {action})", err=True)
+        sys.exit(1)
     if action == "codex-session-confirm":
         from .codex_session import confirm_from_environment
 
@@ -2732,9 +2733,7 @@ def _dispatch_internal(argv: list[str]) -> None:
 
     if action == "prepare-project-env":
         if len(argv) not in (2, 3):
-            _out.emit(
-                Tag.INTERNAL, "usage", "Usage: ai internal prepare-project-env <directory> [<tmux_session>]", err=True
-            )
+            _out.emit(Tag.INTERNAL, "usage", internal_usage("prepare-project-env"), err=True)
             sys.exit(1)
         if len(argv) == 3 and _session_launch_state.launched_with(argv[2], "no_direnv"):
             _out.emit(Tag.SESSION, "direnv", "approval skipped (-D/--no-direnv)", err=True, level=_out.Level.DETAIL)
@@ -2751,7 +2750,7 @@ def _dispatch_internal(argv: list[str]) -> None:
         sys.exit(0 if prepared.ready else _direnv_setup.PROJECT_ENV_REFUSED_EXIT)
     if action == "finish-migrations":
         if len(argv) != 3:
-            _out.emit(Tag.INTERNAL, "usage", "Usage: ai internal finish-migrations <tmux_session> <ai_name>", err=True)
+            _out.emit(Tag.INTERNAL, "usage", internal_usage("finish-migrations"), err=True)
             sys.exit(1)
         _finish_migrations_on_restart(argv[1], argv[2], LaunchReporter())
         sys.exit(0)
@@ -2772,7 +2771,7 @@ def _dispatch_internal(argv: list[str]) -> None:
         sys.exit(0)
     elif action == "resolve-codex-session":
         if len(argv) != 2:
-            _out.emit(Tag.INTERNAL, "usage", "Usage: ai internal resolve-codex-session <ai_name>", err=True)
+            _out.emit(Tag.INTERNAL, "usage", internal_usage("resolve-codex-session"), err=True)
             sys.exit(1)
         thread = _codex_session.find_thread(argv[1])
         if thread:
@@ -2780,7 +2779,7 @@ def _dispatch_internal(argv: list[str]) -> None:
         sys.exit(0)
     elif action == "bind-codex-pane":
         if len(argv) != 3:
-            _out.emit(Tag.INTERNAL, "usage", "Usage: ai internal bind-codex-pane <pane> <ai_name>", err=True)
+            _out.emit(Tag.INTERNAL, "usage", internal_usage("bind-codex-pane"), err=True)
             sys.exit(1)
         failure = _codex_session.bind_pane(argv[2], argv[1])
         if failure:
@@ -2797,7 +2796,7 @@ def _dispatch_internal(argv: list[str]) -> None:
             _out.emit(
                 Tag.INTERNAL,
                 "usage",
-                "Usage: ai internal record-agent-identity <tmux_session> <pid> [generation]",
+                internal_usage("record-agent-identity"),
                 err=True,
             )
             sys.exit(1)
@@ -2815,8 +2814,7 @@ def _dispatch_internal(argv: list[str]) -> None:
             _out.emit(
                 Tag.INTERNAL,
                 "usage",
-                "Usage: ai internal resolve-background-target <cwd> <ai_name> [<tmux_session>] [--resume-follows] "
-                "[--prompted] [--session-id=UUID] [--held-seconds=N] [--hold-attempt=N] [--relaunch-started-at=SECONDS]",
+                internal_usage("resolve-background-target"),
                 err=True,
             )
             sys.exit(1)
@@ -2867,7 +2865,7 @@ def _dispatch_internal(argv: list[str]) -> None:
             _out.emit(
                 Tag.INTERNAL,
                 "usage",
-                "Usage: ai internal deliver-resume-prompt <tmux_session> <background_id> <prompt_file>",
+                internal_usage("deliver-resume-prompt"),
                 err=True,
             )
             sys.exit(1)
@@ -2880,7 +2878,7 @@ def _dispatch_internal(argv: list[str]) -> None:
             _out.emit(
                 Tag.INTERNAL,
                 "usage",
-                "Usage: ai internal resolve-continue-target <cwd> <ai_name> [--restart]",
+                internal_usage("resolve-continue-target"),
                 err=True,
             )
             sys.exit(1)
@@ -2921,7 +2919,7 @@ def _dispatch_internal(argv: list[str]) -> None:
         sys.exit(0)
     elif action == "restore-transcript":
         if len(argv) != 2:
-            _out.emit(Tag.INTERNAL, "usage", "Usage: ai internal restore-transcript <session_id>", err=True)
+            _out.emit(Tag.INTERNAL, "usage", internal_usage("restore-transcript"), err=True)
             sys.exit(1)
         try:
             _transcript_restore.restore_session(argv[1])
@@ -2931,13 +2929,13 @@ def _dispatch_internal(argv: list[str]) -> None:
         sys.exit(0)
     elif action == "release-color-slot":
         if len(argv) < 2:
-            _out.emit(Tag.INTERNAL, "usage", "Usage: ai internal release-color-slot <ai_name>", err=True)
+            _out.emit(Tag.INTERNAL, "usage", internal_usage("release-color-slot"), err=True)
             sys.exit(1)
         _iterm2._release_iterm2_color_slot(argv[1])
         sys.exit(0)
     elif action == "cleanup-session-files":
         if len(argv) < 2:
-            _out.emit(Tag.INTERNAL, "usage", "Usage: ai internal cleanup-session-files <ai_name>", err=True)
+            _out.emit(Tag.INTERNAL, "usage", internal_usage("cleanup-session-files"), err=True)
             sys.exit(1)
         from . import icon_generator as _ig_cs
 
@@ -2948,7 +2946,7 @@ def _dispatch_internal(argv: list[str]) -> None:
             _out.emit(
                 Tag.INTERNAL,
                 "usage",
-                "Usage: ai internal allocate-session-name <engine> <project_prefix> <name> [--resume]",
+                internal_usage("allocate-session-name"),
                 err=True,
             )
             sys.exit(1)
@@ -3059,7 +3057,7 @@ def _dispatch_internal(argv: list[str]) -> None:
         sys.exit(0)
     elif action == "refresh-template":
         if len(argv) < 2:
-            _out.emit(Tag.INTERNAL, "usage", "Usage: ai internal refresh-template <tmux_session>", err=True)
+            _out.emit(Tag.INTERNAL, "usage", internal_usage("refresh-template"), err=True)
             sys.exit(1)
         from .session_enrol import heal_live_sessions
 
@@ -3086,12 +3084,12 @@ def _dispatch_internal(argv: list[str]) -> None:
         sys.exit(0)
     elif action == "write-stable-script":
         if len(argv) < 2:
-            _out.emit(Tag.INTERNAL, "usage", "Usage: ai internal write-stable-script <tmux_session>", err=True)
+            _out.emit(Tag.INTERNAL, "usage", internal_usage("write-stable-script"), err=True)
             sys.exit(1)
         sys.exit(0 if _write_stable_session_script(argv[1]) else 1)
     elif action == "notify":
         if len(argv) < 3:
-            _out.emit(Tag.INTERNAL, "usage", "Usage: ai internal notify <session_id> <message>", err=True)
+            _out.emit(Tag.INTERNAL, "usage", internal_usage("notify"), err=True)
             sys.exit(1)
         from .notifications import NotificationManager
 
@@ -3099,7 +3097,7 @@ def _dispatch_internal(argv: list[str]) -> None:
         sys.exit(0)
     elif action == "publish-event":
         if len(argv) < 3:
-            _out.emit(Tag.INTERNAL, "usage", "Usage: ai internal publish-event <session_id> <event_type>", err=True)
+            _out.emit(Tag.INTERNAL, "usage", internal_usage("publish-event"), err=True)
             sys.exit(1)
         import asyncio
 
@@ -3113,7 +3111,7 @@ def _dispatch_internal(argv: list[str]) -> None:
         sys.exit(0)
     elif action == "acquire-generation-lease":
         if len(argv) != 2:
-            _out.emit(Tag.INTERNAL, "usage", "Usage: ai internal acquire-generation-lease <file_descriptor>", err=True)
+            _out.emit(Tag.INTERNAL, "usage", internal_usage("acquire-generation-lease"), err=True)
             sys.exit(1)
         try:
             import portalocker
@@ -3135,7 +3133,7 @@ def _dispatch_internal(argv: list[str]) -> None:
             _out.emit(
                 Tag.INTERNAL,
                 "usage",
-                "Usage: ai internal publish-heartbeat <session_id> <data_json> [generation_token]",
+                internal_usage("publish-heartbeat"),
                 err=True,
             )
             sys.exit(1)
@@ -3208,14 +3206,12 @@ def _dispatch_internal(argv: list[str]) -> None:
         sys.exit(0)
     elif action == "return-tmux-client":
         if len(argv) != 2:
-            _out.emit(Tag.INTERNAL, "usage", "Usage: ai internal return-tmux-client <tmux_session_id>", err=True)
+            _out.emit(Tag.INTERNAL, "usage", internal_usage("return-tmux-client"), err=True)
             sys.exit(1)
         sys.exit(0 if _tmux_ownership.return_switched_client(argv[1]) else 1)
     elif action == "revoke-heartbeat":
         if len(argv) < 3:
-            _out.emit(
-                Tag.INTERNAL, "usage", "Usage: ai internal revoke-heartbeat <session_id> <generation_token>", err=True
-            )
+            _out.emit(Tag.INTERNAL, "usage", internal_usage("revoke-heartbeat"), err=True)
             sys.exit(1)
         from .stale_session_reaper import remove_heartbeat
 
@@ -3228,7 +3224,7 @@ def _dispatch_internal(argv: list[str]) -> None:
             _out.emit(
                 Tag.INTERNAL,
                 "usage",
-                "Usage: ai internal publish-session-event <session_id> <started|stopped>",
+                internal_usage("publish-session-event"),
                 err=True,
             )
             sys.exit(1)
@@ -3247,7 +3243,7 @@ def _dispatch_internal(argv: list[str]) -> None:
         sys.exit(0)
     elif action == "publish":
         if len(argv) < 3:
-            _out.emit(Tag.INTERNAL, "usage", "Usage: ai internal publish <subject> <json_payload>", err=True)
+            _out.emit(Tag.INTERNAL, "usage", internal_usage("publish"), err=True)
             sys.exit(1)
         import asyncio
 
@@ -3269,7 +3265,7 @@ def _dispatch_internal(argv: list[str]) -> None:
         sys.exit(0)
     elif action == "set-iterm2-name":
         if len(argv) < 3:
-            _out.emit(Tag.INTERNAL, "usage", "Usage: ai internal set-iterm2-name <tmux_session|tty> <name>", err=True)
+            _out.emit(Tag.INTERNAL, "usage", internal_usage("set-iterm2-name"), err=True)
             sys.exit(1)
         # Resolve the physical pane by tty: accept a tty directly, or a tmux
         # session name whose live client tty we look up. tty matching renames
@@ -3283,7 +3279,7 @@ def _dispatch_internal(argv: list[str]) -> None:
         # Spawned detached by a launch from an iTerm2 pane; argv[1] is the launch's own
         # record, which the pass leaves alone.
         if len(argv) != 2:
-            _out.emit(Tag.INTERNAL, "usage", "Usage: ai internal refresh-iterm2-sessions <record_id>", err=True)
+            _out.emit(Tag.INTERNAL, "usage", internal_usage("refresh-iterm2-sessions"), err=True)
             sys.exit(1)
         _session_registry.refresh(skip_ids={argv[1]}, timeout=_session_registry.DEFERRED_REFRESH_TIMEOUT_SECONDS)
         sys.exit(0)
@@ -3292,7 +3288,7 @@ def _dispatch_internal(argv: list[str]) -> None:
             _out.emit(
                 Tag.INTERNAL,
                 "usage",
-                "Usage: ai internal open-vscode-remote <authority> <absolute_path> [line]",
+                internal_usage("open-vscode-remote"),
                 err=True,
             )
             sys.exit(1)
@@ -3305,7 +3301,7 @@ def _dispatch_internal(argv: list[str]) -> None:
             sys.exit(1)
         sys.exit(status)
     else:
-        _out.emit(Tag.INTERNAL, "usage", f"Usage: ai internal <action> [args...] (unknown action: {action})", err=True)
+        _out.emit(Tag.INTERNAL, "usage", f"{UNKNOWN_ACTION_USAGE} (unknown action: {action})", err=True)
         sys.exit(1)
 
 
