@@ -468,3 +468,20 @@ def test_given_the_cli_guide_when_read_then_it_links_to_the_reference_at_the_top
 @pytest.mark.parametrize("name", ["CLAUDE-full.md", "AGENTS.md"])
 def test_given_the_contributor_instructions_when_read_then_they_name_the_regenerate_command(name):
     assert "scripts/generate_docs.py" in (REPO / name).read_text(encoding="utf-8")
+
+
+def test_given_hidden_commands_and_options_when_the_reference_is_generated_then_each_has_its_place(reference):
+    sections = _sections(reference)
+
+    assert {"ai sessions _run", "ai sessions _begin", "ai layout _apply", "ai session-reaper run"} <= set(sections)
+    assert "`--is-remote`" in sections["ai c"] and "`--project-prefix`" in sections["ai c"]
+    assert "`--package-only`" in sections["ai update"]
+
+
+def test_given_the_internal_actions_when_the_reference_is_generated_then_its_internal_section_lists_each(reference):
+    from test_one_help import _dispatched_actions
+
+    section = _sections(reference)["ai internal"]
+    unlisted = sorted(action for action in _dispatched_actions() if f"`ai internal {action}" not in section)
+
+    assert unlisted == []

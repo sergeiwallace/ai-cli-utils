@@ -1,12 +1,17 @@
 """Every ``-h``/``--help`` in the ``ai`` tree prints one complete reference of every command and option."""
 
+import ast
 import re
+from pathlib import Path
 
 import click
 import pytest
 from click.testing import CliRunner
+from conftest import run_cli
 
 from ai_cli.main import _cli_group
+
+MAIN = Path(__file__).resolve().parents[1] / "src" / "ai_cli" / "main.py"
 
 
 def _tree():
@@ -76,7 +81,7 @@ def test_given_every_command_path_when_its_help_is_asked_then_each_prints_exactl
 
 
 def test_given_the_click_tree_when_walked_then_every_command_path_has_its_own_section_in_tree_order(reference):
-    expected = [" ".join(["ai", *path]) for path, _command, _ctx in _tree()]
+    expected = [" ".join(["ai", *path]) for path, _command, _ctx in _tree()] + ["ai internal"]
 
     assert list(_sections(reference)) == expected
     assert "ai sessions _run" in expected and "ai layout _apply" in expected
@@ -126,3 +131,46 @@ def test_given_an_option_with_a_default_when_the_reference_is_read_then_the_defa
     section = _sections(reference)["ai exit-session"]
 
     assert "-t, --timeout FLOAT RANGE Seconds per teardown wait [default: 5.0; x>=0]" in _flatten(section)
+
+
+def _dispatched_actions():
+    """Every action name ``_dispatch_internal`` compares ``action`` against, read from its source."""
+    tree = ast.parse(MAIN.read_text(encoding="utf-8"))
+    [dispatch] = [
+        node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "_dispatch_internal"
+    ]
+    names = set()
+    for node in ast.walk(dispatch):
+        if isinstance(node, ast.Compare) and isinstance(node.left, ast.Name) and node.left.id == "action":
+            for op, right in zip(node.ops, node.comparators, strict=True):
+                if isinstance(op, ast.Eq) and isinstance(right, ast.Constant):
+                    names.add(right.value)
+                elif isinstance(op, ast.In) and isinstance(right, ast.Tuple):
+                    names.update(item.value for item in right.elts)
+    return names
+
+
+def test_given_the_internal_dispatcher_when_parsed_then_every_action_it_accepts_has_a_line_in_ai_h(reference):
+    actions = _dispatched_actions()
+    section = _sections(reference)["ai internal"]
+    unlisted = sorted(
+        action for action in actions if not re.search(rf"^ +ai internal {re.escape(action)}\b", section, re.M)
+    )
+
+    assert len(actions) > 40
+    assert unlisted == []
+
+
+def test_given_the_internal_action_table_when_compared_then_it_names_exactly_the_dispatched_actions():
+    from ai_cli.internal_actions import INTERNAL_ACTIONS
+
+    assert set(INTERNAL_ACTIONS) == _dispatched_actions()
+    assert [name for name, action in INTERNAL_ACTIONS.items() if not action.description.strip()] == []
+
+
+def test_given_an_unknown_internal_action_when_run_then_it_exits_1_with_the_unknown_action_usage():
+    exit_code, stdout, stderr = run_cli(["ai", "internal", "no-such-action"])
+
+    assert exit_code == 1
+    assert stdout == ""
+    assert "Usage: ai internal <action> [args...] (unknown action: no-such-action)" in stderr
