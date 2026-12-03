@@ -11,6 +11,7 @@ first write it would make: ``create_worktree``.
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import subprocess
 from contextlib import ExitStack
@@ -39,6 +40,7 @@ class Env:
         self.live = live
         self.created: list[str] = []
         self.attached: list[list[str]] = []
+        self.handoff_environ: list[dict[str, str]] = []
         self.allocator_commands: list[str] = []
 
     def worktree(self, title: str):
@@ -102,6 +104,7 @@ def env(tmp_path, monkeypatch, tmux_available, interactive_terminal, register_re
 
     def handoff(program, argv):
         state.attached.append(argv)
+        state.handoff_environ.append(dict(os.environ))
         raise SystemExit(0)
 
     with ExitStack() as stack:
@@ -142,6 +145,49 @@ def test_given_a_running_first_name_session_when_resumed_by_title_then_it_attach
     assert env.attached == [["tmux", "attach-session", "-t", f"c-{STEM}-ada"]]
     assert env.created == []
     assert _new_rows(env, before) == {}
+
+
+PARENT_AGENT_IDENTITY = {
+    "CLAUDECODE": "1",
+    "CLAUDE_PID": "4242",
+    "CLAUDE_CODE_CHILD_SESSION": "1",
+    "CLAUDE_CODE_CHILD_NOTES_DIR": "/tmp/parent-notes",
+    "CLAUDE_CODE_ENTRYPOINT": "cli",
+    "CLAUDE_CODE_SESSION_ID": "00000000-0000-0000-0000-000000000001",
+    "CLAUDE_CODE_SESSION_NAME": "parent-session",
+    "CLAUDE_CODE_SESSION_ATTENDED": "1",
+    "CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/parent.sock",
+    "CLAUDE_CODE_MESSAGING_TOKEN": "parent-token",
+    "CLAUDE_CODE_TMUX_SESSION": "c-parent",
+    "AI_HARNESS_SESSION_ID": "00000000-0000-0000-0000-000000000002",
+    "BEADS_ACTOR": "parent-session",
+    "BD_ACTOR": "parent-session",
+}
+
+
+def test_given_ai_c_run_inside_an_agent_session_when_it_hands_off_then_no_parent_identity_is_inherited(
+    env, monkeypatch
+):
+    """A session launched from inside another agent must not start as that agent's child.
+
+    Measured: an inherited CLAUDE_CODE_CHILD_SESSION made the new Claude Code session turn
+    off its own transcript saving, and the messaging socket and token pointed it at the
+    launcher's inbox. Whatever ``ai c`` hands off to inherits its environment.
+    """
+    for name, value in PARENT_AGENT_IDENTITY.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("AI_HOST", "test-host")
+    env.reserve("ada", f"{STEM}-ada")
+    env.worktree(f"{STEM}-ada")
+    env.live.append(f"c-{STEM}-ada")
+
+    code, _out, err = run_cli([*LOCAL, f"{STEM}-ada", "-r"])
+
+    assert code == 0, err
+    assert len(env.handoff_environ) == 1
+    inherited = sorted(set(PARENT_AGENT_IDENTITY) & set(env.handoff_environ[0]))
+    assert inherited == [], f"the handoff inherited the parent agent's identity: {inherited}"
+    assert env.handoff_environ[0].get("AI_HOST") == "test-host"
 
 
 @pytest.mark.parametrize("title", [f"{STEM}-2", f"{STEM}-review-1"], ids=["index", "labelled-index"])
