@@ -6,6 +6,8 @@ status: ACTIVE
 template_version: "design-1.0.0"
 ---
 
+<!-- doc:region name="overview" kind="replaceable" -->
+
 # Codex notification publisher, launcher side
 
 A supervised `ai cx` session can let a separate tool deliver notices into its Codex thread.
@@ -84,13 +86,14 @@ no internal worker, so they do not cover this case.
 | Exit | Meaning | Launcher action |
 | --- | --- | --- |
 | 0 | accepted (`status` must be `accepted`) | continue |
-| 2 | invalid request | one notice naming a launcher defect; no further phase for the generation |
-| 3 | known unavailable or refused | unavailable; after begin, finish |
-| 4 | outcome uncertain | as below for each phase |
+| 2 | invalid request | close begin for the generation; during refresh, use the retry budget |
+| 3 | known unavailable or refused (`status` is `unavailable` for a refusal) | unavailable; after begin, finish, except for a pending enroll |
+| 4 | partial write may have persisted | handle the phase as uncertain |
 
 A timeout, an exit code outside these, or stdout that does not parse against the seven keys
 (an unknown, missing or duplicate key, two values, a non-integer `schemaVersion`, a `phase`
-other than the one asked) is handled as exit 4.
+other than the one asked) leaves the outcome uncertain locally. Exit 4 is reserved for
+a publisher reporting a partial write.
 
 Requests, all with `schemaVersion` 1:
 
@@ -112,7 +115,8 @@ of git's common directory); outside git both are the working directory.
 1. **begin.** On acceptance the response carries `recordId` and `socketPath`.
 2. **Engine.** The trampoline starts `codex -c <hook declaration> app-server --listen
    unix://<socketPath>` as its own child, with the slot's launch record and token in its
-   environment, and waits up to `timeout_ms` for the socket to accept a connection.
+   environment. It sets `AI_CLI_CODEX_ATTACHED` only for that app-server and waits up to
+   `timeout_ms` for the socket to accept a connection.
 3. **running** proves the engine (`enginePid` is the app-server's pid). It does not need a
    thread: a fresh app-server has none until the TUI starts one.
 4. **TUI.** The trampoline execs Codex as before (fresh or `resume <thread>`), with
@@ -121,9 +125,19 @@ of git's common directory); outside git both are the working directory.
    is the session heartbeat's interval. It calls enroll on each tick until enroll is accepted.
    An exit-3 answer with status `pending` and reason `thread-not-loaded` means the TUI has not
    loaded its thread yet, so the monitor keeps ticking. When `enroll_window_seconds` passes
-   first, the monitor calls finish and prints the notice.
-6. **refresh** every `refresh_seconds` once enrolled. Any refusal, exit 3 or exit 4 stops
-   refreshing for the generation and calls finish.
+   first, the monitor calls finish and prints the notice. After enroll is accepted, the monitor
+   asks the private app-server for `thread/loaded/list`. It requires exactly one loaded thread
+   and no next page. It records that ID under `in_flight.attached_thread_id` in the slot, using
+   the slot lock and atomic write. An empty, ambiguous or unreadable list leaves the slot
+   unchanged and finishes publisher enrollment with a notice.
+6. **refresh** every `refresh_seconds` once enrolled. A readable exit-3 refusal stops
+   refreshing immediately, calls finish and reports the reason. Other failures, including
+   timeouts, exit 4, unreadable answers and errors starting the publisher, use up to three
+   retries. The monitor schedules them on its polling loop 1, 2 and 4 seconds after each
+   failure. An accepted refresh resets the retry budget and starts a fresh refresh interval.
+   If all three retries fail, the monitor calls finish and warns with the last failure reason.
+   During an in-flight refresh the monitor checks for shutdown every 0.2 seconds and kills
+   the phase's process group if the session is ending.
 7. **finish** when the TUI exits: the script sends the monitor SIGTERM, and the monitor calls
    finish and then stops the engine (SIGTERM, then SIGKILL after 5 seconds, only while the
    pid still has the engine's start time). If the session script dies, the monitor sees
@@ -133,20 +147,35 @@ of git's common directory); outside git both are the working directory.
 
 Failure paths. Every one of them leaves the user's session running.
 
-- begin exit 3 with `possiblyPersisted` false and no `recordId`, or a publisher that cannot
-  be started: Codex launches as before with no app-server, and one notice. The next agent
-  restart under the same supervisor may try begin again.
+- begin exit 3 with `possiblyPersisted` false and no `recordId`: Codex launches as before with
+  no app-server, and one notice. The next agent restart under the same supervisor may try
+  begin again.
 - begin exit 3 with `possiblyPersisted` true or a `recordId`: handled like exit 4 below, since
   a record may exist.
 - begin exit 2, or a request over the stdin bound: the same, and no later begin for the
   generation.
 - begin exit 4, a timeout, or an unreadable answer (including a `recordId` that is not a
-  canonical UUID, or a `socketPath` that is not absolute): `reconcile` runs once. begin is never
-  retried for the generation and running is never called. Codex launches as before.
+  canonical UUID, or a `socketPath` that is not absolute): `reconcile` runs once for that
+  attempt and Codex launches without an app-server. Only a new launch trampoline can retry
+  begin because it must attach before it execs Codex. After each uncertain attempt, the next
+  begin is eligible after a delay of 1, 2 or 4 seconds, capped at 4 seconds on further failures.
+  A restart that arrives sooner launches without attachment. The same delays apply if the
+  publisher could not be started. In that case there is no phase to reconcile.
 - running refused, or the app-server not answering: finish, stop the engine, launch as before.
 
+The attached app-server's `SessionStart` hook confirms only the thread recorded for that
+launch. A hook that arrives before enrollment or carries a different thread ID leaves the
+slot unchanged. Enrollment records the ID once per launch, and existing version-2 slot
+records can omit the field. Launches using `--no-daemon` retain their existing `SessionStart`
+handling for `/new` and `/resume`.
+
+The singleton lookup relies on the TUI loading its thread before any other client loads one.
+An attached TUI can start a turn before the monitor enrolls. If its hook arrives too early,
+recording the thread ID later leaves a fresh slot unconfirmed until a matching hook arrives.
+
 The "Codex notifications are unavailable for this session" notice is printed at most once per
-run generation, across the agent restarts one supervisor makes. The launcher never deletes a
+run generation, across the agent restarts one supervisor makes. If the notice was already shown,
+refresh retry exhaustion logs its cause as a separate warning. The launcher never deletes a
 socket; socket cleanup is the publisher's, and only for its own generation. A refusal on
 stdout never revokes delivery by itself. Revocation is the publisher's job, and the launcher
 only stops calling refresh and calls finish.
@@ -156,7 +185,8 @@ launcher attests. Its agent identity is therefore recorded as `shared-daemon`, t
 a Codex without `--no-daemon`. So `ai exit-session` from inside such a session needs the
 session name passed.
 
-Per-generation state (the live record, whether begin is closed, whether the notice was shown)
+Per-generation state (the live record, begin's retry deadline and failure count, whether begin
+is closed, and whether the notice was shown)
 lives in `$XDG_STATE_HOME/ai-cli-utils/codex-publisher/`, one small file per generation. The
 trampoline's handoff to the monitor is `launch-<launch id>.json` in the same directory, which
 the monitor removes once read. Files there older than seven days are pruned when a new begin
@@ -178,7 +208,8 @@ table with no values; the keys are documented here:
 Each number must be a whole number in range. Any invalid value turns the publisher off for
 that launch, with one message naming the key, and the session still starts.
 
-`remote_flag` is configurable because the launcher has not confirmed the option against a
-Codex release; `codex app-server --listen unix://PATH` was measured on codex-cli 0.169.0.
-The `-c <hook declaration>` the launcher puts before `app-server` has not been measured against
-a real Codex, nor has a hook declared there firing for a thread an attached TUI starts.
+`codex app-server --listen unix://PATH` was measured on Codex CLI 0.169.0. On 0.172.0,
+`codex --remote` attached a TUI whose thread appeared in `thread/loaded/list` before its
+first turn. The app-server ran the configured `SessionStart` hook on that turn.
+
+<!-- /doc:region name="overview" -->

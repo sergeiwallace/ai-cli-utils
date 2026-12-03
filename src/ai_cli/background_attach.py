@@ -81,10 +81,6 @@ DAEMON_IDENTITY_ENV = (
     "CLAUDE_CODE_MESSAGING_SOCKET",
     "CLAUDE_CODE_MESSAGING_TOKEN",
 )
-# An agent that runs `ai c` passes its own session identity to everything the launch starts.
-# A new session that inherits it starts as that agent's child: Claude Code turns off the
-# child's transcript saving, and the messaging address points it at the parent's inbox.
-# The launch sets its own task-list pin, host and tmux names, so none of those is here.
 PARENT_AGENT_IDENTITY_ENV = (
     "CLAUDECODE",
     "CLAUDE_PID",
