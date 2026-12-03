@@ -31,6 +31,7 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,6 +52,7 @@ HEARTBEAT_SECONDS = 30
 """The session heartbeat's interval; the monitor ticks at it, or at refresh_seconds when shorter."""
 NOTICE = "Codex notifications are unavailable for this session"
 _POLL_SECONDS = 0.2
+_RETRY_DELAYS = (1, 2, 4)
 _ENGINE_STOP_SECONDS = 5.0
 _STATE_RETENTION_SECONDS = 7 * 86400
 
@@ -66,7 +68,7 @@ class Settings:
 
 @dataclass(frozen=True)
 class PhaseResult:
-    """``outcome``: accepted, pending, unavailable, invalid or uncertain."""
+    """``outcome``: accepted, pending, unavailable, invalid, uncertain, not-started or interrupted."""
 
     outcome: str
     reason: str
@@ -117,7 +119,8 @@ def _parse_response(raw: bytes, phase: str) -> dict | None:
     if type(version) is not int or version != SCHEMA_VERSION or value["phase"] != phase:
         return None
     statuses = {"accepted", "unavailable", "pending"} if phase == "enroll" else {"accepted", "unavailable"}
-    if value["status"] not in statuses or not isinstance(value["reason"], str):
+    status = value["status"]
+    if not isinstance(status, str) or status not in statuses or not isinstance(value["reason"], str):
         return None
     if not isinstance(value["possiblyPersisted"], bool):
         return None
@@ -145,12 +148,14 @@ def _record_diagnostics(phase: str, stderr: bytes) -> None:
             _out.emit(Tag.SESSION, "notify", f"publisher {phase}: {line}", err=True, terminal=False)
 
 
-def run_phase(settings: Settings, phase: str, request: dict) -> PhaseResult:
+def run_phase(
+    settings: Settings, phase: str, request: dict, *, cancelled: Callable[[], bool] | None = None
+) -> PhaseResult:
     """Run ``<command> <phase>`` with ``request`` on stdin, bounded by ``timeout_ms``.
 
-    The child leads its own process group, so a timeout kills it and anything it started,
-    and the launcher reaps it. A timeout, or stdout that does not parse against the fixed
-    keys, is handled as exit 4: the outcome is uncertain.
+    The child leads its own process group, so a timeout or cancellation kills it and
+    anything it started, and the launcher reaps it. A timeout or unreadable answer leaves
+    the outcome uncertain.
     """
     payload = json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(payload) > MAX_REQUEST_BYTES:
@@ -164,12 +169,26 @@ def run_phase(settings: Settings, phase: str, request: dict) -> PhaseResult:
             start_new_session=True,
         )
     except OSError as exc:
-        return PhaseResult("unavailable", f"the publisher could not be started ({exc.strerror or exc})")
-    try:
-        stdout, stderr = child.communicate(payload, timeout=settings.timeout_ms / 1000)
-    except subprocess.TimeoutExpired:
-        _kill_group(child)
-        return PhaseResult("uncertain", f"the publisher's {phase} did not answer within {settings.timeout_ms} ms")
+        return PhaseResult("not-started", f"the publisher could not be started ({exc.strerror or exc})")
+    deadline = time.monotonic() + settings.timeout_ms / 1000
+    pending_input: bytes | None = payload
+    while True:
+        if cancelled is not None and cancelled():
+            _kill_group(child)
+            return PhaseResult("interrupted", f"the publisher's {phase} was interrupted by shutdown")
+        remaining = max(0.0, deadline - time.monotonic())
+        try:
+            stdout, stderr = child.communicate(
+                pending_input, timeout=remaining if cancelled is None else min(_POLL_SECONDS, remaining)
+            )
+            break
+        except subprocess.TimeoutExpired:
+            if cancelled is None or time.monotonic() >= deadline:
+                _kill_group(child)
+                return PhaseResult(
+                    "uncertain", f"the publisher's {phase} did not answer within {settings.timeout_ms} ms"
+                )
+            pending_input = None
     _record_diagnostics(phase, stderr)
     response = _parse_response(stdout, phase)
     if response is None:
@@ -208,7 +227,7 @@ def _load_json(path: Path) -> dict | None:
 
 
 def _load_state(path: Path) -> dict:
-    state = {"notice": False, "closed": False, "record": None}
+    state = {"notice": False, "closed": False, "record": None, "begin_failures": 0, "begin_retry_at": 0}
     loaded = _load_json(path) or {}
     state |= {key: loaded[key] for key in state if key in loaded}
     return state
@@ -342,7 +361,7 @@ def _begin(settings: Settings, path: Path, state: dict, generation: str, request
     if result.outcome == "accepted" and result.response:
         record_id, socket_path = result.response["recordId"], result.response["socketPath"]
         if record_id and socket_path:
-            state["record"] = {"recordId": record_id, "socketPath": socket_path}
+            state.update(record={"recordId": record_id, "socketPath": socket_path}, begin_failures=0, begin_retry_at=0)
             _save_json(path, state)
             return state["record"]
         result = PhaseResult("uncertain", "the publisher accepted begin without a record or socket")
@@ -350,14 +369,7 @@ def _begin(settings: Settings, path: Path, state: dict, generation: str, request
         result.response is None or result.response["possiblyPersisted"] or result.response["recordId"] is not None
     ):
         result = PhaseResult("uncertain", result.reason)
-    if result.outcome == "invalid":
-        state["closed"] = True
-        _save_json(path, state)
-        _notice(path, state, result.reason if result.response is None else _defect("begin"))
-        return None
     if result.outcome == "uncertain":
-        state["closed"] = True
-        _save_json(path, state)
         reconcile = run_phase(
             settings,
             "reconcile",
@@ -369,7 +381,13 @@ def _begin(settings: Settings, path: Path, state: dict, generation: str, request
         )
         if reconcile.outcome != "accepted":
             _out.emit(Tag.SESSION, "notify", f"publisher reconcile: {reconcile.reason}", err=True, terminal=False)
-    _notice(path, state, result.reason)
+    if result.outcome in {"uncertain", "not-started"}:
+        failures = min(state["begin_failures"] + 1, len(_RETRY_DELAYS))
+        state.update(begin_failures=failures, begin_retry_at=time.monotonic() + _RETRY_DELAYS[failures - 1])
+    else:
+        state.update(closed=result.outcome == "invalid", begin_failures=0, begin_retry_at=0)
+    _save_json(path, state)
+    _notice(path, state, _refusal("begin", result))
     return None
 
 
@@ -393,7 +411,7 @@ def attach(launch: str, tmux_session: str, ai_name: str, hook_config: str) -> li
     generation = os.environ.get("AI_CLI_RUN_GENERATION", "")
     path = _state_path(tmux_session, generation)
     state = _load_state(path)
-    if not generation or state["closed"]:
+    if not generation or state["closed"] or time.monotonic() < state["begin_retry_at"]:
         _save_json(handoff, {"attached": False})
         return None
     _prune_states(path)
@@ -554,7 +572,12 @@ def monitor(tmux_session: str, wrapper_pid: int, launch_id: str) -> int:
     next_tick = started + tick
     enrolled = False
     last_refresh = started
+    refresh_failures = 0
     active = True
+
+    def stopping() -> bool:
+        return stop["requested"] or not _same_process(wrapper_pid, wrapper)
+
     while True:
         if stop["requested"]:
             _finish(settings, path, state)
@@ -587,17 +610,34 @@ def monitor(tmux_session: str, wrapper_pid: int, launch_id: str) -> int:
                     elif result.outcome != "pending":
                         active = _give_up(settings, path, state, "enroll", result)
             elif now - last_refresh >= settings.refresh_seconds:
-                result = run_phase(settings, "refresh", request)
+                result = run_phase(settings, "refresh", request, cancelled=stopping)
+                if result.outcome == "interrupted":
+                    continue
                 if result.outcome == "accepted":
                     last_refresh = time.monotonic()
-                else:
+                    refresh_failures = 0
+                    next_tick = last_refresh + tick
+                elif result.outcome == "unavailable":
                     active = _give_up(settings, path, state, "refresh", result)
+                elif refresh_failures == len(_RETRY_DELAYS):
+                    active = _give_up(settings, path, state, "refresh", result, retry_exhausted=True)
+                else:
+                    next_tick = time.monotonic() + _RETRY_DELAYS[refresh_failures]
+                    refresh_failures += 1
         time.sleep(_POLL_SECONDS)
 
 
-def _give_up(settings: Settings, path: Path, state: dict, phase: str, result: PhaseResult) -> bool:
+def _give_up(
+    settings: Settings, path: Path, state: dict, phase: str, result: PhaseResult, *, retry_exhausted: bool = False
+) -> bool:
     _finish(settings, path, state)
-    _notice(path, state, _refusal(phase, result))
+    detail = _refusal(phase, result)
+    if retry_exhausted:
+        detail = f"the publisher's {phase} retry limit was reached ({detail})"
+    if retry_exhausted and state["notice"]:
+        _out.warning(Tag.SESSION, "notify", f"Codex notification refresh stopped: {detail}.")
+    else:
+        _notice(path, state, detail)
     return False
 
 

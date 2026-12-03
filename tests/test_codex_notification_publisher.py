@@ -143,10 +143,10 @@ def start_thread(connection, thread):
     connection.send(json.dumps({"method": "initialized"}))
     rpc(connection, "thread/start", threadId=thread)
 
-def wait_for_refresh():
+def wait_for_refresh(count=1):
     log = Path(os.environ["FAKE_CODEX_LOG"]).with_name("publisher.log")
     deadline = time.monotonic() + 15
-    while '"phase": "refresh"' not in log.read_text():
+    while log.read_text().count('"phase": "refresh"') < count:
         if time.monotonic() >= deadline:
             raise TimeoutError("publisher did not reach refresh")
         time.sleep(0.02)
@@ -190,6 +190,12 @@ if "--remote" in args:
                     turns = [(second, second_id), (tui, tui_id)]
                     for connection, thread in reversed(turns) if scenario == "after" else turns:
                         rpc(connection, "turn/start", threadId=thread)
+        if scenario in {"exit-during-retry", "wrapper-exit-during-retry"}:
+            wait_for_refresh(2)
+            if scenario == "wrapper-exit-during-retry":
+                wrapper = int(Path(os.environ["FAKE_CODEX_LOG"]).with_name("wrapper.pid").read_text())
+                assert wrapper > 1 and wrapper == os.getppid()
+                os.kill(wrapper, signal.SIGKILL)
         time.sleep(float(os.environ.get("FAKE_TUI_SECONDS", "0")))
 elif "--no-daemon" in args and scenario == "switch":
     for thread, source in [(tui_id, "startup"), (second_id, "new"), (resumed_id, "resume")]:
@@ -569,6 +575,91 @@ def test_given_an_enrolled_session_when_a_refresh_is_refused_then_refreshing_sto
 
 
 @posix_only
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"sleep": 30},
+        {"exit": 4, "reason": "partial-write"},
+        {"exit": 3, "stdout": "unreadable\n"},
+        {"status": []},
+        {"exit": 2},
+    ],
+    ids=["timeout", "exit-4", "unreadable-exit-3", "invalid-status", "exit-2"],
+)
+def test_given_a_refresh_failure_when_the_publisher_recovers_then_the_lease_keeps_refreshing(world, failure):
+    _write_config(
+        world,
+        _publisher_settings(world, {"begin": [_accepted_begin(world)], "refresh": [failure, {}]}, timeout_ms=1000),
+    )
+
+    launch = _launch(world, tui_seconds=7)
+
+    assert launch.returncode == 0, launch.stderr
+    assert launch.phases[:6] == ["begin", "running", "enroll", "refresh", "refresh", "refresh"], launch.phases
+    assert launch.phases[-1] == "finish" and launch.phases.count("finish") == 1
+    finish_at = next(entry["t"] for entry in launch.publisher if entry.get("phase") == "finish")
+    tui_end_at = next(entry["t"] for entry in launch.codex if "tui_end" in entry)
+    assert finish_at >= tui_end_at
+    assert launch.notices() == 0, launch.stderr
+
+
+@posix_only
+@pytest.mark.parametrize("prior_notice", [False, True])
+def test_given_repeated_refresh_failures_when_the_retry_budget_runs_out_then_finish_reports_the_cause(
+    world, prior_notice
+):
+    failure = {"exit": 4, "reason": "registry-busy"}
+    begins = ([{"exit": 3, "reason": "disabled"}] if prior_notice else []) + [_accepted_begin(world)]
+    _write_config(
+        world,
+        _publisher_settings(world, {"begin": begins, "refresh": [failure, failure, {}, failure]}),
+    )
+
+    if prior_notice:
+        first = _launch(world)
+        assert first.phases == ["begin"] and first.notices() == 1
+    launch = _launch(world, tui_seconds=19)
+
+    assert launch.returncode == 0, launch.stderr
+    assert launch.phases == ["begin"] * len(begins) + ["running", "enroll"] + ["refresh"] * 7 + ["finish"], (
+        launch.phases
+    )
+    refresh_times = [entry["t"] for entry in launch.publisher if entry.get("phase") == "refresh"]
+    for previous, later, delay in zip(refresh_times[3:-1], refresh_times[4:], (1, 2, 4), strict=True):
+        assert later - previous >= delay - 0.1
+    finish_at = next(entry["t"] for entry in launch.publisher if entry.get("phase") == "finish")
+    tui_end_at = next(entry["t"] for entry in launch.codex if "tui_end" in entry)
+    assert finish_at < tui_end_at
+    assert launch.notices() == int(not prior_notice) and "registry-busy" in launch.stderr, launch.stderr
+
+
+@posix_only
+@pytest.mark.parametrize("scenario", ["exit-during-retry", "wrapper-exit-during-retry"])
+def test_given_an_in_flight_refresh_retry_when_the_session_ends_then_the_monitor_stops_promptly(world, scenario):
+    _write_config(
+        world,
+        _publisher_settings(
+            world,
+            {"begin": [_accepted_begin(world)], "refresh": [{"exit": 4, "reason": "registry-busy"}, {"sleep": 30}]},
+            timeout_ms=15000,
+        ),
+    )
+
+    launch = _launch(world, scenario=scenario)
+
+    wrapper_exited = scenario == "wrapper-exit-during-retry"
+    assert launch.returncode == (-signal.SIGKILL if wrapper_exited else 0), launch.stderr
+    phases = ["begin", "running", "enroll", "refresh", "refresh"]
+    assert launch.phases == (phases if wrapper_exited else [*phases, "finish"]), launch.phases
+    retry = next(entry for entry in reversed(launch.publisher) if entry.get("phase") == "refresh")
+    [engine_end_at] = [entry["t"] for entry in launch.codex if "engine_end" in entry]
+    assert engine_end_at - retry["t"] < 5
+    assert _gone(retry["pid"])
+    assert _gone(launch.engines()[0]["engine"])
+    assert launch.notices() == int(wrapper_exited), launch.stderr
+
+
+@posix_only
 def test_given_running_is_refused_when_launching_then_finish_runs_the_engine_stops_and_codex_launches_as_today(world):
     _write_config(
         world,
@@ -615,11 +706,24 @@ def test_given_begin_times_out_when_launching_then_its_process_group_is_killed_r
     assert launch.tui_args() == [TODAY]
     assert launch.notices() == 1, launch.stderr
 
-    again = _launch(world)
 
-    assert again.phases == ["begin", "reconcile"], "begin is never retried for the same run generation"
-    assert again.tui_args() == [TODAY]
-    assert again.notices() == 0, "the notice is emitted once per run generation"
+@posix_only
+@pytest.mark.parametrize("possibly_persisted", [False, True])
+def test_given_begin_exits_4_when_the_agent_restarts_then_the_next_begin_can_attach(world, possibly_persisted):
+    uncertain = {"exit": 4, "reason": "partial-write", "possiblyPersisted": possibly_persisted}
+    _write_config(world, _publisher_settings(world, {"begin": [uncertain, _accepted_begin(world)]}))
+
+    first = _launch(world, tui_seconds=2)
+    restarted = _launch(world, tui_seconds=5)
+
+    assert first.returncode == restarted.returncode == 0
+    assert first.phases == ["begin", "reconcile"]
+    assert first.engines() == [] and first.tui_args() == [TODAY]
+    assert first.notices() == 1
+    assert restarted.phases[:6] == ["begin", "reconcile", "begin", "running", "enroll", "refresh"], restarted.phases
+    assert restarted.phases[-1] == "finish"
+    assert restarted.tui_args() == [_attached(world)]
+    assert restarted.notices() == 0, restarted.stderr
 
 
 @posix_only
@@ -874,17 +978,25 @@ def test_given_a_publisher_configured_when_bare_launching_ai_cx_then_no_phase_is
     ids=["possibly-persisted", "record-known"],
 )
 @posix_only
-def test_given_begin_refused_with_a_possible_effect_when_beginning_then_reconcile_runs_once_and_begin_is_never_retried(
+def test_given_begin_refused_with_a_possible_effect_when_restarting_then_begin_waits_for_the_backoff(
     attach_env, capsys, answer
 ):
     settings = _publisher_settings(attach_env, {"begin": [answer]})
     config = {"codex": {"publisher": settings}}
 
-    first, _err = _attach(capsys, config)
-    second, _err = _attach(capsys, config)
+    with patch("ai_cli.codex_publisher.time", wraps=time) as clock:
+        clock.monotonic.return_value = 100
+        first, first_notice = _attach(capsys, config)
+        clock.monotonic.return_value = 100.5
+        early, early_notice = _attach(capsys, config)
+        assert _phases(attach_env) == ["begin", "reconcile"]
+        clock.monotonic.return_value = 101
+        later, later_notice = _attach(capsys, config)
 
-    assert first is None and second is None
-    assert _phases(attach_env) == ["begin", "reconcile"]
+    assert first is early is later is None
+    assert _phases(attach_env) == ["begin", "reconcile", "begin", "reconcile"]
+    assert first_notice.count(NOTICE) == 1
+    assert not early_notice and not later_notice
 
 
 @posix_only
