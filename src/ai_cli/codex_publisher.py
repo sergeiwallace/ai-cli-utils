@@ -20,6 +20,7 @@ Depends on: config.py, output.py.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import json
@@ -33,8 +34,11 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import portalocker
+
 from . import config as _config
 from . import output as _out
+from .codex_session import ATTACHED_ENV, LAUNCH_TOKEN_ENV, SLOT_RECORD_ENV, enroll_attached_thread
 from .output import Tag
 
 SCHEMA_VERSION = 1
@@ -418,6 +422,7 @@ def attach(launch: str, tmux_session: str, ai_name: str, hook_config: str) -> li
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env={**os.environ, ATTACHED_ENV: "1"},
         )
     except OSError as exc:
         _finish(settings, path, state)
@@ -445,6 +450,9 @@ def attach(launch: str, tmux_session: str, ai_name: str, hook_config: str) -> li
             "recordId": record["recordId"],
             "enginePid": engine.pid,
             "engineStart": _process_token(engine.pid),
+            "socketPath": socket_path,
+            "slotRecord": os.environ.get(SLOT_RECORD_ENV),
+            "slotLaunch": hashlib.sha256(os.environ.get(LAUNCH_TOKEN_ENV, "").encode()).hexdigest(),
         },
     )
     return [settings.remote_flag, f"unix://{socket_path}"]
@@ -456,6 +464,59 @@ def _read_handoff(path: Path) -> dict | None:
         with contextlib.suppress(OSError):
             path.unlink()
     return handoff
+
+
+async def _loaded_thread(socket_path: str, timeout_ms: int) -> str:
+    """Read a singleton, unpaginated loaded-thread list from the private app-server."""
+    from tornado.netutil import Resolver
+    from tornado.websocket import websocket_connect
+
+    class UnixResolver(Resolver):
+        async def resolve(self, host, port, family=socket.AF_UNSPEC):
+            return [(socket.AF_UNIX, socket_path)]
+
+    async with asyncio.timeout(timeout_ms / 1000):
+        connection = await websocket_connect(
+            "ws://localhost/", resolver=UnixResolver(), max_message_size=MAX_RESPONSE_BYTES
+        )
+
+        async def request(request_id: int, method: str, params: dict) -> dict:
+            await connection.write_message({"id": request_id, "method": method, "params": params})
+            while (raw := await connection.read_message()) is not None:
+                reply = json.loads(raw, object_pairs_hook=_unique_keys, parse_constant=_reject_constant)
+                if isinstance(reply, dict) and type(reply.get("id")) is int and reply["id"] == request_id:
+                    if "error" not in reply and isinstance(reply.get("result"), dict):
+                        return reply["result"]
+                    break
+            raise ValueError("Codex app-server request refused")
+
+        try:
+            await request(
+                1,
+                "initialize",
+                {"clientInfo": {"name": "ai-cli-utils", "version": "1"}, "capabilities": {"experimentalApi": True}},
+            )
+            await connection.write_message({"method": "initialized"})
+            result = await request(2, "thread/loaded/list", {"limit": 2})
+        finally:
+            connection.close()
+
+    threads = result.get("data")
+    if not isinstance(threads, list) or len(threads) != 1 or result.get("nextCursor") is not None:
+        raise ValueError("Codex loaded thread identity is ambiguous or missing")
+    return threads[0]
+
+
+def _enroll_slot(handoff: dict, timeout_ms: int) -> bool:
+    from tornado.httpclient import HTTPClientError
+    from tornado.websocket import WebSocketError
+
+    try:
+        thread = asyncio.run(_loaded_thread(handoff["socketPath"], timeout_ms))
+        enroll_attached_thread(Path(handoff["slotRecord"]), handoff["slotLaunch"], thread)
+    except (KeyError, OSError, TypeError, ValueError, portalocker.LockException, HTTPClientError, WebSocketError):
+        return False
+    return True
 
 
 def monitor(tmux_session: str, wrapper_pid: int, launch_id: str) -> int:
@@ -518,7 +579,11 @@ def monitor(tmux_session: str, wrapper_pid: int, launch_id: str) -> int:
                 else:
                     result = run_phase(settings, "enroll", request)
                     if result.outcome == "accepted":
-                        enrolled, last_refresh = True, time.monotonic()
+                        if _enroll_slot(handoff, settings.timeout_ms):
+                            enrolled, last_refresh = True, time.monotonic()
+                        else:
+                            result = PhaseResult("unavailable", "the attached Codex thread could not be identified")
+                            active = _give_up(settings, path, state, "enroll", result)
                     elif result.outcome != "pending":
                         active = _give_up(settings, path, state, "enroll", result)
             elif now - last_refresh >= settings.refresh_seconds:

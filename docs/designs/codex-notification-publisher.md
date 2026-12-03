@@ -6,6 +6,8 @@ status: ACTIVE
 template_version: "design-1.0.0"
 ---
 
+<!-- doc:region name="overview" kind="replaceable" -->
+
 # Codex notification publisher, launcher side
 
 A supervised `ai cx` session can let a separate tool deliver notices into its Codex thread.
@@ -112,7 +114,8 @@ of git's common directory); outside git both are the working directory.
 1. **begin.** On acceptance the response carries `recordId` and `socketPath`.
 2. **Engine.** The trampoline starts `codex -c <hook declaration> app-server --listen
    unix://<socketPath>` as its own child, with the slot's launch record and token in its
-   environment, and waits up to `timeout_ms` for the socket to accept a connection.
+   environment. It sets `AI_CLI_CODEX_ATTACHED` only for that app-server and waits up to
+   `timeout_ms` for the socket to accept a connection.
 3. **running** proves the engine (`enginePid` is the app-server's pid). It does not need a
    thread: a fresh app-server has none until the TUI starts one.
 4. **TUI.** The trampoline execs Codex as before (fresh or `resume <thread>`), with
@@ -121,7 +124,11 @@ of git's common directory); outside git both are the working directory.
    is the session heartbeat's interval. It calls enroll on each tick until enroll is accepted.
    An exit-3 answer with status `pending` and reason `thread-not-loaded` means the TUI has not
    loaded its thread yet, so the monitor keeps ticking. When `enroll_window_seconds` passes
-   first, the monitor calls finish and prints the notice.
+   first, the monitor calls finish and prints the notice. After enroll is accepted, the monitor
+   asks the private app-server for `thread/loaded/list`. It requires exactly one loaded thread
+   and no next page. It records that ID under `in_flight.attached_thread_id` in the slot, using
+   the slot lock and atomic write. An empty, ambiguous or unreadable list leaves the slot
+   unchanged and finishes publisher enrollment with a notice.
 6. **refresh** every `refresh_seconds` once enrolled. Any refusal, exit 3 or exit 4 stops
    refreshing for the generation and calls finish.
 7. **finish** when the TUI exits: the script sends the monitor SIGTERM, and the monitor calls
@@ -144,6 +151,16 @@ Failure paths. Every one of them leaves the user's session running.
   canonical UUID, or a `socketPath` that is not absolute): `reconcile` runs once. begin is never
   retried for the generation and running is never called. Codex launches as before.
 - running refused, or the app-server not answering: finish, stop the engine, launch as before.
+
+The attached app-server's `SessionStart` hook confirms only the thread recorded for that
+launch. A hook that arrives before enrollment or carries a different thread ID leaves the
+slot unchanged. Enrollment records the ID once per launch, and existing version-2 slot
+records can omit the field. Launches using `--no-daemon` retain their existing `SessionStart`
+handling for `/new` and `/resume`.
+
+The singleton lookup relies on the TUI loading its thread before any other client loads one.
+An attached TUI can start a turn before the monitor enrolls. If its hook arrives too early,
+recording the thread ID later leaves a fresh slot unconfirmed until a matching hook arrives.
 
 The "Codex notifications are unavailable for this session" notice is printed at most once per
 run generation, across the agent restarts one supervisor makes. The launcher never deletes a
@@ -178,7 +195,8 @@ table with no values; the keys are documented here:
 Each number must be a whole number in range. Any invalid value turns the publisher off for
 that launch, with one message naming the key, and the session still starts.
 
-`remote_flag` is configurable because the launcher has not confirmed the option against a
-Codex release; `codex app-server --listen unix://PATH` was measured on codex-cli 0.169.0.
-The `-c <hook declaration>` the launcher puts before `app-server` has not been measured against
-a real Codex, nor has a hook declared there firing for a thread an attached TUI starts.
+`codex app-server --listen unix://PATH` was measured on Codex CLI 0.169.0. On 0.172.0,
+`codex --remote` attached a TUI whose thread appeared in `thread/loaded/list` before its
+first turn. The app-server ran the configured `SessionStart` hook on that turn.
+
+<!-- /doc:region name="overview" -->
