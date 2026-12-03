@@ -4985,6 +4985,7 @@ def _finish_recorded_migrations(
     ai_name: str,
     reporter: LaunchReporter,
     *,
+    engine: str,
     allow_partial: bool = False,
     attaching_live: Callable[[], bool] = lambda: False,
 ) -> None:
@@ -4997,9 +4998,10 @@ def _finish_recorded_migrations(
     session may have stopped, and that finish's own re-plan is the verdict. An unverified
     ``finished`` pair is also finished if its slot exists and the launch is starting NEW.
     Otherwise that pair is checked read-only. A finish that
-    refuses, raises or leaves any part refuses the launch with the parts left and the
-    ``--finish`` command, unless ``allow_partial`` (``-P/--allow-partial-migration``) is
-    given: the session then starts and the parts left go into the launch log.
+    refuses, raises or leaves any part refuses the launch with the parts left and both ways
+    on: the ``--finish`` command, and the same ``ai ENGINE NAME`` launch with
+    ``-P/--allow-partial-migration``. With ``allow_partial`` the session starts and the
+    parts left go into the launch log.
 
     A pending pair's finish still runs when ``ai_name`` is already live: it does every step
     except the ones that write the running session's own files, which it defers. A pair whose
@@ -5100,7 +5102,9 @@ def _finish_recorded_migrations(
         reporter.error(
             "migrate",
             f"refusing to launch {ai_name}: the migration {old} -> {ai_name} is partial; parts left: {named}; "
-            f"finish it with `{finish_command(old, ai_name, repo)}`, then launch again",
+            f"finish it with `{finish_command(old, ai_name, repo)}`, then launch again; or launch it anyway "
+            f"with `ai {engine} {ai_name} {ALLOW_PARTIAL_MIGRATION_OPTS[0]}` "
+            f"({'/'.join(ALLOW_PARTIAL_MIGRATION_OPTS)}), which records the parts left in the launch log",
         )
     if partial and not (allow_partial or live):
         raise PartialMigrationRefusal(
@@ -7391,6 +7395,7 @@ def _do_session_launch(
     _finish_recorded_migrations(
         ai_name,
         reporter,
+        engine=engine,
         allow_partial=allow_partial_migration,
         attaching_live=lambda: (
             replay_recipe is None and not bare and not use_sandbox and _tmux_session_has_live_pane(session_id)
@@ -8585,8 +8590,9 @@ class _ChiefAliasGroup(RootHelpGroup):
 def _cli_group(ctx, version, restart_session, restart_check, restart_json, event_completion):
     """Unified AI CLI for Claude Code, Antigravity (agy), Pi, and Codex.
 
-    Every command and subcommand is listed below with its one-line use; `ai COMMAND -h`
-    prints a command's full help."""
+    Every command and subcommand is listed below with its one-line use, then again in the
+    complete reference with its usage, full description and every option, hidden ones included.
+    `-h` and `--help` print this same text at every level: `ai -h` and `ai COMMAND -h` agree."""
     _out.utf8_stdout_on_windows()
     if version:
         _out.raw(Untagged.VERSION, _pkg_version_string())
@@ -8800,8 +8806,18 @@ def _session_options(func):
         default="",
         help="Project to open on remote server (directory name, e.g. 'myproject', 'webapp')",
     )(func)
-    func = click.option("--is-remote", is_flag=True, hidden=True)(func)
-    return click.option("--project-prefix", default="", hidden=True)(func)
+    func = click.option(
+        "--is-remote",
+        is_flag=True,
+        hidden=True,
+        help="Internal: set by the local machine on the command it runs on the remote one",
+    )(func)
+    return click.option(
+        "--project-prefix",
+        default="",
+        hidden=True,
+        help="Internal: the project prefix a recorded or forwarded launch already resolved",
+    )(func)
 
 
 def _names_chief_project(project: str, chief_project: str) -> bool:
@@ -12085,7 +12101,12 @@ def cmd_ssh(alias):
 )
 @click.option("-q", "--quiet", is_flag=True, help="Capture git/uv output; report one line naming the new version")
 @click.option("-v", "--verbose", is_flag=True, help="Show the full git/uv transcript even when --quiet is passed")
-@click.option("--package-only", is_flag=True, hidden=True)
+@click.option(
+    "--package-only",
+    is_flag=True,
+    hidden=True,
+    help="Internal: the launch-time update; reinstall this package alone, not its dependencies",
+)
 def cmd_update(force, quiet, verbose, package_only):
     config = _config.load_config()
     _do_update_or_deploy(force_reinstall=force, config=config, quiet=quiet and not verbose, package_only=package_only)
@@ -12100,7 +12121,12 @@ def cmd_update(force, quiet, verbose, package_only):
 )
 @click.option("-q", "--quiet", is_flag=True, help="Capture git/uv output; report one line naming the new version")
 @click.option("-v", "--verbose", is_flag=True, help="Show the full git/uv transcript even when --quiet is passed")
-@click.option("--package-only", is_flag=True, hidden=True)
+@click.option(
+    "--package-only",
+    is_flag=True,
+    hidden=True,
+    help="Internal: the launch-time update; reinstall this package alone, not its dependencies",
+)
 def cmd_deploy(force, quiet, verbose, package_only):
     config = _config.load_config()
     _do_update_or_deploy(force_reinstall=force, config=config, quiet=quiet and not verbose, package_only=package_only)

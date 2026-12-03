@@ -55,12 +55,11 @@ def test_given_the_tree_when_the_reference_is_generated_then_it_has_one_section_
 
 def test_given_each_command_when_rendered_then_its_section_carries_the_usage_line_click_prints(reference, entries):
     sections = _sections(reference)
+    printed = _flatten(CliRunner().invoke(_cli_group, ["-h"], terminal_width=80).output)
     wrong = []
     for entry in entries:
-        args = entry.path.split()[1:]
-        printed = CliRunner().invoke(_cli_group, [*args, "-h"], terminal_width=80).output
-        usage = _flatten(printed.split("\n\n", 1)[0]).removeprefix("Usage: ")
-        if f"```text\n{' '.join(usage.split())}\n```" not in sections[entry.path]:
+        usage = _flatten(entry.command.get_usage(entry.ctx))
+        if f"```text\n{usage.removeprefix('Usage: ')}\n```" not in sections[entry.path] or usage not in printed:
             wrong.append(entry.path)
     assert wrong == []
 
@@ -69,10 +68,9 @@ def test_given_each_command_when_rendered_then_its_options_table_holds_the_help_
     reference, entries
 ):
     sections = _sections(reference)
+    printed = _flatten(CliRunner().invoke(_cli_group, ["-h"], terminal_width=80).output)
     missing = []
     for entry in entries:
-        args = entry.path.split()[1:]
-        printed = _flatten(CliRunner().invoke(_cli_group, [*args, "-h"], terminal_width=80).output)
         for param in entry.command.get_params(entry.ctx):
             record = param.get_help_record(entry.ctx) if isinstance(param, click.Option) else None
             if record is None:

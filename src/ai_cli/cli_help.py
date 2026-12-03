@@ -1,5 +1,8 @@
 """Command text shared by ``ai -h`` and the generated CLI reference.
 
+Every ``-h``/``--help`` in the tree prints the root's help: the overview, then the
+complete reference :func:`format_reference` generates from the live command tree.
+
 The help written in each command's Click declaration is the only source of its
 description. :func:`command_description` turns it into the text both the help
 screens and ``scripts/generate_docs.py`` print, so the two cannot disagree.
@@ -7,6 +10,7 @@ screens and ``scripts/generate_docs.py`` print, so the two cannot disagree.
 ``ai -h``, the README and the CLI guide all print.
 """
 
+import copy
 import sys
 import textwrap
 
@@ -33,6 +37,12 @@ START_RESUME_ATTACH = (
         "ai c -t NAME",
         "Start a throwaway probe session: it holds no first name, its worktree lives outside the repo, it is "
         "never a session home and it is never relaunched at boot",
+    ),
+    (
+        "ai c NAME -P",
+        "Start NAME even though a recorded migration to it is partial (-P/--allow-partial-migration); the parts "
+        "left go into the launch log. To finish the migration instead, run the `ai migrate-session OLD NEW "
+        "--finish` command the refusal prints",
     ),
     ("ai cos -r", "Resume this machine's chief-of-staff session"),
     (
@@ -74,12 +84,28 @@ def _for_definition_list(description: str) -> str:
     return "\n\n".join(f"\b\n{part}" if "\n" in part else part for part in paragraphs(description))
 
 
+class OneHelpContext(click.Context):
+    """A context whose help is always the root command's help, whatever level asked for it."""
+
+    def get_help(self) -> str:
+        root = self.find_root()
+        return root.command.get_help(root)
+
+
 class HelpGroup(click.Group):
     """A group whose command list prints each command's complete description.
 
     Click's default list prints the first sentence cut to fit one line. Every group
     in the ``ai`` tree uses this class; subgroups inherit it through ``group_class``.
+    The group and every command added to it render their help through
+    :class:`OneHelpContext`, so ``-h`` at any level prints the root's help.
     """
+
+    context_class = OneHelpContext
+
+    def add_command(self, cmd: click.Command, name: str | None = None) -> None:
+        cmd.context_class = OneHelpContext
+        super().add_command(cmd, name)
 
     def format_commands(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
         rows = []
@@ -125,11 +151,59 @@ def command_tree(group: click.Group, ctx: click.Context) -> list[tuple[int, str,
     return rows
 
 
-class RootHelpGroup(HelpGroup):
-    """The root group: its help lists the whole command tree, one line per command.
+def reference_tree(group: click.Group, ctx: click.Context) -> list[tuple[click.Command, click.Context]]:
+    """Every command below ``group``, hidden ones included, each with its context, in ``-h`` order."""
+    rows = []
+    for name in group.list_commands(ctx):
+        command = group.get_command(ctx, name)
+        if command is None:
+            continue
+        sub_ctx = click.Context(command, info_name=name, parent=ctx, **command.context_settings)
+        rows.append((command, sub_ctx))
+        if isinstance(command, click.Group):
+            rows += reference_tree(command, sub_ctx)
+    return rows
 
-    Before the options it prints how to start, resume and attach, and it ends with the
-    CLI guide's URL. Each group's own help keeps the complete descriptions.
+
+def _option_record(param: click.Option, ctx: click.Context) -> tuple[str, str] | None:
+    shown = copy.copy(param)
+    shown.hidden = False
+    if not isinstance(shown.show_default, str):
+        shown.show_default = True
+    return shown.get_help_record(ctx)
+
+
+def format_reference(root: click.Command, ctx: click.Context, formatter: click.HelpFormatter) -> None:
+    """Every command, its usage line, its full description and every option with its default."""
+    entries = [(root, ctx)]
+    if isinstance(root, click.Group):
+        entries += reference_tree(root, ctx)
+    formatter.write_paragraph()
+    formatter.write("Complete reference:\n")
+    with formatter.indentation():
+        for command, command_ctx in entries:
+            indent = " " * formatter.current_indent
+            formatter.write_paragraph()
+            formatter.write(f"{indent}{command_ctx.command_path}\n")
+            with formatter.indentation():
+                pieces = " ".join(command.collect_usage_pieces(command_ctx))
+                formatter.write_usage(command_ctx.command_path, pieces, prefix=f"{indent}  Usage: ")
+                command.format_help_text(command_ctx, formatter)
+                records = [
+                    record
+                    for param in command.get_params(command_ctx)
+                    if isinstance(param, click.Option) and (record := _option_record(param, command_ctx))
+                ]
+                if records:
+                    with formatter.section("Options"):
+                        formatter.write_dl(records)
+
+
+class RootHelpGroup(HelpGroup):
+    """The root group: its help is the one help every ``-h``/``--help`` in the tree prints.
+
+    It prints how to start, resume and attach, the options and the whole command tree one
+    line per command, then the complete reference, and it ends with the CLI guide's URL.
     """
 
     def format_help(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
@@ -139,6 +213,7 @@ class RootHelpGroup(HelpGroup):
             formatter.write_dl(list(START_RESUME_ATTACH))
         self.format_options(ctx, formatter)
         self.format_epilog(ctx, formatter)
+        format_reference(self, ctx, formatter)
         formatter.write_paragraph()
         formatter.write(f"Full CLI guide: {guide_url()}\n")
 
