@@ -40,6 +40,7 @@ import portalocker
 from . import config as _config
 from . import output as _out
 from .codex_session import ATTACHED_ENV, LAUNCH_TOKEN_ENV, SLOT_RECORD_ENV, enroll_attached_thread
+from .internal_actions import internal_usage
 from .output import Tag
 
 SCHEMA_VERSION = 1
@@ -643,7 +644,7 @@ def _give_up(settings: Settings, path: Path, state: dict, phase: str, result: Ph
     return False
 
 
-USAGE = "Usage: ai internal codex-publisher monitor <tmux_session> <wrapper_pid> <launch_id>"
+USAGE = internal_usage("codex-publisher")
 
 
 def main(argv: list[str]) -> int:
