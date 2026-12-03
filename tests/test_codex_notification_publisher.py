@@ -604,33 +604,63 @@ def test_given_a_refresh_failure_when_the_publisher_recovers_then_the_lease_keep
 
 
 @posix_only
-@pytest.mark.parametrize("prior_notice", [False, True])
-def test_given_repeated_refresh_failures_when_the_retry_budget_runs_out_then_finish_reports_the_cause(
-    world, prior_notice
-):
-    failure = {"exit": 4, "reason": "registry-busy"}
-    begins = ([{"exit": 3, "reason": "disabled"}] if prior_notice else []) + [_accepted_begin(world)]
+def test_given_repeated_refresh_failures_when_refresh_recovers_then_the_monitor_resets_its_backoff(world):
+    unloaded = {"exit": 3, "status": "pending", "reason": "thread-not-loaded"}
+    busy = {"exit": 3, "status": "pending", "reason": "registry-busy"}
+    unreadable = {"exit": 3, "stdout": "unreadable\n"}
     _write_config(
         world,
-        _publisher_settings(world, {"begin": begins, "refresh": [failure, failure, {}, failure]}),
+        _publisher_settings(
+            world,
+            {
+                "begin": [_accepted_begin(world)],
+                "refresh": [unloaded, busy, unreadable, unloaded, busy, {}, {}, unreadable, {}],
+            },
+            refresh_seconds=2,
+        ),
     )
 
-    if prior_notice:
-        first = _launch(world)
-        assert first.phases == ["begin"] and first.notices() == 1
-    launch = _launch(world, tui_seconds=19)
+    launch = _launch(world, tui_seconds=30)
 
     assert launch.returncode == 0, launch.stderr
-    assert launch.phases == ["begin"] * len(begins) + ["running", "enroll"] + ["refresh"] * 7 + ["finish"], (
-        launch.phases
-    )
+    assert launch.phases[:12] == ["begin", "running", "enroll"] + ["refresh"] * 9, launch.phases
+    assert launch.phases[-1] == "finish" and launch.phases.count("finish") == 1
     refresh_times = [entry["t"] for entry in launch.publisher if entry.get("phase") == "refresh"]
-    for previous, later, delay in zip(refresh_times[3:-1], refresh_times[4:], (1, 2, 4), strict=True):
-        assert later - previous >= delay - 0.1
+    for previous, later, delay in zip(refresh_times[:8], refresh_times[1:9], (1, 2, 4, 4, 4, 2, 2, 1), strict=True):
+        assert delay - 0.1 <= later - previous < delay + 0.9
     finish_at = next(entry["t"] for entry in launch.publisher if entry.get("phase") == "finish")
     tui_end_at = next(entry["t"] for entry in launch.codex if "tui_end" in entry)
-    assert finish_at < tui_end_at
-    assert launch.notices() == int(not prior_notice) and "registry-busy" in launch.stderr, launch.stderr
+    assert finish_at >= tui_end_at
+    assert launch.notices() == 0, launch.stderr
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("exit_code", "reason", "outcome"),
+    [
+        (3, "thread-not-loaded", "pending"),
+        (3, "registry-busy", "pending"),
+        (3, "unexpected", "uncertain"),
+        (2, "registry-busy", "uncertain"),
+    ],
+)
+def test_given_a_pending_refresh_reply_when_decoded_then_only_the_listed_exit_and_reasons_are_pending(
+    world, exit_code, reason, outcome
+):
+    """Check the wire outcome because the monitor retries pending and uncertain replies identically."""
+    from ai_cli import codex_publisher
+
+    phases = {"refresh": [{"exit": exit_code, "status": "pending", "reason": reason}]}
+    _write_config(world, _publisher_settings(world, {"begin": [_accepted_begin(world)], **phases}))
+    launch = _launch(world, tui_seconds=5)
+    assert launch.returncode == 0, launch.stderr
+    assert launch.phases[:5] == ["begin", "running", "enroll", "refresh", "refresh"], launch.phases
+    assert launch.phases[-1] == "finish" and launch.notices() == 0
+
+    settings = codex_publisher.Settings(tuple(_world_config(world)["codex"]["publisher"]["command"]), 5000, 1, 60, "")
+    result = codex_publisher.run_phase(settings, "refresh", launch.requests("refresh")[0])
+
+    assert result.outcome == outcome
 
 
 @posix_only
@@ -1008,6 +1038,39 @@ def test_given_begin_refused_with_no_effect_when_the_agent_restarts_then_begin_i
     _attach(capsys, config)
 
     assert _phases(attach_env) == ["begin", "begin"]
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("answer", "reconcile"),
+    [
+        ({}, False),
+        ({"reason": "unexpected"}, True),
+        ({"reason": "thread-not-loaded"}, True),
+        ({"exit": 2}, True),
+        ({"possiblyPersisted": True}, True),
+    ],
+    ids=["contention", "unknown-reason", "wrong-phase-reason", "wrong-exit", "possible-write"],
+)
+def test_given_a_pending_begin_reply_when_restarting_then_backoff_applies_and_unknown_effects_reconcile(
+    attach_env, capsys, answer, reconcile
+):
+    pending = {"exit": 3, "status": "pending", "reason": "registry-busy"} | answer
+    config = {"codex": {"publisher": _publisher_settings(attach_env, {"begin": [pending]})}}
+    attempt = ["begin", "reconcile"] if reconcile else ["begin"]
+
+    with patch("ai_cli.codex_publisher.time", wraps=time) as clock:
+        clock.monotonic.return_value = 100
+        first, _ = _attach(capsys, config)
+        assert _phases(attach_env) == attempt
+        clock.monotonic.return_value = 100.5
+        early, _ = _attach(capsys, config)
+        assert _phases(attach_env) == attempt
+        clock.monotonic.return_value = 101
+        later, _ = _attach(capsys, config)
+
+    assert first is early is later is None
+    assert _phases(attach_env) == attempt * 2
 
 
 @posix_only
