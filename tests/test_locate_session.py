@@ -314,7 +314,9 @@ def test_given_the_cli_when_listed_then_every_command_this_design_adds_is_verb_n
 
 
 def test_given_ai_c_help_when_printed_then_the_three_naming_flags_have_one_line_each():
-    lines = CliRunner().invoke(_cli_group, ["c", "--help"], terminal_width=80).output.splitlines()
+    from test_one_help import _sections
+
+    lines = _sections(CliRunner().invoke(_cli_group, ["c", "--help"], terminal_width=80).output)["ai c"].splitlines()
 
     for flag in ("-N, --name", "-w, --with-name", "-u, --no-name"):
         [index] = [i for i, line in enumerate(lines) if flag in line]

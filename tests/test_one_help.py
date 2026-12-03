@@ -125,4 +125,4 @@ def test_given_every_option_in_the_tree_when_read_then_each_has_help_text():
 def test_given_an_option_with_a_default_when_the_reference_is_read_then_the_default_is_shown(reference):
     section = _sections(reference)["ai exit-session"]
 
-    assert "[default: 5.0]" in _flatten(section)
+    assert "-t, --timeout FLOAT RANGE Seconds per teardown wait [default: 5.0; x>=0]" in _flatten(section)

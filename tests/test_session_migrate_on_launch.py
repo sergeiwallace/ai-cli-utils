@@ -524,7 +524,7 @@ def test_given_the_launch_help_when_printed_then_it_names_the_finish_the_refusal
 
     code, out, _err = run_cli(["ai", "c", "--help"])
     assert code == 0
-    text = " ".join(out.split())
+    text = " ".join(re.sub(r"(?<=\w-)\n\s+", "", out).split())
     assert "migrate-session OLD NEW --finish -y" in text
     assert "the launch is refused" in text
     assert "-P, --allow-partial-migration" in text
