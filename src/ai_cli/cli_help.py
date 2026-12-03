@@ -180,23 +180,21 @@ def format_reference(root: click.Command, ctx: click.Context, formatter: click.H
         entries += reference_tree(root, ctx)
     formatter.write_paragraph()
     formatter.write("Complete reference:\n")
-    with formatter.indentation():
-        for command, command_ctx in entries:
-            indent = " " * formatter.current_indent
-            formatter.write_paragraph()
-            formatter.write(f"{indent}{command_ctx.command_path}\n")
-            with formatter.indentation():
-                pieces = " ".join(command.collect_usage_pieces(command_ctx))
-                formatter.write_usage(command_ctx.command_path, pieces, prefix=f"{indent}  Usage: ")
-                command.format_help_text(command_ctx, formatter)
-                records = [
-                    record
-                    for param in command.get_params(command_ctx)
-                    if isinstance(param, click.Option) and (record := _option_record(param, command_ctx))
-                ]
-                if records:
-                    with formatter.section("Options"):
-                        formatter.write_dl(records)
+    for command, command_ctx in entries:
+        block = click.HelpFormatter(width=formatter.width - 4, max_width=formatter.width - 4)
+        block.write_usage(command_ctx.command_path, " ".join(command.collect_usage_pieces(command_ctx)))
+        command.format_help_text(command_ctx, block)
+        records = [
+            record
+            for param in command.get_params(command_ctx)
+            if isinstance(param, click.Option) and (record := _option_record(param, command_ctx))
+        ]
+        if records:
+            with block.section("Options"):
+                block.write_dl(records)
+        formatter.write_paragraph()
+        formatter.write(f"  {command_ctx.command_path}\n")
+        formatter.write(textwrap.indent(block.getvalue(), "    "))
 
 
 class RootHelpGroup(HelpGroup):
