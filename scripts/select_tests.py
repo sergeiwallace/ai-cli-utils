@@ -8,7 +8,7 @@ Usage::
     python3 scripts/select_tests.py plan -e push               full mode, no diff read
     python3 scripts/select_tests.py plan -a                    every tracked path as changed
     python3 scripts/select_tests.py plan -j plan.json -m summary.md
-    python3 scripts/select_tests.py miss-report -x junit-*.xml  classify a red full run's failures
+    python3 scripts/select_tests.py miss-report -x junit  classify a red full run's failures
     python3 scripts/select_tests.py record-durations -o windows -x junit-*.xml  per-file seconds
     python3 scripts/select_tests.py run -b origin/main           the pre-push hook: plan, then pytest
     python3 scripts/select_tests.py verdict -p success -m selected -n 0 -s skipped -o linux
@@ -2782,9 +2782,27 @@ def run_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def junit_reports(junit: list[str]) -> list[str]:
+    """The report paths, with each directory replaced by every ``junit.xml`` beneath it.
+
+    One downloaded artifact lands straight in the directory and several land one per
+    subdirectory, so CI passes the directory and both layouts read the same.
+    """
+    reports = []
+    for path in junit:
+        if not Path(path).is_dir():
+            reports.append(path)
+            continue
+        found = sorted(str(report) for report in Path(path).rglob("junit.xml"))
+        if not found:
+            raise PlanError(f"no JUnit report under {path}")
+        reports += found
+    return reports
+
+
 def junit_cases(junit: list[str]) -> list[ElementTree.Element]:
     cases = []
-    for report in junit:
+    for report in junit_reports(junit):
         try:
             root = ElementTree.parse(report).getroot()
         except (OSError, ElementTree.ParseError) as exc:

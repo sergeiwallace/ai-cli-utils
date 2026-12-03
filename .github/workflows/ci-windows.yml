@@ -233,4 +233,4 @@ jobs:
           if [ "${{ github.event_name }}" = "schedule" ]; then
             last_green=$(gh run list --workflow "${{ github.workflow }}" --branch main --status success --limit 1 --json headSha --jq '.[0].headSha' || true)
           fi
-          uv run --no-project python scripts/select_tests.py miss-report -x junit/*/junit.xml -e "${{ github.event_name }}" ${last_green:+-g "$last_green"} -m "$GITHUB_STEP_SUMMARY"
+          uv run --no-project python scripts/select_tests.py miss-report -x junit -e "${{ github.event_name }}" ${last_green:+-g "$last_green"} -m "$GITHUB_STEP_SUMMARY"
