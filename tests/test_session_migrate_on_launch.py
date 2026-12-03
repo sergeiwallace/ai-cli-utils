@@ -269,7 +269,7 @@ def _refusal(err: str) -> str:
 
 
 @pytest.mark.parametrize("failure", [_unreadable_chief, _hook_fails_live, _hook_refuses_plan])
-def test_given_the_finish_leaves_a_part_when_new_is_launched_then_nothing_starts_and_the_finish_command_prints(
+def test_given_the_finish_leaves_a_part_when_new_is_launched_then_nothing_starts_and_both_routes_print(
     migrated, hooks, failure
 ):
     failure(migrated, hooks)
@@ -283,7 +283,8 @@ def test_given_the_finish_leaves_a_part_when_new_is_launched_then_nothing_starts
     refusal = _refusal(err)
     assert f"the migration {OLD} -> {NEW} is partial; parts left: " in refusal
     assert f"`{FINISH} {migrated['repo']}`" in refusal
-    assert "allow-partial" not in refusal, "the refusal names the finish, not the override"
+    assert f"`ai c {NEW} -P`" in refusal
+    assert "-P/--allow-partial-migration" in refusal
 
 
 @pytest.mark.parametrize("failure", [_old_still_running, _finish_raises])
