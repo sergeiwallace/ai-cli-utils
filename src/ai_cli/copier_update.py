@@ -615,6 +615,19 @@ def _load_gated_main_projects() -> set[str]:
     }
 
 
+def _has_merge_queue(checkout: Path) -> bool:
+    """Whether the checkout's own Mergify config defines a merge queue.
+
+    A direct push to main skips such a queue's merge conditions and, with
+    ``reset_on_external_merge: always``, restarts every queued candidate.
+    """
+    try:
+        config = yaml.safe_load((checkout / ".mergify.yml").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return False
+    return isinstance(config, dict) and bool(config.get("merge_queue") or config.get("queue_rules"))
+
+
 def _question_defaults(config: dict[str, object]) -> dict[str, object]:
     """Literal defaults of the template's questions, so an answer the project never stored still renders."""
     defaults: dict[str, object] = {}
@@ -1659,6 +1672,9 @@ def _do_update_in_worktree(
         return "ok", delivered_update if inspect else ""
 
     report = "Direct push to main is gated by the fleet project registry."
+    if not pr_only and _has_merge_queue(wt_dir):
+        pr_only = True
+        report = "Direct push to main would bypass the repository's Mergify merge queue."
     if not pr_only:
         pushed = subprocess.run(
             ["git", "-C", str(wt_dir), "push", "origin", "HEAD:main"],

@@ -1058,8 +1058,11 @@ the command cannot read the mapping, `ai copier-update` prints one warning and c
 mirror exclusions.
 
 Isolated updates normally push to `main`. If the fleet project registry lists `main` in
-`gated_branches`, the command goes straight to the pull request route. It also takes that
-route when Git reports `worktree push refused` during a push to `main`.
+`gated_branches`, the command goes straight to the pull request route. It does the same when
+the repository's own `.mergify.yml` on `main` defines a merge queue (`merge_queue` or
+`queue_rules`), because a direct push skips the queue's merge conditions and restarts every
+queued pull request. It also takes that route when Git reports `worktree push refused` during
+a push to `main`.
 
 The pull request route uses `copier-update/<short-template-sha>` as the head branch and
 targets `main`. It reports an existing open pull request for that head, or uses `gh` to
