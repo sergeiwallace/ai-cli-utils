@@ -9237,6 +9237,9 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
     The chief options are not part of ``_session_command``'s signature, so they are
     consumed here; without ``-F`` they are a usage error rather than a silent no-op.
     """
+    from .background_attach import drop_parent_agent_identity
+
+    drop_parent_agent_identity(os.environ)
     project = str(options.get("project") or "")
     if project.startswith("-"):
         # Click hands `-p -myproject` the dash-led token as the value, so the typo would otherwise
