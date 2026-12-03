@@ -941,6 +941,15 @@ zero shards.
 > run's artifacts. That pull request now plans 12 Windows shards. Full mode, macOS and Linux are
 > unchanged: their selected shards finished well under their caps.
 
+> **Amendment (2026-12-02):** macOS now adds (b) as well. A pull request changing the
+> session-name registry (#860) selected 142 of 367 files, so (a) gave one macOS shard, and that
+> shard reached the 45-minute job cap at 97% with no failing test. A green full macOS run on
+> `main` (run 46848359088) holds 11,519 test-seconds over its two shards, and those 142 files hold
+> 8,083 of them (70%). `[shards.macos]` now names `durations = "config/test-durations-macos.json"`,
+> recorded from that run by `select_tests.py record-durations`, and `seconds_per_shard = 5760`,
+> the full layout's mean, so #860's selection plans 2 shards. `max_shards` stays 2, as the second
+> 2026-11-30 amendment set it. Linux is unchanged.
+
 **Pros:**
 
 - Simple and deterministic; the worst case is today's layout.

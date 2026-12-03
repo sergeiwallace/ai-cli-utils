@@ -2068,7 +2068,6 @@ def _engine_script_from_meta(meta: dict, *, expected_session: str | None = None)
     )
 
 
-#: Whether renaming onto a file a running process holds open fails (Windows).
 _RUNNING_FILES_REFUSE_REPLACE = os.name == "nt"
 
 
@@ -2100,12 +2099,9 @@ def _write_launch_script_if_changed(script_path: Path, script: str) -> bool:
         except PermissionError:
             if not _RUNNING_FILES_REFUSE_REPLACE:
                 raise
-            # Windows refuses a rename onto a file a running shell holds open (WinError 5),
-            # but allows renaming that file: the shell keeps reading the moved copy.
             aside = script_path.with_name(f".{script_path.name}.{os.getpid()}.old")
             script_path.replace(aside)
             temporary.replace(script_path)
-            # Windows without POSIX delete semantics keeps it until the shell exits.
             with contextlib.suppress(OSError):
                 aside.unlink()
     finally:
@@ -2255,6 +2251,11 @@ def _refresh_live_session_scripts(quiet: bool = False) -> int:
 # preferred, bash fallback); /bin/sh is a last-resort so a remote host with
 # neither still gets a working shell instead of a bare execvp crash.
 _REMOTE_SHELL_PROBE_CMD = "command -v zsh || command -v bash || echo /bin/sh"
+
+
+def _missing_ssh_message(program: str) -> str:
+    hint = "the Windows OpenSSH Client feature or Git for Windows" if sys.platform == "win32" else "OpenSSH"
+    return f"'{program}' not found on PATH; install {hint}, then re-run"
 
 
 def _resolve_remote_shell(preflight_ssh_args: list[str]) -> str:
@@ -6626,8 +6627,10 @@ def _do_session_launch(
     # the client already showing this pane to the new session (_attach_terminal), and the
     # session sends it back here when it ends. Where that switch cannot work, refuse here,
     # above every write: refused at the handoff, a name would be held by a session that
-    # never ran, after the worktree was synchronized.
-    _switches_tmux_client = bool(not remote and not bare and attach and not detached and os.environ.get("TMUX"))
+    # never ran, after the worktree was synchronized. A dry run attaches nothing.
+    _switches_tmux_client = bool(
+        not remote and not bare and attach and not detached and not dry_run and os.environ.get("TMUX")
+    )
     _tmux_here = _tmux_client_here() if _switches_tmux_client else None
     if isinstance(_tmux_here, str):
         reporter.error(
@@ -6994,10 +6997,14 @@ def _do_session_launch(
             sys.exit(_transport_code or 0)
         else:
             # Pure SSH transport — no VPN switching.
-            if sys.platform == "win32":
-                reporter.error("transport", "remote SSH transport is not supported on Windows")
-                sys.exit(1)
-            reporter.phase("transport").outcome("SSH selected")
+            if shutil.which(ssh_args[0]) is None:
+                reporter.error("transport", _missing_ssh_message(ssh_args[0]))
+                sys.exit(127)
+            reporter.phase("transport").outcome(
+                "SSH selected (Windows has no SIGHUP: closing the window skips the exit cleanup; detach instead)"
+                if sys.platform == "win32"
+                else "SSH selected"
+            )
             _record_id = _track_launch(
                 reporter, kind="remote", name=name, session_name=_r_ai_name, remote=_registry_remote
             )
@@ -12046,10 +12053,6 @@ def cmd_reconnect(sessions):
 @click.argument("alias", required=False, default="", metavar="[ALIAS]")
 def cmd_ssh(alias):
     """Connect to ALIAS, or the configured default remote machine."""
-    if sys.platform == "win32":
-        _out.error(Tag.REMOTE, "connect", "SSH shells are not supported on Windows")
-        sys.exit(1)
-
     config = _config.load_config()
     try:
         remote_cfg = _config.get_remote_machine(config, alias)
@@ -12067,6 +12070,9 @@ def cmd_ssh(alias):
     if id_file := remote_cfg.get("identity_file", ""):
         ssh_args += ["-i", str(Path(id_file).expanduser())]
     ssh_args.append(f"{user}@{host}")
+    if shutil.which("ssh") is None:
+        _out.error(Tag.REMOTE, "connect", _missing_ssh_message("ssh"))
+        sys.exit(127)
     _exec_handoff("ssh", ssh_args)
 
 

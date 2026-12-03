@@ -51,8 +51,6 @@ def test_given_a_running_session_script_when_it_is_refreshed_then_the_new_script
 def test_given_the_running_script_cannot_be_replaced_when_refreshed_on_windows_then_it_is_moved_aside_first(
     tmp_path, monkeypatch
 ):
-    # Windows refuses a rename onto a file a running process holds open, and allows a
-    # rename OF it. Simulated here so the recovery runs on every platform.
     script = tmp_path / "sessions" / "c-demo-box-1.sh"
     started = tmp_path / "started"
     main._write_launch_script_if_changed(script, _script("v1", started))
