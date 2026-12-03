@@ -8,6 +8,7 @@ the tool environment with no packages at all -- while the caller printed
 "auto-update failed, continuing with current version".
 """
 
+import os
 import shutil
 import subprocess
 import sys
@@ -147,6 +148,40 @@ class TestFailedAutoUpdateReportsTheTruth:
         assert "continuing with current version" not in err, f"a broken installation was reported as usable: {err!r}"
         # It must say the installation is broken and how to recover.
         assert "broken" in err.lower(), f"breakage not reported: {err!r}"
+
+    def test_when_environment_is_broken_then_the_repair_it_names_installs_in_place(self, tmp_path, capsys):
+        """The printed repair must not be the command that breaks it.
+
+        Measured on Windows: `uv tool install --force --reinstall`, run while another session
+        held ai.exe open, deleted site-packages and then failed on Scripts, leaving `ai` unable
+        to import ai_cli. Installing into the tool environment's own interpreter repaired it.
+        """
+        (tmp_path / "pyproject.toml").write_text('[project]\nversion = "0.1.0"\n')
+        venv = _fake_uv_tool_venv(tmp_path)
+
+        def fake_run(cmd, **kwargs):
+            parts = [str(c) for c in cmd] if isinstance(cmd, (list, tuple)) else [str(cmd)]
+            if "rev-parse" in parts:
+                return MagicMock(returncode=0, stdout="new_hash\n", stderr="")
+            if "update" in parts:
+                return MagicMock(returncode=1, stdout="", stderr="")
+            if "-c" in parts:
+                return MagicMock(returncode=1, stdout="", stderr="ModuleNotFoundError")
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with (
+            patch("ai_cli.config.get_xdg_state_home", return_value=tmp_path),
+            patch.object(sys, "prefix", str(venv)),
+            patch.object(sys, "base_prefix", str(tmp_path / "system-python")),
+            patch("subprocess.run", side_effect=fake_run),
+            patch("shutil.which", return_value="/usr/bin/ai"),
+        ):
+            _auto_update_if_stale({"deploy": {"project_path": str(tmp_path)}})
+
+        err = capsys.readouterr().err
+        assert "uv tool install" not in err, f"the repair recreates the environment: {err!r}"
+        interpreter = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        assert f"uv pip install --python {interpreter}" in err, err
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="mandatory image locking is Windows-specific")

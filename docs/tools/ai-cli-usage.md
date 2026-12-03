@@ -1115,7 +1115,7 @@ Process hygiene inspector. `ai ps` lists every ai-cli-related process on this ma
 ai upgrade
 ```
 
-Reinstalls the `ai` tool from the current source tree using `uv tool install . --force`.
+Upgrades the installed `ai-cli-utils` tool with `uv tool upgrade ai-cli-utils`. To install from a source tree, use `ai update`, which installs into the running tool environment.
 
 ---
 
