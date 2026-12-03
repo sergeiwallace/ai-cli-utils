@@ -46,10 +46,10 @@ def entries():
 # --- T-2.1 reference renderer -------------------------------------------------------
 
 
-def test_given_the_tree_when_the_reference_is_generated_then_it_has_one_section_per_visible_command_in_tree_order(
+def test_given_the_tree_when_the_reference_is_generated_then_it_has_one_section_per_command_in_tree_order(
     reference, entries
 ):
-    assert list(_sections(reference)) == [entry.path for entry in entries]
+    assert list(_sections(reference)) == [entry.path for entry in entries] + ["ai internal"]
     assert len(entries) > 90
 
 
@@ -116,20 +116,25 @@ def _fixture_group():
 
 
 def test_given_help_with_form_feed_and_no_rewrap_markers_when_rendered_then_it_matches_what_h_shows():
-    text = gen.render_reference(_fixture_group())
+    text = gen.render_reference(_fixture_group(), internal=False)
 
     assert "```text\nfirst line\nsecond line\n```" in text
     assert "Internal note" not in text
     assert "Show items." in text
 
 
-def test_given_a_hidden_command_or_option_when_rendered_then_the_reference_does_not_mention_it():
-    text = gen.render_reference(_fixture_group())
+def test_given_a_hidden_command_or_option_when_rendered_then_the_reference_shows_it():
+    text = gen.render_reference(_fixture_group(), internal=False)
 
-    assert "internal" not in text
-    assert "--secret" not in text
-    assert "Hidden option text" not in text
+    assert "## tool internal" in text and "A hidden command" in text
+    assert "`--secret`" in text
+    assert "Hidden option text" in text
     assert "`--all`" in text
+
+
+def test_given_a_command_named_internal_when_rendered_with_the_internal_actions_then_the_anchor_clash_is_refused():
+    with pytest.raises(gen.GenerateError, match="tool-internal"):
+        gen.render_reference(_fixture_group())
 
 
 def test_given_the_same_tree_when_rendered_twice_or_at_another_terminal_width_then_the_bytes_are_identical(reference):

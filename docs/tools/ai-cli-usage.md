@@ -15,8 +15,10 @@ usage line, description and options, each in both its short and long form, are i
 `ai -h`, `ai --help`, `ai COMMAND -h` and `ai COMMAND --help` all print the same text, at every
 level of the command tree: the start rows and the one-line command index below, then a complete
 reference of every command and subcommand with its usage line, full description and every option
-with its help and default. It is generated from the command declarations each time it prints, and
-it includes the hidden commands and options other tools pass to `ai`.
+with its help and default, and every `ai internal` action the session scripts and hooks run, with its
+arguments. It is generated from the command declarations and the internal action table each time it
+prints, and it includes the hidden commands and options other tools pass to `ai`. The generated
+[CLI reference](../reference/cli.md) holds the same commands, options and actions.
 
 ## Table of Contents
 
