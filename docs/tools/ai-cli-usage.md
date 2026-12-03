@@ -10,8 +10,15 @@ source: internal
 
 This guide explains how the main `ai` commands behave and how to configure them. Every command's
 usage line, description and options, each in both its short and long form, are in the generated
-[CLI reference](../reference/cli.md), which `ai <command> -h` matches exactly. Options are listed
-there, not here.
+[CLI reference](../reference/cli.md). Options are listed there, not here.
+
+`ai -h`, `ai --help`, `ai COMMAND -h` and `ai COMMAND --help` all print the same text, at every
+level of the command tree: the start rows and the one-line command index below, then a complete
+reference of every command and subcommand with its usage line, full description and every option
+with its help and default, and every `ai internal` action the session scripts and hooks run, with its
+arguments. It is generated from the command declarations and the internal action table each time it
+prints, and it includes the hidden commands and options other tools pass to `ai`. The generated
+[CLI reference](../reference/cli.md) holds the same commands, options and actions.
 
 ## Table of Contents
 
@@ -63,6 +70,7 @@ started.
 | `ai c NAME -r` | Resume NAME's existing session, running or stopped (NAME is its title, first name or index); refuses, creating nothing, when no session holds NAME |
 | `ai c NAME -R -r` | The same on the default remote machine; -m ALIAS picks another configured machine |
 | `ai c -t NAME` | Start a throwaway probe session: it holds no first name, its worktree lives outside the repo, it is never a session home and it is never relaunched at boot |
+| `ai c NAME -P` | Start NAME even though a recorded migration to it is partial (-P/--allow-partial-migration); the parts left go into the launch log. To finish the migration instead, run the `ai migrate-session OLD NEW --finish` command the refusal prints |
 | `ai cos -r` | Resume this machine's chief-of-staff session |
 | `ai sessions` | List running sessions within the machine profile's visibility limit. Use `ai sessions list -a` to include other session states |
 <!-- start-resume-attach:end -->
