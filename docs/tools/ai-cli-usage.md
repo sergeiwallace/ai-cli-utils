@@ -10,8 +10,13 @@ source: internal
 
 This guide explains how the main `ai` commands behave and how to configure them. Every command's
 usage line, description and options, each in both its short and long form, are in the generated
-[CLI reference](../reference/cli.md), which `ai <command> -h` matches exactly. Options are listed
-there, not here.
+[CLI reference](../reference/cli.md). Options are listed there, not here.
+
+`ai -h`, `ai --help`, `ai COMMAND -h` and `ai COMMAND --help` all print the same text, at every
+level of the command tree: the start rows and the one-line command index below, then a complete
+reference of every command and subcommand with its usage line, full description and every option
+with its help and default. It is generated from the command declarations each time it prints, and
+it includes the hidden commands and options other tools pass to `ai`.
 
 ## Table of Contents
 
