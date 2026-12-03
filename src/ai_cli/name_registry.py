@@ -2399,6 +2399,29 @@ def check_names(snapshot: Snapshot, *, now: datetime | None = None) -> CheckRepo
 # --- the rename ledger ----------------------------------------------------------------------
 
 
+class RenameCycleError(RegistryError):
+    """The rename ledger leads a title back to itself, so it names no current title."""
+
+
+def rename_chain(snapshot: Snapshot, title: str) -> list[dict]:
+    """Every rename record from ``title`` to its current title, oldest first; empty when never renamed.
+
+    Follows ``old_title`` to ``new_title`` through the ledger whatever each record's
+    status, and raises :class:`RenameCycleError` when a title comes round again.
+    """
+    chain: list[dict] = []
+    seen = {title}
+    current = title
+    while (record := snapshot.migrations.get(current)) is not None:
+        current = str(record["new_title"])
+        chain.append(record)
+        if current in seen:
+            path = " -> ".join([title, *(str(entry["new_title"]) for entry in chain)])
+            raise RenameCycleError(f"the rename ledger loops: {path}")
+        seen.add(current)
+    return chain
+
+
 def migration_record(old_title: str, new_title: str, machine: str, client: str) -> dict:
     return {
         "schema": 1,
