@@ -24,7 +24,11 @@ def _two_repo_env(tmp_path, monkeypatch, *, cwd_outside: bool = False):
     )
     aliases = tmp_path / "machine-host-aliases.toml"
     aliases.write_text('[aliases]\nlocal-host = "loc"\nremote-host = "box"\n', encoding="utf-8")
+    monkeypatch.delenv("AI_TMUX_SESSION", raising=False)
+    monkeypatch.delenv("AI_SESSION_NAME", raising=False)
+    monkeypatch.setenv("PROJECTS_DIR", str(projects))
     monkeypatch.setattr(config, "_get_projects_dir", lambda: projects)
+    monkeypatch.setattr(main._session, "_get_projects_dir", lambda: projects)
     monkeypatch.setattr(config, "get_fleet_registry_path", lambda: fleet)
     monkeypatch.setattr(config, "load_project_registry", list)
     monkeypatch.setattr(config, "_registry_entries", dict)
@@ -192,7 +196,11 @@ def test_given_hyphenated_and_short_aliases_when_inferring_remote_project_then_l
     )
     aliases = tmp_path / "machine-host-aliases.toml"
     aliases.write_text('[aliases]\nremote-host = "box"\n', encoding="utf-8")
+    monkeypatch.delenv("AI_TMUX_SESSION", raising=False)
+    monkeypatch.delenv("AI_SESSION_NAME", raising=False)
+    monkeypatch.setenv("PROJECTS_DIR", str(projects))
     monkeypatch.setattr(config, "_get_projects_dir", lambda: projects)
+    monkeypatch.setattr(main._session, "_get_projects_dir", lambda: projects)
     monkeypatch.setattr(config, "get_fleet_registry_path", lambda: fleet)
     monkeypatch.setattr(config, "load_project_registry", list)
     monkeypatch.setattr(config, "_registry_entries", dict)
