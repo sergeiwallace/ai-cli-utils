@@ -1,4 +1,4 @@
-"""Workspace trust registration for Claude Code.
+"""Workspace trust registration for Claude Code, plus Antigravity (``agy``) at launch.
 
 Claude Code 2.1.x (GitHub #72896, a side-effect of the CVE-2026-33068 trust
 hardening) splits workspace trust into two checks that use incompatible key
@@ -138,6 +138,59 @@ def ensure_workspace_trusted(paths: Iterable[os.PathLike | str]) -> list[str]:
         except OSError:
             return []
     return changed
+
+
+def _agy_settings_path(home: Path | None = None) -> Path:
+    return (home or Path.home()) / ".gemini" / "antigravity-cli" / "settings.json"
+
+
+def ensure_agy_workspace_trusted(path: os.PathLike | str, home: Path | None = None) -> bool:
+    """Idempotently add ``path`` to Antigravity's ``trustedWorkspaces`` so ``agy`` opens it
+    without its folder-trust dialog.
+
+    ``agy`` matches the workspace by exact path, so an ancestor entry such as the home
+    directory does not cover a fresh worktree, and a session launched headless in a tmux pane
+    would sit at the dialog until someone presses a key. Only an existing settings file is
+    edited (``agy`` owns its creation), nothing is written when the entry is already there,
+    and every other key is preserved. Returns True only when an entry was added. Best-effort:
+    returns False and never raises on any I/O or parse error.
+    """
+    try:
+        key = str(Path(path).resolve())
+    except (OSError, RuntimeError):
+        return False
+    cfg = _agy_settings_path(home)
+    try:
+        data = json.loads(cfg.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    trusted = data.get("trustedWorkspaces")
+    if trusted is None:
+        trusted = []
+    if not isinstance(trusted, list):
+        return False
+    if key in trusted:
+        return False
+    data["trustedWorkspaces"] = [*trusted, key]
+    try:
+        mode = cfg.stat().st_mode & 0o777
+        fd, tmp_name = tempfile.mkstemp(dir=str(cfg.parent), prefix=".settings.json.", suffix=".tmp")
+        tmp = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, indent=2, ensure_ascii=False)
+                fh.write("\n")
+            tmp.chmod(mode)
+            tmp.replace(cfg)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+            raise
+    except OSError:
+        return False
+    return True
 
 
 def backfill_projects_trust(root: os.PathLike | str) -> list[str]:

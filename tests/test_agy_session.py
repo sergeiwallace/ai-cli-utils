@@ -433,6 +433,98 @@ def test_given_valid_launch_when_main_execs_then_strips_api_keys_exports_session
     assert (home / agy_session.PLUGIN_REL_DIR / "hooks.json").is_file()
 
 
+def _launch_fresh_interactive(
+    tmp_path, monkeypatch, settings: dict | None, *, stat_before_launch: dict | None = None
+) -> tuple[Path, Path]:
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    home = tmp_path / "home"
+    _seed_agy_home(home, oauth=True, settings=settings)
+    record = tmp_path / "state" / f"{SLOT}.agy.json"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    if stat_before_launch is not None:
+        stat_before_launch["before"] = (home / agy_session.SETTINGS_FILE).stat()
+
+    def fake_exec(file: str, args: list[str], **_kwargs) -> None:
+        raise SystemExit(0)
+
+    with (
+        patch.object(agy_session, "_detect_version", return_value="1.5.14"),
+        patch.object(main, "_exec_handoff", side_effect=fake_exec),
+        pytest.raises(SystemExit),
+    ):
+        agy_session.main(["launch", str(record), str(worktree), SLOT, AI_NAME, "true", "local-tmux"])
+    return worktree, home / agy_session.SETTINGS_FILE
+
+
+def test_given_fresh_worktree_when_interactive_agy_launches_then_it_is_trusted_without_the_dialog(
+    tmp_path, monkeypatch
+):
+    prior = {"toolPermission": "always-proceed", "trustedWorkspaces": ["/somewhere/else"], "verbosity": "low"}
+    worktree, settings = _launch_fresh_interactive(tmp_path, monkeypatch, prior)
+
+    saved = json.loads(settings.read_text(encoding="utf-8"))
+    assert saved["trustedWorkspaces"] == ["/somewhere/else", str(worktree.resolve())]
+    assert saved["toolPermission"] == "always-proceed"
+    assert saved["verbosity"] == "low"
+
+
+def test_given_worktree_already_trusted_when_agy_launches_then_settings_file_is_not_rewritten(tmp_path, monkeypatch):
+    prior = {"trustedWorkspaces": [str((tmp_path / "wt").resolve())]}
+    seen: dict = {}
+    _, settings = _launch_fresh_interactive(tmp_path, monkeypatch, prior, stat_before_launch=seen)
+
+    after = settings.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (seen["before"].st_ino, seen["before"].st_mtime_ns)
+
+
+def test_given_no_agy_settings_file_when_agy_launches_then_none_is_fabricated(tmp_path, monkeypatch):
+    _, settings = _launch_fresh_interactive(tmp_path, monkeypatch, None)
+
+    assert not settings.exists()
+
+
+def test_given_malformed_trusted_workspaces_when_agy_launches_then_settings_are_left_alone(tmp_path, monkeypatch):
+    prior = {"trustedWorkspaces": "not-a-list"}
+    _, settings = _launch_fresh_interactive(tmp_path, monkeypatch, prior)
+
+    assert json.loads(settings.read_text(encoding="utf-8")) == prior
+
+
+def test_given_headless_print_launch_when_main_runs_then_trust_is_not_extended(tmp_path, monkeypatch):
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    home = tmp_path / "home"
+    prior = {"trustedWorkspaces": ["/somewhere/else"]}
+    _seed_agy_home(home, oauth=True, settings=prior)
+    record = tmp_path / "state" / f"{SLOT}.agy.json"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+
+    with (
+        patch.object(agy_session, "_detect_version", return_value="1.5.14"),
+        patch.object(agy_session, "_run_print_child", return_value=0),
+    ):
+        agy_session.main(
+            [
+                "launch",
+                str(record),
+                str(worktree),
+                SLOT,
+                AI_NAME,
+                "true",
+                "local-tmux",
+                "--",
+                "-p",
+                "hi",
+                "--mode",
+                "plan",
+            ]
+        )
+
+    saved = json.loads((home / agy_session.SETTINGS_FILE).read_text(encoding="utf-8"))
+    assert saved == prior
+
+
 def test_given_missing_oauth_when_main_launch_called_then_exits_76(tmp_path, monkeypatch):
     worktree = tmp_path / "wt"
     worktree.mkdir()
