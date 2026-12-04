@@ -1,10 +1,9 @@
 """Run the configured ``[session_register]`` command for a confirmed session.
 
 A deployment may keep a registry of live agent sessions so other tools can address one
-by name. The session-start hook runs inside the client's process tree. An agy tmux
-resume runs registration after the control bridge has pre-bound the conversation, with
-the slot name in ``AI_TMUX_SESSION``. A failure prints one warning line and the session
-still starts.
+by name. Codex and headless Antigravity hooks run this command inside the client's
+process tree. Confined Antigravity launches register through their host bridge.
+A failure of the configured command prints one warning and the session still starts.
 """
 
 from __future__ import annotations

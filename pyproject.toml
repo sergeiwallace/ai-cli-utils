@@ -12,10 +12,11 @@ license = "MIT"
 # matrices, the pyright target, the classifiers and the running interpreter do
 # not all agree with it.
 # The floor for CONSUMERS of the published package, which is a different question from
-# the one interpreter this repo develops and tests on (`.python-version`, 3.14). See
-# AI-CLI-dgbd. Measured before widening: all shipped modules compile under 3.11, 3.12
-# and 3.13, the package imports and `ai --help` runs on 3.13, and the config/quota test
-# slice passes 210/210 on 3.12 and 51/51 on 3.11.
+# the one interpreter this repo develops and tests on (`.python-version`, 3.14).
+# Before widening the consumer floor, all shipped modules compiled under 3.11,
+# 3.12 and 3.13. The package imported and `ai --help` ran on 3.13.
+# The config and quota tests passed on the older interpreters as well,
+# with 210 passing on 3.12 and 51 passing on 3.11.
 #
 # No upper bound, deliberately: one makes an already-published release uninstallable the
 # day the next Python ships, for everyone, until a human cuts a new release -- and a
@@ -54,7 +55,7 @@ dependencies = [
     "pydantic>=2.13.3",
     # Windows has no system IANA timezone database; zoneinfo.ZoneInfo() raises
     # ZoneInfoNotFoundError without it, breaking offset-aware datetime parsing
-    # in quota reset-time handling (AI-CLI-6ibt).
+    # in quota reset-time handling.
     "tzdata>=2025.2; sys_platform == 'win32'",
     "structlog>=25.4",
     "rich>=15.0",
@@ -166,7 +167,7 @@ include = ["src", "tests"]
 extraPaths = ["src", "scripts"]
 
 [tool.ruff]
-# PINNED, never inferred (AI-CLI-6rwp). Ruff infers `target-version` from
+# PINNED, never inferred. Ruff infers `target-version` from
 # `requires-python` when this key is absent, which quietly couples the SYNTAX
 # ruff writes to the RUNTIME the project is tested on -- two separate questions.
 # Measured when `requires-python` moved to 3.14: the inferred py314 target made
@@ -183,9 +184,8 @@ extraPaths = ["src", "scripts"]
 # codebase is written in; make it on purpose, in its own change, not by editing
 # `requires-python`.
 target-version = "py311"
-# No `extend` pointer to a shared, out-of-repo ruff baseline here on purpose
-# (AI-CLI-bmt0/AI-CLI-u3zc): this repo is public and must lint cleanly on GitHub's CI and for
-# external contributors, neither of which has that baseline's checkout. The select list below
+# Keep the Ruff baseline in this checkout so CI and external contributors can lint
+# without a second repository. The select list below
 # already carries every rule that baseline (E4/E7/E9/F/I) would add, plus more.
 line-length = 120
 
@@ -196,8 +196,8 @@ line-length = 120
 # which only makes sense against this select. Ruff 0.16.0 redefined its default
 # from these 59 rules to 413, silently importing 1075 findings from rule
 # families (SIM, BLE, PLW, UP, S, I, …) the repo never opted into. Adopting any
-# of those is deliberate, reviewed work — tracked separately, see AI-CLI-141 —
-# not something a patch-level tool upgrade gets to decide.
+# of those rules requires a separate review.
+# A patch-level tool upgrade should leave the selected rules unchanged.
 select = [
     # --- baseline (pre-0.16 default; keep) ---
     "E4",  # pycodestyle: imports
