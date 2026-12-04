@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -131,6 +133,47 @@ def _clean_anchored_pushfail(root: Path, wt_dir: Path, branch: str, ref: str) ->
         raise RuntimeError(f"backup anchor {ref}: rejected-push worktree is still dirty")
 
 
+@dataclass(frozen=True)
+class UnfiledRecoveryIssue:
+    """A recovery issue saved for filing by hand, because the repository has no issue store."""
+
+    body_path: Path
+    command: str
+
+
+def _save_unfiled_recovery_issue(root: Path, ref: str, title: str, body: bytes) -> UnfiledRecoveryIssue:
+    """Keep the body under the repository's Git directory, which is never committed.
+
+    A repository whose work is tracked in another repository's store has no ``.beads/``, and
+    creating one there is exactly what such a routing forbids, so the filing step is left to the
+    user, who knows which store tracks this repository.
+    """
+    common = Path(_git(root, "rev-parse", "--git-common-dir"))
+    if not common.is_absolute():
+        common = root / common
+    directory = common.resolve() / "copier-update-recovery"
+    directory.mkdir(parents=True, exist_ok=True)
+    date, _, name = ref.removeprefix("refs/backup/").partition("/copier-update/")
+    body_path = directory / f"{date}-{name}.txt"
+    body_path.write_bytes(body)
+    command = shlex.join(
+        [
+            str(Path.home() / ".claude" / "bin" / "bd-new"),
+            "--repo",
+            "STORE_REPO",
+            "--title",
+            title,
+            "--body-file",
+            str(body_path),
+            "--type",
+            "bug",
+            "--priority",
+            "1",
+        ]
+    )
+    return UnfiledRecoveryIssue(body_path, command)
+
+
 def _tracker_failure(summary: str, proc: subprocess.CompletedProcess) -> str:
     """``summary`` plus the tracker's exit status and the head and tail of its stderr.
 
@@ -151,10 +194,11 @@ def _file_recovery_issue(
     conflicts: list[str],
     template_range: str,
     failure_output: str | None = None,
-) -> str:
+) -> str | UnfiledRecoveryIssue:
     """Create an issue or comment on the matching open issue using a body file.
 
     Cap the UTF-8 body at 20 KiB, retaining the diagnostic tail and reporting bytes cut.
+    A repository with no ``.beads/`` gets the body saved for manual filing instead.
     """
     # Reuse the existing local-store helper: it strips store overrides and uses
     # sandbox mode, leaving store publication to the caller.
@@ -190,6 +234,9 @@ def _file_recovery_issue(
         start = len(payload) - available + len(notice.format(len(payload)))
         tail = payload[start:].decode("utf-8", errors="ignore").encode("utf-8")
         payload = notice.format(len(payload) - len(tail)).encode("utf-8") + tail
+
+    if not (root / ".beads").exists():
+        return _save_unfiled_recovery_issue(root, ref, title, prefix + payload + suffix)
 
     listed = _bd(root, "list", "--all", "--json", "--limit", "0")
     if listed.returncode != 0:

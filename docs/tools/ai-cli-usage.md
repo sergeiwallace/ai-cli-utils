@@ -1081,6 +1081,12 @@ the pull request number and URL. A pending pull request counts as success. If th
 or a `gh` command fails, the command saves a verified backup anchor, files a recovery issue,
 and returns a nonzero exit code.
 
+A project with no `.beads/` of its own, because its work is tracked in another repository's
+store, gets no issue filed and no store created. The command keeps the issue body under the
+project's Git directory (`.git/copier-update-recovery/`) and prints the `bd-new` command that
+files it, with `STORE_REPO` standing for the repository whose store tracks that work. The
+run still reports the conflict, parity or push failure with its backup anchor.
+
 ### ai update
 
 ```bash
