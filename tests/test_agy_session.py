@@ -433,8 +433,21 @@ def test_given_valid_launch_when_main_execs_then_strips_api_keys_exports_session
     assert (home / agy_session.PLUGIN_REL_DIR / "hooks.json").is_file()
 
 
+def _scope_trust_to(monkeypatch, tmp_path, fleet_root: Path) -> None:
+    """Point the fleet roots at ``fleet_root`` and keep the trust lock inside ``tmp_path``."""
+    from ai_cli import trust
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
+    monkeypatch.setattr(trust, "agy_fleet_roots", lambda: [fleet_root.resolve()])
+
+
 def _launch_fresh_interactive(
-    tmp_path, monkeypatch, settings: dict | None, *, stat_before_launch: dict | None = None
+    tmp_path,
+    monkeypatch,
+    settings: dict | None,
+    *,
+    stat_before_launch: dict | None = None,
+    fleet_root: Path | None = None,
 ) -> tuple[Path, Path]:
     worktree = tmp_path / "wt"
     worktree.mkdir()
@@ -442,6 +455,7 @@ def _launch_fresh_interactive(
     _seed_agy_home(home, oauth=True, settings=settings)
     record = tmp_path / "state" / f"{SLOT}.agy.json"
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    _scope_trust_to(monkeypatch, tmp_path, tmp_path if fleet_root is None else fleet_root)
     if stat_before_launch is not None:
         stat_before_launch["before"] = (home / agy_session.SETTINGS_FILE).stat()
 
@@ -478,6 +492,71 @@ def test_given_worktree_already_trusted_when_agy_launches_then_settings_file_is_
     assert (after.st_ino, after.st_mtime_ns) == (seen["before"].st_ino, seen["before"].st_mtime_ns)
 
 
+def test_given_launch_directory_outside_the_fleet_roots_when_agy_launches_then_the_dialog_is_left_alone(
+    tmp_path, monkeypatch
+):
+    prior = {"trustedWorkspaces": ["/somewhere/else"]}
+    fleet = tmp_path / "fleet"
+    fleet.mkdir()
+    _, settings = _launch_fresh_interactive(tmp_path, monkeypatch, prior, fleet_root=fleet)
+
+    assert json.loads(settings.read_text(encoding="utf-8")) == prior
+
+
+def test_given_reaped_fleet_worktrees_in_the_list_when_a_new_one_is_trusted_then_only_those_are_dropped(
+    tmp_path, monkeypatch
+):
+    live = tmp_path / "live"
+    live.mkdir()
+    prior = {"trustedWorkspaces": [str(tmp_path / "reaped"), str(live), "/outside/fleet/and/gone", "/"]}
+    worktree, settings = _launch_fresh_interactive(tmp_path, monkeypatch, prior)
+
+    saved = json.loads(settings.read_text(encoding="utf-8"))
+    assert saved["trustedWorkspaces"] == [str(live), "/outside/fleet/and/gone", "/", str(worktree.resolve())]
+
+
+def test_given_two_launches_at_once_when_both_trust_their_worktree_then_neither_entry_is_lost(tmp_path, monkeypatch):
+    import threading
+
+    from ai_cli import trust
+
+    home = tmp_path / "home"
+    _seed_agy_home(home, oauth=True, settings={"trustedWorkspaces": []})
+    _scope_trust_to(monkeypatch, tmp_path, tmp_path)
+    dirs = [tmp_path / f"wt-{n}" for n in range(8)]
+    for d in dirs:
+        d.mkdir()
+    gate = threading.Barrier(len(dirs))
+
+    def launch(d: Path) -> None:
+        gate.wait()
+        trust.ensure_agy_workspace_trusted(d, home=home)
+
+    threads = [threading.Thread(target=launch, args=(d,)) for d in dirs]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    saved = json.loads((home / agy_session.SETTINGS_FILE).read_text(encoding="utf-8"))
+    assert sorted(saved["trustedWorkspaces"]) == sorted(str(d.resolve()) for d in dirs)
+
+
+def test_given_configured_projects_dir_when_fleet_roots_are_read_then_it_and_the_probe_worktrees_are_the_roots(
+    tmp_path, monkeypatch
+):
+    from ai_cli import config, trust
+
+    projects = tmp_path / "my-projects"
+    projects.mkdir()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
+    monkeypatch.setattr(config, "_get_projects_dir", lambda: projects)
+
+    roots = trust.agy_fleet_roots()
+
+    assert roots == [projects.resolve(), (config.get_xdg_state_home() / "probe-worktrees").resolve()]
+
+
 def test_given_no_agy_settings_file_when_agy_launches_then_none_is_fabricated(tmp_path, monkeypatch):
     _, settings = _launch_fresh_interactive(tmp_path, monkeypatch, None)
 
@@ -499,6 +578,7 @@ def test_given_headless_print_launch_when_main_runs_then_trust_is_not_extended(t
     _seed_agy_home(home, oauth=True, settings=prior)
     record = tmp_path / "state" / f"{SLOT}.agy.json"
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    _scope_trust_to(monkeypatch, tmp_path, tmp_path)
 
     with (
         patch.object(agy_session, "_detect_version", return_value="1.5.14"),

@@ -38,6 +38,8 @@ import tempfile
 from collections.abc import Iterable
 from pathlib import Path
 
+import portalocker
+
 
 def _claude_json_path() -> Path:
     # The warning itself points at ~/.claude.json, and Claude Code reads workspace
@@ -144,51 +146,106 @@ def _agy_settings_path(home: Path | None = None) -> Path:
     return (home or Path.home()) / ".gemini" / "antigravity-cli" / "settings.json"
 
 
-def ensure_agy_workspace_trusted(path: os.PathLike | str, home: Path | None = None) -> bool:
+def agy_fleet_roots() -> list[Path]:
+    """Directories whose descendants ``agy`` may be told to trust, read at call time.
+
+    ``[project] projects_dir`` (default ``~/projects``) holds every repository and its linked
+    worktrees; the state directory's ``probe-worktrees`` holds the throwaway probe worktrees.
+    A directory outside both, such as a fresh clone under ``/tmp``, keeps ``agy``'s own dialog.
+    """
+    from .config import _get_projects_dir, get_xdg_state_home
+
+    roots: list[Path] = []
+    for root in (_get_projects_dir(), get_xdg_state_home() / "probe-worktrees"):
+        try:
+            resolved = Path(root).resolve()
+        except (OSError, RuntimeError):
+            continue
+        if resolved not in roots:
+            roots.append(resolved)
+    return roots
+
+
+def _under_any(path: Path, roots: list[Path]) -> bool:
+    return any(path == root or root in path.parents for root in roots)
+
+
+def _read_agy_settings(cfg: Path) -> tuple[dict, list] | None:
+    """The parsed settings and its ``trustedWorkspaces`` list, or None when not editable."""
+    try:
+        data = json.loads(cfg.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    trusted = data.get("trustedWorkspaces")
+    if trusted is None:
+        trusted = []
+    if not isinstance(trusted, list):
+        return None
+    return data, trusted
+
+
+def ensure_agy_workspace_trusted(
+    path: os.PathLike | str, home: Path | None = None, roots: list[Path] | None = None
+) -> bool:
     """Idempotently add ``path`` to Antigravity's ``trustedWorkspaces`` so ``agy`` opens it
     without its folder-trust dialog.
 
     ``agy`` matches the workspace by exact path, so an ancestor entry such as the home
     directory does not cover a fresh worktree, and a session launched headless in a tmux pane
-    would sit at the dialog until someone presses a key. Only an existing settings file is
-    edited (``agy`` owns its creation), nothing is written when the entry is already there,
-    and every other key is preserved. Returns True only when an entry was added. Best-effort:
-    returns False and never raises on any I/O or parse error.
+    would sit at the dialog until someone presses a key. Folder trust is also ``agy``'s guard
+    against running a repository's own configuration unseen, so it is granted only to a path
+    inside the fleet roots (:func:`agy_fleet_roots`); anywhere else the dialog stays.
+
+    Only an existing settings file is edited (``agy`` owns its creation), nothing is written
+    when the entry is already there, every other key is preserved, and the read-modify-write
+    holds a lock so two launches cannot drop each other's entry. On a write, entries under the
+    fleet roots whose directory is gone are dropped. Returns True only when an entry was added.
+    Best-effort: returns False and never raises on any I/O, lock or parse error.
     """
     try:
-        key = str(Path(path).resolve())
+        key_path = Path(path).resolve()
+        fleet = agy_fleet_roots() if roots is None else [Path(r).resolve() for r in roots]
     except (OSError, RuntimeError):
         return False
+    if not _under_any(key_path, fleet):
+        return False
+    key = str(key_path)
     cfg = _agy_settings_path(home)
+    current = _read_agy_settings(cfg)
+    if current is None or key in current[1]:
+        return False
     try:
-        data = json.loads(cfg.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    if not isinstance(data, dict):
-        return False
-    trusted = data.get("trustedWorkspaces")
-    if trusted is None:
-        trusted = []
-    if not isinstance(trusted, list):
-        return False
-    if key in trusted:
-        return False
-    data["trustedWorkspaces"] = [*trusted, key]
-    try:
-        mode = cfg.stat().st_mode & 0o777
-        fd, tmp_name = tempfile.mkstemp(dir=str(cfg.parent), prefix=".settings.json.", suffix=".tmp")
-        tmp = Path(tmp_name)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(data, fh, indent=2, ensure_ascii=False)
-                fh.write("\n")
-            tmp.chmod(mode)
-            tmp.replace(cfg)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                tmp.unlink()
-            raise
-    except OSError:
+        from .config import get_xdg_state_home
+
+        lock_path = get_xdg_state_home() / "agy-trust.lock"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with portalocker.Lock(str(lock_path), timeout=5):
+            current = _read_agy_settings(cfg)
+            if current is None or key in current[1]:
+                return False
+            data, trusted = current
+            kept = [
+                entry
+                for entry in trusted
+                if not (isinstance(entry, str) and _under_any(Path(entry), fleet) and not Path(entry).exists())
+            ]
+            data["trustedWorkspaces"] = [*kept, key]
+            mode = cfg.stat().st_mode & 0o777
+            fd, tmp_name = tempfile.mkstemp(dir=str(cfg.parent), prefix=".settings.json.", suffix=".tmp")
+            tmp = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(data, fh, indent=2, ensure_ascii=False)
+                    fh.write("\n")
+                tmp.chmod(mode)
+                tmp.replace(cfg)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    tmp.unlink()
+                raise
+    except (OSError, ValueError, portalocker.LockException):
         return False
     return True
 
