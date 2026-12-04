@@ -35,7 +35,7 @@ from pathlib import Path
 
 import portalocker
 
-from . import agy_control, config, output, tmux_binary
+from . import agy_confined_bridge, agy_control, config, output, tmux_binary
 from .output import Untagged
 from .process_probe import StartTimeMatch, normalize_proc_start, probe_for
 from .session_clients import PRESENT, Antigravity, Gemini, Probe
@@ -595,7 +595,7 @@ def _plugin_hook_command(*, resume: bool = False) -> str:
         f'[ -n "${{{SLOT_RECORD_ENV}:-}}" ] && [ -n "${{{LAUNCH_TOKEN_ENV}:-}}" ] '
         f"&& exec {HOOK_COMMAND} || printf '{{}}\\n'"
     )
-    command = agy_control.confined_hook_command(SLOT_RECORD_ENV, LAUNCH_TOKEN_ENV)
+    command = agy_confined_bridge.confined_hook_command(SLOT_RECORD_ENV, LAUNCH_TOKEN_ENV)
     fallback = "printf '{}\\n'" if resume else legacy
     return f'case "${{{SLOT_RECORD_ENV}:-}}" in slot-*) {command} ;; *) {fallback} ;; esac'
 
@@ -1384,11 +1384,11 @@ def main(argv: list[str] | None = None) -> int:
                 raise IdentityError("a sandbox mount would expose host Antigravity session state")
             strip_api_keys(os.environ)
             try:
-                bridge_dir, bridge_ref = agy_control.new_bridge(record_path)
+                bridge_dir, bridge_ref = agy_confined_bridge.new_bridge(record_path)
             except ValueError as exc:
                 raise IdentityError(str(exc)) from None
             bridge = (bridge_dir, bridge_ref, state)
-            bridge_child = agy_control.start_confined(bridge_dir, bridge_ref)
+            bridge_child = agy_confined_bridge.start_confined(bridge_dir, bridge_ref)
 
         target, record, token = prepare(
             record_path,
@@ -1425,7 +1425,7 @@ def main(argv: list[str] | None = None) -> int:
             pane = (os.environ.get("TMUX_PANE") or None) if route != "bare" else None
             if pane is not None:
                 agy_control.start(Path(record))
-            pin = agy_control.publish_pin(state / "peer-pins", ai_name, pane, token, bridge_child.pid)
+            pin = agy_confined_bridge.publish_pin(state / "peer-pins", ai_name, pane, token, bridge_child.pid)
             bridge_child.stdin.write(json.dumps((record, pin, token)).encode())
             bridge_child.stdin.close()
             os.environ[SLOT_RECORD_ENV] = bridge_ref
@@ -1461,7 +1461,7 @@ def main(argv: list[str] | None = None) -> int:
         return 76 if action == "launch" else 1
     finally:
         if bridge_child is not None:
-            agy_control.stop_confined(bridge_child)
+            agy_confined_bridge.stop_confined(bridge_child)
     return 0
 
 

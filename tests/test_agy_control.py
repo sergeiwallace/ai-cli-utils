@@ -21,7 +21,7 @@ import portalocker
 import psutil
 import pytest
 
-from ai_cli import agy_control, agy_session
+from ai_cli import agy_confined_bridge, agy_control, agy_session
 from ai_cli.agy_control import contract, request
 
 CONVERSATION = "11111111-2222-4333-8444-555555555555"
@@ -42,7 +42,7 @@ FAKE_RUNNER = (
 
 FAKE_HOOK = (
     "def confirm(payload):\n"
-    "    from ai_cli.agy_control import BRIDGE_SANDBOX_PATH\n"
+    "    from ai_cli.agy_confined_bridge import BRIDGE_SANDBOX_PATH\n"
     "    from ai_cli.agy_session import PLUGIN_REL_DIR\n"
     "    hooks = json.loads((Path.home() / PLUGIN_REL_DIR / 'hooks.json').read_text())['ai-cli-slot-confirm']\n"
     "    command = hooks[json.loads(payload)['hookEventName']][0]['command']\n"
@@ -60,7 +60,7 @@ def test_given_volatile_runtime_state_when_bridge_is_created_then_refuses_before
     with tempfile.TemporaryDirectory(prefix="agy-test-", dir="/tmp") as scratch:
         path = Path(scratch) / "sessions"
         with pytest.raises(ValueError, match="bridge state must be outside"):
-            agy_control.new_bridge(path / "example.agy.json")
+            agy_confined_bridge.new_bridge(path / "example.agy.json")
         assert not path.exists()
 
 
@@ -205,7 +205,7 @@ def test_given_confined_peer_when_bridge_checks_ancestry_then_kernel_pid_matches
         pytest.skip("The sandbox needs a system Python for its stand-in client")
 
     monkeypatch.chdir(tmp_path)
-    socket_path = f"{agy_control.BRIDGE_SANDBOX_PATH}/s"
+    socket_path = f"{agy_confined_bridge.BRIDGE_SANDBOX_PATH}/s"
     client_code = (
         "import os, socket; "
         f"s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect({socket_path!r}); "
@@ -236,7 +236,7 @@ def test_given_confined_peer_when_bridge_checks_ancestry_then_kernel_pid_matches
         "/lib64",
         "--bind",
         str(tmp_path),
-        agy_control.BRIDGE_SANDBOX_PATH,
+        agy_confined_bridge.BRIDGE_SANDBOX_PATH,
         "--",
         *client,
     ]
@@ -258,8 +258,8 @@ def test_given_confined_peer_when_bridge_checks_ancestry_then_kernel_pid_matches
                     ]
                     assert [pid] == expected and pid != inner_pid
                     assert uid == os.geteuid()
-                    assert agy_control._is_descendant(pid, runner.pid)
-                    assert not agy_control._is_descendant(runner.pid, pid)
+                    assert agy_confined_bridge._is_descendant(pid, runner.pid)
+                    assert not agy_confined_bridge._is_descendant(runner.pid, pid)
                     connection.sendall(b"+")
                 assert runner.wait(timeout=5) == 0
             finally:
@@ -483,9 +483,13 @@ def test_given_confined_launch_when_peer_confirms_then_registers_only_the_authen
         "cwd": str(tmp_path),
     }
     calls = []
-    monkeypatch.setattr(agy_control, "_is_descendant", lambda peer, owner: peer == 44 and owner == runner["pid"])
+    monkeypatch.setattr(
+        agy_confined_bridge, "_is_descendant", lambda peer, owner: peer == 44 and owner == runner["pid"]
+    )
     monkeypatch.setattr(agy_session, "confirm", lambda *args, **kw: calls.append(("confirm", args, kw)))
-    monkeypatch.setattr(agy_control, "_register_confined", lambda pin, peer: calls.append(("register", pin, peer)))
+    monkeypatch.setattr(
+        agy_confined_bridge, "_register_confined", lambda pin, peer: calls.append(("register", pin, peer))
+    )
     request = {"method": "confirm", "token": token, "event": event}
     for invalid, peer in [
         ({**request, "token": "wrong-token"}, 44),
@@ -494,10 +498,13 @@ def test_given_confined_launch_when_peer_confirms_then_registers_only_the_authen
         (request, 45),
     ]:
         identity = {"pid": peer, "procStart": "12.000000"}
-        assert agy_control._handle_confined(record, pin, token, identity, invalid) == (False, {"confirmed": False})
+        assert agy_confined_bridge._handle_confined(record, pin, token, identity, invalid) == (
+            False,
+            {"confirmed": False},
+        )
     assert calls == []
 
-    assert agy_control._handle_confined(record, pin, token, {"pid": 44, "procStart": "12.000000"}, request) == (
+    assert agy_confined_bridge._handle_confined(record, pin, token, {"pid": 44, "procStart": "12.000000"}, request) == (
         True,
         {"confirmed": True},
     )
@@ -553,13 +560,13 @@ def test_given_supervised_runner_when_bridge_registers_then_only_trusted_ancesto
                 "generation": "test-generation",
             }
             peer = {"pid": 44, "procStart": "12.000000"}
-            agy_control._register_confined(dict(pin, pane_id=None), peer)
-            agy_control._register_confined(dict(pin, pane_id="%12"), peer)
+            agy_confined_bridge._register_confined(dict(pin, pane_id=None), peer)
+            agy_confined_bridge._register_confined(dict(pin, pane_id="%12"), peer)
             with pytest.raises(ValueError, match="no-pane"):
-                agy_control._register_confined(dict(pin, pane_id="%13"), peer)
+                agy_confined_bridge._register_confined(dict(pin, pane_id="%13"), peer)
             panes["%12"] = runner_pid
             with pytest.raises(ValueError, match="no-pane"):
-                agy_control._register_confined(dict(pin, pane_id="%12"), peer)
+                agy_confined_bridge._register_confined(dict(pin, pane_id="%12"), peer)
             assert seen == [("example", None), ("example", "%12"), ("example", "%13"), ("example", "%12")]
         finally:
             assert supervisor.stdin is not None
@@ -594,8 +601,8 @@ def test_given_private_bridge_when_same_peer_confirms_twice_then_only_one_reques
     monkeypatch.setenv("PYTHONPATH", str(tmp_path), prepend=os.pathsep)
     sessions = tmp_path / "state" / "ai-cli-utils" / "sessions"
     record = sessions / "example.agy.json"
-    directory, reference = agy_control.new_bridge(record)
-    other, other_ref = agy_control.new_bridge(record)
+    directory, reference = agy_confined_bridge.new_bridge(record)
+    other, other_ref = agy_confined_bridge.new_bridge(record)
     for candidate in (directory, other):
         assert candidate.parent == sessions
         assert stat.S_IMODE(candidate.stat().st_mode) == 0o700
@@ -603,14 +610,14 @@ def test_given_private_bridge_when_same_peer_confirms_twice_then_only_one_reques
     assert other != directory
     assert other_ref != reference
 
-    child = agy_control.start_confined(directory, reference)
+    child = agy_confined_bridge.start_confined(directory, reference)
     try:
         assert (directory / reference).is_socket()
         _, _, token = agy_session.prepare(
             record, worktree, "example", fresh=True, route="bare", client_version="1.5.14", home=home
         )
         assert child.stdin is not None
-        pin = agy_control.publish_pin(sessions / "peer-pins", "example", None, token, child.pid)
+        pin = agy_confined_bridge.publish_pin(sessions / "peer-pins", "example", None, token, child.pid)
         pin_path = sessions / "peer-pins" / "example.agy.json"
         assert stat.S_IMODE(pin_path.stat().st_mode) == 0o600
         assert stat.S_IMODE(pin_path.parent.stat().st_mode) == 0o700
@@ -655,4 +662,4 @@ def test_given_private_bridge_when_same_peer_confirms_twice_then_only_one_reques
         assert child.wait(timeout=5) == 0
         assert not (directory / reference).exists()
     finally:
-        agy_control.stop_confined(child)
+        agy_confined_bridge.stop_confined(child)

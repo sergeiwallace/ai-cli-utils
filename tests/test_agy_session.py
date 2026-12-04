@@ -416,11 +416,12 @@ def test_given_valid_launch_when_main_execs_then_strips_api_keys_exports_session
         return wrapped
 
     control = agy_session.agy_control
-    monkeypatch.setattr(control, "new_bridge", observe("directory", control.new_bridge))
-    monkeypatch.setattr(control, "start_confined", observe("bridge", control.start_confined))
+    bridge = agy_session.agy_confined_bridge
+    monkeypatch.setattr(bridge, "new_bridge", observe("directory", bridge.new_bridge))
+    monkeypatch.setattr(bridge, "start_confined", observe("bridge", bridge.start_confined))
     monkeypatch.setattr(agy_session, "prepare", observe("prepare", agy_session.prepare))
     monkeypatch.setattr(control, "start", observe("control", lambda _record: True))
-    monkeypatch.setattr(control, "publish_pin", observe("pin", control.publish_pin))
+    monkeypatch.setattr(bridge, "publish_pin", observe("pin", bridge.publish_pin))
 
     args = ("--model", "gemini-4-neon-low", "--mode", "plan")
     if entry == "printed-paired":
