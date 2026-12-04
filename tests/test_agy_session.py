@@ -557,6 +557,55 @@ def test_given_configured_projects_dir_when_fleet_roots_are_read_then_it_and_the
     assert roots == [projects.resolve(), (config.get_xdg_state_home() / "probe-worktrees").resolve()]
 
 
+def test_given_relative_projects_dir_when_fleet_roots_are_read_then_it_is_not_a_root(tmp_path, monkeypatch):
+    from ai_cli import config, trust
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
+    monkeypatch.setattr(config, "_get_projects_dir", lambda: Path())
+
+    roots = trust.agy_fleet_roots()
+
+    assert roots == [(config.get_xdg_state_home() / "probe-worktrees").resolve()]
+
+
+def test_given_nul_byte_in_configured_path_when_fleet_roots_are_read_then_the_root_is_skipped(tmp_path, monkeypatch):
+    from ai_cli import config, trust
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
+    monkeypatch.setattr(config, "_get_projects_dir", lambda: Path("/bad\x00projects"))
+
+    roots = trust.agy_fleet_roots()
+
+    assert roots == [(config.get_xdg_state_home() / "probe-worktrees").resolve()]
+
+
+def test_given_different_state_dirs_when_launches_trust_one_settings_file_then_the_lock_sits_beside_that_file(
+    tmp_path, monkeypatch
+):
+    from ai_cli import trust
+
+    home = tmp_path / "home"
+    _seed_agy_home(home, oauth=True, settings={"trustedWorkspaces": []})
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    settings = home / agy_session.SETTINGS_FILE
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state-a"))
+    assert trust.ensure_agy_workspace_trusted(wt, home=home, roots=[tmp_path]) is True
+
+    assert (settings.parent / f".{settings.name}.lock").exists()
+    assert not (tmp_path / "state-a" / "agy-trust.lock").exists()
+
+
+def test_given_nul_byte_in_launch_path_when_trust_is_requested_then_it_is_refused_not_raised(tmp_path):
+    from ai_cli import trust
+
+    home = tmp_path / "home"
+    _seed_agy_home(home, oauth=True, settings={"trustedWorkspaces": []})
+
+    assert trust.ensure_agy_workspace_trusted("/bad\x00path", home=home, roots=[tmp_path]) is False
+
+
 def test_given_no_agy_settings_file_when_agy_launches_then_none_is_fabricated(tmp_path, monkeypatch):
     _, settings = _launch_fresh_interactive(tmp_path, monkeypatch, None)
 

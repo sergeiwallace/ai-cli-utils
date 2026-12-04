@@ -152,14 +152,19 @@ def agy_fleet_roots() -> list[Path]:
     ``[project] projects_dir`` (default ``~/projects``) holds every repository and its linked
     worktrees; the state directory's ``probe-worktrees`` holds the throwaway probe worktrees.
     A directory outside both, such as a fresh clone under ``/tmp``, keeps ``agy``'s own dialog.
+    A configured root that is not absolute once ``~`` is expanded is skipped: a relative
+    ``projects_dir = "."`` would otherwise make every launch directory trusted.
     """
     from .config import _get_projects_dir, get_xdg_state_home
 
     roots: list[Path] = []
     for root in (_get_projects_dir(), get_xdg_state_home() / "probe-worktrees"):
         try:
-            resolved = Path(root).resolve()
-        except (OSError, RuntimeError):
+            expanded = Path(root).expanduser()
+            if not expanded.is_absolute():
+                continue
+            resolved = expanded.resolve()
+        except (OSError, RuntimeError, ValueError):
             continue
         if resolved not in roots:
             roots.append(resolved)
@@ -207,7 +212,7 @@ def ensure_agy_workspace_trusted(
     try:
         key_path = Path(path).resolve()
         fleet = agy_fleet_roots() if roots is None else [Path(r).resolve() for r in roots]
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return False
     if not _under_any(key_path, fleet):
         return False
@@ -217,10 +222,7 @@ def ensure_agy_workspace_trusted(
     if current is None or key in current[1]:
         return False
     try:
-        from .config import get_xdg_state_home
-
-        lock_path = get_xdg_state_home() / "agy-trust.lock"
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = cfg.with_name(f".{cfg.name}.lock")
         with portalocker.Lock(str(lock_path), timeout=5):
             current = _read_agy_settings(cfg)
             if current is None or key in current[1]:
