@@ -66,10 +66,12 @@ def test_given_volatile_runtime_state_when_bridge_is_created_then_refuses_before
 
 @pytest.fixture
 def bridge_tmp_path():
-    workspace = Path(__file__).resolve().parents[1]
-    if workspace.is_relative_to(Path("/tmp")) or workspace.is_relative_to(Path("/run")):
-        pytest.skip("The bridge test checkout must be outside volatile runtime paths")
-    with tempfile.TemporaryDirectory(prefix=".agy-test-", dir=workspace) as scratch:
+    base = Path.cwd().resolve()
+    if base.is_relative_to(Path("/tmp")) or base.is_relative_to(Path("/run")):
+        base = Path.home().resolve()
+    if base.is_relative_to(Path("/tmp")) or base.is_relative_to(Path("/run")):
+        pytest.skip("The bridge test requires a directory outside volatile runtime paths")
+    with tempfile.TemporaryDirectory(prefix=".agy-test-", dir=base) as scratch:
         yield Path(scratch)
 
 
