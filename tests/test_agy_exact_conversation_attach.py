@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shlex
 import sqlite3
 import sys
@@ -12,13 +11,16 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 from legacy_run_state import legacy_state_functions
+from test_agy_control import FAKE_HOOK, FAKE_RUNNER
+from test_agy_control import bridge_tmp_path as bridge_tmp_path
+from test_agy_control import register_calls as register_calls
 from test_session_reload_loop import _pane_history, _start_session, _wait_for_agent_start
 from test_session_reload_loop import tmux_socket as tmux_socket
 
 from ai_cli import agy_session, config, main
 from ai_cli.session_script import get_engine_script
 
-pytestmark = [pytest.mark.real_tmux, pytest.mark.skipif(os.name != "posix", reason="POSIX tmux launcher")]
+pytestmark = [pytest.mark.real_tmux, pytest.mark.skipif(sys.platform != "linux", reason="Linux confinement")]
 
 CONV_OLD = "11111111-2222-4333-8444-555555555555"
 CONV_NEW = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
@@ -46,10 +48,10 @@ def _seed_store(home: Path, worktree: Path, rows: list[tuple[str, str]]) -> None
         conn.close()
 
 
-@pytest.mark.parametrize("register_exit", [0, 3])
 def test_given_two_conversations_in_worktree_when_agy_slot_resumes_then_attach_and_list_keep_exact_id(
-    tmux_socket, tmp_path, monkeypatch, register_exit
+    tmux_socket, bridge_tmp_path, monkeypatch
 ):
+    tmp_path = bridge_tmp_path
     home = tmp_path / "home"
     worktree = tmp_path / "worktree"
     worktree.mkdir()
@@ -72,7 +74,6 @@ def test_given_two_conversations_in_worktree_when_agy_slot_resumes_then_attach_a
 
     observed = tmp_path / "observed.json"
     registered = tmp_path / "registered"
-    readiness = "test-resume-ready"
     generation = "test-generation"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     config_path = config._config_path()
@@ -80,7 +81,7 @@ def test_given_two_conversations_in_worktree_when_agy_slot_resumes_then_attach_a
     register_code = (
         "import json, os, sys; from pathlib import Path; "
         f"Path({str(registered)!r}).write_text(json.dumps([sys.argv[1], os.environ['AI_TMUX_SESSION']])); "
-        f"sys.exit({register_exit})"
+        "sys.exit(0)"
     )
     register_argv = [sys.executable, "-c", register_code, "{client}"]
     config_path.write_text(f"[session_register]\ncommand = {json.dumps(register_argv)}\n", encoding="utf-8")
@@ -118,15 +119,14 @@ def test_given_two_conversations_in_worktree_when_agy_slot_resumes_then_attach_a
             tmp_path,
             SLOT,
             rewrite_once_during_startup=False,
-            extra_fakes={"ai": fake_ai, "agy": fake_agy},
-            session_env={agy_session.RESUME_READY_ENV: readiness},
+            extra_fakes={"ai": fake_ai, "agy": fake_agy, "agy-run": FAKE_RUNNER},
         )
     assert _wait_for_agent_start(tmux_socket, SLOT, started), _pane_history(tmux_socket, SLOT)
     data = json.loads(observed.read_text(encoding="utf-8"))
     assert data["conversation_id"] == CONV_OLD
     assert CONV_NEW not in data["argv"]
     assert data["session_name"] == "myproject-1"
-    assert data["task_list"] == "myproject-1"
+    assert data["task_list"] is None
     assert data["api_key"] is None
 
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
@@ -134,8 +134,7 @@ def test_given_two_conversations_in_worktree_when_agy_slot_resumes_then_attach_a
     monkeypatch.setattr(main.tmux_binary, "argv", lambda *args, **_kw: ["tmux", "-S", tmux_socket, *args])
     identity = main._tmux_ownership.capture_tmux_session_identity(SLOT, expected_generation=generation)
     assert identity is not None
-    main._await_agy_resume_registration(identity, readiness, timeout=5)
-    assert json.loads(registered.read_text(encoding="utf-8")) == ["agy", SLOT]
+    assert not registered.exists()
     real_which = main.shutil.which
     monkeypatch.setattr(
         main.shutil, "which", lambda name, *a, **kw: None if name == "fzf" else real_which(name, *a, **kw)
@@ -155,11 +154,12 @@ def test_given_two_conversations_in_worktree_when_agy_slot_resumes_then_attach_a
 
 
 def test_given_generated_agy_supervisor_when_child_restarts_after_signout_then_token_reaches_first_child_only_and_second_reprobes(
-    tmux_socket, tmp_path, monkeypatch
+    tmux_socket, bridge_tmp_path, monkeypatch, register_calls
 ):
     import subprocess
     import time
 
+    tmp_path = bridge_tmp_path
     home = tmp_path / "home"
     home.mkdir()
     worktree = tmp_path / "worktree"
@@ -181,8 +181,7 @@ def test_given_generated_agy_supervisor_when_child_restarts_after_signout_then_t
     fake_agy = (
         f"#!{sys.executable}\n"
         "import json, os, subprocess, sys, time\n"
-        "from pathlib import Path\n"
-        f"log = Path({str(events_log)!r})\n"
+        "from pathlib import Path\n" + FAKE_HOOK + f"log = Path({str(events_log)!r})\n"
         f"release = Path({str(release_file)!r})\n"
         f"script = Path({str(script_path)!r})\n"
         "if sys.argv[1:] == ['--version']:\n"
@@ -199,7 +198,7 @@ def test_given_generated_agy_supervisor_when_child_restarts_after_signout_then_t
         "# Confirm slot 1 via SessionStart hook, bump script mtime so child 1 triggers reload\n"
         "# on exit, and hold child 1 live until the test releases it after checking tmux env.\n"
         "payload = json.dumps({'hookEventName': 'SessionStart', 'conversationId': '11111111-2222-4333-8444-555555555555', 'cwd': os.getcwd()})\n"
-        "subprocess.run(['ai', 'internal', 'agy-session-confirm'], input=payload, text=True, check=False)\n"
+        "confirm(payload)\n"
         "st = script.stat()\n"
         "os.utime(script, (st.st_atime + 20, st.st_mtime + 20))\n"
         "wait_deadline = time.monotonic() + 30.0\n"
@@ -226,7 +225,7 @@ def test_given_generated_agy_supervisor_when_child_restarts_after_signout_then_t
             tmp_path,
             SLOT,
             rewrite_once_during_startup=False,
-            extra_fakes={"ai": fake_ai, "agy": fake_agy},
+            extra_fakes={"ai": fake_ai, "agy": fake_agy, "agy-run": FAKE_RUNNER},
             session_env={agy_session.SIGN_IN_VERIFIED_ENV: token},
         )
 
