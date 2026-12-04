@@ -5,6 +5,7 @@ process and issue tracker are substituted; no service or user repository is used
 """
 
 import re
+import shlex
 import subprocess
 import sys
 from contextlib import ExitStack
@@ -543,7 +544,8 @@ def test_given_consumer_without_issue_store_when_update_fails_then_recovery_comp
     assert "no Beads store" in output
     command = next(line.strip() for line in output.splitlines() if "bd-new" in line)
     assert "--repo STORE_REPO" in command and "[copier-update:myproject]" in command
-    body_path = Path(command.split("--body-file ", 1)[1].split()[0])
+    args = shlex.split(command)
+    body_path = Path(args[args.index("--body-file") + 1])
     assert body_path.is_file() and body_path.is_relative_to(project / ".git")
     body = body_path.read_text(encoding="utf-8")
     assert f"Backup anchor: {anchor}" in body and f"{previous}..{current}" in body
