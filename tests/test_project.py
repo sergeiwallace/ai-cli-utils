@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from conftest import remote_allocation_reply
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli.main import (
     _find_aicli_project_path,
@@ -20,6 +21,8 @@ from ai_cli.main import (
     resolve_project_prefix_by_name,
     validate_registry_completeness,
 )
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 # --- _find_project_dir tests ---
 

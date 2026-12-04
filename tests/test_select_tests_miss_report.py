@@ -32,6 +32,11 @@ selected = ["pull_request"]
 files_per_shard = 100
 max_shards = 1
 
+[[full_triggers]]
+name = "dependencies"
+paths = ["deps.lock"]
+reason = "the locked dependencies change how every test runs"
+
 [[no_test]]
 name = "config"
 paths = ["config/*"]
@@ -132,3 +137,53 @@ def test_given_a_scheduled_failure_with_no_change_since_green_when_reported_then
     report, _ = miss_report(repo, junit(repo, "tests.test_other"), "-e", "schedule", "-g", "HEAD^1")
 
     assert [item["class"] for item in report["files"]] == ["not selected"]
+
+
+def test_given_a_failing_test_after_a_global_impact_merge_when_reported_then_it_is_classified_global_impact(
+    repo: Path,
+):
+    commit(repo, {"deps.lock": "locked\n"})
+
+    report, result = miss_report(repo, junit(repo, "tests.test_other"))
+
+    assert [(item["file"], item["class"]) for item in report["files"]] == [("tests/test_other.py", "global impact")]
+    assert "deps.lock" in report["files"][0]["detail"]
+    assert "| tests/test_other.py | global impact |" in result.stdout
+
+
+@pytest.mark.parametrize("layout", ["junit.xml", "junit-linux-0/junit.xml"])
+def test_given_the_downloaded_artifact_directory_when_reported_then_its_report_is_read_in_either_layout(
+    repo: Path, layout: str
+):
+    artifacts = repo.parent / "junit"
+    (artifacts / layout).parent.mkdir(parents=True, exist_ok=True)
+    junit(repo, "tests.test_core").replace(artifacts / layout)
+
+    report, _ = miss_report(repo, artifacts)
+
+    assert [(item["file"], item["class"]) for item in report["files"]] == [("tests/test_core.py", "selected on the PR")]
+
+
+def test_given_an_artifact_directory_with_no_report_when_reported_then_it_fails_naming_the_directory(repo: Path):
+    artifacts = repo.parent / "junit"
+    artifacts.mkdir()
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "miss-report",
+            "-r",
+            str(repo),
+            "-j",
+            str(repo.parent / "m.json"),
+            "-x",
+            str(artifacts),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert f"no JUnit report under {artifacts}" in result.stderr

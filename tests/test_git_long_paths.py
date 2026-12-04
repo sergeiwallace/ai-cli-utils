@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import session as session_mod
 from ai_cli import sync as sync_mod
@@ -24,6 +25,8 @@ from ai_cli import workspace as workspace_mod
 from ai_cli.copier_update import _update_one_isolated
 from ai_cli.git_repair import pull_rebase_autostash
 from ai_cli.session import create_worktree
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 _REAL_RUN = subprocess.run
 

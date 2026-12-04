@@ -8,8 +8,15 @@ can never pass as an empty selection.
 
 A file the plan chose that collects no items fails the run, naming the file: a renamed or
 emptied test module would otherwise run nothing and pass. A file whose collection itself
-errored is already a failure and is not reported twice. Files outside the paths given on the
-command line are not checked, so a run over one directory is not failed for the rest.
+errored is already a failure and is not reported twice, and a file that skips itself at module
+level (a POSIX-only module on Windows, say) is reported as skipped, not as empty. Files outside
+the paths given on the command line are not checked, so a run over one directory is not failed
+for the rest.
+
+Under pytest-xdist each worker collects, so the check runs in the workers. A worker that raises
+it ends before running anything, and xdist would report only that the worker finished while
+holding a test. The worker therefore hands the message to the controller, which stops the run
+with it as a usage error.
 
 Paths in the plan are relative to pytest's rootdir. Pass the option as one token,
 ``--select-plan=PATH``: pytest takes every existing path among its arguments into the
@@ -30,6 +37,7 @@ import pytest
 
 SCHEMA_VERSION = 1
 MODES = ("selected", "full")
+_WORKER_ERROR_KEY = "select_plan_error"
 
 
 def pytest_addoption(parser: Any) -> None:
@@ -84,7 +92,7 @@ class SelectPlan:
         self.root = config.rootpath.resolve()
         self.mode = plan["mode"]
         self.files = {item["file"] for item in plan.get("selected", [])}
-        self.errored: set[str] = set()
+        self.reported: set[str] = set()
 
     def pytest_ignore_collect(self, collection_path: Path) -> bool | None:
         if self.mode != "selected" or not collection_path.is_file():
@@ -98,8 +106,8 @@ class SelectPlan:
         return True
 
     def pytest_collectreport(self, report: Any) -> None:
-        if report.failed and report.nodeid:
-            self.errored.add(report.nodeid.split("::", 1)[0])
+        if (report.failed or report.skipped) and report.nodeid:
+            self.reported.add(report.nodeid.split("::", 1)[0])
 
     def in_scope(self, path: Path) -> bool:
         base = Path(self.config.invocation_params.dir)
@@ -117,10 +125,20 @@ class SelectPlan:
         missing = [
             file
             for file in sorted(self.files)
-            if file not in collected and file not in self.errored and self.in_scope(self.root / file)
+            if file not in collected and file not in self.reported and self.in_scope(self.root / file)
         ]
         if missing:
-            raise pytest.UsageError(
+            message = (
                 f"--select-plan chose {', '.join(missing)}, which collected no tests; "
                 "a selected file that runs nothing would pass without testing anything"
             )
+            workeroutput = getattr(self.config, "workeroutput", None)
+            if workeroutput is not None:
+                workeroutput[_WORKER_ERROR_KEY] = message
+            raise pytest.UsageError(message)
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_testnodedown(self, node: Any, error: object) -> None:
+        message = getattr(node, "workeroutput", {}).get(_WORKER_ERROR_KEY)
+        if message:
+            raise pytest.UsageError(message)

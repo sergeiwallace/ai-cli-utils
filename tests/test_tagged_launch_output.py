@@ -17,8 +17,11 @@ from unittest.mock import patch
 
 import pytest
 from conftest import remote_allocation_reply
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli.main import _REMOTE_SHELL_PROBE_CMD, cli
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 TAGGED = re.compile(r"^\[[a-z0-9_-]+\] ")
 DOLT_LINE = "dolt_server: healthy (socket accepted)"

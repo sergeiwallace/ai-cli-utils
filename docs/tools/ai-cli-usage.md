@@ -10,8 +10,15 @@ source: internal
 
 This guide explains how the main `ai` commands behave and how to configure them. Every command's
 usage line, description and options, each in both its short and long form, are in the generated
-[CLI reference](../reference/cli.md), which `ai <command> -h` matches exactly. Options are listed
-there, not here.
+[CLI reference](../reference/cli.md). Options are listed there, not here.
+
+`ai -h`, `ai --help`, `ai COMMAND -h` and `ai COMMAND --help` all print the same text, at every
+level of the command tree: the start rows and the one-line command index below, then a complete
+reference of every command and subcommand with its usage line, full description and every option
+with its help and default, and every `ai internal` action the session scripts and hooks run, with its
+arguments. It is generated from the command declarations and the internal action table each time it
+prints, and it includes the hidden commands and options other tools pass to `ai`. The generated
+[CLI reference](../reference/cli.md) holds the same commands, options and actions.
 
 ## Table of Contents
 
@@ -63,6 +70,7 @@ started.
 | `ai c NAME -r` | Resume NAME's existing session, running or stopped (NAME is its title, first name or index); refuses, creating nothing, when no session holds NAME |
 | `ai c NAME -R -r` | The same on the default remote machine; -m ALIAS picks another configured machine |
 | `ai c -t NAME` | Start a throwaway probe session: it holds no first name, its worktree lives outside the repo, it is never a session home and it is never relaunched at boot |
+| `ai c NAME -P` | Start NAME even though a recorded migration to it is partial (-P/--allow-partial-migration); the parts left go into the launch log. To finish the migration instead, run the `ai migrate-session OLD NEW --finish` command the refusal prints |
 | `ai cos -r` | Resume this machine's chief-of-staff session |
 | `ai sessions` | List running sessions within the machine profile's visibility limit. Use `ai sessions list -a` to include other session states |
 <!-- start-resume-attach:end -->
@@ -139,6 +147,7 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai register`](../reference/cli.md#ai-register) | Register a repository root and its task prefix |
 | [`ai release-name`](../reference/cli.md#ai-release-name) | Session names: release one name once its worktree and transcript are both gone |
 | [`ai remove-name`](../reference/cli.md#ai-remove-name) | Session names: remove a name that was added by hand |
+| [`ai resolve-name`](../reference/cli.md#ai-resolve-name) | Session names: print the current title of a session title, following every recorded rename |
 | [`ai retire-session`](../reference/cli.md#ai-retire-session) | Retire a dead session's worktree (its home slot `.worktrees/NAME`, or a probe's): anchor its branch tips, then remove the checkout and its registry entry. |
 | [`ai seed-name-verdicts`](../reference/cli.md#ai-seed-name-verdicts) | Session names: apply the owner's approvals from a seed file, after checking it part by part against the owner-approved oracle the cutover record pins |
 | [`ai session-reaper`](../reference/cli.md#ai-session-reaper) | Independently managed stale-session reaper |
@@ -205,7 +214,7 @@ ai -V          # same, short form
 ### Platform support
 
 - **Linux / macOS**: full feature set.
-- **Windows (MSYS2 / Git Bash)**: experimental. The Windows-specific session-launch paths exist, but real tmux-server integration is unverified and its integration suite is skipped after a Windows CI hang. Requires tmux installed via MSYS2 (`pacman -S tmux`). Remote sessions (`ai c -R`), SSH tunnels (`ai tunnel`), and iTerm2 color slot management are unavailable. Desktop notifications work when the `[notify-win]` optional extra is installed (`pip install "ai-cli-utils[notify-win]"`).
+- **Windows (MSYS2 / Git Bash)**: experimental. The Windows-specific session-launch paths exist, but real tmux-server integration is unverified and its integration suite is skipped after a Windows CI hang. Requires tmux installed via MSYS2 (`pacman -S tmux`). Remote sessions (`ai c -R`) and `ai ssh` work over a `transport = "ssh"` remote, using the `ssh` first on PATH (Git for Windows' or the Windows OpenSSH Client), with reconnect and the exit receipt as on POSIX; Windows has no SIGHUP, so closing the terminal window ends the launcher without its exit cleanup (detach instead). The mosh transport is untested on Windows; SSH tunnels (`ai tunnel`) and iTerm2 color slot management are unavailable. Desktop notifications work when the `[notify-win]` optional extra is installed (`pip install "ai-cli-utils[notify-win]"`).
 
 Subcommands are dispatched through a Click command-group tree, so `--help` works at every level (e.g. `ai tunnel --help`, `ai quota --help`). The only pre-Click fast path is `ai internal <action>`, which is reserved for machine-to-machine bash-hook callers.
 
@@ -370,6 +379,10 @@ fixes it. A fetch that fails or times out reads `could not check origin/main` an
 launch continues.
 
 Auto-runs `git pull --rebase --autostash` at session start to keep worktree current.
+
+Before setting up the virtual environment, the launcher initializes submodules recursively
+in the session worktree. If Git cannot initialize a submodule, the launch reports the
+failure. Fix the submodule access and relaunch to retry setup in the same worktree.
 
 **How the launcher decides between tmux and bare.** In order: `[session] use_tmux`
 wins outright if the machine sets it; with no setting tmux is the default rather than
@@ -1002,7 +1015,12 @@ Options and defaults: [`ai cdp start`](../reference/cli.md#ai-cdp-start) and
 [cdp]
 # binary_path = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 # port = 9222
+# wm_class = "cdp-chrome"
 ```
+
+On Linux, `wm_class` sets the browser window class and Wayland app ID. It defaults to
+`cdp-chrome`. Match it to your desktop launcher's `StartupWMClass` to group the window
+under that launcher in the dock.
 
 Browser binary auto-detected in this order: `binary_path` config key → well-known
 macOS/Linux/Windows paths → `shutil.which` across common executable names. Within the
@@ -1050,8 +1068,11 @@ the command cannot read the mapping, `ai copier-update` prints one warning and c
 mirror exclusions.
 
 Isolated updates normally push to `main`. If the fleet project registry lists `main` in
-`gated_branches`, the command goes straight to the pull request route. It also takes that
-route when Git reports `worktree push refused` during a push to `main`.
+`gated_branches`, the command goes straight to the pull request route. It does the same when
+the repository's own `.mergify.yml` on `main` defines a merge queue (`merge_queue` or
+`queue_rules`), because a direct push skips the queue's merge conditions and restarts every
+queued pull request. It also takes that route when Git reports `worktree push refused` during
+a push to `main`.
 
 The pull request route uses `copier-update/<short-template-sha>` as the head branch and
 targets `main`. It reports an existing open pull request for that head, or uses `gh` to
@@ -1107,7 +1128,7 @@ Process hygiene inspector. `ai ps` lists every ai-cli-related process on this ma
 ai upgrade
 ```
 
-Reinstalls the `ai` tool from the current source tree using `uv tool install . --force`.
+Upgrades the installed `ai-cli-utils` tool with `uv tool upgrade ai-cli-utils`. To install from a source tree, use `ai update`, which installs into the running tool environment.
 
 ---
 

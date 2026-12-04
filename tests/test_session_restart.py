@@ -22,12 +22,15 @@ from unittest.mock import MagicMock, Mock, patch
 import psutil
 import pytest
 from conftest import run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from process_ownership import owned_process
 
 from ai_cli import config, main
 from ai_cli import session_restart as restart
 from ai_cli import session_run_state as run_state
 from ai_cli.process_probe import ProcessIdentity, StartTimeMatch
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 # Captured before any fixture replaces it.
 _REAL_PROCESS = psutil.Process

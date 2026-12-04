@@ -18,13 +18,17 @@ from datetime import UTC, datetime, timedelta
 from typing import ClassVar
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_output_config import _T2_GOLDEN, CONFIG_ERROR, PLAN, START, _dry_run, _internal_emit, _write_config
 
 from ai_cli import output as _out
 from ai_cli.output import Tag
 from ai_cli.session_script import get_engine_script
 
-pytestmark = pytest.mark.shipped_output_datetime
+pytestmark = [
+    pytest.mark.usefixtures("refuse_the_hosts_naming_registry"),
+    pytest.mark.shipped_output_datetime,
+]
 
 SUMMER = "2026-07-01 14:30:00 EDT"
 WINTER = "2026-01-15 13:30:00 EST"

@@ -36,6 +36,7 @@ from unittest.mock import patch
 
 import pytest
 from conftest import TMUX_REQUIRED_REMEDY, tmux_runnable
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from legacy_run_state import legacy_run_state_helpers  # noqa: F401  (autouse fixture)
 from process_ownership import watch_tmux_directory
 from process_wait import process_wait_seconds
@@ -89,6 +90,7 @@ def _clean_bin(tmp_path: Path, name: str = "cleanbin") -> Path:
 _TMUX_RUNNABLE, _TMUX_SKIP_REASON = tmux_runnable()
 
 pytestmark = [
+    pytest.mark.usefixtures("refuse_the_hosts_naming_registry"),
     pytest.mark.real_tmux,
     # This drives a REAL tmux server + libtmux against it, not just a `tmux -V`
     # presence check. An earlier attempt to run it under the new MSYS2 CI lane

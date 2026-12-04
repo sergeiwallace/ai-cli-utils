@@ -57,6 +57,7 @@ EXPECTED_JOBS = {
         "plan": "ubuntu-latest",
         "test-linux-shard": "ubuntu-latest",
         "test": "ubuntu-latest",
+        "mergify-test-engine-upload": "ubuntu-latest",
     },
     "ci-windows.yml": {
         "plan": "ubuntu-latest",
@@ -615,7 +616,7 @@ def test_given_a_ci_workflow_when_read_then_it_triggers_on_the_same_events(workf
 SUMMARIES = [
     ("ci.yml", "test", "test-linux-shard", "linux", 1),
     ("ci-windows.yml", "test-windows", "test-windows-shard", "windows", 12),
-    ("ci-macos.yml", "test-macos", "test-macos-shard", "macos", 3),
+    ("ci-macos.yml", "test-macos", "test-macos-shard", "macos", 2),
 ]
 
 
@@ -888,11 +889,18 @@ HOSTED_PARITY = {
         "uses": [
             "actions/checkout",
             "astral-sh/setup-uv",
+            "actions/cache",
             "actions/download-artifact",
             "actions/upload-artifact",
             "codecov/codecov-action",
         ],
-        "run": ["sudo apt-get install -y tmux", "dolt-linux-amd64.tar.gz", "uv run pytest --cov=ai_cli"],
+        "run": [
+            "sudo apt-get install -y tmux",
+            "dolt-linux-amd64.tar.gz",
+            "bash-3.2.57.tar.gz",
+            "AI_CLI_TEST_BASH32=",
+            "uv run pytest --cov=ai_cli",
+        ],
     },
     ("ci-windows.yml", "test-windows-shard"): {
         "uses": [

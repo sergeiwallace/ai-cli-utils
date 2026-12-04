@@ -15,10 +15,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli.config import ProjectPrefixError, resolve_project_prefix_by_name
 from ai_cli.main import _resolve_remote_project, cli
 from ai_cli.transport import REMOTE_LAUNCH_REFUSED_EXIT
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 _BARE_CONFIG = {"session": {"use_tmux": False}}
 #: Every key ``detect_machine_profile`` returns, including which tier supplied the host_id --

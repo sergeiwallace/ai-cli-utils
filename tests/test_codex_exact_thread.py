@@ -107,7 +107,7 @@ def dispatch(collision, *, first_run, prompted, shell_name="bash", launches=1):
         f"_ai_state_dir={shlex.quote(str(state))}\nprompt_file={shlex.quote(str(prompt))}\n"
         'run_agent() { "$@"; agent_exit_code=$?; return 0; }\n'
         "_ai_emit() { printf '%s\\n' \"$*\" >&2; }\n"
-        "sleep() { :; }\ntmux() { :; }\n"
+        "sleep() { :; }\ntmux() { :; }\nai() { :; }\n"
         + helpers
         + "\nfirst_run=false\n".join([body] * launches)
         + f'\nprintf \'%s:%s\' "${{AI_CLI_CODEX_SLOT_RECORD-unset}}" "${{AI_CLI_CODEX_LAUNCH_TOKEN-unset}}" > {shlex.quote(str(state / "parent-env"))}\n'
@@ -538,6 +538,8 @@ def test_given_new_slot_when_dispatched_then_one_stable_hook_and_child_identity_
         "codex",
         "-c",
         'hooks.SessionStart=[{hooks=[{type="command",command="ai internal codex-session-confirm"}]}]',
+        "-c",
+        "check_for_update_on_startup=false",
     ]
     env = json.loads((state / "environment.json").read_text())
     assert env["AI_CLI_CODEX_SLOT_RECORD"] == str(record.resolve())

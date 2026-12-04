@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 import test_session_migrate
 import test_session_migrate_on_launch
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from process_ownership import bounded_supervisor, owned_sleeper, watch_session
 from test_restart_transcript_resolution import LATEST_ID, _record_exit
 from test_session_migrate import NEW, OLD
@@ -36,6 +37,7 @@ migrated = test_session_migrate_on_launch.migrated
 SESSION = f"c-{NEW}"
 
 pytestmark = [
+    pytest.mark.usefixtures("refuse_the_hosts_naming_registry"),
     pytest.mark.skipif(sys.platform == "win32", reason="POSIX supervisor fixture"),
     # Allows the fixture executable named tmux; no tmux server is used.
     pytest.mark.real_tmux,
@@ -115,6 +117,15 @@ elif args[:1] == ['show-environment'] and started.exists():
 if args[:2] == ['internal', 'get-version']: print('unknown')
 elif args[:2] == ['internal', 'acquire-generation-lease']: sys.exit(1)
 elif args[:2] == ['internal', 'resolve-background-target']: sys.exit(0)
+elif args[:2] == ['internal', 'resolve-continue-target'] and (root / 'live-polls').is_file():
+    polls = root / 'live-polls'
+    left = int(polls.read_text(encoding='utf-8'))
+    with (root / 'resolve-calls').open('a', encoding='utf-8') as out: out.write('x')
+    if left > 0:
+        polls.write_text(str(left - 1), encoding='utf-8')
+        print('its Claude Code session is still running', file=sys.stderr)
+        sys.exit(2)
+    print((root / 'live-transcript').read_text(encoding='utf-8'))
 elif args[:2] == ['internal', 'finish-migrations'] or (
     args[:2] == ['internal', 'resolve-continue-target'] and (root / 'resolve-transcript').is_file()
 ) or (
@@ -169,6 +180,13 @@ while True:
         (sessions / "9001.json").write_text(json.dumps({"sessionId": LATEST_ID, "kind": "bg"}), encoding="utf-8")
         if restart_case == "recorded":
             _record_exit(new_wt, latest, stamped=latest, title=NEW)
+    if restart_case == "live-at-launch":
+        project = main._cc_project_dir(new_wt)
+        project.mkdir(parents=True, exist_ok=True)
+        latest = project / f"{LATEST_ID}.jsonl"
+        latest.write_text(json.dumps({"customTitle": NEW, "type": "custom-title"}) + "\n", encoding="utf-8")
+        (root / "live-transcript").write_text(str(latest), encoding="utf-8")
+        (root / "live-polls").write_text("2", encoding="utf-8")
     session_run_state.register(
         SESSION,
         recipe={
@@ -279,3 +297,21 @@ def test_given_a_transcript_conflict_when_the_supervisor_restarts_then_stops_bef
     assert len(_records(root / "launches")) == 1
     output = log.read_text(encoding="utf-8") + (root / "launch.log").read_text(encoding="utf-8")
     assert LATEST_ID in output and "disagrees with" in output
+
+
+@pytest.mark.parametrize("wrapper", ["live-at-launch"], indirect=True)
+def test_given_the_names_transcript_is_still_running_when_the_wrapper_launches_then_it_waits_and_resumes_it(wrapper):
+    """A killed child body leaves its agent running; the next launch must not start a second one.
+
+    Measured on a Windows host: the wrapper's resolver answered "still running" (2) for the
+    orphaned agent, the wrapper started a fresh `claude --name` anyway, and the pane held two
+    agents under one name. Here the resolver says "still running" twice, then names the
+    transcript once the old agent is gone.
+    """
+    root, process, log = wrapper
+    launches = _wait_for(lambda: _records(root / "launches"), process, log)
+
+    argv = launches[0]["argv"]
+    assert "--resume" in argv, log.read_text(encoding="utf-8")
+    assert argv[argv.index("--resume") + 1 :][:3] == [LATEST_ID, "--name", NEW]
+    assert len((root / "resolve-calls").read_text(encoding="utf-8")) >= 3

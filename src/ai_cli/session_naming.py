@@ -657,6 +657,17 @@ def _refuse_diagnostic(label: str, title: str) -> None:
         )
 
 
+def known_host_aliases() -> frozenset[str]:
+    """Every registered host alias across configured alias sources."""
+    found: set[str] = set()
+    for source in alias_sources():
+        with contextlib.suppress(HostAliasError):
+            aliases = (_read_registry(source) or {}).get("aliases", {})
+            if isinstance(aliases, dict):
+                found.update(str(alias).lower() for alias in aliases.values() if isinstance(alias, str) and alias)
+    return frozenset(found)
+
+
 def split_host_qualified(value: str) -> tuple[str | None, str]:
     """Split a host-qualified inventory name, resolving host ids or unique registered aliases."""
     if "--" not in value:

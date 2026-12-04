@@ -20,7 +20,7 @@ import shlex
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, MutableMapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -81,6 +81,30 @@ DAEMON_IDENTITY_ENV = (
     "CLAUDE_CODE_MESSAGING_SOCKET",
     "CLAUDE_CODE_MESSAGING_TOKEN",
 )
+PARENT_AGENT_IDENTITY_ENV = (
+    "CLAUDECODE",
+    "CLAUDE_PID",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_SESSION_NAME",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_TMUX_SESSION",
+    "AI_HARNESS_SESSION_ID",
+    "BEADS_ACTOR",
+    "BD_ACTOR",
+)
+
+
+def drop_parent_agent_identity(environ: MutableMapping[str, str]) -> None:
+    """Remove the launching agent's session identity before a launch starts anything."""
+    for key in PARENT_AGENT_IDENTITY_ENV:
+        environ.pop(key, None)
+
+
 DEFAULT_HOLD_TIMEOUT_SECONDS = 300.0
 DEFAULT_HOLD_MAX_ATTEMPTS = 12
 DEFAULT_EXIT_COPY_WINDOW_SECONDS = 30.0

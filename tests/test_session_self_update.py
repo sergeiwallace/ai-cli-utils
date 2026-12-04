@@ -17,10 +17,13 @@ import shlex
 from pathlib import Path
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from session_state_isolation import require_isolated_session_state
 
 from ai_cli.main import _write_launch_script_if_changed, _write_stable_session_script
 from ai_cli.session_script import get_engine_script
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 
 @pytest.fixture(autouse=True)
@@ -34,18 +37,25 @@ def _script(engine="c", **kw):
     return get_engine_script(engine, "job-1", "c-job-1", "c-job-", "job", **kw)
 
 
-def test_task_list_namespace_pin_is_guarded_to_claude_engine():
-    """The CLAUDE_CODE_TASK_LIST_ID export is runtime-guarded to CC (`engine == c`)
-    so it pins the task namespace for Claude sessions but never for Gemini ones.
-    The literal is present in both templates; the guard is what makes it CC-only."""
-    guarded = '[[ "$engine" == "c" ]] && export CLAUDE_CODE_TASK_LIST_ID="$ai_name"'
+def test_task_list_namespace_pin_is_guarded_to_claude_code_and_codex_engines():
+    """The CLAUDE_CODE_TASK_LIST_ID export is runtime-guarded to Claude Code and Codex
+    (`engine == c`, `engine == cx`), so it pins the task namespace for those sessions but
+    never for Antigravity ones. The literals are present in every template; the guards are
+    what keep them off the other engines."""
+    guards = (
+        '[[ "$engine" == "c" ]] && export CLAUDE_CODE_TASK_LIST_ID="$ai_name"',
+        'if [[ "$engine" == "cx" ]]; then export CLAUDE_CODE_TASK_LIST_ID="$ai_name"; fi',
+    )
     cc = _script("c")
     gg = get_engine_script("g", "job-1", "g-job-1", "g-job-", "job", worktree_dir="/tmp/wt")
-    assert guarded in cc and f"engine={shlex.quote('c')}" in cc
-    # Same guarded line in the Gemini template, but engine="g" makes it a no-op at runtime.
-    assert guarded in gg and f"engine={shlex.quote('g')}" in gg
-    # The export must never appear unguarded (which would set it for Gemini too).
-    assert "export CLAUDE_CODE_TASK_LIST_ID" not in gg.replace(guarded, "")
+    assert all(guard in cc for guard in guards) and f"engine={shlex.quote('c')}" in cc
+    # The same guarded lines in the g template, but engine="g" makes each a no-op at runtime.
+    assert all(guard in gg for guard in guards) and f"engine={shlex.quote('g')}" in gg
+    unguarded = gg
+    for guard in guards:
+        unguarded = unguarded.replace(guard, "")
+    # The export must never appear unguarded (which would set it for every engine).
+    assert "export CLAUDE_CODE_TASK_LIST_ID" not in unguarded
 
 
 def test_template_bakes_update_commit_for_monotonic_self_update():

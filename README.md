@@ -175,6 +175,7 @@ session is already running, `ai c NAME` attaches to it, so `ai attach` is not ne
 | `ai c NAME -r` | Resume NAME's existing session, running or stopped (NAME is its title, first name or index); refuses, creating nothing, when no session holds NAME |
 | `ai c NAME -R -r` | The same on the default remote machine; -m ALIAS picks another configured machine |
 | `ai c -t NAME` | Start a throwaway probe session: it holds no first name, its worktree lives outside the repo, it is never a session home and it is never relaunched at boot |
+| `ai c NAME -P` | Start NAME even though a recorded migration to it is partial (-P/--allow-partial-migration); the parts left go into the launch log. To finish the migration instead, run the `ai migrate-session OLD NEW --finish` command the refusal prints |
 | `ai cos -r` | Resume this machine's chief-of-staff session |
 | `ai sessions` | List running sessions within the machine profile's visibility limit. Use `ai sessions list -a` to include other session states |
 <!-- start-resume-attach:end -->
@@ -253,6 +254,7 @@ after changing a command's help, never edit it by hand.
 | [`ai register`](docs/reference/cli.md#ai-register) | Register a repository root and its task prefix |
 | [`ai release-name`](docs/reference/cli.md#ai-release-name) | Session names: release one name once its worktree and transcript are both gone |
 | [`ai remove-name`](docs/reference/cli.md#ai-remove-name) | Session names: remove a name that was added by hand |
+| [`ai resolve-name`](docs/reference/cli.md#ai-resolve-name) | Session names: print the current title of a session title, following every recorded rename |
 | [`ai retire-session`](docs/reference/cli.md#ai-retire-session) | Retire a dead session's worktree (its home slot `.worktrees/NAME`, or a probe's): anchor its branch tips, then remove the checkout and its registry entry. |
 | [`ai seed-name-verdicts`](docs/reference/cli.md#ai-seed-name-verdicts) | Session names: apply the owner's approvals from a seed file, after checking it part by part against the owner-approved oracle the cutover record pins |
 | [`ai session-reaper`](docs/reference/cli.md#ai-session-reaper) | Independently managed stale-session reaper |
@@ -315,6 +317,7 @@ ai cx <name>           # Start/resume Codex session
 ai c <title> -r        # Resume an existing session by name; refuses, creating nothing, if none exists
 ai c -t [NAME]         # Throwaway probe or test session: no name, no canonical worktree, no boot relaunch
 ai c -b/--bare         # Run bare (no tmux wrapper)
+ai c -A/--split        # Start detached and attach in an iTerm2 split of this pane, keeping focus (macOS)
 ai c -o/--once         # Run once (no auto-resume loop)
 ai c -n/--notify       # Fire system notifications on task completion
 ai c -s/--sandbox      # Explicitly enable sandboxing
@@ -331,9 +334,11 @@ Bare launches (`-b/--bare`) keep returning the engine's exit status.
 Run from a terminal that is already inside tmux, a tmux launch switches that terminal's
 tmux client to the new session instead of nesting a second client, and when the session
 ends the client goes back to the session it came from, at the shell that ran `ai c`.
-Where the switch cannot work (no client shows the pane, or the server `TMUX` names does
-not know it), the launch refuses before it reserves a name or touches a worktree; launch
-from a terminal outside tmux, or use `-b/--bare` to run the agent in the current pane.
+Only a client attached to the pane's own session is switched: launched from a pane no
+client shows, the new session runs detached, no other terminal moves, and the launch
+returns 0 after printing how to attach. Where the server `TMUX` names does not know the
+pane, the launch refuses before it reserves a name or touches a worktree; launch from a
+terminal outside tmux, or use `-b/--bare` to run the agent in the current pane.
 
 However a tmux session ends, the terminal returns to the shell that ran `ai c` and the
 terminal pane stays open; no shell is left inside tmux.
@@ -368,6 +373,9 @@ separate from an in-flight launch and its process identity. Quitting before the 
 prompt no longer strands a slot: after the old writer exits, relaunch logs the abandoned
 launch and resumes confirmed history, or starts fresh if none was confirmed. A live
 writer collision or unreadable writer identity refuses. Old record schemas also refuse.
+A slot with no record resumes the thread that already carries the session's name in
+Codex's own index (named by `/rename`), when that thread's rollout is in the slot's
+directory. A launch that resumes no named thread is named once by typing `/rename <name>`.
 
 A null hook transcript path leaves the thread live-only. It becomes resumable only
 through a later event for that exact thread with a path, or an exact thread-ID rollout
@@ -756,6 +764,7 @@ ai c 3              # an index slot, exactly as before
 | Flag | Effect for this launch |
 |---|---|
 | `-N/--name NAME` | Use this first name. It is never passed to the engine. |
+| `-a/--allow-name` | With `-N`: add the name to the database without asking, keeping a dictionary word in `keep_names`. |
 | `-w/--with-name` | With a label, keep a first name after it. |
 | `-u/--no-name` | With a label, drop the first name: `myrepo-box-review`. |
 | `-S/--session-names` | Use a first name, whatever the config says. |
@@ -771,12 +780,22 @@ or rejected for one repository, host or session only. The picker hands out only 
 names that no verdict rejects for the launch, and refuses when the status data cannot be
 read. A name you choose needs no approval, but a rejected one needs a session approval,
 and a scoped rejection always refuses it. If it is not in the database yet, `ai` asks
-`cleo is not in the name database. Add it? [y/n]`. Answering `n`, or choosing a name
-that is refused, leads to `Name to use instead, or "auto" to pick one:`, which takes
-another name (added without a second question) or `auto`. A value outside the limits
-is refused with the limits printed, and the question repeats until a valid answer,
-end of input or Ctrl-C (exit 130, nothing created). Without a terminal there is no
-one to ask, so a refused or unknown name exits 2; `ai add-name NAME` adds one first.
+`cleo is not in the name database. Add it? [y/n, or type another name]`. The generated
+list leaves out every lower-case word in a pinned spell-checker dictionary, so a real
+first name that is also a word (dale, dirk) is left out too; choosing one asks
+`dale is also an English word. Use it as a name anyway? [y/n, or type another name]`,
+and `y` adds it to the name database and to `keep_names` in the published naming
+policy in the same registry commit as the reservation, so it is a name for every host
+from then on, and a later `ai sync-names` keeps it. At either question, typing another
+name checks that name instead. Answering `n`, or choosing a name that is refused, leads
+to `Name to use instead, or "auto" to pick one:`, which takes another name (added
+without a second question) or `auto`. A value outside the limits is refused with the
+limits printed, and the question repeats until a valid answer, end of input or Ctrl-C
+(exit 130, nothing created). Without a terminal there is no one to ask, so a refused or
+unknown name exits 2: `ai c -N NAME --allow-name` answers yes to either question
+without asking, and `ai add-name NAME` (with `--allow-word` for a dictionary word) adds
+one first. A name held by another session, one edit from a held name, a repo or host
+alias, or outside the limits is refused whatever the flags.
 
 Settings live in `[session_names]` in `config.toml`. A new config file ships every
 key there commented out, so the shared registry's `[hosts.<host id>]` and
@@ -789,10 +808,12 @@ them on one machine:
 # name_with_label = "keep"  # or "drop"; AI_CLI_SESSION_NAME_WITH_LABEL overrides it
 # min_name_length = 3       # used only where no shared name registry exists
 # max_name_length = 4       # used only where no shared name registry exists
-# registry_fetch_timeout_seconds = 60  # one fetch of a shared registry
 # registry_push_timeout_seconds = 60   # one push to a shared registry
 # registry_clone_timeout_seconds = 60  # a host's first clone of a Dolt registry (300 on Windows)
 ```
+
+A fetch of a shared registry runs under the `[retry.registry_fetch]` policy instead
+(see [Retries](#retries)).
 
 An older release seeded these four keys active. The first `ai` command after an
 upgrade comments out each one that still holds its seeded value, says so on stderr,
@@ -1223,8 +1244,12 @@ ai sessions list --json
 ```
 
 For a source installation, replace the first command with
-`uv tool install --force .` from the updated package checkout. `ai update` is
-not required for this recovery. A package reinstall alone refreshes validated
+`uv pip install --python <tool python> .` from the updated package checkout,
+where `<tool python>` is the interpreter of the `ai` tool environment
+(`Scripts/python.exe` on Windows, `bin/python` elsewhere). It installs into the
+existing environment. On Windows, `uv tool install --force` deletes the
+environment's packages first and then fails while any `ai` process is running,
+leaving `ai` unable to start. `ai update` is not required for this recovery. A package reinstall alone refreshes validated
 sessions on their next existing heartbeat or acquisition call; the explicit
 enrolment commands also cover sessions without either call.
 
@@ -1422,8 +1447,12 @@ goes stale while a change is being tested.
 When a reinstall is needed, the launch runs it quietly and prints one line:
 
 ```
-ai-cli-utils 0.8.0.post20260814190112 installed (cache-bypassing reinstall)
+ai-cli-utils 0.8.0.post20260814190112 installed (cache-bypassing reinstall) in 41.3s: pull 2.1s, install 37.9s, post-install 1.3s
 ```
+
+The times name the slow step: the pull from origin, the `uv` install, or the work after
+it (refreshing live session scripts, deploying bundled config files). Only this
+package is reinstalled (`--reinstall-package`); its dependencies are left as they are.
 
 The version carries a `.post<timestamp>` suffix so uv cannot serve a cached build
 of an already-seen version; the file on disk is restored to its base version
@@ -1433,14 +1462,16 @@ launch retries rather than remembering a failed install as done.
 
 Three escape hatches:
 
-- `AI_CLI_SKIP_AUTO_UPDATE=1` — skip launch-time auto-update checks, client
+- `AI_CLI_SKIP_AUTO_UPDATE=1`: skip launch-time auto-update checks, client
   checkout syncing, and background `uv tool upgrade` (useful for isolated
   canaries, review checkouts, and tests).
-- `AI_CLI_UPDATE_VERBOSE=1` — show the whole transcript at launch instead of the
+- `AI_CLI_UPDATE_VERBOSE=1`: show the whole transcript at launch instead of the
   one-line summary.
-- `ai update --force` — reinstall on demand, bypassing uv's cache and
-  reinstalling dependencies. It never consults the fingerprint, so it is the way
-  to force a refresh when the installed build is suspect.
+- `ai update --force`: reinstall on demand with uv's `--reinstall`, bypassing its
+  cache and reinstalling every dependency too, which repairs a damaged one. It
+  never consults the fingerprint, so it is the way to force a refresh when the
+  installed build is suspect. Only the launch's own automatic update narrows the
+  reinstall to this package.
 
 ### Launch extensions
 
@@ -1640,6 +1671,119 @@ To add another machine, give it a short alias and select it for one launch with
 `ai c -R -m alias` (or `ai c --remote --remote-machine alias`). `-R` alone uses
 `[remote] default`. Existing flat `[remote]` configurations remain supported as
 one implicit default machine.
+
+### Retries
+
+A launch waits on things it does not control, such as a remote host or the optional
+wake sidecar's unit manager. Each such wait, one `[retry.<site>]` table below, runs under
+one retry policy from the `[retry]` table of `config.toml`, read on every call, so an
+edit applies to the next launch without restarting anything. Attempt *n* may take
+`min(timeout_seconds * growth^(n-1), max_timeout_seconds)` seconds; after a failed
+attempt the launch waits `min(delay_seconds * growth^(n-1), max_delay_seconds)`, less a
+random share of up to `jitter` of it. The whole wait, delays included, ends within
+`max_total_seconds`, which cuts each retry's timeout to what remains of it, so a hung
+optional step costs a launch no more than that total. The first attempt always gets its
+full timeout, so a total shorter than `timeout_seconds` stretches to it. A total too
+short for every attempt it allows, or one a single timeout fills, is reported when read,
+naming the site and the keys. The shipped sidecar policy holds a launch at most 12 s for
+the ensure and 12 s for the show lookup, 24 s together. Only a timeout or a lost connection
+is retried. A
+definite answer, such as a credential the registry's remote refuses, is reported once
+with its cause. When every attempt fails the launch says how many it made and why the
+last one failed, and continues where the step was optional.
+
+```toml
+[retry]                       # the default for every site
+attempts = 3
+timeout_seconds = 10
+growth = 2.0
+max_timeout_seconds = 60
+delay_seconds = 1
+max_delay_seconds = 10
+jitter = 0.5
+max_total_seconds = 300
+
+[retry.wake_sidecar]          # the wake-sidecar ensure and show lookup before a local launch
+attempts = 2
+timeout_seconds = 4
+growth = 1.5
+max_timeout_seconds = 6
+max_total_seconds = 12
+
+[retry.dolt_server]           # the optional Dolt supervisor's ensure, asked once
+attempts = 1
+timeout_seconds = 120
+max_timeout_seconds = 120
+
+[retry.remote_allocation]     # asking a remote host which session `-R` attaches to
+attempts = 2
+timeout_seconds = 60
+max_timeout_seconds = 120
+
+[retry.client_fetch]          # fetching this machine's own checkout before `-R`
+timeout_seconds = 20
+max_timeout_seconds = 60
+
+[retry.registry_fetch]        # every fetch of a shared name registry
+attempts = 2
+timeout_seconds = 60
+max_timeout_seconds = 120
+```
+
+A key your file leaves out takes the shipped value
+([src/ai_cli/data/retry.toml](src/ai_cli/data/retry.toml)). The template
+([docs/reference/config.toml](docs/reference/config.toml)) leaves `[retry]` out, so a new
+config file never pins today's default; this section is where the policy is documented. Your own `[retry]` values
+apply to every site, ahead of the shipped per-site tables; a `[retry.<site>]` table of
+yours overrides one site. An invalid value is reported, naming the key, and the shipped
+value is used.
+
+A credential helper can mark its own failure as worth retrying. A helper's exit status
+does not survive git's credential-helper protocol, and when a helper cannot answer, git
+prints the same "could not read Username" whether the login was refused or the helper
+merely could not reach its identity service. So a helper that failed for a passing reason
+prints one stderr line of this form, and a registry or client fetch then retries:
+
+```
+<helper-name>: transient: <cause>
+```
+
+`<helper-name>` is letters, digits, `_`, `.` or `-`. The line outranks git's follow-on "could
+not read Username" or "could not read Password", but never a refusal from the remote
+itself: "Authentication failed", an HTTP 401 or 403, or a rejected ssh key stops at once. A
+helper failure without the line is reported once as an authentication refusal.
+
+Some waits stay outside the policy, each for its own reason:
+
+- The launch-time `ai update --force --package-only` child has no timeout. It rewrites
+  the launcher's own environment, and uv is not atomic about it, so a timeout could leave
+  `ai` unable to start; a retry would repeat a whole pull and install. The launch shows a
+  "still checking" heartbeat, and the summary line times each step.
+- A launch waiting for a peer's update polls that peer's lock for up to 90 seconds. It is a
+  wait on another process, not a call that can be asked again.
+- A failed auto-update is retried on a later launch, 15 minutes after the first failure and
+  doubling to 6 hours. That schedule spans launches and is kept on disk, so each launch
+  reads the same wait.
+- Launch extensions carry their own `timeout` and `on_error` in `[extensions.run.<name>]`,
+  because they run commands of yours that may not be safe to repeat.
+- A push to a shared name registry and a host's first Dolt clone keep their single budgets,
+  `[session_names] registry_push_timeout_seconds` and `registry_clone_timeout_seconds`. A
+  timed-out push may have landed, and the publish loop already re-fetches and retries a
+  lost race; a timed-out clone leaves a partial database behind.
+- `ai names`' check that a remote Dolt ref exists makes one call on the first
+  `[retry.registry_fetch]` timeout. Its failure already has a defined outcome.
+- The `AI_HOST` refresh asks a login shell and then tmux, each under
+  `[relaunch] host_refresh_timeout_seconds`. When one probe times out the next answers, so
+  retrying the first would only delay the answer.
+- The session watcher's tmux window is created in one call, because a second call would
+  open a second watcher.
+- A boot relaunch waits up to `[session_relaunch] network_wait_seconds` for the session's
+  directory and the network probe to come up. It polls the host's own readiness until a
+  deadline rather than calling something that could answer differently when asked again;
+  when the deadline passes, the reason (no directory, or no network) is recorded as why
+  that session was not relaunched.
+- The relaunch hold, final-exit persistence and the ssh reconnect loop have their own
+  configured bounds in `[relaunch]`, `[session_relaunch.exit_persistence]` and `[remote]`.
 
 ### Output configuration
 

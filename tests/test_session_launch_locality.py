@@ -22,11 +22,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import direnv_exec
 from ai_cli.git_repair import pull_rebase_autostash
 from ai_cli.main import _do_session_launch, _exec_with_direnv
 from ai_cli.session import _resolve_is_remote
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 # --- _resolve_is_remote --------------------------------------------------------
 

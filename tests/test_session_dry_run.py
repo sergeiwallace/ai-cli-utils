@@ -19,8 +19,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from conftest import remote_allocation_reply, run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli.main import _do_session_launch, _session_options
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 
 def _declared_option_names():
@@ -204,20 +207,12 @@ def test_without_dry_run_the_remote_launch_still_reaches_the_network():
     """
     config = {"remote": {"host": "fw.example.com", "user": "dev", "port": 22, "identity_file": "", "transport": "ssh"}}
     with (
-        # The SSH transport refuses outright on Windows and exits 1 before it
-        # reaches the handoff patched below, so without this the control asserted a
-        # POSIX-only path: `pytest.raises(SystemExit)` was satisfied by the refusal and
-        # `mock_exec.called` was then False, failing the whole test-windows job.
-        # Forcing the branch is the repo's established pattern for a
-        # platform-dependent path (test_remote.py does the mirror image to reach
-        # the Windows refusal from POSIX), and it is the stronger fix here: the
-        # ordering this control exists to prove is not platform-specific, so it
-        # should be proven on every platform rather than skipped on one. Nothing
-        # between here and that handoff branches on the platform -- the local tmux
-        # preflight that does is already skipped for a remote launch.
-        # Turned `main` red on test-windows at a274bcb, and two sessions fixed it the same
-        # way concurrently -- which is how this line came to be applied twice.
+        # One platform for every host: the ordering this control proves is not
+        # platform-specific. Patching `sys.platform` also sends the stdlib
+        # `shutil.which` down its POSIX branch, which cannot find `ssh.exe` on a
+        # real Windows host, so the transport's missing-ssh check is answered here.
         patch("ai_cli.main.sys.platform", "linux"),
+        patch("ai_cli.main.shutil.which", return_value="/usr/bin/ssh"),
         patch(
             "ai_cli.main.subprocess.run",
             side_effect=lambda command, *_a, **_k: (

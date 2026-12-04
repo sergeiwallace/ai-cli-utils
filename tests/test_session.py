@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import psutil
 import pytest
 from conftest import _make_list_panes_output
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from process_ownership import OWNED_PROCESS_LIFETIME, reap, spawn_owned_sleeper
 
 import ai_cli.session as _session_module
@@ -24,6 +25,8 @@ from ai_cli.main import (
     resolve_session,
 )
 from ai_cli.session import _prefix_from_session_name, get_project_prefix, is_current_project_resolved
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 # --- build_session_name tests ---
 # Session name format: {c|g|p|cx}[-r]-{project}-{index}

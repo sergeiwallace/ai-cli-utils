@@ -63,8 +63,8 @@ sessions.add_command(enrol)
     "-c", "--cause", type=click.Choice(registry.EXIT_CAUSES), help="Why the session exited; required with exited"
 )
 @click.option("-e", "--evidence", default="{}", help="Exit evidence as a JSON object")
-@click.option("--generation", hidden=True)
-@click.option("--sequence", type=int, hidden=True)
+@click.option("--generation", hidden=True, help="Internal: the supervisor generation this state change belongs to")
+@click.option("--sequence", type=int, hidden=True, help="Internal: the state change's order within its generation")
 def mark(name, status, cause, evidence, generation, sequence):
     if status == "exited" and cause is None:
         raise click.UsageError("exited requires -c/--cause")
@@ -106,7 +106,7 @@ def exit_receipt(name, generation, timeout):
 @sessions.command("_begin", hidden=True)
 @click.argument("name")
 @click.option("--launch-metadata", hidden=True, help="Generated launcher metadata for registration recovery")
-@click.option("--supervisor-pid", type=int, hidden=True)
+@click.option("--supervisor-pid", type=int, hidden=True, help="Internal: the PID of the session's supervisor process")
 def begin(name, launch_metadata, supervisor_pid):
     # Acquisition precedes the generated shell's terminal reset. A previous
     # agent may have left extended keys enabled, encoding Ctrl+C as text. Use
@@ -154,6 +154,8 @@ def begin(name, launch_metadata, supervisor_pid):
             options = {key: meta.get(key, False) for key in ("sandbox", "is_remote", "notify")}
             if any(not isinstance(value, bool) for value in options.values()):
                 raise ValueError("invalid launch options")
+            if name.casefold().startswith(f"{engine}-r-"):
+                options["is_remote"] = True
             argv = ["ai", engine, name, "--project-prefix", prefix]
             project = meta.get("project_name", "")
             if project:
@@ -781,7 +783,10 @@ def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migr
             no_worktree=True,
             remote=False,
             project=recipe["project"],
-            is_remote=options.get("is_remote", False),
+            is_remote=(
+                bool(options.get("is_remote", False))
+                or recipe["session_name"].casefold().startswith(f"{recipe['engine']}-r-")
+            ),
             project_prefix_override=prefix,
             extra_args=recipe["extra_args"],
             config=state.config.load_config(),

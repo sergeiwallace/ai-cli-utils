@@ -45,6 +45,7 @@ import termios
 import threading
 import time
 import tty
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -198,11 +199,21 @@ def _relay(
         os.close(wake_w)
 
 
-def host(file: str, args: list[str], *, session: str, launch_log: str = "", diagnostic_path: str = "") -> int:
+def host(
+    file: str,
+    args: list[str],
+    *,
+    session: str,
+    launch_log: str = "",
+    diagnostic_path: str = "",
+    on_start: Callable[[int], None] | None = None,
+) -> int:
     """Run ``args`` on a launcher-owned pty and return its exit status.
 
     Raises ``FileNotFoundError`` before touching the terminal when *file* cannot be
-    run, so the caller can fall back exactly as it does for an ``execvp``.
+    run, so the caller can fall back exactly as it does for an ``execvp``. ``on_start``
+    gets the agent's pid once it is spawned; it is bookkeeping only, so its failure
+    never stops the session.
     """
     _out.flush_sinks()
     stdin_fd = sys.stdin.fileno()
@@ -232,6 +243,9 @@ def host(file: str, args: list[str], *, session: str, launch_log: str = "", diag
                 )
             finally:
                 os.close(slave)
+            if on_start is not None:
+                with contextlib.suppress(Exception):
+                    on_start(proc.pid)
             # The keeper write end means the reader never sees EOF between submitters.
             fifo_fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
             fds.append(fifo_fd)

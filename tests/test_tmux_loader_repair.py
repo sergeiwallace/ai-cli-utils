@@ -38,9 +38,12 @@ import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import tmux_binary, tmux_setup
 from ai_cli.native_deps import InstallResult, LoaderRepair
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 MISSING_LIB = "libevent_core-2.1.so.7"
 

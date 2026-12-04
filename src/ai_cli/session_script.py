@@ -142,6 +142,11 @@ POSIX_AGENT_RUN = """      if [[ -t 0 && -r /dev/tty ]]; then
         "$@" <&0 &
       fi
       active_agent_pid=$!
+    # BEGIN RUN STATE agent-identity
+      # Record the agent's own pid and start time on the session's registry row, so the
+      # session can be proved from the process table (`ai exit-session` from inside it).
+      (ai internal record-agent-identity "$tmux_session" "$active_agent_pid" "${AI_CLI_RUN_GENERATION:-}" >/dev/null 2>&1 || true) &
+    # END RUN STATE
     # BEGIN SHELL RETURN agent-wait
       # A trapped SIGINT interrupts wait even if the TUI kept running. Collect
       # its actual exit before resetting the terminal or replacing the body.
@@ -293,6 +298,27 @@ def _current_update_commit() -> str:
             return fh.read().strip()
     except Exception:
         return ""
+
+
+_CODEX_PUBLISHER_START = '        # The optional notification publisher (docs/designs/codex-notification-publisher.md).\n        # The monitor is this shell\'s child, so its finish still descends from this shell after\n        # the TUI exits; the trampoline calls begin and running and hands it what it attached.\n        # With no [codex.publisher] command neither calls anything and the launch is unchanged.\n        local _cx_publisher_launch="$$-$RANDOM$RANDOM" _cx_monitor_pid=""\n        ai internal codex-publisher monitor "$tmux_session" "$$" "$_cx_publisher_launch" </dev/null >/dev/null &\n        _cx_monitor_pid=$!\n        export AI_CLI_CODEX_PUBLISHER="$$:$_cx_publisher_launch"\n'
+_CODEX_PUBLISHER_END = '        unset AI_CLI_CODEX_PUBLISHER\n        # The monitor calls finish on TERM, bounded by the publisher timeout, then stops the engine.\n        kill -TERM "$_cx_monitor_pid" 2>/dev/null || true\n        while kill -0 "$_cx_monitor_pid" 2>/dev/null; do wait "$_cx_monitor_pid" 2>/dev/null; done\n'
+
+
+def _codex_publisher_configured() -> bool:
+    """Whether ``[codex.publisher] command`` is set now, read by the loader the monitor uses.
+
+    The publisher's lines go into a Codex session script only then, so with no command the
+    script is the one a launcher without the publisher writes. A script outlives a config
+    change: one built with a command still calls the monitor and the trampoline, which read
+    the config again at call time and do nothing once it is unset; one built without a
+    command never calls the publisher until the script is next generated.
+    docs/designs/codex-notification-publisher.md.
+    """
+    if sys.platform == "win32":
+        return False
+    from .codex_publisher import load_settings
+
+    return load_settings(report=True) is not None
 
 
 def get_engine_script(
@@ -483,6 +509,9 @@ def get_engine_script(
         }
     )
 
+    _codex_publisher_start, _codex_publisher_end = (
+        (_CODEX_PUBLISHER_START, _CODEX_PUBLISHER_END) if engine == "cx" and _codex_publisher_configured() else ("", "")
+    )
     _posix_child_run = f"""        # With job control disabled, Bash backgrounds a command with SIGINT and
         # SIGQUIT ignored and redirects stdin unless it is explicit. Reset the
         # dispositions in a short exec wrapper before the child shell starts,
@@ -890,6 +919,35 @@ def get_engine_script(
         done
         return "$_child_wait_status"
       }}
+    # BEGIN RUN STATE promotion-step-wait
+      _supervisor_run_promotion_step() {{
+        # Every command the promotion loop runs is started in the background and
+        # collected here with the `wait` builtin, never run in the foreground. bash 3.2
+        # (macOS /bin/bash) without job control defers a SIGINT that arrives during a
+        # foreground command until that command ends, and then drops it unless the
+        # command exited normally or died of SIGINT; a press landing after the command
+        # was reaped is dropped too. The INT trap never ran, the loop never saw the
+        # press, and it retried for its whole budget and reported a promotion failure.
+        # A SIGINT during `wait` always runs the trap, in every shell. The step reads
+        # the terminal from fd 9, the copy kept for the exec wrapper, because zsh gives
+        # a background command /dev/null on fd 0. A trap ends `wait` early, so this
+        # waits again while the step lives and then collects a status still owed, the
+        # same pattern as _supervisor_wait_for_child.
+        "$@" <&9 &
+        _promotion_step_pid=$!
+        while :; do
+          wait "$_promotion_step_pid"
+          _promotion_step_status=$?
+          if ! kill -0 "$_promotion_step_pid" 2>/dev/null; then
+            wait "$_promotion_step_pid" 2>/dev/null
+            _promotion_step_reaped_status=$?
+            (( _promotion_step_reaped_status != 127 )) && _promotion_step_status=$_promotion_step_reaped_status
+            break
+          fi
+        done
+        return "$_promotion_step_status"
+      }}
+    # END RUN STATE
       _supervisor_promote_child() {{
         # A terminal-backed child becomes its own process group in the exec
         # wrapper and then reports that group. Promote the group the child
@@ -940,14 +998,14 @@ def get_engine_script(
             _child_pgid=""
             {{ read -r _child_pgid < "$_supervisor_child_ready_path"; }} 2>/dev/null || true
             if [[ "$_child_pgid" =~ ^[0-9]+$ ]] \\
-              && python3 -c '{PROMOTE_CHILD_SNIPPET}' "$_child_pgid" 2>/dev/null; then
+              && _supervisor_run_promotion_step python3 -c '{PROMOTE_CHILD_SNIPPET}' "$_child_pgid" 2>/dev/null; then
               rm -f "$_supervisor_child_ready_path"
               return 0
             fi
           elif ! kill -0 "$_child_pid" 2>/dev/null; then
             return 1
           fi
-          sleep 0.01
+          _supervisor_run_promotion_step sleep 0.01
           _promotion_attempt=$((_promotion_attempt + 1))
     # BEGIN RUN STATE promotion-deadline-check
           # A press counted during the attempt that used up the budget is still a press.
@@ -1289,7 +1347,7 @@ def get_engine_script(
         printf {_terminal_reset}
       fi
       stty sane 2>/dev/null || true
-      python3 -c 'import termios; termios.tcflush(0, termios.TCIFLUSH)' 2>/dev/null || true
+      {shlex.quote(sys.executable)} -c 'from ai_cli.transport import flush_terminal_input; flush_terminal_input()' 2>/dev/null || true
     }}
     run_agent() {{
       agent_attempted=true
@@ -1365,18 +1423,18 @@ def get_engine_script(
       # forked without it, and it is exported again once the agent has exited (below).
       unset {LAUNCH_LOG_ENV}
     # END LAUNCH LOG
-    # BEGIN RUN STATE agent-start-clock
-      # The quick-exit and healthy-run checks measure the agent's own run time. The setup
-      # above (direnv, plugin refresh) can take seconds on a loaded host, so start the
-      # clock here rather than where the loop began.
-      start_ts=$(date +%s)
-    # END RUN STATE
       # Non-interactive shells redirect a background job's stdin from /dev/null.
       # Bash honors <&0, but zsh performs that redirect after the fd duplication;
       # reopening the controlling terminal works for both while preserving the
       # background PID used for signal forwarding. Prefer the resolved device:
       # macOS kqueue cannot poll an fd opened through the /dev/tty alias.
       _reset_agent_terminal
+    # BEGIN RUN STATE agent-start-clock
+      # The quick-exit and healthy-run checks measure the agent's own run time. The setup
+      # above (direnv, plugin refresh, the terminal reset's Python start) can take seconds
+      # on a loaded host, so start the clock just before the agent forks.
+      start_ts=$(date +%s)
+    # END RUN STATE
 {_agent_run}      active_agent_pid=""
     # BEGIN LAUNCH LOG agent-exit
       # The agent is gone: this body's own `ai internal` calls after it (the version check,
@@ -1568,9 +1626,9 @@ def get_engine_script(
     # _it2: wraps OSC sequences in DCS passthrough when inside tmux.
     _it2() {{
       if [[ -n "$TMUX" ]]; then
-        printf '\\033Ptmux;\\033%b\\033\\\\' "$1"
+        printf '\\033Ptmux;\\033%b\\033\\\\' "$1" || true
       else
-        printf '%b' "$1"
+        printf '%b' "$1" || true
       fi
     }}
 
@@ -1583,9 +1641,20 @@ def get_engine_script(
     # `set-iterm2-name` renamed nothing: on the remote end of `ai c -R` there is
     # no iTerm2 to script, and the escape sequence is the only way the session's
     # own name reaches the pane over ssh.
+    _is_iterm2_terminal() {{
+      [[ -n "${{WT_SESSION:-}}" ]] && return 1
+      if [[ "${{TERM_PROGRAM:-}}" == "iTerm.app" ]]; then
+        return 0
+      fi
+      if [[ -n "${{TERM_PROGRAM:-}}" && "$TERM_PROGRAM" != "tmux" && "$TERM_PROGRAM" != "screen" ]]; then
+        return 1
+      fi
+      [[ "${{LC_TERMINAL:-}}" == "iTerm2" ]]
+    }}
+
     _iterm2_rename() {{
       local dname="$1"
-      if [[ $(tmux list-clients -t "$tmux_session" 2>/dev/null | wc -l) -gt 0 ]]; then
+      if [[ "$(uname -s 2>/dev/null)" == Darwin ]] && [[ $(tmux list-clients -t "$tmux_session" 2>/dev/null | wc -l) -gt 0 ]]; then
         ( ai internal set-iterm2-name "$tmux_session" "$dname" 2>/dev/null || _it2 "\\033]1;$dname\\007" ) &
       else
         _it2 "\\033]1;$dname\\007"
@@ -1593,7 +1662,7 @@ def get_engine_script(
     }}
 
     _iterm2_fleet_setup() {{
-      [[ "$LC_TERMINAL" != "iTerm2" && "$TERM_PROGRAM" != "iTerm.app" ]] && return 0
+      _is_iterm2_terminal || return 0
       local sname="$1"
       # Profile name is deterministic — matches the Dynamic Profile generated by Python
       local _profile="ai-cli:$ai_name"
@@ -1604,7 +1673,7 @@ def get_engine_script(
 
     # iTerm2 status updates: re-emit pane title with optional status symbol.
     _iterm2_status() {{
-      [[ "$LC_TERMINAL" != "iTerm2" && "$TERM_PROGRAM" != "iTerm.app" ]] && return 0
+      _is_iterm2_terminal || return 0
       local _st="$1" stype="$2" sname="$3"
       local type_sym="" sym=""
       [[ "$_iterm2_show_type_sym" == "1" ]] && {{
@@ -1655,6 +1724,12 @@ def get_engine_script(
     # CC creates ~/.claude/tasks/$ai_name/ as a permanent, human-readable namespace.
     # (anthropics/claude-code#20664 — CLAUDE_CODE_TASK_LIST_ID env var override)
     [[ "$engine" == "c" ]] && export CLAUDE_CODE_TASK_LIST_ID="$ai_name"
+    # BEGIN RUN STATE agent-identity-env
+    # Every agent sees its canonical session name, and a Codex session also gets the
+    # task-list id per-session tools read, so it resolves as a Claude Code session does.
+    export AI_SESSION_NAME="$ai_name"
+    if [[ "$engine" == "cx" ]]; then export CLAUDE_CODE_TASK_LIST_ID="$ai_name"; fi
+    # END RUN STATE
 
     # Only the persistent supervisor owns final cleanup.  A child may be replaced
     # many times, so its EXIT trap can stop only its per-child monitor.
@@ -1855,7 +1930,7 @@ with open(path, 'w') as f:
         _bg_prompted=""
         _bg_conversation=""
         if [[ -n "$_cc_restart" && -n "$matched_file" ]]; then
-          _bg_conversation="--session-id=${{matched_file##*/}}"
+          _bg_conversation="--session-id=${{matched_file##*[/\\\\]}}"
           _bg_conversation="${{_bg_conversation%.jsonl}}"
         fi
         if [[ -n "$matched_file" && ( $resolve_status -eq 0 || -n "$_cc_restart" ) ]]; then _bg_resume="--resume-follows"; fi
@@ -1895,6 +1970,14 @@ with open(path, 'w') as f:
         if [[ -n "$_cc_restart" && $resolve_status -eq 2 && -z "$bg_target" && $_bg_gave_up == false ]]; then
           _ai_persist_exit unknown '{{"reason":"restart transcript is still running"}}'
           exit 77
+        fi
+        if [[ $resolve_status -eq 2 && -z "$bg_target" && $_bg_gave_up == false ]]; then
+          _ai_emit warning session "Launch held: $ai_name's Claude Code session is still running, so a second copy is not started beside it. Waiting for it to exit (run 'claude agents' to find it)."
+          while [[ $resolve_status -eq 2 ]]; do
+            sleep 5
+            _resolve_cc_transcript 2>/dev/null
+          done
+          if [[ $resolve_status -eq 74 ]]; then _resolve_cc_transcript; fi
         fi
       fi
     # END BACKGROUND ATTACH
@@ -1941,6 +2024,11 @@ with open(path, 'w') as f:
     # END PROJECT ENV
 
     # BEGIN CODEX THREAD
+      # Codex resumes the thread its slot record confirmed, else the thread that carries
+      # this session's name (ai_cli.codex_session). A launch with no named thread is named
+      # once: `/rename $ai_name` is typed after Codex starts, and a waiting resume prompt is
+      # handed to the namer so it lands after the name; otherwise the prompt rides on the
+      # launch. docs/designs/codex-session-naming.md.
       _run_codex() {{
         if ! ${{agent_direnv_initialized:-false}}; then
           agent_direnv_initialized=true
@@ -1954,7 +2042,19 @@ with open(path, 'w') as f:
             fi
           fi
         fi
-        run_agent {shlex.quote(sys.executable)} -m ai_cli.codex_session launch "$_ai_state_dir/sessions/$tmux_session.codex.json" "$PWD" "$tmux_session" "$first_run" {"paired-host-tmux" if is_remote else "local-tmux"}
+        # Record this pane for the thread, so a tool inside Codex finds its own pane even
+        # when the app-server it runs under inherited a pane that has since closed.
+        (ai internal bind-codex-pane "${{TMUX_PANE:-}}" "$ai_name" >/dev/null 2>&1 || true) &
+        if [[ $# -gt 0 ]]; then printf '%s' "$1" > "$prompt_file.codex"; fi
+        if [[ -z "$(ai internal resolve-codex-session "$ai_name" 2>/dev/null)" ]]; then
+          local _cx_namer=(ai internal name-codex-session "$tmux_session" "$ai_name")
+          if [[ $# -gt 0 ]]; then _cx_namer+=(--prompt-file "$prompt_file.codex"); fi
+          ({LAUNCH_LOG_ENV}="$_ai_launch_log" "${{_cx_namer[@]}}" >/dev/null 2>&1 || true) &
+        elif [[ $# -gt 0 ]]; then
+          export AI_CLI_CODEX_PROMPT_FILE="$prompt_file.codex"
+        fi
+{_codex_publisher_start}        run_agent {shlex.quote(sys.executable)} -m ai_cli.codex_session launch "$_ai_state_dir/sessions/$tmux_session.codex.json" "$PWD" "$tmux_session" "$first_run" {"paired-host-tmux" if is_remote else "local-tmux"}
+{_codex_publisher_end}        if [[ -n "${{AI_CLI_CODEX_PROMPT_FILE:-}}" ]]; then rm -f "$AI_CLI_CODEX_PROMPT_FILE"; unset AI_CLI_CODEX_PROMPT_FILE; fi
         if [[ "${{agent_exit_code:-0}}" == 76 ]]; then exit 76; fi
       }}
     # END CODEX THREAD
@@ -1995,7 +2095,7 @@ with open(path, 'w') as f:
       # Every resume path below takes $matched_file. Restore the session's transcripts
       # (its sub-agents' included) first; a failed restore stops before claude starts.
       if [[ "$engine" == "c" && -z "$bg_target" && $resolve_status -eq 0 && -n "$matched_file" ]]; then
-        _restore_id="${{matched_file##*/}}"
+        _restore_id="${{matched_file##*[/\\\\]}}"
         if ! ai internal restore-transcript "${{_restore_id%.jsonl}}"; then
           _ai_emit error resume "Resume of $ai_name stopped: the transcript restore failed (output above). Fix it, then run 'ai c $ai_name'."
           _ai_persist_exit unknown '{{"reason":"transcript restore failed"}}'
@@ -2015,7 +2115,7 @@ with open(path, 'w') as f:
         rm -f "$prompt_file"
         if [[ "$engine" == "c" ]]; then
           if [[ $resolve_status -eq 0 && -n "$matched_file" ]]; then
-            session_id="${{matched_file##*/}}"
+            session_id="${{matched_file##*[/\\\\]}}"
             session_id="${{session_id%.jsonl}}"
             run_agent claude $claude_perms_flag --resume "$session_id" --name "$ai_name" "$resume_msg"
           else
@@ -2025,12 +2125,26 @@ with open(path, 'w') as f:
           _run_agy --prompt-interactive "$resume_msg"
         elif [[ "$engine" == "p" ]]; then
           (sleep 4; tmux send-keys -t "$tmux_session" "$resume_msg" C-m) &
+    # BEGIN RUN STATE pi-continue
+          # Pi's --continue is scoped to the worktree and starts fresh when it holds no
+          # session, so every launch continues; a relaunch is a new tmux session.
+          if true; then run_agent pi --continue --provider {shlex.quote(pi_provider)} --name "$ai_name"; else
+    # END RUN STATE
           if $first_run; then run_agent pi --provider {shlex.quote(pi_provider)} --name "$ai_name"
           else run_agent pi --continue --provider {shlex.quote(pi_provider)} --name "$ai_name"
           fi
+    # BEGIN RUN STATE pi-continue-end
+          fi
+    # END RUN STATE
         else
+    # BEGIN CODEX THREAD prompted
+          if [[ "$engine" == "cx" ]]; then _run_codex "$resume_msg"; else
+    # END CODEX THREAD
           (sleep 4; tmux send-keys -t "$tmux_session" "$resume_msg" C-m) &
           _run_codex
+    # BEGIN CODEX THREAD prompted-end
+          fi
+    # END CODEX THREAD
         fi
       else
         if [[ "$engine" == "c" ]]; then
@@ -2040,7 +2154,7 @@ with open(path, 'w') as f:
           if [[ -n "$bg_target" ]]; then
             run_agent claude attach "$bg_target"
           elif [[ $resolve_status -eq 0 && -n "$matched_file" ]]; then
-            session_id="${{matched_file##*/}}"
+            session_id="${{matched_file##*[/\\\\]}}"
             session_id="${{session_id%.jsonl}}"
             run_agent claude $claude_perms_flag --resume "$session_id" --name "$ai_name"
           else
@@ -2049,9 +2163,15 @@ with open(path, 'w') as f:
         elif [[ "$engine" == "g" ]]; then
           _run_agy
         elif [[ "$engine" == "p" ]]; then
+    # BEGIN RUN STATE pi-continue
+          if true; then run_agent pi --continue --provider {shlex.quote(pi_provider)} --name "$ai_name"; else
+    # END RUN STATE
           if $first_run; then run_agent pi --provider {shlex.quote(pi_provider)} --name "$ai_name"
           else run_agent pi --continue --provider {shlex.quote(pi_provider)} --name "$ai_name"
           fi
+    # BEGIN RUN STATE pi-continue-end
+          fi
+    # END RUN STATE
         else
           _run_codex
         fi
@@ -2094,8 +2214,16 @@ with open(path, 'w') as f:
         # on screen, since rendering it can take seconds on a loaded host.
         printf '%s\\n' "$(( $(date +%s) + _restart_window ))" > "$_child_int_escape_file"
         _ai_emit info exit "Agent exited; restarting in ${{_restart_window}}s. Press Ctrl+C to stop."
-        printf '%s\\n' "$(( $(date +%s) + _restart_window ))" > "$_child_int_escape_file"
-        sleep "$_restart_window" 2>/dev/null || true
+        _restart_window_deadline=$(( $(date +%s) + _restart_window ))
+        printf '%s\\n' "$_restart_window_deadline" > "$_child_int_escape_file"
+        # Poll rather than sleep the whole window: a press that lands before the wait
+        # starts has already recorded the stop, and must not wait out the window.
+        while [[ ! -f "$_child_int_exit_file" ]]; do
+          _restart_window_now=$(date +%s 2>/dev/null) || _restart_window_now=""
+          [[ "$_restart_window_now" =~ ^[0-9]+$ ]] || break
+          (( _restart_window_now <= _restart_window_deadline )) || break
+          sleep 0.2 2>/dev/null || true
+        done
         if [[ -f "$_child_int_exit_file" ]]; then
           _ai_final_manual_exit
           exit 77

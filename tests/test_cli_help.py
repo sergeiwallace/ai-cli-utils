@@ -1,4 +1,4 @@
-"""``ai -h`` lists the whole command tree; every group's own help lists each command's complete description."""
+"""``ai -h`` lists the whole command tree, then every command's complete description; every group prints the same."""
 
 import os
 import re
@@ -35,7 +35,7 @@ def _flatten(text):
 
 
 def _commands_section(help_text):
-    return help_text.split("\nCommands:\n", 1)[1]
+    return help_text.split("\nCommands:\n", 1)[1].split("\nComplete reference:\n", 1)[0]
 
 
 def _help(path):
@@ -80,12 +80,11 @@ def test_given_a_group_when_its_help_is_rendered_at_width_80_then_every_subcomma
     path, group
 ):
     output = _help(path)
-    listed = _flatten(_commands_section(output))
+    listed = _flatten(output.split("\nComplete reference:\n", 1)[1])
     missing = [
         name
         for name in group.list_commands(None)
-        if not group.commands[name].hidden
-        and _flatten(command_description(group.commands[name], _ctx(group.commands[name]))) not in listed
+        if _flatten(command_description(group.commands[name], _ctx(group.commands[name]))) not in listed
     ]
     truncated = [line for line in _commands_section(output).splitlines() if line.rstrip().endswith("...")]
 

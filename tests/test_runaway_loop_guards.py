@@ -25,10 +25,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 import ai_cli.main as main
 from ai_cli.main import _refresh_live_session_scripts, _write_stable_session_script
 from ai_cli.session_script import get_engine_script
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 # --- Watcher poll loop ---------------------------------------------------------
 

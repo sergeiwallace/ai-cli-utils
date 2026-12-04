@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 import psutil
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from process_ownership import reap, spawn_owned_python
 
 from ai_cli import direnv_exec
@@ -33,6 +34,8 @@ from ai_cli.main import (
     _LiveClaudeSessionError,
 )
 from ai_cli.session import build_session_name, find_next_index
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 _HAS_PROC = Path("/proc/self/stat").exists()
 

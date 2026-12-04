@@ -48,6 +48,9 @@ Adoption is the whole job, in one pass:
 5c. **External rekey hooks** — a retitle renames the session, so the
    ``migrate-session.d/`` hooks (:mod:`ai_cli.session_migrate_hooks`) plan before
    the first write and run after the core moves, exactly as for ``migrate-session``.
+5d. **Beads issues, agent worktrees and held-output files** keyed by the old title
+   follow a retitle through migrate-session's own steps
+   (:mod:`ai_cli.session_adopt_renames`); each one left undone names its finishing command.
 6. **Everything else** — inventoried in ``docs/tools/cc-session-adoption.md``.
    UUID-keyed state (``~/.claude/teams/session-<uuid8>/``,
    ``~/.claude/session-env/<uuid>/``, ``~/.claude/file-history/<uuid>/``) is
@@ -63,11 +66,13 @@ Depends only on the standard library, apart from an optional call into
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -83,6 +88,7 @@ from .cc_migrate import (
     transcript_title,
     transcript_titles,
 )
+from .session_adopt_renames import RenamePlan, apply_renames, hook_failure_warning, plan_renames
 
 #: Headroom demanded on top of the bytes an adoption actually plans to write.
 #: An adoption copies before it verifies and only then removes the source, so a
@@ -179,7 +185,11 @@ class TaskMove:
 
 @dataclass
 class AdoptionResult:
-    """What an adoption (or dry run) did / would do."""
+    """What an adoption (or dry run) did / would do.
+
+    ``rename_lines`` names each Beads issue, agent worktree and held-output file a retitle
+    re-keys (or would), and ``incomplete`` is whether a retitle left one of them undone.
+    """
 
     ai_name: str
     source_root: Path
@@ -201,6 +211,8 @@ class AdoptionResult:
     #: ``hook <name>: <line>`` for every line the external rekey hooks planned (dry
     #: run) or reported (real run); empty when the adoption keeps the session's name.
     hook_lines: list[str] = field(default_factory=list)
+    rename_lines: list[str] = field(default_factory=list)
+    incomplete: bool = False
 
 
 # --- refusals ---------------------------------------------------------------
@@ -809,7 +821,122 @@ def _lsof_pids(target: str) -> str:
     ).stdout
 
 
-def _lock_state(path: Path, lsof_fn: Callable[[str], str] | None = None) -> str:
+_PROC = Path("/proc")
+
+_LOCKS_ROW = re.compile(r"\s([0-9a-f]+):([0-9a-f]+):([0-9]+)\s")
+
+
+def _in_initial_pid_namespace() -> bool:
+    """True when ``/proc/self/status`` shows this process in the host's pid namespace.
+
+    ``NSpid`` lists the pid once per nested namespace, so one value means none.
+    """
+    try:
+        status = (_PROC / "self" / "status").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    for line in status.splitlines():
+        if line.startswith("NSpid:"):
+            return len(line.split()) == 2
+    return False
+
+
+@dataclass(frozen=True)
+class _ProcScan:
+    """One read-only pass over ``/proc``, shared by every lock a migration probes.
+
+    ``links`` maps each readable fd's link text to the fd paths that carry it;
+    ``hidden`` is whether any process's fd table could not be listed; ``locks``
+    holds ``(major, minor, inode)`` for every row of ``/proc/locks``, or None when
+    it could not be read.
+    """
+
+    links: dict[str, list[Path]]
+    hidden: bool
+    locks: set[tuple[int, int, int]] | None
+    initial_pid_namespace: bool
+
+
+def _scan_proc() -> _ProcScan | None:
+    """Read ``/proc`` once, or None when it cannot be listed at all."""
+    try:
+        pids = [entry for entry in _PROC.iterdir() if entry.name.isdigit()]
+    except OSError:
+        return None
+    links: dict[str, list[Path]] = {}
+    hidden = False
+    for pid in pids:
+        try:
+            fds = list((pid / "fd").iterdir())
+        except FileNotFoundError:
+            continue
+        except OSError:
+            hidden = True
+            continue
+        for fd in fds:
+            try:
+                links.setdefault(str(fd.readlink()), []).append(fd)
+            except OSError:
+                continue
+    try:
+        text = (_PROC / "locks").read_text(encoding="utf-8")
+    except OSError:
+        locks = None
+    else:
+        locks = {(int(ma, 16), int(mi, 16), int(ino)) for ma, mi, ino in _LOCKS_ROW.findall(text)}
+    return _ProcScan(links=links, hidden=hidden, locks=locks, initial_pid_namespace=_in_initial_pid_namespace())
+
+
+def _proc_lock_state(path: Path, scan: _ProcScan | None) -> str:
+    """Classify a lock from ``/proc`` alone, read-only, for a Linux host without ``lsof``.
+
+    Two reads, either of which proves the lock held:
+
+    * every readable ``/proc/<pid>/fd`` table, for a link naming the lock whose
+      target is the lock's own device and inode (an open handle, as ``lsof`` reports);
+    * ``/proc/locks``, for a ``flock`` or POSIX lock on that device and inode.
+
+    The lock is never taken to test it: even a brief ``flock`` could make a poller
+    that is starting at that moment fail its own non-blocking acquire.
+
+    Another user's fd table, and a non-dumpable process's own, cannot be listed.
+    Such a process could hold the lock, so it counts as a possible holder, and the
+    answer is ``"unprovable"``, unless ``/proc/locks`` vouches for it. In the
+    host's own pid namespace ``/proc/locks`` lists every lock on the machine with
+    its owner, so a lock held by a hidden process still appears there; in a nested
+    namespace the kernel omits locks whose owner it cannot name, and then nothing
+    vouches. A hidden process with the file open but not locked is not counted:
+    it holds no lock, which is what a poller coordinates through.
+    """
+    if scan is None:
+        return "unprovable"
+    try:
+        lock_stat = path.stat()
+    except OSError:
+        return "unprovable"
+    identity = (lock_stat.st_dev, lock_stat.st_ino)
+    for fd in scan.links.get(os.path.realpath(path), []):
+        try:
+            fd_stat = fd.stat()
+        except OSError:
+            continue
+        if (fd_stat.st_dev, fd_stat.st_ino) == identity:
+            return "held"
+    if (
+        scan.locks is not None
+        and (os.major(lock_stat.st_dev), os.minor(lock_stat.st_dev), lock_stat.st_ino) in scan.locks
+    ):
+        return "held"
+    if scan.hidden and (scan.locks is None or not scan.initial_pid_namespace):
+        return "unprovable"
+    return "stale"
+
+
+def _lock_state(
+    path: Path,
+    lsof_fn: Callable[[str], str] | None = None,
+    proc_scan: Callable[[], _ProcScan | None] = _scan_proc,
+) -> str:
     """Classify a ``pollers/*.lock`` as ``"held"``, ``"stale"`` or ``"unprovable"``.
 
     A lock is live coordination state, not a record, and the three outcomes exist
@@ -819,15 +946,19 @@ def _lock_state(path: Path, lsof_fn: Callable[[str], str] | None = None) -> str:
     migration is repairing. Deleting a *held* one breaks a running poller.
 
     The files are zero bytes, so there is no pid to read and holders have to be
-    probed by open handle. Where that probe cannot run — Windows, or no ``lsof``
-    on PATH — the answer is ``"unprovable"`` and the caller leaves the lock where
-    it is: not migrated (so it cannot block the new key) and not deleted (because
-    nothing proved it dead). ``lsof_fn`` is injectable so tests need no real
-    holder.
+    probed by open handle: with ``lsof`` where it is on PATH, otherwise on Linux
+    from ``/proc`` (:func:`_proc_lock_state`). Where neither probe can run —
+    Windows, or a host with neither — the answer is ``"unprovable"`` and the
+    caller leaves the lock where it is: not migrated (so it cannot block the new
+    key) and not deleted (because nothing proved it dead). ``lsof_fn`` is
+    injectable so tests need no real holder; ``proc_scan`` lets a caller probing
+    many locks share one ``/proc`` pass.
     """
     probe = lsof_fn
     if probe is None:
         if shutil.which("lsof") is None:
+            if sys.platform.startswith("linux") and _PROC.is_dir():
+                return _proc_lock_state(path, proc_scan())
             return "unprovable"
         probe = _lsof_pids
 
@@ -891,10 +1022,11 @@ def migrate_resume_artifacts(
     root = resume_root if resume_root is not None else home / "resume"
 
     planned: list[ResumeMove] = []
+    proc_scan = functools.cache(_scan_proc)
     for source in resume_artifacts(root, old_key):
         dest = source.with_name(new_key + source.name[len(old_key) :])
         if source.suffix == ".lock":
-            state = _lock_state(source, lsof_fn)
+            state = _lock_state(source, lsof_fn, proc_scan)
             if state == "stale":
                 planned.append(ResumeMove(source=source, dest=None, action="remove-stale-lock"))
                 continue
@@ -1142,7 +1274,8 @@ def adopt_session(
     # unaffected. Rejecting those too would mask real errors behind a
     # live-session message: an unknown title reported "still running".
     live_uuid = src_jsonl.stem if src_jsonl is not None else None
-    for session in live_sessions(home, proc_dir):
+    running = live_sessions(home, proc_dir)
+    for session in running:
         adopting_this_one = bool(session.name) and session.name in {ai_name, target_title}
         same_transcript = bool(live_uuid) and session.session_id == live_uuid
         holds_destination = session.cwd == str(dest_root_guess)
@@ -1204,6 +1337,7 @@ def adopt_session(
     # retitle the name is unchanged and there is nothing name-keyed to carry.
     hooks: list[_hooks.Hook] = []
     hook_lines: list[str] = []
+    renames: RenamePlan | None = None
     if retitled_from:
         try:
             hooks, runs = _hooks.plan_hooks(retitled_from, target_title, cwd=repo_root)
@@ -1211,6 +1345,16 @@ def adopt_session(
             raise AdoptionError(str(exc)) from exc
         if dry_run:
             hook_lines = [f"hook {run.hook.name}: {line}" for run in runs for line in run.lines]
+        renames = plan_renames(
+            repo_root,
+            retitled_from,
+            target_title,
+            dest_root=dest_root_guess,
+            source_project_dir=source_dir,
+            claude_home=home,
+            live_cwds=[(s.pid, Path(s.cwd).resolve(strict=False)) for s in running if s.cwd],
+            dry_run=dry_run,
+        )
 
     dest_root, worktree_created = _ensure_worktree(repo_root, target_title, dry_run)
     if not dry_run:
@@ -1283,10 +1427,12 @@ def adopt_session(
     if not dry_run:
         assert migration is not None
         if retitled_from:
+            if renames is not None:
+                apply_renames(renames, dest_project_dir)
             for run in _hooks.run_hooks(hooks, retitled_from, target_title, cwd=repo_root):
                 hook_lines += [f"hook {run.hook.name}: {line}" for line in run.lines]
                 if not run.ok:
-                    warnings.append(_hooks.failure_warning(run))
+                    warnings.append(hook_failure_warning(run, retitled_from, target_title))
         resolved = probe_resolves(dest_root, target_title, home)
         if resolved != migration.dest_jsonl:
             warnings.append(
@@ -1334,8 +1480,10 @@ def adopt_session(
         worktree_records_cleared=worktree_records_cleared,
         resolved=resolved,
         dry_run=dry_run,
-        warnings=warnings,
+        warnings=warnings + (renames.warnings if renames is not None else []),
         hook_lines=hook_lines,
+        rename_lines=renames.lines if renames is not None else [],
+        incomplete=renames is not None and not dry_run and renames.report.failed,
     )
 
 

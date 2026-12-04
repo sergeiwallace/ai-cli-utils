@@ -14,9 +14,12 @@ from contextlib import ExitStack
 from unittest.mock import patch
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import compact_transport
 from ai_cli.main import cli
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 NO_PTY_PLATFORM = compact_transport.PtyProbe(
     False,

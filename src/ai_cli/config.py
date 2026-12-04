@@ -599,12 +599,11 @@ def read_naming_config(config: dict) -> dict:
     return result
 
 
-# A registry fetch's own budget, separate from the registry's publish timeout: in a
-# checkout with thousands of refs on a loaded host, fetching the one registry ref has
-# been measured taking 16 to 27 seconds.
-REGISTRY_FETCH_TIMEOUT_DEFAULT_S = 60
-# A registry push's own budget, for the same reason: a push of one small commit to the
-# registry ref from such a checkout has been measured at 30 seconds.
+# A registry push's own budget, separate from the registry's publish timeout: a push of
+# one small commit to the registry ref from a checkout with thousands of refs on a
+# loaded host has been measured at 30 seconds. A push is not retried here: the publish
+# loop already re-fetches and retries a lost race, and a push that timed out may have
+# landed. A fetch's budget is the [retry.registry_fetch] policy.
 REGISTRY_PUSH_TIMEOUT_DEFAULT_S = 60
 # A host's first clone of a Dolt registry has its own budget. On Windows CI, with Dolt
 # 2.3.4, clones of a small test registry overran 60 seconds in 22 of 73 tests of one
@@ -621,11 +620,6 @@ def _read_registry_timeout(config: dict, key: str, default: float) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
         raise ValueError(f"invalid session_names.{key}: use a positive number of seconds")
     return value
-
-
-def read_registry_fetch_timeout(config: dict) -> float:
-    """``[session_names] registry_fetch_timeout_seconds``; every registry fetch reads it fresh."""
-    return _read_registry_timeout(config, "registry_fetch_timeout_seconds", REGISTRY_FETCH_TIMEOUT_DEFAULT_S)
 
 
 def read_registry_push_timeout(config: dict) -> float:
@@ -722,6 +716,44 @@ def read_session_register_config(config: dict) -> dict | None:
     if isinstance(timeout, bool) or not isinstance(timeout, int | float) or not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("invalid session_register.timeout_seconds: use a positive number")
     return {"command": command, "timeout_seconds": float(timeout)}
+
+
+CODEX_PUBLISHER_DEFAULTS: dict = {
+    "command": [],
+    "timeout_ms": 15000,
+    "refresh_seconds": 60,
+    "enroll_window_seconds": 600,
+    "remote_flag": "--remote",
+}
+CODEX_PUBLISHER_LIMITS = {"timeout_ms": 600_000, "refresh_seconds": 86_400, "enroll_window_seconds": 86_400}
+
+
+def read_codex_publisher_config(config: dict) -> dict:
+    """Validate ``[codex.publisher]`` read at call time; any invalid value raises ``ValueError``.
+
+    ``command`` is the publisher's argv (empty: off). ``remote_flag`` is the Codex TUI option
+    that attaches it to a running app-server; the launcher has not confirmed it against a
+    Codex release, so it is kept here where a machine can correct it.
+    """
+    codex = config.get("codex", {})
+    if not isinstance(codex, dict):
+        raise ValueError("codex must be a table")
+    section = codex.get("publisher", {})
+    if not isinstance(section, dict):
+        raise ValueError("codex.publisher must be a table")
+    result = CODEX_PUBLISHER_DEFAULTS | section
+    command = result["command"]
+    if not isinstance(command, list) or not all(isinstance(arg, str) and arg and "\0" not in arg for arg in command):
+        raise ValueError("invalid codex.publisher.command: use a list of non-empty strings")
+    for key, limit in CODEX_PUBLISHER_LIMITS.items():
+        value = result[key]
+        if type(value) is not int or not 0 < value <= limit:
+            raise ValueError(f"invalid codex.publisher.{key}: use a whole number from 1 to {limit}")
+    if not isinstance(result["remote_flag"], str) or not re.fullmatch(
+        r"--?[A-Za-z][A-Za-z0-9-]*", result["remote_flag"]
+    ):
+        raise ValueError("invalid codex.publisher.remote_flag: use one option name, such as --remote")
+    return result
 
 
 def read_relaunch_config(config: dict) -> dict:
@@ -870,6 +902,8 @@ DEFAULT_CONFIG = """## ai-cli-utils configuration
 ## Where a parked relaunch appends its one-line record (default: relaunch-hold.log in the
 ## launcher's state directory).
 # background_hold_log = "/path/to/log"
+
+[codex.publisher]
 
 [agy]
 ## Native Antigravity command. The confined launcher runs this binary for interactive sessions.
@@ -1047,10 +1081,9 @@ stale_session_timeout = 15
 ## even when no live session currently holds them. Read on every call and matched
 ## case-insensitively; explicit -N/--name still allows launching one directly.
 # reserved = ["ada", "max"]
-## Seconds one fetch, and one push, of a shared name registry may take before the
-## registry counts as unreachable, each read on every call. Separate from the
-## registry's publish timeout.
-# registry_fetch_timeout_seconds = 60
+## Seconds one push of a shared name registry may take before the registry counts as
+## unreachable, read on every push. Separate from the registry's publish timeout. A
+## fetch's budget and retries are the [retry.registry_fetch] policy (README, Retries).
 # registry_push_timeout_seconds = 60
 ## Seconds a host's first clone of a shared Dolt registry may take; 60 by default,
 ## 300 on Windows.
@@ -1261,11 +1294,11 @@ boot = false
 [cdp]
 ## Chrome/Chromium binary path for CDP debug server (auto-detected if not set)
 # binary_path = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-## Persistent Chrome profile directory for CDP sessions (survives restarts)
-## Defaults to ~/.local/share/ai-cli-utils/chrome-profiles/automation
+## Persistent Chrome profile directory for CDP sessions (default below)
 # profile_dir = "~/.local/share/ai-cli-utils/chrome-profiles/automation"
 ## Port `ai cdp start` opens when -p/--port is not given.
 # port = 9222
+# wm_class = "cdp-chrome"  # Linux window class and Wayland app ID
 
 [workspace]
 ## VS Code .code-workspace file paths for 'ai ws pull'

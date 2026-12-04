@@ -1,0 +1,1 @@
+- A full macOS CI run uses up to two shards again, now that restart tests no longer wait out the relaunch timeout.

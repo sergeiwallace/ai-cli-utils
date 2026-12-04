@@ -97,7 +97,8 @@ the session had and `--new` the title it is adopted under:
 - `-n` lists each planned line as `hook <name>: <line>` and writes nothing;
 - the real run invokes each hook once without `--dry-run`, after the transcript,
   tasks, memory and resume hand-off have moved; a non-zero exit is a `FAILED`
-  warning and the command exits 1.
+  warning naming the hook's own command, `<argv> --old OLD --new NEW`, which
+  finishes its step, and the command exits 1.
 
 An adoption that keeps the session's title runs no hook: nothing keyed by the
 name has changed. `ai audit-sessions` adopts through the same code path.

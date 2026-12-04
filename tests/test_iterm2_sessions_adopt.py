@@ -10,11 +10,14 @@ from unittest.mock import MagicMock, patch
 import psutil
 import pytest
 from conftest import run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from process_ownership import reap, spawn_owned
 
 from ai_cli import session_registry
 from ai_cli.config import ProjectPrefixError
 from ai_cli.iterm2 import _PERSISTENCE_DEFAULTS
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 _USER = "someone"
 _REMOTE_CONFIG = {

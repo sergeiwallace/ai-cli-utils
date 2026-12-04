@@ -1283,6 +1283,19 @@ def _initialize_worktree(
         else:
             _set_upstream_or_raise(repo_root, branch, upstream)
 
+    if (worktree_path / ".gitmodules").is_file():
+        result = subprocess.run(
+            ["git", "submodule", "update", "--init", "--recursive"],
+            cwd=worktree_path,
+            env=_git_env(),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode:
+            redacted_stderr = re.sub(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s'\"]+", "[redacted URL]", _git_stderr(result))
+            raise RuntimeError(f"create_worktree: git submodule update failed in {worktree_path}: {redacted_stderr}")
+
     # A uv-locked project's worktree gets its own environment; a link to main's would let
     # one session's sync rewrite what every other session imports.
     private_venv = _provision_private_venv(repo_root, worktree_path)

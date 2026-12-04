@@ -9,6 +9,7 @@ import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli.git_repair import (
     _GIT_TARGETING_VARS,
@@ -23,6 +24,8 @@ from ai_cli.git_repair import (
     sync_worktree_branch,
     unmerged_paths,
 )
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 # --- _git_env ---
 

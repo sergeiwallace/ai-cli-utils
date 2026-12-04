@@ -29,6 +29,7 @@ from ai_cli.copier_update import (
     _do_update_in_worktree,
     _excluded_on_update,
     _find_copier_projects,
+    _has_merge_queue,
     _load_mirror_excludes,
     _prepare_dependencies,
     _reachable_source,
@@ -2699,6 +2700,47 @@ def test_given_main_gated_in_fleet_config_when_updating_then_skips_main_push(run
     assert f"updated, PR pending #12 {_PR_URL}" in capsys.readouterr().out
     assert [args[-1] for _, args in calls if args[0] == "push"] == [f"HEAD:{_PR_REF}"]
     assert not any(args[0] == "pull" for _, args in calls)
+    anchor.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        ("merge_queue:\n  mode: serial\n", True),
+        ("queue_rules:\n  - name: default\n", True),
+        (None, False),
+        ("pull_request_rules: []\n", False),
+        ("merge_queue:\n", False),
+        ("[: not yaml", False),
+        ("- a\n- b\n", False),
+    ],
+)
+def test_given_mergify_config_when_checking_for_a_merge_queue_then_only_a_queue_definition_counts(
+    tmp_path, config, expected
+):
+    if config is not None:
+        (tmp_path / ".mergify.yml").write_text(config)
+
+    assert _has_merge_queue(tmp_path) is expected
+
+
+@pytest.mark.parametrize("has_queue", [True, False])
+def test_given_merge_queue_when_updating_then_main_is_pushed_only_without_one(run_with_pr_remote, capsys, has_queue):
+    project, _, remote, calls, anchor, _ = run_with_pr_remote
+    remote.main_refusals.clear()
+
+    with patch("ai_cli.copier_update._has_merge_queue", return_value=has_queue):
+        assert _run_isolated([project], "/usr/bin/copier", True) == 0
+
+    output = capsys.readouterr().out
+    pushes = [args[-1] for _, args in calls if args[0] == "push"]
+    if has_queue:
+        assert f"updated, PR pending #12 {_PR_URL}" in output
+        assert pushes == [f"HEAD:{_PR_REF}"]
+        assert not any(args[0] == "pull" for _, args in calls)
+    else:
+        assert "updated + pushed" in output
+        assert pushes == ["HEAD:main"]
     anchor.assert_not_called()
 
 
