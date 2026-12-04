@@ -131,16 +131,19 @@ def _record_recipe(record: dict, engine: str, host: str) -> dict:
             parsed, extra_args = ctx.params, list(ctx.args)
     except click.ClickException as exc:
         raise ValueError("valid_boot_recipe check failed: relaunch_argv does not parse") from exc
+    options = {
+        key: parsed.get(key, False)
+        for key in ("once", "bare", "sandbox", "no_worktree", "no_direnv", "is_remote", "remote", "notify")
+    }
+    if record["name"].casefold().startswith(f"{engine}-r-"):
+        options["is_remote"] = True
     return {
         "session_name": record["name"],
         "owning_host": host,
         "cwd": record.get("cwd"),
         "project": parsed.get("project") or "",
         "engine": engine,
-        "options": {
-            key: parsed.get(key, False)
-            for key in ("once", "bare", "sandbox", "no_worktree", "no_direnv", "is_remote", "remote", "notify")
-        },
+        "options": options,
         "extra_args": extra_args,
         "shell": os.environ.get("SHELL", ""),
         "argv": argv,

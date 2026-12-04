@@ -154,6 +154,8 @@ def begin(name, launch_metadata, supervisor_pid):
             options = {key: meta.get(key, False) for key in ("sandbox", "is_remote", "notify")}
             if any(not isinstance(value, bool) for value in options.values()):
                 raise ValueError("invalid launch options")
+            if name.casefold().startswith(f"{engine}-r-"):
+                options["is_remote"] = True
             argv = ["ai", engine, name, "--project-prefix", prefix]
             project = meta.get("project_name", "")
             if project:
@@ -781,7 +783,10 @@ def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migr
             no_worktree=True,
             remote=False,
             project=recipe["project"],
-            is_remote=options.get("is_remote", False),
+            is_remote=(
+                bool(options.get("is_remote", False))
+                or recipe["session_name"].casefold().startswith(f"{recipe['engine']}-r-")
+            ),
             project_prefix_override=prefix,
             extra_args=recipe["extra_args"],
             config=state.config.load_config(),

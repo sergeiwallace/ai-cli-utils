@@ -4876,6 +4876,29 @@ def _mark_session_ended(reporter: LaunchReporter, record_id: str) -> None:
         reporter.warning("terminal", f"iTerm2 session registry not updated after a clean exit ({exc})")
 
 
+def _infer_remote_project_from_name(name: str, *, resume: bool) -> str | None:
+    """Infer the registered project name from a qualified remote session request."""
+    bare = _session_naming.launch_title(name)
+    if not bare or "-" not in bare:
+        return None
+    registered = _config.registered_project_names()
+    if not registered:
+        return None
+    bare_lower = bare.lower()
+    host_aliases = _session_naming.known_host_aliases()
+    for alias, project_name in sorted(registered.items(), key=lambda item: len(item[0]), reverse=True):
+        prefix = f"{alias}-"
+        if not bare_lower.startswith(prefix):
+            continue
+        rest = bare_lower[len(prefix) :]
+        if not rest:
+            continue
+        first_segment, sep, tail = rest.partition("-")
+        if bare != name or resume or (sep and tail and first_segment in host_aliases):
+            return project_name
+    return None
+
+
 def _launch_hosts_text(remote_cfg: dict | None, remote_alias: str, *, is_remote: bool = False) -> str:
     """Name the machine this launcher runs on and the one the session will run on (AI-CLI-x5vn)."""
     local = _config.detect_machine_profile()["host_id"]
@@ -6446,6 +6469,15 @@ def _do_session_launch(
     except _session_naming.NamingConventionError as exc:
         reporter.error("request", str(exc))
         sys.exit(1)
+
+    if remote and not project and not project_prefix_override and name:
+        try:
+            inferred_project = _infer_remote_project_from_name(name, resume=resume)
+        except _config.ProjectPrefixError as exc:
+            reporter.error("request", str(exc))
+            sys.exit(1)
+        if inferred_project:
+            project = inferred_project
 
     if project_prefix_override:
         try:
