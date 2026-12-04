@@ -346,6 +346,7 @@ def test_given_anchor_push_fails_when_entry_runs_then_local_anchor_is_kept_and_t
 
 def test_given_repeat_conflicts_when_entry_runs_then_existing_issue_is_commented(recovery_project, monkeypatch):
     project, previous, current = recovery_project
+    (project / ".beads").mkdir()
 
     existing = []
     tracker_calls = []
@@ -397,7 +398,7 @@ def test_given_push_output_when_recovery_issue_is_written_then_body_keeps_the_di
     tmp_path, monkeypatch, existing_issue, long_output
 ):
     project = tmp_path / "myproject"
-    project.mkdir()
+    (project / ".beads").mkdir(parents=True)
     anchor = "refs/backup/2026-01-01/copier-update/myproject-abcdef1"
     template_range = "1234567..abcdef1"
     location = "Backup anchor location: local only (push to origin was refused)"
@@ -475,6 +476,7 @@ def test_given_issue_search_fails_when_entry_runs_then_output_names_the_trackers
     recovery_project, monkeypatch, capsys
 ):
     project, _, current = recovery_project
+    (project / ".beads").mkdir()
 
     def bd(store, *args):
         return subprocess.CompletedProcess(args, 7, "", "no beads database found in myproject\n")
@@ -493,6 +495,7 @@ def test_given_long_tracker_stderr_when_recovery_filing_fails_then_output_keeps_
     recovery_project, monkeypatch, capsys
 ):
     project, _, current = recovery_project
+    (project / ".beads").mkdir()
     reason = "error: bd-new: refusing to file a P1 with no owner: no [stores.ACN] routing table"
     hint = "/handoff <the display_id= value that filing prints>"
     stderr = f"{reason}. " + "middle " * 200 + hint
@@ -507,3 +510,42 @@ def test_given_long_tracker_stderr_when_recovery_filing_fails_then_output_keeps_
     output = capsys.readouterr().out
     assert reason in output and hint in output
     assert re.search(r"\[\d+ chars elided\]", output)
+
+
+@pytest.mark.parametrize("mode", ["conflict", "reject-push"])
+def test_given_consumer_without_issue_store_when_update_fails_then_recovery_completes_with_manual_filing_step(
+    recovery_project, monkeypatch, capsys, mode
+):
+    project, previous, current = recovery_project
+    tracker_calls = []
+
+    def bd(store, *args):
+        tracker_calls.append(args)
+        return subprocess.CompletedProcess(args, 1, "", "Error: no beads database found")
+
+    def tracker(command, observed):
+        if Path(command[0]).name == "bd-new":
+            tracker_calls.append(command)
+            return subprocess.CompletedProcess(command, 1, "", "Error: no beads database found")
+        return None
+
+    monkeypatch.setattr(session_migrate, "_bd", bd)
+    code, _ = _run(project, current, mode=mode, inject=tracker)
+
+    assert code == copier_update.EX_PARTIAL_MUTATION
+    assert tracker_calls == []
+    assert not (project / ".beads").exists()
+    _assert_removed(project)
+    (anchor,) = _anchors(project)
+    output = capsys.readouterr().out
+    assert "RECOVERY FAILED" not in output
+    assert anchor in output
+    assert "no Beads store" in output
+    command = next(line.strip() for line in output.splitlines() if "bd-new" in line)
+    assert "--repo STORE_REPO" in command and "[copier-update:myproject]" in command
+    body_path = Path(command.split("--body-file ", 1)[1].split()[0])
+    assert body_path.is_file() and body_path.is_relative_to(project / ".git")
+    body = body_path.read_text(encoding="utf-8")
+    assert f"Backup anchor: {anchor}" in body and f"{previous}..{current}" in body
+    if mode == "conflict":
+        assert "message.txt" in body

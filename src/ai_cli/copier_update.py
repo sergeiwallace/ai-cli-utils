@@ -67,6 +67,7 @@ from .config import get_canonical_source_repo, get_fleet_registry_path
 from .copier_mirror_lock import CopierMirrorLockError, copier_mirror_lock
 from .copier_pr import PendingUpdatePR, _open_update_pr
 from .copier_recovery import (
+    UnfiledRecoveryIssue,
     _anchor_failed_update,
     _check_recovery_target,
     _clean_anchored_pushfail,
@@ -1703,6 +1704,13 @@ def _do_update_in_worktree(
         return "pushfail", f"{report}\n{exc}"
 
 
+def _report_unfiled_recovery_issue(filed: str | UnfiledRecoveryIssue) -> None:
+    if isinstance(filed, UnfiledRecoveryIssue):
+        _out.emit(Tag.COPIER, "update", "    no Beads store in this repository, so the recovery issue was not filed.")
+        _out.emit(Tag.COPIER, "update", "    File it in the store that tracks this repository's work (STORE_REPO):")
+        _out.emit(Tag.COPIER, "update", f"    {filed.command}")
+
+
 def _update_one_isolated(
     project_dir: Path,
     copier_bin: str,
@@ -1816,7 +1824,10 @@ def _update_one_isolated(
             if status in ("conflict", "parityfail"):
                 conflicts = detail if isinstance(detail, list) else []
                 try:
-                    _file_recovery_issue(root, ref, conflicts, f"{project_answers.get('_commit')}..{template_commit}")
+                    filed = _file_recovery_issue(
+                        root, ref, conflicts, f"{project_answers.get('_commit')}..{template_commit}"
+                    )
+                    _report_unfiled_recovery_issue(filed)
                 except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
                     filing_error = str(exc)
             elif status == "pushfail":
@@ -1824,13 +1835,14 @@ def _update_one_isolated(
                 location = _push_backup_anchor(root, ref)
                 _out.emit(Tag.COPIER, "update", f"    {location}")
                 try:
-                    _file_recovery_issue(
+                    filed = _file_recovery_issue(
                         root,
                         ref,
                         [],
                         f"{project_answers.get('_commit')}..{template_commit}",
                         f"{location}\n{detail}",
                     )
+                    _report_unfiled_recovery_issue(filed)
                 except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
                     filing_error = str(exc)
             if keep_commit:
