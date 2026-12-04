@@ -183,8 +183,7 @@ def pane_session(request, tmp_path, monkeypatch):
                 base = Path.cwd().resolve()
                 if base.is_relative_to(Path("/tmp")) or base.is_relative_to(Path("/run")):
                     base = Path.home().resolve()
-                if base.is_relative_to(Path("/tmp")) or base.is_relative_to(Path("/run")):
-                    pytest.skip("confined Antigravity bridge state requires a directory outside /tmp and /run")
+                assert not (base.is_relative_to(Path("/tmp")) or base.is_relative_to(Path("/run")))
                 persistent_state = extra_dirs.enter_context(
                     tempfile.TemporaryDirectory(prefix=".agy-interrupt-", dir=base)
                 )
@@ -554,13 +553,23 @@ def test_given_failed_start_when_launch_loop_stops_then_original_shell_returns(p
 
 
 @pytest.mark.parametrize("remote", [False, True])
-@pytest.mark.parametrize("engine", ["c", "g", "cx"])
+@pytest.mark.parametrize(
+    "engine",
+    [
+        "c",
+        pytest.param(
+            "g",
+            marks=pytest.mark.skipif(
+                sys.platform != "linux", reason="confined Antigravity interactive sessions require Linux"
+            ),
+        ),
+        "cx",
+    ],
+)
 @pytest.mark.parametrize("mode", ["signal", "raw", "raw-clean"])
 def test_given_running_engine_when_terminal_interrupt_exits_then_original_shell_returns(
     pane_session, engine, remote, mode
 ):
-    if engine == "g" and sys.platform != "linux":
-        pytest.skip("confined Antigravity interactive sessions require Linux")
     pane_session.start(engine=engine, remote=remote, mode=mode, caller=True)
     pane_session.widen_stop_window()
     # A raw TUI that exits 0 on Ctrl+C after a healthy run looks like /exit, so it
