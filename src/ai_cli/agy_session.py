@@ -1402,6 +1402,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         if action == "launch":
             ensure_confirm_plugin()
+            if not print_launch:
+                from .trust import ensure_agy_workspace_trusted
+
+                ensure_agy_workspace_trusted(cwd_path)
             strip_api_keys(os.environ)
             os.environ["AI_SESSION_NAME"] = ai_name
             os.environ["AI_CLI_SESSION_NAME"] = ai_name

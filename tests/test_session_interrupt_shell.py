@@ -128,6 +128,15 @@ def pane_session(request, tmp_path, monkeypatch):
     )
     for name in ("claude", "agy", "gemini", "codex"):
         (binaries / name).write_text(agent)
+    (binaries / "agy-run").write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        "if sys.argv[1:] == ['interactive', '--help']:\n"
+        "    print('usage: agy-run interactive -C WORKTREE --bridge-dir DIR'); sys.exit(0)\n"
+        "os.chdir(sys.argv[sys.argv.index('-C') + 1])\n"
+        "client = os.environ.pop('AGY_RUN_AGY_BIN')\n"
+        "os.execvp(client, [client, *sys.argv[sys.argv.index('--') + 1:]])\n"
+    )
     (binaries / "python3").symlink_to(sys.executable)
     for binary in binaries.iterdir():
         if not binary.is_symlink():
@@ -140,6 +149,7 @@ def pane_session(request, tmp_path, monkeypatch):
     (home / ".bashrc").write_text(f"PS1='test-shell> '\nPROMPT_COMMAND={shlex.quote(prompt_stamp)}\n")
     sock_dir = Path(tempfile.mkdtemp(prefix="interrupt-"))
     socket = str(sock_dir / "tmux.sock")
+    extra_dirs = contextlib.ExitStack()
 
     def tmux(*args):
         return subprocess.run(["tmux", "-S", socket, *args], capture_output=True, text=True, check=False, timeout=10)
@@ -163,10 +173,22 @@ def pane_session(request, tmp_path, monkeypatch):
             launch_reason=None,
             hold_restart_notice=False,
         ):
+            worktree = tmp_path
             if engine == "g":
                 token = home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
                 token.parent.mkdir(parents=True, exist_ok=True)
                 token.write_text('{"access_token": "tok"}', encoding="utf-8")
+                worktree = tmp_path / "worktree"
+                worktree.mkdir(exist_ok=True)
+                base = Path.cwd().resolve()
+                if base.is_relative_to(Path("/tmp")) or base.is_relative_to(Path("/run")):
+                    base = Path.home().resolve()
+                if base.is_relative_to(Path("/tmp")) or base.is_relative_to(Path("/run")):
+                    pytest.skip("confined Antigravity bridge state requires a directory outside /tmp and /run")
+                persistent_state = extra_dirs.enter_context(
+                    tempfile.TemporaryDirectory(prefix=".agy-interrupt-", dir=base)
+                )
+                monkeypatch.setenv("XDG_STATE_HOME", persistent_state)
             if engine == "cx":
                 # Give prepare real, synthetic confirmation and persistence evidence.
                 # Version queries must not count as an interactive engine launch.
@@ -202,7 +224,7 @@ def pane_session(request, tmp_path, monkeypatch):
                 )
                 date.chmod(0o755)
             state.register(
-                self.name, recipe={"argv": ["ai", engine, "1"], "cwd": str(tmp_path)}, host="host-a", probe=probe
+                self.name, recipe={"argv": ["ai", engine, "1"], "cwd": str(worktree)}, host="host-a", probe=probe
             )
             generation = state.begin(self.name)
             if not probe:
@@ -215,7 +237,7 @@ def pane_session(request, tmp_path, monkeypatch):
                     self.name,
                     f"{engine}-session-",
                     "myproject",
-                    worktree_dir=str(tmp_path),
+                    worktree_dir=str(worktree),
                     is_remote=remote,
                 )
             )
@@ -453,6 +475,7 @@ def pane_session(request, tmp_path, monkeypatch):
                 check=False,
                 timeout=10,
             )
+            extra_dirs.close()
 
 
 @pytest.mark.parametrize("pane_session", ["bash"], indirect=True)
@@ -536,6 +559,8 @@ def test_given_failed_start_when_launch_loop_stops_then_original_shell_returns(p
 def test_given_running_engine_when_terminal_interrupt_exits_then_original_shell_returns(
     pane_session, engine, remote, mode
 ):
+    if engine == "g" and sys.platform != "linux":
+        pytest.skip("confined Antigravity interactive sessions require Linux")
     pane_session.start(engine=engine, remote=remote, mode=mode, caller=True)
     pane_session.widen_stop_window()
     # A raw TUI that exits 0 on Ctrl+C after a healthy run looks like /exit, so it
