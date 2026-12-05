@@ -50,6 +50,7 @@ from . import __version__, git_transport, name_list, session_naming
 from . import config as _config
 from . import output as _out
 from . import retry as _retry
+from .atomic_file import replace_file
 from .git_repair import _GIT_TARGETING_VARS
 from .output import Tag
 
@@ -1809,7 +1810,7 @@ def _write_spool_entry(entry: dict) -> None:
         handle.write(encode_json(entry))
         handle.flush()
         os.fsync(handle.fileno())
-    Path(staged).replace(target)
+    replace_file(Path(staged), target)
     with contextlib.suppress(OSError, AttributeError):
         directory_fd = os.open(directory, os.O_RDONLY)
         try:

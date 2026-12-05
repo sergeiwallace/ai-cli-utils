@@ -36,6 +36,7 @@ from pathlib import Path
 import portalocker
 
 from . import agy_confined_bridge, agy_control, config, output, tmux_binary
+from .atomic_file import replace_file
 from .output import Untagged
 from .process_probe import StartTimeMatch, normalize_proc_start, probe_for
 from .session_clients import PRESENT, Antigravity, Gemini, Probe
@@ -684,7 +685,7 @@ def ensure_confirm_plugin(home: Path | None = None) -> Path:
                         _create_exclusive_backup(target, existing_bytes)
                 staged = target.with_name(f".{target.name}.{os.getpid()}.tmp")
                 staged.write_text(text, encoding="utf-8")
-                staged.replace(target)
+                replace_file(staged, target)
     except IdentityError:
         raise
     except (OSError, portalocker.LockException) as exc:
@@ -797,7 +798,7 @@ def _read(path: Path) -> dict:
 def _write(path: Path, doc: dict) -> None:
     staged = path.with_suffix(".pending")
     staged.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-    staged.replace(path)
+    replace_file(staged, path)
 
 
 def _registry_lock_path(record_path: Path) -> Path:
@@ -1112,7 +1113,7 @@ def confirm(path: Path, token: str, event: object, *, confined: bool = False) ->
                 _write(resolved, doc)
                 notify(resolved, token)
             except BaseException:
-                rollback.replace(resolved)
+                replace_file(rollback, resolved)
                 raise
 
 

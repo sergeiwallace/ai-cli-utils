@@ -40,6 +40,8 @@ from pathlib import Path
 
 import portalocker
 
+from .atomic_file import replace_file
+
 
 def _claude_json_path() -> Path:
     # The warning itself points at ~/.claude.json, and Claude Code reads workspace
@@ -59,7 +61,7 @@ def _atomic_write_json(path: Path, data: dict) -> None:
         with os.fdopen(fd, "w") as fh:
             json.dump(data, fh, indent=2)
             fh.write("\n")
-        tmp.replace(path)
+        replace_file(tmp, path)
     except BaseException:
         # Suppress OSError, not just FileNotFoundError: cleanup must never mask
         # the original failure being re-raised below.
@@ -242,7 +244,7 @@ def ensure_agy_workspace_trusted(
                     json.dump(data, fh, indent=2, ensure_ascii=False)
                     fh.write("\n")
                 tmp.chmod(mode)
-                tmp.replace(cfg)
+                replace_file(tmp, cfg)
             except BaseException:
                 with contextlib.suppress(OSError):
                     tmp.unlink()

@@ -17,6 +17,7 @@ import json
 import tempfile
 from pathlib import Path
 
+from .atomic_file import replace_file
 from .config import get_xdg_state_home
 
 try:
@@ -305,7 +306,7 @@ def generate_dynamic_profile(
     ) as tmp:
         tmp.write(json.dumps(data, indent=2))
         tmp_path = Path(tmp.name)
-    tmp_path.replace(out_path)
+    replace_file(tmp_path, out_path)
     return out_path
 
 

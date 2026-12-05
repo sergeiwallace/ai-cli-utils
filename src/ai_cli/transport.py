@@ -24,6 +24,7 @@ import portalocker
 import psutil
 
 from . import output as _out
+from .atomic_file import replace_file
 from .config import get_xdg_state_home
 from .output import Tag, Untagged
 from .session_restart import _atomic_json
@@ -577,7 +578,7 @@ def _write_vpn_cache(path: Path, active: bool) -> None:
         ) as f:
             temporary = Path(f.name)
             json.dump({"active": active, "checked_at": time.time()}, f)
-        temporary.replace(path)
+        replace_file(temporary, path)
     except OSError:
         pass
     finally:

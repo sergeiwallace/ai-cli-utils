@@ -62,6 +62,7 @@ from pathlib import Path
 
 from . import config as _config
 from . import output as _out
+from .atomic_file import replace_file
 from .name_list import one_edit_apart
 from .output import Tag
 
@@ -454,7 +455,7 @@ def write_host_alias(path: Path, host: str, alias: str) -> None:
                 f"refusing to write {path}: the edited file resolves {host!r} to {resolved!r}, "
                 f"not {alias!r}; it is unchanged"
             )
-        staged.replace(path)
+        replace_file(staged, path)
     except BaseException:
         with contextlib.suppress(FileNotFoundError):
             staged.unlink()

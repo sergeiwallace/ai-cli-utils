@@ -88,6 +88,15 @@ max_timeout_seconds = 1
 delay_seconds = 0
 """
 
+_PATIENT_FETCH = """\
+[retry.registry_fetch]
+attempts = 2
+timeout_seconds = 60
+max_timeout_seconds = 60
+growth = 1
+delay_seconds = 0
+"""
+
 
 def test_given_a_sidecar_ensure_that_times_out_once_when_launching_then_it_is_retried_and_reports_success(
     sidecar, tmp_path, monkeypatch
@@ -138,7 +147,7 @@ def test_given_a_changed_retry_config_when_the_next_launch_runs_then_the_new_val
 
 
 _UPLOAD_PACK = """\
-import pathlib, sys, time
+import pathlib, sys, threading
 here = pathlib.Path(__file__).parent
 counter = here / "upload-pack-calls"
 n = int(counter.read_text()) + 1 if counter.exists() else 1
@@ -146,7 +155,10 @@ counter.write_text(str(n))
 plan = (here / "upload-pack-plan").read_text().split()
 step = plan[min(n, len(plan)) - 1]
 if step == "hang":
-    time.sleep(8)
+    reader = threading.Thread(target=sys.stdin.buffer.read, daemon=True)
+    reader.start()
+    reader.join(8)
+    sys.exit(1)
 elif step == "unresolvable":
     sys.stderr.write("fatal: unable to access 'https://example.com/env.git/': Could not resolve host: example.com\\n")
     sys.exit(128)
@@ -509,7 +521,7 @@ def test_given_a_helper_that_refuses_without_the_marker_when_fetching_then_it_is
 
 def test_given_a_helper_that_answers_when_fetching_over_http_then_the_fetch_completes(helper_remote, monkeypatch):
     """The control: the HTTP remote and its helper serve a real fetch, so the cases above measure the marker."""
-    _write_config(helper_remote.tmp, monkeypatch, _FAST_FETCH)
+    _write_config(helper_remote.tmp, monkeypatch, _PATIENT_FETCH)
     helper_remote.plan("ok")
 
     code, out, err = helper_remote.run("-d")

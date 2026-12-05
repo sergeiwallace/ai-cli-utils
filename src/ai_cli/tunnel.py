@@ -18,6 +18,7 @@ from pathlib import Path
 import psutil
 
 from . import output as _out
+from .atomic_file import replace_file
 from .config import _pid_alive, get_remote_machine, get_xdg_data_home, get_xdg_state_home, resolve_base_dir
 from .output import Tag
 from .transport import _is_vpn_active
@@ -70,7 +71,7 @@ def _write_process_identity(path: Path, pid: int, port: int) -> bool:
     temporary = path.with_suffix(f"{path.suffix}.tmp")
     try:
         temporary.write_text(json.dumps(payload, sort_keys=True))
-        temporary.replace(path)
+        replace_file(temporary, path)
     except OSError:
         temporary.unlink(missing_ok=True)
         return False
