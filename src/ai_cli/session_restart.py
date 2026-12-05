@@ -2113,11 +2113,24 @@ def _reconcile_failed_request(record: dict, check_lock: Callable[[], None]) -> b
 def _check(record: dict, settings: dict, commands: dict) -> dict:
     gates = {}
     cwd = Path(record.get("cwd") or Path.cwd())
+
+    rows: list[dict] = []
+    unreadable: Refusal | None = None
+    try:
+        rows = transcript_tail(transcript_path(record))
+    except Refusal as exc:
+        unreadable = exc
+
+    def transcript_rows() -> list[dict]:
+        if unreadable is not None:
+            raise unreadable
+        return rows
+
     for name, check in (
         ("live-supervisor-uptime", lambda: managed_gate(record, settings)),
         ("boot-recipe", lambda: boot_recipe_gate(record)),
         ("rc-activation", lambda: activation_gate(cwd)),
-        ("idle-background-transcript", lambda: idle_gate(record, transcript_tail(transcript_path(record)), settings)),
+        ("idle-background-transcript", lambda: idle_gate(record, transcript_rows(), settings)),
         ("background-descendants", lambda: descendants_gate(record["pid"], cwd)),
     ):
         try:
@@ -2126,7 +2139,7 @@ def _check(record: dict, settings: dict, commands: dict) -> dict:
         except Refusal as exc:
             gates[name] = exc.reason
     try:
-        gates["context"] = "PASS" if context_gate(transcript_tail(transcript_path(record)), settings) else "context"
+        gates["context"] = "PASS" if context_gate(transcript_rows(), settings) else "context"
     except Refusal as exc:
         gates["context"] = exc.reason
     session, _ = _pane(record)
