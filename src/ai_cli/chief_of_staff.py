@@ -347,10 +347,11 @@ def verified_chief_environment(session_title: str) -> dict[str, str]:
         registration = read_registration(home)
     except ChiefOfStaffError:
         return {}
-    agent = str((registration or {}).get("native_agent_name") or "")
+    record = registration or {}
+    agent = str(record.get("native_agent_name") or "")
     if not agent:
         return {}
-    target = str(registration.get("tmux_target") or "")
+    target = str(record.get("tmux_target") or "")
     if session_title not in {name for name in (agent, target, f"c-{agent}", f"c-r-{agent}") if name}:
         return {}
     return {FM_HOME_ENV: str(home), ROLE_ENV: ROLE}
