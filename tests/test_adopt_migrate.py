@@ -1,11 +1,14 @@
 import json
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
+from conftest import run_cli
 
-from ai_cli import adopt_migrate, config, name_registry, session, session_migrate, session_naming
+from ai_cli import adopt_migrate, cc_adopt, config, name_registry, session, session_migrate, session_naming
+from ai_cli.cc_migrate import cc_project_dir, transcript_agent_name, transcript_title
 from ai_cli.main import _cli_group
 from ai_cli.name_sqlite import SqliteRegistry
 from ai_cli.session_adopt import AdoptionError
@@ -185,3 +188,147 @@ def test_given_failed_beads_rekey_when_retried_then_the_same_worktree_is_used(ou
     assert repeated.exit_code == 0, repeated.output
     assert issues["issue-1"]["assignee"] == worktree.name
     assert set(session.registered_worktrees(repo)) == {repo, worktree}
+
+
+CC_ID = "11111111-2222-4333-8444-555555555555"
+
+
+@pytest.fixture
+def bare_claude(outside_session):
+    repo, original, registry, issues = outside_session
+    workspace = original.parent.resolve()
+    home = Path.home() / ".claude"
+    project = cc_project_dir(workspace, home)
+    project.mkdir(parents=True)
+    transcript = project / f"{CC_ID}.jsonl"
+    records = [
+        {"type": "user", "cwd": str(workspace), "sessionId": CC_ID, "message": {"content": str(workspace)}},
+        {"type": "custom-title", "customTitle": "session-1", "sessionId": CC_ID},
+        {"type": "agent-name", "agentName": "session-1", "sessionId": CC_ID},
+        {"type": "worktree-state", "worktreeSession": {"originalCwd": str(workspace)}, "sessionId": CC_ID},
+    ]
+    transcript.write_text("".join(json.dumps(row) + "\n" for row in records), encoding="utf-8")
+    for parent, name, content in [
+        (project / "memory", "MEMORY.md", "Example memory"),
+        (project / CC_ID / "tool-results", "result.txt", "Example sidecar"),
+        (home / "tasks" / CC_ID, "1.json", '{"id": "1", "subject": "Example task"}'),
+    ]:
+        parent.mkdir(parents=True)
+        (parent / name).write_text(content, encoding="utf-8")
+    return repo, transcript, registry, issues
+
+
+def _claude(command, selector, repo, *flags):
+    name_option = "--to-name" if command == "migrate-session" else "--name"
+    return CliRunner().invoke(
+        _cli_group,
+        [command, selector, "--repo", str(repo), "--engine", "claude", name_option, "ada", *flags],
+        catch_exceptions=False,
+    )
+
+
+@pytest.mark.parametrize(("command", "selector"), [("adopt-session", "session-1"), ("migrate-session", CC_ID)])
+def test_given_bare_claude_outside_git_when_transferred_then_first_name_resumes_it(
+    bare_claude, command, selector, monkeypatch
+):
+    repo, original, registry, issues = bare_claude
+    preview = _claude(command, selector, repo, "--dry-run")
+    assert preview.exit_code == 0, preview.output
+    assert str(original) in preview.output
+    assert not registry.path.exists()
+
+    result = _claude(command, selector, repo, "--yes")
+    assert result.exit_code == 0, result.output
+    title = registry.inspect().rows["ada"]["title"]
+    assert title == "myrepo-box-ada"
+    assert issues["issue-1"]["assignee"] == title
+    worktree = repo / ".worktrees" / title
+    assert worktree in session.registered_worktrees(repo)
+    project = cc_project_dir(worktree)
+    moved = project / original.name
+    assert not original.exists()
+    assert transcript_title(moved) == transcript_agent_name(moved) == title
+    records = [json.loads(line) for line in moved.read_text(encoding="utf-8").splitlines()]
+    assert records[0]["cwd"] == str(worktree)
+    assert records[0]["message"]["content"] == str(Path.cwd())
+    assert records[3]["worktreeSession"] is None
+    assert (project / CC_ID / "tool-results" / "result.txt").read_text() == "Example sidecar"
+    assert (project / "memory" / "MEMORY.md").read_text() == "Example memory"
+    assert (original.parent / "memory" / "MEMORY.md").read_text() == "Example memory"
+    tasks = Path.home() / ".claude" / "tasks"
+    assert json.loads((tasks / title / "1.json").read_text())["subject"] == "Example task"
+    assert not (tasks / CC_ID / "1.json").exists()
+
+    status, stdout, stderr = run_cli(["ai", "internal", "resolve-continue-target", str(worktree), title])
+    assert status == 0, stderr
+    assert stdout.strip() == str(moved)
+    with monkeypatch.context() as launch:
+        launch.chdir(repo)
+        launch.setattr(session, "_get_projects_dir", lambda: repo.parent)
+        launch.setattr(session, "resolve_session", lambda *_: "")
+        status, stdout, stderr = run_cli(["ai", "c", "ada", "-r", "-d"])
+    assert status == 0, stdout + stderr
+    assert title in stdout + stderr
+    assert str(worktree) in stdout + stderr
+    before = moved.stat()
+    repeated = _claude(command, selector, repo, "--yes")
+    assert repeated.exit_code == 0, repeated.output
+    assert (moved.stat().st_ino, moved.stat().st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
+def test_given_unknown_claude_title_when_migrating_then_refusal_names_missing_transcript(bare_claude):
+    repo, _, registry, _ = bare_claude
+    result = _claude("migrate-session", "missing-session", repo, "--yes")
+    assert result.exit_code != 0
+    assert "no Claude Code transcript matches 'missing-session'" in result.output
+    assert not registry.path.exists()
+
+
+def test_given_duplicate_claude_titles_when_adopting_then_refusal_names_both_records(bare_claude):
+    repo, original, registry, _ = bare_claude
+    duplicate = original.with_name("22222222-3333-4444-8555-666666666666.jsonl")
+    duplicate.write_bytes(original.read_bytes())
+    result = _claude("adopt-session", "session-1", repo, "--yes")
+    assert result.exit_code != 0
+    assert "ambiguous Claude Code session 'session-1'" in result.output
+    assert str(original) in result.output
+    assert str(duplicate) in result.output
+    assert not registry.path.exists()
+
+
+def test_given_live_claude_uuid_when_adopting_then_refusal_names_its_pid(bare_claude):
+    repo, original, registry, _ = bare_claude
+    sessions = Path.home() / ".claude" / "sessions"
+    sessions.mkdir()
+    pid = os.getpid()
+    (sessions / f"{pid}.json").write_text(json.dumps({"pid": pid, "sessionId": CC_ID}), encoding="utf-8")
+    result = _claude("adopt-session", "session-1", repo, "--yes")
+    assert result.exit_code != 0
+    assert f"is still running (pid {pid})" in result.output
+    assert original.is_file()
+    assert not registry.path.exists()
+
+
+def test_given_interrupted_claude_publication_when_retried_then_artifacts_are_carried_once(bare_claude, monkeypatch):
+    repo, original, registry, _ = bare_claude
+    publish = cc_adopt._publish_transcript
+
+    def unavailable(*args):
+        publish(*args)
+        raise OSError("transcript publication interrupted")
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(cc_adopt, "_publish_transcript", unavailable)
+        result = _claude("adopt-session", "session-1", repo, "--yes")
+    assert result.exit_code != 0
+    assert "transcript publication interrupted" in result.output
+    assert original.is_file()
+    title = registry.inspect().rows["ada"]["title"]
+    target = cc_project_dir(repo / ".worktrees" / title) / original.name
+    before = target.stat()
+
+    result = _claude("adopt-session", "session-1", repo, "--yes")
+    assert result.exit_code == 0, result.output
+    assert not original.exists()
+    assert (target.stat().st_ino, target.stat().st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+    assert [path.name for path in (Path.home() / ".claude" / "tasks" / title).glob("*.json")] == ["1.json"]
