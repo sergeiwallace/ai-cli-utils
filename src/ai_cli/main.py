@@ -10451,8 +10451,9 @@ def _adopt_unmanaged(tag, engine, selector, repo, first_name, source, dry_run, y
         "Register a session started outside `ai` for managed resume.\n\n"
         "Antigravity adoption is explicit and owner-approved. Select `-e agy` with a conversation UUID, "
         "an agy PID or a tmux session name, and stop the conversation before applying the plan.\n\n"
-        "For clients with an unmanaged-session adapter, use `ai adopt-session SELECTOR -e CLIENT "
-        "-r REPO -m FIRST_NAME -n` from any directory. Remove -n to apply the plan.\n\n"
+        "For a stopped Claude Code session from any directory, use `ai adopt-session NAME_OR_UUID "
+        "-e claude -r REPO -m FIRST_NAME -n`. Remove -n to apply, then run `ai c FIRST_NAME -r` "
+        "in the target repo. Use -s to narrow the search to its original workspace.\n\n"
         "\b\nTo rename a session already in an `ai` slot, use `ai migrate-session`."
     ),
 )
@@ -10534,22 +10535,17 @@ def cmd_adopt_session(
     from .cc_migrate import find_transcript
     from .session_adopt import AdoptionError, TitleCollision, adopt_all, adopt_session, split_ai_name
 
-    if engine in ADAPTERS or engine not in {"claude", "agy"}:
-        if any(
-            (
-                transcript,
-                adopt_every,
-                on_collision != "gate",
-                new_title,
-                new_index is not None,
-                task_namespace,
-                conversation,
-                pid,
-                tmux_session,
-                paired_host,
-                stopped,
-            )
-        ):
+    legacy_claude_options = (
+        transcript,
+        adopt_every,
+        on_collision != "gate",
+        new_title,
+        new_index is not None,
+        task_namespace,
+    )
+    named_claude = engine == "claude" and repo is not None and human_name and not any(legacy_claude_options)
+    if named_claude or (engine != "claude" and (engine in ADAPTERS or engine != "agy")):
+        if any((*legacy_claude_options, conversation, pid, tmux_session, paired_host, stopped)):
             raise click.UsageError("Adapter adoption takes SELECTOR, --repo, --name and optional --source")
         _adopt_unmanaged(Tag.ADOPT, engine, name, repo, human_name, source, dry_run, yes)
         return
@@ -11380,8 +11376,9 @@ def _remote_migration_status(names: list[str], *, every: bool) -> int:
     "migrate-session",
     help=(
         "Rename a managed session or adopt an unmanaged session into a named slot.\n\n"
-        "For clients with an unmanaged-session adapter, use `ai migrate-session SELECTOR -e CLIENT "
-        "-r REPO -t FIRST_NAME -n` from any directory. Remove -n to apply the plan.\n\n"
+        "For a stopped Claude Code session from any directory, use `ai migrate-session NAME_OR_UUID "
+        "-e claude -r REPO -t FIRST_NAME -n`. Remove -n to apply, then run `ai c FIRST_NAME -r` "
+        "in the target repo. Use -C to narrow the search to its original workspace.\n\n"
         "Afterwards it cleans up the old name in every other repo: a clean, landed "
         "`.worktrees/OLD` slot is retired (tips anchored, checkout removed) and an empty "
         "`OLD-agents` container removed; anything kept is named with its reason and the "

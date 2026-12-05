@@ -23,7 +23,7 @@ from ai_cli.session_script import get_engine_script
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="systemd scopes are Linux-only")
 
-_TOOLS = ("sh", "date", "cat", "rm", "tty", "mkdir")
+_TOOLS = ("sh", "date", "cat", "rm", "tty", "mkdir", "sleep")
 
 
 def _executable(path: Path, body: str) -> None:
@@ -260,3 +260,114 @@ def test_given_macos_when_the_script_is_written_then_it_has_no_scope(monkeypatch
     assert "systemd-run" in linux
     assert "systemd-run" not in other
     assert "SESSION SCOPE" not in other
+
+
+def _fake_systemctl(bin_dir: Path, log: Path, *readings: str) -> None:
+    _executable(
+        bin_dir / "systemctl",
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "argv = sys.argv[1:]\n"
+        f"log = {str(log)!r}\n"
+        "with open(log, 'a', encoding='utf-8') as out:\n"
+        "    out.write(json.dumps(argv) + '\\n')\n"
+        "if 'show' in argv:\n"
+        "    with open(log, encoding='utf-8') as recorded:\n"
+        "        shown = sum('show' in json.loads(line) for line in recorded)\n"
+        f"    readings = {list(readings)!r}\n"
+        "    print(readings[min(shown, len(readings)) - 1])\n",
+    )
+
+
+def _calls(log: Path) -> list[list]:
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+
+
+def _exit_supervisor(tmp_path: Path, script: str, session: str, path: Path, runtime: Path, shell: str) -> list[list]:
+    start = script.index("      _supervisor_cleanup() {")
+    end = script.index("\n      }\n", start) + len("\n      }\n")
+    state = tmp_path / "state"
+    (state / "sessions").mkdir(parents=True, exist_ok=True)
+    harness = tmp_path / "supervisor_exit.sh"
+    harness.write_text(
+        f"""
+tmux_session={session}
+_ai_state_dir={state}
+ai_name=session-1
+generation_token=token-1
+_heartbeat_pid=""
+_supervisor_tmux_ownership_established=false
+_ai_reload_reason_file={tmp_path}/no-reason
+_ai_persist_exit() {{ :; }}
+_ai_close_progress() {{ :; }}
+_ai_emit() {{ :; }}
+ai() {{ :; }}
+{script[start:end]}
+trap _supervisor_cleanup EXIT
+exit 0
+""",
+        encoding="utf-8",
+    )
+    env = {key: value for key, value in os.environ.items() if key != "DBUS_SESSION_BUS_ADDRESS"}
+    env.update(PATH=str(path), XDG_RUNTIME_DIR=str(runtime))
+    child = spawn_owned(
+        [shell, str(harness)],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _out, err = child.communicate(timeout=60)
+    finally:
+        reap(child)
+    assert child.returncode == 0, err
+    return _calls(tmp_path / "systemctl.log")
+
+
+_SLICE = "ai_cli-c\\x2dsession\\x2d1.slice"
+_STOP = ["--user", "stop", "--", _SLICE]
+
+
+def test_given_an_empty_session_slice_when_the_session_script_exits_then_it_stops_that_slice(
+    tmp_path, tools, runtime_dir, shell
+):
+    _fake_systemctl(tools, tmp_path / "systemctl.log", "0")
+    calls = _exit_supervisor(tmp_path, _script("c-session-1"), "c-session-1", tools, runtime_dir, shell)
+
+    assert _STOP in calls
+
+
+def test_given_a_session_slice_whose_last_process_is_still_exiting_when_the_session_script_exits_then_it_stops_that_slice_once_empty(
+    tmp_path, tools, runtime_dir, shell
+):
+    _fake_systemctl(tools, tmp_path / "systemctl.log", "1", "1", "0")
+    _fake_systemd_run(tools, tmp_path / "systemd-run.log")
+    calls = _exit_supervisor(tmp_path, _script("c-session-1"), "c-session-1", tools, runtime_dir, shell)
+
+    assert calls[-1] == _STOP, calls
+    assert sum("show" in call for call in calls) == 3, calls
+    assert [call["argv"][:3] for call in _scope_calls(tmp_path)] == [["--user", "--quiet", "--collect"]]
+    assert not any(arg.startswith("--slice") for call in _scope_calls(tmp_path) for arg in call["argv"])
+
+
+def test_given_a_session_slice_with_processes_when_the_session_script_exits_then_it_leaves_that_slice_running(
+    tmp_path, tools, runtime_dir, shell
+):
+    _fake_systemctl(tools, tmp_path / "systemctl.log", "2", "2", "[not set]")
+    _fake_systemd_run(tools, tmp_path / "systemd-run.log")
+    calls = _exit_supervisor(tmp_path, _script("c-session-1"), "c-session-1", tools, runtime_dir, shell)
+
+    assert sum("show" in call and _SLICE in call for call in calls) == 3, calls
+    assert not any("stop" in call for call in calls), calls
+
+
+def test_given_no_reachable_user_manager_when_the_session_script_exits_then_it_never_calls_systemctl(
+    tmp_path, tools, runtime_dir, shell
+):
+    _fake_systemctl(tools, tmp_path / "systemctl.log", "0")
+    (runtime_dir / "systemd" / "private").unlink()
+    calls = _exit_supervisor(tmp_path, _script("c-session-1"), "c-session-1", tools, runtime_dir, shell)
+
+    assert calls == []

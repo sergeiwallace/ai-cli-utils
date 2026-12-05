@@ -499,6 +499,23 @@ def retitle_transcript(path: Path, old_title: str, new_title: str) -> int:
     return changed
 
 
+def _neutralise_worktree_record(raw: str, dest: str) -> str:
+    try:
+        record = json.loads(raw)
+    except ValueError:
+        return raw
+    if not isinstance(record, dict):
+        return raw
+    kind = record.get("type")
+    if kind == "worktree-state" and record.get("worktreeSession") is not None:
+        record["worktreeSession"] = None
+    elif kind == "relocated" and record.get("relocatedCwd") not in (None, dest):
+        record["relocatedCwd"] = dest
+    else:
+        return raw
+    return json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+
 def neutralise_worktree_state(path: Path, dest_root: Path) -> int:
     """Clear a transcript's stale worktree binding so Claude Code stops relocating it.
 
@@ -538,23 +555,9 @@ def neutralise_worktree_state(path: Path, dest_root: Path) -> int:
     try:
         with path.open("r", encoding="utf-8") as src, temp.open("w", encoding="utf-8") as out:
             for raw in src:
-                stripped = raw.strip()
-                if stripped:
-                    try:
-                        record = json.loads(stripped)
-                    except (json.JSONDecodeError, ValueError):
-                        record = None
-                    if isinstance(record, dict):
-                        kind = record.get("type")
-                        if kind == "worktree-state" and record.get("worktreeSession") is not None:
-                            record["worktreeSession"] = None
-                            raw = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
-                            changed += 1
-                        elif kind == "relocated" and record.get("relocatedCwd") not in (None, dest):
-                            record["relocatedCwd"] = dest
-                            raw = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
-                            changed += 1
-                out.write(raw)
+                rewritten = _neutralise_worktree_record(raw, dest)
+                changed += rewritten is not raw
+                out.write(rewritten)
         stat = path.stat()
         os.utime(temp, (stat.st_atime, stat.st_mtime))
         replace_file(temp, path)

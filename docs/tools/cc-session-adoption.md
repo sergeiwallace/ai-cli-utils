@@ -20,11 +20,30 @@ it is not enough to adopt a session: several other pieces of state are keyed by
 the **project slug** or the session's **name** rather than by the session UUID,
 and those are exactly the ones that break. Adoption is the whole job.
 
-Clients with an unmanaged-session adapter can adopt from outside any repository
-using `ai adopt-session SELECTOR -e CLIENT -r REPO -m FIRST_NAME -n`. Pass the
-target repository root explicitly. Use `-s PATH` if the adapter needs the
-original workspace, and remove `-n` to apply the plan. This uses the same
-plan as [adapter-backed migration](cc-session-migration.md#migrating-an-unmanaged-session).
+## Adopting a stopped Claude Code conversation from any directory
+
+Exit the plain `claude` process. Supply its current conversation name or UUID,
+the target repository root, and the first name you want to reserve.
+
+```sh
+ai adopt-session session-1 -e claude -r ~/projects/myproject -m ada -n
+ai adopt-session session-1 -e claude -r ~/projects/myproject -m ada -y
+cd ~/projects/myproject
+ai c ada -r
+```
+
+Use `-s/--source PATH` to restrict lookup to the original working directory, or
+pass the UUID if several records share the name. A source outside Git and a
+source inside another repository's worktree use the same command.
+
+The new slot uses the registry's qualified worktree name. Adoption carries
+the conversation and its sidecar, copies project memory, moves the
+UUID-derived tasks into the slot's task list, and reassigns matching Beads
+issues. Resume uses the first name. Enable `remoteControlAtStartup` in your
+Claude Code settings to start Remote Control on resume. Repeat the same command
+after a partial transfer. The
+[`migrate-session` form](cc-session-migration.md#migrating-an-unmanaged-session)
+uses the same transfer.
 
 ## Adopting an Antigravity conversation
 

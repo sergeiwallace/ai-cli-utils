@@ -12,6 +12,7 @@ import portalocker
 
 from . import config, name_registry, session, session_migrate, session_naming, session_title
 from .canonical_worktrees import register_canonical_worktree
+from .cc_adopt import ClaudeAdapter
 from .name_sqlite import SqliteRegistry
 from .session_adopt import AdoptionError
 
@@ -50,7 +51,7 @@ class Adapter(Protocol):
         ...
 
 
-ADAPTERS: dict[str, Adapter] = {}
+ADAPTERS: dict[str, Adapter] = {"claude": ClaudeAdapter()}
 
 
 @dataclass

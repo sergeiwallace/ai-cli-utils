@@ -467,7 +467,12 @@ and the session state directory is writable. When `systemd-run` fails before it 
 command (the user bus is unreachable, the scope cannot be created), the agent starts again
 at once without a scope, the session prints a warning, and the session stops trying scopes
 until its session shell is replaced. A marker file the command writes as it starts tells
-those two cases apart from the agent's own exit. macOS, Windows and Linux without a systemd
+those two cases apart from the agent's own exit. When the session ends, it stops its
+slice if no process is left in it. If the agent is still exiting, for example after
+`tmux kill-session`, a transient user service started with `systemd-run --user` checks the
+slice every 0.2 s for up to 10 s and stops it once it is empty, so the user manager keeps no
+empty slice. A slice that still has processes, such as one a newer session of the same name
+now uses, is never stopped. macOS, Windows and Linux without a systemd
 user manager start the agent as before. Turn scopes off with
 `[session] per_session_scope = false`; it is read when the session script is written, so an
 edit applies at the session's next launch.
