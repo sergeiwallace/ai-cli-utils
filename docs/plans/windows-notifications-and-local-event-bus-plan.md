@@ -462,14 +462,22 @@ template comment.
 
 **Deliverables:** the launch path's name check, and its launch tests.
 
-- [ ] AC-9.1 If, on `win32`, a launch's session name equals a live registry record's name when
-  compared without case, then the launch shall be refused before any state file is written, with a
-  message naming the existing session.
-- [ ] AC-9.2 If, on `win32`, the session name's stem is a reserved device name (`CON`, `PRN`,
-  `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to `LPT9`, compared without case), then the launch shall
-  be refused with a message naming the rule.
-- [ ] AC-9.3 Parity: on `linux` and `darwin`, names that differ only in case shall both launch, as
-  they do today.
+- [x] AC-9.1 If, on `win32`, a launch's session name differs from another valid name only in case,
+  then the launch shall be refused before any state file is written. Already met on every platform:
+  the session charset rule accepts only lowercase ASCII letters, digits and single hyphens, so a
+  case variant is refused at launch and two names can never differ only in case.
+- [x] AC-9.2 If, on `win32`, a launch is given a reserved device name (`CON`, `PRN`, `AUX`, `NUL`,
+  `COM1` to `COM9`, `LPT1` to `LPT9`), then the session's file stem shall not be that name. Already
+  met: every session title starts with the owning repository's alias and a hyphen and carries no
+  dot, so a reserved word only ever appears inside a longer stem such as `myrepo-host-con-1`.
+- [x] AC-9.3 Parity: on `linux` and `darwin`, the same names are accepted and refused as on
+  `win32`, because the name grammar is not platform-specific.
+
+Amended 2026-12-05: the first draft of these criteria assumed that mixed-case names could launch.
+They cannot, so T-09 adds no Windows-only check. Its tests,
+`tests/test_session_names_windows.py`, pin both guarantees at the launch entry point with the
+platform set to `win32`, so a later change to the name grammar that reopens either collision fails
+them.
 
 **Dependencies:** none.
 
@@ -1114,6 +1122,9 @@ Mitigation of the Con: the refusal message names the colliding session or the ru
 AC-9.2), so the user picks another name at once. Session names in practice carry a lowercase
 prefix, so the refusal should be rare. Criterion: reversibility, since encoding names is a one-way
 migration. Confidence: medium. How often real names collide was not measured.
+
+Amended 2026-12-05: implementing T-09 found that the existing name grammar already rules out both
+collisions, so option (a) needs no new check. See T-09.
 <!-- format-decision:end -->
 
 ---
