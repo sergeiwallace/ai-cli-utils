@@ -32,20 +32,26 @@ import uuid
 from collections import Counter, deque
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TypeGuard
 
 import portalocker
 import psutil
 
-from . import config, session_run_state, tmux_binary
-from ._claude_registration import CLAUDE_DIGEST_SCHEME, CORE_SERVER_NAME, claude_registration_digest
+from . import config, health_pacing, session_health, session_run_state, tmux_binary
+from ._claude_registration import (
+    CLAUDE_DIGEST_SCHEME,
+    CORE_SERVER_NAME,
+    claude_registration_digest,
+)
 from .background_attach import daemon_client_environment
 from .process_probe import ProcessIdentity, StartTimeMatch, normalize_proc_start, probe_for
 
 TAIL_LIMIT = 8 * 1024 * 1024
 CHUNK_SIZE = 64 * 1024
+LEDGER_SCHEMA = 1
+_LEDGER_TASK_STATES = frozenset({(0, 0), (0, 1), (1, 0), (1, 1)})
 POLL_SECONDS = 0.2
 RESTART_PIN_PROTOCOL = "restart-pin-v1"
 START_RECEIPT_READ_TIMEOUT_SECONDS = 0.25
@@ -226,7 +232,9 @@ def _pane_attach_client(target: str | None) -> str | None:
         except (ValueError, psutil.Error):
             continue
         for process in processes:
-            with contextlib.suppress(psutil.Error):
+            # psutil on macOS can raise SystemError reading another process's argv (sysctl
+            # KERN_PROCARGS2); that process is unknown here and the others are still read.
+            with contextlib.suppress(psutil.Error, SystemError):
                 command_lines.append(process.cmdline())
     return attached_background_id(command_lines)
 
@@ -313,11 +321,131 @@ class _UnfinishedBackgroundLaunch(Refusal):
     """A transcript launch has no matching completion yet."""
 
 
-def transcript_tail(path: Path) -> list[dict]:
-    """Scan every record, with a bounded tail and a disk-backed background ledger."""
+def _ledger_path(path: Path) -> Path:
+    digest = hashlib.sha256(os.fsencode(path)).hexdigest()[:32]
+    return config.get_xdg_state_home() / "restart-session" / "transcript-ledger" / f"{digest}.json"
+
+
+def _ledger_resume(path: Path, source, status: os.stat_result, since: float | None) -> dict | None:
+    try:
+        state = json.loads(_ledger_path(path).read_text(encoding="utf-8"))
+        size, length = state["size"], state["last_line_length"]
+        if (
+            state["schema"] != LEDGER_SCHEMA
+            or state["since"] != since
+            or state["path"] != str(path)
+            or (state["dev"], state["ino"]) != (status.st_dev, status.st_ino)
+            or status.st_size < size
+            or (
+                status.st_mtime_ns < state["mtime_ns"]
+                if status.st_size > size
+                else status.st_mtime_ns != state["mtime_ns"]
+            )
+            or type(length) is not int
+            or not 0 < length <= size
+            or not isinstance(state["tasks"], dict)
+            or not all(tuple(value) in _LEDGER_TASK_STATES for value in state["tasks"].values())
+            or not isinstance(state["tail"], list)
+            or not all(
+                isinstance(item, list) and len(item) == 2 and isinstance(item[0], dict) and type(item[1]) is int
+                for item in state["tail"]
+            )
+        ):
+            return None
+        source.seek(size - length)
+        if hashlib.sha256(source.read(length)).hexdigest() != state["last_line_sha256"]:
+            return None
+        return state
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _ledger_save(
+    path: Path,
+    status: os.stat_result,
+    last_line: bytes,
+    tasks: sqlite3.Connection,
+    tail: deque[tuple[dict, int]],
+    retention_days: int,
+    since: float | None,
+) -> None:
+    target = _ledger_path(path)
+    state = {
+        "schema": LEDGER_SCHEMA,
+        "since": since,
+        "path": str(path),
+        "dev": status.st_dev,
+        "ino": status.st_ino,
+        "size": status.st_size,
+        "mtime_ns": status.st_mtime_ns,
+        "last_line_length": len(last_line) + 1,
+        "last_line_sha256": hashlib.sha256(last_line + b"\n").hexdigest(),
+        "tasks": {
+            task_id: [launched, completed]
+            for task_id, launched, completed in tasks.execute("SELECT id, launched, completed FROM tasks")
+        },
+        "tail": [[row, length] for row, length in tail],
+    }
+    with contextlib.suppress(OSError, ValueError, TypeError):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+                json.dump(state, output)
+            Path(temporary).replace(target)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+        cutoff = time.time() - retention_days * 86400
+        for stale in target.parent.glob("*.json"):
+            if stale != target and stale.stat().st_mtime < cutoff:
+                stale.unlink(missing_ok=True)
+
+
+def _launched_before(row: dict, since: float | None) -> bool:
+    """Whether a row is timestamped before ``since`` (epoch seconds); an absent or unparseable stamp is not."""
+    stamp = row.get("timestamp")
+    if since is None or not isinstance(stamp, str):
+        return False
+    try:
+        moment = datetime.fromisoformat(stamp)
+    except ValueError:
+        return False
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.timestamp() < since
+
+
+def _launch_floor(record: dict) -> float | None:
+    """The live agent process's start (epoch seconds), or ``None`` when it cannot be read."""
+    try:
+        return psutil.Process(record["pid"]).create_time()
+    except (psutil.Error, KeyError, TypeError, ValueError, OSError):
+        return None
+
+
+def record_tail(record: dict, **options) -> list[dict]:
+    """``transcript_tail`` for a registry record, ignoring background launches older than its live process."""
+    return transcript_tail(transcript_path(record), _launch_floor(record), **options)
+
+
+def transcript_tail(
+    path: Path,
+    since: float | None = None,
+    *,
+    incremental: bool = False,
+    retention_days: int = config.HEALTH_DEFAULTS["ledger_retention_days"],
+) -> list[dict]:
+    """Scan every record, or only the appended ones when a verified ledger is resumed.
+
+    A background launch stamped before ``since`` cannot still be running, because tasks end with their
+    agent process, so it is not counted. Without ``since``, or for a row whose stamp is missing or will
+    not parse, every launch counts. A saved ledger is resumed only for the same ``since``.
+    """
     tail: deque[tuple[dict, int]] = deque()
     tail_size = 0
     seen = False
+    resumed: dict | None = None
+    last_line: bytes | None = None
     try:
         # An on-disk ledger bounds memory even when the history contains many tasks,
         # including notifications recorded before their corresponding launch rows.
@@ -327,7 +455,19 @@ def transcript_tail(path: Path) -> list[dict]:
                 tasks.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, launched INTEGER, completed INTEGER)")
                 with path.open("rb") as source:
                     before = os.fstat(source.fileno())
-                    remaining = before.st_size
+                    start = 0
+                    resumed = _ledger_resume(path, source, before, since) if incremental else None
+                    if resumed is not None:
+                        start = resumed["size"]
+                        tasks.executemany(
+                            "INSERT INTO tasks VALUES (?, ?, ?)",
+                            ((task_id, *state) for task_id, state in resumed["tasks"].items()),
+                        )
+                        tail.extend((row, length) for row, length in resumed["tail"])
+                        tail_size = sum(length for _, length in tail)
+                        seen = True
+                    source.seek(start)
+                    remaining = before.st_size - start
                     pending = b""
                     while remaining:
                         chunk = source.read(min(CHUNK_SIZE, remaining))
@@ -341,6 +481,7 @@ def transcript_tail(path: Path) -> list[dict]:
                         for line in lines:
                             if len(line) > TAIL_LIMIT:
                                 raise ValueError("record exceeds evidence buffer")
+                            last_line = line
                             if not line.strip():
                                 continue
                             row = json.loads(line)
@@ -354,6 +495,8 @@ def transcript_tail(path: Path) -> list[dict]:
                             # Sidechains cannot establish a main turn boundary, but
                             # their task launches still count as background evidence.
                             for task_id, completed in _background_events(row):
+                                if not completed and _launched_before(row, since):
+                                    continue
                                 tasks.execute(
                                     "INSERT INTO tasks VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
                                     "launched = MAX(launched, excluded.launched), "
@@ -373,6 +516,8 @@ def transcript_tail(path: Path) -> list[dict]:
                         or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)
                     ):
                         raise ValueError("incomplete or changing transcript")
+                    if incremental and last_line is not None:
+                        _ledger_save(path, before, last_line, tasks, tail, retention_days, since)
                 if tasks.execute("SELECT 1 FROM tasks WHERE launched = 1 AND completed = 0 LIMIT 1").fetchone():
                     raise _UnfinishedBackgroundLaunch("background-work", "unfinished background launch")
         return _TranscriptTail(row for row, _ in tail)
@@ -521,9 +666,9 @@ def context_pre_step(
 
     # Capability probes can take time; repeat the idle/background checks after them.
     current = fresh()
-    idle_gate(current, transcript_tail(path), settings)
-    descendants_gate(current["pid"], Path(current["cwd"]))
-    rows = transcript_tail(path)
+    idle_gate(current, transcript_tail(path, _launch_floor(current)), settings)
+    descendants_gate(current["pid"], Path(current["cwd"]), current.get("name"))
+    rows = transcript_tail(path, _launch_floor(current))
     idle_gate(_fresh(record_path, record), rows, settings)
     check_lock()
     before = boundaries(rows)
@@ -538,7 +683,7 @@ def context_pre_step(
         current = fresh(require_idle=False)
         last_pass_detail = ""
         try:
-            rows = transcript_tail(path)
+            rows = transcript_tail(path, _launch_floor(current))
         except _UnreadableTranscript:
             rows = None
             idle_since = None
@@ -553,7 +698,7 @@ def context_pre_step(
             # Allow the full idle interval even if compaction used its wait budget.
             deadline += settings["settle_seconds"]
         if rows is not None and compacted:
-            descendants_gate(current["pid"], Path(current["cwd"]))
+            descendants_gate(current["pid"], Path(current["cwd"]), current.get("name"))
             try:
                 idle_gate(current, rows, {**settings, "settle_seconds": 0})
             except Refusal as exc:
@@ -835,14 +980,45 @@ def _mcp_npx_descendants(children: list[psutil.Process], entries: list[dict], cw
             )
 
 
-def descendants_gate(pid: int, cwd: Path) -> None:
-    """Allow only configured MCP server roots and their own descendants."""
+INBOX_WATCH_WRAPPER = re.compile(
+    r"eval '[^';&|$`()<>\s]*/inbox watch --session (?P<identity>[^\s';&|$`()<>]+)' < /dev/null( && pwd -P >\| \S+)?$"
+)
+
+
+def _own_watch_identity(agent: psutil.Process, session: str | None) -> str | None:
+    if not session:
+        return None
+    try:
+        host = agent.environ().get("AI_HOST")
+    except (OSError, psutil.Error, SystemError):
+        return None
+    return f"{session}@{host}" if host else None
+
+
+def _inbox_watch_wrapper_identity(argv: list[str]) -> str | None:
+    if len(argv) != 3 or Path(argv[0]).name != "bash" or argv[1] != "-c":
+        return None
+    found = INBOX_WATCH_WRAPPER.search(argv[2])
+    return found["identity"] if found else None
+
+
+def _is_inbox_watch(argv: list[str], identity: str) -> bool:
+    if len(argv) < 5 or not Path(argv[0]).name.startswith("python") or argv[-3:] != ["watch", "--session", identity]:
+        return False
+    options = argv[1:-3]
+    return Path(options[-1]).name == "inbox_cli.py" and options in (["-P", options[-1]], [options[-1]])
+
+
+def descendants_gate(pid: int, cwd: Path, session: str | None = None) -> None:
+    """Allow only configured MCP server roots, their descendants and the session's own inbox watch."""
     try:
         commands = _mcp_commands(cwd)
         entries = _mcp_allowlist()
         agent = psutil.Process(pid)
         children = agent.children(recursive=True)
         started = agent.create_time()
+        wrapper_identity: dict[int, str] = {}
+        claimed: set[int] = set()
         allowed: dict[int, int] = {}
         runtimes: dict[int, list[dict]] = {}
         helpers: dict[int, list[psutil.Process]] = {}
@@ -865,6 +1041,24 @@ def descendants_gate(pid: int, cwd: Path) -> None:
                                 if _mcp_matches(argv, command, args, cwd):
                                     server = True
                                     break
+                if session and not server and parent not in allowed:
+                    own_watch = False
+                    if parent == pid:
+                        found = _inbox_watch_wrapper_identity(child.cmdline())
+                        if found is not None and found == _own_watch_identity(agent, session):
+                            wrapper_identity[child_id] = found
+                            own_watch = True
+                    elif (
+                        parent in wrapper_identity
+                        and parent not in claimed
+                        and _is_inbox_watch(child.cmdline(), wrapper_identity[parent])
+                    ):
+                        claimed.add(parent)
+                        own_watch = True
+                    if own_watch:
+                        del pending[child_id]
+                        progress = True
+                        continue
                 if parent in allowed or server:
                     root = allowed.get(parent, child_id)
                     allowed[child_id] = root
@@ -876,7 +1070,9 @@ def descendants_gate(pid: int, cwd: Path) -> None:
                 raise Refusal("background-work", "unclassified live descendant")
         for root, matching in runtimes.items():
             _mcp_npx_descendants(helpers.get(root, []), matching, cwd)
-    except (OSError, psutil.Error, TypeError, ValueError) as exc:
+    # SystemError: psutil on macOS can raise it reading a descendant's argv (sysctl
+    # KERN_PROCARGS2). An unreadable descendant is unclassified, so the restart is refused.
+    except (OSError, psutil.Error, TypeError, ValueError, SystemError) as exc:
         raise Refusal("background-work", "process tree unavailable") from exc
 
 
@@ -998,101 +1194,251 @@ _PREVIOUS_TERMINAL_RESET = (
 )
 
 
+def _strip_retired_metadata(match: re.Match[str]) -> str:
+    # Match only data emitted by the template, preserving comparison of any
+    # shell syntax outside the canonical quoted JSON argument.
+    quoted = match[2]
+    try:
+        (raw,) = shlex.split(quoted)
+        metadata = json.loads(raw)
+    except ValueError:
+        return match[0]
+    if isinstance(metadata, dict) and "gemini_cmd" in metadata and shlex.quote(json.dumps(metadata)) == quoted:
+        del metadata["gemini_cmd"]
+        return match[1] + shlex.quote(json.dumps(metadata)) + match[3]
+    return match[0]
+
+
+def _normalize_program(text: str) -> str:
+    text = re.sub(
+        r"""(?m)^(    printf '%s' )(.+)( > "\$_ai_state_dir/session-meta-\$tmux_session\.json")$""",
+        _strip_retired_metadata,
+        text,
+    )
+    # Teardown moved into EXIT cleanup so abnormal returns fence tmux too.
+    # Compare its body at the original location, rather than ignoring it:
+    # changing the ownership fence must still make a program uncertifiable.
+    cleanup = re.search(r"(?ms)^    # BEGIN TMUX CLEANUP\n(.*?)^    # END TMUX CLEANUP\n", text)
+    if cleanup:
+        text = text[: cleanup.start()] + text[cleanup.end() :]
+        body = re.sub(r"(?m)^  ", "", cleanup[1])
+        # The supervisor loop's end, in each form a supported program has had.
+        ending = next(
+            (
+                candidate
+                for candidate in (
+                    "      done\n      exit 0\n    fi\n",
+                    "      done\n    # BEGIN SHELL RETURN interactive\n",
+                    "      done\n    # BEGIN RUN STATE final-exit-message\n",
+                )
+                if candidate in text
+            ),
+            "      done\n      exit 0\n    fi\n",
+        )
+        text = text.replace(
+            ending,
+            "      done\n" + body + ending.removeprefix("      done\n"),
+            1,
+        )
+    text = re.sub(
+        r"(?ms)^    # BEGIN (PINNED RESTART|RUN STATE|BACKGROUND ATTACH|HOST REFRESH|PLUGIN REFRESH|MIGRATION FINISH|CODEX DISPLAY|CODEX THREAD|TRANSCRIPT RESTORE|PROJECT ENV|LAUNCH LOG|EMIT STAMP|TMUX BINARY|SESSION SCOPE)[^\n]*\n.*?^    # END \1\n",
+        "",
+        text,
+    )
+    text = re.sub(
+        r"(?m)^(              && |          )_supervisor_run_promotion_step (python3 -c |sleep 0\.01$)",
+        r"\1\2",
+        text,
+    )
+    # Codex launches through the bracketed _run_codex function, which resolves the
+    # exact native thread. Its call site stands for the pre-feature newest-thread
+    # branch, so a program launched before the feature is still certified.
+    text = re.sub(
+        r"(?m)^( *)_run_codex\n",
+        r"\1if $first_run; then run_agent codex\n\1else run_agent codex resume --last\n\1fi\n",
+        text,
+    )
+    # Antigravity launches through the bracketed _run_agy function; for non-g engines
+    # map its definition, call sites, and session-type tag back to the legacy g-engine
+    # form so running Claude Code / Pi / Codex supervisors remain certifiable across the
+    # client switch while edits inside _run_agy on an active g supervisor are still caught.
+    if not re.search(r"(?m)^    engine=g$", text):
+        text = re.sub(r"(?ms)^    # BEGIN AGY THREAD[^\n]*\n.*?^    # END AGY THREAD\n", "", text)
+        sandbox_flag = "-s" if '"sandbox": true' in text else "--no-sandbox"
+        text = re.sub(
+            r'(?m)^          _run_agy --prompt-interactive "\$resume_msg"\n',
+            '          (sleep 4; tmux send-keys -t "$tmux_session" "$resume_msg" C-m) &\n'
+            f'      if [[ -n "$uuid" ]]; then run_agent gemini -y {sandbox_flag} -r "$uuid"\n'
+            f'      else run_agent gemini -y {sandbox_flag} -i "/resume load $ai_name"\n'
+            "          fi\n",
+            text,
+        )
+        text = re.sub(
+            r"(?m)^          _run_agy\n",
+            f'      if [[ -n "$uuid" ]]; then run_agent gemini -y {sandbox_flag} -r "$uuid"\n'
+            f'      else run_agent gemini -y {sandbox_flag} -i "/resume load $ai_name"\n'
+            "          fi\n",
+            text,
+        )
+        text = text.replace(
+            '[[ "$stype" == "gemini" || "$stype" == "agy" ]] && type_sym="✦ "',
+            '[[ "$stype" == "gemini" ]] && type_sym="✦ "',
+        ).replace(
+            '[[ "$engine" == "g" ]] && _session_type="agy"',
+            '[[ "$engine" == "g" ]] && _session_type="gemini"',
+        )
+        if 'get-latest-gemini-id "$ai_name"' not in text:
+            text = text.replace(
+                "      first_run=false\n"
+                "      # Mark session as started so hot-reload exec skips first-run-only setup blocks.\n",
+                '      if [[ "$engine" == "g" ]]; then\n'
+                '        new_uuid=$(ai internal get-latest-gemini-id "$ai_name" 2>/dev/null)\n'
+                '        if [[ -n "$new_uuid" ]]; then\n'
+                '          uuid="$new_uuid"\n'
+                '          ai internal update-session-map g "$ai_name" "$uuid" 2>/dev/null\n'
+                "        fi\n"
+                "      fi\n"
+                "      first_run=false\n"
+                "      # Mark session as started so hot-reload exec skips first-run-only setup blocks.\n",
+                1,
+            )
+    # The background-attach branch is the head of the launch if/elif chain, so it
+    # cannot be bracketed; dropping it leaves the pre-feature chain.
+    text = re.sub(
+        r'(?m)^( *)if \[\[ -n "\$bg_target" \]\]; then\n *run_agent claude attach "\$bg_target"\n *elif ',
+        r"\1if ",
+        text,
+    )
+    text = re.sub(r"(?m)^    _template_(?:version|commit)=.*$", "", text)
+    # The fallback stamp is data for `date` with no control flow; before the EMIT STAMP
+    # insertion it was this fixed line, which certifies as the same program.
+    text = re.sub(r"(?m)^        _ai_emit_stamp=\$\(TZ=America/New_York date .*$", "", text)
+    # So was the comment above it, which named that fixed form; its successor is in the bracket.
+    text = re.sub(r"(?m)^        # The renderer's default datetime leads the plain line too\.$", "", text)
+    return "\n".join(line for line in text.splitlines() if line.strip())
+
+
 def _compatible(source: str, expected: str) -> bool:
     # Full program comparison, excluding package stamps. New restart insertions
     # are bracketed so the one supported pre-feature program can be certified too.
-    def normalize(text: str) -> str:
-        # Teardown moved into EXIT cleanup so abnormal returns fence tmux too.
-        # Compare its body at the original location, rather than ignoring it:
-        # changing the ownership fence must still make a program uncertifiable.
-        cleanup = re.search(r"(?ms)^    # BEGIN TMUX CLEANUP\n(.*?)^    # END TMUX CLEANUP\n", text)
-        if cleanup:
-            text = text[: cleanup.start()] + text[cleanup.end() :]
-            body = re.sub(r"(?m)^  ", "", cleanup[1])
-            ending = "      done\n      exit 0\n    fi\n"
-            if ending not in text:
-                ending = "      done\n    # BEGIN SHELL RETURN interactive\n"
-            text = text.replace(
-                ending,
-                "      done\n" + body + ending.removeprefix("      done\n"),
-                1,
-            )
-        text = re.sub(
-            r"(?ms)^    # BEGIN (PINNED RESTART|RUN STATE|BACKGROUND ATTACH|HOST REFRESH|PLUGIN REFRESH|MIGRATION FINISH|CODEX DISPLAY|CODEX THREAD|TRANSCRIPT RESTORE)[^\n]*\n.*?^    # END \1\n",
-            "",
-            text,
-        )
-        # Codex launches through the bracketed _run_codex function, which resolves the
-        # exact native thread. Its call site stands for the pre-feature newest-thread
-        # branch, so a program launched before the feature is still certified.
-        text = re.sub(
-            r"(?m)^( *)_run_codex\n",
-            r"\1if $first_run; then run_agent codex\n\1else run_agent codex resume --last\n\1fi\n",
-            text,
-        )
-        # The background-attach branch is the head of the launch if/elif chain, so it
-        # cannot be bracketed; dropping it leaves the pre-feature chain.
-        text = re.sub(
-            r'(?m)^( *)if \[\[ -n "\$bg_target" \]\]; then\n *run_agent claude attach "\$bg_target"\n *elif ',
-            r"\1if ",
-            text,
-        )
-        text = re.sub(r"(?m)^    _template_(?:version|commit)=.*$", "", text)
-        return "\n".join(line for line in text.splitlines() if line.strip())
+    seen: dict[str, str] = {}
 
-    normalized_source = normalize(source)
-    if normalized_source == normalize(expected):
-        return True
-    # The terminal restore is printf data with no control flow, so a program that
-    # sends the retired bytes is the same program. Rebuilt in our trusted template.
-    from .session_script import rendered_terminal_reset
+    def normalized(text: str) -> str:
+        if text not in seen:
+            seen[text] = _normalize_program(text)
+        return seen[text]
 
-    previous_reset = expected.replace(rendered_terminal_reset(), _PREVIOUS_TERMINAL_RESET)
-    if previous_reset != expected and _compatible(source, previous_reset):
-        return True
-    # Reconstruct the previous resolver in our trusted template. Replacing this
-    # block in the running source would hide changes to its transcript safeguards.
-    previous_resolver = re.sub(
-        r"(?ms)^    # BEGIN RESTART TRANSCRIPT\n.*?^    # END RESTART TRANSCRIPT\n",
-        '        matched_file=$(ai internal resolve-continue-target "$PWD" "$ai_name")\n        resolve_status=$?\n',
-        expected,
-    )
-    if previous_resolver != expected and _compatible(source, previous_resolver):
-        return True
-    # The same for the clean-exit branch: rebuild its previous form in our template.
-    previous_interrupt_exit = re.sub(
-        r"(?ms)^    # BEGIN SHELL RETURN interrupt-exit\n.*?^    # END SHELL RETURN\n",
-        lambda _: _PREVIOUS_INTERRUPT_EXIT,
-        expected,
-    )
-    if previous_interrupt_exit != expected and _compatible(source, previous_interrupt_exit):
-        return True
-    # Like the earlier wrapper below, the retired block is added to our trusted
-    # template, never ignored in the running source.
-    if _RETIRED_QUOTA_WATCH_START not in expected and _RETIRED_QUOTA_WATCH_ANCHOR in expected:
-        expected = expected.replace(
-            _RETIRED_QUOTA_WATCH_ANCHOR, _RETIRED_QUOTA_WATCH_ANCHOR + _RETIRED_QUOTA_WATCH_START, 1
-        )
-        if normalized_source == normalize(expected):
+    normalized_source = normalized(source)
+    tried: set[str] = set()
+
+    def matches(expected: str) -> bool:
+        if expected in tried:
+            return False
+        tried.add(expected)
+        if normalized_source == normalized(expected):
             return True
-    # Also recognize the exact earlier wrapper. Transform only our trusted
-    # expected template: ignoring these regions in a running source would let
-    # arbitrary edits to its shell handoff or signal handling pass inspection.
-    earlier = re.sub(
-        r"(?ms)^    # BEGIN SHELL RETURN agent-wait\n.*?^    # END SHELL RETURN\n",
-        '      wait "$active_agent_pid"\n      agent_exit_code=$?\n',
-        expected,
-    )
-    earlier = re.sub(r"(?ms)^    # BEGIN SHELL RETURN[^\n]*\n.*?^    # END SHELL RETURN\n", "", earlier)
-    earlier = earlier.replace(
-        "if $_supervisor_tmux_ownership_established && ! $_supervisor_return_to_shell; then",
-        "if $_supervisor_tmux_ownership_established; then",
-    ).replace("elif ! $_supervisor_return_to_shell; then", "else")
-    earlier = earlier.replace(
-        "if (( _child_status == 77 || _child_status == 79 || _child_status == 130 )); then",
-        "if (( _child_status == 77 || _child_status == 79 )); then",
-    )
-    return normalized_source == normalize(earlier)
+        # Rebuild the trusted program before startup diagnostics moved the elapsed-time checks.
+        previous_diagnostics = re.sub(
+            r"(?ms)^    # BEGIN LAUNCH DIAGNOSTICS\n.*?^    # END LAUNCH DIAGNOSTICS\n", "", expected
+        )
+        if previous_diagnostics != expected:
+            previous_diagnostics = (
+                previous_diagnostics.replace("agent_elapsed < 3", "$(date +%s) - start_ts < 3")
+                .replace("agent_elapsed >= _healthy_agent_seconds", "$(date +%s) - start_ts >= _healthy_agent_seconds")
+                .replace("${agent_elapsed:-$(( $(date +%s) - start_ts ))}", "$(( $(date +%s) - start_ts ))")
+            )
+            if matches(previous_diagnostics):
+                return True
+        # The terminal restore is printf data with no control flow, so a program that
+        # sends the retired bytes is the same program. Rebuilt in our trusted template.
+        from .session_script import POSIX_AGENT_RUN, WINDOWS_AGENT_RUN, WINDOWS_CHILD_INT, rendered_terminal_reset
+
+        previous_reset = expected.replace(rendered_terminal_reset(), _PREVIOUS_TERMINAL_RESET)
+        if previous_reset != expected and matches(previous_reset):
+            return True
+        previous_hygiene = (
+            expected.replace(
+                f"{shlex.quote(sys.executable)} -c 'from ai_cli.transport import flush_terminal_input; flush_terminal_input()' 2>/dev/null || true",
+                "python3 -c 'import termios; termios.tcflush(0, termios.TCIFLUSH)' 2>/dev/null || true",
+            )
+            .replace(
+                "    _is_iterm2_terminal() {\n"
+                '      [[ -n "${WT_SESSION:-}" ]] && return 1\n'
+                '      if [[ "${TERM_PROGRAM:-}" == "iTerm.app" ]]; then\n'
+                "        return 0\n"
+                "      fi\n"
+                '      if [[ -n "${TERM_PROGRAM:-}" && "$TERM_PROGRAM" != "tmux" && "$TERM_PROGRAM" != "screen" ]]; then\n'
+                "        return 1\n"
+                "      fi\n"
+                '      [[ "${LC_TERMINAL:-}" == "iTerm2" ]]\n'
+                "    }\n\n",
+                "",
+            )
+            .replace(
+                "        printf '\\033Ptmux;\\033%b\\033\\\\' \"$1\" || true\n      else\n        printf '%b' \"$1\" || true",
+                "        printf '\\033Ptmux;\\033%b\\033\\\\' \"$1\"\n      else\n        printf '%b' \"$1\"",
+            )
+            .replace(
+                'if [[ "$(uname -s 2>/dev/null)" == Darwin ]] && [[ $(tmux list-clients -t "$tmux_session" 2>/dev/null | wc -l) -gt 0 ]]; then',
+                'if [[ $(tmux list-clients -t "$tmux_session" 2>/dev/null | wc -l) -gt 0 ]]; then',
+            )
+            .replace(
+                "_is_iterm2_terminal || return 0",
+                '[[ "$LC_TERMINAL" != "iTerm2" && "$TERM_PROGRAM" != "iTerm.app" ]] && return 0',
+            )
+        )
+        if previous_hygiene != expected and matches(previous_hygiene):
+            return True
+        # A Windows program launched before its agent ran in the foreground backgrounded it
+        # as on POSIX and took the double-press path for every Ctrl+C. Rebuilt in our trusted
+        # template, never ignored in the running source.
+        previous_windows_agent = expected.replace(WINDOWS_AGENT_RUN, POSIX_AGENT_RUN).replace(WINDOWS_CHILD_INT, "")
+        if previous_windows_agent != expected and matches(previous_windows_agent):
+            return True
+        previous_session_id = expected.replace("${matched_file##*[/\\\\]}", "${matched_file##*/}")
+        if previous_session_id != expected and matches(previous_session_id):
+            return True
+        # Reconstruct the previous resolver in our trusted template. Replacing this
+        # block in the running source would hide changes to its transcript safeguards.
+        previous_resolver = re.sub(
+            r"(?ms)^    # BEGIN RESTART TRANSCRIPT\n.*?^    # END RESTART TRANSCRIPT\n",
+            '        matched_file=$(ai internal resolve-continue-target "$PWD" "$ai_name")\n        resolve_status=$?\n',
+            expected,
+        )
+        if previous_resolver != expected and matches(previous_resolver):
+            return True
+        # The same for the clean-exit branch: rebuild its previous form in our template.
+        previous_interrupt_exit = re.sub(
+            r"(?ms)^    # BEGIN SHELL RETURN interrupt-exit\n.*?^    # END SHELL RETURN\n",
+            lambda _: _PREVIOUS_INTERRUPT_EXIT,
+            expected,
+        )
+        if previous_interrupt_exit != expected and matches(previous_interrupt_exit):
+            return True
+        # Like the earlier wrapper below, the retired block is added to our trusted
+        # template, never ignored in the running source.
+        if _RETIRED_QUOTA_WATCH_START not in expected and _RETIRED_QUOTA_WATCH_ANCHOR in expected:
+            expected = expected.replace(
+                _RETIRED_QUOTA_WATCH_ANCHOR, _RETIRED_QUOTA_WATCH_ANCHOR + _RETIRED_QUOTA_WATCH_START, 1
+            )
+            if normalized_source == normalized(expected):
+                return True
+        # Also recognize the exact earlier wrapper. Transform only our trusted
+        # expected template: ignoring these regions in a running source would let
+        # arbitrary edits to its shell handoff or signal handling pass inspection.
+        earlier = re.sub(
+            r"(?ms)^    # BEGIN SHELL RETURN agent-wait\n.*?^    # END SHELL RETURN\n",
+            '      wait "$active_agent_pid"\n      agent_exit_code=$?\n',
+            expected,
+        )
+        earlier = re.sub(r"(?ms)^    # BEGIN SHELL RETURN[^\n]*\n.*?^    # END SHELL RETURN\n", "", earlier)
+        earlier = earlier.replace(
+            "if (( _child_status == 77 || _child_status == 79 || _child_status == 130 )); then",
+            "if (( _child_status == 77 || _child_status == 79 )); then",
+        )
+        return normalized_source == normalized(earlier)
+
+    return matches(expected)
 
 
 def _tmux_pane_environment(session: str) -> dict[str, str]:
@@ -1139,7 +1485,9 @@ def _restart_pin_gate(supervisor: int, cwd: Path, session: str) -> None:
         )
         if result.returncode or result.stdout.strip() != RESTART_PIN_PROTOCOL:
             raise Refusal("supervisor-upgrade-required", "supervisor ai lacks restart-pin support")
-    except (OSError, ValueError, subprocess.SubprocessError, psutil.Error) as exc:
+    # SystemError: psutil on macOS reads the environment through sysctl KERN_PROCARGS2,
+    # which can raise it; an unreadable supervisor environment proves no restart pin.
+    except (OSError, ValueError, subprocess.SubprocessError, psutil.Error, SystemError) as exc:
         # Neither the pane environment nor executable output is safe to echo.
         raise Refusal("supervisor-upgrade-required", "restart-pin compatibility cannot be established") from exc
 
@@ -1229,7 +1577,9 @@ def managed_gate(record: dict, settings: dict, *, prepared: Managed | None = Non
         )
     except Refusal:
         raise
-    except (OSError, ValueError, KeyError, psutil.Error, StopIteration) as exc:
+    # SystemError: psutil on macOS can raise it reading the child's argv (sysctl
+    # KERN_PROCARGS2). A child whose argv cannot be read is not proven replaceable.
+    except (OSError, ValueError, KeyError, psutil.Error, StopIteration, SystemError) as exc:
         raise Refusal("supervisor-upgrade-required", "supervisor compatibility cannot be established") from exc
 
 
@@ -1257,9 +1607,9 @@ def assess(
     if not record.get("cwd") or not cwd.is_dir():
         raise Refusal("not-managed", "working directory unavailable")
     activation_gate(cwd)
-    rows = transcript_tail(transcript_path(record))
+    rows = record_tail(record)
     idle_gate(record, rows, settings)
-    descendants_gate(record["pid"], cwd)
+    descendants_gate(record["pid"], cwd, record.get("name"))
     if not context_gate(rows, settings):
         detail = (
             context_pre_step(record, settings, commands, record_path, managed, check_lock)
@@ -1517,17 +1867,14 @@ def child_pin(session: str, title: str) -> tuple[int, str]:
         else:
             output = receipt.open("x", encoding="utf-8")
         with output:
-            if request.get("event_completion"):
-                json.dump(
-                    {
-                        "request_id": request["request_id"],
-                        "child_pid": os.getppid(),
-                        "child_start_time": psutil.Process(os.getppid()).create_time(),
-                    },
-                    output,
-                )
-            else:
-                output.write(request["request_id"])
+            json.dump(
+                {
+                    "request_id": request["request_id"],
+                    "child_pid": os.getppid(),
+                    "child_start_time": psutil.Process(os.getppid()).create_time(),
+                },
+                output,
+            )
             output.flush()
             os.fsync(output.fileno())
         suffix = "\nevent-completion" if request.get("event_completion") else ""
@@ -1695,7 +2042,7 @@ def schedule_auto(session: str, configuration: dict) -> None:
     """Reserve one interval under the shared lock, then spawn without waiting."""
     try:
         settings = config.read_restart_config(configuration)
-        if not settings["auto"]:
+        if not settings["auto"] and _health_settings(configuration)["mode"] == "off":
             return
         lock_path, _, _ = state_paths(session)
         path = lock_path.with_suffix(".auto.json")
@@ -1719,13 +2066,218 @@ def schedule_auto(session: str, configuration: dict) -> None:
         return
 
 
+def _health_settings(configuration: dict) -> dict:
+    """The validated health table, or the ``off`` mode when it is invalid: nothing runs on a bad setting."""
+    try:
+        return config.read_health_config(configuration)
+    except ValueError:
+        return {**config.HEALTH_DEFAULTS, "mode": "off"}
+
+
+def _sample_turn(session: str, settings: dict) -> bool:
+    """Whether this session holds the one measurement-only slot of the current interval.
+
+    Every evaluator derives the same answer from the sessions that have a health state file, so
+    the slot goes round robin to one session per interval without any shared lock.
+    """
+    lock_path, _, _ = state_paths(session)
+    names = {path.name.removesuffix(".health.json") for path in lock_path.parent.glob("*.health.json")}
+    ordered = sorted(names | {session})
+    slot = int(time.time() // settings["auto_interval_seconds"])
+    return ordered[slot % len(ordered)] == session
+
+
+def observe_health(session: str, record: dict, settings: dict, health: dict, commands: dict) -> dict:
+    """Sample one session's health and log what a recycle would have been; never acts.
+
+    Reads ``/proc`` numbers and the read-only check path only, so no signal, injection or
+    ``restart()`` is reachable from here.
+    """
+    now = time.time()
+    host = {**session_health.host_pressure(), "read_at": int(now)}
+    pid = record["pid"]
+    pids: list[int] = []
+    age: float | None = None
+    generation: list | None = None
+    try:
+        agent = psutil.Process(pid)
+        started = agent.create_time()
+        age = now - started
+        generation = [pid, round(started, 2)]
+        parent = agent.parent()
+        top = parent if parent is not None and parent.pid > 1 else agent
+        pids = [top.pid, *(child.pid for child in top.children(recursive=True))]
+    except psutil.Error:
+        pass
+    lock_path, _, _ = state_paths(session)
+    state_path = lock_path.with_suffix(".health.json")
+    try:
+        state = _object(state_path) if state_path.exists() else {}
+    except Refusal:
+        state = {}
+    sample = session_health.sample_tree(pids, pid) if pids else None
+    try:
+        transcript_bytes = transcript_path(record).stat().st_size
+    except (Refusal, OSError):
+        transcript_bytes = None
+    state, result = session_health.advance(
+        state,
+        sample,
+        age_seconds=age,
+        latency_ms=session_health.connect_latency_ms(record.get("messagingSocketPath")),
+        now=now,
+        settings=health,
+        ticks_per_second=session_health.clock_ticks_per_second(),
+        generation=generation,
+        transcript_bytes=transcript_bytes,
+    )
+    never = session in health["never_sessions"]
+    if never:
+        result["would_recycle"] = False
+    sampled = not result["would_recycle"] and not never and _sample_turn(session, settings)
+    wanted = result["would_recycle"] or sampled
+    pressure = host["memory_some_avg10"]
+    pressured = health["pressure_skip_avg10"] > 0 and pressure is not None and pressure >= health["pressure_skip_avg10"]
+    evaluated = wanted and not pressured
+    if evaluated:
+        try:
+            gates = _check(record, settings, commands)["gates"]
+            refusals = {reason for reason in gates.values() if reason != "PASS"}
+        except (Refusal, OSError, ValueError, TypeError, KeyError):
+            refusals = {"check-unavailable"}
+    elif never:
+        refusals = {"never-session"}
+    else:
+        refusals = {"host-pressure"} if wanted else {"not-evaluated"}
+    refusals.add("health-act" if health["mode"] == "act" else "health-observe")
+    if session_health.unknown_metric_vetoes(result):
+        refusals.add("metric-unknown")
+    entry = {
+        "session": session,
+        "at": int(now),
+        "mode": health["mode"],
+        **result,
+        "refusals": sorted(refusals),
+        "evaluated": evaluated,
+        "sample": sampled,
+        "host": host,
+    }
+    _atomic_json(state_path, state)
+    root = config.get_xdg_state_home() / "restart-session"
+    root.mkdir(parents=True, exist_ok=True)
+    with portalocker.Lock(root / "health.log", mode="a", encoding="utf-8", timeout=5) as output:
+        output.write(json.dumps(entry, sort_keys=True) + "\n")
+    return entry
+
+
+def _health_log(entry: dict) -> None:
+    """Append one action line to ``health.log``; the log is evidence, never a reason to stop."""
+    root = config.get_xdg_state_home() / "restart-session"
+    with contextlib.suppress(OSError, portalocker.LockException):
+        root.mkdir(parents=True, exist_ok=True)
+        with portalocker.Lock(root / "health.log", mode="a", encoding="utf-8", timeout=5) as output:
+            output.write(json.dumps(entry, sort_keys=True) + "\n")
+
+
+def _pressure_gate(health: dict) -> Callable[[], None]:
+    """A fresh host-pressure read for the instant before the signal; the evaluation's reading is minutes old."""
+
+    def check() -> None:
+        pressure = session_health.host_pressure()["memory_some_avg10"]
+        if health["pressure_skip_avg10"] > 0 and pressure is not None and pressure >= health["pressure_skip_avg10"]:
+            raise Refusal("pressure")
+
+    return check
+
+
+def _health_candidate(entry: dict) -> bool:
+    """Whether the observation proposes a recycle and only the act gate itself stands in the way."""
+    return (
+        entry.get("would_recycle") is True
+        and entry.get("evaluated") is True
+        and set(entry.get("refusals", [])) == {"health-act"}
+    )
+
+
+def _health_gate_refusal(session: str, health: dict, entry: dict, now: float) -> tuple[str | None, list[str]]:
+    """The first recycle gate that refuses (canary, cooldown, no-benefit), and the asserted trigger names."""
+    asserted = sorted(name for name, on in entry.get("triggers", {}).items() if on is True)
+    if health["canary_sessions"] and session not in health["canary_sessions"]:
+        return "not-canary", asserted
+    lock_path, result_path, _ = state_paths(session)
+    try:
+        previous = _object(result_path) if result_path.exists() else {}
+        last_restart = previous.get("last_restart", 0)
+        if not isinstance(last_restart, (int, float)) or now - last_restart < health["health_cooldown_seconds"]:
+            return "health-cooldown", asserted
+    except Refusal:
+        return "health-cooldown", asserted
+    record_path = lock_path.with_suffix(".health-recycle.json")
+    try:
+        last = _object(record_path) if record_path.exists() else None
+        if (
+            last is not None
+            and now - last["at"] < health["no_benefit_window_seconds"]
+            and set(asserted) & set(last["triggers"])
+        ):
+            return "no-benefit", asserted
+    except (Refusal, KeyError, TypeError, ValueError):
+        return "no-benefit", asserted
+    return None, asserted
+
+
+def _recycle_for_health(session: str, record: dict, health: dict, entry: dict) -> dict | None:
+    """Recycle one gated session through the guarded restart path; ``None`` when a gate refuses first.
+
+    The guarded check already ran in ``observe_health`` (chief, lander, busy, background work), and
+    ``restart`` runs it again under the session lock. This adds the health-only rails: canary
+    allowlist, cooldown, the no-benefit record, a fresh pressure read just before the signal, and
+    host-wide pacing. Every attempt writes one ``health.log`` line.
+    """
+    now = time.time()
+    root = config.get_xdg_state_home() / "restart-session"
+    refusal, asserted = _health_gate_refusal(session, health, entry, now)
+    if refusal is None:
+        refusal = health_pacing.reserve(root, session, health, now)
+    if refusal is not None:
+        _health_log({"session": session, "at": int(now), "action": "skip", "reason": refusal})
+        return None
+    _, result_path, _ = state_paths(session)
+    reason = "error"
+    try:
+        report = restart(
+            record["sessionId"],
+            detached=True,
+            automatic=True,
+            expected_tmux_session=session,
+            pre_signal=_pressure_gate(health),
+        )
+        reason = report["reason"]
+    finally:
+        try:
+            acted = _object(result_path).get("last_restart", 0) >= now
+        except (Refusal, OSError, TypeError):
+            acted = False
+        health_pacing.release(root, session, now, acted=acted)
+        _health_log({"session": session, "at": int(now), "action": "recycle", "reason": reason})
+    if reason == "restarted":
+        with contextlib.suppress(OSError):
+            _atomic_json(
+                state_paths(session)[0].with_suffix(".health-recycle.json"),
+                {"at": time.time(), "triggers": asserted},
+            )
+    return report
+
+
 def restart_auto(session: str) -> dict:
     """Evaluate just this pane; only positive evidence enters the guarded path."""
     triggers = {"update": "UNKNOWN", "unreachable": "UNKNOWN"}
     report = _report("unavailable")
     try:
-        settings = config.read_restart_config(config.load_config())
-        if not settings["auto"]:
+        configuration = config.load_config()
+        settings = config.read_restart_config(configuration)
+        health = _health_settings(configuration)
+        if not settings["auto"] and health["mode"] == "off":
             report = _report("disabled")
         else:
             lock_path, _, _ = state_paths(session)
@@ -1734,12 +2286,25 @@ def restart_auto(session: str) -> dict:
             _, record = resolve_target(session)
             if _pane(record)[0] != session:
                 raise Refusal("target")
-            triggers = trigger_verdicts(record, load_commands())
-            report = (
-                restart(record["sessionId"], detached=True, automatic=True, expected_tmux_session=session)
-                if any(triggers.get(key) == "YES" for key in ("update", "unreachable"))
-                else _report("no-trigger")
-            )
+            commands = load_commands()
+            recycled = None
+            entry: dict = {}
+            if health["mode"] != "off":
+                with contextlib.suppress(OSError, ValueError, TypeError, KeyError, portalocker.LockException):
+                    entry = observe_health(session, record, settings, health, commands)
+            if health["mode"] == "act" and _health_candidate(entry):
+                recycled = _recycle_for_health(session, record, health, entry)
+            if recycled is not None:
+                report = recycled
+            elif settings["auto"]:
+                triggers = trigger_verdicts(record, commands)
+                report = (
+                    restart(record["sessionId"], detached=True, automatic=True, expected_tmux_session=session)
+                    if any(triggers.get(key) == "YES" for key in ("update", "unreachable"))
+                    else _report("no-trigger")
+                )
+            else:
+                report = _report("disabled")
     except Refusal as exc:
         report = _report(exc.reason)
     except (OSError, ValueError, TypeError, KeyError):
@@ -1764,6 +2329,24 @@ def _report(reason: str, *, detail: str = "", local: str = "UNVERIFIED", peer: s
         "mobile": "UNVERIFIED",
         "message_delivery": "UNVERIFIED",
         **extra,
+    }
+
+
+def _upgrade_remedy(reason: str, record: dict | None) -> dict:
+    """What a refused in-place restart tells the user to do, when the cause is the session's own age.
+
+    ``supervisor-upgrade-required`` means the running session program was started by an
+    older ai-cli-utils than this one can certify, so only a relaunch moves it on: once.
+    """
+    if reason != "supervisor-upgrade-required":
+        return {}
+    name = (record or {}).get("name")
+    command = f"ai c {name}" if isinstance(name, str) and name else "ai c <name>"
+    return {
+        "remedy": (
+            "this session was started before the installed ai-cli-utils, so it cannot be restarted in "
+            f"place until it is relaunched once: exit it (/exit, or ai exit-session), then run: {command}"
+        )
     }
 
 
@@ -1854,12 +2437,29 @@ def _reconcile_failed_request(record: dict, check_lock: Callable[[], None]) -> b
 def _check(record: dict, settings: dict, commands: dict) -> dict:
     gates = {}
     cwd = Path(record.get("cwd") or Path.cwd())
+
+    rows: list[dict] = []
+    unreadable: Refusal | None = None
+    try:
+        rows = record_tail(
+            record,
+            incremental=True,
+            retention_days=_health_settings(config.load_config())["ledger_retention_days"],
+        )
+    except Refusal as exc:
+        unreadable = exc
+
+    def transcript_rows() -> list[dict]:
+        if unreadable is not None:
+            raise unreadable
+        return rows
+
     for name, check in (
         ("live-supervisor-uptime", lambda: managed_gate(record, settings)),
         ("boot-recipe", lambda: boot_recipe_gate(record)),
         ("rc-activation", lambda: activation_gate(cwd)),
-        ("idle-background-transcript", lambda: idle_gate(record, transcript_tail(transcript_path(record)), settings)),
-        ("background-descendants", lambda: descendants_gate(record["pid"], cwd)),
+        ("idle-background-transcript", lambda: idle_gate(record, transcript_rows(), settings)),
+        ("background-descendants", lambda: descendants_gate(record["pid"], cwd, record.get("name"))),
     ):
         try:
             check()
@@ -1867,7 +2467,7 @@ def _check(record: dict, settings: dict, commands: dict) -> dict:
         except Refusal as exc:
             gates[name] = exc.reason
     try:
-        gates["context"] = "PASS" if context_gate(transcript_tail(transcript_path(record)), settings) else "context"
+        gates["context"] = "PASS" if context_gate(transcript_rows(), settings) else "context"
     except Refusal as exc:
         gates["context"] = exc.reason
     session, _ = _pane(record)
@@ -1938,7 +2538,12 @@ def exec_replacement(session: str, argv: list[str]) -> int:
         port = event["port"]
         # Windows starts a new PID rather than replacing this one through exec.
         # Keep its foreground wrapper waiting on the native child-exit event.
-        child = subprocess.Popen(argv) if sys.platform == "win32" else None
+        if sys.platform == "win32":
+            from .foreground import resolve_program
+
+            child = subprocess.Popen(argv, executable=resolve_program(argv[0]))
+        else:
+            child = None
         try:
             pid = child.pid if child is not None else os.getpid()
             birth = psutil.Process(pid).create_time()
@@ -1993,12 +2598,14 @@ def exec_replacement(session: str, argv: list[str]) -> int:
         if connection is not None:
             with contextlib.suppress(OSError):
                 connection.sendall(b"!")
+                connection.shutdown(socket.SHUT_WR)
+                connection.recv(1)
             connection.close()
     return 1
 
 
-def _read_start(connection: socket.socket, deadline: float) -> dict:
-    """Read a bounded receipt line before authentication."""
+def _read_start(connection: socket.socket, deadline: float) -> tuple[dict, bytes]:
+    """Read a bounded receipt line before authentication, and an exec-failure byte sent behind it."""
 
     def receive(size: int) -> bytes:
         # The deadline bounds how long the peer may keep this process waiting, not
@@ -2016,13 +2623,14 @@ def _read_start(connection: socket.socket, deadline: float) -> dict:
         if not chunk:
             raise ValueError("incomplete receipt")
         data.extend(chunk)
-    if not data.endswith(b"\n") or b"\n" in data[:-1]:
-        raise ValueError("exec failed")
+    line, _, rest = bytes(data).partition(b"\n")
+    if rest not in (b"", b"!"):
+        raise ValueError("invalid receipt")
     # Receipts are flat objects. Bound parser work before touching untrusted JSON.
-    line = data.strip()
+    line = line.strip()
     if not line.startswith(b"{") or not line.endswith(b"}") or line.count(b"{") + line.count(b"[") > 8:
         raise ValueError("invalid receipt shape")
-    return json.loads(data)
+    return json.loads(line), rest
 
 
 def _receive_start(
@@ -2033,8 +2641,11 @@ def _receive_start(
     deadline: float | None = None,
     line_deadline: float | None = None,
     wait_eof: Callable[[socket.socket], bool] | None = None,
-) -> dict:
-    """Read one exec receipt, never sample the replacement's session registry."""
+) -> dict | None:
+    """Read one exec receipt, never sample the replacement's session registry.
+
+    None means the connection proved no ownership; any other report is final.
+    """
     failed = _report("verification-failed", detail="replacement or local bridge verification timed out", local="FAILED")
     with contextlib.ExitStack() as resources:
         try:
@@ -2049,7 +2660,9 @@ def _receive_start(
             resources.enter_context(connection)
             # A silent peer must not consume the shared receipt budget. Only
             # unauthenticated input gets this cap; exec EOF keeps its own deadline.
-            receipt = _read_start(connection, min(read_deadline, time.monotonic() + START_RECEIPT_READ_TIMEOUT_SECONDS))
+            receipt, rest = _read_start(
+                connection, min(read_deadline, time.monotonic() + START_RECEIPT_READ_TIMEOUT_SECONDS)
+            )
             pid = receipt["replacement_pid"]
             birth = receipt["replacement_start_time"]
             event = request["event_completion"]
@@ -2078,6 +2691,8 @@ def _receive_start(
             ):
                 raise ValueError("replacement ownership unavailable")
         except (Refusal, OSError, ValueError, KeyError, TypeError, RecursionError, MemoryError, psutil.Error):
+            return None
+        if rest == b"!":
             return failed
         # Keep escalation refusals outside the unauthenticated-input handler.
         # An authenticated line retains its connection across the TERM deadline.
@@ -2151,9 +2766,28 @@ def _wait_start(
         report = _receive_start(
             listener, request, settings, deadline=deadline, line_deadline=term_deadline, wait_eof=wait
         )
-        if report["reason"] == "started":
+        if report is not None:
             return report
     return _report("verification-failed", detail="replacement or local bridge verification timed out", local="FAILED")
+
+
+def _pinned_launch_ended(session: str) -> bool:
+    """Whether the child that took the pinned launch has exited.
+
+    Windows answers False and keeps the relaunch timeout as its only bound: the
+    child ancestry recorded under its POSIX shell layer is unverified.
+    """
+    if sys.platform == "win32":
+        return False
+    try:
+        request = _object(state_paths(session)[2])
+        launch = _object(_launch_path(session, request))
+        pid, birth = launch["child_pid"], launch["child_start_time"]
+        return probe_for().has_ended(pid) or psutil.Process(pid).create_time() != birth
+    except psutil.NoSuchProcess:
+        return True
+    except (Refusal, OSError, ValueError, KeyError, TypeError, psutil.Error):
+        return False
 
 
 def _verify_replacement(old: dict, settings: dict, commands: dict) -> dict:
@@ -2208,6 +2842,8 @@ def _verify_replacement(old: dict, settings: dict, commands: dict) -> dict:
                     peer=peer,
                     replacement_pid=row["pid"],
                 )
+        if _pinned_launch_ended(_pane(old)[0]):
+            return _report("verification-failed", detail="replacement exited before it registered", local="FAILED")
         if time.monotonic() >= deadline:
             detail = "replacement or local bridge verification timed out"
             if local_details:
@@ -2245,7 +2881,7 @@ def _act(
     if mechanism == "exit" or not _signal_supported():
         if not commands.get("inject"):
             raise Refusal("no-mechanism")
-        rows = transcript_tail(transcript_path(current))
+        rows = record_tail(current)
         idle_gate(_fresh(record_path, record), rows, settings)
         _inject_exit(record, commands)
         return None
@@ -2255,7 +2891,7 @@ def _act(
             is not StartTimeMatch.MATCH
         ):
             raise Refusal("identity", "agent birth changed before signal")
-        rows = transcript_tail(transcript_path(current))
+        rows = record_tail(current)
         idle_gate(_fresh(record_path, record), rows, settings)
         os.kill(record["pid"], signal.SIGTERM)
     except ProcessLookupError:
@@ -2267,7 +2903,7 @@ def _act(
         _validate_request(request, session, child=False)
         if not commands.get("inject"):
             raise Refusal("no-mechanism") from None
-        rows = transcript_tail(transcript_path(current))
+        rows = record_tail(current)
         idle_gate(_fresh(record_path, record), rows, settings)
         _inject_exit(record, commands)
         return None
@@ -2285,7 +2921,7 @@ def _act(
                 is not StartTimeMatch.MATCH
             ):
                 raise Refusal("identity")
-            rows = transcript_tail(transcript_path(current))
+            rows = record_tail(current)
             idle_gate(_fresh(record_path, record), rows, settings)
             os.kill(record["pid"], signal.SIGKILL)
 
@@ -2349,8 +2985,14 @@ def restart(
     automatic: bool = False,
     expected_tmux_session: str | None = None,
     event_completion: bool = False,
+    pre_signal: Callable[[], None] | None = None,
 ) -> dict:
-    """One command path; callers never acquire a lock on a helper's behalf."""
+    """One command path; callers never acquire a lock on a helper's behalf.
+
+    ``pre_signal`` runs once every gate has passed and nothing has been written or signalled yet;
+    it raises ``Refusal`` to stop the restart there (the health recycle's fresh pressure read).
+    """
+    record: dict | None = None
     try:
         settings = config.read_restart_config(config.load_config())
         commands = load_commands()
@@ -2391,7 +3033,7 @@ def restart(
                 while True:
                     record = _fresh(record_path, record)
                     try:
-                        idle_gate(record, transcript_tail(transcript_path(record)), settings)
+                        idle_gate(record, record_tail(record), settings)
                         break
                     except Refusal as exc:
                         if exc.reason != "busy" or time.monotonic() >= deadline:
@@ -2407,6 +3049,8 @@ def restart(
             )
             if (settings["mechanism"] == "exit" or not _signal_supported()) and not commands.get("inject"):
                 raise Refusal("no-mechanism")
+            if pre_signal is not None:
+                pre_signal()
             if event_completion and os.name == "posix":
                 request_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 request_path.parent.chmod(0o700)
@@ -2455,7 +3099,7 @@ def restart(
                             time.monotonic() + max(0.001, settings["relaunch_timeout_seconds"]),
                         )
             except Refusal as exc:
-                report = _report(exc.reason, detail=exc.detail)
+                report = _report(exc.reason, detail=exc.detail, **_upgrade_remedy(exc.reason, record))
             except (OSError, ValueError, KeyError, TypeError, psutil.Error):
                 report = _report("verification-failed", detail="replacement evidence became unavailable")
             succeeded = report["reason"] == "restarted" or (event_completion and report["reason"] == "started")
@@ -2466,6 +3110,6 @@ def restart(
             _atomic_json(request_path, request)
             return report
     except Refusal as exc:
-        return _report(exc.reason, detail=exc.detail)
+        return _report(exc.reason, detail=exc.detail, **_upgrade_remedy(exc.reason, record))
     except (OSError, ValueError, TypeError) as exc:
         return _report("unavailable", detail=type(exc).__name__)

@@ -33,6 +33,7 @@ from pathlib import Path
 import psutil
 import pytest
 from conftest import tmux_runnable
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from legacy_run_state import legacy_run_state_helpers  # noqa: F401  (autouse fixture)
 from process_ownership import watch_tmux_directory
 from process_wait import process_wait_seconds
@@ -42,9 +43,12 @@ from ai_cli.session_script import get_engine_script
 _TMUX_RUNNABLE, _TMUX_SKIP_REASON = tmux_runnable()
 _HAS_PROC = Path("/proc/self/stat").exists()
 
-pytestmark = pytest.mark.skipif(
-    os.name != "posix" or not hasattr(signal, "SIGTSTP"), reason="job-control stop needs POSIX signals"
-)
+pytestmark = [
+    pytest.mark.usefixtures("refuse_the_hosts_naming_registry"),
+    pytest.mark.skipif(
+        os.name != "posix" or not hasattr(signal, "SIGTSTP"), reason="job-control stop needs POSIX signals"
+    ),
+]
 
 #: Generous because these run real shells under `-n auto`; every wait returns as soon as it is satisfied.
 _OBSERVE_SECONDS = process_wait_seconds()
@@ -79,10 +83,11 @@ def _lines(path: Path) -> list[str]:
 
 
 @pytest.fixture
-def tmux_socket():
+def tmux_socket(monkeypatch):
     if not _TMUX_RUNNABLE:
         pytest.skip(_TMUX_SKIP_REASON)
     sock_dir = tempfile.mkdtemp(prefix="ai-cli-ctrlz-")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", sock_dir)
     sock = f"{sock_dir}/tmux.sock"
     with watch_tmux_directory(Path(sock_dir)):
         yield sock
@@ -342,6 +347,7 @@ def _proc_start(pid: int) -> int | str:
     return int(Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rpartition(")")[2].split()[19])
 
 
+@pytest.mark.real_pty
 def test_given_session_record_for_a_process_suspended_in_its_terminal_when_liveness_checked_then_resumed_not_ended(
     tmp_path, monkeypatch, suspended_in_terminal
 ):
@@ -370,6 +376,7 @@ def test_given_session_record_for_a_process_suspended_in_its_terminal_when_liven
     assert (sessions / f"{pid}.json").exists(), "a resumed session's record must not be pruned"
 
 
+@pytest.mark.real_pty
 def test_given_suspended_session_continued_after_liveness_classified_it_when_checked_then_not_ended(
     tmp_path, monkeypatch, suspended_in_terminal
 ):
@@ -449,6 +456,7 @@ os.kill(leader, signal.SIGKILL)
 
 
 @pytest.mark.skipif(not _HAS_PROC, reason="the CC session registry records procStart from /proc")
+@pytest.mark.real_pty
 def test_given_stopped_session_in_a_terminal_launchers_own_group_when_checked_then_reclaimed_not_resumed(tmp_path):
     """A launcher run from a terminal shares its foreground group with anything it forked.
 

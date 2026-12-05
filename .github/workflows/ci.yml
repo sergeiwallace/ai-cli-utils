@@ -40,6 +40,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * *"
 
 permissions:
   contents: read
@@ -65,7 +67,7 @@ jobs:
           echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
           echo "DOLT_ROOT_PATH=$RUNNER_TEMP/dolt-root" >> "$GITHUB_ENV"
       - if: runner.environment == 'github-hosted'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           # Kept in sync with `.python-version` by the version-sync step below.
           python-version: "3.14"
@@ -96,9 +98,12 @@ jobs:
       # running does not match what the repo declares, every result below it is
       # about the wrong Python and a green tick would be misleading.
       - run: uv run python scripts/check_python_version_sync.py
+      - name: Check changelog fragments
+        run: uv run python3 scripts/fold_changelog.py -n
       - run: uv run ruff check src/ tests/
       - run: uv run ruff format --check src/ tests/
       - run: uv run pyright src/
+      - run: uv run pytest --collect-only -n 0 -qq
       - if: runner.environment == 'github-hosted'
         run: python scripts/lint_doc_alignment.py
       # A self-hosted runner need not put an unversioned `python` on PATH, so the
@@ -121,8 +126,68 @@ jobs:
       - name: Shipped source parses on the declared floor interpreter
         run: uv run --python 3.11 --no-project python -m compileall -q src/
 
-  test:
+  plan:
     runs-on: ${{ github.run_attempt > 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_FALLBACK_RUNS_ON || '{}')[format('{0}-{1}-linux', github.run_id, github.run_attempt)] || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      shard_count: ${{ steps.plan.outputs.shard_count }}
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - name: Use a job-scoped home on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/dolt-root"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+          echo "DOLT_ROOT_PATH=$RUNNER_TEMP/dolt-root" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+      - if: runner.environment == 'github-hosted'
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          python-version: "3.14"
+      - name: Install uv on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        env:
+          UV_INSTALLER_GITHUB_BASE_URL: https://github.com
+          UV_INSTALL_DIR: ${{ runner.temp }}/uv-bin
+          UV_NO_MODIFY_PATH: "1"
+          UV_DISABLE_UPDATE: "1"
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh -o "$RUNNER_TEMP/uv-installer.sh"
+          sh "$RUNNER_TEMP/uv-installer.sh"
+          "$UV_INSTALL_DIR/uv" --version
+          echo "$UV_INSTALL_DIR" >> "$GITHUB_PATH"
+      - id: plan
+        name: Plan the test selection
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.head_ref }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          uv run --no-project python scripts/select_tests.py plan -e "${{ github.event_name }}" -o linux -g "$GITHUB_OUTPUT" -R "${{ github.repository }}" -H "$HEAD_REF" -A "$PR_AUTHOR" -P "$PR_HEAD_REPO" -F "$RUNNER_TEMP/pr-body.md" -j select-plan.json -m "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: select-plan
+          path: select-plan.json
+          if-no-files-found: ignore
+
+  test-linux-shard:
+    name: test (shard ${{ matrix.shard }})
+    needs: plan
+    if: needs.plan.outputs.shard_count != '0'
+    runs-on: ${{ github.run_attempt > 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_FALLBACK_RUNS_ON || '{}')[format('{0}-{1}-linux', github.run_id, github.run_attempt)] || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     services:
       nats:
         # The same routing test as `runs-on`, hosted case first: an empty image means
@@ -144,7 +209,7 @@ jobs:
           echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
           echo "DOLT_ROOT_PATH=$RUNNER_TEMP/dolt-root" >> "$GITHUB_ENV"
       - if: runner.environment == 'github-hosted'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           # Kept in sync with `.python-version` by the lint job's version-sync step.
           python-version: "3.14"
@@ -189,13 +254,177 @@ jobs:
           tar -xzf "$RUNNER_TEMP/dolt.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/dolt-linux-amd64/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/dolt-linux-amd64/bin/dolt" version
+      - name: Restore bash 3.2
+        id: bash32-cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/bash32
+          key: bash-3.2.57-${{ runner.os }}-${{ runner.arch }}
+      - name: Build bash 3.2
+        if: runner.environment == 'github-hosted' && steps.bash32-cache.outputs.cache-hit != 'true'
+        env:
+          BASH32_SHA256: 3fa9daf85ebf35068f090ce51283ddeeb3c75eb5bc70b1a4a7cb05868bfe06a4
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/bash-3.2.57.tar.gz" https://ftp.gnu.org/gnu/bash/bash-3.2.57.tar.gz
+          echo "$BASH32_SHA256  $RUNNER_TEMP/bash-3.2.57.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/bash-3.2.57.tar.gz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/bash-3.2.57"
+          ./configure --quiet --without-bash-malloc --disable-nls CFLAGS="-O1 -std=gnu89 -fcommon -w" CFLAGS_FOR_BUILD="-O1 -std=gnu89 -fcommon -w"
+          make
+          mkdir -p "$RUNNER_TEMP/bash32/bin"
+          cp bash "$RUNNER_TEMP/bash32/bin/bash"
+      - name: Point the tests at bash 3.2
+        if: runner.environment == 'github-hosted'
+        run: |
+          "$RUNNER_TEMP/bash32/bin/bash" --version
+          echo "AI_CLI_TEST_BASH32=$RUNNER_TEMP/bash32/bin/bash" >> "$GITHUB_ENV"
       - run: uv sync --locked --dev
       # CI_TEST_WRAPPER is a command prefix a self-hosted runner may export, for
       # example to run the suite in its own network namespace. It is unset on
       # GitHub-hosted runners, where the expansion is empty.
-      - run: ${CI_TEST_WRAPPER:-} uv run pytest --cov=ai_cli --cov-report=xml --tb=short -q
+      - if: needs.plan.outputs.mode == 'selected'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: select-plan
+      - run: ${CI_TEST_WRAPPER:-} uv run pytest --cov=ai_cli --cov-report=xml --tb=short -q ${SELECT_PLAN_ARGS:-} -p pytest_ci_shard --ci-shard=${{ matrix.shard }} --junitxml=junit.xml
+        env:
+          SELECT_PLAN_ARGS: ${{ needs.plan.outputs.mode == 'selected' && '-p pytest_select_plan --select-plan=select-plan.json' || '' }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: junit-linux-${{ strategy.job-index }}
+          path: junit.xml
+          if-no-files-found: ignore
       - name: Upload coverage
+        if: needs.plan.outputs.mode == 'full'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
         with:
           files: coverage.xml
           token: ${{ secrets.CODECOV_TOKEN }}
+
+  test:
+    if: always()
+    needs: [plan, test-linux-shard]
+    runs-on: ${{ github.run_attempt > 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_FALLBACK_RUNS_ON || '{}')[format('{0}-{1}-linux', github.run_id, github.run_attempt)] || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Use a job-scoped home on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/dolt-root"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+          echo "DOLT_ROOT_PATH=$RUNNER_TEMP/dolt-root" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - if: runner.environment == 'github-hosted'
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          python-version: "3.14"
+      - name: Install uv on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        env:
+          UV_INSTALLER_GITHUB_BASE_URL: https://github.com
+          UV_INSTALL_DIR: ${{ runner.temp }}/uv-bin
+          UV_NO_MODIFY_PATH: "1"
+          UV_DISABLE_UPDATE: "1"
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh -o "$RUNNER_TEMP/uv-installer.sh"
+          sh "$RUNNER_TEMP/uv-installer.sh"
+          "$UV_INSTALL_DIR/uv" --version
+          echo "$UV_INSTALL_DIR" >> "$GITHUB_PATH"
+      - continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: select-plan
+      - name: Judge the plan and the shards
+        run: uv run --no-project python scripts/select_tests.py verdict -p "${{ needs.plan.result }}" -m "${{ needs.plan.outputs.mode }}" -n "${{ needs.plan.outputs.shard_count }}" -s "${{ needs.test-linux-shard.result }}" -o linux -j select-plan.json -S "$GITHUB_STEP_SUMMARY"
+      - if: failure() && github.event_name != 'pull_request'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: junit-linux-*
+          path: junit
+      - name: Classify the failures against the merged change
+        if: failure() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last_green=""
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            last_green=$(gh run list --workflow "${{ github.workflow }}" --branch main --status success --limit 1 --json headSha --jq '.[0].headSha' || true)
+          fi
+          uv run --no-project python scripts/select_tests.py miss-report -x junit -e "${{ github.event_name }}" ${last_green:+-g "$last_green"} -m "$GITHUB_STEP_SUMMARY"
+
+  mergify-test-engine-upload:
+    needs: test-linux-shard
+    if: always() && !cancelled() && needs.test-linux-shard.result != 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    continue-on-error: true
+    runs-on: ${{ github.run_attempt > 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_FALLBACK_RUNS_ON || '{}')[format('{0}-{1}-linux', github.run_id, github.run_attempt)] || 'ubuntu-latest' }}
+    permissions:
+      id-token: write
+      actions: read
+    steps:
+      - name: Use a job-scoped home on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/dolt-root"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+          echo "DOLT_ROOT_PATH=$RUNNER_TEMP/dolt-root" >> "$GITHUB_ENV"
+      - name: Download Linux JUnit artifacts
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: junit-linux-*
+          path: junit
+      - if: runner.environment == 'github-hosted'
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e
+        with:
+          python-version: "3.14"
+          enable-cache: false
+      - name: Install uv on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        env:
+          UV_INSTALLER_GITHUB_BASE_URL: https://github.com
+          UV_INSTALL_DIR: ${{ runner.temp }}/uv-bin
+          UV_NO_MODIFY_PATH: "1"
+          UV_DISABLE_UPDATE: "1"
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh -o "$RUNNER_TEMP/uv-installer.sh"
+          sh "$RUNNER_TEMP/uv-installer.sh"
+          "$UV_INSTALL_DIR/uv" --version
+          echo "$UV_INSTALL_DIR" >> "$GITHUB_PATH"
+      - name: Upload Linux JUnit reports to Mergify Test Engine
+        continue-on-error: true
+        shell: bash
+        env:
+          SHARD_RESULT: ${{ needs.test-linux-shard.result }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+            echo "GitHub OIDC token endpoint is unavailable; skipping Mergify Test Engine upload."
+            exit 0
+          fi
+          reports=()
+          for report in junit/junit.xml junit/*/junit.xml; do
+            if [ -f "$report" ]; then reports+=("$report"); fi
+          done
+          if [ "${#reports[@]}" -eq 0 ]; then
+            echo "No Linux JUnit XML artifacts found; skipping Mergify Test Engine upload."
+            exit 0
+          fi
+          test_exit_code=0
+          if [ "${SHARD_RESULT:-}" != "success" ]; then
+            test_exit_code=1
+          fi
+          if ! uv tool run --from mergify-cli==2026.12.2 mergify ci junit-process \
+            --repository "${GITHUB_REPOSITORY}" \
+            --test-framework pytest \
+            --test-language python \
+            --test-exit-code "$test_exit_code" \
+            "${reports[@]}"; then
+            echo "::warning::Mergify Test Engine upload exited non-zero; continuing in read-only pilot mode."
+          fi

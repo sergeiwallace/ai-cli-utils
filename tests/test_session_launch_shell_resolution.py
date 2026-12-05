@@ -36,6 +36,7 @@ from unittest.mock import patch
 
 import pytest
 from conftest import TMUX_REQUIRED_REMEDY, tmux_runnable
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from legacy_run_state import legacy_run_state_helpers  # noqa: F401  (autouse fixture)
 from process_ownership import watch_tmux_directory
 from process_wait import process_wait_seconds
@@ -89,6 +90,7 @@ def _clean_bin(tmp_path: Path, name: str = "cleanbin") -> Path:
 _TMUX_RUNNABLE, _TMUX_SKIP_REASON = tmux_runnable()
 
 pytestmark = [
+    pytest.mark.usefixtures("refuse_the_hosts_naming_registry"),
     pytest.mark.real_tmux,
     # This drives a REAL tmux server + libtmux against it, not just a `tmux -V`
     # presence check. An earlier attempt to run it under the new MSYS2 CI lane
@@ -172,7 +174,6 @@ def _drive_launch_against_real_tmux(sock: str, tmp_path: Path, name: str, script
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session.cleanup_stale_sessions"),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
-        patch("ai_cli.config.get_session_map", return_value={}),
         patch("ai_cli.iterm2._load_iterm2_config", return_value={}),
         patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
         patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
@@ -950,7 +951,6 @@ def _capture_once_argv(tmp_path: Path, engine: str = "c") -> list:
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session.cleanup_stale_sessions"),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
-        patch("ai_cli.config.get_session_map", return_value={}),
         patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
     ):

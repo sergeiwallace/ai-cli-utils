@@ -12,9 +12,9 @@ from dataclasses import asdict, dataclass
 import psutil
 from portalocker.exceptions import LockException
 
+from . import session_naming, tmux_binary
 from . import session_registry as registry
 from . import session_run_state as state
-from . import tmux_binary
 
 
 @dataclass(frozen=True)
@@ -47,7 +47,14 @@ def _process(target: ProcessIdentity) -> psutil.Process | None:
             raise ValueError(f"process identity mismatch for pid {target.pid}")
         # A server can be shared by unrelated sessions. This is a refusal check,
         # never a way to discover or select signal targets by process name.
-        if proc.name().split(":", 1)[0] in tmux_binary.server_process_names():
+        try:
+            name = proc.name()
+        except SystemError as exc:
+            # On POSIX, name() reads argv for a name of 15 or more characters, and psutil on
+            # macOS can raise SystemError there (sysctl KERN_PROCARGS2). An unreadable name
+            # could be the tmux server's, so the target is refused.
+            raise ValueError(f"refusing to signal pid {target.pid}: process name unreadable") from exc
+        if name.split(":", 1)[0] in tmux_binary.server_process_names():
             raise ValueError("refusing to signal a tmux server process")
         if proc.status() in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
             return None
@@ -205,7 +212,9 @@ def exit_session(
 
         def clean(doc):
             row = state._find(doc, name)
-            if row.get("generation") != generation or row.get("owning_host") != host:
+            if row.get("generation") != generation or not session_naming.machine_identity(host).matches(
+                row.get("owning_host")
+            ):
                 raise ValueError("session host or generation changed before cleanup")
             try:
                 errors.extend(_cleanup(state.exit_teardown(saved)["targets"], timeout))
@@ -230,6 +239,64 @@ def exit_session(
         return ExitResult(committed, False, (str(exc),))
 
 
+def _verified_agent(row: dict) -> ProcessIdentity | None:
+    """The row's recorded agent, when its pid still names that process and generation.
+
+    A ``shared-daemon`` agent never qualifies: its tools descend from the daemon, not from
+    this pid, so no ancestry through it proves the session.
+    """
+    identity = row.get("agent_identity") or {}
+    if identity.get("engine_binding") != "exclusive":
+        return None
+    pid, started_at = identity.get("pid"), identity.get("started_at")
+    if (
+        type(pid) is not int
+        or not isinstance(started_at, (int, float))
+        or identity.get("generation") != row.get("generation")
+    ):
+        return None
+    try:
+        if abs(psutil.Process(pid).create_time() - started_at) > 0.01:
+            return None
+    except psutil.Error:
+        return None
+    return ProcessIdentity(pid, float(started_at))
+
+
+def _shared_daemon_session(doc: dict, here) -> str | None:
+    """The canonical name of the caller's session when its agent is daemon-backed.
+
+    The caller is named by ``AI_SESSION_NAME``, which the launcher exports into the agent.
+    That variable is only a name, never ownership evidence: it selects the refusal message.
+    """
+    caller = os.environ.get("AI_SESSION_NAME", "")
+    for row in doc["sessions"]:
+        if (
+            row.get("kind") == "local"
+            and here.matches(row.get("owning_host"))
+            and row.get("canonical_name") == caller
+            and (row.get("agent_identity") or {}).get("engine_binding") == "shared-daemon"
+        ):
+            return caller
+    return None
+
+
+def _registry_name(doc: dict, name: str, here) -> str:
+    """The registry key for NAME: the key itself, or the one row whose canonical name it is.
+
+    Rows are keyed by tmux session name (``cx-r-<canonical>``); an operator names the
+    session by the canonical name every client shows.
+    """
+    local = [r for r in doc["sessions"] if r.get("kind") == "local"]
+    if any(r.get("name") == name for r in local):
+        return name
+    aliases = {f"{engine}{remote}-{name}" for engine in state.FAMILIES for remote in ("", "-r")}
+    matches = [r["name"] for r in local if r.get("name") in aliases and here.matches(r.get("owning_host"))]
+    if len(matches) > 1:
+        raise ValueError(f"session {name!r} names several registered sessions ({', '.join(sorted(matches))})")
+    return matches[0] if matches else name
+
+
 def resolve_exit(name: str | None) -> tuple[dict, dict, bool]:
     """Resolve only recorded process identities; ancestry proves an implicit name.
 
@@ -244,6 +311,7 @@ def resolve_exit(name: str | None) -> tuple[dict, dict, bool]:
 
     doc = registry.load_registry()
     host = state.config.load_config(read_only=True).get("machine", {}).get("host_id") or doc["machine"]
+    here = session_naming.machine_identity(host)
     ancestors = {p.pid for p in psutil.Process().parents()}
     sessions = live_sessions()
     probe = probe_for()
@@ -261,26 +329,45 @@ def resolve_exit(name: str | None) -> tuple[dict, dict, bool]:
         verified.append((session, target))
     if name is None:
         current = [(s, target) for s, target in verified if s.pid in ancestors]
-        if len(current) != 1:
-            raise ValueError(
-                "cannot verify current session: expected one ancestor with a matching session record and process start time"
-            )
-        session, _target = current[0]
-        names = {session.name, f"c-{session.name}", f"c-r-{session.name}"}
-        matches = [
-            r
-            for r in doc["sessions"]
-            if r.get("kind") == "local" and r.get("name") in names and r.get("owning_host") == host
-        ]
+        unverified = (
+            "cannot verify current session: expected one ancestor with a matching session record and process start time"
+        )
+        if len(current) > 1:
+            raise ValueError(unverified)
+        if current:
+            session, _target = current[0]
+            names = {session.name, f"c-{session.name}", f"c-r-{session.name}"}
+            matches = [
+                r
+                for r in doc["sessions"]
+                if r.get("kind") == "local" and r.get("name") in names and here.matches(r.get("owning_host"))
+            ]
+        else:
+            matches = [
+                r
+                for r in doc["sessions"]
+                if r.get("kind") == "local"
+                and here.matches(r.get("owning_host"))
+                and (agent := _verified_agent(r)) is not None
+                and agent.pid in ancestors
+            ]
+            if not matches:
+                shared = _shared_daemon_session(doc, here)
+                if shared:
+                    raise ValueError(
+                        f"cannot verify current session: {shared} runs on Codex's shared app-server daemon, so no "
+                        f"process ancestry proves it from inside; pass the name: ai exit-session {shared}"
+                    )
+                raise ValueError(unverified)
         if len(matches) != 1:
             raise ValueError(
                 "cannot verify current session: session record does not identify one owning-host registry row"
             )
         resolved_name = matches[0]["name"]
     else:
-        resolved_name = name
+        resolved_name = _registry_name(doc, name, here)
     row = state._find(doc, resolved_name)
-    if row.get("owning_host") != host or not row.get("generation"):
+    if not here.matches(row.get("owning_host")) or not row.get("generation"):
         raise ValueError("session host or generation cannot be verified")
     saved = state.exit_teardown(row)
     if saved.get("generation") == row["generation"]:
@@ -294,7 +381,7 @@ def resolve_exit(name: str | None) -> tuple[dict, dict, bool]:
         agents = [(s, t) for s, t in verified if row["name"] in (s.name, f"c-{s.name}", f"c-r-{s.name}")]
         if len(agents) > 1:
             raise ValueError("multiple agent records claim this session; refusing teardown")
-        agent = agents[0][1] if agents else None
+        agent = agents[0][1] if agents else _verified_agent(row)
         if agent and target.pid not in {p.pid for p in psutil.Process(agent.pid).parents()} | {agent.pid}:
             raise ValueError("agent record is not descended from the recorded supervisor")
         targets = {
@@ -304,6 +391,11 @@ def resolve_exit(name: str | None) -> tuple[dict, dict, bool]:
         }
     self_exit = any(t and t.get("pid") in ancestors for k, t in targets.items() if k != "tmux")
     return row, targets, self_exit
+
+
+# Windows process-creation flags, spelled out because ``subprocess`` defines them only on Windows.
+WINDOWS_HIDDEN_CONSOLE = 0x08000000  # CREATE_NO_WINDOW
+WINDOWS_NEW_PROCESS_GROUP = 0x00000200  # CREATE_NEW_PROCESS_GROUP
 
 
 def detach_cleanup(name: str, *, host: str, generation: str, timeout: float) -> subprocess.Popen:
@@ -318,7 +410,9 @@ def detach_cleanup(name: str, *, host: str, generation: str, timeout: float) -> 
         f"result = exit_session({name!r}, host={host!r}, generation={generation!r}, timeout={timeout!r}); "
         "sys.exit(0 if result.complete else 1)"
     )
-    creationflags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
+    # On Windows a hidden console of its own, never none at all: a process with no
+    # console gives every console program it starts (tmux, git) a new visible window.
+    creationflags = WINDOWS_HIDDEN_CONSOLE | WINDOWS_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
     return subprocess.Popen(
         pinned_python(code),
         stdin=subprocess.DEVNULL,
@@ -336,7 +430,7 @@ def owning_receipt(name: str, generation: str | None = None, timeout: float = 5)
         or registry.load_registry()["machine"]
     )
     row = state._find(registry.load_registry(), name)
-    if row.get("owning_host") != local_host or not row.get("generation"):
+    if not session_naming.machine_identity(local_host).matches(row.get("owning_host")) or not row.get("generation"):
         raise ValueError("owning host or generation cannot be verified")
     if generation:
         if row["generation"] != generation:
@@ -407,7 +501,10 @@ def _remote_receipt(row: dict, *, generation: str | None = None, timeout: float 
         or not receipt.get("owning_host")
         or receipt.get("run_state") not in {"running", "exited", "unknown"}
         or (generation and receipt["generation"] != generation)
-        or (row.get("owning_host") and row["owning_host"] != receipt["owning_host"])
+        or (
+            row.get("owning_host")
+            and not session_naming.machine_identity(row["owning_host"]).matches(receipt["owning_host"])
+        )
     ):
         raise ValueError("invalid owning-host generation receipt")
     return receipt

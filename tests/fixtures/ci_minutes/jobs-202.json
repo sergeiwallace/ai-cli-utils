@@ -1,0 +1,15 @@
+{
+  "jobs": [
+    {
+      "id": 2021,
+      "name": "test-macos-shard (1/1)",
+      "labels": [
+        "macos-15"
+      ],
+      "started_at": "2026-11-26T04:00:00Z",
+      "completed_at": "2026-11-26T04:25:00Z",
+      "run_attempt": 1,
+      "conclusion": "success"
+    }
+  ]
+}

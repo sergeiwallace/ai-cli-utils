@@ -10,8 +10,15 @@ source: internal
 
 This guide explains how the main `ai` commands behave and how to configure them. Every command's
 usage line, description and options, each in both its short and long form, are in the generated
-[CLI reference](../reference/cli.md), which `ai <command> -h` matches exactly. Options are listed
-there, not here.
+[CLI reference](../reference/cli.md). Options are listed there, not here.
+
+`ai -h`, `ai --help`, `ai COMMAND -h` and `ai COMMAND --help` all print the same text, at every
+level of the command tree: the start rows and the one-line command index below, then a complete
+reference of every command and subcommand with its usage line, full description and every option
+with its help and default, and every `ai internal` action the session scripts and hooks run, with its
+arguments. It is generated from the command declarations and the internal action table each time it
+prints, and it includes the hidden commands and options other tools pass to `ai`. The generated
+[CLI reference](../reference/cli.md) holds the same commands, options and actions.
 
 ## Table of Contents
 
@@ -33,7 +40,6 @@ there, not here.
 - [Sync Commands](#ai-sync)
 - [Utility Commands](#utility-commands)
   - [Removed ai gemini command](#removed-ai-gemini-command)
-  - [ai spend gemini](#ai-spend-gemini)
   - [ai cc-usage](#ai-cc-usage)
   - [ai layout](#ai-layout)
   - [ai color](#ai-color)
@@ -60,10 +66,11 @@ started.
 | Command | What it does |
 |---|---|
 | `ai c NAME` | Start a Claude Code session named NAME. When NAME's tmux session is already running, attach to it instead; `ai attach` is not needed for a session `ai` started |
-| `ai g NAME` | The same for Gemini CLI; `ai p NAME` for Pi and `ai cx NAME` for Codex |
+| `ai g NAME` | The same for Antigravity (`agy`); `ai p NAME` for Pi and `ai cx NAME` for Codex |
 | `ai c NAME -r` | Resume NAME's existing session, running or stopped (NAME is its title, first name or index); refuses, creating nothing, when no session holds NAME |
 | `ai c NAME -R -r` | The same on the default remote machine; -m ALIAS picks another configured machine |
 | `ai c -t NAME` | Start a throwaway probe session: it holds no first name, its worktree lives outside the repo, it is never a session home and it is never relaunched at boot |
+| `ai c NAME -P` | Start NAME even though a recorded migration to it is partial (-P/--allow-partial-migration); the parts left go into the launch log. To finish the migration instead, run the `ai migrate-session OLD NEW --finish` command the refusal prints |
 | `ai cos -r` | Resume this machine's chief-of-staff session |
 | `ai sessions` | List running sessions within the machine profile's visibility limit. Use `ai sessions list -a` to include other session states |
 <!-- start-resume-attach:end -->
@@ -77,7 +84,7 @@ section of the [CLI reference](../reference/cli.md).
 | Command | Summary |
 |---|---|
 | [`ai add-name`](../reference/cli.md#ai-add-name) | Session names: add a name to the name database without a prompt |
-| [`ai adopt-session`](../reference/cli.md#ai-adopt-session) | Register a Claude Code session started outside `ai` so `ai c <n>` resumes it. |
+| [`ai adopt-session`](../reference/cli.md#ai-adopt-session) | Register a session started outside `ai` for managed resume. |
 | [`ai attach`](../reference/cli.md#ai-attach) | Attach to a tmux session by name |
 | [`ai audit-sessions`](../reference/cli.md#ai-audit-sessions) | Survey titled Claude Code sessions fleet-wide and report which `ai c <n>` cannot resume |
 | [`ai backfill-trust`](../reference/cli.md#ai-backfill-trust) | Register Claude Code workspace trust for every repo under a root (fixes 'workspace has not been trusted' permission drops, GH #72896) |
@@ -99,7 +106,7 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai doctor`](../reference/cli.md#ai-doctor) | Check the native binaries ai-cli-utils needs, installing what it can |
 | [`ai exit-session`](../reference/cli.md#ai-exit-session) | Persist a final exit and stop the exact recorded session processes. |
 | [`ai find-names`](../reference/cli.md#ai-find-names) | Session names: find pool names by status, verdict scope, holder and hold state, or show a name's history |
-| [`ai g`](../reference/cli.md#ai-g) | Launch a Gemini CLI session |
+| [`ai g`](../reference/cli.md#ai-g) | Launch an Antigravity (agy) session. |
 | [`ai import-names`](../reference/cli.md#ai-import-names) | Session names: copy the old git-tree registry (pool, manual names, held rows, renames) into the fleet's Dolt database in one commit; a second run finds nothing to import |
 | [`ai iterm2`](../reference/cli.md#ai-iterm2) | iTerm2 session tracking |
 | [`ai iterm2 restore`](../reference/cli.md#ai-iterm2-restore) | Re-attach the recorded sessions in iTerm2 (macOS) |
@@ -116,7 +123,7 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai ls`](../reference/cli.md#ai-ls) | List tmux sessions (fzf picker when available) |
 | [`ai memory`](../reference/cli.md#ai-memory) | Memory-file watchers and helpers |
 | [`ai memory watch`](../reference/cli.md#ai-memory-watch) | Run the memory-file watcher daemon |
-| [`ai migrate-session`](../reference/cli.md#ai-migrate-session) | Rename a session already registered in an `ai` slot. |
+| [`ai migrate-session`](../reference/cli.md#ai-migrate-session) | Rename a managed session or adopt an unmanaged session into a named slot. |
 | [`ai migrate-transcript`](../reference/cli.md#ai-migrate-transcript) | Move a Claude Code session transcript from one project root to another, such as from a repo root to its worktree |
 | [`ai notifications`](../reference/cli.md#ai-notifications) | Notification delivery and history |
 | [`ai notifications list`](../reference/cli.md#ai-notifications-list) | List configured notification channels |
@@ -130,8 +137,9 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai quota history`](../reference/cli.md#ai-quota-history) | Print quota history |
 | [`ai quota publish`](../reference/cli.md#ai-quota-publish) | Publish the statusline's current native quota reading to NATS |
 | [`ai quota record`](../reference/cli.md#ai-quota-record) | Record a single AI-usage event into the quota DB |
+| [`ai quota render-statusline`](../reference/cli.md#ai-quota-render-statusline) | Render a single-line TUI statusline from Antigravity stdin JSON and persist quota state |
 | [`ai quota status`](../reference/cli.md#ai-quota-status) | Print current quota snapshot |
-| [`ai quota statusline-part`](../reference/cli.md#ai-quota-statusline-part) | Emit the quota section of the CC statusline |
+| [`ai quota statusline-part`](../reference/cli.md#ai-quota-statusline-part) | Emit the quota section of a client statusline |
 | [`ai quota sync`](../reference/cli.md#ai-quota-sync) | Sync quota snapshot from the remote server |
 | [`ai reassign-name`](../reference/cli.md#ai-reassign-name) | Session names: move a name's reconciliation to another host id; the name stays held |
 | [`ai reconcile-names`](../reference/cli.md#ai-reconcile-names) | Session names: publish offline activations, release names whose worktree and transcript are gone |
@@ -139,7 +147,8 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai register`](../reference/cli.md#ai-register) | Register a repository root and its task prefix |
 | [`ai release-name`](../reference/cli.md#ai-release-name) | Session names: release one name once its worktree and transcript are both gone |
 | [`ai remove-name`](../reference/cli.md#ai-remove-name) | Session names: remove a name that was added by hand |
-| [`ai retire-session`](../reference/cli.md#ai-retire-session) | Retire a dead session's home slot `.worktrees/NAME`: anchor its branch tips, then remove the checkout and its registry entry. |
+| [`ai resolve-name`](../reference/cli.md#ai-resolve-name) | Session names: print the current title of a session title, following every recorded rename |
+| [`ai retire-session`](../reference/cli.md#ai-retire-session) | Retire a dead session's worktree (its home slot `.worktrees/NAME`, or a probe's): anchor its branch tips, then remove the checkout and its registry entry. |
 | [`ai seed-name-verdicts`](../reference/cli.md#ai-seed-name-verdicts) | Session names: apply the owner's approvals from a seed file, after checking it part by part against the owner-approved oracle the cutover record pins |
 | [`ai session-reaper`](../reference/cli.md#ai-session-reaper) | Independently managed stale-session reaper |
 | [`ai session-reaper start`](../reference/cli.md#ai-session-reaper-start) | Register the stale-session reaper with Circus |
@@ -160,6 +169,7 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai sessions publish-timer status`](../reference/cli.md#ai-sessions-publish-timer-status) | Report whether the publication timer is installed, current and active |
 | [`ai sessions publish-timer uninstall`](../reference/cli.md#ai-sessions-publish-timer-uninstall) | Disable and remove the publication timer |
 | [`ai sessions relaunch`](../reference/cli.md#ai-sessions-relaunch) | Relaunch recorded sessions detached, without a terminal application. |
+| [`ai sessions render-title`](../reference/cli.md#ai-sessions-render-title) | Render a plain-text terminal window title from Antigravity stdin JSON |
 | [`ai sessions repair-policy`](../reference/cli.md#ai-sessions-repair-policy) | Give this host's sessions left at an unattributed never the default boot policy auto. |
 | [`ai sessions stop`](../reference/cli.md#ai-sessions-stop) | Stop a managed session so its wrapper does not relaunch the agent |
 | [`ai sessions wind-down`](../reference/cli.md#ai-sessions-wind-down) | Stop a running session for a maintenance window, recording maintenance_wind_down so the boot relaunch or a named relaunch brings it back |
@@ -167,8 +177,6 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai set-name-verdict`](../reference/cli.md#ai-set-name-verdict) | Session names: approve or reject names for one repository, host or session only; a scoped rejection keeps the name out of picks there, a session approval lets that session take it by hand |
 | [`ai setup`](../reference/cli.md#ai-setup) | Run interactive setup wizard |
 | [`ai show-name-config`](../reference/cli.md#ai-show-name-config) | Session names: print each naming setting, its value and the layer that set it |
-| [`ai spend`](../reference/cli.md#ai-spend) | Usage-cost reports |
-| [`ai spend gemini`](../reference/cli.md#ai-spend-gemini) | Report historical Gemini CLI spend from local logs |
 | [`ai ssh`](../reference/cli.md#ai-ssh) | Open an interactive SSH shell on ALIAS, or the configured default when omitted |
 | [`ai sync`](../reference/cli.md#ai-sync) | Sync CC session data (JSONL + memory files) across machines |
 | [`ai sync cleanup`](../reference/cli.md#ai-sync-cleanup) | Remove stale transcript copies and orphan lock dirs from worktree CC dirs |
@@ -196,7 +204,7 @@ section of the [CLI reference](../reference/cli.md).
 
 ## Overview
 
-`ai` is the unified CLI for Claude Code and Gemini CLI sessions. Entry point: `src/ai_cli/main.py:cli()`.
+`ai` is the unified CLI for Claude Code, Antigravity (`agy`), Pi, and Codex sessions. Entry point: `src/ai_cli/main.py:cli()`.
 
 ```bash
 ai --version   # print installed version
@@ -206,7 +214,7 @@ ai -V          # same, short form
 ### Platform support
 
 - **Linux / macOS**: full feature set.
-- **Windows (MSYS2 / Git Bash)**: experimental. The Windows-specific session-launch paths exist, but real tmux-server integration is unverified and its integration suite is skipped after a Windows CI hang. Requires tmux installed via MSYS2 (`pacman -S tmux`). Remote sessions (`ai c -R`), SSH tunnels (`ai tunnel`), and iTerm2 color slot management are unavailable. Desktop notifications work when the `[notify-win]` optional extra is installed (`pip install "ai-cli-utils[notify-win]"`).
+- **Windows (MSYS2 / Git Bash)**: experimental. The Windows-specific session-launch paths exist, but real tmux-server integration is unverified and its integration suite is skipped after a Windows CI hang. Requires tmux installed via MSYS2 (`pacman -S tmux`). Remote sessions (`ai c -R`) and `ai ssh` work over a `transport = "ssh"` remote, using the `ssh` first on PATH (Git for Windows' or the Windows OpenSSH Client), with reconnect and the exit receipt as on POSIX; Windows has no SIGHUP, so closing the terminal window ends the launcher without its exit cleanup (detach instead). The mosh transport is untested on Windows; SSH tunnels (`ai tunnel`) and iTerm2 color slot management are unavailable. Desktop notifications work when the `[notify-win]` optional extra is installed (`pip install "ai-cli-utils[notify-win]"`).
 
 Subcommands are dispatched through a Click command-group tree, so `--help` works at every level (e.g. `ai tunnel --help`, `ai quota --help`). The only pre-Click fast path is `ai internal <action>`, which is reserved for machine-to-machine bash-hook callers.
 
@@ -217,7 +225,8 @@ Behaviour is split across focused modules so `main.py` stays thin:
 | Module | Purpose |
 |--------|---------|
 | `ai_cli.config` | XDG paths, `load_config`, session map, project registry |
-| `ai_cli.session` | session naming, worktree ops, Gemini UUID lookup |
+| `ai_cli.session` | session naming, worktree ops, transcript/checkpoint helpers |
+| `ai_cli.agy_session` | Antigravity (`agy`) subscription guard, slot confirmation, exact `--conversation` resume |
 | `ai_cli.iterm2` | iTerm2 color slots, profile emit, tmux passthrough |
 | `ai_cli.icon_generator` | tinted PNG generation and Dynamic Profile JSON |
 | `ai_cli.transport` | VPN-aware mosh/SSH transport loop, Tailscale recovery |
@@ -371,6 +380,10 @@ launch continues.
 
 Auto-runs `git pull --rebase --autostash` at session start to keep worktree current.
 
+Before setting up the virtual environment, the launcher initializes submodules recursively
+in the session worktree. If Git cannot initialize a submodule, the launch reports the
+failure. Fix the submodule access and relaunch to retry setup in the same worktree.
+
 **How the launcher decides between tmux and bare.** In order: `[session] use_tmux`
 wins outright if the machine sets it; with no setting tmux is the default rather than
 an opt-in; a tmux that cannot be used gets one recovery attempt, described below; and
@@ -378,7 +391,8 @@ if it still cannot be used the launch continues in bare mode with a notice namin
 was lost. A missing tmux is not by itself fatal — tmux is an enhancement, and a missing
 enhancement must not block a launch — but the launch still has to come away with *some*
 way to submit the auto-compact prompt; see "The submission transport is required" below.
-Windows skips the recovery because no native tmux exists there. The
+Windows skips the recovery because nothing installs a tmux there unattended; psmux,
+the native one, is installed by hand and used when present. The
 decision is made **after argument validation and before any worktree is created**, so a
 launch that has to fall back does not leave a worktree behind first.
 
@@ -493,7 +507,8 @@ session and returns to the shell you launched from. `ai exit-session` ends it fr
 from another terminal. A clean exit in the first three seconds of a run ends the session
 without a restart. Set the window with `[session] restart_stop_window_seconds` (default 3,
 0 restarts at once) and turn restarts off with `[session] auto_restart = false`; both are
-read at each exit, so an edit applies at the next one.
+read at each exit, so an edit applies at the next one. With restarts off, an exit ends the
+session and returns to the shell you launched from, the same as every other ending.
 
 **iTerm2 Session Name and Session Title:** when running inside iTerm2, each session automatically configures two tmux options on the new (or resumed) pane:
 
@@ -508,11 +523,15 @@ The result: the Session Name field in iTerm2's Edit Session → General tab is a
 ai g [N] [-p PROJECT] [-R] [-d|--dry-run] [--verbose]
 ```
 
-Launch (or resume) a Gemini CLI session in a tmux loop. Same flags as `ai c`.
+Launch (or resume) an Antigravity (`agy`) session in a tmux loop. Same flags as `ai c`.
 
-**Session resume:** on each launch or restart, `ai g` checks `~/.gemini/tmp/{name}/chats/` for the most recent session file. If a `checkpoint-{name}.json` exists and is newer than the latest chat file (or no chat files exist), it is automatically converted to a chat session file and resumed via `gemini -r {uuid}`. No manual `/resume load` required.
+Interactive sessions require Linux and an `agy-run` with interactive bridge support. Set `[agy] launcher` to override the `agy-run` executable found on PATH. `[agy] command` selects the native Antigravity executable and its default arguments. Quote paths containing spaces in `command`. Keep the session state outside `/tmp` and `/run` when setting `XDG_STATE_HOME`.
 
-**Checkpoint conversion:** the conversion is idempotent — the same checkpoint always produces the same UUID. Once converted, Gemini auto-saves all future messages to the chat file natively. The original checkpoint is never deleted and remains as a fallback.
+**Subscription-only billing guard:** before handing off to `agy`, `ai g` verifies that the Antigravity OAuth token exists at `~/.gemini/antigravity-cli/antigravity-oauth-token`, refuses custom `modelProvider` API-key overrides in `~/.gemini/antigravity-cli/settings.json`, and strips `GEMINI_API_KEY`, `GOOGLE_API_KEY`, and `GOOGLE_GENAI_USE_VERTEXAI` from the child environment so sessions cannot silently fall back to pay-per-token API billing.
+
+**Exact conversation binding and resume.** `ai g` installs a confirmation plugin at `~/.gemini/config/plugins/ai-cli-slot-confirm/`. Configure the launcher to mount that directory read-only. The plugin uses the one-shot socket under `/agy-bridge` to confirm the conversation and trigger host-side registration. Fresh sessions confirm at `SessionStart`. Resumed sessions attach immediately and confirm on their first `PreInvocation` turn. The host keeps the verified native conversation ID in the per-slot record and uses it for exact `--conversation <id>` resumes. Pass `--start-fresh` or `--adopt-conversation <id>` to recover explicitly.
+
+**Headless print mode:** when `-p`/`--print` is passed through to `agy`, an explicit `--mode` flag is required so unattended runs never inherit the interactive default.
 
 ### ai cos
 
@@ -678,7 +697,7 @@ ai memory watch
 
 Starts the memory file watcher daemon. Watches `~/.claude/` for write activity and publishes `dream.started` / `dream.completed` events to NATS JetStream. Used to coordinate sync pausing during active memory writes.
 
-Acquires PID file `memory-watch` — only one instance runs at a time.
+Acquires PID file `memory-watch` — only one instance runs at a time. It stops on its own once that PID file is removed or names another process, for example when the home it was started for is deleted.
 
 ### ai telemetry writer
 
@@ -726,7 +745,7 @@ This boundary exists because `ai sync` is for CC session migration (conversation
 
 - `pull` — fetch remote state to local staging, apply to `~/.claude/`
 - `push` — package local state and push to remote. Before committing, fetches origin and checks whether remote has newer versions of any files being modified. Aborts with an error listing the affected files if so — run `ai sync pull` first. Use `--force` / `-f` to bypass.
-- `watch` — long-running listener: runs `ai sync pull --force` each time another machine asks for a pull over NATS. A session launch starts it with `--auto`, which exits at once when `[sync] auto_watch` is off.
+- `watch` — long-running listener: runs `ai sync pull --force` each time another machine asks for a pull over NATS. A session launch starts it with `--auto`, which exits at once when `[sync] auto_watch` is off. It holds PID file `sync-watch` and stops on its own once that file is removed or names another process.
 
 Each action's options: [CLI reference](../reference/cli.md#ai-sync).
 
@@ -790,35 +809,9 @@ In an isolated update, Git submodules are initialized recursively before depende
 
 ### Removed ai gemini command
 
-`ai gemini`, `src/ai_cli/gemini.py`, and `src/ai_cli/research.py` were removed in v0.7.0. The command no longer has a replacement in this package. Use `ai g` to launch an installed Gemini CLI in a managed tmux session.
+`ai gemini`, `src/ai_cli/gemini.py`, and `src/ai_cli/research.py` were removed in v0.7.0. The command no longer has a replacement in this package. Use `ai g` to launch an installed Antigravity (`agy`) CLI in a managed tmux session.
 
 The historical implementation used API-key fallback, research-depth orchestration, and JSONL logging. Those behaviors and their configuration options are no longer provided by `ai-cli-utils`. This note preserves the removal context; the release history records the complete retired interface.
-
-### ai spend gemini
-
-```bash
-ai spend gemini
-```
-
-Print a cost summary from historical local Gemini run logs, optionally supplemented with a GCP BigQuery billing export. It does not invoke Gemini or create new logs.
-
-**BigQuery setup** (one-time, optional historical billing data):
-
-1. Enable detailed billing export in Cloud Console → Billing → Billing export → Detailed usage cost
-2. Add to `~/.config/ai-cli/config.toml`:
-
-```toml
-[gemini_billing]
-gcp_project_id = "your-gcp-project"
-billing_export_table = "your-project.billing_export.gcp_billing_export_v1_XXXXXX"
-```
-
-3. Install `google-cloud-bigquery` (`pip install google-cloud-bigquery`)
-
-When BigQuery is not configured, `ai spend gemini` reports the local historical logs that are available.
-
-**State files:**
-- `~/.local/state/ai-cli/gemini-logs/YYYY-MM-DD.jsonl` — historical per-run log, if retained from a version before v0.7.0
 
 ### ai cc-usage
 
@@ -1022,7 +1015,12 @@ Options and defaults: [`ai cdp start`](../reference/cli.md#ai-cdp-start) and
 [cdp]
 # binary_path = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 # port = 9222
+# wm_class = "cdp-chrome"
 ```
+
+On Linux, `wm_class` sets the browser window class and Wayland app ID. It defaults to
+`cdp-chrome`. Match it to your desktop launcher's `StartupWMClass` to group the window
+under that launcher in the dock.
 
 Browser binary auto-detected in this order: `binary_path` config key → well-known
 macOS/Linux/Windows paths → `shutil.which` across common executable names. Within the
@@ -1070,8 +1068,11 @@ the command cannot read the mapping, `ai copier-update` prints one warning and c
 mirror exclusions.
 
 Isolated updates normally push to `main`. If the fleet project registry lists `main` in
-`gated_branches`, the command goes straight to the pull request route. It also takes that
-route when Git reports `worktree push refused` during a push to `main`.
+`gated_branches`, the command goes straight to the pull request route. It does the same when
+the repository's own `.mergify.yml` on `main` defines a merge queue (`merge_queue` or
+`queue_rules`), because a direct push skips the queue's merge conditions and restarts every
+queued pull request. It also takes that route when Git reports `worktree push refused` during
+a push to `main`.
 
 The pull request route uses `copier-update/<short-template-sha>` as the head branch and
 targets `main`. It reports an existing open pull request for that head, or uses `gh` to
@@ -1079,6 +1080,18 @@ open one. If the remote branch already exists, the command reuses it. The run su
 the pull request number and URL. A pending pull request counts as success. If the branch push
 or a `gh` command fails, the command saves a verified backup anchor, files a recovery issue,
 and returns a nonzero exit code.
+
+A project with no `.beads/` of its own, because its work is tracked in another repository's
+store, never gets a store created. When its entry in the fleet project registry
+(`config/fleet-projects.toml`) names that store with `beads_store`, and the store repository is
+checked out beside the project, the command files the issue there with
+`bd-new --repo <store repository>`. An entry that also sets `beads_store_prefix` adds
+`--store <prefix>`, so the issue lands in that sub-store (for example `DG` for
+`<store repository>/dg`). With no registry entry, or no checkout of the named repository, the
+command keeps the issue body under the project's Git directory (`.git/copier-update-recovery/`)
+and prints the `bd-new` command that files it, with `STORE_REPO` standing for the repository
+whose store tracks that work. The run still reports the conflict, parity or push failure with
+its backup anchor.
 
 ### ai update
 
@@ -1127,7 +1140,7 @@ Process hygiene inspector. `ai ps` lists every ai-cli-related process on this ma
 ai upgrade
 ```
 
-Reinstalls the `ai` tool from the current source tree using `uv tool install . --force`.
+Upgrades the installed `ai-cli-utils` tool with `uv tool upgrade ai-cli-utils`. To install from a source tree, use `ai update`, which installs into the running tool environment.
 
 ---
 

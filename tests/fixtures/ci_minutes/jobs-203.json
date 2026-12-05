@@ -1,0 +1,26 @@
+{
+  "jobs": [
+    {
+      "id": 2031,
+      "name": "test-windows-shard (1/1)",
+      "labels": [
+        "windows-2025"
+      ],
+      "started_at": "2026-11-26T04:00:00Z",
+      "completed_at": "2026-11-26T04:18:00Z",
+      "run_attempt": 1,
+      "conclusion": "failure"
+    },
+    {
+      "id": 2032,
+      "name": "test-windows-shard (1/1)",
+      "labels": [
+        "windows-2025"
+      ],
+      "started_at": "2026-11-26T05:00:00Z",
+      "completed_at": "2026-11-26T05:16:00Z",
+      "run_attempt": 2,
+      "conclusion": "success"
+    }
+  ]
+}

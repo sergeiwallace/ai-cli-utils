@@ -22,12 +22,15 @@ from unittest.mock import MagicMock, Mock, patch
 import psutil
 import pytest
 from conftest import run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from process_ownership import owned_process
 
 from ai_cli import config, main
 from ai_cli import session_restart as restart
 from ai_cli import session_run_state as run_state
 from ai_cli.process_probe import ProcessIdentity, StartTimeMatch
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 # Captured before any fixture replaces it.
 _REAL_PROCESS = psutil.Process
@@ -185,6 +188,22 @@ def test_given_npx_root_when_descendant_unresolvable_then_background_refuses(npx
         tree.helper.exe = unavailable
     with pytest.raises(restart.Refusal, match="background-work"):
         restart.descendants_gate(1, tree.home)
+
+
+@pytest.mark.parametrize("unreadable", ["server-root", "helper"])
+def test_given_mcp_process_whose_argv_read_raises_systemerror_when_descendants_checked_then_background_refuses(
+    npx_tree, unreadable
+):
+    """psutil on macOS can raise SystemError reading another process's argv. A descendant
+    whose argv cannot be read is unclassified, so the gate refuses rather than restarting."""
+
+    def fails():
+        raise SystemError("sysctl(KERN_PROCARGS2) failed")
+
+    (npx_tree.root if unreadable == "server-root" else npx_tree.helper).cmdline = fails
+    with pytest.raises(restart.Refusal, match="background-work") as caught:
+        restart.descendants_gate(1, npx_tree.home)
+    assert caught.value.detail == "process tree unavailable"
 
 
 def test_given_non_npx_root_when_descendant_unclassified_then_legacy_behavior_passes(npx_tree):
@@ -356,6 +375,7 @@ def world(tmp_path, monkeypatch):
     )
     settings = {
         "restart_session": {
+            "health": {"mode": "off"},
             "min_uptime_seconds": 0,
             "settle_seconds": 0,
             "term_grace_seconds": 0,
@@ -1002,7 +1022,7 @@ def test_given_authenticated_receipt_when_exec_crosses_term_deadline_then_preser
     assert (code, report["reason"], err) == expected
     assert world.listener.accept.call_count == 1
     assert closed == [True]
-    assert clock[0] == pytest.approx(eof_at if success else 105.1)
+    assert clock[0] == pytest.approx(105.1 if completion == "timeout" else eof_at)
     assert signals[0] == (101, signal.SIGTERM, 100.0)
     if term_ignored:
         assert signals[1:] == [(101, signal.SIGKILL, pytest.approx(100.1))]
@@ -1221,6 +1241,91 @@ def test_given_forged_receipt_when_received_then_rejects_before_accepting_wrappe
     assert report["replacement_pid"] == 201
 
 
+@pytest.mark.parametrize("delivery", ["with-receipt", "after-receipt"])
+def test_given_owned_receipt_when_exec_failure_byte_arrives_then_restart_fails_at_once(
+    event_world, monkeypatch, delivery
+):
+    world = event_world
+    world.settings["restart_session"].update(term_grace_seconds=10, relaunch_timeout_seconds=10)
+    clock = [100.0]
+    genuine = world.connection.makefile.side_effect
+
+    def accept():
+        line = genuine().getvalue()
+        chunks = [line + b"!"] if delivery == "with-receipt" else [line, b"!"]
+        world.connection.recv.side_effect = lambda size: chunks.pop(0) if chunks else b""
+        return world.connection, ("127.0.0.1", 12346)
+
+    def wait(readers, writers, errors, timeout):
+        if world.listener in readers and world.listener.accept.called:
+            clock[0] += timeout
+            return [], [], []
+        return readers, [], []
+
+    world.listener.accept.side_effect = accept
+    monkeypatch.setattr(restart, "select", _ModuleView(select, select=wait))
+    monkeypatch.setattr(
+        restart, "time", _ModuleView(time, monotonic=lambda: clock[0], sleep=Mock(side_effect=AssertionError))
+    )
+    code, report, err = world.cli("-X", SESSION_ID, "-E")
+    assert (code, err) == (1, "")
+    assert report == restart._report(
+        "verification-failed", detail="replacement or local bridge verification timed out", local="FAILED"
+    )
+    assert clock[0] == 100.0
+    assert world.listener.accept.call_count == 1
+    request = restart._object(restart.state_paths(world.session)[2])
+    assert (request["status"], request["result"]) == ("failed", "verification-failed")
+
+
+@pytest.mark.parametrize("genuine_follows", [True, False], ids=["genuine-follows", "nothing-follows"])
+@pytest.mark.parametrize("forgery", ["bare", "wrong-secret", "shell-pid"])
+def test_given_unowned_connection_when_it_sends_exec_failure_byte_then_restart_waits_for_the_real_outcome(
+    event_world, monkeypatch, forgery, genuine_follows
+):
+    world = event_world
+    world.settings["restart_session"].update(term_grace_seconds=10, relaunch_timeout_seconds=10)
+    clock = [100.0]
+    genuine = world.connection.makefile.side_effect
+    attempts = []
+
+    def accept():
+        attempts.append(None)
+        data = genuine().getvalue()
+        if len(attempts) == 1:
+            receipt = json.loads(data)
+            if forgery == "wrong-secret":
+                receipt["secret"] = "incorrect"
+            elif forgery == "shell-pid":
+                receipt.update(replacement_pid=104, replacement_start_time=1234.5)
+            data = b"!" if forgery == "bare" else json.dumps(receipt).encode() + b"\n!"
+        chunks = [data]
+        world.connection.recv.side_effect = lambda size: chunks.pop(0) if chunks else b""
+        return world.connection, ("127.0.0.1", 12346)
+
+    def wait(readers, writers, errors, timeout):
+        if world.listener in readers and attempts and not genuine_follows:
+            clock[0] += timeout
+            return [], [], []
+        return readers, [], []
+
+    world.listener.accept.side_effect = accept
+    monkeypatch.setattr(restart, "select", _ModuleView(select, select=wait))
+    monkeypatch.setattr(
+        restart, "time", _ModuleView(time, monotonic=lambda: clock[0], sleep=Mock(side_effect=AssertionError))
+    )
+    code, report, err = world.cli("-X", SESSION_ID, "-E")
+    if genuine_follows:
+        assert (code, report["reason"], err) == (0, "started", "")
+        assert report["replacement_pid"] == 201
+        assert len(attempts) == 2
+        assert clock[0] == 100.0
+    else:
+        assert (code, report["reason"], err) == (1, "verification-failed", "")
+        assert len(attempts) == 1
+        assert clock[0] == pytest.approx(120.0)
+
+
 def test_given_event_request_when_published_then_secret_is_private_and_absent_from_public_evidence(event_world):
     world = event_world
     code, report, err = world.cli("-X", SESSION_ID, "-E")
@@ -1302,7 +1407,7 @@ def test_given_dripping_receipt_when_deadline_passes_then_rejects_within_total_b
 
 @pytest.mark.parametrize(
     "payload",
-    [b"x" * 9000, b'{"partial":', b"{}\n!", b"{}\n{}\n", b'{"nested":' + b"[" * 20 + b"]" * 20 + b"}\n"],
+    [b"x" * 9000, b'{"partial":', b"{}\n!!", b"{}\n{}\n", b'{"nested":' + b"[" * 20 + b"]" * 20 + b"}\n"],
 )
 def test_given_invalid_receipt_when_read_then_rejects_with_bounded_bytes(payload):
     connection = MagicMock()
@@ -1323,7 +1428,7 @@ def test_given_engine_stalled_past_receipt_deadline_when_read_then_only_a_delive
             wrapper.sendall(b'{"request_id": "test-request"}\n')
         past = time.monotonic() - 1
         if delivered:
-            assert restart._read_start(engine, past) == {"request_id": "test-request"}
+            assert restart._read_start(engine, past) == ({"request_id": "test-request"}, b"")
         else:
             # Past the deadline the read must not block waiting for the peer.
             with pytest.raises(OSError):
@@ -1393,6 +1498,8 @@ class Connection:
     def connect(self, endpoint): assert endpoint == ("127.0.0.1", 12345)
     def sendall(self, data):
         with Path(receipt_path).open("ab") as stream: stream.write(data)
+    def shutdown(self, how): pass
+    def recv(self, size): return b""
     def close(self): pass
 restart.socket.socket = lambda *args: Connection()
 marker_path = Path(launched_path).with_name("binding.launched")
@@ -1621,6 +1728,68 @@ def test_given_the_pane_holds_a_claude_attach_client_when_restart_then_the_refus
     assert world.signals == []
 
 
+@pytest.mark.parametrize("unreadable", ["child-argv", "supervisor-environment"])
+def test_given_supervisor_process_read_raises_systemerror_when_restart_then_upgrade_refusal_without_signal(
+    world, monkeypatch, unreadable
+):
+    """psutil on macOS can raise SystemError reading another process's argv or environment
+    (both come from sysctl KERN_PROCARGS2). Ownership that cannot be read is not proven:
+    restart refuses before any signal instead of crashing."""
+    read = restart.psutil.Process.cmdline
+
+    def cmdline(process):
+        if unreadable == "child-argv" and process.pid == 102:
+            raise SystemError("sysctl(KERN_PROCARGS2) failed")
+        return read(process)
+
+    def environ(process):
+        raise SystemError("sysctl(KERN_PROCARGS2) failed")
+
+    monkeypatch.setattr(restart.psutil.Process, "cmdline", cmdline)
+    if unreadable == "supervisor-environment":
+        monkeypatch.setattr(restart.psutil.Process, "environ", environ)
+    code, report, _ = world.cli("-X", SESSION_ID)
+    assert code == 1 and report["reason"] == "supervisor-upgrade-required"
+    assert not world.signals and not world.injected and not world.ended
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="tmux panes are POSIX-only")
+def test_given_pane_process_whose_argv_read_raises_systemerror_when_restart_then_attach_client_is_still_named(world):
+    """The attach-client lookup only sharpens a refusal. One pane process whose argv read raises
+    SystemError (psutil on macOS) is skipped as unknown; the other processes are still read."""
+    world.registry.unlink()
+    fake_run = restart.subprocess.run
+    with (
+        owned_process([sys.executable, "-c", "import time; time.sleep(60)"]) as unreadable,
+        owned_process([sys.executable, "-c", "import time; time.sleep(60)", "claude", "attach", "fe7ea124"]) as client,
+    ):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not _REAL_PROCESS(client.pid).cmdline():
+            time.sleep(0.01)
+        read = _REAL_PROCESS.cmdline
+
+        def cmdline(process):
+            if process.pid == unreadable.pid:
+                raise SystemError("sysctl(KERN_PROCARGS2) failed")
+            return read(process)
+
+        def run(argv, **kwargs):
+            if argv[:2] == ["tmux", "list-panes"]:
+                return SimpleNamespace(returncode=0, stdout=f"{unreadable.pid}\n{client.pid}\n")
+            return fake_run(argv, **kwargs)
+
+        with (
+            patch.object(restart.subprocess, "run", run),
+            patch.object(restart.psutil, "Process", _REAL_PROCESS),
+            patch.object(_REAL_PROCESS, "cmdline", cmdline),
+        ):
+            code, report, _ = world.cli("-X", "myproject-box-1")
+
+    assert code == 1 and report["reason"] == "target"
+    assert "claude attach fe7ea124" in report["detail"]
+    assert world.signals == []
+
+
 @pytest.mark.parametrize("kind", ["busy", "waiting", "settling", "unfinished"])
 def test_given_busy_when_restart_then_refusal(world, kind):
     if kind == "busy":
@@ -1785,6 +1954,30 @@ def test_given_no_injector_when_exit_then_refusal(world, monkeypatch, signal_sup
     world.settings["restart_session"]["mechanism"] = "exit" if signal_supported else "kill"
     code, report, _ = world.cli("-X", SESSION_ID)
     assert code == 1 and report["reason"] == "no-mechanism" and not world.signals
+
+
+def test_given_a_pre_signal_refusal_when_restart_then_it_stops_before_any_signal(world, monkeypatch):
+    monkeypatch.setattr(restart, "_signal_supported", lambda: True)
+    world.commands({"inject": ["inject", "{tmux_pane}", "{command}"], "observer": ["observer"]})
+
+    def refuse():
+        raise restart.Refusal("pressure")
+
+    report = restart.restart(SESSION_ID, pre_signal=refuse)
+
+    assert report["reason"] == "pressure"
+    assert not world.signals and not world.injected
+
+
+def test_given_a_passing_pre_signal_when_restart_then_it_runs_once_and_the_restart_proceeds(world, monkeypatch):
+    monkeypatch.setattr(restart, "_signal_supported", lambda: True)
+    world.commands({"inject": ["inject", "{tmux_pane}", "{command}"], "observer": ["observer"]})
+    calls = []
+
+    report = restart.restart(SESSION_ID, pre_signal=lambda: calls.append(1))
+
+    assert report["reason"] == "restarted"
+    assert calls == [1]
 
 
 @pytest.mark.parametrize("flag", ["-Y", "--restart-check"])
@@ -2479,6 +2672,8 @@ def test_given_mac_refresh_when_revalidated_then_original_program_proof_is_fence
     monkeypatch.setattr(
         main._session_script, "resolve_session_shell", lambda: "bash" if sys.platform == "darwin" else "bash.exe"
     )
+    # A macOS launcher renders the POSIX program, whatever host renders it here.
+    monkeypatch.setattr(main._session_script, "_native_windows_launcher", lambda: False)
     world = request.getfixturevalue("world")
     # Executable discovery stays native while this test simulates macOS provenance.
     monkeypatch.setattr(restart.shutil, "which", lambda name, *, path: str(world.pane_ai))
@@ -3319,12 +3514,12 @@ def test_given_ac_l_5_unfinished_launch_when_read_before_injection_then_refuses_
     transcript_tail = restart.transcript_tail
     reads = 0
 
-    def read(path):
+    def read(path, since=None):
         nonlocal reads
         reads += 1
         if reads == read_number:
             background_launch.start()
-        return transcript_tail(path)
+        return transcript_tail(path, since)
 
     monkeypatch.setattr(restart, "transcript_tail", read)
     code, report, _ = world.cli("-X", SESSION_ID)

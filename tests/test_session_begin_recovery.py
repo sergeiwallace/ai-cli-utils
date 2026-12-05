@@ -11,6 +11,7 @@ import time
 
 import pytest
 from click.testing import CliRunner
+from legacy_run_state import legacy_child_generation
 from process_wait import scaled
 
 from ai_cli import config
@@ -107,7 +108,7 @@ def legacy_wrapper(tmp_path, request):
     if shell is None or os.name != "posix":
         pytest.skip("POSIX shell required")
     generated = get_engine_script("c", "session-1", "c-session-1", "c-session-", "myproject")
-    fragment = generated.split("# BEGIN RUN STATE legacy-child-generation\n", 1)[1].split("# END RUN STATE", 1)[0]
+    fragment = legacy_child_generation(generated)
     blocker = shlex.join(
         [
             sys.executable,
@@ -206,7 +207,8 @@ def test_given_tmux_legacy_supervisor_when_begin_stops_then_pane_accepts_shell_i
     import tempfile
     from pathlib import Path
 
-    from conftest import tmux_runnable
+    from conftest import TMUX_ISOLATION_PARENT, tmux_runnable
+    from process_ownership import watch_tmux_directory
 
     runnable, reason = tmux_runnable()
     if not runnable:
@@ -223,38 +225,35 @@ def test_given_tmux_legacy_supervisor_when_begin_stops_then_pane_accepts_shell_i
         + shlex.join([shell, "-c", wrapper, "wrapper", shell, str(child)])
         + f"; printf stopped > {shlex.quote(str(done))}; exec {shlex.quote(shell)} -f"
     )
-    with tempfile.TemporaryDirectory(prefix="ai-cli-begin-") as directory:
-        sock = str(Path(directory) / "tmux.sock")
+    sock_dir = Path(tempfile.mkdtemp(prefix="ai-cli-begin-", dir=TMUX_ISOLATION_PARENT))
+    sock = str(sock_dir / "tmux.sock")
 
-        def tmux(*args):
-            result = subprocess.run(
-                ["tmux", "-S", sock, *args], env=env, capture_output=True, text=True, check=False, timeout=5
-            )
-            assert result.returncode == 0, result.stderr
-            return result
+    def tmux(*args):
+        result = subprocess.run(
+            ["tmux", "-S", sock, *args], env=env, capture_output=True, text=True, check=False, timeout=5
+        )
+        assert result.returncode == 0, result.stderr
+        return result
 
-        try:
-            tmux("new-session", "-d", "-s", "session-1", shell, "-c", command)
-            deadline = time.monotonic() + scaled(5)
-            if interrupt:
-                while not (tmp_path / "ready").exists() and time.monotonic() < deadline:
-                    time.sleep(0.02)
-                assert (tmp_path / "ready").exists()
-                tmux("send-keys", "-t", "=session-1:", "C-c")
-            while not done.exists() and time.monotonic() < deadline:
+    with watch_tmux_directory(sock_dir):
+        tmux("new-session", "-d", "-s", "session-1", shell, "-c", command)
+        deadline = time.monotonic() + scaled(5)
+        if interrupt:
+            while not (tmp_path / "ready").exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
-            assert done.exists(), tmux("capture-pane", "-p", "-t", "=session-1:").stdout
-            assert (tmp_path / "calls").read_text() == "call"
-            tmux("send-keys", "-t", "=session-1:", f"printf usable > {shlex.quote(str(usable))}", "Enter")
-            deadline = time.monotonic() + scaled(5)
-            while time.monotonic() < deadline:
-                if usable.exists() and usable.read_text() == "usable":
-                    break
-                time.sleep(0.02)
-            assert usable.read_text() == "usable"
-        finally:
-            # This test creates no detached descendants; its private server owns all children.
-            subprocess.run(["tmux", "-S", sock, "kill-server"], env=env, capture_output=True, check=False, timeout=5)
+            assert (tmp_path / "ready").exists()
+            tmux("send-keys", "-t", "=session-1:", "C-c")
+        while not done.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert done.exists(), tmux("capture-pane", "-p", "-t", "=session-1:").stdout
+        assert (tmp_path / "calls").read_text() == "call"
+        tmux("send-keys", "-t", "=session-1:", f"printf usable > {shlex.quote(str(usable))}", "Enter")
+        deadline = time.monotonic() + scaled(5)
+        while time.monotonic() < deadline:
+            if usable.exists() and usable.read_text() == "usable":
+                break
+            time.sleep(0.02)
+        assert usable.read_text() == "usable"
 
 
 @pytest.mark.parametrize("engine", ["c", "g", "p", "cx"])
@@ -274,7 +273,7 @@ def test_given_generated_child_when_legacy_registry_is_missing_then_real_cli_rec
         worktree_dir=str(tmp_path),
         is_remote=True,
     )
-    fragment = generated.split("# BEGIN RUN STATE legacy-child-generation\n", 1)[1].split("# END RUN STATE", 1)[0]
+    fragment = legacy_child_generation(generated)
     binary = tmp_path / "ai"
     binary.write_text(
         f"#!{sys.executable}\n"

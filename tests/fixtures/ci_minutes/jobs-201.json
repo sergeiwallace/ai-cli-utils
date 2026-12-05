@@ -1,0 +1,15 @@
+{
+  "jobs": [
+    {
+      "id": 2011,
+      "name": "test",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "started_at": "2026-11-26T04:00:00Z",
+      "completed_at": "2026-11-26T04:12:00Z",
+      "run_attempt": 1,
+      "conclusion": "success"
+    }
+  ]
+}

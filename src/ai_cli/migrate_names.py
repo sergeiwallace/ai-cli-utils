@@ -21,7 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import name_list, session_clients
+from . import name_list, session_clients, session_naming
 from . import name_registry as reg
 from .session_migrate import MigrationError, MigrationResult, PartialMigrationError, migrate_session
 
@@ -112,6 +112,7 @@ def migrate_to_name(
     regenerate_script: Callable[[dict], str] | None = None,
     migrate: Callable[..., MigrationResult | None] = migrate_session,
     complete: Callable[[reg.Registry, str, str], bool] = reg.complete_migration,
+    reserved_names: frozenset[str] | None = None,
 ) -> NamedMigration:
     """Reserve a name for ``old``'s session and rename it, releasing what a failure leaves unused."""
     preview = (name or "zz").lower()
@@ -119,8 +120,16 @@ def migrate_to_name(
         repo_root, old, slot.title_for(preview), dry_run=True, regenerate_script=regenerate_script, new_is_reserved=True
     )
     reservation = reg.reserve_for_migration(
-        registry, slot, old, name=name.lower() if name else None, max_length=max_length, words=words
+        registry,
+        slot,
+        old,
+        name=name.lower() if name else None,
+        max_length=max_length,
+        words=words,
+        reserved_names=reserved_names,
     )
+    old_token = old.rsplit("-", 1)[-1]
+    keeps_name = reservation.name == old_token
     try:
         result = migrate(
             repo_root, old, reservation.title, dry_run=False, regenerate_script=regenerate_script, new_is_reserved=True
@@ -129,9 +138,10 @@ def migrate_to_name(
         survivors = artifacts_under(reservation.title, repo_root, adapters)
         if not survivors:
             reg.release_failed_migration(registry, old, slot.machine)
+            kept = f"{reservation.name} stays held by {old}" if keeps_name else f"{reservation.name} was released"
             raise MigrationError(
                 f"the rename of {old} to {reservation.title} failed ({exc}); nothing was left under the new name, "
-                f"so {reservation.name} was released"
+                f"so {kept}"
             ) from exc
         reg.mark_migration_incomplete(registry, old, slot.machine, survivors)
         listed = ", ".join(f"{item['kind']} {item['identifier']}" for item in survivors)
@@ -151,7 +161,9 @@ def migrate_to_name(
             f"{old} was renamed to {reservation.title}, but the completion could not be published ({exc}); "
             "the next `ai reconcile-names` or `ai migrate-session` publishes it"
         ) from exc
-    return NamedMigration(old=old, new=reservation.title, released_old=old.rsplit("-", 1)[-1].isalpha(), result=result)
+    return NamedMigration(
+        old=old, new=reservation.title, released_old=old_token.isalpha() and not keeps_name, result=result
+    )
 
 
 def recover_intents(
@@ -171,8 +183,9 @@ def recover_intents(
     """
     snapshot = registry.snapshot()
     settled: list[str] = []
+    here = session_naming.machine_identity(machine)
     for old, record in snapshot.migrations.items():
-        if record.get("status") != "intent" or record.get("machine") != machine:
+        if record.get("status") != "intent" or not here.holds(record):
             continue
         new = str(record["new_title"])
         token = new.rsplit("-", 1)[-1]
@@ -334,9 +347,12 @@ def migrate_transcript_only(
     *,
     max_length: int | None,
     words: frozenset[str],
+    reserved_names: frozenset[str] | None = None,
 ) -> NamedMigration:
     """Name a session whose worktree is gone: reserve, retitle its client records, complete. No worktree is made."""
-    reservation = reg.reserve_for_migration(registry, slot, item.title, name=None, max_length=max_length, words=words)
+    reservation = reg.reserve_for_migration(
+        registry, slot, item.title, name=None, max_length=max_length, words=words, reserved_names=reserved_names
+    )
     changes: list[session_clients.Changed] = []
     try:
         for record in item.records:

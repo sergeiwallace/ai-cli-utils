@@ -17,16 +17,20 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import direnv_setup
 from ai_cli.launch_reporter import LaunchReporter
 from ai_cli.main import _do_session_launch
 from ai_cli.zsh_setup import InstallResult
 
-pytestmark = pytest.mark.skipif(
-    sys.platform == "win32" or getattr(os, "geteuid", lambda: 0)() == 0,
-    reason="POSIX shell stubs, and needs a non-root user for the sudo path",
-)
+pytestmark = [
+    pytest.mark.usefixtures("refuse_the_hosts_naming_registry"),
+    pytest.mark.skipif(
+        sys.platform == "win32" or getattr(os, "geteuid", lambda: 0)() == 0,
+        reason="POSIX shell stubs, and needs a non-root user for the sudo path",
+    ),
+]
 
 FULL_BLOCK = "Install it with one of"
 ONE_LINE = "direnv not installed; .envrc not loaded; run `ai doctor` for the fix"

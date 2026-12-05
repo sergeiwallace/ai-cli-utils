@@ -1,0 +1,1 @@
+- A pull request now merges as one commit whose message is the pull request's title and description, with no commit list and no `Co-authored-by` trailers.

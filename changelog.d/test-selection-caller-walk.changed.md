@@ -1,0 +1,1 @@
+- A symbol-hub definition no test names now selects the tests of its first tested ancestor within a configured number of calls, and a deleted definition nothing names any more maps without selecting tests.

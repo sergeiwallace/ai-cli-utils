@@ -1,0 +1,1 @@
+- Surface tmux client/server failures (such as version mismatches or a missing configured `[tmux] binary`) in `ai ls` and `ai attach` with an actionable diagnostic and non-zero exit status instead of silently reporting no tmux sessions or a missing session name.

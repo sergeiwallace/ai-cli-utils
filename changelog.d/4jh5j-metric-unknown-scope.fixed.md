@@ -1,0 +1,1 @@
+- An unknown metric now vetoes an act-mode recycle only when an asserted trigger reads it, so an unknown `cpu_baseline` blocks `wasted_cpu` and `age` but no longer blocks a recycle proposed by `rss`, `swap` or `responsiveness`. `health.log` still records every unknown metric.

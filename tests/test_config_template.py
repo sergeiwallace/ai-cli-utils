@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import re
+import tomllib
 from pathlib import Path
 
 from ai_cli.config import DEFAULT_CONFIG
@@ -151,14 +152,34 @@ def _covered(read: str, template: set[str]) -> bool:
     )
 
 
+README_DOCUMENTED = {"restart_session.health"}
+
+
 def test_given_the_shipped_template_when_read_then_it_is_the_config_ai_writes_for_a_new_user():
     assert TEMPLATE.read_text(encoding="utf-8") == DEFAULT_CONFIG
+
+
+def test_given_the_health_table_when_the_readme_documents_it_then_every_default_matches():
+    """The README's ``[restart_session.health]`` example is the shipped ``HEALTH_DEFAULTS``.
+
+    The template omits it: a seeded value would pin a new user to today's default.
+    """
+    from ai_cli.config import HEALTH_DEFAULTS
+
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    section = readme[readme.index("\n[restart_session.health]\n") :]
+    block = section[: section.index("\n```\n")]
+
+    assert tomllib.loads(block)["restart_session"]["health"] == HEALTH_DEFAULTS
+    assert "health" not in tomllib.loads(DEFAULT_CONFIG)["restart_session"]
 
 
 def test_given_every_key_config_py_reads_when_checked_then_the_template_names_it():
     template = _template_keys(DEFAULT_CONFIG)
 
-    missing = sorted(read for read in _reads(SOURCE / "config.py") if not _covered(read, template))
+    missing = sorted(
+        read for read in _reads(SOURCE / "config.py") if read not in README_DOCUMENTED and not _covered(read, template)
+    )
 
     assert missing == [], f"config.py reads keys the template does not list: {missing}"
 
@@ -171,7 +192,7 @@ def test_given_a_template_table_when_any_module_reads_a_key_in_it_then_the_templ
         f"{path.name}: {read}"
         for path in sorted(SOURCE.glob("*.py"))
         for read in _reads(path)
-        if read.split(".")[0] in tables and not _covered(read, template)
+        if read.split(".")[0] in tables and read not in README_DOCUMENTED and not _covered(read, template)
     )
 
     assert missing == [], f"keys read in a documented table but missing from the template: {missing}"
@@ -197,3 +218,35 @@ def test_given_a_table_config_py_validates_with_defaults_when_checked_then_its_k
         unread = {key for key in listed - declared[name] if f"{table}.{key}" not in package_reads}
         assert undocumented == set(), f"{name} keys missing from [{table}]: {sorted(undocumented)}"
         assert unread == set(), f"[{table}] lists keys nothing reads: {sorted(unread)}"
+
+
+def test_given_the_shipped_retry_policy_when_the_readme_documents_it_then_every_value_matches():
+    """The README's ``[retry]`` example under "Retries" is the shipped ``data/retry.toml``."""
+    from ai_cli import retry
+
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    section = readme[readme.index("\n### Retries\n") :]
+    block = section[section.index("```toml\n") + len("```toml\n") : section.index("\n```\n")]
+
+    assert tomllib.loads(block)["retry"] == retry.shipped_table()
+
+
+def test_given_the_shipped_template_when_read_then_it_sets_no_retry_value():
+    assert "retry" not in tomllib.loads(DEFAULT_CONFIG)
+
+
+def test_given_a_config_written_from_the_template_when_the_shipped_retry_default_changes_then_a_site_follows_it(
+    tmp_path, monkeypatch
+):
+    """A new user's file is the template, so an active ``[retry]`` value there would pin the old default."""
+    from ai_cli import retry
+
+    (tmp_path / "ai-cli-utils").mkdir()
+    (tmp_path / "ai-cli-utils" / "config.toml").write_text(DEFAULT_CONFIG, encoding="utf-8")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    shipped = retry.shipped_table()
+    changed = {**shipped, "wake_sidecar": {**shipped["wake_sidecar"], "attempts": 7}}
+    monkeypatch.setattr(retry, "shipped_table", lambda: changed)
+
+    assert retry.policy("wake_sidecar").attempts == 7

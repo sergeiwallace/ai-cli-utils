@@ -16,3 +16,7 @@ Only move to `archive/` if the plan is **superseded by a newer plan**, the **fea
 - Prioritized task lists and epics -> use `roadmap/` instead
 - External research informing the plan -> use `research/` instead
 - Rough unstructured ideas -> use `brainstorming/` instead
+
+## Windows plans
+- [Windows out-of-box support](windows-support-plan.md): paths, locking, process checks and CI on Windows (complete)
+- [Windows toasts with deep links, a local event bus in place of NATS, and Windows-safe session state](windows-notifications-and-local-event-bus-plan.md): draft; research in [windows-notifications-and-event-bus.md](../research/windows-notifications-and-event-bus.md)

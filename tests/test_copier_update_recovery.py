@@ -5,6 +5,7 @@ process and issue tracker are substituted; no service or user repository is used
 """
 
 import re
+import shlex
 import subprocess
 import sys
 from contextlib import ExitStack
@@ -346,6 +347,7 @@ def test_given_anchor_push_fails_when_entry_runs_then_local_anchor_is_kept_and_t
 
 def test_given_repeat_conflicts_when_entry_runs_then_existing_issue_is_commented(recovery_project, monkeypatch):
     project, previous, current = recovery_project
+    (project / ".beads").mkdir()
 
     existing = []
     tracker_calls = []
@@ -397,7 +399,7 @@ def test_given_push_output_when_recovery_issue_is_written_then_body_keeps_the_di
     tmp_path, monkeypatch, existing_issue, long_output
 ):
     project = tmp_path / "myproject"
-    project.mkdir()
+    (project / ".beads").mkdir(parents=True)
     anchor = "refs/backup/2026-01-01/copier-update/myproject-abcdef1"
     template_range = "1234567..abcdef1"
     location = "Backup anchor location: local only (push to origin was refused)"
@@ -475,6 +477,7 @@ def test_given_issue_search_fails_when_entry_runs_then_output_names_the_trackers
     recovery_project, monkeypatch, capsys
 ):
     project, _, current = recovery_project
+    (project / ".beads").mkdir()
 
     def bd(store, *args):
         return subprocess.CompletedProcess(args, 7, "", "no beads database found in myproject\n")
@@ -487,3 +490,171 @@ def test_given_issue_search_fails_when_entry_runs_then_output_names_the_trackers
     assert "could not search the repository issue store" in output
     assert "no beads database found in myproject" in output
     assert "exit 7" in output
+
+
+def test_given_long_tracker_stderr_when_recovery_filing_fails_then_output_keeps_the_reason_and_the_hint(
+    recovery_project, monkeypatch, capsys
+):
+    project, _, current = recovery_project
+    (project / ".beads").mkdir()
+    reason = "error: bd-new: refusing to file a P1 with no owner: no [stores.ACN] routing table"
+    hint = "/handoff <the display_id= value that filing prints>"
+    stderr = f"{reason}. " + "middle " * 200 + hint
+
+    def bd(store, *args):
+        return subprocess.CompletedProcess(args, 1, "", stderr)
+
+    monkeypatch.setattr(session_migrate, "_bd", bd)
+    code, _ = _run(project, current)
+
+    assert code != 0
+    output = capsys.readouterr().out
+    assert reason in output and hint in output
+    assert re.search(r"\[\d+ chars elided\]", output)
+
+
+@pytest.mark.parametrize("mode", ["conflict", "reject-push"])
+def test_given_consumer_without_issue_store_when_update_fails_then_recovery_completes_with_manual_filing_step(
+    recovery_project, monkeypatch, capsys, mode
+):
+    project, previous, current = recovery_project
+    tracker_calls = []
+
+    def bd(store, *args):
+        tracker_calls.append(args)
+        return subprocess.CompletedProcess(args, 1, "", "Error: no beads database found")
+
+    def tracker(command, observed):
+        if Path(command[0]).name == "bd-new":
+            tracker_calls.append(command)
+            return subprocess.CompletedProcess(command, 1, "", "Error: no beads database found")
+        return None
+
+    monkeypatch.setattr(session_migrate, "_bd", bd)
+    code, _ = _run(project, current, mode=mode, inject=tracker)
+
+    assert code == copier_update.EX_PARTIAL_MUTATION
+    assert tracker_calls == []
+    assert not (project / ".beads").exists()
+    _assert_removed(project)
+    (anchor,) = _anchors(project)
+    output = capsys.readouterr().out
+    assert "RECOVERY FAILED" not in output
+    assert anchor in output
+    assert "no Beads store" in output
+    command = next(line.strip() for line in output.splitlines() if "bd-new" in line)
+    assert "--repo STORE_REPO" in command and "[copier-update:myproject]" in command
+    args = shlex.split(command)
+    body_path = Path(args[args.index("--body-file") + 1])
+    assert body_path.is_file() and body_path.is_relative_to(project / ".git")
+    body = body_path.read_text(encoding="utf-8")
+    assert f"Backup anchor: {anchor}" in body and f"{previous}..{current}" in body
+    if mode == "conflict":
+        assert "message.txt" in body
+
+
+def _registry(tmp_path, monkeypatch, entry):
+    """Point the fleet registry at a file holding ``myproject``'s entry, or no entry at all."""
+    from ai_cli import config
+
+    path = tmp_path / "registry" / "fleet-projects.toml"
+    path.parent.mkdir(exist_ok=True)
+    rows = ['[[projects]]\nname = "unrelated"\ntask_prefix = "un"\n']
+    if entry is not None:
+        rows.append(
+            '[[projects]]\nname = "myproject"\ntask_prefix = "mp"\n'
+            + "".join(f'{key} = "{value}"\n' for key, value in entry.items())
+        )
+    path.write_text("\n".join(rows), encoding="utf-8")
+    monkeypatch.setattr(config, "get_fleet_registry_path", lambda: path)
+
+
+def _bd_new_tracker(calls, result="STORE-issue-1"):
+    def tracker(command, observed):
+        if Path(command[0]).name != "bd-new":
+            return None
+        body = Path(command[command.index("--body-file") + 1]).read_text(encoding="utf-8")
+        calls.append((command, body))
+        return subprocess.CompletedProcess(command, 0, result, "")
+
+    return tracker
+
+
+@pytest.mark.parametrize("mode", ["conflict", "reject-push"])
+@pytest.mark.parametrize("store_prefix", ["DG", None], ids=["sub-store", "store-root"])
+def test_given_registry_names_the_issue_store_when_update_fails_then_bd_new_files_it_there(
+    recovery_project, tmp_path, monkeypatch, capsys, mode, store_prefix
+):
+    project, previous, current = recovery_project
+    store = project.parent / "workspace-store"
+    store.mkdir()
+    entry = {"beads_store": store.name}
+    if store_prefix:
+        entry["beads_store_prefix"] = store_prefix
+    _registry(tmp_path, monkeypatch, entry)
+    local_tracker = []
+    monkeypatch.setattr(session_migrate, "_bd", lambda repo, *args: local_tracker.append((repo, args)))
+    calls = []
+
+    code, _ = _run(project, current, mode=mode, inject=_bd_new_tracker(calls))
+
+    assert code == copier_update.EX_PARTIAL_MUTATION
+    assert local_tracker == []
+    assert not (project / ".beads").exists()
+    _assert_removed(project)
+    (anchor,) = _anchors(project)
+    ((command, body),) = calls
+    assert command[command.index("--repo") + 1] == str(store)
+    if store_prefix:
+        assert command[command.index("--store") + 1] == store_prefix
+    else:
+        assert "--store" not in command
+    assert "[copier-update:myproject]" in command[command.index("--title") + 1]
+    assert f"Backup anchor: {anchor}" in body and f"{previous}..{current}" in body
+    assert not (project / ".git" / "copier-update-recovery").exists()
+    output = capsys.readouterr().out
+    assert "RECOVERY FAILED" not in output
+    assert "no Beads store" not in output and "STORE_REPO" not in output
+
+
+@pytest.mark.parametrize(
+    "entry", [None, {"beads_store": "absent-store", "beads_store_prefix": "DG"}], ids=["no-entry", "no-checkout"]
+)
+def test_given_registry_cannot_reach_a_store_when_update_fails_then_issue_is_saved_for_manual_filing(
+    recovery_project, tmp_path, monkeypatch, capsys, entry
+):
+    project, previous, current = recovery_project
+    _registry(tmp_path, monkeypatch, entry)
+    calls = []
+
+    code, _ = _run(project, current, inject=_bd_new_tracker(calls))
+
+    assert code == copier_update.EX_PARTIAL_MUTATION
+    assert calls == []
+    _assert_removed(project)
+    output = capsys.readouterr().out
+    assert "no Beads store" in output
+    command = next(line.strip() for line in output.splitlines() if "bd-new" in line)
+    assert "--repo STORE_REPO" in command
+    args = shlex.split(command)
+    body_path = Path(args[args.index("--body-file") + 1])
+    assert body_path.is_file() and body_path.is_relative_to(project / ".git")
+
+
+def test_given_project_has_its_own_store_when_registry_names_another_then_its_own_store_is_used(
+    recovery_project, tmp_path, monkeypatch
+):
+    project, previous, current = recovery_project
+    (project / ".beads").mkdir()
+    store = project.parent / "workspace-store"
+    store.mkdir()
+    _registry(tmp_path, monkeypatch, {"beads_store": store.name, "beads_store_prefix": "DG"})
+    monkeypatch.setattr(session_migrate, "_bd", lambda repo, *args: subprocess.CompletedProcess(args, 0, "[]", ""))
+    calls = []
+
+    code, _ = _run(project, current, inject=_bd_new_tracker(calls))
+
+    assert code == copier_update.EX_PARTIAL_MUTATION
+    ((command, _body),) = calls
+    assert command[command.index("--repo") + 1] == str(project)
+    assert "--store" not in command

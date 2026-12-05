@@ -4,7 +4,6 @@ Covers previously-uncovered lines in ``ai_cli.main``:
 - ``refresh-template`` internal handler (316-356) + unknown action (449-450)
 - ``_cli_group`` no-subcommand (1397-1398)
 - ``cmd_quota_statusline_part`` / ``cmd_quota_sync`` (1554-1563)
-- ``cmd_spend_gemini_cli`` (1616-1618)
 - ``cmd_cc_usage_push`` + ``cmd_cc_usage_status`` (1629-1653)
 - ``cmd_watch_vpn`` / ``cmd_ps`` (1793-1796, 1806-1808)
 - ``sync repair-worktree`` / ``cleanup`` / unknown (1846-1887)
@@ -23,7 +22,7 @@ from unittest.mock import MagicMock, patch
 
 import click
 import pytest
-from conftest import hold_file_lock, run_cli
+from conftest import hold_file_lock, is_update_child, run_cli
 
 import ai_cli.main
 from ai_cli.copier_update import CopierUpdateInspection, DeliveredUpdate
@@ -97,6 +96,20 @@ class TestCmdCopierUpdate:
 # --- `ai internal refresh-template` ---
 
 
+@pytest.mark.parametrize(
+    ("action", "args"),
+    [
+        ("get-latest-gemini-id", ["session-1"]),
+        ("update-session-map", ["g", "session-1", "example-uuid"]),
+    ],
+)
+def test_given_retired_gemini_action_when_invoked_then_reports_unknown_action(action, args):
+    exit_code, _, stderr = run_cli(["ai", "internal", action, *args])
+
+    assert exit_code == 1
+    assert f"unknown action: {action}" in stderr
+
+
 class TestInternalRefreshTemplate:
     @staticmethod
     def _meta(session: str = "c-myproject-tst-1") -> dict:
@@ -114,7 +127,6 @@ class TestInternalRefreshTemplate:
             "project_name": "myproject",
             "iterm2_slot": "",
             "iterm2_cfg": {},
-            "gemini_cmd": "gemini",
         }
 
     def test_given_no_session_arg_when_refresh_template_then_exits_1(self):
@@ -227,15 +239,19 @@ class TestCmdQuotaMiscDispatch:
         mock_fn.assert_called_once()
 
 
-# --- `ai spend gemini` ---
+class TestRetiredSpend:
+    @pytest.mark.parametrize("args", [["spend"], ["spend", "gemini"]])
+    def test_given_retired_spend_command_when_invoked_then_reports_unknown_command(self, args):
+        exit_code, _, stderr = run_cli(["ai", *args])
 
+        assert exit_code != 0
+        assert "No such command 'spend'" in stderr
 
-class TestCmdSpendGemini:
-    def test_given_spend_gemini_when_invoked_then_dispatches(self):
-        with patch("ai_cli.spend.cmd_spend_gemini", return_value=0) as mock_fn:
-            exit_code, _, _ = run_cli(["ai", "spend", "gemini"])
+    def test_given_cli_help_when_requested_then_omits_retired_spend_group(self):
+        exit_code, stdout, _ = run_cli(["ai", "--help"])
+
         assert exit_code == 0
-        mock_fn.assert_called_once()
+        assert "spend" not in stdout
 
 
 # --- `ai cc-usage push` / `status` ---
@@ -484,7 +500,7 @@ class TestAutoUpdateLockfile:
         # The source is unstamped (so stale), but this worker must not run the
         # update while a peer owns the lock.
         calls = [c.args[0] for c in mock_run.call_args_list]
-        update_calls = [c for c in calls if len(c) >= 2 and c[1] == "update"]
+        update_calls = [c for c in calls if is_update_child(c)]
         assert updated is False
         assert not update_calls
         assert "Warning" in capsys.readouterr().err
@@ -520,7 +536,7 @@ class TestAutoUpdateLockfile:
             _auto_update_if_stale({"deploy": {"project_path": str(tmp_path)}})
 
         calls = [c.args[0] for c in mock_run.call_args_list]
-        update_calls = [c for c in calls if len(c) >= 2 and c[1] == "update"]
+        update_calls = [c for c in calls if is_update_child(c)]
         assert not update_calls  # must skip update due to post-lock re-check
         # the lock is released, so the next launcher can take it
         with hold_file_lock(state_dir / "last_install_fingerprint.lock"):

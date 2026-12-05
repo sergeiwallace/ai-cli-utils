@@ -1,0 +1,1 @@
+- `ai copier-update` leaves out any repository the fleet manifest lists under `archived_repos`, so a stale copy of an archived repo no longer fails the nightly update.

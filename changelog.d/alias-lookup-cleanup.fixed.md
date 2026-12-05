@@ -1,0 +1,1 @@
+- Simplify `resolve_project_alias` to drop its unreachable fallback loop and tighten the mixed-case `session_registry` alias regression test so it fails on exact-case lookup.

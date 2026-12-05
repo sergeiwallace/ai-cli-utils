@@ -20,6 +20,86 @@ it is not enough to adopt a session: several other pieces of state are keyed by
 the **project slug** or the session's **name** rather than by the session UUID,
 and those are exactly the ones that break. Adoption is the whole job.
 
+## Adopting a stopped Claude Code conversation from any directory
+
+Exit the plain `claude` process. Supply its current conversation name or UUID,
+the target repository root, and the first name you want to reserve.
+
+```sh
+ai adopt-session session-1 -e claude -r ~/projects/myproject -m ada -n
+ai adopt-session session-1 -e claude -r ~/projects/myproject -m ada -y
+cd ~/projects/myproject
+ai c ada -r
+```
+
+Use `-s/--source PATH` to restrict lookup to the original working directory, or
+pass the UUID if several records share the name. A source outside Git and a
+source inside another repository's worktree use the same command.
+
+The new slot uses the registry's qualified worktree name. Adoption carries
+the conversation and its sidecar, copies project memory, moves the
+UUID-derived tasks into the slot's task list, and reassigns matching Beads
+issues. Resume uses the first name. Enable `remoteControlAtStartup` in your
+Claude Code settings to start Remote Control on resume. Repeat the same command
+after a partial transfer. The
+[`migrate-session` form](cc-session-migration.md#migrating-an-unmanaged-session)
+uses the same transfer.
+
+## Adopting a Codex conversation
+
+Use `-e cx` for a local Codex CLI, desktop, or `codex app-server --remote-control`
+conversation. Quit Codex and its app-server on the host that holds the rollout.
+From any directory, pass the exact thread ID or a unique current name and the
+target repo root.
+
+```sh
+ai adopt-session "example thread" -e cx -r ~/projects/myrepo -m ada -n
+ai adopt-session "example thread" -e cx -r ~/projects/myrepo -m ada -y
+cd ~/projects/myrepo
+ai cx ada -r
+```
+
+Use the same `CODEX_HOME` for adoption and resume if you launched with a
+custom store. Adoption updates the thread's recorded workspace and its name
+under the same thread ID. The command requires a local JSONL rollout. For a
+compressed rollout, resume it in Codex and send a turn to materialize it.
+Quit Codex before adopting it. If adoption stops partway, repeat the original
+command.
+
+## Adopting an Antigravity conversation
+
+Antigravity adoption is explicit and owner-approved. On the host that owns the
+conversation, stop agy and close its tmux session. Preview the binding, confirm
+it, then resume through the launcher.
+
+```sh
+ai adopt-session myrepo-box-ada -e agy -r . -u 11111111-2222-4333-8444-555555555555 -n
+ai adopt-session myrepo-box-ada -e agy -r . -u 11111111-2222-4333-8444-555555555555 -y
+ai g myrepo-box-ada -r -p myrepo
+```
+
+For a session launched from a paired host, add `-R` to both adoption commands on
+the conversation's host. Resume from the paired machine with
+`ai g ada -R -p myrepo`. To preview that slot on the conversation's host, add
+`--is-remote` to the `ai g -d` command there.
+
+`-P PID` and `-M TMUX_SESSION` can identify a conversation while its process is
+still present. A single match appears in the stop message. Use its UUID after
+the process exits. If workspace evidence is ambiguous, supply the original
+directory with `-s/--source`. Where a liveness check is unavailable, use
+`-S/--stopped` after verifying agy has exited.
+
+The worktree uses the same setup as `ai g`. The slot record retains the verified
+source workspace because agy resumes an exact UUID across directories. The native
+conversation, artifacts and indexes stay in place. A successful rerun reports
+the existing binding.
+
+Adoption prints a tmux command that runs the managed agy launcher with
+`--dangerously-skip-permissions`. For a confirmed local slot, add
+`-d -- --dangerously-skip-permissions` to an `ai g` launch to preview the pane
+command with the same permission flag. The managed launcher checks the slot
+identity and subscription settings before it runs agy.
+
 ## What is keyed by what
 
 Per-session state is split across four keying schemes. Only the last is safe to
@@ -414,6 +494,36 @@ stable, so keying the tree by UUID would make a rename free and delete this bug
 class. That change spans every producer of a key, so this code is expected to be
 **deleted** rather than extended once it lands. Tracked as `AI-CLI-p6tw`.
 
+### 4c. Carry the name-keyed state `ai migrate-session` carries
+
+Only on a **retitle**. The adoption runs the same steps `ai migrate-session` runs for a
+new name, planned before the first write (and listed by `-n`) and applied after the
+transcript, tasks and memory have moved:
+
+- **Beads issues** assigned to exactly the old title and not closed, in the repo's store
+  and every store under `[project] projects_dir`, are re-keyed with
+  `bd --sandbox --actor OLD update <id> --assignee NEW --if-assignee OLD` and commented,
+  then published by the configured publish command when there is one
+  (`beads issue: <id> [OLD] (<store>) -> NEW`).
+- **Agent worktrees** under `<repo>/.worktrees/OLD-agents/`, their `wt/OLD/*` branches
+  and their Claude Code project directories move to the new title's names, in every
+  repo under the projects dir.
+- **Held items**: the `migrate-session.d/` hooks run with `--old OLD --new NEW` (a held
+  store joins through one), and the held-output replay files
+  `memory/.held-output-OLD-NN-<slug>.md` in the main tree's and the slot's project
+  directories are renamed.
+
+A step it cannot finish is a warning naming the exact command that does, and the
+command exits 1:
+
+| Left undone | Command printed |
+|---|---|
+| A host with no `bd` installed (an info line; the adoption still exits 0) | for each store, `bd list --assignee OLD --all`, then `bd update ID --assignee NEW --if-assignee OLD`, from a host that has `bd` |
+| A Beads store bd cannot read | `bd list --assignee OLD --all`, then `bd update ID --assignee NEW --if-assignee OLD` for each issue, in that store |
+| An issue still on OLD after the run | `bd update <id> --assignee NEW --if-assignee OLD`, in its store |
+| An agent worktree a live process works in, or one whose move failed | `git -C <repo> worktree move <old path> <new path>` and `git -C <repo> branch -m wt/OLD/<leaf> wt/NEW/<leaf>`, for once nothing works in it (the new container is created so the move can run) |
+| A hook that failed live | the hook's own command, `<argv> --old OLD --new NEW` |
+
 ### 5. Verify that resume actually resolves it
 
 Adoption runs the **same lookup the launcher performs** — a newest-first scan of
@@ -463,6 +573,13 @@ the rename (`migrations/<old title>.json`), the session is migrated exactly as
 also releases a human-named old name. `-L/--max-length N` must lie between the configured
 limits, because a longer name would fail the next install's check.
 
+A session keeps its own name across a host alias change with the same flag:
+`ai migrate-session myrepo-old-cleo --to-name cleo` moves it to `myrepo-new-cleo`. The
+session's own row is retitled in place, so the name is never free during the rename, and
+the label comes from that row, never from the old title. `OLD NEW` with a human NEW is
+still refused and points here. A name held by any other session, or by the same title on
+another machine, is refused as held.
+
 A dry run (`-n/--dry-run`) on a registry with no published name list
 (`available/generation.json`) still prints its plan. It plans with the name list this
 version ships, under the policy `ai sync-names` would publish, says so, and names
@@ -472,14 +589,15 @@ generated under a different policy, the plan says the published names may differ
 
 A migration that fails after its name is reserved is checked for anything left under the
 new title (the worktree, a tmux session, a client record). When nothing is, the name and
-its intent record are released together. When something is, the name stays held as
+its intent record are released together; a session that was keeping its own name gets its
+row retitled back instead. When something is, the name stays held as
 `migration-incomplete` with the survivors listed, `ai reconcile-names` and
 `ai release-name` leave it alone, and running the same command again resumes the rename.
 A rename that finished but whose completion was never published completes itself at the
 next `ai reconcile-names` or `ai migrate-session`.
 
 The host sweep inventories, for one repository, every index-named worktree, tmux session
-and resumable record in each client's session store (Claude Code, Codex, Pi, Gemini CLI),
+and resumable record in each client's session store (Claude Code, Codex, Pi, Antigravity CLI),
 including sessions whose worktree was already retired. Such a transcript-only session is
 named by retitling its client records; no worktree is made for it. A record the sweep
 cannot read stops it with the record named, so a sweep never reports a host as finished
@@ -816,7 +934,11 @@ a machine-specific source path. If the rewrite fails, the command warns and
 
 A session home is never reaped automatically: the reaper refuses it by design,
 because only its owner knows the session is finished. `ai retire-session NAME`
-is that owner's route for `.worktrees/NAME`.
+is that owner's route. The worktree it retires is the one NAME's run-state record names
+(`c-NAME` or another engine's variant), which is how an exited `ai c -t` probe, whose
+worktree lives under the probe directory, is retired; with no such record it is
+`.worktrees/NAME`. A record naming the repository's own checkout (a `-W/--no-worktree`
+session) never counts.
 
 ```bash
 ai retire-session myrepo-3 -n   # what would be removed and preserved, nothing written
@@ -828,12 +950,34 @@ Refused before anything is written, `-n` included, with every blocking item name
 
 | Refusal | Why |
 |---|---|
-| `.worktrees/NAME` is not a registered worktree, or another registered worktree lives inside it | there is no checkout to retire, or removing it would orphan a registration |
+| neither NAME's run-state record nor `.worktrees/NAME` names a registered worktree, or another registered worktree lives inside it | there is no checkout to retire, or removing it would orphan a registration |
+| NAME's record and `.worktrees/NAME` (or two records) name different worktrees | it cannot tell which one is the session's |
 | a Claude Code process named NAME or working inside the slot; a tmux session `c-NAME`, `c-r-NAME` or any other engine's variant | the same liveness rule as `migrate-session` |
 | a heartbeat in `session-heartbeats/` for one of those tmux sessions, written in this boot within the reaper's `[stale_session_reaper] stale_after_seconds` | the reaper's own freshness rule; an unreadable record or one that cannot be dated counts as fresh |
 | an uncommitted change, or an untracked file that is not ignored | removing the checkout would lose it (ignored files are removed with it) |
 | a checked-out commit (branch or detached HEAD) in neither the branch's upstream nor `origin/main`, whose content has not landed there either | the commit would survive only on a branch nobody pushed. A squash-merged branch passes on content: every line it added since its merge-base is on the target, was there in a commit since then, or replaced a line the target also rewrote. A binary file passes only when the target's blob is the same, and a branch that adds no line never passes this way |
 | an existing `refs/preserved/retire-session/<branch>` at a different commit | it preserves an earlier tip and is never overwritten |
+
+A locked checkout skips the uncommitted, untracked and unpushed checks above and must
+pass a dead-checkout proof instead. The proof exists for a launch killed while
+`git worktree add` was still writing the checkout. Git locks a new checkout with the
+reason `initializing` and writes the files before the index, so such a checkout has
+`index.lock` but no index. `git status` then reports every file as changed, and a plain
+`git worktree remove` refuses a locked checkout.
+
+The proof holds only when all of these are true, and a refusal names each one that is not:
+
+| Check | Holds when |
+|---|---|
+| lock reason | the admin dir's `locked` file reads exactly `initializing` |
+| quiet admin dir | nothing in `.git/worktrees/<name>/` has changed for 60 seconds |
+| no resident process | no live process has its working directory, an open file, a memory mapping (where the platform reports them; macOS does not), its `argv[0]` or its executable inside the checkout or its admin dir |
+| unreadable process | a process whose details the OS will not disclose fails the proof unless it started before the checkout existed, runs as another user, or runs an executable from `/System` or `/usr/libexec` (where macOS keeps the sandboxed system agents that refuse their details to the user they run as) |
+| contained HEAD | HEAD is an ancestor of the branch's upstream or of `origin/main` |
+| HEAD's bytes only | every file on disk is HEAD's blob or a strict prefix of it, and no file or directory exists outside HEAD's tree, except a symlink that resolves outside the checkout (such as a provisioned `.venv`), which removal unlinks without touching its target |
+
+A checkout that passes is anchored like any other and removed with
+`git worktree remove --force --force`.
 
 Otherwise, in order:
 
@@ -843,7 +987,8 @@ Otherwise, in order:
    reissued name reuses a branch name whose anchor already preserves an earlier
    holder's tip, that anchor is kept and the new tip goes to
    `refs/preserved/retire-session/<branch>--<first 12 hex of the tip>` beside it.
-2. `git worktree remove` without `--force` removes the checkout.
+2. `git worktree remove` without `--force` removes the checkout (with `--force --force`
+   for a locked checkout that passed the dead-checkout proof).
 3. The canonical-registry entry for the slot is dropped under the registry's lock.
 4. One JSON line is appended to `session-retirements.jsonl` in the XDG state
    directory: `time`, `name`, `repo`, `worktree`, `head`, `branch`, `anchors`

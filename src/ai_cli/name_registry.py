@@ -34,6 +34,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import tempfile
 import tomllib
@@ -41,17 +42,23 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import TypeVar
 
 import portalocker
 
-from . import __version__, name_list
+from . import __version__, git_transport, name_list, session_naming
 from . import config as _config
+from . import output as _out
+from . import retry as _retry
 from .git_repair import _GIT_TARGETING_VARS
+from .output import Tag
 
 POLICY_FILENAME = "session-names.toml"
 POLICY_MARKER = Path("config") / POLICY_FILENAME
 FLEET_PROJECTS_MARKER = _config.FLEET_REGISTRY_MARKER
 PRIVATE_REF = "refs/session-names/registry"
+
+_T = TypeVar("_T")
 
 NAMES_DIR = "names"
 NAMES_TXT = "available/names.txt"
@@ -126,7 +133,41 @@ class RegistryError(RuntimeError):
 
 
 class RegistryUnreachableError(RegistryError):
-    """A fetch or push did not complete within the budget: offline, auth, or the remote is down."""
+    """A fetch or push did not complete: offline, auth, or the remote is down.
+
+    ``transient`` marks the failures asking again can cure, a timeout or a lost connection;
+    the fetch's retry policy retries only those.
+    """
+
+    def __init__(self, message: str, *, transient: bool = False) -> None:
+        super().__init__(message)
+        self.transient = transient
+
+
+class RegistryAuthError(RegistryUnreachableError):
+    """The remote refused this host's credential: a definite answer, reported once and never retried."""
+
+
+def fetch_failure(what: str, stderr: str) -> RegistryUnreachableError:
+    """The error for a failed registry fetch, told apart by what the transport printed.
+
+    A refused credential becomes :class:`RegistryAuthError` naming git's own final line and the
+    helper's first, never a credential helper's whole restore walkthrough, which is advice for
+    a human at a prompt the launch does not have. A lost connection, or a credential helper's
+    ``<name>: transient: <cause>`` line (see ``git_transport``), is marked transient, and the
+    helper's line is the cause it names. Any other failure is a definite answer and is
+    reported in full, once.
+    """
+    refusal = git_transport.auth_refusal(stderr)
+    if refusal is not None:
+        lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+        helper = next((line for line in lines if not line.lower().startswith(("fatal:", "error:"))), "")
+        said = f" (the credential helper said: {helper})" if helper and helper != refusal else ""
+        return RegistryAuthError(f"{what}: authentication refused: {refusal}{said}")
+    marker = git_transport.transient_marker(stderr)
+    if marker is not None:
+        return RegistryUnreachableError(f"{what}: {marker}", transient=True)
+    return RegistryUnreachableError(f"{what}: {stderr.strip()}", transient=git_transport.is_transient(stderr))
 
 
 class RegistryContendedError(RegistryError):
@@ -463,9 +504,8 @@ class Snapshot:
         return f"{row.get('title') or 'a spare'}@{row.get('machine')}"
 
     def rows_of(self, machine: str, kind: str | None = None) -> list[dict]:
-        return [
-            row for row in self.rows.values() if row.get("machine") == machine and (kind is None or row["kind"] == kind)
-        ]
+        here = session_naming.machine_identity(machine)
+        return [row for row in self.rows.values() if here.holds(row) and (kind is None or row["kind"] == kind)]
 
 
 def parse_tree(files: dict[str, bytes], blobs: dict[str, str], tip: str | None, *, fetched: bool = True) -> Snapshot:
@@ -549,6 +589,19 @@ class Registry:
         raise WriteRefusedError("name history needs the fleet registry on Dolt; this registry keeps no history")
 
 
+def _git_failure_cause(result: subprocess.CompletedProcess[bytes]) -> str:
+    """Why a git call failed: its signal or exit status, then its stderr, so a silent death still reads."""
+    if result.returncode < 0:
+        try:
+            status = f"killed by {signal.Signals(-result.returncode).name}"
+        except ValueError:
+            status = f"killed by signal {-result.returncode}"
+    else:
+        status = f"exit status {result.returncode}"
+    stderr = result.stderr.decode(errors="replace").strip()
+    return f"{status}: {stderr}" if stderr else f"{status}, nothing on stderr"
+
+
 class FleetRegistry(Registry):
     """A registry shared through a sibling repository that ships ``config/session-names.toml``."""
 
@@ -584,10 +637,10 @@ class FleetRegistry(Registry):
         except subprocess.TimeoutExpired as exc:
             self._clear_own_lock()
             raise RegistryUnreachableError(
-                f"`git {args[0]}` against {self.remote} did not finish within {timeout:g} s"
+                f"`git {args[0]}` against {self.remote} did not finish within {timeout:g} s", transient=True
             ) from exc
         if check and result.returncode != 0:
-            raise RegistryError(f"git {' '.join(args[:2])} failed: {result.stderr.decode(errors='replace').strip()}")
+            raise RegistryError(f"git {' '.join(args[:2])} failed: {_git_failure_cause(result)}")
         return result
 
     def _git_dir(self) -> Path:
@@ -601,11 +654,35 @@ class FleetRegistry(Registry):
             (self._git_dir() / f"{PRIVATE_REF}.lock").unlink(missing_ok=True)
 
     def fetch_timeout_s(self) -> float:
-        """The fetch budget from config.toml, read on every fetch."""
+        """The first attempt's budget under ``[retry.registry_fetch]``, read now, for a single bounded fetch."""
+        return _retry.policy("registry_fetch").timeout_for(1)
+
+    def retrying_fetch(self, fetch_once: Callable[[float], _T]) -> _T:
+        """``fetch_once(timeout)`` under the ``registry_fetch`` retry policy, read now.
+
+        A timeout or a lost connection is retried with the next attempt's longer timeout, and
+        each retry says so; a refused credential or any other definite answer is raised at
+        once. Exhausted attempts raise :class:`RegistryUnreachableError` naming the count and
+        the last cause, so every caller's offline fallback still applies.
+        """
+
+        def retrying(attempt: _retry.Attempt, exc: Exception, next_timeout: float) -> None:
+            _out.warning(
+                Tag.NAMES,
+                "fetch",
+                f"registry fetch attempt {attempt.number} of {attempt.of} failed: {exc}; "
+                f"retrying with {next_timeout:g} s",
+            )
+
         try:
-            return _config.read_registry_fetch_timeout(_config.load_config(read_only=True))
-        except ValueError as exc:
-            raise RegistryError(str(exc)) from exc
+            return _retry.run(
+                "registry_fetch",
+                lambda attempt: fetch_once(attempt.timeout),
+                transient=lambda exc: isinstance(exc, RegistryUnreachableError) and exc.transient,
+                on_retry=retrying,
+            )
+        except _retry.RetryExhaustedError as exc:
+            raise RegistryUnreachableError(str(exc)) from exc
 
     def push_timeout_s(self) -> float:
         """The push budget from config.toml, read on every push."""
@@ -626,6 +703,9 @@ class GitRegistry(FleetRegistry):
         self.location = f"{remote} {ref} ({repo})"
 
     def _fetch(self) -> str | None:
+        return self.retrying_fetch(self._fetch_once)
+
+    def _fetch_once(self, timeout: float) -> str | None:
         # Offering only the last fetched tip keeps negotiation from walking every local ref,
         # which in a checkout with thousands of refs measured at over a third of the fetch's time.
         negotiation = [f"--negotiation-tip={PRIVATE_REF}"] if self._last_fetched() else []
@@ -637,7 +717,7 @@ class GitRegistry(FleetRegistry):
             *negotiation,
             self.remote,
             f"+{self.ref}:{PRIVATE_REF}",
-            timeout=self.fetch_timeout_s(),
+            timeout=timeout,
             check=False,
         )
         if result.returncode != 0:
@@ -645,7 +725,7 @@ class GitRegistry(FleetRegistry):
             if _MISSING_REMOTE_REF.search(stderr):
                 self._git("update-ref", "-d", PRIVATE_REF, check=False)
                 return None
-            raise RegistryUnreachableError(f"could not fetch {self.ref} from {self.remote}: {stderr.strip()}")
+            raise fetch_failure(f"could not fetch {self.ref} from {self.remote}", stderr)
         return self._last_fetched()
 
     def _last_fetched(self) -> str | None:
@@ -790,8 +870,8 @@ def discover() -> Discovery:
     """The registry for this machine: the shared ref, the local directory, or none.
 
     None when a sibling ships the project registry but not ``config/session-names.toml``:
-    that repository's checkout predates human names, and a human-named session there
-    could be read as scratch by its own tooling, so index names stay.
+    that repository's checkout predates human names and ships no name list, so a launch
+    refuses until it is updated.
     """
     repos = _sibling_repos()
     for repo in repos:
@@ -820,7 +900,7 @@ def discover() -> Discovery:
         return Discovery(
             None,
             f"the repository that ships {FLEET_PROJECTS_MARKER.as_posix()} has no {POLICY_MARKER.as_posix()}: "
-            "its checkout predates human session names, so index names are kept",
+            "its checkout predates human session names, so it ships no name list",
         )
     from .name_sqlite import SqliteRegistry
 
@@ -890,6 +970,7 @@ class Reservation:
     warnings: list[str] = field(default_factory=list)
     offline: bool = False
     added_to_database: bool = False
+    kept_word: bool = False
 
 
 class HandChosenRefusedError(WriteRefusedError):
@@ -932,7 +1013,9 @@ def words_cache_dir() -> Path:
     return _config.get_xdg_cache_home() / "session-names"
 
 
-def common_words(policy: dict, *, fetch: Callable[[str], bytes] | None = None) -> frozenset[str]:
+def common_words(
+    policy: dict, *, fetch: Callable[[str], bytes] | None = None, read_only: bool = False
+) -> frozenset[str]:
     """The lowercase entries of the policy's pinned dictionary, downloaded once and cached by digest.
 
     The cached archive is checked against the pinned digest on every read, so a
@@ -950,12 +1033,43 @@ def common_words(policy: dict, *, fetch: Callable[[str], bytes] | None = None) -
             name_list.verify(data, digest, confusable["words_url"])
         except name_list.NameListError as exc:
             raise RegistryError(f"cannot check common words: {exc}") from exc
-        cached.parent.mkdir(parents=True, exist_ok=True)
-        cached.write_bytes(data)
+        if not read_only:
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            cached.write_bytes(data)
     member = name_list.read_member(data, confusable["words_member"], confusable["words_url"])
     words = frozenset(name_list.parse_common_words(member.decode("utf-8")))
     _WORDS_CACHE[digest] = words
     return words
+
+
+def word_reason(name: str) -> str:
+    """Why a dictionary word is refused as a name, naming both ways to allow it."""
+    return (
+        f"{name} is an English dictionary word, which the name list leaves out; to use it as a name anyway, "
+        f"launch with --allow-name or run `ai add-name --allow-word {name}`"
+    )
+
+
+def keep_as_name(snapshot: Snapshot, name: str) -> tuple[Snapshot, dict[str, bytes | None]]:
+    """``snapshot`` with ``name`` added to the published policy's ``keep_names``, and the write publishing it.
+
+    The name is also recorded under ``allowed_words`` in the generation record, so a
+    regeneration from the policy file carries it over (:func:`sync_names`).
+    """
+    generation = json.loads(json.dumps({**(snapshot.generation or {}), "policy": snapshot.policy}))
+    confusable = generation["policy"].setdefault("confusable", {})
+    keep = list(confusable.get("keep_names", []))
+    if name not in keep:
+        keep.append(name)
+    confusable["keep_names"] = keep
+    generation["policy_digest"] = name_list.policy_digest(generation["policy"])
+    allowed = list(generation.get("allowed_words", []))
+    if name not in allowed:
+        allowed.append(name)
+    generation["allowed_words"] = allowed
+    return replace(snapshot, generation=generation), {
+        GENERATION_JSON: name_list.render_record(generation).encode("utf-8")
+    }
 
 
 def is_common_word(name: str, policy: dict, words: frozenset[str]) -> bool:
@@ -1001,7 +1115,9 @@ def rejecting_scope(snapshot: Snapshot, name: str, slot: Slot, session: str | No
     for (kind, value), entry in sorted(snapshot.verdicts_for(name).items()):
         if entry.get("verdict") != "rejected":
             continue
-        if (kind == "repo" and value == slot.repo) or (kind == "host" and value == slot.machine):
+        if (kind == "repo" and value == slot.repo) or (
+            kind == "host" and session_naming.machine_identity(slot.machine).matches(value)
+        ):
             return f"{kind} {value}"
         if kind == "session" and value in sessions:
             return f"session {value}"
@@ -1052,19 +1168,21 @@ def pick_request(
     words: frozenset[str] | None = None,
     extra_held: frozenset[str] = frozenset(),
     session: str | None = None,
+    reserved_names: frozenset[str] | None = None,
 ):
     """The picker's request for ``slot`` under the published policy, and any warning it raised.
 
     Only approved names are candidates, and none a verdict rejects for this launch;
     ``session`` is the session a migration renames. Unusable status data refuses.
     """
-    from . import session_naming
+    from . import session_naming, session_title
 
     policy = snapshot.policy
     low, high = name_list.limits(policy)
     include = policy.get("repos", {}).get(slot.repo_alias, {}).get("letters")
     letters, warning = session_naming.resolve_letters(slot.repo_alias, include, policy_source(registry))
     confusable = policy.get("confusable", {})
+    resolved_reserved = session_title.resolve_reserved_names() if reserved_names is None else reserved_names
     request = session_naming.PickRequest(
         generated=snapshot.generated(),
         held=held_tokens(snapshot, spool) | extra_held,
@@ -1077,6 +1195,7 @@ def pick_request(
         letters=letters,
         pick_floor=int(policy.get("pick_floor", 10)),
         reserved_words=alias_words() | {slot.repo_alias, slot.host_alias},
+        reserved_names=resolved_reserved,
         denylist=frozenset(policy.get("denylist", [])),
         manual=frozenset(snapshot.manual),
         passes_static=(lambda name: passes_static(name, policy, words)) if words is not None else None,
@@ -1088,18 +1207,27 @@ def pick_request(
 
 
 def _spare_writes(
-    snapshot: Snapshot, slot: Slot, held: frozenset[str], words: frozenset[str] | None, rng
+    snapshot: Snapshot,
+    slot: Slot,
+    held: frozenset[str],
+    words: frozenset[str] | None,
+    rng,
+    *,
+    reserved_names: frozenset[str] | None = None,
 ) -> tuple[dict[str, bytes | None], list[str]]:
     """Rows that bring this machine's spares up to ``offline_spares``, each passing the picker's guard."""
-    from . import session_naming
+    from . import session_naming, session_title
 
     policy = snapshot.policy
     approved = snapshot.approved()
+    resolved_reserved = session_title.resolve_reserved_names() if reserved_names is None else reserved_names
+    here = session_naming.machine_identity(slot.machine)
     host_rejected = frozenset(
         held for (held, kind, value), row in (snapshot.verdicts or {}).items()
-        if kind == "host" and value == slot.machine and row.get("verdict") == "rejected"
+        if kind == "host" and here.matches(value) and row.get("verdict") == "rejected"
     )  # fmt: skip
-    shortfall = int(policy.get("offline_spares", 3)) - len(snapshot.rows_of(slot.machine, "spare"))
+    usable_spares = [row for row in snapshot.rows_of(slot.machine, "spare") if row["token"] not in resolved_reserved]
+    shortfall = int(policy.get("offline_spares", 3)) - len(usable_spares)
     writes: dict[str, bytes | None] = {}
     added: list[str] = []
     low, high = name_list.limits(policy)
@@ -1116,6 +1244,7 @@ def _spare_writes(
             letters=frozenset(),
             pick_floor=1,
             reserved_words=alias_words() | {slot.repo_alias, slot.host_alias},
+            reserved_names=resolved_reserved,
             denylist=frozenset(policy.get("denylist", [])),
             manual=frozenset(snapshot.manual),
             passes_static=(lambda name: passes_static(name, policy, words)) if words is not None else None,
@@ -1140,12 +1269,23 @@ def reserve_picked(
     max_length: int | None = None,
     rng=None,
     words: frozenset[str] | None = None,
+    reserved_names: frozenset[str] | None = None,
 ) -> Reservation:
     """Pick a name for ``slot`` and reserve it, topping up this machine's spares in the same commit."""
-    from . import session_naming
+    from . import session_naming, session_title
+
+    resolved_reserved = session_title.resolve_reserved_names() if reserved_names is None else reserved_names
 
     def build(snapshot: Snapshot) -> Change:
-        request, warnings = pick_request(registry, snapshot, slot, spool=spool, max_length=max_length, words=words)
+        request, warnings = pick_request(
+            registry,
+            snapshot,
+            slot,
+            spool=spool,
+            max_length=max_length,
+            words=words,
+            reserved_names=resolved_reserved,
+        )
         pick = session_naming.pick_name(request, rng)
         title = slot.title_for(pick.name)
         row = session_row(
@@ -1162,7 +1302,9 @@ def reserve_picked(
             worktree=slot.worktree_for(title),
         )
         writes: dict[str, bytes | None] = {row_path(pick.name): checked_row(row)}
-        spares, added = _spare_writes(snapshot, slot, request.held | {pick.name}, words, rng)
+        spares, added = _spare_writes(
+            snapshot, slot, request.held | {pick.name}, words, rng, reserved_names=resolved_reserved
+        )
         writes.update(spares)
         reservation = Reservation(pick.name, title, row, pick=pick, spares_added=added, warnings=warnings)
         return Change(writes, f"session-names: reserve {pick.name} ({title}@{slot.machine})", result=reservation)
@@ -1185,11 +1327,14 @@ def check_hand_chosen(
 
     A held name that is an unactivated spare of the slot's own machine, and not in that
     machine's offline ``spool`` (read from disk when None), is ``spare``: the reservation
-    takes it by activating the row. Any other held name is ``held``. Then ``rejected``
+    takes it by activating the row. A name held by ``session`` itself on the slot's machine
+    (a migration keeping its own name under a new title) goes on to the checks below. Any
+    other held name is ``held``. Then ``rejected``
     (:func:`hand_choice_refusal`; ``session`` is the session a migration renames), then
-    reserved aliases and ``agents`` are refused as ``word``. Other names are checked for
-    ``confusable`` (one edit from a held name, or a strict-prefix title pair) and common
-    words. A name in the database is then ``ok`` inside the limits and ``limits``
+    reserved aliases and ``agents`` are refused as ``alias``. Other names are checked for
+    ``confusable`` (one edit from a held name, or a strict-prefix title pair), then a
+    dictionary word not in ``keep_names`` is ``word``, which :func:`keep_as_name` can
+    allow. A name in the database is then ``ok`` inside the limits and ``limits``
     outside them; a name not in the database is ``unknown`` whatever its length,
     because the flow asks whether to add it before it checks the limits.
     """
@@ -1200,12 +1345,13 @@ def check_hand_chosen(
     if holder:
         if _is_own_spare(snapshot, name, slot, read_spool() if spool is None else spool):
             return "spare", f"{name} is this machine's spare"
-        return "held", f"{name} is held by {holder}"
+        if not _held_by_session(snapshot, name, slot, session):
+            return "held", f"{name} is held by {holder}"
     refusal = hand_choice_refusal(snapshot, name, slot, session)
     if refusal:
         return refusal
     if name in alias_words() | {slot.repo_alias, slot.host_alias, "agents"}:
-        return "word", f"reserved name rule refused {name!r}: it is a repo or host alias; choose another name"
+        return "alias", f"reserved name rule refused {name!r}: it is a repo or host alias; choose another name"
     if _TOKEN_RE.fullmatch(name):
         held = held_tokens(snapshot)
         if int(policy.get("confusable", {}).get("max_edit_distance", 1)):
@@ -1216,7 +1362,7 @@ def check_hand_chosen(
         for other in sorted(held_titles(snapshot)):
             if (
                 other.startswith(f"{slot.stem}-")
-                and other != title
+                and other not in (title, session)
                 and (other.startswith(title) or title.startswith(other))
             ):
                 return (
@@ -1224,23 +1370,42 @@ def check_hand_chosen(
                     f"the title {title} and the held title {other} ({snapshot.holder(other.rsplit('-', 1)[-1]) or 'held'}) are a prefix pair",
                 )
         if is_common_word(name, policy, words):
-            return "word", (
-                f"{name} is a common English word; to allow it as a name, add it to keep_names in "
-                "config/session-names.toml"
-            )
+            return "word", word_reason(name)
     if name not in snapshot.available:
         return "unknown", f"{name} is not in the name database"
     reason = limits_reason(name, policy)
     return ("limits", reason) if reason else ("ok", "")
 
 
+def _held_by_session(snapshot: Snapshot, name: str, slot: Slot, session: str | None) -> bool:
+    row = snapshot.rows.get(name)
+    return (
+        session is not None
+        and row is not None
+        and row["kind"] == "session"
+        and row.get("title") == session
+        and session_naming.machine_identity(slot.machine).holds(row)
+    )
+
+
 def _is_own_spare(snapshot: Snapshot, name: str, slot: Slot, spool: dict[str, dict]) -> bool:
     row = snapshot.rows.get(name)
-    return row is not None and row["kind"] == "spare" and row.get("machine") == slot.machine and name not in spool
+    return (
+        row is not None
+        and row["kind"] == "spare"
+        and session_naming.machine_identity(slot.machine).holds(row)
+        and name not in spool
+    )
 
 
 def _take_own_spare(
-    snapshot: Snapshot, name: str, slot: Slot, spool: dict[str, dict], words: frozenset[str] | None
+    snapshot: Snapshot,
+    name: str,
+    slot: Slot,
+    spool: dict[str, dict],
+    words: frozenset[str] | None,
+    *,
+    reserved_names: frozenset[str] | None = None,
 ) -> tuple[dict, dict[str, bytes | None], list[str]]:
     """The session row this machine's spare ``name`` becomes, the writes that activate it and
     refill the pool to ``offline_spares``, and the spares added."""
@@ -1256,7 +1421,9 @@ def _take_own_spare(
     )
     writes: dict[str, bytes | None] = {row_path(name): checked_row(row)}
     remaining = replace(snapshot, rows={token: r for token, r in snapshot.rows.items() if token != name})
-    spares, added = _spare_writes(remaining, slot, held_tokens(snapshot, spool), words, None)
+    spares, added = _spare_writes(
+        remaining, slot, held_tokens(snapshot, spool), words, None, reserved_names=reserved_names
+    )
     writes.update(spares)
     return row, writes, added
 
@@ -1298,10 +1465,21 @@ def limits_reason(name: str, policy: dict) -> str | None:
 
 
 def reserve_hand_chosen(
-    registry: Registry, name: str, slot: Slot, *, add: bool, via: str, added_by: str, words: frozenset[str]
+    registry: Registry,
+    name: str,
+    slot: Slot,
+    *,
+    add: bool,
+    via: str,
+    added_by: str,
+    words: frozenset[str],
+    reserved_names: frozenset[str] | None = None,
+    allow_word: bool = False,
 ) -> Reservation:
     """Reserve a name chosen by hand, adding it to the database in the same commit when ``add``.
 
+    With ``allow_word``, a dictionary word is added to the published ``keep_names`` in
+    that same commit (:func:`keep_as_name`), so it is a name from then on.
     The checks run again on every fetched tip; a name another writer made unusable in
     the meantime raises :class:`HandChosenRefusedError` with the reason the new tip gave.
     A name that is this machine's own spare is activated in place, under ``spool.lock``
@@ -1313,12 +1491,17 @@ def reserve_hand_chosen(
 
     def build(snapshot: Snapshot, locked: bool) -> Change:
         spool = read_spool()
+        kept: dict[str, bytes | None] = {}
         verdict, reason = check_hand_chosen(snapshot, name, slot, words, spool=spool)
+        if verdict == "word" and allow_word:
+            snapshot, kept = keep_as_name(snapshot, name)
+            verdict, reason = check_hand_chosen(snapshot, name, slot, words, spool=spool)
         if verdict == "spare":
             if not locked:
                 raise _SpoolLockNeeded
-            row, writes, added = _take_own_spare(snapshot, name, slot, spool, words)
-            reservation = Reservation(name, row["title"], row, spares_added=added)
+            row, writes, added = _take_own_spare(snapshot, name, slot, spool, words, reserved_names=reserved_names)
+            reservation = Reservation(name, row["title"], row, spares_added=added, kept_word=bool(kept))
+            writes.update(kept)
             return Change(writes, f"session-names: activate {name} ({row['title']}@{slot.machine})", result=reservation)
         if verdict not in ("ok", "unknown") or (verdict == "unknown" and not add):
             raise HandChosenRefusedError(verdict, reason)
@@ -1341,11 +1524,12 @@ def reserve_hand_chosen(
             tier=None,
             worktree=slot.worktree_for(title),
         )
-        writes: dict[str, bytes | None] = {row_path(name): checked_row(row)}
+        writes: dict[str, bytes | None] = {row_path(name): checked_row(row), **kept}
         if verdict == "unknown":
             writes[manual_path(name)] = encode_json(_manual_record(name, added_by, via, None))
-        reservation = Reservation(name, title, row, added_to_database=verdict == "unknown")
-        return Change(writes, f"session-names: reserve {name} ({title}@{slot.machine})", result=reservation)
+        reservation = Reservation(name, title, row, added_to_database=verdict == "unknown", kept_word=bool(kept))
+        kept_note = ", keeping the word as a name" if kept else ""
+        return Change(writes, f"session-names: reserve {name} ({title}@{slot.machine}){kept_note}", result=reservation)
 
     return _transact_hand_chosen(registry, build_for).result  # type: ignore[return-value]
 
@@ -1361,8 +1545,13 @@ def add_name(
     added_by: str,
     reason: str | None,
     words_for: Callable[[dict], frozenset[str]] | None = None,
+    allow_word: bool = False,
 ) -> bool:
-    """Add ``name`` to the database without reserving it; False when it was already there."""
+    """Add ``name`` to the database without reserving it; False when it was already there.
+
+    A dictionary word is refused unless ``allow_word``, which also adds it to the
+    published ``keep_names`` in the same commit (:func:`keep_as_name`).
+    """
     words_for = words_for or common_words
 
     def build(snapshot: Snapshot) -> Change | None:
@@ -1370,18 +1559,17 @@ def add_name(
         out_of_limits = limits_reason(name, policy)
         if out_of_limits:
             raise HandChosenRefusedError("limits", out_of_limits)
+        writes: dict[str, bytes | None] = {}
         if is_common_word(name, policy, words_for(policy)):
-            raise HandChosenRefusedError(
-                "word",
-                f"{name} is a common English word; to allow it as a name, add it to keep_names in "
-                "config/session-names.toml",
-            )
-        if name in snapshot.available:
+            if not allow_word:
+                raise HandChosenRefusedError("word", word_reason(name))
+            snapshot, writes = keep_as_name(snapshot, name)
+        if name not in snapshot.available:
+            writes[manual_path(name)] = encode_json(_manual_record(name, added_by, "add-name", reason))
+        if not writes:
             return None
-        return Change(
-            {manual_path(name): encode_json(_manual_record(name, added_by, "add-name", reason))},
-            f"session-names: add-name {name} ({added_by})",
-        )
+        kept_note = ", keeping the word as a name" if GENERATION_JSON in writes else ""
+        return Change(writes, f"session-names: add-name {name} ({added_by}){kept_note}")
 
     return registry.transact(build) is not None
 
@@ -1634,7 +1822,13 @@ def lock_wait(registry: Registry) -> float:
     return registry.timeout_s * registry.attempts
 
 
-def take_spare(registry: Registry, slot: Slot, *, cause: str | None = None) -> Reservation:
+def take_spare(
+    registry: Registry,
+    slot: Slot,
+    *,
+    cause: str | None = None,
+    reserved_names: frozenset[str] | None = None,
+) -> Reservation:
     """Activate this machine's shortest unactivated spare for ``slot`` while the registry is unreachable.
 
     Reads the last fetched tip, never the network. Holds ``spool.lock`` from reading the
@@ -1642,6 +1836,9 @@ def take_spare(registry: Registry, slot: Slot, *, cause: str | None = None) -> R
     machine can never take the same spare. ``cause`` is the failure that sent the caller
     here; a refusal for want of a spare quotes it.
     """
+    from . import session_title
+
+    resolved_reserved = session_title.resolve_reserved_names() if reserved_names is None else reserved_names
     with spool_lock(lock_wait(registry)):
         snapshot = registry.snapshot(fetch=False)
         approved = snapshot.approved()
@@ -1651,6 +1848,7 @@ def take_spare(registry: Registry, slot: Slot, *, cause: str | None = None) -> R
                 row
                 for row in snapshot.rows_of(slot.machine, "spare")
                 if row["token"] not in spool
+                and row["token"] not in resolved_reserved
                 and (approved is None or row["token"] in approved)
                 and not rejecting_scope(snapshot, row["token"], slot)
             ),
@@ -1687,6 +1885,7 @@ def publish_spool(registry: Registry, machine: str) -> list[str]:
     writer could have caused is left in the spool and reported, never overwritten.
     """
     published: list[str] = []
+    here = session_naming.machine_identity(machine)
     for token, entry in read_spool().items():
         activation = {key: value for key, value in entry.items() if key != "op"}
 
@@ -1694,7 +1893,7 @@ def publish_spool(registry: Registry, machine: str) -> list[str]:
             row = snapshot.rows.get(token)
             if row == activation:
                 return None
-            if row is None or row["kind"] != "spare" or row["machine"] != machine:
+            if row is None or row["kind"] != "spare" or not here.holds(row):
                 raise WriteRefusedError(
                     f"the spool activates {token}, but the registry's row for it is no longer this machine's spare"
                 )
@@ -1773,12 +1972,16 @@ def sync_names(
     digest = name_list.policy_digest(local_policy)
     commit = committed_at = None
     if isinstance(registry, FleetRegistry):
+
+        def fetch_policy_history(timeout: float) -> None:
+            result = registry._git("fetch", "--no-tags", "--quiet", registry.remote, timeout=timeout, check=False)
+            if result.returncode != 0:
+                raise fetch_failure(f"could not fetch {registry.remote}", result.stderr.decode(errors="replace"))
+
         with contextlib.suppress(RegistryError):
-            registry._git(
-                "fetch", "--no-tags", "--quiet", registry.remote, timeout=registry.fetch_timeout_s(), check=False
-            )
+            registry.retrying_fetch(fetch_policy_history)
         commit, committed_at = policy_revision(registry)
-    generated: dict[str, name_list.Generation] = {}
+    generated: dict[tuple[str, tuple[str, ...]], name_list.Generation] = {}
 
     def decide(snapshot: Snapshot) -> tuple[str, bool]:
         if snapshot.generation is None:
@@ -1802,11 +2005,10 @@ def sync_names(
         outcome["state"] = state
         if not regenerate:
             return None
-        if digest not in generated:
-            generated[digest] = name_list.generate(
-                local_policy, fetch=fetch, policy_commit=commit, policy_committed_at=committed_at
-            )
-        generation = generated[digest]
+        allowed = tuple((snapshot.generation or {}).get("allowed_words", []))
+        if (digest, allowed) not in generated:
+            generated[digest, allowed] = _generate_keeping(local_policy, allowed, fetch, commit, committed_at)
+        generation = generated[digest, allowed]
         return Change(
             {
                 NAMES_TXT: name_list.render_names(generation.names).encode("utf-8"),
@@ -1830,6 +2032,24 @@ def sync_names(
         ),
     }
     return SyncResult(state, False, messages[state])
+
+
+def _generate_keeping(
+    policy: dict,
+    allowed: tuple[str, ...],
+    fetch: Callable[[str], bytes] | None,
+    commit: str | None,
+    committed_at: str | None,
+) -> name_list.Generation:
+    """A regeneration under ``policy`` that also keeps the words allowed as names by hand."""
+    if allowed:
+        policy = json.loads(json.dumps(policy))
+        keep = policy.setdefault("confusable", {}).setdefault("keep_names", [])
+        keep += [name for name in allowed if name not in keep]
+    generation = name_list.generate(policy, fetch=fetch, policy_commit=commit, policy_committed_at=committed_at)
+    if allowed:
+        generation.record["allowed_words"] = list(allowed)
+    return generation
 
 
 def local_policy(registry: Registry) -> dict:
@@ -2003,9 +2223,10 @@ def reconcile(
             if recover is not None:
                 report.recovered = recover()
     tested = registry.snapshot()
+    here = session_naming.machine_identity(machine)
     candidates: dict[str, str] = {}
     for token, row in tested.rows.items():
-        if row.get("machine") != machine or row["kind"] == "spare":
+        if not here.holds(row) or row["kind"] == "spare":
             continue
         if title is not None and row.get("title") != title:
             continue
@@ -2052,7 +2273,7 @@ def reconcile(
                 if (
                     row is not None
                     and tip.blobs.get(token) == blob
-                    and row.get("machine") == machine
+                    and here.holds(row)
                     and row.get("state") != "migration-incomplete"
                     and not _renaming(tip, row)
                 ):
@@ -2066,7 +2287,7 @@ def reconcile(
                     and row["kind"] == "spare"
                     and row.get("state") != QUARANTINED
                     and tip.blobs.get(token) == blob
-                    and row.get("machine") == machine
+                    and here.holds(row)
                     and token not in current_spool
                     and _over_limits(token, policy)
                 ):
@@ -2077,9 +2298,11 @@ def reconcile(
                 tip, rows={t: r for t, r in tip.rows.items() if t not in released and t not in spares_out}
             )
             slot = Slot(repo="", repo_alias="", host_alias=host_alias, label=None, machine=machine, client="")
+            from . import session_title
+
             try:
                 top_up, added = _spare_writes(remaining, slot, frozenset(held), None, None)
-            except NameStatusError as exc:
+            except (NameStatusError, session_title.TitleError) as exc:
                 top_up, added = {}, []
                 report.top_up_skipped = f"{exc}; no unverified spare was created"
             writes.update(top_up)
@@ -2115,7 +2338,7 @@ def _release_spare(registry: Registry, name: str, machine: str) -> None:
             if (
                 current is None
                 or current.get("kind") != "spare"
-                or current.get("machine") != machine
+                or not session_naming.machine_identity(machine).holds(current)
                 or tip.blobs.get(name) != blob
             ):
                 raise WriteRefusedError(f"the row for {name} changed since it was tested; nothing was released")
@@ -2132,7 +2355,7 @@ def release_name(
     row = snapshot.rows.get(name)
     if row is None:
         raise WriteRefusedError(f"no session holds {name}")
-    if row.get("machine") != machine:
+    if not session_naming.machine_identity(machine).holds(row):
         raise WriteRefusedError(
             f"{name} is held by {snapshot.holder(name)}; only {row.get('machine')} can test its worktree and transcript"
         )
@@ -2235,6 +2458,29 @@ def check_names(snapshot: Snapshot, *, now: datetime | None = None) -> CheckRepo
 # --- the rename ledger ----------------------------------------------------------------------
 
 
+class RenameCycleError(RegistryError):
+    """The rename ledger leads a title back to itself, so it names no current title."""
+
+
+def rename_chain(snapshot: Snapshot, title: str) -> list[dict]:
+    """Every rename record from ``title`` to its current title, oldest first; empty when never renamed.
+
+    Follows ``old_title`` to ``new_title`` through the ledger whatever each record's
+    status, and raises :class:`RenameCycleError` when a title comes round again.
+    """
+    chain: list[dict] = []
+    seen = {title}
+    current = title
+    while (record := snapshot.migrations.get(current)) is not None:
+        current = str(record["new_title"])
+        chain.append(record)
+        if current in seen:
+            path = " -> ".join([title, *(str(entry["new_title"]) for entry in chain)])
+            raise RenameCycleError(f"the rename ledger loops: {path}")
+        seen.add(current)
+    return chain
+
+
 def migration_record(old_title: str, new_title: str, machine: str, client: str) -> dict:
     return {
         "schema": 1,
@@ -2249,6 +2495,23 @@ def migration_record(old_title: str, new_title: str, machine: str, client: str) 
     }
 
 
+_KEPT_ON_RETITLE = ("source", "tier", "reserved_at", "activated_at")
+
+
+def _retitled_back(row: dict, old_title: str) -> dict:
+    """``row``, a session's own name retitled by a rename, as it was under ``old_title``."""
+    prefix = f"{row['repo_alias']}-"
+    suffix = f"-{row['label']}-{row['token']}" if row.get("label") else f"-{row['token']}"
+    middle = old_title[len(prefix) : -len(suffix)]
+    fits = old_title.startswith(prefix) and old_title.endswith(suffix) and middle
+    return {
+        **row,
+        "title": old_title,
+        "host_alias": middle if fits else row["host_alias"],
+        "worktree": f"{_config.WORKTREE_DIR}/{old_title}" if row.get("worktree") else None,
+    }
+
+
 def reserve_for_migration(
     registry: Registry,
     slot: Slot,
@@ -2258,9 +2521,12 @@ def reserve_for_migration(
     max_length: int | None,
     words: frozenset[str],
     rng=None,
+    reserved_names: frozenset[str] | None = None,
 ) -> Reservation:
     """Reserve the migration's new name and declare the rename as ``intent``, in one commit."""
-    from . import session_naming
+    from . import session_naming, session_title
+
+    resolved_reserved = session_title.resolve_reserved_names() if reserved_names is None else reserved_names
 
     def build_for(locked: bool) -> Callable[[Snapshot], Change]:
         return lambda snapshot: build(snapshot, locked)
@@ -2268,7 +2534,13 @@ def reserve_for_migration(
     def build(snapshot: Snapshot, locked: bool) -> Change:
         if name is None:
             request, warnings = pick_request(
-                registry, snapshot, slot, max_length=max_length, words=words, session=old_title
+                registry,
+                snapshot,
+                slot,
+                max_length=max_length,
+                words=words,
+                session=old_title,
+                reserved_names=resolved_reserved,
             )
             pick = session_naming.pick_name(request, rng)
             chosen, tier = pick.name, pick.tier
@@ -2278,7 +2550,9 @@ def reserve_for_migration(
             if verdict == "spare":
                 if not locked:
                     raise _SpoolLockNeeded
-                row, writes, added = _take_own_spare(snapshot, name, slot, spool, words)
+                row, writes, added = _take_own_spare(
+                    snapshot, name, slot, spool, words, reserved_names=resolved_reserved
+                )
                 writes[migration_path(old_title)] = encode_json(
                     migration_record(old_title, row["title"], slot.machine, slot.client)
                 )
@@ -2306,6 +2580,9 @@ def reserve_for_migration(
             tier=tier,
             worktree=slot.worktree_for(title),
         )
+        kept = snapshot.rows.get(chosen)
+        if kept is not None:
+            row.update({key: kept.get(key) for key in _KEPT_ON_RETITLE})
         record = migration_record(old_title, title, slot.machine, slot.client)
         return Change(
             {row_path(chosen): checked_row(row), migration_path(old_title): encode_json(record)},
@@ -2328,7 +2605,8 @@ def complete_migration(registry: Registry, old_title: str, machine: str) -> bool
             raise WriteRefusedError(f"no rename of {old_title} is recorded")
         if record.get("status") == "complete":
             return None
-        if record.get("machine") != machine:
+        here = session_naming.machine_identity(machine)
+        if not here.holds(record):
             raise WriteRefusedError(f"the rename of {old_title} belongs to {record.get('machine')}")
         new_token = str(record["new_title"]).rsplit("-", 1)[-1]
         row = snapshot.rows.get(new_token)
@@ -2340,7 +2618,7 @@ def complete_migration(registry: Registry, old_title: str, machine: str) -> bool
         }
         old_token = old_title.rsplit("-", 1)[-1]
         old_row = snapshot.rows.get(old_token)
-        if old_row is not None and old_row.get("title") == old_title and old_row.get("machine") == machine:
+        if old_row is not None and old_row.get("title") == old_title and here.holds(old_row):
             writes[row_path(old_token)] = None
         return Change(writes, f"session-names: complete the rename of {old_title} to {record['new_title']}")
 
@@ -2348,23 +2626,32 @@ def complete_migration(registry: Registry, old_title: str, machine: str) -> bool
 
 
 def release_failed_migration(registry: Registry, old_title: str, machine: str) -> None:
-    """After a failed rename whose rollback is proved, release the new row and delete its intent record."""
+    """After a failed rename whose rollback is proved, release the new row and delete its intent record.
+
+    A rename that kept the session's own name retitles its row back instead of releasing it.
+    """
 
     def build(snapshot: Snapshot) -> Change:
         record = snapshot.migrations.get(old_title)
-        if record is None or record.get("status") != "intent" or record.get("machine") != machine:
+        here = session_naming.machine_identity(machine)
+        if record is None or record.get("status") != "intent" or not here.holds(record):
             raise WriteRefusedError(f"the intent record for {old_title} is not as this migration wrote it")
         new_token = str(record["new_title"]).rsplit("-", 1)[-1]
         writes: dict[str, bytes | None] = {migration_path(old_title): None}
+        verb = "release"
         row = snapshot.rows.get(new_token)
         if row is not None and row.get("state") == "migration-incomplete":
             raise WriteRefusedError(
                 f"{new_token} is migration-incomplete: its recorded survivors are under {record['new_title']}, so it "
                 "is not released; run the same `ai migrate-session` command again"
             )
-        if row is not None and row.get("title") == record["new_title"] and row.get("machine") == machine:
-            writes[row_path(new_token)] = None
-        return Change(writes, f"session-names: release {new_token} after the failed rename of {old_title}")
+        if row is not None and row.get("title") == record["new_title"] and here.holds(row):
+            if new_token == old_title.rsplit("-", 1)[-1]:
+                writes[row_path(new_token)] = checked_row(_retitled_back(row, old_title))
+                verb = "restore"
+            else:
+                writes[row_path(new_token)] = None
+        return Change(writes, f"session-names: {verb} {new_token} after the failed rename of {old_title}")
 
     registry.transact(build)
 
@@ -2374,7 +2661,7 @@ def mark_migration_incomplete(registry: Registry, old_title: str, machine: str, 
 
     def build(snapshot: Snapshot) -> Change:
         record = snapshot.migrations.get(old_title)
-        if record is None or record.get("machine") != machine:
+        if record is None or not session_naming.machine_identity(machine).holds(record):
             raise WriteRefusedError(f"no rename of {old_title} is recorded for {machine}")
         new_token = str(record["new_title"]).rsplit("-", 1)[-1]
         row = snapshot.rows.get(new_token)

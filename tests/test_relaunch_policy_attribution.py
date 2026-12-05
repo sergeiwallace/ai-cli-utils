@@ -4,6 +4,7 @@ import json
 
 import pytest
 from click.testing import CliRunner
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_session_begin_recovery import launch_metadata as launch_metadata
 from test_session_enrol import add_record
 from test_session_enrol import enrolled_world as enrolled_world
@@ -16,6 +17,8 @@ from ai_cli import config
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
 from ai_cli.main import _cli_group
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 BOOT = {"on_boot": True, "causes": list(state.DEFAULTS["causes"])}
 

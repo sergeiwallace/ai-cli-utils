@@ -7,17 +7,17 @@
 [![Code style: ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![codecov](https://codecov.io/gh/sergeiwallace/ai-cli-utils/graph/badge.svg)](https://codecov.io/gh/sergeiwallace/ai-cli-utils) <!-- public-hygiene: allow -->
 
-Unified AI session manager and automation toolkit for Claude Code, Gemini CLI, pi, and Codex.
+Unified AI session manager and automation toolkit for Claude Code, Antigravity (`agy`), pi, and Codex.
 
 <video src="demo/demo-20260420-053045-1cdf560.mp4" autoplay loop muted playsinline width="100%"></video>
 
-*Four iTerm2 panes: launching Claude Code (`ai c 1`), Gemini CLI (`ai g 1`), pi (`ai p 1`), and Codex (`ai cx 1`), then browsing active sessions with `ai ls` and checking token quota with `ai quota status`.*
+*Four iTerm2 panes: launching Claude Code (`ai c 1`), Antigravity (`ai g 1`), pi (`ai p 1`), and Codex (`ai cx 1`), then browsing active sessions with `ai ls` and checking token quota with `ai quota status`.*
 
 Run multiple AI coding sessions in parallel, each isolated in its own git worktree, with auto-resume, remote server support, cross-machine sync, and persistent SSH tunnels via autossh. Every command and subcommand supports `--help` for inline usage reference.
 
 ## What it does
 
-`ai-cli-utils` wraps [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Gemini CLI](https://github.com/google-gemini/gemini-cli), [pi](https://github.com/badlogic/pi-mono), and [Codex](https://developers.openai.com/codex/cli/) in tmux sessions with production workflow features: numbered sessions, git worktree isolation, mosh/SSH remote access, cross-machine sync, and session lifecycle management. If you run multiple AI coding sessions daily, this tool eliminates the boilerplate.
+`ai-cli-utils` wraps [Claude Code](https://docs.anthropic.com/en/docs/claude-code), Antigravity (`agy`), [pi](https://github.com/badlogic/pi-mono), and [Codex](https://developers.openai.com/codex/cli/) in tmux sessions with production workflow features: numbered sessions, git worktree isolation, mosh/SSH remote access, cross-machine sync, and session lifecycle management. If you run multiple AI coding sessions daily, this tool eliminates the boilerplate.
 
 ## Features
 
@@ -142,7 +142,7 @@ ai c 1
 # Launch a second session in parallel (isolated worktree)
 ai c 2
 
-# Launch Gemini CLI session
+# Launch Antigravity (agy) session
 ai g research
 
 # Launch pi or Codex session
@@ -171,10 +171,11 @@ session is already running, `ai c NAME` attaches to it, so `ai attach` is not ne
 | Command | What it does |
 |---|---|
 | `ai c NAME` | Start a Claude Code session named NAME. When NAME's tmux session is already running, attach to it instead; `ai attach` is not needed for a session `ai` started |
-| `ai g NAME` | The same for Gemini CLI; `ai p NAME` for Pi and `ai cx NAME` for Codex |
+| `ai g NAME` | The same for Antigravity (`agy`); `ai p NAME` for Pi and `ai cx NAME` for Codex |
 | `ai c NAME -r` | Resume NAME's existing session, running or stopped (NAME is its title, first name or index); refuses, creating nothing, when no session holds NAME |
 | `ai c NAME -R -r` | The same on the default remote machine; -m ALIAS picks another configured machine |
 | `ai c -t NAME` | Start a throwaway probe session: it holds no first name, its worktree lives outside the repo, it is never a session home and it is never relaunched at boot |
+| `ai c NAME -P` | Start NAME even though a recorded migration to it is partial (-P/--allow-partial-migration); the parts left go into the launch log. To finish the migration instead, run the `ai migrate-session OLD NEW --finish` command the refusal prints |
 | `ai cos -r` | Resume this machine's chief-of-staff session |
 | `ai sessions` | List running sessions within the machine profile's visibility limit. Use `ai sessions list -a` to include other session states |
 <!-- start-resume-attach:end -->
@@ -190,7 +191,7 @@ after changing a command's help, never edit it by hand.
 | Command | Summary |
 |---|---|
 | [`ai add-name`](docs/reference/cli.md#ai-add-name) | Session names: add a name to the name database without a prompt |
-| [`ai adopt-session`](docs/reference/cli.md#ai-adopt-session) | Register a Claude Code session started outside `ai` so `ai c <n>` resumes it. |
+| [`ai adopt-session`](docs/reference/cli.md#ai-adopt-session) | Register a session started outside `ai` for managed resume. |
 | [`ai attach`](docs/reference/cli.md#ai-attach) | Attach to a tmux session by name |
 | [`ai audit-sessions`](docs/reference/cli.md#ai-audit-sessions) | Survey titled Claude Code sessions fleet-wide and report which `ai c <n>` cannot resume |
 | [`ai backfill-trust`](docs/reference/cli.md#ai-backfill-trust) | Register Claude Code workspace trust for every repo under a root (fixes 'workspace has not been trusted' permission drops, GH #72896) |
@@ -212,7 +213,7 @@ after changing a command's help, never edit it by hand.
 | [`ai doctor`](docs/reference/cli.md#ai-doctor) | Check the native binaries ai-cli-utils needs, installing what it can |
 | [`ai exit-session`](docs/reference/cli.md#ai-exit-session) | Persist a final exit and stop the exact recorded session processes. |
 | [`ai find-names`](docs/reference/cli.md#ai-find-names) | Session names: find pool names by status, verdict scope, holder and hold state, or show a name's history |
-| [`ai g`](docs/reference/cli.md#ai-g) | Launch a Gemini CLI session |
+| [`ai g`](docs/reference/cli.md#ai-g) | Launch an Antigravity (agy) session. |
 | [`ai import-names`](docs/reference/cli.md#ai-import-names) | Session names: copy the old git-tree registry (pool, manual names, held rows, renames) into the fleet's Dolt database in one commit; a second run finds nothing to import |
 | [`ai iterm2`](docs/reference/cli.md#ai-iterm2) | iTerm2 session tracking |
 | [`ai iterm2 restore`](docs/reference/cli.md#ai-iterm2-restore) | Re-attach the recorded sessions in iTerm2 (macOS) |
@@ -229,7 +230,7 @@ after changing a command's help, never edit it by hand.
 | [`ai ls`](docs/reference/cli.md#ai-ls) | List tmux sessions (fzf picker when available) |
 | [`ai memory`](docs/reference/cli.md#ai-memory) | Memory-file watchers and helpers |
 | [`ai memory watch`](docs/reference/cli.md#ai-memory-watch) | Run the memory-file watcher daemon |
-| [`ai migrate-session`](docs/reference/cli.md#ai-migrate-session) | Rename a session already registered in an `ai` slot. |
+| [`ai migrate-session`](docs/reference/cli.md#ai-migrate-session) | Rename a managed session or adopt an unmanaged session into a named slot. |
 | [`ai migrate-transcript`](docs/reference/cli.md#ai-migrate-transcript) | Move a Claude Code session transcript from one project root to another, such as from a repo root to its worktree |
 | [`ai notifications`](docs/reference/cli.md#ai-notifications) | Notification delivery and history |
 | [`ai notifications list`](docs/reference/cli.md#ai-notifications-list) | List configured notification channels |
@@ -243,8 +244,9 @@ after changing a command's help, never edit it by hand.
 | [`ai quota history`](docs/reference/cli.md#ai-quota-history) | Print quota history |
 | [`ai quota publish`](docs/reference/cli.md#ai-quota-publish) | Publish the statusline's current native quota reading to NATS |
 | [`ai quota record`](docs/reference/cli.md#ai-quota-record) | Record a single AI-usage event into the quota DB |
+| [`ai quota render-statusline`](docs/reference/cli.md#ai-quota-render-statusline) | Render a single-line TUI statusline from Antigravity stdin JSON and persist quota state |
 | [`ai quota status`](docs/reference/cli.md#ai-quota-status) | Print current quota snapshot |
-| [`ai quota statusline-part`](docs/reference/cli.md#ai-quota-statusline-part) | Emit the quota section of the CC statusline |
+| [`ai quota statusline-part`](docs/reference/cli.md#ai-quota-statusline-part) | Emit the quota section of a client statusline |
 | [`ai quota sync`](docs/reference/cli.md#ai-quota-sync) | Sync quota snapshot from the remote server |
 | [`ai reassign-name`](docs/reference/cli.md#ai-reassign-name) | Session names: move a name's reconciliation to another host id; the name stays held |
 | [`ai reconcile-names`](docs/reference/cli.md#ai-reconcile-names) | Session names: publish offline activations, release names whose worktree and transcript are gone |
@@ -252,7 +254,8 @@ after changing a command's help, never edit it by hand.
 | [`ai register`](docs/reference/cli.md#ai-register) | Register a repository root and its task prefix |
 | [`ai release-name`](docs/reference/cli.md#ai-release-name) | Session names: release one name once its worktree and transcript are both gone |
 | [`ai remove-name`](docs/reference/cli.md#ai-remove-name) | Session names: remove a name that was added by hand |
-| [`ai retire-session`](docs/reference/cli.md#ai-retire-session) | Retire a dead session's home slot `.worktrees/NAME`: anchor its branch tips, then remove the checkout and its registry entry. |
+| [`ai resolve-name`](docs/reference/cli.md#ai-resolve-name) | Session names: print the current title of a session title, following every recorded rename |
+| [`ai retire-session`](docs/reference/cli.md#ai-retire-session) | Retire a dead session's worktree (its home slot `.worktrees/NAME`, or a probe's): anchor its branch tips, then remove the checkout and its registry entry. |
 | [`ai seed-name-verdicts`](docs/reference/cli.md#ai-seed-name-verdicts) | Session names: apply the owner's approvals from a seed file, after checking it part by part against the owner-approved oracle the cutover record pins |
 | [`ai session-reaper`](docs/reference/cli.md#ai-session-reaper) | Independently managed stale-session reaper |
 | [`ai session-reaper start`](docs/reference/cli.md#ai-session-reaper-start) | Register the stale-session reaper with Circus |
@@ -273,6 +276,7 @@ after changing a command's help, never edit it by hand.
 | [`ai sessions publish-timer status`](docs/reference/cli.md#ai-sessions-publish-timer-status) | Report whether the publication timer is installed, current and active |
 | [`ai sessions publish-timer uninstall`](docs/reference/cli.md#ai-sessions-publish-timer-uninstall) | Disable and remove the publication timer |
 | [`ai sessions relaunch`](docs/reference/cli.md#ai-sessions-relaunch) | Relaunch recorded sessions detached, without a terminal application. |
+| [`ai sessions render-title`](docs/reference/cli.md#ai-sessions-render-title) | Render a plain-text terminal window title from Antigravity stdin JSON |
 | [`ai sessions repair-policy`](docs/reference/cli.md#ai-sessions-repair-policy) | Give this host's sessions left at an unattributed never the default boot policy auto. |
 | [`ai sessions stop`](docs/reference/cli.md#ai-sessions-stop) | Stop a managed session so its wrapper does not relaunch the agent |
 | [`ai sessions wind-down`](docs/reference/cli.md#ai-sessions-wind-down) | Stop a running session for a maintenance window, recording maintenance_wind_down so the boot relaunch or a named relaunch brings it back |
@@ -280,8 +284,6 @@ after changing a command's help, never edit it by hand.
 | [`ai set-name-verdict`](docs/reference/cli.md#ai-set-name-verdict) | Session names: approve or reject names for one repository, host or session only; a scoped rejection keeps the name out of picks there, a session approval lets that session take it by hand |
 | [`ai setup`](docs/reference/cli.md#ai-setup) | Run interactive setup wizard |
 | [`ai show-name-config`](docs/reference/cli.md#ai-show-name-config) | Session names: print each naming setting, its value and the layer that set it |
-| [`ai spend`](docs/reference/cli.md#ai-spend) | Usage-cost reports |
-| [`ai spend gemini`](docs/reference/cli.md#ai-spend-gemini) | Report historical Gemini CLI spend from local logs |
 | [`ai ssh`](docs/reference/cli.md#ai-ssh) | Open an interactive SSH shell on ALIAS, or the configured default when omitted |
 | [`ai sync`](docs/reference/cli.md#ai-sync) | Sync CC session data (JSONL + memory files) across machines |
 | [`ai sync cleanup`](docs/reference/cli.md#ai-sync-cleanup) | Remove stale transcript copies and orphan lock dirs from worktree CC dirs |
@@ -309,12 +311,13 @@ after changing a command's help, never edit it by hand.
 
 ```bash
 ai c <name>            # Start/resume Claude Code session
-ai g <name>            # Start/resume Gemini CLI session
+ai g <name>            # Start/resume Antigravity (agy) session
 ai p <name>            # Start/resume pi session
 ai cx <name>           # Start/resume Codex session
 ai c <title> -r        # Resume an existing session by name; refuses, creating nothing, if none exists
 ai c -t [NAME]         # Throwaway probe or test session: no name, no canonical worktree, no boot relaunch
 ai c -b/--bare         # Run bare (no tmux wrapper)
+ai c -A/--split        # Start detached and attach in an iTerm2 split of this pane, keeping focus (macOS)
 ai c -o/--once         # Run once (no auto-resume loop)
 ai c -n/--notify       # Fire system notifications on task completion
 ai c -s/--sandbox      # Explicitly enable sandboxing
@@ -328,9 +331,17 @@ after confirming a live pane. Launch failures still return nonzero; attach later
 with `ai attach <session-name>`. With a terminal, launches attach as usual.
 Bare launches (`-b/--bare`) keep returning the engine's exit status.
 
-Run from a terminal that is already inside tmux, a tmux launch refuses before it reserves
-a name or touches a worktree, since tmux will not attach one session inside another.
-Launch from a terminal outside tmux, or use `-b/--bare` to run the agent in the current pane.
+Run from a terminal that is already inside tmux, a tmux launch switches that terminal's
+tmux client to the new session instead of nesting a second client, and when the session
+ends the client goes back to the session it came from, at the shell that ran `ai c`.
+Only a client attached to the pane's own session is switched: launched from a pane no
+client shows, the new session runs detached, no other terminal moves, and the launch
+returns 0 after printing how to attach. Where the server `TMUX` names does not know the
+pane, the launch refuses before it reserves a name or touches a worktree; launch from a
+terminal outside tmux, or use `-b/--bare` to run the agent in the current pane.
+
+However a tmux session ends, the terminal returns to the shell that ran `ai c` and the
+terminal pane stays open; no shell is left inside tmux.
 
 A `-o/--once` session runs the agent on the pane's own terminal and, when the agent ends,
 records why (its exit status, the signal that ended it, or why it could not start) in the
@@ -362,6 +373,9 @@ separate from an in-flight launch and its process identity. Quitting before the 
 prompt no longer strands a slot: after the old writer exits, relaunch logs the abandoned
 launch and resumes confirmed history, or starts fresh if none was confirmed. A live
 writer collision or unreadable writer identity refuses. Old record schemas also refuse.
+A slot with no record resumes the thread that already carries the session's name in
+Codex's own index (named by `/rename`), when that thread's rollout is in the slot's
+directory. A launch that resumes no named thread is named once by typing `/rename <name>`.
 
 A null hook transcript path leaves the thread live-only. It becomes resumable only
 through a later event for that exact thread with a path, or an exact thread-ID rollout
@@ -371,7 +385,7 @@ history refuses; directory-only slots are never adopted automatically. A live tm
 pane remains attachable independently. The launch trampoline requires POSIX exec;
 Windows refuses because writer identity continuity is unverified there.
 
-The versioned hook contract covers Codex 0.169.0 and 0.171.0; unsupported versions report unknown.
+The versioned hook contract covers Codex 0.169.0, 0.171.0 and 0.172.0; unsupported versions report unknown.
 The stable hook command is `ai internal codex-session-confirm`; launch identity travels
 through the child environment rather than hook arguments. `ai internal codex-hook-contract`
 prints the versioned declaration, key and expected hash for a policy installer to verify
@@ -411,9 +425,11 @@ not find it. Its run record is never relaunched at boot, the iTerm2 restore skip
 `-w`, `-u`, `-S`, `-F` and `-R`, each of which would name, reach or host a canonical
 session; run `ai c -t` on the remote host itself for a remote probe.
 
-Once the probe has exited, remove its worktree and branch with the ordinary git
-commands (`git -C <repo> worktree remove <path>`, `git -C <repo> branch -d probe-<title>`).
-The launcher never removes them itself. Design:
+Once the probe has exited, `ai retire-session <title>` removes its worktree with the same
+checks and anchors as a session home's, keeping its `probe-<title>` branch; the ordinary
+git commands (`git -C <repo> worktree remove <path>`, `git -C <repo> branch -d probe-<title>`)
+work too. The launcher never removes them itself. A probe is never relaunched at boot,
+but inside tmux it restarts after an exit like any session. Design:
 [docs/designs/probe-sessions.md](docs/designs/probe-sessions.md).
 
 #### Auto-restart and stopping a session
@@ -426,7 +442,40 @@ session and returns to the shell you launched from. `ai exit-session` ends it fr
 from another terminal. A clean exit in the first three seconds of a run ends the session
 without a restart. Set the window with `[session] restart_stop_window_seconds` (default 3,
 0 restarts at once) and turn restarts off with `[session] auto_restart = false`; both are
-read at each exit, so an edit applies at the next one.
+read at each exit, so an edit applies at the next one. A session whose relaunch policy its
+owner set to `never` (`ai sessions policy <slug> never`) is not restarted either, and the
+exit says so. The `never` a probe gets by default only keeps it from boot relaunch.
+
+#### One systemd scope per session (Linux)
+
+On Linux with a running systemd user manager, the wrapper starts each agent in a transient
+scope under a slice of its own session, `ai_cli-<session>.slice`, with the session name
+escaped as `systemd-escape` does (`session-1` becomes `ai_cli-session\x2d1.slice`). It runs
+`systemd-run --user --scope --quiet --collect --slice=<slice> -- <command>`, outermost, so the
+restart, environment and display wrappers still apply inside it.
+
+Claude Code puts the cgroup it runs every Bash tool command in, `claude-code-bash`, next to
+its own cgroup. Without a scope every session started from one service shares that cgroup
+and its memory limit, so one session's heavy command reclaims and swaps the memory of every
+other session's tools. In its own slice each session gets its own `claude-code-bash`. No
+memory limit changes; only where the agent runs.
+
+`systemd-run --scope` executes the command in its own process, so the pid the wrapper
+records and signals is still the agent's. The wrapper uses a scope only when `systemd-run`
+is on `PATH`, `$XDG_RUNTIME_DIR/systemd/private` is a socket (the user manager is running)
+and the session state directory is writable. When `systemd-run` fails before it starts the
+command (the user bus is unreachable, the scope cannot be created), the agent starts again
+at once without a scope, the session prints a warning, and the session stops trying scopes
+until its session shell is replaced. A marker file the command writes as it starts tells
+those two cases apart from the agent's own exit. When the session ends, it stops its
+slice if no process is left in it. If the agent is still exiting, for example after
+`tmux kill-session`, a transient user service started with `systemd-run --user` checks the
+slice every 0.2 s for up to 10 s and stops it once it is empty, so the user manager keeps no
+empty slice. A slice that still has processes, such as one a newer session of the same name
+now uses, is never stopped. macOS, Windows and Linux without a systemd
+user manager start the agent as before. Turn scopes off with
+`[session] per_session_scope = false`; it is read when the session script is written, so an
+edit applies at the session's next launch.
 
 #### Restarting an idle Claude Code session
 
@@ -602,6 +651,72 @@ remain unknown. A mobile-only failure cannot be detected without independent
 observation. Each evaluation appends one JSON line containing the tmux session,
 trigger verdicts and outcome to `<state dir>/restart-session/auto.log`.
 
+Session health sampling is separate from `auto`. With the default
+`mode = "observe"`, each heartbeat interval also starts the same detached evaluator, which
+reads one session's process-tree numbers and logs what a recycle would have been. In
+`observe` it never signals, restarts or injects anything; `mode = "act"` is described below
+the settings block. Set `mode = "off"` to stop sampling. It reads only
+`VmRSS` and `VmSwap` from `/proc/<pid>/status`, CPU ticks from `/proc/<pid>/stat`, the
+session's age, and the time one passive connect to its messaging socket takes. It never
+opens an environment block, a command line or a transcript. The read-only restart check
+that runs beside it does read the session's transcript, so every host on the default now
+runs one evaluator per session each `auto_interval_seconds`.
+
+```toml
+[restart_session.health]
+mode = "observe"                 # "off", "observe" (log only) or "act" (recycle a gated session)
+never_sessions = []              # tmux session names never proposed
+sample_window_seconds = 60       # Shortest span a CPU rate is measured over
+assert_samples = 3               # Consecutive samples before RSS, swap or latency asserts
+clear_ratio = 0.8                # An asserted trigger clears at this fraction of its limit
+age_hours = 48                   # Age counts only together with sustained wasted CPU
+idle_cpu_window_seconds = 1800   # How long CPU must stay above baseline with no transcript growth
+idle_baseline_samples = 6        # Settled samples whose median is the session's own baseline
+idle_margin_pct = 5.0            # CPU points above that baseline that count as wasted
+rss_gib = 3.0                    # Tree RSS; 0 disables the trigger
+swap_gib = 0.5                   # Tree swap; 0 disables the trigger
+connect_latency_ms = 2000        # Messaging-socket connect time; 0 disables the trigger
+pressure_skip_avg10 = 10.0       # Host memory pressure (some avg10) at which the full check is skipped; 0 disables
+canary_sessions = []             # In act mode only these tmux sessions may be recycled; empty means every eligible session
+health_cooldown_seconds = 21600  # Per-session cooldown after any restart before a health recycle
+no_benefit_window_seconds = 7200 # A trigger that asserts again this soon after a health recycle blocks another
+max_concurrent = 1               # Host-wide health recycles in flight
+min_gap_seconds = 900            # Host-wide spacing between two health recycles
+max_per_hour = 2                 # Host-wide health recycles per hour
+ledger_retention_days = 14       # Days a per-transcript scan ledger is kept after its last write; a positive integer
+```
+
+With `mode = "act"` a session whose metric proposes a recycle and whose guarded check refuses
+nothing (not a chief, lander or merge coordinator named in `never_sessions`; idle; no background
+work; context gates pass) enters the same guarded restart path as `-X`, detached and automatic,
+under the session lock. Before it, the evaluator checks the canary list, the health cooldown, the
+no-benefit record, and the host-wide pacing ledger `<state dir>/restart-session/health-host.json`;
+and just before the signal it reads host memory pressure again and refuses at or above
+`pressure_skip_avg10`. A session the operator exited by hand is never relaunched. A refused
+recycle spends no pacing budget. Each attempt appends one `health.log` line with `session`, `at`,
+`action` (`recycle` or `skip`) and `reason`. Start with `canary_sessions` naming one idle
+non-chief session, then empty it to widen.
+
+Each evaluation writes the running streaks to `<state dir>/restart-session/<tmux session>.health.json`
+and appends one JSON line to `<state dir>/restart-session/health.log`: the metrics, each
+trigger's verdict, `would_recycle`, and the reasons the guarded check would refuse that
+session now. An unreadable metric is reported as unknown and never asserts a trigger; in
+`act` mode it vetoes only a recycle proposed by a trigger that reads it, so an unknown
+`cpu_baseline` blocks `wasted_cpu` and `age` but not `rss`, `swap` or `responsiveness`. An
+invalid `[restart_session.health]` table turns sampling off.
+
+Wasted CPU is CPU above the session's own settled baseline, not an absolute floor: the
+baseline is the median of its last `idle_baseline_samples` samples taken while its transcript
+did not grow (only the file's size is read), and a sample more than `idle_margin_pct` points
+above it never enters the baseline. CPU stays above that line for `idle_cpu_window_seconds`
+with no transcript growth before the session counts as wasting CPU; until a full baseline
+exists the session is unknown, never idle. The full guarded check runs only for a session a
+metric proposes to recycle, plus one other session per interval chosen round robin: that
+line carries `"sample": true`, is measurement only and is never acted on. The host memory
+pressure is read first on every evaluation; at or above `pressure_skip_avg10` the full check is
+skipped for every session, the cheap `/proc` metrics still run, and the line carries
+`"evaluated": false` with the refusal `host-pressure`. An unreadable pressure never skips.
+
 Automatic restarts use the same pre-step, idle/background/context gates, shared
 lock, conversation pin and cooldown as `-X`. Failed replacement verification
 suppresses automatic retries until passive verification succeeds or the operator
@@ -746,6 +861,7 @@ ai c 3              # an index slot, exactly as before
 | Flag | Effect for this launch |
 |---|---|
 | `-N/--name NAME` | Use this first name. It is never passed to the engine. |
+| `-a/--allow-name` | With `-N`: add the name to the database without asking, keeping a dictionary word in `keep_names`. |
 | `-w/--with-name` | With a label, keep a first name after it. |
 | `-u/--no-name` | With a label, drop the first name: `myrepo-box-review`. |
 | `-S/--session-names` | Use a first name, whatever the config says. |
@@ -761,12 +877,22 @@ or rejected for one repository, host or session only. The picker hands out only 
 names that no verdict rejects for the launch, and refuses when the status data cannot be
 read. A name you choose needs no approval, but a rejected one needs a session approval,
 and a scoped rejection always refuses it. If it is not in the database yet, `ai` asks
-`cleo is not in the name database. Add it? [y/n]`. Answering `n`, or choosing a name
-that is refused, leads to `Name to use instead, or "auto" to pick one:`, which takes
-another name (added without a second question) or `auto`. A value outside the limits
-is refused with the limits printed, and the question repeats until a valid answer,
-end of input or Ctrl-C (exit 130, nothing created). Without a terminal there is no
-one to ask, so a refused or unknown name exits 2; `ai add-name NAME` adds one first.
+`cleo is not in the name database. Add it? [y/n, or type another name]`. The generated
+list leaves out every lower-case word in a pinned spell-checker dictionary, so a real
+first name that is also a word (dale, dirk) is left out too; choosing one asks
+`dale is also an English word. Use it as a name anyway? [y/n, or type another name]`,
+and `y` adds it to the name database and to `keep_names` in the published naming
+policy in the same registry commit as the reservation, so it is a name for every host
+from then on, and a later `ai sync-names` keeps it. At either question, typing another
+name checks that name instead. Answering `n`, or choosing a name that is refused, leads
+to `Name to use instead, or "auto" to pick one:`, which takes another name (added
+without a second question) or `auto`. A value outside the limits is refused with the
+limits printed, and the question repeats until a valid answer, end of input or Ctrl-C
+(exit 130, nothing created). Without a terminal there is no one to ask, so a refused or
+unknown name exits 2: `ai c -N NAME --allow-name` answers yes to either question
+without asking, and `ai add-name NAME` (with `--allow-word` for a dictionary word) adds
+one first. A name held by another session, one edit from a held name, a repo or host
+alias, or outside the limits is refused whatever the flags.
 
 Settings live in `[session_names]` in `config.toml`. A new config file ships every
 key there commented out, so the shared registry's `[hosts.<host id>]` and
@@ -779,10 +905,12 @@ them on one machine:
 # name_with_label = "keep"  # or "drop"; AI_CLI_SESSION_NAME_WITH_LABEL overrides it
 # min_name_length = 3       # used only where no shared name registry exists
 # max_name_length = 4       # used only where no shared name registry exists
-# registry_fetch_timeout_seconds = 60  # one fetch of a shared registry
 # registry_push_timeout_seconds = 60   # one push to a shared registry
 # registry_clone_timeout_seconds = 60  # a host's first clone of a Dolt registry (300 on Windows)
 ```
+
+A fetch of a shared registry runs under the `[retry.registry_fetch]` policy instead
+(see [Retries](#retries)).
 
 An older release seeded these four keys active. The first `ai` command after an
 upgrade comments out each one that still holds its seeded value, says so on stderr,
@@ -888,6 +1016,21 @@ invented alias. Sessions named before the host alias joined the name
 (`myrepo-3`) still resolve by slot until they are moved with
 `ai migrate-session myrepo-3 myrepo-box-3`; nothing new is created in that form.
 
+A machine whose host id changed keeps its older name-registry rows under the old
+id, and their titles under its old alias. List the old ids in any of those files
+so the machine still owns them:
+
+```toml
+[former_host_ids]
+my-host = ["my-host-old"]
+```
+
+Every id in one entry is the same machine, whichever is current. `ai c NAME` then
+reattaches a session recorded under `my-host-old` by its recorded title, and every
+other check of whether a session is this machine's (exit, relaunch at boot,
+reconcile, audit) reads the same table. A malformed entry is refused at launch,
+naming the file.
+
 Choosing between the two verbs: `ai migrate-session OLD NEW` renames a session
 already registered in an `ai` slot (worktree, branch, transcript, tasks, memory,
 resume state, and its agent worktrees and `wt/OLD/*` branches in every repo
@@ -923,7 +1066,9 @@ command, and exits 1. `-P/--allow-partial-migration` starts it anyway and writes
 parts left into the launch log ([details](docs/tools/cc-session-adoption.md#migrating-a-session-that-already-has-a-slot-ai-migrate-session)).
 
 A session that is finished for good has its home slot retired by its owner with
-`ai retire-session NAME`; no automatic reap removes a session home. The command
+`ai retire-session NAME`; no automatic reap removes a session home. The worktree is the
+one NAME's run-state record names, so an exited `ai c -t` probe is retired the same way,
+else `.worktrees/NAME`. The command
 refuses while the session runs (a Claude Code process, its tmux session, or a
 heartbeat fresher than the reaper's `stale_after_seconds`), while the checkout
 has uncommitted or untracked work, or while its checked-out commit is in neither
@@ -964,29 +1109,42 @@ first `git push` stop and ask, which is the safe direction. If the branch exists
 nowhere at all, or the repository has no `origin` remote, worktree creation fails
 loudly instead of guessing.
 
-`direnv` approvals are per-path, so a brand new worktree's `.envrc` is unapproved
-even when the repository root's identical copy is approved. When `direnv` is
-installed, `ai` therefore approves the worktree itself — after creating it and
-before starting the agent — and prints the path it approved.
+`direnv` approves an `.envrc` by its path and its content, so a brand new
+worktree's `.envrc` is unapproved even when the repository root's identical copy is
+approved, and an approved one is blocked again as soon as a sync or a merge changes
+it. When `direnv` is installed, `ai` therefore approves the worktree's `.envrc`
+before every agent start: in the launcher once the worktree has been created or
+reused and synchronized, and in the session script before the first agent start and
+before every restart. Each outcome is written to the launch log, and an approval it
+made is also printed.
 
-The scope is exactly the worktrees `ai` creates under `.worktrees/`, only their
-own `.envrc`, and only when that file is **byte-identical to the repository
-root's**. The repository root, an `.envrc` inherited from a parent directory, and
-worktrees registered anywhere else are never approved automatically: `ai` vouches
-for a directory because it created it, which is not something it can claim about a
-directory it merely launched in. It does not vouch for the file's *contents* at
-all — git writes whatever the checked-out branch carries — so an `.envrc` that
-differs from the root's keeps `direnv`'s normal prompt, including one a branch
-legitimately edits and one the session itself rewrote. Automatic approval
-therefore only ever spares you re-approving content you already have at the
-repository root.
+The scope is exactly the worktrees `ai` creates under `.worktrees/` (and probe
+worktrees), only their own `.envrc`, and only when that file is **byte-identical to
+the repository root's working copy or to the `.envrc` on the upstream default branch
+(`origin/HEAD`)**. The repository root, an `.envrc` inherited from a parent
+directory, and worktrees registered anywhere else are never approved automatically:
+`ai` vouches for a directory because it created it, which is not something it can
+claim about a directory it merely launched in. It does not vouch for content that
+exists only in the worktree, such as an edit the session itself made.
 
-Note that this requires the root's `.envrc` to *exist and match*, not to be
-approved. Requiring an approved root would make the feature do nothing on a host
-where nothing is approved yet, which is exactly the host that needs it. A
-worktree `direnv` has already approved is left alone, and a host with no `direnv`
-skips the step silently. Set `AI_CLI_SKIP_DIRENV=1` to turn automatic approval
-off.
+Both witnesses are files and refs on this machine, so a session that sets out to
+forge one can: it can write the repository root's `.envrc`, or point
+`origin/HEAD`'s branch at a commit of its choosing in the `.git` every worktree
+shares. The check stops a session or a branch editing its own `.envrc`, not that
+deliberate forgery; asking the remote on every agent start would close it at the
+cost of a network call that fails offline, so it is left documented.
+
+When `ai` is responsible for the worktree's `.envrc` and cannot approve it, because
+its content matches neither copy or `direnv allow` fails, no agent starts without
+its environment. The launch stops with an error naming the file and the command to
+run after reviewing it (`direnv allow <worktree>`), and a running session stops the
+way any other stop ends it, instead of restarting its agent. A check that cannot run
+at all (a missing or crashed `ai`) stops a restart the same way, naming its exit status. Note that this requires
+a matching copy to *exist*, not to be approved: requiring an approved root would make
+the feature do nothing on a host where nothing is approved yet. A worktree `direnv`
+has already approved is left alone, and a host with no `direnv`, or a worktree with
+no `.envrc`, starts as before. Set `AI_CLI_SKIP_DIRENV=1`, `[direnv] enabled = false`,
+or launch with `-D/--no-direnv` to turn approval, and the refusal, off.
 Targeted session launches (`ai c <name>`, `ai g <name>`, `ai p <name>`, and `ai cx <name>`) do not pause for
 unrelated project-registry discovery prompts.
 
@@ -1183,8 +1341,12 @@ ai sessions list --json
 ```
 
 For a source installation, replace the first command with
-`uv tool install --force .` from the updated package checkout. `ai update` is
-not required for this recovery. A package reinstall alone refreshes validated
+`uv pip install --python <tool python> .` from the updated package checkout,
+where `<tool python>` is the interpreter of the `ai` tool environment
+(`Scripts/python.exe` on Windows, `bin/python` elsewhere). It installs into the
+existing environment. On Windows, `uv tool install --force` deletes the
+environment's packages first and then fails while any `ai` process is running,
+leaving `ai` unable to start. `ai update` is not required for this recovery. A package reinstall alone refreshes validated
 sessions on their next existing heartbeat or acquisition call; the explicit
 enrolment commands also cover sessions without either call.
 
@@ -1254,7 +1416,7 @@ On pull, transcript `cwd` and `originalCwd` fields are rewritten to the receivin
 ai audit-sessions                    # Find titled sessions that cannot resume
 ai audit-sessions -a/--adopt         # Adopt every safe session
 ai adopt-session <name>              # Adopt one session into this repository
-ai retire-session <name>             # Retire a dead session's home slot
+ai retire-session <name>             # Retire a dead session's worktree (home slot or probe)
 ai migrate-transcript <destination>  # Move a transcript between project roots
 ```
 
@@ -1382,8 +1544,12 @@ goes stale while a change is being tested.
 When a reinstall is needed, the launch runs it quietly and prints one line:
 
 ```
-ai-cli-utils 0.8.0.post20260814190112 installed (cache-bypassing reinstall)
+ai-cli-utils 0.8.0.post20260814190112 installed (cache-bypassing reinstall) in 41.3s: pull 2.1s, install 37.9s, post-install 1.3s
 ```
+
+The times name the slow step: the pull from origin, the `uv` install, or the work after
+it (refreshing live session scripts, deploying bundled config files). Only this
+package is reinstalled (`--reinstall-package`); its dependencies are left as they are.
 
 The version carries a `.post<timestamp>` suffix so uv cannot serve a cached build
 of an already-seen version; the file on disk is restored to its base version
@@ -1391,13 +1557,18 @@ immediately afterwards. Failures are never quiet — the captured `git`/`uv`
 transcript is printed in full on stderr, and the stamp is cleared so the next
 launch retries rather than remembering a failed install as done.
 
-Two escape hatches:
+Three escape hatches:
 
-- `AI_CLI_UPDATE_VERBOSE=1` — show the whole transcript at launch instead of the
+- `AI_CLI_SKIP_AUTO_UPDATE=1`: skip launch-time auto-update checks, client
+  checkout syncing, and background `uv tool upgrade` (useful for isolated
+  canaries, review checkouts, and tests).
+- `AI_CLI_UPDATE_VERBOSE=1`: show the whole transcript at launch instead of the
   one-line summary.
-- `ai update --force` — reinstall on demand, bypassing uv's cache and
-  reinstalling dependencies. It never consults the fingerprint, so it is the way
-  to force a refresh when the installed build is suspect.
+- `ai update --force`: reinstall on demand with uv's `--reinstall`, bypassing its
+  cache and reinstalling every dependency too, which repairs a damaged one. It
+  never consults the fingerprint, so it is the way to force a refresh when the
+  installed build is suspect. Only the launch's own automatic update narrows the
+  reinstall to this package.
 
 ### Launch extensions
 
@@ -1454,8 +1625,15 @@ Each phase is the line's operation (see
   operation, level and text (see [Output configuration](#output-configuration)). A log
   directory that cannot be written is skipped; the launch carries on. Once the session
   is running, the lines its session script prints join the same launch's log, and
-  its warnings and errors, such as a failed direnv load, also reach telemetry. A reload
-  row is stored only once it has escalated.
+  its warnings and errors, such as a failed direnv load, also reach telemetry. That
+  includes every restart: its `.envrc` approval, resume lookup and restart lines are
+  logged with the time each was printed, as the launcher's own are. A reload row is
+  stored only once it has escalated.
+- When an agent exits during its first 15 seconds, the launch log records its exit
+  status and up to 12 recent terminal lines. This applies to managed and one-shot
+  tmux panes and bare sessions with a launcher-owned PTY. On a remote launch, SSH
+  and mosh also report the saved startup diagnostic when the connection ends.
+  New launch logs are created with owner-only permissions on POSIX systems.
 - `--dry-run` prints its plan of resolved values on stdout instead of launching.
 - Every line starts at column 0 of its own row and the process exits on a fresh row,
   even after `ai c -R` reattaches: on a terminal each line ends in CR LF, text from a
@@ -1591,6 +1769,119 @@ To add another machine, give it a short alias and select it for one launch with
 `[remote] default`. Existing flat `[remote]` configurations remain supported as
 one implicit default machine.
 
+### Retries
+
+A launch waits on things it does not control, such as a remote host or the optional
+wake sidecar's unit manager. Each such wait, one `[retry.<site>]` table below, runs under
+one retry policy from the `[retry]` table of `config.toml`, read on every call, so an
+edit applies to the next launch without restarting anything. Attempt *n* may take
+`min(timeout_seconds * growth^(n-1), max_timeout_seconds)` seconds; after a failed
+attempt the launch waits `min(delay_seconds * growth^(n-1), max_delay_seconds)`, less a
+random share of up to `jitter` of it. The whole wait, delays included, ends within
+`max_total_seconds`, which cuts each retry's timeout to what remains of it, so a hung
+optional step costs a launch no more than that total. The first attempt always gets its
+full timeout, so a total shorter than `timeout_seconds` stretches to it. A total too
+short for every attempt it allows, or one a single timeout fills, is reported when read,
+naming the site and the keys. The shipped sidecar policy holds a launch at most 12 s for
+the ensure and 12 s for the show lookup, 24 s together. Only a timeout or a lost connection
+is retried. A
+definite answer, such as a credential the registry's remote refuses, is reported once
+with its cause. When every attempt fails the launch says how many it made and why the
+last one failed, and continues where the step was optional.
+
+```toml
+[retry]                       # the default for every site
+attempts = 3
+timeout_seconds = 10
+growth = 2.0
+max_timeout_seconds = 60
+delay_seconds = 1
+max_delay_seconds = 10
+jitter = 0.5
+max_total_seconds = 300
+
+[retry.wake_sidecar]          # the wake-sidecar ensure and show lookup before a local launch
+attempts = 2
+timeout_seconds = 4
+growth = 1.5
+max_timeout_seconds = 6
+max_total_seconds = 12
+
+[retry.dolt_server]           # the optional Dolt supervisor's ensure, asked once
+attempts = 1
+timeout_seconds = 120
+max_timeout_seconds = 120
+
+[retry.remote_allocation]     # asking a remote host which session `-R` attaches to
+attempts = 2
+timeout_seconds = 60
+max_timeout_seconds = 120
+
+[retry.client_fetch]          # fetching this machine's own checkout before `-R`
+timeout_seconds = 20
+max_timeout_seconds = 60
+
+[retry.registry_fetch]        # every fetch of a shared name registry
+attempts = 2
+timeout_seconds = 60
+max_timeout_seconds = 120
+```
+
+A key your file leaves out takes the shipped value
+([src/ai_cli/data/retry.toml](src/ai_cli/data/retry.toml)). The template
+([docs/reference/config.toml](docs/reference/config.toml)) leaves `[retry]` out, so a new
+config file never pins today's default; this section is where the policy is documented. Your own `[retry]` values
+apply to every site, ahead of the shipped per-site tables; a `[retry.<site>]` table of
+yours overrides one site. An invalid value is reported, naming the key, and the shipped
+value is used.
+
+A credential helper can mark its own failure as worth retrying. A helper's exit status
+does not survive git's credential-helper protocol, and when a helper cannot answer, git
+prints the same "could not read Username" whether the login was refused or the helper
+merely could not reach its identity service. So a helper that failed for a passing reason
+prints one stderr line of this form, and a registry or client fetch then retries:
+
+```
+<helper-name>: transient: <cause>
+```
+
+`<helper-name>` is letters, digits, `_`, `.` or `-`. The line outranks git's follow-on "could
+not read Username" or "could not read Password", but never a refusal from the remote
+itself: "Authentication failed", an HTTP 401 or 403, or a rejected ssh key stops at once. A
+helper failure without the line is reported once as an authentication refusal.
+
+Some waits stay outside the policy, each for its own reason:
+
+- The launch-time `ai update --force --package-only` child has no timeout. It rewrites
+  the launcher's own environment, and uv is not atomic about it, so a timeout could leave
+  `ai` unable to start; a retry would repeat a whole pull and install. The launch shows a
+  "still checking" heartbeat, and the summary line times each step.
+- A launch waiting for a peer's update polls that peer's lock for up to 90 seconds. It is a
+  wait on another process, not a call that can be asked again.
+- A failed auto-update is retried on a later launch, 15 minutes after the first failure and
+  doubling to 6 hours. That schedule spans launches and is kept on disk, so each launch
+  reads the same wait.
+- Launch extensions carry their own `timeout` and `on_error` in `[extensions.run.<name>]`,
+  because they run commands of yours that may not be safe to repeat.
+- A push to a shared name registry and a host's first Dolt clone keep their single budgets,
+  `[session_names] registry_push_timeout_seconds` and `registry_clone_timeout_seconds`. A
+  timed-out push may have landed, and the publish loop already re-fetches and retries a
+  lost race; a timed-out clone leaves a partial database behind.
+- `ai names`' check that a remote Dolt ref exists makes one call on the first
+  `[retry.registry_fetch]` timeout. Its failure already has a defined outcome.
+- The `AI_HOST` refresh asks a login shell and then tmux, each under
+  `[relaunch] host_refresh_timeout_seconds`. When one probe times out the next answers, so
+  retrying the first would only delay the answer.
+- The session watcher's tmux window is created in one call, because a second call would
+  open a second watcher.
+- A boot relaunch waits up to `[session_relaunch] network_wait_seconds` for the session's
+  directory and the network probe to come up. It polls the host's own readiness until a
+  deadline rather than calling something that could answer differently when asked again;
+  when the deadline passes, the reason (no directory, or no network) is recorded as why
+  that session was not relaunched.
+- The relaunch hold, final-exit persistence and the ssh reconnect loop have their own
+  configured bounds in `[relaunch]`, `[session_relaunch.exit_persistence]` and `[remote]`.
+
 ### Output configuration
 
 An `[output]` table in `config.toml` controls every element of every line an `ai`
@@ -1700,7 +1991,8 @@ min_level = "warning"
   %S %U %w %W %x %X %y %Y %z %Z %%`). `timezone` is `UTC`, `local` or an IANA zone
   name such as `Europe/Berlin`. The default is `America/New_York`; set
   `timezone = "local"` for the host's own zone. `%Z` shows the zone's abbreviation, so
-  a line always says which zone its time is in. For a shorter line, set
+  a line always says which zone its time is in. The session script's own plain lines,
+  printed when the renderer cannot run, use the same format and zone. For a shorter line, set
   `format = "%H:%M:%S"` together with `pattern = '^\d{2}:\d{2}:\d{2}$'`, or turn the
   element off with `enabled = false`. A `format` that renders empty or fails the
   `pattern`, or a `timezone` that names no known zone, is refused when the table is read.
@@ -1746,7 +2038,7 @@ iTerm2 visual identity settings live in `~/.config/ai-cli-utils/iterm2.toml` (cr
 [iterm2.base_profiles]
 # Base Dynamic Profile each session type inherits from
 cc         = "ClaudeCode"
-gemini     = "GeminiCLI"
+agy        = "Antigravity"
 shell      = "ShellUtility"
 
 [iterm2.project_colors]
@@ -1767,9 +2059,9 @@ The color palette (16 entries, configurable) is defined in `[iterm2.palette]`. E
   does not make an already-published version uninstallable. Development and CI run on 3.14 alone —
   that is a separate decision about this repository, not a restriction on installing the package —
   and the shipped source is byte-compiled on 3.11 in CI so the wider claim stays falsifiable.
-- [tmux](https://github.com/tmux/tmux) (optional but the default — auto-installed on first launch where a package manager can do it unattended, and a tmux that is installed but cannot load a shared library is repaired by pointing the dynamic loader at the library where it actually is, re-derived on every launch so a wiped system directory heals itself. A launch that still cannot use tmux continues in bare mode, naming the library it could not find. Set `AI_CLI_LIBRARY_PATH` to add a library directory the search does not know about. On Windows there is no native tmux, so bare mode is the right answer: `[session] use_tmux = false`, unless psmux is installed, which answers to `tmux`. Where more than one build answers to `tmux`, `[tmux] binary` names the one every call runs. Native Windows also has no pty API, so there the harness cannot drive compaction (the engine's own auto-compact still runs); a launch says so only under `-v`, and `ai doctor` reports it as its `compact` row)
+- [tmux](https://github.com/tmux/tmux) (optional but the default — auto-installed on first launch where a package manager can do it unattended, and a tmux that is installed but cannot load a shared library is repaired by pointing the dynamic loader at the library where it actually is, re-derived on every launch so a wiped system directory heals itself. A launch that still cannot use tmux continues in bare mode, naming the library it could not find. Set `AI_CLI_LIBRARY_PATH` to add a library directory the search does not know about. On Windows, psmux is a native tmux-compatible multiplexer that answers to `tmux`, and is used when installed; nothing installs one unattended there, so a Windows host without psmux (or a WSL/MSYS2 tmux) runs in bare mode: `[session] use_tmux = false`. Where more than one build answers to `tmux`, `[tmux] binary` names the one every call runs. Native Windows also has no pty API, so there the harness cannot drive compaction (the engine's own auto-compact still runs); a launch says so only under `-v`, and `ai doctor` reports it as its `compact` row)
 - `zsh` **or** `bash` — the tmux session pane runs the generated session script under zsh when it is installed, and falls back to bash otherwise
-- [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Gemini CLI](https://github.com/google-gemini/gemini-cli), [pi](https://github.com/badlogic/pi-mono), and/or [Codex](https://developers.openai.com/codex/cli/)
+- [Claude Code](https://docs.anthropic.com/en/docs/claude-code), Antigravity (`agy`), [pi](https://github.com/badlogic/pi-mono), and/or [Codex](https://developers.openai.com/codex/cli/)
 - [direnv](https://direnv.net/) (optional — when installed, sessions start under `direnv exec` so the project `.envrc` is loaded; sessions start normally without it)
 - [mosh](https://mosh.org/) (optional, for remote sessions — falls back to SSH; Linux/macOS only)
 - [autossh](https://www.harding.motd.ca/autossh/) (optional, for `ai tunnel` — `brew install autossh` / `apt install autossh`; Linux/macOS only)

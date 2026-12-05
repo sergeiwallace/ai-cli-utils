@@ -1665,14 +1665,41 @@ def test_given_shell_held_descriptor_when_python_lock_helper_exits_then_lease_re
         pass
 
 
-@pytest.fixture(params=("bash", "zsh"))
+BASH32_ENV_VAR = "AI_CLI_TEST_BASH32"
+
+
+def _bash32_shell() -> str:
+    """The bash 3.2 binary named by ``AI_CLI_TEST_BASH32``, or skip.
+
+    macOS ships bash 3.2 as ``/bin/bash``, and bash 3.2 drops a SIGINT that
+    arrives during a foreground command where bash 5 and zsh handle it. Linux CI
+    builds bash 3.2 and points this variable at it so that regression is caught
+    off macOS too.
+    """
+    shell = os.environ.get(BASH32_ENV_VAR, "")
+    if not shell:
+        pytest.skip(f"{BASH32_ENV_VAR} is unset; set it to a bash 3.2 binary to run the bash 3.2 lane")
+    if not (Path(shell).is_file() and os.access(shell, os.X_OK)):
+        pytest.skip(f"{BASH32_ENV_VAR}={shell} is not an executable file")
+    result = subprocess.run(
+        [shell, "--version"], capture_output=True, text=True, check=False, timeout=_PROCESS_WAIT_SECONDS
+    )
+    first_line = result.stdout.splitlines()[0] if result.stdout else ""
+    if result.returncode != 0 or "version 3.2." not in first_line:
+        pytest.skip(f"{BASH32_ENV_VAR}={shell} does not report bash 3.2: {first_line or result.stderr.strip()}")
+    return shell
+
+
+@pytest.fixture(params=("bash", "zsh", "bash3.2"))
 def supported_session_shell(request: pytest.FixtureRequest) -> str:
     """Run each signal regression under every supported installed shell."""
+    if os.name == "nt" or not hasattr(signal, "SIGWINCH"):
+        pytest.skip("generated tmux session signals require a POSIX shell")
+    if request.param == "bash3.2":
+        return _bash32_shell()
     shell = shutil.which(request.param)
     if shell is None:
         pytest.skip(f"{request.param} is not installed")
-    if os.name == "nt" or not hasattr(signal, "SIGWINCH"):
-        pytest.skip("generated tmux session signals require a POSIX shell")
     return shell
 
 
@@ -2248,6 +2275,7 @@ def _run_supervisor_on_a_terminal_owned_elsewhere(
         os.close(master_fd)
 
 
+@pytest.mark.real_pty
 def test_given_noncontrolling_terminal_when_promotion_fails_then_supervisor_exits_and_child_dies(
     tmp_path: Path, supported_session_shell: str
 ):
@@ -2304,6 +2332,7 @@ def test_given_noncontrolling_terminal_when_promotion_fails_then_supervisor_exit
 _SLOW_PROMOTION_ATTEMPT_SECONDS = 2
 
 
+@pytest.mark.real_pty
 def test_given_slow_promotion_attempts_when_promotion_keeps_failing_then_the_supervisor_gives_up_on_time(
     tmp_path: Path, supported_session_shell: str
 ):
@@ -2410,6 +2439,7 @@ def _assert_interrupt_tore_down_the_session(tmp_path: Path, process: subprocess.
     assert process.returncode == 0, f"stdout={stdout!r} stderr={stderr!r}"
 
 
+@pytest.mark.real_pty
 def test_given_a_child_still_starting_when_ctrl_c_reaches_the_supervisor_then_it_tears_down_its_tmux_session(
     tmp_path: Path, supported_session_shell: str
 ):
@@ -2443,6 +2473,7 @@ def test_given_a_child_still_starting_when_ctrl_c_reaches_the_supervisor_then_it
                 reap_tree(process)
 
 
+@pytest.mark.real_pty
 def test_given_ctrl_c_after_the_child_reports_but_before_promotion_starts_when_supervised_then_it_is_an_interrupt(
     tmp_path: Path, supported_session_shell: str
 ):
@@ -2454,6 +2485,9 @@ def test_given_ctrl_c_after_the_child_reports_but_before_promotion_starts_when_s
     already held the press, the loop retried for its whole budget, and the supervisor
     reported a promotion failure, or outlived the test's wait as one CI run measured. The
     gap is held open here until the press is in, so the order is fixed rather than raced.
+    The hold sleeps in the background and collects the sleep with `wait`: bash 3.2 can drop
+    a SIGINT that lands while it waits on a foreground command (see the test below), and a
+    press this hold dropped would fail the test for its own harness, not the supervisor.
     """
     pressed = tmp_path / "pressed"
     with _terminal_owned_elsewhere() as slave_name:
@@ -2462,13 +2496,59 @@ def test_given_ctrl_c_after_the_child_reports_but_before_promotion_starts_when_s
             tmp_path,
             supported_session_shell,
             promotion_budget_seconds=10,
-            after_child_spawn=f"        while [ ! -e {shlex.quote(str(pressed))} ]; do sleep 0.01; done",
+            after_child_spawn=f"        while [ ! -e {shlex.quote(str(pressed))} ]; do sleep 0.01 & wait $!; done",
         )
         try:
             _wait_for_child_report(tmp_path, process)
             os.kill(process.pid, signal.SIGINT)
             pressed.touch()
             _assert_interrupt_tore_down_the_session(tmp_path, process)
+        finally:
+            if process.poll() is None:
+                reap_tree(process)
+
+
+@pytest.mark.real_pty
+def test_given_ctrl_c_while_a_promotion_attempt_runs_when_the_attempt_ends_by_another_signal_then_it_is_an_interrupt(
+    tmp_path: Path, supported_session_shell: str
+):
+    """A Ctrl+C that lands while the supervisor waits on one promotion attempt still counts.
+
+    bash 3.2 (macOS /bin/bash) without job control does not run a SIGINT trap when the
+    signal arrives while it waits on a foreground command. It notes the signal and decides
+    once the command ends: a normal exit or a death by SIGINT runs the trap, a death by any
+    other signal drops the press, and so does a press that lands after the command was
+    reaped but before the wait returns. The promotion loop waited on each attempt and each
+    10 ms sleep in the foreground, so a dropped press left it retrying for its whole budget
+    and then reporting a promotion failure, the intermittent macOS CI failure of the test
+    above. Here the press is sent by the attempt itself, which then ends by SIGTERM, so on
+    bash 3.2 the drop is certain rather than raced. bash 5 and zsh count it either way.
+    """
+    real_python = shlex.quote(sys.executable)
+    pressed = tmp_path / "pressed"
+    press_during_attempt = (
+        "#!/bin/sh\n"
+        f'case "$*" in *"os.tcsetpgrp(0, pgid)"*)\n'
+        f"  if [ ! -e {shlex.quote(str(pressed))} ]; then\n"
+        f"    : > {shlex.quote(str(pressed))}\n"
+        '    kill -INT "$PPID"\n'
+        "    sleep 0.2\n"
+        "    kill -TERM $$\n"
+        "  fi ;;\n"
+        "esac\n"
+        f'exec {real_python} "$@"\n'
+    )
+    with _terminal_owned_elsewhere() as slave_name:
+        process = _start_supervisor_on(
+            slave_name,
+            tmp_path,
+            supported_session_shell,
+            promotion_budget_seconds=10,
+            extra_commands={"python3": press_during_attempt},
+        )
+        try:
+            _assert_interrupt_tore_down_the_session(tmp_path, process)
+            assert pressed.exists(), "no promotion attempt ran, so the press was never sent"
         finally:
             if process.poll() is None:
                 reap_tree(process)
@@ -2518,6 +2598,7 @@ def _surviving_members(record: list[dict[str, float]]) -> list[str]:
     return survivors
 
 
+@pytest.mark.real_pty
 def test_given_a_supervisor_test_that_fails_when_its_teardown_runs_then_no_process_from_its_groups_survives(
     tmp_path: Path, supported_session_shell: str
 ):
@@ -2859,15 +2940,32 @@ def test_given_child_receives_ctrl_c_during_preflight_when_single_press_then_wra
         lambda: any(escape_dir.glob("session-int-escape-*")) or process.poll() is not None,
     )
     assert process.poll() is None, "a single Ctrl+C during preflight killed the child wrapper (AI-CLI-s5cs)"
+    assert process.stderr is not None
+    stderr_fd = process.stderr.fileno()
+    early_stderr = bytearray()
+
+    def _hint_rendered_or_exited() -> bool:
+        with contextlib.suppress(BlockingIOError):
+            early_stderr.extend(os.read(stderr_fd, 65536))
+        return b"Ctrl+C again within" in early_stderr or process.poll() is not None
+
+    os.set_blocking(stderr_fd, False)
+    _wait_for_condition(
+        "the first Ctrl+C's double-press hint on stderr, which a second Ctrl+C sent sooner kills unrendered",
+        _hint_rendered_or_exited,
+    )
+    os.set_blocking(stderr_fd, True)
+    assert b"Ctrl+C again within" in early_stderr, f"no double-press hint after one Ctrl+C: {bytes(early_stderr)!r}"
 
     # The window has served its purpose; let the child leave it so the second press can
     # take the deliberate-exit path rather than racing a still-blocked child.
     (tmp_path / "child-ready.release").write_text("go\n", encoding="utf-8")
     os.killpg(process.pid, signal.SIGINT)
-    stdout, stderr = _communicate_supervisor(process)
+    stdout, late_stderr = _communicate_supervisor(process)
+    stderr = early_stderr.decode("utf-8") + late_stderr
 
     assert process.returncode == 0, f"supervisor did not exit cleanly: {stdout!r} {stderr!r}"
-    assert "Ctrl+C again within" in stderr
+    assert "Auto-restart stopped" in stderr
 
 
 def _child_launch_loop_anchor(script: str) -> str:
@@ -3075,6 +3173,7 @@ fi
     _finish_supervisor(process)
 
 
+@pytest.mark.real_pty
 def test_given_delayed_child_process_group_when_supervisor_promotes_then_it_waits_for_readiness(
     tmp_path: Path, supported_session_shell: str
 ):
@@ -3097,6 +3196,7 @@ def test_given_delayed_child_process_group_when_supervisor_promotes_then_it_wait
     _finish_supervisor(process)
 
 
+@pytest.mark.real_pty
 def test_given_reload_exit_when_supervisor_starts_second_child_then_it_is_promoted(
     tmp_path: Path, supported_session_shell: str
 ):
@@ -3128,6 +3228,7 @@ fi
     _finish_supervisor(process)
 
 
+@pytest.mark.real_pty
 def test_given_a_child_that_exits_77_at_once_when_supervised_on_a_pty_then_the_supervisor_ends_without_a_respawn(
     tmp_path: Path, supported_session_shell: str
 ):
@@ -3164,6 +3265,7 @@ fi
     assert count == "1", f"the supervisor started {count} children for one clean exit"
 
 
+@pytest.mark.real_pty
 def test_given_a_child_that_exits_without_a_reload_reason_when_supervised_then_no_missing_file_error_is_printed(
     tmp_path: Path, supported_session_shell: str
 ):
@@ -3247,6 +3349,8 @@ _supervisor_int_count=0
 printf 'harness %s\\n' "$$" >> {shlex.quote(str(trace))}
 _child_pid=$$
 _supervisor_child_ready_path={shlex.quote(str(ready))}
+exec 9<&0
+{_supervisor_function(script, "_supervisor_run_promotion_step")}
 {promote}
 _supervisor_promote_child
 printf '%s\\n' "$?" > {shlex.quote(str(status))}
@@ -3274,6 +3378,7 @@ printf '%s\\n' "$?" > {shlex.quote(str(status))}
     )
 
 
+@pytest.mark.real_pty
 def test_given_a_promoted_child_that_exits_77_when_the_supervisor_waits_on_a_pty_then_it_reads_77(
     tmp_path: Path, supported_session_shell: str
 ):
@@ -3295,7 +3400,8 @@ def test_given_a_promoted_child_that_exits_77_when_the_supervisor_waits_on_a_pty
     status = tmp_path / "status"
     harness = tmp_path / "harness.sh"
     harness.write_text(
-        f"""{_supervisor_function(script, "_supervisor_promote_child")}
+        f"""{_supervisor_function(script, "_supervisor_run_promotion_step")}
+{_supervisor_function(script, "_supervisor_promote_child")}
 {_supervisor_function(script, "_supervisor_wait_for_child")}
 trap ':' INT
 _supervisor_int_count=0

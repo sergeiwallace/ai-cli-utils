@@ -8,18 +8,21 @@ from unittest.mock import Mock, patch
 
 import pytest
 from conftest import run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_session_restart import pre_step_world as pre_step_world
 from test_session_restart import world as world
 
 from ai_cli import config
 from ai_cli import session_restart as restart
 
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
+
 
 @pytest.fixture
 def scheduler(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "get_xdg_state_home", lambda: tmp_path)
     monkeypatch.setattr(restart.Path, "home", lambda: tmp_path)
-    return {"restart_session": {"auto": True, "auto_interval_seconds": 600}}
+    return {"restart_session": {"auto": True, "auto_interval_seconds": 600, "health": {"mode": "off"}}}
 
 
 def heartbeat(settings, session="session-1"):
@@ -56,7 +59,13 @@ def test_given_ac_4_1_ac_4_5_recent_evaluation_when_heartbeat_then_throttled_per
         assert spawn.call_count == 3
 
 
-@pytest.mark.parametrize("settings", [{}, {"restart_session": {"auto": False}}])
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"restart_session": {"health": {"mode": "off"}}},
+        {"restart_session": {"auto": False, "health": {"mode": "off"}}},
+    ],
+)
 def test_given_ac_4_3_disabled_when_heartbeat_then_no_evaluator(scheduler, settings):
     with patch.object(restart.subprocess, "Popen") as spawn:
         assert heartbeat(settings)[0] == 0

@@ -348,6 +348,21 @@ def auto_restart_enabled(path: str | Path) -> bool:
     return not (isinstance(section, dict) and section.get("auto_restart") is False)
 
 
+def per_session_scope_enabled(path: str | Path) -> bool:
+    """``[session] per_session_scope`` in the config file at ``path``, read now; never raises.
+
+    On Linux with a reachable systemd user manager, a session's agent runs in its own
+    transient scope under a slice of its own. Missing, true or anything but ``false`` keeps
+    that on; an unreadable or malformed file keeps it on too. Read when the session script
+    is written, so an edit applies at the session's next launch or template refresh.
+    """
+    try:
+        section = tomllib.loads(Path(path).read_text(encoding="utf-8")).get("session", {})
+    except Exception:
+        return True
+    return not (isinstance(section, dict) and section.get("per_session_scope") is False)
+
+
 RESTART_STOP_WINDOW_DEFAULT_SECONDS = 3
 
 
@@ -541,7 +556,7 @@ def read_restart_config(config: dict) -> dict:
     section = config.get("restart_session", {})
     if not isinstance(section, dict):
         raise ValueError("restart_session must be a table")
-    result = RESTART_SESSION_DEFAULTS | section
+    result = RESTART_SESSION_DEFAULTS | {key: value for key, value in section.items() if key != "health"}
     for key, default in RESTART_SESSION_DEFAULTS.items():
         value = result[key]
         if isinstance(default, bool):
@@ -561,6 +576,76 @@ def read_restart_config(config: dict) -> dict:
                 valid = valid and value > 0
         if not valid:
             raise ValueError(f"invalid restart_session.{key}")
+    return result
+
+
+HEALTH_DEFAULTS = {
+    "mode": "observe",
+    "never_sessions": [],
+    "sample_window_seconds": 60,
+    "assert_samples": 3,
+    "clear_ratio": 0.8,
+    "age_hours": 48,
+    "idle_cpu_window_seconds": 1800,
+    "idle_baseline_samples": 6,
+    "idle_margin_pct": 5.0,
+    "rss_gib": 3.0,
+    "swap_gib": 0.5,
+    "connect_latency_ms": 2000,
+    "pressure_skip_avg10": 10.0,
+    "canary_sessions": [],
+    "health_cooldown_seconds": 21600,
+    "no_benefit_window_seconds": 7200,
+    "max_concurrent": 1,
+    "min_gap_seconds": 900,
+    "max_per_hour": 2,
+    "ledger_retention_days": 14,
+}
+
+_HEALTH_NAME_LISTS = ("never_sessions", "canary_sessions")
+_HEALTH_POSITIVE_INTS = (
+    "assert_samples",
+    "sample_window_seconds",
+    "idle_baseline_samples",
+    "max_concurrent",
+    "max_per_hour",
+    "ledger_retention_days",
+)
+
+
+def read_health_config(config: dict) -> dict:
+    """Validate a fresh ``[restart_session.health]`` table; any invalid value raises.
+
+    ``mode`` is ``off``, ``observe`` (sample and log, never act) or ``act`` (recycle a session
+    that passes every gate through the guarded restart path). ``canary_sessions`` is an optional
+    allowlist for ``act``: empty means every eligible session. ``read_restart_config`` ignores
+    this table; it has its own validator here.
+    """
+    section = config.get("restart_session", {})
+    if not isinstance(section, dict):
+        raise ValueError("restart_session must be a table")
+    health = section.get("health", {})
+    if not isinstance(health, dict):
+        raise ValueError("restart_session.health must be a table")
+    result = HEALTH_DEFAULTS | health
+    for key in HEALTH_DEFAULTS:
+        value = result[key]
+        if key == "mode":
+            valid = value in ("off", "observe", "act")
+        elif key in _HEALTH_NAME_LISTS:
+            valid = isinstance(value, list) and all(
+                isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in value
+            )
+        else:
+            valid = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+            if key in _HEALTH_POSITIVE_INTS:
+                valid = valid and isinstance(value, int) and value > 0
+            elif key == "clear_ratio":
+                valid = valid and 0 < value <= 1
+            else:
+                valid = valid and value >= 0
+        if not valid:
+            raise ValueError(f"invalid restart_session.health.{key}")
     return result
 
 
@@ -599,12 +684,11 @@ def read_naming_config(config: dict) -> dict:
     return result
 
 
-# A registry fetch's own budget, separate from the registry's publish timeout: in a
-# checkout with thousands of refs on a loaded host, fetching the one registry ref has
-# been measured taking 16 to 27 seconds.
-REGISTRY_FETCH_TIMEOUT_DEFAULT_S = 60
-# A registry push's own budget, for the same reason: a push of one small commit to the
-# registry ref from such a checkout has been measured at 30 seconds.
+# A registry push's own budget, separate from the registry's publish timeout: a push of
+# one small commit to the registry ref from a checkout with thousands of refs on a
+# loaded host has been measured at 30 seconds. A push is not retried here: the publish
+# loop already re-fetches and retries a lost race, and a push that timed out may have
+# landed. A fetch's budget is the [retry.registry_fetch] policy.
 REGISTRY_PUSH_TIMEOUT_DEFAULT_S = 60
 # A host's first clone of a Dolt registry has its own budget. On Windows CI, with Dolt
 # 2.3.4, clones of a small test registry overran 60 seconds in 22 of 73 tests of one
@@ -621,11 +705,6 @@ def _read_registry_timeout(config: dict, key: str, default: float) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
         raise ValueError(f"invalid session_names.{key}: use a positive number of seconds")
     return value
-
-
-def read_registry_fetch_timeout(config: dict) -> float:
-    """``[session_names] registry_fetch_timeout_seconds``; every registry fetch reads it fresh."""
-    return _read_registry_timeout(config, "registry_fetch_timeout_seconds", REGISTRY_FETCH_TIMEOUT_DEFAULT_S)
 
 
 def read_registry_push_timeout(config: dict) -> float:
@@ -697,6 +776,69 @@ def read_resume_restore_config(config: dict) -> dict | None:
     if isinstance(timeout, bool) or not isinstance(timeout, int | float) or not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("invalid resume_restore.timeout_seconds: use a positive number")
     return {"command": command, "timeout_seconds": float(timeout)}
+
+
+SESSION_REGISTER_PLACEHOLDER = "{client}"
+DEFAULT_SESSION_REGISTER_TIMEOUT = 15.0
+
+
+def read_session_register_config(config: dict) -> dict | None:
+    """``[session_register]``: the optional command for a confirmed Codex or agy launch.
+
+    Raises ``ValueError`` for a setting that is present but unusable.
+    """
+    section = config.get("session_register", {})
+    if not isinstance(section, dict):
+        raise ValueError("session_register must be a table")
+    command = section.get("command")
+    if command is None or command == []:
+        return None
+    if not isinstance(command, list) or not all(isinstance(word, str) and word for word in command):
+        raise ValueError("invalid session_register.command: use a list of non-empty strings")
+    if not any(SESSION_REGISTER_PLACEHOLDER in word for word in command):
+        raise ValueError(f"invalid session_register.command: no argument contains {SESSION_REGISTER_PLACEHOLDER}")
+    timeout = section.get("timeout_seconds", DEFAULT_SESSION_REGISTER_TIMEOUT)
+    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("invalid session_register.timeout_seconds: use a positive number")
+    return {"command": command, "timeout_seconds": float(timeout)}
+
+
+CODEX_PUBLISHER_DEFAULTS: dict = {
+    "command": [],
+    "timeout_ms": 15000,
+    "refresh_seconds": 60,
+    "enroll_window_seconds": 600,
+    "remote_flag": "--remote",
+}
+CODEX_PUBLISHER_LIMITS = {"timeout_ms": 600_000, "refresh_seconds": 86_400, "enroll_window_seconds": 86_400}
+
+
+def read_codex_publisher_config(config: dict) -> dict:
+    """Validate ``[codex.publisher]`` read at call time; any invalid value raises ``ValueError``.
+
+    ``command`` is the publisher's argv (empty: off). ``remote_flag`` is the Codex TUI option
+    that attaches it to a running app-server; the launcher has not confirmed it against a
+    Codex release, so it is kept here where a machine can correct it.
+    """
+    codex = config.get("codex", {})
+    if not isinstance(codex, dict):
+        raise ValueError("codex must be a table")
+    section = codex.get("publisher", {})
+    if not isinstance(section, dict):
+        raise ValueError("codex.publisher must be a table")
+    result = CODEX_PUBLISHER_DEFAULTS | section
+    command = result["command"]
+    if not isinstance(command, list) or not all(isinstance(arg, str) and arg and "\0" not in arg for arg in command):
+        raise ValueError("invalid codex.publisher.command: use a list of non-empty strings")
+    for key, limit in CODEX_PUBLISHER_LIMITS.items():
+        value = result[key]
+        if type(value) is not int or not 0 < value <= limit:
+            raise ValueError(f"invalid codex.publisher.{key}: use a whole number from 1 to {limit}")
+    if not isinstance(result["remote_flag"], str) or not re.fullmatch(
+        r"--?[A-Za-z][A-Za-z0-9-]*", result["remote_flag"]
+    ):
+        raise ValueError("invalid codex.publisher.remote_flag: use one option name, such as --remote")
+    return result
 
 
 def read_relaunch_config(config: dict) -> dict:
@@ -821,9 +963,12 @@ DEFAULT_CONFIG = """## ai-cli-utils configuration
 ## Optional: a command that names the background session id. It is run as
 ## `<command> --session <ai session name> --pane-capture <file>`, where the file
 ## holds the pane text (scrollback included). Exit 0 with exactly one 8-character
-## id on stdout is an answer; anything else is no answer. The id is only a hint:
-## it is attached only if `claude agents --json` lists it as a live background
-## session. Unset (the default) skips the command; ai then attaches only when exactly
+## id on stdout is an answer; anything else is no answer. Exit 3 is the command
+## saying nothing is pending for this session, which is recorded in the launch log,
+## not shown; any other non-zero exit, a timeout, a command that cannot run or one
+## that prints something other than one id is a warning, quoting its last stderr
+## line, and reaches the launch log too. The id is only a hint: it is attached only if
+## `claude agents --json` lists it as a live background session. Unset (the default) skips the command; ai then attaches only when exactly
 ## one live background session has this session's name and directory.
 # background_session_resolver = "/path/to/resolver-command"
 # background_session_resolver_timeout_seconds = 10
@@ -843,16 +988,12 @@ DEFAULT_CONFIG = """## ai-cli-utils configuration
 ## launcher's state directory).
 # background_hold_log = "/path/to/log"
 
-[gemini]
-## Projects that should NOT be sandboxed by default
-## (Matches the project prefix in your project registry TOML)
-# sandbox_whitelist = ["session"]
-## Set true only after AI-CLI-43 confirms billing credit status.
-## When false (default), the ai_studio_paid tier is excluded from all fallback chains.
-# paid_fallback_enabled = false
-## Command used to launch gemini-cli. Override if the binary is not on PATH
-## (e.g. "npx @google/gemini-cli" for npx-only installs).
-# command = "gemini"
+[codex.publisher]
+
+[agy]
+## Native Antigravity command. The confined launcher runs this binary for interactive sessions.
+# command = "agy"
+# launcher = "agy-run"
 
 [pi]
 ## Provider passed to `pi --provider ...` on every launch. pi's own built-in
@@ -884,6 +1025,9 @@ notify_on_exit = true
 ## reads it on every call. A window counts as current while its newest reading is at most
 ## max_age_seconds old and its reset time has not passed.
 # state_file = "~/.claude/state/quota.json"
+## State file written by `ai quota render-statusline` from Antigravity's statusLine quota payload.
+## Defaults to $XDG_STATE_HOME/ai-cli-utils/agy-quota.json (e.g. ~/.local/state/ai-cli-utils/agy-quota.json).
+# agy_state_file = "~/.local/state/ai-cli-utils/agy-quota.json"
 # max_age_seconds = 1800
 ## Fallback weekly reset anchor, used until a reading carries its own reset time.
 # reset_anchor_utc = "2026-04-04T06:00:00Z"
@@ -891,6 +1035,7 @@ notify_on_exit = true
 [worktree]
 ## Enable automatic git worktree isolation for new sessions
 enabled = true
+published_branch_sync = "report"
 ## Prefix of the git-config markers your worktree tooling writes on a session's branches
 ## (branch.<branch>.<prefix>-session-home, branch.<branch>.<prefix>-agent-worktree) and of
 ## its <prefix>-provenance.json file, and of the .<prefix>-checkout record a venv kept in a
@@ -904,15 +1049,23 @@ enabled = true
 ## Seconds that first `uv sync` may take before the launch stops and says so.
 # venv_sync_timeout_seconds = 900
 
+[copier]
+pr_push_timeout_seconds = 900
+
 [direnv]
 ## Preflight direnv on session launch: when a .envrc applies but direnv is not
 ## usable, try one unattended install (scoop/winget/choco, brew, or the system
 ## package manager when running as root) and otherwise print per-OS remediation.
 ## A launch is never blocked by this -- direnv only supplies the project
 ## environment, so its absence degrades a session rather than ending it.
+## Before every agent start (launch and restart alike) the .envrc of a session
+## worktree is approved when its content matches the repository root's copy or
+## the one on origin/HEAD; one that cannot be approved stops the start and names
+## the `direnv allow` command to run after reviewing it.
 ##
-## Set false to skip the preflight entirely on this machine. Equivalent one-offs:
-## AI_CLI_SKIP_DIRENV=1 in the environment, or -D/--no-direnv on the launch.
+## Set false to skip the preflight and the approval entirely on this machine.
+## Equivalent one-offs: AI_CLI_SKIP_DIRENV=1 in the environment, or -D/--no-direnv
+## on the launch.
 ## Note direnv always evaluates .envrc in a bash sub-process, so a Windows host
 ## additionally needs bash on PATH (Git for Windows supplies one).
 # enabled = true
@@ -969,6 +1122,19 @@ stale_session_timeout = 15
 ## Seconds the command may run before it is stopped and the resume refused. Default 300.
 # timeout_seconds = 300
 
+[session_register]
+## A command run after launch confirmation by Codex (`ai cx`) and headless
+## Antigravity for deployments with a registry of live agent sessions.
+## The hook runs inside the client. Confined Antigravity sessions register through their
+## host bridge after confirmation. A resumed Antigravity session confirms on its
+## first user turn.
+## "{client}" in any argument is replaced by the client name. The command runs without
+## a shell, and its output is captured. A failure or timeout prints one warning line
+## and the session starts unregistered. Unset: nothing runs.
+# command = ["register-session", "--client", "{client}"]
+## Seconds the command may run before it is stopped. Default 15.
+# timeout_seconds = 15
+
 [tmux]
 ## The multiplexer executable every tmux call runs: the launch, attach, ls and every
 ## query. Read on every call. Unset or empty: `tmux`, found on PATH. Set it where more
@@ -999,10 +1165,13 @@ stale_session_timeout = 15
 ## registry's limits apply to every machine that uses it, and these then have no effect.
 # min_name_length = 3
 # max_name_length = 4
-## Seconds one fetch, and one push, of a shared name registry may take before the
-## registry counts as unreachable, each read on every call. Separate from the
-## registry's publish timeout.
-# registry_fetch_timeout_seconds = 60
+## Session names skipped by automatic launch pickers (ai c, ai cx, ai p, ai g),
+## even when no live session currently holds them. Read on every call and matched
+## case-insensitively; explicit -N/--name still allows launching one directly.
+# reserved = ["ada", "max"]
+## Seconds one push of a shared name registry may take before the registry counts as
+## unreachable, read on every push. Separate from the registry's publish timeout. A
+## fetch's budget and retries are the [retry.registry_fetch] policy (README, Retries).
 # registry_push_timeout_seconds = 60
 ## Seconds a host's first clone of a shared Dolt registry may take; 60 by default,
 ## 300 on Windows.
@@ -1213,21 +1382,11 @@ boot = false
 [cdp]
 ## Chrome/Chromium binary path for CDP debug server (auto-detected if not set)
 # binary_path = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-## Persistent Chrome profile directory for CDP sessions (survives restarts)
-## Defaults to ~/.local/share/ai-cli-utils/chrome-profiles/automation
+## Persistent Chrome profile directory for CDP sessions (default below)
 # profile_dir = "~/.local/share/ai-cli-utils/chrome-profiles/automation"
 ## Port `ai cdp start` opens when -p/--port is not given.
 # port = 9222
-
-[gemini_billing]
-## GCP project that holds the BigQuery billing export dataset.
-## Required for `ai spend gemini` to show actual billed amounts.
-# gcp_project_id = "my-gcp-project"
-## Fully-qualified BigQuery table ID for the GCP detailed billing export.
-## Enable in Cloud Console → Billing → Billing export → Detailed usage cost.
-# billing_export_table = "my-project.billing_export.gcp_billing_export_v1_XXXXXX"
-## Default port for the Chrome DevTools Protocol endpoint
-# port = 9222
+# wm_class = "cdp-chrome"  # Linux window class and Wayland app ID
 
 [workspace]
 ## VS Code .code-workspace file paths for 'ai ws pull'
@@ -1877,33 +2036,6 @@ def resolve_project_prefix_by_name(project_name: str) -> str:
     return resolve_project_prefix(candidate)
 
 
-# --- State Management ---
-
-
-def get_session_map_path(engine="c"):
-    state_dir = get_xdg_state_home()
-    state_dir.mkdir(parents=True, exist_ok=True)
-    if engine == "c":
-        return Path.home() / ".claude" / "cc-sessions.json"
-    return state_dir / "gemini_sessions.json"
-
-
-def get_session_map(engine="c"):
-    path = get_session_map_path(engine)
-    if not path.exists():
-        return {}
-    try:
-        return json.loads(path.read_text())
-    except Exception:
-        return {}
-
-
-def save_session_map(d, engine="c"):
-    path = get_session_map_path(engine)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(d, indent=2))
-
-
 # --- Project & Session Logic ---
 
 WORKTREE_DIR = ".worktrees"
@@ -1937,8 +2069,19 @@ def get_worktree_marker_prefix() -> str:
 
 #: ``[worktree] venv`` values: a private ``uv sync`` environment per worktree, or a link to main's.
 WORKTREE_VENV_MODES = ("private", "link")
+WORKTREE_PUBLISHED_BRANCH_SYNC_MODES = ("report", "merge")
 #: Seconds a new worktree's ``uv sync`` may take before the launch stops and says so.
 DEFAULT_WORKTREE_VENV_SYNC_TIMEOUT = 900.0
+
+
+def get_worktree_published_branch_sync() -> str:
+    """``[worktree] published_branch_sync``, read at call time: "report" (default) or "merge"."""
+    try:
+        value = load_config().get("worktree", {}).get("published_branch_sync")
+    except Exception:
+        return "report"
+    value = value.strip().lower() if isinstance(value, str) else ""
+    return value if value in WORKTREE_PUBLISHED_BRANCH_SYNC_MODES else "report"
 
 
 def get_worktree_venv_mode() -> str:
@@ -1959,6 +2102,20 @@ def get_worktree_venv_sync_timeout() -> float:
         return DEFAULT_WORKTREE_VENV_SYNC_TIMEOUT
     if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
         return DEFAULT_WORKTREE_VENV_SYNC_TIMEOUT
+    return float(value)
+
+
+DEFAULT_COPIER_PR_PUSH_TIMEOUT = 900.0
+
+
+def get_copier_pr_push_timeout() -> float:
+    """``[copier] pr_push_timeout_seconds``, read at call time; positive, else the default."""
+    try:
+        value = load_config().get("copier", {}).get("pr_push_timeout_seconds")
+    except Exception:
+        return DEFAULT_COPIER_PR_PUSH_TIMEOUT
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
+        return DEFAULT_COPIER_PR_PUSH_TIMEOUT
     return float(value)
 
 
@@ -2247,6 +2404,12 @@ def _get_project_prefix_by_name(project_name: str) -> str:
 def get_project_aliases() -> dict:
     """Build the prefix-to-project map, refusing conflicting registrations."""
     return {prefix: name for prefix, name in registered_project_names().items() if prefix != name.lower()}
+
+
+def resolve_project_alias(project: str, aliases: dict[str, str] | None = None) -> str:
+    """Resolve a ``-p`` project alias case-insensitively, preserving original casing when unknown."""
+    mapping = get_project_aliases() if aliases is None else aliases
+    return mapping.get(project.lower(), project)
 
 
 _warned_stale_project_aliases: set[tuple[str, str, str, str]] = set()

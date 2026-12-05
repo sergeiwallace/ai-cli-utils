@@ -3,18 +3,23 @@
 > GitHub Actions CI is **active** on this repository and its results are a real verification
 > signal. It is not billing-blocked.
 >
-> Last updated: 2026-11-20
+> Last updated: 2026-12-02
 
 ## Current state
 
-CI is three workflows, one per operating system, and all three trigger on `push` to `main`, on
-`pull_request`, and manually via `workflow_dispatch`:
+CI is three workflows, one per operating system. All three trigger on `push` to `main`, on
+`pull_request`, daily at 03:17 UTC (`schedule`), and manually via `workflow_dispatch`:
 
 | Workflow | Jobs |
 |---|---|
-| `ci.yml` | `lint`, `test` |
-| `ci-windows.yml` | `test-windows (shard 1/12)` to `(shard 12/12)`, `test-windows` |
-| `ci-macos.yml` | `test-macos (shard 1/2)` and `(shard 2/2)`, `test-macos` |
+| `ci.yml` | `lint`, `plan`, `test (shard 1/1)`, `test` |
+| `ci-windows.yml` | `plan`, `test-windows (shard 1/12)` to `(shard 12/12)`, `test-windows` |
+| `ci-macos.yml` | `plan`, `test-macos (shard 1/2)` and `(shard 2/2)`, `test-macos` |
+
+A pull request runs only the test files its change can affect, on all three operating systems,
+and the shard counts shrink to fit the selection. Every push to `main`, the daily schedule and a
+manual dispatch run the full suite at the layout above. See
+[Selective testing on pull requests](#selective-testing-on-pull-requests).
 
 Every job's first attempt runs on a GitHub-hosted standard runner. A later attempt can run on a
 self-hosted runner when the maintainers' runner fleet authorizes it, as described in
@@ -23,6 +28,187 @@ authorization absent, every job runs where it always ran.
 
 A red CI check means the code or the workflow is broken. Read it. Do not dismiss it as
 infrastructure.
+
+## Selective testing on pull requests
+
+Each workflow starts with a `plan` job. It runs `scripts/select_tests.py plan`, which reads the
+pull request's merge commit (`HEAD^1..HEAD`) and maps each changed path to the test files that
+can observe it, using the rules and tables in `config/test-selection.toml`. The full design is
+in [the selective-testing plan](../plans/ai-cli-bzehj-selective-testing.md).
+
+The plan has one of three modes:
+
+- `selected`: the shards run only the selected files, through the `pytest_select_plan` plugin.
+  The shard count follows the number of selected files, capped at the full layout. Windows also
+  weighs each selected file by its measured seconds in `config/test-durations-windows.json` and
+  plans enough shards for `seconds_per_shard` each, so a selection of slow files gets more shards
+  than its file count gives. A file missing from the table weighs the table's mean. Refresh the
+  table from a green full run's `junit-windows-*` artifacts with
+  `python3 scripts/select_tests.py record-durations -o windows -x <junit.xml files>`.
+- `full`: the event is a push to `main`, the schedule or a dispatch. Every shard runs the whole
+  suite. A pull request plan is never `full`.
+- `failed`: a changed path maps to no test and no table declares it, or a changed path reaches
+  every test (see below). No shard runs.
+
+A path in `[[full_triggers]]` is handled in one of two ways on a pull request. A change to a CI
+workflow or the selector selects the tests its row names: the CI workflow contract tests, or
+the planner's tests, the CI selection contract and the whole-tree plan. It also selects
+whatever its own evidence selects. A change that reaches every test fails the plan closed with
+a `global-impact` entry. That covers the root conftest or a name it uses, a root pytest plugin,
+`uv.lock`, `.python-version`, and `pyproject.toml` outside its lint tables. No selection size
+rejects a plan.
+
+The required checks `test`, `test-windows` and `test-macos` are aggregator jobs that always run.
+Each passes only when the plan job succeeded and either every shard passed or the plan selected
+no file for that operating system. A failed plan, a skipped shard with a non-empty selection, or
+any failed shard turns the check red. `lint` also collects the whole suite with
+`pytest --collect-only`, so every test module still imports on every pull request.
+
+### Reading a plan summary
+
+The `plan` job's summary and each aggregator's summary show the same table: every selected
+file with each reason, the rule, the changed path and the evidence (a test file and line, or a
+config row). Below it, every changed path is listed with the rules that mapped it. A plan that
+selected nothing says so and gives each path's declared reason, for example
+"`.mailmap` is `no_test` (editor, blame, secret-scan and lint settings that no test reads)". A
+docs-only change usually selects `tests/test_public_repo_hygiene.py` and
+`tests/test_wiki_build.py`, because both read the docs.
+
+### Declaring a path
+
+A `failed` plan names each unmapped path. There are two remedies:
+
+- Add a test that reads the path, so a rule finds the evidence.
+- Declare it in `config/test-selection.toml`: a `[[no_test]]` row when no test can observe it,
+  or a `[[map]]` row naming the test files that do. Each row needs a `reason`.
+
+A test that walks a directory needs a `[[scanners]]` row naming the paths it reads;
+`tests/test_select_tests_repo_inventory.py` fails when one is missing, and it also fails when any
+tracked path is unmapped, so the shipped config always covers the tree.
+
+### A global-impact pull request
+
+The plan never runs the whole suite on a pull request or a merge-queue candidate, and no run of
+the whole suite, dispatched or otherwise, is accepted as proof for one (D-12 in
+`docs/plans/ai-cli-bzehj-selective-testing.md`). A `global-impact` plan fails closed, and the
+only way through is to change the code. Mergify stays the only publisher; there is no merge
+beside the queue.
+
+- Split the change so the global-impact path goes in a pull request of its own, and the rest
+  merges on its selected set.
+- Or bound it. A name the root conftest uses is global only when a hook, an autouse fixture or
+  the conftest's import-time code reaches it; reached only through plain fixtures and helpers,
+  it selects the tests that request or call them (`conftest-reach`). A module-level statement
+  (an `if`, a call) in a module the conftest loads reaches every test; moving that code into a
+  function bounds it.
+- Or declare it, when the global unit is a suite-wide guard whose effect its own tests check. A
+  `[[conftest_guards]]` row in `config/test-selection.toml` names the conftest units (the hook or
+  autouse fixture, the classes and bindings it uses; both names of a renamed unit) and the tests
+  that drive them. A change whose global reach runs only through declared units selects those
+  tests (`bounded-guard`, D-17). An undeclared hook, autouse fixture or import-time statement in
+  the same reach still fails closed, and a row naming a unit the conftest defines on neither side
+  of the diff fails the plan.
+- The summary names the conftest unit and line that made the path global, or the construct the
+  planner could not follow (a star import, a computed attribute, the module object passed on
+  whole) for an unknown-impact path.
+
+A conftest reference that only patches a name out (`patch("pkg.mod.name")`,
+`monkeypatch.setattr(mod, "name", ...)`, `patch.object`) does not run the original, so a body
+change to that name is not global even when an autouse fixture patches it. Renaming or removing
+the name is global, because the patch then fails for every test. A `patch` with `wraps`,
+`autospec`, `spec` or `spec_set`, or a fixture that also reads the name, still counts as a use
+(D-13).
+
+An edit to `tests/conftest.py` itself is planned from the statements it touches (D-13). A plain
+helper, a non-autouse fixture, a class or an assignment that calls nothing selects the tests that
+name it and the conftest units reaching it (`conftest-edit`), along with the tests that read the
+conftest file. A hook, an autouse fixture (or a fixture that gains or loses `autouse`), a helper
+an autouse fixture or hook reaches, an import, an assignment that calls something, and any other
+top-level statement fail closed as global. `exec` or `eval` in the conftest, or a nested
+`conftest.py` naming a reaching unit, fail closed as unknown impact. Adding or deleting the
+conftest still fails on the `root-conftest` row.
+
+A modified `uv.lock` is planned per package (D-14). A package that changed, was added or was
+removed selects the tests importing it or any package depending on it, directly or through the
+source modules that do (`locked-package`). It fails closed as global when it is in the test
+runner's closure (`[lock] runner` and their dependencies), when the root conftest or a root
+plugin imports it, or when anything outside `[[package]]` but `revision` changed. A package
+nothing imports, such as a command-line tool, fails as unknown impact; declare its modules under
+`[[import_names]]` when they are named differently from the package. A package that is run rather than
+imported, such as a command-line tool, gets a `[[lock_packages]]` row naming the tests that run it
+(D-16); a change to it, or to a package it depends on, then selects those tests.
+
+A modified `pyproject.toml` is planned per table under `[[pyproject_tables]]`. pytest's options,
+the build and the console scripts are global; a marker change selects the tests naming the
+marker; every other declared table, and a lint table, selects the tests that read the file. An
+undeclared table fails as unknown impact. `.python-version`, and an added or deleted `uv.lock` or
+`pyproject.toml`, stay global.
+
+Code that only the session-end hooks reach is not global (D-15). The hooks are listed under
+`[hooks] session_end` in `config/test-selection.toml`: `pytest_sessionfinish`,
+`pytest_unconfigure` and `pytest_terminal_summary`. They run after every test has finished, so a
+change they alone reach, or a change to their own body, selects the tests naming the changed
+code, and the pull request's own selected run executes the hook on every OS lane. Code any other
+hook, an autouse fixture or import-time code also reaches stays global.
+
+A change to `pytest_select_plan.py` selects the plugin's own tests rather than failing the plan:
+the plugin chooses which test files are collected and changes no test body.
+
+### A merge-queue candidate
+
+A candidate is a `pull_request` run whose head branch starts with `mergify/merge-queue/`. Its code
+is `main`, then every pull request queued ahead, then the one under test. Its verdict is the
+ordinary plan of that whole diff: every included pull request's paths select tests, and a
+global or unknown path fails it closed whichever pull request brought it (D-11 in
+`docs/plans/ai-cli-bzehj-selective-testing.md`).
+
+- When the candidate is refused, the summary adds diagnostics under "Merge-queue diagnostics,
+  which never change this verdict". Each names the pull request that carries a refusal, such as
+  "pytest_plugin.py: carried by #754, queued ahead". They never change the mode, the shard
+  count or the exit status.
+- Diagnostics are built only when the event's author is `mergify[bot]` and its head repository
+  is this repository. The plan step gets the body, the author and the head repository through
+  its `env:` block and writes the body to `$RUNNER_TEMP/pr-body.md`; no `run:` line expands pull
+  request text.
+- The planner reads only the fenced `yaml` block of the body's "Metadata for CI tooling" section,
+  plans each listed pull request's own merge-base..head diff from its REST record
+  (`pull-requests: read`). A refusal none of them carries is checked against a plan of the span
+  the pull requests ahead add (queue base to checking base), and named "carried by the pull
+  requests queued ahead (<queue base>..<checking base>)". A read that fails, or a commit fetch
+  over `[merge_queue] fetch_timeout_seconds`, marks the carrier unavailable; malformed yaml
+  means no diagnostics. The GitHub outputs are written before the diagnostics run.
+
+A candidate refused for a pull request ahead is planned again once that pull request leaves the
+queue. If a pull request ahead adds a real red test and the candidate behind it reports first,
+Mergify dequeues the pull request behind it wrongly; queue it again with `mergify queue add`.
+
+### When a full run on `main` fails
+
+Every shard uploads its JUnit XML. When a full run fails on `main`, the aggregator runs
+`select_tests.py miss-report`. It plans the pushed commit's own change again and classifies each
+failing test file:
+
+- `selected on the PR`: the pull request ran it too, so suspect a flake or an environment
+  difference.
+- `not selected`: a selection miss. The report names the changed paths and the `[[map]]` row
+  that would have selected the file. Fix the test, and add the rule or row with a test.
+- `environment drift`: a scheduled run with no change since the last green run.
+- `global impact`: the change touched a path that reaches every test, so its pull request
+  plan failed closed and no selected run covered it.
+
+Coverage is uploaded only from full runs, so every figure is a whole-suite figure.
+
+### Before a push
+
+The `selected-tests` hook runs `select_tests.py run` locally. For now it ships at pre-commit's
+`manual` stage, so it runs only when asked:
+`pre-commit run --hook-stage manual selected-tests`. It plans the commit, `HEAD` by default,
+and fails on an unmapped path. A global-impact path does not refuse the push; the hook says the
+pull request's plan will fail closed, so the change has to be split or bounded.
+When that commit is `HEAD` and the tree is clean, it runs the
+changed test files every time and the rest of the selection within a 600-second budget,
+reporting anything it left to CI. It moves to the pre-push stage once machines that serialise
+test runs set `SELECT_TESTS_WRAPPER` to the command prefix that does it.
 
 ## Hosted first, with a self-hosted fallback
 
@@ -71,15 +257,15 @@ self-hosted runner:
   the runner's account may have no writable home;
 - Linux jobs install uv with uv's installer script instead of `astral-sh/setup-uv`, and every
   `uv sync` still carries `--locked`;
-- the `test` job's NATS service image is the empty string, so no service container starts, and the
+- the Linux test shard's NATS service image is the empty string, so no service container starts, and the
   host must provide tmux, since no step there may use `sudo` or a package manager;
 - the macOS shards run `brew install tmux` only when tmux is missing;
 - the publish job publishes with `uv publish --trusted-publishing always`, because
   `pypa/gh-action-pypi-publish` needs Docker; it keeps `id-token: write`;
 - the wiki publish job needs `git` and `rsync` on the host.
 
-A self-hosted runner may export `CI_TEST_WRAPPER`, a command prefix that the `test` job and the
-macOS shards put before `uv run pytest`. Hosted runners leave it unset, and the step then runs
+A self-hosted runner may export `CI_TEST_WRAPPER`, a command prefix that the Linux and macOS test
+shards put before `uv run pytest`. Hosted runners leave it unset, and the step then runs
 `uv run pytest` directly.
 
 Windows has no self-hosted pool, so `ci-windows.yml` carries the routing expression but no step
@@ -127,7 +313,9 @@ pool.
 ### A local run of one check
 
 `scripts/run_local_ci.py` runs one required check on the current machine. Its commands are read
-from the check's workflow file, so they are the ones CI runs:
+from the check's workflow file, so they are the ones CI runs. A test check runs the full layout,
+as a push to `main` does: every shard up to its operating system's `max_shards` in
+`config/test-selection.toml`, with no selection plan.
 
 ```bash
 uv run python scripts/run_local_ci.py -n test-macos   # print the commands, run nothing
@@ -212,7 +400,10 @@ Tracked separately. Fix them on their merits; do not silence CI again to hide th
 
 ## Required status checks
 
-All four CI jobs are required on `main`: **`lint`, `test`, `test-windows`, `test-macos`**. They were
+All four CI checks are required on `main`: **`lint`, `test`, `test-windows`, `test-macos`**. The
+three test checks are the aggregator jobs described in
+[Selective testing on pull requests](#selective-testing-on-pull-requests); the shard jobs are not
+required, because a skipped required check passes. The checks were
 removed during the retirement, left out while the failures above were live, and restored together
 once those were fixed (AI-CLI-66mk).
 
@@ -256,6 +447,59 @@ Add rules by `PUT`ting the ruleset, which **replaces** it — send the existing 
 Repository admins keep `bypass_mode: always`. That is what preserves the direct-push path for
 commits touching only `.beads/`, and it means a flaky required check holds a merge rather than
 hard-locking the repo.
+
+## Merging through the queue
+
+Pull requests to `main` merge through a [Mergify](https://docs.mergify.com/) merge queue, configured
+in `.mergify.yml`. Every pull request is admitted on its own, with no label to add, once it is
+open against `main`, is not a draft, has no conflict, comes from a branch of this repository rather
+than a fork, and has `lint`, `test`, `test-macos` and `test-windows` green on its own head. Mergify
+then tests it on top of `main` and every pull request queued ahead of it, two candidates at a
+time, and squashes it once the same four checks are green on that combined candidate. Those are
+the four required checks above, so the queue and the branch rules agree. The candidate runs on the same workflows as any pull
+request, so the selective plan applies to it too (see
+[A merge-queue candidate](#a-merge-queue-candidate)).
+
+A candidate is judged on its whole diff, which includes the pull requests queued ahead of it, and
+the plan names the queued pull request behind each refusal (see
+[A merge-queue candidate](#a-merge-queue-candidate)). When a candidate fails, Mergify drops its pull
+request from the queue and checks the candidates behind it again without it.
+
+- A new push takes the pull request out of the queue; it is admitted again once its own checks are
+  green on the new head.
+- `do-not-merge` keeps a pull request out of the queue. It is the only opt-out; a draft also stays
+  out until it is marked ready.
+- `merge-priority` moves a pull request to the front, for a fix to a red `main`.
+- A red candidate drops its pull request from the queue and the rest carry on. Fix it and push.
+- A pull request from a fork is never admitted, because its code would run with this repository's
+  credentials.
+- The squash commit is the pull request's title with its number, and its description as the body.
+  It lists no commits and adds no `Co-authored-by` trailers, so a commit made under another git
+  identity in the branch never puts that name or address on `main`.
+
+The queue is the only normal merge route, so nothing else merges a pull request beside it.
+
+### Merging directly when the queue is broken
+
+A direct merge is for recovery only: Mergify, its GitHub App or the queue itself is broken, and
+merges must continue. It is never a way past a red check; a pull request whose own checks are red
+waits for a fix whatever the state of the queue.
+
+1. Pause the queue, so it cannot merge at the same time as you. Queued pull requests keep their
+   places.
+
+   ```sh
+   mergify queue pause -r <owner>/<repo> --reason "<why the queue is broken>" --yes-i-am-sure
+   ```
+
+   Read `mergify queue status -r <owner>/<repo>` back and confirm it reports the pause before you
+   go on.
+2. Merge the pull request directly, with its four required checks green on its head.
+3. Unpause the queue with `mergify queue unpause -r <owner>/<repo>`. It carries on with the pull
+   requests still queued, testing each on top of the new `main`.
+
+Pause the queue rather than labelling every queued pull request `do-not-merge`: a pause keeps the
+queue's order, and lifting it cannot re-admit a pull request someone held on purpose.
 
 ## `test-windows` survives an MSYS2 download outage
 
@@ -362,7 +606,36 @@ suite, a twelfth takes about 28 minutes.
 registry's real-Dolt test cases was cancelled at the cap at 83% with no failing test. It now
 runs the same way as Windows: `test-macos (shard 1/2)` and `(shard 2/2)` split the suite with
 `pytest_ci_shard`, and a small `test-macos` job that `needs` both reports the required check
-under `always()`. The 45-minute cap stays and applies to each shard.
+under `always()`. The 45-minute cap stays and applies to each shard. A full run passed that cap
+at 94% on two shards in 2026-11, before a fix stopped restart tests waiting out a relaunch
+timeout. After that fix a full run's tests take about 46 minutes in all, so the planner splits a
+full macOS run into up to two shards of 167 files (`[shards.macos]` in
+`config/test-selection.toml`).
+
+## bash 3.2 on Linux
+
+The session-shell signal tests in `tests/test_stale_session_reaper.py` run under bash, zsh and
+bash 3.2, the macOS `/bin/bash`, which drops a SIGINT that arrives during a foreground command
+where bash 5 and zsh handle it. On a GitHub-hosted Linux shard, `ci.yml` builds GNU bash 3.2.57
+from the ftp.gnu.org tarball, checks it against a pinned SHA-256, caches the binary with
+`actions/cache` keyed on the version, OS and architecture, and exports `AI_CLI_TEST_BASH32` for
+pytest. Locally, set `AI_CLI_TEST_BASH32` to a bash 3.2 binary to run those cases; without it, or
+with a binary that does not report version 3.2, they skip with the reason. A self-hosted attempt
+skips the build, so its bash 3.2 cases skip too. The GitHub-hosted Linux shard does not install zsh,
+so the zsh cases run on macOS and on a developer host that has zsh, and skip on Linux CI.
+
+## Mergify Test Engine upload (pilot)
+
+`mergify-test-engine-upload` in `ci.yml` sends the Linux shards' JUnit reports to Mergify Test
+Engine. It runs after `test-linux-shard` (under `always()`, so failed runs are reported too),
+downloads only the `junit-linux-*` artifacts and never checks out the repository. It
+authenticates with the job's GitHub OIDC token: the job alone has `id-token: write` (and
+`actions: read`), and no Mergify secret is used. It runs on pushes and on pull requests from
+branches in this repository; a pull request from a fork skips it. The job and its upload step
+are `continue-on-error`, the step exits 0 when the OIDC endpoint or the reports are missing, and
+the job is not a required check, so a Mergify outage never blocks a merge. The CLI is pinned
+(`mergify-cli` in the job's `uv tool run --from`). `tests/test_ci_mergify_junit_upload_contract.py`
+holds all of this.
 
 ## Session checklist
 

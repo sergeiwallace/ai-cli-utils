@@ -5,9 +5,12 @@ import shlex
 
 import pytest
 from conftest import run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_migrate_naming_validation import registered_repo as registered_repo
 
 from ai_cli import config, main, session, session_naming
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 
 @pytest.mark.parametrize("existing_config", [False, True])

@@ -5,12 +5,74 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import config as _config
 from .copier_recovery import _template_tip
 from .git_repair import _git_env
+
+_OUTPUT_TAIL_LINES = 20
+_STEP_TIMEOUT = 120
+
+
+class EnvironmentSyncError(RuntimeError):
+    """The temp worktree's locked environment could not be synced before the push."""
+
+
+def _redact(text: str) -> str:
+    """Remove credentials from hook or tool output before it is shown."""
+    text = re.sub(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/]*@[^\s'\"<>]*", "[redacted URL]", text)
+    text = re.sub(r"(?i)\b(?:Bearer|Basic)\s+[^\s,;\"'<>}\]]+", "[redacted authorization]", text)
+    text = re.sub(
+        r"(?i)\b([\w.-]*(?:password|passwd|secret|token|api[_-]?key|authorization|credential)"
+        r"[\w.-]*)[\"']?\s*[:=]\s*(?:'[^']*'|\"[^\"]*\"|[^\s,;{}\[\]\"']+)",
+        r"\1=[redacted]",
+        text,
+    )
+    return re.sub(
+        r"\b(?:sk-[\w-]+|xox[baprs]-[\w-]+|gh[pousr]_[\w]+|github_pat_[\w]+|AKIA[A-Z0-9]{16})\b",
+        "[redacted token]",
+        text,
+    )
+
+
+def _output_tail(*streams: str | bytes | None) -> str:
+    """The last lines of a command's output, redacted, ready to append to an error message."""
+    parts = [s.decode(errors="replace") if isinstance(s, bytes) else s or "" for s in streams]
+    lines = [line for line in "\n".join(parts).splitlines() if line.strip()]
+    if not lines:
+        return ""
+    return "\n" + _redact("\n".join(lines[-_OUTPUT_TAIL_LINES:]))
+
+
+def sync_locked_environment(wt_dir: Path) -> None:
+    """Sync the temp worktree's locked environment so the project's pre-push gate can run its tools.
+
+    A project without ``uv.lock`` needs nothing. ``--frozen`` keeps the run from rewriting the lock.
+    """
+    if not (wt_dir / "uv.lock").is_file():
+        return
+    try:
+        result = subprocess.run(
+            ["uv", "sync", "--frozen"],
+            cwd=wt_dir,
+            capture_output=True,
+            text=True,
+            timeout=_config.get_worktree_venv_sync_timeout(),
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise EnvironmentSyncError(
+            f"environment sync could not run ({type(exc).__name__})"
+            + _output_tail(getattr(exc, "stdout", None), getattr(exc, "stderr", None))
+        ) from exc
+    if result.returncode != 0:
+        raise EnvironmentSyncError(
+            f"environment sync failed (exit {result.returncode})" + _output_tail(result.stdout, result.stderr)
+        )
 
 
 @dataclass(frozen=True)
@@ -26,13 +88,22 @@ def _open_update_pr(wt_dir: Path, project_name: str, source: str) -> PendingUpda
     ref = f"refs/heads/{branch}"
     env = {**_git_env(), "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"}
 
-    def run(args: list[str], operation: str, *, acceptable: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess:
+    def run(
+        args: list[str], operation: str, *, acceptable: tuple[int, ...] = (0,), timeout: float = _STEP_TIMEOUT
+    ) -> subprocess.CompletedProcess:
         try:
-            result = subprocess.run(args, cwd=wt_dir, capture_output=True, text=True, env=env, timeout=120, check=False)
+            result = subprocess.run(
+                args, cwd=wt_dir, capture_output=True, text=True, env=env, timeout=timeout, check=False
+            )
         except (OSError, subprocess.TimeoutExpired) as exc:
-            raise RuntimeError(f"{operation} could not run ({type(exc).__name__})") from exc
+            raise RuntimeError(
+                f"{operation} could not run ({type(exc).__name__})"
+                + _output_tail(getattr(exc, "stdout", None), getattr(exc, "stderr", None))
+            ) from exc
         if result.returncode not in acceptable:
-            raise RuntimeError(f"{operation} failed (exit {result.returncode})")
+            raise RuntimeError(
+                f"{operation} failed (exit {result.returncode})" + _output_tail(result.stdout, result.stderr)
+            )
         return result
 
     git = ["git", "-C", str(wt_dir)]
@@ -58,9 +129,14 @@ def _open_update_pr(wt_dir: Path, project_name: str, source: str) -> PendingUpda
             number, url = rows[0]["number"], rows[0]["url"]
             if type(number) is not int or number < 1 or not isinstance(url, str) or not url:
                 raise ValueError("expected a PR number and URL")
-            return PendingUpdatePR(number, url)
+            existing = PendingUpdatePR(number, url)
+        else:
+            existing = None
     except (ValueError, TypeError, KeyError) as exc:
         raise RuntimeError("PR lookup returned invalid data") from exc
+    if existing is not None:
+        _record_published_tip(run, git, ref)
+        return existing
 
     remote = run(
         [*git, "ls-remote", "--exit-code", "--refs", "origin", ref],
@@ -69,7 +145,12 @@ def _open_update_pr(wt_dir: Path, project_name: str, source: str) -> PendingUpda
     )
     if remote.returncode == 2:
         # An empty lease permits creation only, even if the branch appears after the lookup.
-        run([*git, "push", f"--force-with-lease={ref}:", "origin", f"HEAD:{ref}"], "PR branch push")
+        run(
+            [*git, "push", f"--force-with-lease={ref}:", "origin", f"HEAD:{ref}"],
+            "PR branch push",
+            timeout=_config.get_copier_pr_push_timeout(),
+        )
+    _record_published_tip(run, git, ref)
 
     created = run(
         [
@@ -92,3 +173,25 @@ def _open_update_pr(wt_dir: Path, project_name: str, source: str) -> PendingUpda
     if match is None:
         raise RuntimeError("PR creation did not return a pull request URL")
     return PendingUpdatePR(int(match[1]), url)
+
+
+def _record_published_tip(run: Callable[..., subprocess.CompletedProcess], git: list[str], ref: str) -> None:
+    """Record where the temp branch's tip is published, so a guarded branch delete can prove it.
+
+    Written only when ``[worktree] marker_prefix`` is configured, as
+    ``branch.<temp branch>.<prefix>-backup = origin:<ref>``, and only when the fetched
+    remote branch is exactly the local tip. Best-effort: the PR does not depend on it.
+    """
+    prefix = _config.get_worktree_marker_prefix()
+    if not prefix:
+        return
+    tracking = "refs/remotes/origin/" + ref.removeprefix("refs/heads/")
+    try:
+        run([*git, "fetch", "origin", f"+{ref}:{tracking}"], "PR branch fetch")
+        tip = run([*git, "rev-parse", "HEAD"], "Tip lookup").stdout.strip()
+        published = run([*git, "rev-parse", "--verify", tracking], "Published tip lookup").stdout.strip()
+        local = run([*git, "symbolic-ref", "--short", "HEAD"], "Branch lookup").stdout.strip()
+        if tip and tip == published and local:
+            run([*git, "config", f"branch.{local}.{prefix}-backup", f"origin:{ref}"], "Backup record")
+    except RuntimeError:
+        return

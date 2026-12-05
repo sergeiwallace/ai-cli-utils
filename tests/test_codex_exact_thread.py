@@ -107,7 +107,7 @@ def dispatch(collision, *, first_run, prompted, shell_name="bash", launches=1):
         f"_ai_state_dir={shlex.quote(str(state))}\nprompt_file={shlex.quote(str(prompt))}\n"
         'run_agent() { "$@"; agent_exit_code=$?; return 0; }\n'
         "_ai_emit() { printf '%s\\n' \"$*\" >&2; }\n"
-        "sleep() { :; }\ntmux() { :; }\n"
+        "sleep() { :; }\ntmux() { :; }\nai() { :; }\n"
         + helpers
         + "\nfirst_run=false\n".join([body] * launches)
         + f'\nprintf \'%s:%s\' "${{AI_CLI_CODEX_SLOT_RECORD-unset}}" "${{AI_CLI_CODEX_LAUNCH_TOKEN-unset}}" > {shlex.quote(str(state / "parent-env"))}\n'
@@ -304,12 +304,12 @@ def test_given_ephemeral_native_confirmation_when_writer_is_live_then_collision_
         prepare(record, worktree, SLOT, fresh=False, route="local-tmux", client_version="0.169.0")
 
 
-def test_given_unsupported_client_when_prepared_then_confirmed_identity_is_preserved(collision):
+def test_given_unreadable_client_when_prepared_then_confirmed_identity_is_preserved(collision):
     from ai_cli.codex_session import IdentityError, prepare
 
     worktree, _, record = collision
-    with pytest.raises(IdentityError, match="unsupported"):
-        prepare(record, worktree, SLOT, fresh=False, route="paired-host-tmux", client_version="99.0.0")
+    with pytest.raises(IdentityError, match="unreadable"):
+        prepare(record, worktree, SLOT, fresh=False, route="paired-host-tmux", client_version="unknown")
     doc = json.loads(record.read_text())
     assert doc["result"] == "confirmed" and doc["phase"] == "confirmed"
     assert doc["client_version"] == "0.169.0" and doc["route"] == "local-tmux"
@@ -449,14 +449,14 @@ def test_given_invalid_event_when_direct_confirmation_runs_then_record_is_unchan
     assert record.read_bytes() == before
 
 
-@pytest.mark.parametrize("version", ["0.169.0", "0.171.0", "0.170.0"])
-def test_given_client_version_when_prepared_then_only_supported_versions_reserve_slot(tmp_path, monkeypatch, version):
+@pytest.mark.parametrize("version", ["0.169.0", "0.171.0", "0.170.0", "0.172.3", "unknown", "", "0.171.0-beta"])
+def test_given_client_version_when_prepared_then_any_readable_version_reserves_slot(tmp_path, monkeypatch, version):
     from ai_cli.codex_session import IdentityError, prepare
 
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "native"))
     record = tmp_path / "slot.json"
-    if version == "0.170.0":
-        with pytest.raises(IdentityError, match="client version is unsupported"):
+    if version in {"unknown", "", "0.171.0-beta"}:
+        with pytest.raises(IdentityError, match="client version is unreadable"):
             prepare(record, tmp_path, "test-session", fresh=True, route="local-tmux", client_version=version)
         assert not record.exists()
         assert not record.with_suffix(".json.lock").exists()
@@ -483,7 +483,7 @@ def test_given_pinned_hook_when_contract_requested_then_fixture_and_independent_
     fixture = json.loads((Path(__file__).parent / "fixtures" / "codex_hook_contract_v1.json").read_text())
     assert contract == fixture
     assert contract["schema_version"] == 1
-    assert contract["supported_client_versions"] == ["0.169.0", "0.171.0"]
+    assert contract["supported_client_versions"] == ["0.169.0", "0.171.0", "0.172.0"]
     assert contract["event"] == "SessionStart"
     assert contract["command"] == "ai internal codex-session-confirm"
     assert contract["position"] == {"group": 0, "handler": 0}
@@ -538,6 +538,8 @@ def test_given_new_slot_when_dispatched_then_one_stable_hook_and_child_identity_
         "codex",
         "-c",
         'hooks.SessionStart=[{hooks=[{type="command",command="ai internal codex-session-confirm"}]}]',
+        "-c",
+        "check_for_update_on_startup=false",
     ]
     env = json.loads((state / "environment.json").read_text())
     assert env["AI_CLI_CODEX_SLOT_RECORD"] == str(record.resolve())

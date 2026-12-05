@@ -42,7 +42,8 @@ import shutil
 import signal
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, sleep
 from typing import IO, Any
@@ -305,6 +306,246 @@ def bounded_supervisor(
         finally:
             writer.close()
             assert timer.wait(timeout=scaled(5)) == 0, "supervisor lifetime timer failed"
+
+
+def reap_pid_tree(pid: int, *, timeout: float = _REAP_TIMEOUT) -> bool:
+    """Stop *pid* and its descendants, escalating from terminate to kill.
+
+    Returns ``True`` if a live process existed and was stopped, ``False`` if *pid*
+    was already gone or refused (for example, the current process).
+    """
+    if pid <= 0 or pid == os.getpid():
+        return False
+    try:
+        root = psutil.Process(pid)
+        if not root.is_running() or root.status() == psutil.STATUS_ZOMBIE:
+            return False
+    except (psutil.NoSuchProcess, psutil.AccessDenied, ProcessLookupError):
+        return False
+
+    victims: list[psutil.Process] = []
+    with contextlib.suppress(psutil.Error, ProcessLookupError):
+        victims = [*root.children(recursive=True), root]
+    if not victims:
+        victims = [root]
+
+    groups: set[int] = set()
+    if sys.platform != "win32":
+        own_group = os.getpgrp()
+        for victim in victims:
+            with contextlib.suppress(OSError):
+                groups.add(os.getpgid(victim.pid))
+        groups.discard(own_group)
+
+    def _still_alive() -> list[psutil.Process]:
+        alive: list[psutil.Process] = []
+        for victim in victims:
+            with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, ProcessLookupError, OSError):
+                if victim.is_running() and victim.status() != psutil.STATUS_ZOMBIE:
+                    alive.append(victim)
+        return alive
+
+    for escalate in (False, True):
+        alive = _still_alive()
+        if not alive:
+            break
+        for victim in alive:
+            with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, ProcessLookupError):
+                if escalate:
+                    victim.kill()
+                else:
+                    victim.terminate()
+        if sys.platform != "win32":
+            sig = signal.SIGKILL if escalate else signal.SIGTERM
+            for group in groups:
+                with contextlib.suppress(OSError):
+                    os.killpg(group, sig)
+        deadline = monotonic() + scaled(timeout)
+        while _still_alive() and monotonic() < deadline:
+            sleep(0.02)
+    return True
+
+
+@dataclass(frozen=True)
+class ReapOutcome:
+    """Result of signalling verified processes: live survivors and access-denied targets."""
+
+    survivors: list[psutil.Process]
+    unconfirmed: list[psutil.Process]
+
+
+def reap_verified_processes(
+    processes: Sequence[psutil.Process],
+    *,
+    expected_create_times: dict[int, float] | None = None,
+    predicate: Callable[[psutil.Process], bool] | None = None,
+    timeout: float = _REAP_TIMEOUT,
+) -> ReapOutcome:
+    """Stop identity-pinned ``psutil.Process`` handles and owned descendants individually.
+
+    Unlike :func:`reap_pid_tree`, callers supply already-captured ``psutil.Process``
+    instances whose ``create_time`` was bound at discovery, optional *predicate* gates
+    every descendant before recording it, and no ``os.killpg`` is issued so unrelated
+    processes sharing a process group are never signalled.
+
+    A bounded follow-up snapshot pass between ``terminate()`` and ``kill()`` discovers
+    owned descendants forked after initial enumeration that remain reachable through a
+    live pinned ancestor at capture time, skipping any process whose ``create_time``
+    predates its parent's (guarding against recycled parent PIDs). *timeout* is the
+    per-step polling budget for signalled targets to exit (excluding snapshot reads).
+    """
+    own_pid = os.getpid()
+    seen: dict[tuple[int, float], psutil.Process] = {}
+    unconfirmed: dict[int, psutil.Process] = {}
+
+    def _matches_identity(proc: psutil.Process) -> bool:
+        if expected_create_times is None or proc.pid not in expected_create_times:
+            return True
+        current = float(psutil.Process(proc.pid).create_time())
+        return current == expected_create_times[proc.pid]
+
+    def _record(proc: psutil.Process, *, check_predicate: bool) -> bool | None:
+        try:
+            if proc.pid <= 0 or proc.pid == own_pid:
+                return False
+            if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
+                return False
+            if not _matches_identity(proc):
+                return False
+            if check_predicate and predicate is not None and not predicate(proc):
+                return False
+            key = (proc.pid, float(proc.create_time()))
+            if key in seen:
+                return None
+            seen[key] = proc
+            return True
+        except psutil.AccessDenied:
+            unconfirmed.setdefault(proc.pid, proc)
+            return False
+        except (psutil.NoSuchProcess, ProcessLookupError, OSError):
+            return False
+
+    def _collect_descendants(roots: Sequence[psutil.Process]) -> list[psutil.Process]:
+        children_by_ppid: dict[int, list[psutil.Process]] = {}
+        for snapshot_proc in psutil.process_iter(["pid", "ppid"]):
+            try:
+                parent_pid = snapshot_proc.info.get("ppid")
+                if isinstance(parent_pid, int) and parent_pid > 0:
+                    children_by_ppid.setdefault(parent_pid, []).append(snapshot_proc)
+            except (psutil.Error, KeyError, OSError):
+                continue
+
+        newly_added: list[psutil.Process] = []
+        expanded: set[int] = set()
+        for root_proc in roots:
+            try:
+                if not root_proc.is_running() or not _matches_identity(root_proc):
+                    continue
+                root_ct = float(root_proc.create_time())
+            except psutil.AccessDenied:
+                unconfirmed.setdefault(root_proc.pid, root_proc)
+                continue
+            except (psutil.NoSuchProcess, ProcessLookupError, OSError):
+                continue
+            if root_proc.pid in expanded:
+                continue
+            expanded.add(root_proc.pid)
+            stack: list[tuple[psutil.Process, float]] = [(root_proc, root_ct)]
+            while stack:
+                current, current_ct = stack.pop()
+                for child in children_by_ppid.get(current.pid, ()):
+                    if child.pid in expanded:
+                        continue
+                    try:
+                        child_ct = float(child.create_time())
+                    except psutil.AccessDenied:
+                        unconfirmed.setdefault(child.pid, child)
+                        continue
+                    except (psutil.NoSuchProcess, ProcessLookupError, OSError, TypeError, ValueError):
+                        continue
+                    if child_ct < current_ct:
+                        continue
+                    added = _record(child, check_predicate=True)
+                    if added is True:
+                        newly_added.append(child)
+                        expanded.add(child.pid)
+                        stack.append((child, child_ct))
+                    elif added is None:
+                        expanded.add(child.pid)
+                        stack.append((child, child_ct))
+        return newly_added
+
+    _collect_descendants(processes)
+    for root in processes:
+        _record(root, check_predicate=False)
+
+    if not seen:
+        return ReapOutcome(survivors=[], unconfirmed=list(unconfirmed.values()))
+
+    def _still_alive(candidates: Sequence[psutil.Process] | None = None) -> list[psutil.Process]:
+        alive: list[psutil.Process] = []
+        pool = seen.values() if candidates is None else candidates
+        for victim in pool:
+            try:
+                if victim.is_running() and _matches_identity(victim) and victim.status() != psutil.STATUS_ZOMBIE:
+                    alive.append(victim)
+            except psutil.AccessDenied:
+                unconfirmed.setdefault(victim.pid, victim)
+            except (psutil.NoSuchProcess, ProcessLookupError, OSError):
+                continue
+        return alive
+
+    def _signal_and_wait(targets: Sequence[psutil.Process], *, escalate: bool) -> None:
+        for victim in targets:
+            try:
+                if escalate:
+                    victim.kill()
+                else:
+                    victim.terminate()
+            except psutil.AccessDenied:
+                unconfirmed.setdefault(victim.pid, victim)
+            except (psutil.NoSuchProcess, ProcessLookupError, OSError):
+                continue
+        deadline = monotonic() + scaled(timeout)
+        while _still_alive(targets) and monotonic() < deadline:
+            sleep(0.02)
+
+    alive = _still_alive()
+    if alive:
+        _signal_and_wait(alive, escalate=False)
+
+    late_descendants = _collect_descendants(list(seen.values()))
+    if late_descendants:
+        _signal_and_wait(late_descendants, escalate=False)
+        _collect_descendants(list(seen.values()))
+
+    alive = _still_alive()
+    if alive:
+        _signal_and_wait(alive, escalate=True)
+
+    return ReapOutcome(survivors=_still_alive(), unconfirmed=list(unconfirmed.values()))
+
+
+def stop_circusd_by_pidfile(pidfile: Path, *, timeout: float = _REAP_TIMEOUT) -> bool:
+    """Stop a test-owned circusd daemon and its watcher children via *pidfile*."""
+    try:
+        raw = pidfile.read_text(encoding="utf-8").strip()
+        pid = int(raw)
+    except (OSError, ValueError):
+        return False
+    stopped = reap_pid_tree(pid, timeout=timeout)
+    with contextlib.suppress(OSError):
+        pidfile.unlink(missing_ok=True)
+    return stopped
+
+
+@contextlib.contextmanager
+def managed_circusd(pidfile: Path, *, timeout: float = _REAP_TIMEOUT) -> Iterator[Path]:
+    """Ensure any circusd recorded in *pidfile* is stopped with its watchers at teardown."""
+    try:
+        yield pidfile
+    finally:
+        stop_circusd_by_pidfile(pidfile, timeout=timeout)
 
 
 @contextlib.contextmanager

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ctypes
+import gc
 import os
 import signal
 import subprocess
@@ -10,6 +12,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -18,17 +21,23 @@ import pytest
 _DEFAULT_MEMORY_LIMIT_MB = 2048
 _MINIMUM_MEMORY_LIMIT_MB = 64
 _MEMORY_LIMIT_ENV = "PYTEST_WORKER_MEMORY_LIMIT_MB"
+_SOFT_MEMORY_LIMIT_ENV = "PYTEST_WORKER_SOFT_MEMORY_LIMIT_MB"
+_SOFT_LIMIT_NUMERATOR = 3
+_SOFT_LIMIT_DENOMINATOR = 4
 _NOTICE_FILE_ENV = "PYTEST_MEMORY_GUARD_NOTICE_FILE"
+_MALLOC_LARGE_CACHE_ENV = "MallocLargeCache"
 _UNCONSTRAINED_MEMORY_MARKER = "unconstrained_memory"
 _CONTROLLER_LIMIT_ATTRIBUTE = "_pytest_memory_guard_controller_limit"
+_CONTROLLER_SOFT_LIMIT_ATTRIBUTE = "_pytest_memory_guard_controller_soft_limit"
+_SOFT_CEILING_ATTRIBUTE = "_pytest_memory_guard_soft_ceiling"
 _NOTICE_DIRECTORY_ATTRIBUTE = "_pytest_memory_guard_notice_directory"
 _PREVIOUS_NOTICE_FILE_ATTRIBUTE = "_pytest_memory_guard_previous_notice_file"
+_PREVIOUS_MALLOC_CACHE_ATTRIBUTE = "_pytest_memory_guard_previous_malloc_cache"
 _WATCHDOG_ATTRIBUTE = "_pytest_memory_guard_watchdog"
 _WATCHDOG_LIMIT_ATTRIBUTE = "_pytest_memory_guard_watchdog_limit"
 _WATCHDOG_READY = b"r"
 _WATCHDOG_READY_TIMEOUT_S = 30.0
 _RSS_SETTLE_TIMEOUT_S = 10.0
-# Reads the watched process's resident bytes (None once it is gone), and kills it.
 _Probe = tuple[Callable[[], int | None], Callable[[], None]]
 
 
@@ -47,6 +56,25 @@ def _memory_limit_bytes() -> int:
     return limit_mb * 1024 * 1024
 
 
+def _soft_limit_bytes(hard_limit_bytes: int) -> int:
+    """The RSS line where a process reclaims memory; by default 3/4 of the hard ceiling."""
+    raw_limit = os.environ.get(_SOFT_MEMORY_LIMIT_ENV)
+    if raw_limit is None:
+        return hard_limit_bytes * _SOFT_LIMIT_NUMERATOR // _SOFT_LIMIT_DENOMINATOR
+    try:
+        limit_mb = int(raw_limit)
+    except ValueError as exc:
+        raise pytest.UsageError(
+            f"{_SOFT_MEMORY_LIMIT_ENV} must be an integer number of MiB",
+        ) from exc
+    hard_limit_mb = hard_limit_bytes // 1024 // 1024
+    if limit_mb < _MINIMUM_MEMORY_LIMIT_MB or limit_mb >= hard_limit_mb:
+        minimum = f"at least {_MINIMUM_MEMORY_LIMIT_MB} MiB"
+        bound = f"must be {minimum} and below the {hard_limit_mb} MiB hard limit"
+        raise pytest.UsageError(f"{_SOFT_MEMORY_LIMIT_ENV} {bound}")
+    return limit_mb * 1024 * 1024
+
+
 def _is_test_process(config: Any) -> bool:
     """Exclude only an xdist controller; guard serial pytest and every worker."""
     if hasattr(config, "workerinput"):
@@ -56,16 +84,30 @@ def _is_test_process(config: Any) -> bool:
 
 def _configure_controller(config: Any, limit_bytes: int) -> None:
     notice_directory = Path(tempfile.mkdtemp(prefix="pytest-memory-guard-"))
-    notice_file = notice_directory / "notices"
-    notice_file.touch(mode=0o600)
     previous_notice_file = (
         _NOTICE_FILE_ENV in os.environ,
         os.environ.get(_NOTICE_FILE_ENV),
     )
-    os.environ[_NOTICE_FILE_ENV] = str(notice_file)
+    previous_malloc_cache = (
+        _MALLOC_LARGE_CACHE_ENV in os.environ,
+        os.environ.get(_MALLOC_LARGE_CACHE_ENV),
+    )
     setattr(config, _CONTROLLER_LIMIT_ATTRIBUTE, limit_bytes)
     setattr(config, _NOTICE_DIRECTORY_ATTRIBUTE, notice_directory)
     setattr(config, _PREVIOUS_NOTICE_FILE_ATTRIBUTE, previous_notice_file)
+    setattr(config, _PREVIOUS_MALLOC_CACHE_ATTRIBUTE, previous_malloc_cache)
+    add_cleanup = getattr(config, "add_cleanup", None)
+    if callable(add_cleanup):
+        add_cleanup(lambda: _cleanup_controller_notice_file(config))
+    try:
+        notice_file = notice_directory / "notices"
+        notice_file.touch(mode=0o600)
+        os.environ[_NOTICE_FILE_ENV] = str(notice_file)
+        if sys.platform == "darwin" and _MALLOC_LARGE_CACHE_ENV not in os.environ:
+            os.environ[_MALLOC_LARGE_CACHE_ENV] = "0"
+    except BaseException:
+        _cleanup_controller_notice_file(config)
+        raise
 
 
 def _cleanup_controller_notice_file(config: Any) -> None:
@@ -87,6 +129,16 @@ def _cleanup_controller_notice_file(config: Any) -> None:
         os.environ[_NOTICE_FILE_ENV] = previous_value
     else:
         os.environ.pop(_NOTICE_FILE_ENV, None)
+
+    had_previous_cache, previous_cache = getattr(
+        config,
+        _PREVIOUS_MALLOC_CACHE_ATTRIBUTE,
+        (False, None),
+    )
+    if had_previous_cache and previous_cache is not None:
+        os.environ[_MALLOC_LARGE_CACHE_ENV] = previous_cache
+    else:
+        os.environ.pop(_MALLOC_LARGE_CACHE_ENV, None)
 
 
 def _start_rss_watchdog(limit_bytes: int) -> subprocess.Popen[bytes]:
@@ -110,16 +162,11 @@ def _start_rss_watchdog(limit_bytes: int) -> subprocess.Popen[bytes]:
 
 
 def _wait_for_first_sample(watchdog: subprocess.Popen[bytes]) -> None:
-    # The ceiling is enforced only once the watchdog has sampled this process.
-    # On a loaded host its interpreter can take longer to start than the next
-    # test takes to run, so wait for its first sample rather than returning.
     stdout = watchdog.stdout
     if stdout is None:
         return
     received: list[bytes] = []
 
-    # A thread bounds the wait on every platform; select() cannot poll a pipe
-    # on Windows.
     def read_marker() -> None:
         received.append(stdout.read(1))
 
@@ -145,8 +192,10 @@ def pytest_configure(config: Any) -> None:
         f"{_UNCONSTRAINED_MEMORY_MARKER}: run this test without the memory guard",
     )
     limit_bytes = _memory_limit_bytes()
+    soft_limit_bytes = _soft_limit_bytes(limit_bytes)
     if not hasattr(config, "workerinput"):
         _configure_controller(config, limit_bytes)
+        setattr(config, _CONTROLLER_SOFT_LIMIT_ATTRIBUTE, soft_limit_bytes)
     if not _is_test_process(config):
         return
 
@@ -157,12 +206,10 @@ def pytest_configure(config: Any) -> None:
             f"pytest memory guard: limiting this process to {limit_mb} MiB\n".encode(),
         )
 
-    # RLIMIT_AS is not used anywhere: it caps reserved address space, which
-    # children inherit, so Go (gitleaks) and Chromium die reserving gigabytes
-    # they never touch. A separate process stays schedulable if a runaway test
-    # monopolizes the GIL.
     setattr(config, _WATCHDOG_LIMIT_ATTRIBUTE, limit_bytes)
     setattr(config, _WATCHDOG_ATTRIBUTE, _start_rss_watchdog(limit_bytes))
+    worker = getattr(config, "workerinput", {}).get("workerid", "main")
+    setattr(config, _SOFT_CEILING_ATTRIBUTE, _SoftCeiling(soft_limit_bytes, worker))
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
@@ -172,8 +219,11 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     terminal_reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     if terminal_reporter is not None:
         limit_mb = limit_bytes // 1024 // 1024
+        soft_bytes = getattr(session.config, _CONTROLLER_SOFT_LIMIT_ATTRIBUTE)
+        soft_mb = soft_bytes // 1024 // 1024
+        limiting = f"limiting each test process to {limit_mb} MiB"
         terminal_reporter.write_line(
-            f"pytest memory guard: limiting each test process to {limit_mb} MiB",
+            f"pytest memory guard: {limiting} (reclaiming memory above {soft_mb} MiB)",
         )
 
 
@@ -201,6 +251,65 @@ def pytest_runtest_protocol(item: pytest.Item):
         )
 
 
+@dataclass
+class _SoftCeiling:
+    limit_bytes: int
+    worker: str
+    tests_run: int = 0
+    armed: bool = True
+
+
+def _malloc_trim() -> Callable[[int], int] | None:
+    """glibc's malloc_trim, or None where libc does not export it."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        libc = ctypes.CDLL(None)
+    except OSError:
+        return None
+    return getattr(libc, "malloc_trim", None)
+
+
+def _reclaim_memory() -> str:
+    """Give back what this process can without ending it; say which reclaim ran."""
+    gc.collect()
+    trim = _malloc_trim()
+    if trim is None:
+        return "gc.collect"
+    trim(0)
+    return "gc.collect and malloc_trim"
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_runtest_teardown(item: pytest.Item) -> None:
+    ceiling = getattr(item.config, _SOFT_CEILING_ATTRIBUTE, None)
+    if ceiling is None:
+        return
+    ceiling.tests_run += 1
+    before_bytes = _own_resident_bytes()
+    if before_bytes is None:
+        return
+    if before_bytes < ceiling.limit_bytes:
+        ceiling.armed = True
+        return
+    if not ceiling.armed:
+        return
+    ceiling.armed = False
+    method = _reclaim_memory()
+    after_bytes = _own_resident_bytes()
+    after = "an unreadable size"
+    if after_bytes is not None:
+        after = f"{after_bytes // 1024 // 1024} MiB"
+    limit_mb = ceiling.limit_bytes // 1024 // 1024
+    notice = (
+        f"pytest memory guard: {ceiling.worker} crossed its {limit_mb} MiB soft RSS line"
+        f" after [{item.nodeid}] ({before_bytes // 1024 // 1024} MiB,"
+        f" {ceiling.tests_run} tests run); {method} left it at {after}\n"
+    )
+    if not _append_notice(notice.encode()):
+        os.write(2, notice.encode())
+
+
 def _own_resident_bytes() -> int | None:
     if sys.platform.startswith("linux"):
         try:
@@ -216,9 +325,6 @@ def _own_resident_bytes() -> int | None:
 
 
 def _wait_for_rss_below(limit_bytes: int) -> None:
-    # macOS keeps a large freed allocation in this process's RSS for about two
-    # seconds, so a watchdog restarted straight after an unconstrained test
-    # would kill the process for memory that test already released.
     deadline = time.monotonic() + _RSS_SETTLE_TIMEOUT_S
     while time.monotonic() < deadline:
         resident_bytes = _own_resident_bytes()
@@ -262,9 +368,13 @@ def pytest_terminal_summary(terminalreporter: Any) -> None:
 
 def _write_termination_notice(notice: bytes) -> None:
     os.write(2, notice)
+    _append_notice(notice)
+
+
+def _append_notice(notice: bytes) -> bool:
     notice_file = os.environ.get(_NOTICE_FILE_ENV)
     if notice_file is None:
-        return
+        return False
 
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
     try:
@@ -274,14 +384,11 @@ def _write_termination_notice(notice: bytes) -> None:
         finally:
             os.close(descriptor)
     except OSError:
-        # A reporting failure must never prevent the watchdog from enforcing
-        # the memory ceiling.
-        return
+        return False
+    return True
 
 
 def _proc_resident_bytes(parent_pid: int) -> int | None:
-    # The watchdog is the parent's direct child, so a changed parent id means
-    # the parent exited and its pid may already belong to another process.
     if os.getppid() != parent_pid:
         return None
     try:
@@ -296,9 +403,6 @@ def _proc_resident_bytes(parent_pid: int) -> int | None:
 
 
 def _proc_probe(parent_pid: int) -> _Probe:
-    # Linux reads procfs, so Linux repositories adopt the guard without
-    # psutil, a dependency only macOS and Windows need. A pidfd names this
-    # exact process, so a reused pid is never signalled.
     try:
         parent_fd = os.pidfd_open(parent_pid)
     except OSError:
@@ -331,13 +435,31 @@ def _psutil_probe(parent_pid: int) -> _Probe:
 
 
 def _report_first_sample() -> None:
-    # The parent waits on this byte; closing stdout afterwards leaves the pipe
-    # with nothing more to carry.
     try:
         os.write(1, _WATCHDOG_READY)
         os.close(1)
     except OSError:
         return
+
+
+_VICTIM_TITLE_LIMIT = 400
+
+
+def _victim_title(parent_pid: int) -> str:
+    """Name what the process was running: an xdist worker's title carries its test."""
+    try:
+        raw = Path(f"/proc/{parent_pid}/cmdline").read_bytes()
+        title = raw.replace(b"\0", b" ").decode("utf-8", "replace").strip()
+    except OSError:
+        try:
+            import psutil
+        except ImportError:
+            return ""
+        try:
+            title = " ".join(psutil.Process(parent_pid).cmdline())
+        except psutil.Error:
+            return ""
+    return title[:_VICTIM_TITLE_LIMIT]
 
 
 def _watch_parent(
@@ -356,7 +478,9 @@ def _watch_parent(
             limit_mb = limit_bytes // 1024 // 1024
             rss_mb = rss_bytes // 1024 // 1024
             ceiling = f"process exceeded its {limit_mb} MiB RSS ceiling"
-            notice = f"pytest memory guard: {ceiling} ({rss_mb} MiB); terminating it\n"
+            victim = _victim_title(parent_pid)
+            running = f" while running [{victim}]" if victim else ""
+            notice = f"pytest memory guard: {ceiling} ({rss_mb} MiB){running}; terminating it\n"
             _write_termination_notice(notice.encode())
             kill_parent()
             return 0

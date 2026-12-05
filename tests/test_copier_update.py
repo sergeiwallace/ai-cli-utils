@@ -29,6 +29,7 @@ from ai_cli.copier_update import (
     _do_update_in_worktree,
     _excluded_on_update,
     _find_copier_projects,
+    _has_merge_queue,
     _load_mirror_excludes,
     _prepare_dependencies,
     _reachable_source,
@@ -222,6 +223,141 @@ def _init_git_repo(path: Path) -> None:
     subprocess.run(["git", "commit", "-m", "initial"], cwd=path, check=True, capture_output=True)
 
 
+@pytest.fixture
+def setup_template_revisions(tmp_path):
+    def create(before, after):
+        template = tmp_path / "template"
+        template.mkdir()
+        (template / "copier.yml").write_text("_subdirectory: files\n")
+        (template / "files").mkdir()
+        setup = template / "files" / "setup.sh.jinja"
+        setup.write_text(before)
+        _init_git_repo(template)
+        previous = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=template, text=True).strip()
+        setup.write_text(after)
+        subprocess.run(["git", "commit", "-am", "update"], cwd=template, check=True, capture_output=True)
+        return template, previous
+
+    return create
+
+
+@pytest.mark.parametrize(
+    ("answers", "expected_paths"),
+    [
+        pytest.param({"secrets_backend": "keychain"}, set(), id="keychain"),
+        pytest.param({"secrets_backend": "doppler"}, {"setup.sh"}, id="doppler"),
+        pytest.param({}, {"setup.sh"}, id="undefined-answer"),
+    ],
+)
+def test_given_changed_setup_condition_when_comparing_template_revisions_then_requires_only_changed_renders(
+    tmp_path, setup_template_revisions, answers, expected_paths
+):
+    before = '{% if secrets_backend == "keychain" %}\nconfigure_secrets\n{% endif %}\n'
+    after = before.replace('== "keychain"', 'in ["doppler", "keychain"]')
+    template, previous = setup_template_revisions(before, after)
+
+    changes = _template_diff(str(template), previous, answers)
+
+    assert changes is not None
+    assert changes.paths == expected_paths
+    if not expected_paths:
+        assert changes.hunks == set()
+    else:
+        assert {hunk[0] for hunk in changes.hunks} == expected_paths
+        consumer = tmp_path / "consumer"
+        consumer.mkdir()
+        (consumer / "setup.sh").write_text("")
+        _init_git_repo(consumer)
+        assert (
+            _verify_update_parity(consumer, "", changes.paths, changes.hunks)
+            == "template parity failed: missing changed file(s): setup.sh"
+        )
+
+
+@pytest.mark.parametrize(
+    ("old_block", "new_block", "removed", "added"),
+    [
+        pytest.param(
+            "    check_response\n",
+            "    else\n        parse_response\n",
+            ("    check_response",),
+            ("    else", "        parse_response"),
+            id="shared-else",
+        ),
+        pytest.param(
+            "",
+            "    create_error_file\n    reset_status\n",
+            (),
+            ("    create_error_file", "    reset_status"),
+            id="pure-addition",
+        ),
+    ],
+)
+@pytest.mark.parametrize("use_jira", [False, True], ids=["disabled", "enabled"])
+def test_given_changed_optional_setup_block_when_verifying_parity_then_requires_only_rendered_hunks(
+    tmp_path, setup_template_revisions, old_block, new_block, removed, added, use_jira
+):
+    prefix = "old_setup\nkeep_setting\n    else\nkeep_general_setting\n"
+    optional = "{% if use_jira %}\n    start_optional_setup\n"
+    before = prefix + optional + old_block + "{% endif %}\n"
+    after = prefix.replace("old_setup", "new_setup") + optional + new_block + "{% endif %}\n"
+    template, previous = setup_template_revisions(before, after)
+    consumer = tmp_path / "consumer"
+    consumer.mkdir()
+    setup = consumer / "setup.sh"
+    setup.write_text(prefix + ("    start_optional_setup\n" + old_block if use_jira else ""))
+    _init_git_repo(consumer)
+    setup.write_text(setup.read_text().replace("old_setup", "new_setup"))
+    porcelain = subprocess.check_output(["git", "status", "--porcelain"], cwd=consumer, text=True)
+
+    changes = _template_diff(str(template), previous, {"use_jira": use_jira})
+
+    assert changes is not None
+    assert changes.paths == {"setup.sh"}
+    expected_error = "template parity failed: one or more static template hunks were not applied" if use_jira else None
+    assert _verify_update_parity(consumer, porcelain, changes.paths, changes.hunks) == expected_error
+    expected_hunks = {("setup.sh", ("old_setup",), ("new_setup",))}
+    if use_jira:
+        expected_hunks.add(("setup.sh", removed, added))
+    assert changes.hunks == expected_hunks
+
+
+def test_given_rendered_hunk_with_no_local_old_lines_when_verifying_parity_then_reports_omission(
+    tmp_path, setup_template_revisions
+):
+    before = "old_setup\nkeep_setting\n{% if feature %}\nold_feature\n{% endif %}\n"
+    after = before.replace("old_setup", "new_setup").replace("old_feature", "new_feature")
+    template, previous = setup_template_revisions(before, after)
+    consumer = tmp_path / "consumer"
+    consumer.mkdir()
+    setup = consumer / "setup.sh"
+    setup.write_text("old_setup\nkeep_setting\n")
+    _init_git_repo(consumer)
+    setup.write_text("new_setup\nkeep_setting\n")
+    porcelain = subprocess.check_output(["git", "status", "--porcelain"], cwd=consumer, text=True)
+
+    changes = _template_diff(str(template), previous, {"feature": True})
+
+    assert changes is not None
+    assert (
+        _verify_update_parity(
+            consumer, porcelain, changes.paths, changes.hunks, verified_render_paths=changes.verified_render_paths
+        )
+        == "template parity failed: one or more static template hunks were not applied"
+    )
+
+
+def test_given_render_with_only_whitespace_changes_when_comparing_revisions_then_ignores_path(setup_template_revisions):
+    before = "{% if enabled %}\nconfigure  feature\n{% endif %}\n"
+    after = "{% if enabled == true %}\nconfigure feature\n{% endif %}\n"
+    template, previous = setup_template_revisions(before, after)
+
+    changes = _template_diff(str(template), previous, {"enabled": True})
+
+    assert changes is not None
+    assert changes.paths == changes.hunks == set()
+
+
 def test_given_subdirectory_template_changes_when_verifying_parity_then_ignores_template_repository_files(tmp_path):
     """Only rendered subdirectory changes are required in a Copier destination."""
     template = tmp_path / "template"
@@ -410,6 +546,81 @@ def test_given_unskipped_present_template_path_when_verifying_parity_then_report
     error = _verify_update_parity(tmp_path, "", {"settings.toml"}, set())
 
     assert error == "template parity failed: missing changed file(s): settings.toml"
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "removed", "added", "expected_error"),
+    [
+        pytest.param(
+            "old rule\nold neighbor\n",
+            "new rule\nnew neighbor\n",
+            ("old rule",),
+            ("new rule",),
+            None,
+            id="adjacent-changes",
+        ),
+        pytest.param(
+            "general settings\n",
+            "updated general settings\n",
+            ("old Jira setting",),
+            ("new Jira setting",),
+            None,
+            id="unrendered-section",
+        ),
+        pytest.param(
+            "old Jira setting\ngeneral settings\n",
+            "old Jira setting\nupdated general settings\n",
+            ("old Jira setting",),
+            ("new Jira setting",),
+            "template parity failed: one or more static template hunks were not applied",
+            id="rendered-section-omitted",
+        ),
+        pytest.param(
+            "general settings\n",
+            "general settings\nnew Jira setting\n",
+            ("old Jira setting",),
+            ("new Jira setting", "another Jira setting"),
+            "template parity failed: one or more static template hunks were not applied",
+            id="partially-added-section",
+        ),
+        pytest.param(
+            "general settings\n",
+            "updated general settings\n",
+            (),
+            ("extra setting",),
+            "template parity failed: one or more static template hunks were not applied",
+            id="missing-addition",
+        ),
+        pytest.param(
+            "old rule\nlocal heading\nold rule\n",
+            "new rule\nlocal heading\nold rule\n",
+            ("old rule",),
+            ("new rule",),
+            None,
+            id="removed-line-retained-elsewhere",
+        ),
+        pytest.param(
+            "old rule\n",
+            "old rule\nnew rule\n",
+            ("old rule",),
+            ("new rule",),
+            "template parity failed: one or more static template hunks were not applied",
+            id="removed-line-still-present",
+        ),
+    ],
+)
+def test_given_static_template_hunk_when_verifying_parity_then_checks_applied_content(
+    tmp_path, before, after, removed, added, expected_error
+):
+    target = tmp_path / "settings.txt"
+    target.write_text(before)
+    _init_git_repo(tmp_path)
+    target.write_text(after)
+    porcelain = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=tmp_path, check=True, capture_output=True, text=True
+    ).stdout
+
+    assert _verify_update_parity(tmp_path, porcelain, {target.name}, {(target.name, removed, added)}) == expected_error
 
 
 def test_run_copier_update_projects_dir_not_found(tmp_path):
@@ -2492,6 +2703,47 @@ def test_given_main_gated_in_fleet_config_when_updating_then_skips_main_push(run
     anchor.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        ("merge_queue:\n  mode: serial\n", True),
+        ("queue_rules:\n  - name: default\n", True),
+        (None, False),
+        ("pull_request_rules: []\n", False),
+        ("merge_queue:\n", False),
+        ("[: not yaml", False),
+        ("- a\n- b\n", False),
+    ],
+)
+def test_given_mergify_config_when_checking_for_a_merge_queue_then_only_a_queue_definition_counts(
+    tmp_path, config, expected
+):
+    if config is not None:
+        (tmp_path / ".mergify.yml").write_text(config)
+
+    assert _has_merge_queue(tmp_path) is expected
+
+
+@pytest.mark.parametrize("has_queue", [True, False])
+def test_given_merge_queue_when_updating_then_main_is_pushed_only_without_one(run_with_pr_remote, capsys, has_queue):
+    project, _, remote, calls, anchor, _ = run_with_pr_remote
+    remote.main_refusals.clear()
+
+    with patch("ai_cli.copier_update._has_merge_queue", return_value=has_queue):
+        assert _run_isolated([project], "/usr/bin/copier", True) == 0
+
+    output = capsys.readouterr().out
+    pushes = [args[-1] for _, args in calls if args[0] == "push"]
+    if has_queue:
+        assert f"updated, PR pending #12 {_PR_URL}" in output
+        assert pushes == [f"HEAD:{_PR_REF}"]
+        assert not any(args[0] == "pull" for _, args in calls)
+    else:
+        assert "updated + pushed" in output
+        assert pushes == ["HEAD:main"]
+    anchor.assert_not_called()
+
+
 def test_run_isolated_mixed_results(tmp_path, capsys):
     """_run_isolated aggregates: any conflict → EX_PARTIAL_MUTATION."""
     projects = [tmp_path / "a", tmp_path / "b", tmp_path / "c"]
@@ -2840,3 +3092,245 @@ def test_given_an_update_commit_when_it_is_made_then_it_ends_with_the_delegation
         ["git", "log", "-1", "--format=%B"], cwd=project, check=True, capture_output=True, text=True
     ).stdout.rstrip("\n")
     assert message.endswith("\n\nDelegated-to: none")
+
+
+@pytest.mark.parametrize("templated", [False, True], ids=["static", "jinja"])
+@pytest.mark.parametrize(
+    ("project_content", "committed", "passes"),
+    [
+        pytest.param(b"runner: myproject\n", True, True, id="identical-head"),
+        pytest.param(b"runner: myproject\n", False, True, id="identical-working-tree"),
+        pytest.param(b"runner: other\n", True, False, id="different"),
+        pytest.param(b"runner: myproject\nextra: true\n", True, False, id="extra-content"),
+        pytest.param(None, True, False, id="absent"),
+    ],
+)
+def test_given_new_template_file_when_verifying_existing_copy_then_requires_changes_only_for_different_content(
+    tmp_path, templated, project_content, committed, passes
+):
+    template = tmp_path / "template"
+    template.mkdir()
+    (template / "copier.yml").write_text("_subdirectory: files\n")
+    _init_git_repo(template)
+    previous = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=template, text=True).strip()
+    source = template / "files" / ".github" / ("actionlint.yaml.jinja" if templated else "actionlint.yaml")
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"runner: {{ project_name }}\n" if templated else b"runner: myproject\n")
+    subprocess.run(["git", "add", "."], cwd=template, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "add config"], cwd=template, check=True, capture_output=True)
+    project = tmp_path / "myproject"
+    project.mkdir()
+    (project / "README.md").write_text("Example project\n")
+    target = project / ".github" / "actionlint.yaml"
+    if project_content is not None and committed:
+        target.parent.mkdir()
+        target.write_bytes(project_content)
+    _init_git_repo(project)
+    if project_content is not None and not committed:
+        target.parent.mkdir()
+        target.write_bytes(project_content)
+    porcelain = subprocess.check_output(["git", "status", "--porcelain"], cwd=project, text=True)
+    changes = _template_diff(str(template), previous, {"project_name": "myproject"})
+    assert changes is not None
+
+    error = _verify_update_parity(
+        project, porcelain, changes.paths, changes.hunks, new_file_contents=changes.new_file_contents
+    )
+
+    if passes:
+        assert error is None
+    else:
+        assert error == "template parity failed: missing changed file(s): .github/actionlint.yaml"
+
+
+@pytest.mark.parametrize("templated", [False, True], ids=["static", "jinja"])
+@pytest.mark.parametrize(
+    ("project_content", "committed", "passes"),
+    [
+        pytest.param(b"runner: myproject v2\n", True, True, id="already-new-head"),
+        pytest.param(b"runner: myproject v2\n", False, True, id="already-new-working-tree"),
+        pytest.param(b"runner: myproject v1\n", True, False, id="still-old"),
+        pytest.param(b"runner: other\n", True, False, id="different"),
+    ],
+)
+def test_given_modified_template_file_when_the_copy_already_has_the_new_content_then_parity_passes(
+    tmp_path, templated, project_content, committed, passes
+):
+    template = tmp_path / "template"
+    template.mkdir()
+    (template / "copier.yml").write_text("_subdirectory: files\n")
+    source = template / "files" / ".github" / ("actionlint.yaml.jinja" if templated else "actionlint.yaml")
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"runner: {{ project_name }} v1\n" if templated else b"runner: myproject v1\n")
+    _init_git_repo(template)
+    previous = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=template, text=True).strip()
+    source.write_bytes(b"runner: {{ project_name }} v2\n" if templated else b"runner: myproject v2\n")
+    subprocess.run(["git", "add", "."], cwd=template, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "change config"], cwd=template, check=True, capture_output=True)
+    project = tmp_path / "myproject"
+    project.mkdir()
+    (project / "README.md").write_text("Example project\n")
+    target = project / ".github" / "actionlint.yaml"
+    if project_content is not None and committed:
+        target.parent.mkdir()
+        target.write_bytes(project_content)
+    _init_git_repo(project)
+    if project_content is not None and not committed:
+        target.parent.mkdir()
+        target.write_bytes(project_content)
+    porcelain = subprocess.check_output(["git", "status", "--porcelain"], cwd=project, text=True)
+    changes = _template_diff(str(template), previous, {"project_name": "myproject"})
+    assert changes is not None
+
+    error = _verify_update_parity(
+        project,
+        porcelain,
+        changes.paths,
+        changes.hunks,
+        new_file_contents=changes.new_file_contents,
+    )
+
+    if passes:
+        assert error is None
+    else:
+        assert error is not None
+        assert error.startswith("template parity failed")
+
+
+def _write_fleet_manifest(source: Path, text: str) -> None:
+    manifest = source / "config" / "bd_fleet_prefixes.yaml"
+    manifest.parent.mkdir(exist_ok=True)
+    manifest.write_text(text, encoding="utf-8")
+    _git_output(source, "add", "--", manifest.relative_to(source).as_posix())
+    _git_output(source, "commit", "-m", "Register fleet manifest")
+
+
+def test_given_a_repo_the_fleet_manifest_archives_when_updating_then_it_is_left_untouched(mirror_projects, capsys):
+    projects, source, consumer = mirror_projects
+    _write_fleet_manifest(source, f"archived_repos:\n  - {{repo: {consumer.name}, archived: 2026-07-17}}\n")
+    before = (consumer / "feature.txt").read_text()
+
+    assert run_copier_update(projects_dir=projects, isolate=False) == 0
+
+    assert (consumer / "feature.txt").read_text() == before
+    assert (source / "feature.txt").read_text() == "redacted update\n"
+    out = capsys.readouterr().out
+    assert "Skipping archived" in out and consumer.name in out
+
+
+def test_given_only_archived_repos_when_updating_then_nothing_is_updated(mirror_projects, capsys):
+    projects, source, consumer = mirror_projects
+    rows = "".join(f"  - {{repo: {repo.name}, archived: 2026-07-17}}\n" for repo in (source, consumer))
+    _write_fleet_manifest(source, f"archived_repos:\n{rows}")
+
+    assert run_copier_update(projects_dir=projects, isolate=False) == 0
+
+    assert "No project-template-based projects found." in capsys.readouterr().out
+
+
+def test_given_an_unreadable_fleet_manifest_when_updating_then_it_warns_and_skips_nothing(mirror_projects, capsys):
+    projects, source, consumer = mirror_projects
+    _write_fleet_manifest(source, "archived_repos: [unclosed\n")
+
+    assert run_copier_update(projects_dir=projects, isolate=False) == 0
+
+    assert (consumer / "feature.txt").read_text() == "redacted update\n"
+    assert "bd_fleet_prefixes.yaml" in capsys.readouterr().err
+
+
+_GUARD_HOOK = """#!/bin/sh
+# Refuse a branch delete unless the branch records a remote branch holding its exact tip.
+[ "$1" = prepared ] || exit 0
+while read -r old new ref; do
+  case "$ref" in refs/heads/*) ;; *) continue ;; esac
+  [ "$new" = 0000000000000000000000000000000000000000 ] || continue
+  branch=${ref#refs/heads/}
+  backup=$(git config --get "branch.$branch.myprefix-backup") || { echo "refused $branch" >&2; exit 1; }
+  tracking="refs/remotes/${backup%%:*}/${backup#*:refs/heads/}"
+  [ "$(git rev-parse --verify "$tracking")" = "$(git rev-parse --verify "$ref")" ] || exit 1
+done
+exit 0
+"""
+
+
+@pytest.fixture
+def guarded_update_worktree(tmp_path):
+    """A clone whose reference-transaction hook guards branch deletes, with a committed temp worktree."""
+    env = {**os.environ, "GIT_AUTHOR_NAME": "user", "GIT_AUTHOR_EMAIL": "user@example.com"}
+    env |= {"GIT_COMMITTER_NAME": "user", "GIT_COMMITTER_EMAIL": "user@example.com"}
+
+    def git(*args, cwd):
+        return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=True).stdout
+
+    origin = tmp_path / "origin.git"
+    root = tmp_path / "myproject"
+    git("init", "-q", "--bare", "-b", "main", str(origin), cwd=tmp_path)
+    git("init", "-q", "-b", "main", str(root), cwd=tmp_path)
+    git("remote", "add", "origin", str(origin), cwd=root)
+    (root / "file.txt").write_text("base\n")
+    git("add", "file.txt", cwd=root)
+    git("commit", "-q", "-m", "base", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    (hooks / "reference-transaction").write_text(_GUARD_HOOK)
+    (hooks / "reference-transaction").chmod(0o755)
+    git("config", "core.hooksPath", str(hooks), cwd=root)
+    wt_dir = root / ".worktrees" / "copier-update"
+    git("worktree", "add", "-q", str(wt_dir), "-b", "copier-update-tmp", "origin/main", cwd=root)
+    (wt_dir / "file.txt").write_text("updated\n")
+    git("commit", "-q", "-am", "chore: copier update from project-template", cwd=wt_dir)
+
+    real_run = subprocess.run
+
+    def run(cmd, *args, **kwargs):
+        if cmd[0] == "gh":
+            out = "[]" if cmd[1:3] == ["pr", "list"] else "https://github.com/example/myproject/pull/7\n"
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+        if cmd[3:] == ["remote", "get-url", "origin"]:
+            return subprocess.CompletedProcess(cmd, 0, "git@github.com:example/myproject.git\n", "")
+        return real_run(cmd, *args, **kwargs)
+
+    with (
+        patch("ai_cli.copier_pr.subprocess.run", side_effect=run),
+        patch("ai_cli.copier_pr._template_tip", return_value=("abcdef0" + "a" * 33, "abcdef0")),
+        patch("ai_cli.copier_update.repair_bare_worktree_config"),
+    ):
+        yield root, wt_dir, lambda *args: git(*args, cwd=root)
+
+
+def test_given_a_marker_prefix_and_a_delete_guard_when_the_update_pr_opens_then_cleanup_deletes_the_temp_branch(
+    guarded_update_worktree, monkeypatch
+):
+    from ai_cli.copier_pr import _open_update_pr
+    from ai_cli.copier_update import _cleanup_worktree
+
+    root, wt_dir, git = guarded_update_worktree
+    monkeypatch.setattr("ai_cli.copier_pr._config.get_worktree_marker_prefix", lambda: "myprefix")
+
+    pr = _open_update_pr(wt_dir, "myproject", "https://example.com/project-template.git")
+    assert pr.number == 7
+    assert git("config", "--get", "branch.copier-update-tmp.myprefix-backup").strip() == (
+        "origin:refs/heads/copier-update/abcdef0"
+    )
+
+    _cleanup_worktree(root, wt_dir, "copier-update-tmp")
+
+    assert git("branch", "--list", "copier-update-tmp") == ""
+    assert git("ls-remote", "origin", "refs/heads/copier-update/abcdef0") != ""
+
+
+def test_given_no_marker_prefix_when_the_update_pr_opens_then_no_backup_key_is_written(
+    guarded_update_worktree, monkeypatch
+):
+    from ai_cli.copier_pr import _open_update_pr
+
+    root, wt_dir, git = guarded_update_worktree
+    monkeypatch.setattr("ai_cli.copier_pr._config.get_worktree_marker_prefix", lambda: "")
+
+    _open_update_pr(wt_dir, "myproject", "https://example.com/project-template.git")
+
+    keys = subprocess.run(
+        ["git", "config", "--get-regexp", r"^branch\..*-backup$"], cwd=root, capture_output=True, text=True, check=False
+    )
+    assert keys.stdout == ""

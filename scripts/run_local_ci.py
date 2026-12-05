@@ -4,7 +4,9 @@
 The fallback for when hosted runners are starved and no self-hosted runner is attached.
 The commands come from the workflow file itself: every single-line ``uv`` step of the
 check's job that a self-hosted runner would run, in order, with each matrix value of a
-sharded job. So a local run cannot drift from what CI runs.
+sharded job. So a local run cannot drift from what CI runs. A job whose shards the plan job
+decides runs the full layout, as a push to the default branch does: every shard up to its
+operating system's ``max_shards`` in ``config/test-selection.toml``.
 
     uv run python scripts/run_local_ci.py lint
     uv run python scripts/run_local_ci.py -r test-macos
@@ -22,6 +24,7 @@ import argparse
 import shutil
 import subprocess
 import sys
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -37,18 +40,20 @@ class Check:
     job: str
     platforms: tuple[str, ...]
     tools: tuple[str, ...] = ()
+    shard_os: str = ""
 
 
 # `lint` is a Linux job in CI, but nothing it runs depends on the operating system, so a
 # macOS host may report it too. Each test check reports only from its own system.
 CHECKS = {
     "lint": Check("ci.yml", "lint", ("linux", "darwin")),
-    "test": Check("ci.yml", "test", ("linux",), ("tmux", "dolt")),
-    "test-macos": Check("ci-macos.yml", "test-macos-shard", ("darwin",), ("tmux", "dolt")),
-    "test-windows": Check("ci-windows.yml", "test-windows-shard", ("win32",), ("tmux", "dolt")),
+    "test": Check("ci.yml", "test-linux-shard", ("linux",), ("tmux", "dolt"), "linux"),
+    "test-macos": Check("ci-macos.yml", "test-macos-shard", ("darwin",), ("tmux", "dolt"), "macos"),
+    "test-windows": Check("ci-windows.yml", "test-windows-shard", ("win32",), ("tmux", "dolt"), "windows"),
 }
 
 MATRIX_SHARD = "${{ matrix.shard }}"
+SELECTION_CONFIG = Path("config") / "test-selection.toml"
 WRAPPER_PREFIX = "${CI_TEST_WRAPPER:-} "
 
 
@@ -71,13 +76,29 @@ def _is_check_command(run: str) -> bool:
     return command.split(" ", 1)[0] == "uv"
 
 
+def _shards(check: Check, matrix: Any, root: Path) -> list[str] | None:
+    """The shard values to run: a literal matrix as written, a planned one as the full layout."""
+    if matrix is None:
+        return None
+    if isinstance(matrix, list):
+        return [str(value) for value in matrix]
+    try:
+        layout = tomllib.loads((root / SELECTION_CONFIG).read_text(encoding="utf-8"))["shards"][check.shard_os]
+        count = int(layout["max_shards"])
+    except (OSError, KeyError, ValueError, tomllib.TOMLDecodeError) as error:
+        raise Refusal(
+            f"{check.workflow}:{check.job}: the shard layout in {SELECTION_CONFIG} cannot be read: {error}"
+        ) from error
+    return [f"{index}/{count}" for index in range(1, count + 1)]
+
+
 def commands(check: Check, root: Path = ROOT) -> list[str]:
     """Every command the check's job runs, one entry per matrix value for a sharded job."""
     workflow = yaml.safe_load((root / ".github" / "workflows" / check.workflow).read_text(encoding="utf-8"))
     job = workflow["jobs"][check.job]
     steps = [step["run"].strip() for step in job["steps"] if "run" in step and _runs_self_hosted(step)]
     steps = [run for run in steps if _is_check_command(run)]
-    shards = job.get("strategy", {}).get("matrix", {}).get("shard")
+    shards = _shards(check, job.get("strategy", {}).get("matrix", {}).get("shard"), root)
     if shards is None:
         found = steps
     else:

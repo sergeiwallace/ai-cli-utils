@@ -1,0 +1,26 @@
+{
+  "jobs": [
+    {
+      "id": 1011,
+      "name": "lint",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "started_at": "2026-11-25T03:00:00Z",
+      "completed_at": "2026-11-25T03:00:30Z",
+      "run_attempt": 1,
+      "conclusion": "success"
+    },
+    {
+      "id": 1012,
+      "name": "test",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "started_at": "2026-11-25T03:00:00Z",
+      "completed_at": "2026-11-25T03:10:00Z",
+      "run_attempt": 1,
+      "conclusion": "success"
+    }
+  ]
+}

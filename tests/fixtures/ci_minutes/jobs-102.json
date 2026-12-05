@@ -1,0 +1,26 @@
+{
+  "jobs": [
+    {
+      "id": 1021,
+      "name": "test-macos-shard (1/2)",
+      "labels": [
+        "macos-15"
+      ],
+      "started_at": "2026-11-25T03:00:00Z",
+      "completed_at": "2026-11-25T03:20:00Z",
+      "run_attempt": 1,
+      "conclusion": "success"
+    },
+    {
+      "id": 1022,
+      "name": "test-macos-shard (2/2)",
+      "labels": [
+        "macos-15"
+      ],
+      "started_at": "2026-11-25T03:00:00Z",
+      "completed_at": "2026-11-25T03:20:00Z",
+      "run_attempt": 1,
+      "conclusion": "success"
+    }
+  ]
+}

@@ -23,6 +23,7 @@ from unittest.mock import patch
 
 import pytest
 from conftest import remote_allocation_reply
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_output_config import _dry_run, _write_config
 from test_output_datetime import _at, _Clock
 
@@ -30,7 +31,10 @@ from ai_cli import config as _config
 from ai_cli import output as _out
 from ai_cli.main import _REMOTE_SHELL_PROBE_CMD, cli
 
-pytestmark = pytest.mark.shipped_output_datetime
+pytestmark = [
+    pytest.mark.usefixtures("refuse_the_hosts_naming_registry"),
+    pytest.mark.shipped_output_datetime,
+]
 
 SUMMER = "2026-07-01 14:30:00 EDT"
 WARNING_TEXT = "socket slow to accept (4.2s)"

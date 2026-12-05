@@ -23,10 +23,13 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import config as _config
 from ai_cli import tmux_binary, tmux_setup
 from ai_cli.main import cli
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 PSMUX_V = "tmux 3.4.0\npsmux 3.4.0 (a1b2c3d 2026-10-13)"
 SRC = Path(__file__).resolve().parent.parent / "src" / "ai_cli"
@@ -325,10 +328,145 @@ def test_given_a_global_tmux_binary_when_the_shell_prelude_is_built_then_bare_tm
     assert psmux.as_posix() in prelude
 
 
-def test_given_no_tmux_binary_setting_when_the_shell_prelude_is_built_then_it_is_empty() -> None:
+def test_given_no_tmux_binary_setting_when_the_shell_prelude_is_built_then_it_only_clears_the_export() -> None:
     _write_config("")
 
-    assert tmux_binary.shell_prelude() == ""
+    commands = [line.strip() for line in tmux_binary.shell_prelude().splitlines() if not line.lstrip().startswith("#")]
+
+    assert commands == [f"unset {tmux_binary.ENV_VAR}"]
+
+
+# --------------------------------------------------------------------------
+# The statusline script, which the agent runs as a child of the session script
+# --------------------------------------------------------------------------
+
+STATUSLINE = SRC / "data" / "statusline-command.sh"
+STATUSLINE_INPUT = '{"model":"claude-sonnet-4-6","workspace":{"project_dir":"/tmp"}}'
+
+posix_bash_with_jq = pytest.mark.skipif(
+    sys.platform == "win32" or __import__("shutil").which("jq") is None,
+    reason="statusline-command.sh needs a POSIX bash and jq",
+)
+
+
+def _recording_tmux(directory: Path, name: str, log: Path) -> Path:
+    """A fake multiplexer that logs each call and answers display-message for ``session-1``."""
+    path = directory / name
+    path.write_text(
+        f'#!/bin/sh\necho "$0 $*" >> "{log}"\nif [ "$1" = "display-message" ]; then echo "session-1|\\$1"; fi\n',
+        encoding="utf-8",
+    )
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return path
+
+
+def _run_statusline_in_session(tmp_path: Path, inherited: dict[str, str] | None = None):
+    """Run the statusline as a session would: the session script's prelude, then the agent's child."""
+    import subprocess
+
+    home, scratch, bin_dir = tmp_path / "home", tmp_path / "tmp", tmp_path / "bin"
+    for directory in (home, scratch, bin_dir):
+        directory.mkdir(exist_ok=True)
+    (bin_dir / "ai").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (bin_dir / "ai").chmod(0o755)
+    path_log = tmp_path / "path-tmux.log"
+    _recording_tmux(bin_dir, "tmux", path_log)
+    session_script = tmp_path / "session.sh"
+    session_script.write_text(f"{tmux_binary.shell_prelude()}exec bash {STATUSLINE.as_posix()}\n", encoding="utf-8")
+    env = {
+        **os.environ,
+        **(inherited or {}),
+        "HOME": str(home),
+        "TMPDIR": str(scratch),
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "TMUX": "/tmp/tmux-1000/default,1,0",
+        "COLUMNS": "200",
+        "GIT_BRANCH_CACHE": "main",
+        "CC_BILLING_MODE": "subscription",
+    }
+    result = subprocess.run(
+        ["bash", str(session_script)],
+        input=STATUSLINE_INPUT,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+        check=False,
+    )
+    return result, path_log
+
+
+@posix_bash_with_jq
+def test_given_a_global_tmux_binary_when_the_statusline_runs_in_a_session_then_it_queries_that_binary(
+    tmp_path,
+) -> None:
+    configured_log = tmp_path / "configured.log"
+    psmux = _recording_tmux(tmp_path, "psmux", configured_log)
+    _write_config(f"[tmux]\nbinary = {_toml_path(psmux)}\n")
+
+    result, path_log = _run_statusline_in_session(tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert "display-message" in configured_log.read_text(encoding="utf-8")
+    assert "session-1" in result.stdout
+    assert not path_log.exists(), "the statusline ran the tmux on PATH instead of [tmux] binary"
+
+
+@posix_bash_with_jq
+def test_given_no_tmux_binary_setting_when_the_statusline_runs_then_the_tmux_on_path_answers(tmp_path) -> None:
+    """An outer session's exported binary must not outlive a config that no longer sets one."""
+    stale_log = tmp_path / "stale.log"
+    stale = _recording_tmux(tmp_path, "old-psmux", stale_log)
+    _write_config("")
+
+    result, path_log = _run_statusline_in_session(tmp_path, inherited={tmux_binary.ENV_VAR: str(stale)})
+
+    assert result.returncode == 0, result.stderr
+    assert "display-message" in path_log.read_text(encoding="utf-8")
+    assert "session-1" in result.stdout
+    assert not stale_log.exists()
+
+
+# --------------------------------------------------------------------------
+# Remote commands: the tmux there is the other host's, never this host's setting
+# --------------------------------------------------------------------------
+
+
+def test_given_a_local_tmux_binary_when_reconnect_lists_remote_sessions_then_ssh_runs_bare_tmux_there(
+    tmp_path,
+) -> None:
+    from ai_cli import main as _main
+
+    psmux = _executable(tmp_path, "psmux")
+    _write_config(f"[tmux]\nbinary = {_toml_path(psmux)}\n")
+
+    with (
+        patch.object(_main.subprocess, "run", return_value=MagicMock(returncode=0, stdout="")) as run,
+        pytest.raises(SystemExit),
+    ):
+        _main._do_reconnect(None, {"remote": {"host": "192.0.2.10", "user": "user"}})
+
+    argv = run.call_args.args[0]
+    assert argv[:3] == ["ssh", "user@192.0.2.10", "tmux"]
+    assert not any(str(psmux) in part for part in argv)
+
+
+def test_given_a_local_tmux_binary_when_a_remote_session_is_probed_then_ssh_runs_bare_tmux_there(
+    tmp_path,
+) -> None:
+    from ai_cli import session_registry
+
+    psmux = _executable(tmp_path, "psmux")
+    _write_config(f"[tmux]\nbinary = {_toml_path(psmux)}\n")
+    record = {"remote": {"alias": "", "session": "c-myproject-1"}}
+
+    with patch.object(session_registry.subprocess, "run", return_value=MagicMock(returncode=1)) as run:
+        alive = session_registry._remote_session_alive(record, {"remote": {"host": "192.0.2.10", "user": "user"}})
+
+    assert alive is False
+    remote_command = run.call_args.args[0][-1]
+    assert remote_command.startswith("tmux has-session ")
+    assert str(psmux) not in remote_command
 
 
 # --------------------------------------------------------------------------
@@ -376,3 +514,177 @@ def test_given_a_literal_tmux_argv_when_scanned_then_the_guard_finds_it(tmp_path
     )
 
     assert len(_literal_tmux_argv_sites(planted)) == 4
+
+
+@pytest.mark.parametrize(
+    ("stderr", "expected"),
+    [
+        (None, True),
+        ("", True),
+        (MagicMock(), True),
+        (b"no server running on /tmp/tmux-1000/default\n", True),
+        ("no sessions\n", True),
+        ("no active sessions\n", True),
+        ("error connecting to /tmp/tmux-1000/default (No such file or directory)\n", True),
+        ("server exited unexpectedly\n", False),
+        ("protocol version mismatch (client 8, server 7)\n", False),
+        ("error connecting to /tmp/tmux-1000/default (Permission denied)\n", False),
+    ],
+)
+def test_given_tmux_stderr_when_checking_no_server_error_then_classifies_benign_vs_real_failures(
+    stderr, expected: bool
+) -> None:
+    assert tmux_binary.is_no_server_error(stderr) is expected
+
+
+@pytest.mark.parametrize(
+    ("stderr", "expected"),
+    [
+        (None, True),
+        ("can't find session: c-myproject-1\n", True),
+        (b"session not found: c-myproject-1\n", True),
+        ("no server running on /tmp/tmux-1000/default\n", True),
+        ("server exited unexpectedly\n", False),
+        ("protocol version mismatch (client 8, server 7)\n", False),
+    ],
+)
+def test_given_tmux_stderr_when_checking_session_absent_error_then_classifies_benign_vs_real_failures(
+    stderr, expected: bool
+) -> None:
+    assert tmux_binary.is_session_absent_error(stderr) is expected
+
+
+def test_given_tmux_client_server_mismatch_when_do_ls_runs_then_surfaces_stderr_and_exits_nonzero(
+    capsys,
+) -> None:
+    from ai_cli import main as _main
+
+    fake = MagicMock(returncode=1, stdout="", stderr="server exited unexpectedly\n")
+    with (
+        patch.object(_main.subprocess, "run", return_value=fake),
+        patch.object(tmux_binary, "which", return_value="/usr/bin/tmux"),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        _main._do_ls(show_all=False)
+
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "server exited unexpectedly" in captured.err
+    assert "/usr/bin/tmux" in captured.err
+    assert "[tmux] binary" in captured.err
+    assert "No tmux sessions found" not in captured.err
+
+
+def test_given_no_tmux_server_running_when_do_ls_runs_then_prints_no_sessions_and_exits_zero(
+    capsys,
+) -> None:
+    from ai_cli import main as _main
+
+    fake = MagicMock(returncode=1, stdout="", stderr="no server running on /tmp/tmux-1000/default\n")
+    with (
+        patch.object(_main.subprocess, "run", return_value=fake),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        _main._do_ls(show_all=False)
+
+    assert exc_info.value.code == 0
+    captured = capsys.readouterr()
+    assert "No tmux sessions found (is tmux running?)" in captured.err
+
+
+def test_given_missing_configured_tmux_when_do_ls_runs_then_reports_refusal_and_exits_one(tmp_path, capsys) -> None:
+    from ai_cli import main as _main
+
+    missing = tmp_path / "missing-tmux"
+    _write_config(f"[tmux]\nbinary = {_toml_path(missing)}\n")
+    with pytest.raises(SystemExit) as exc_info:
+        _main._do_ls(show_all=False)
+
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "missing-tmux" in captured.err
+    assert "not an executable file" in captured.err
+
+
+def test_given_tmux_not_on_path_when_do_ls_runs_then_reports_not_found_and_exits_one(
+    capsys,
+) -> None:
+    from ai_cli import main as _main
+
+    with (
+        patch.object(_main.subprocess, "run", side_effect=FileNotFoundError("tmux")),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        _main._do_ls(show_all=False)
+
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "tmux executable not found" in captured.err
+
+
+def test_given_tmux_client_server_mismatch_when_do_attach_runs_then_surfaces_stderr_instead_of_missing_session(
+    capsys,
+) -> None:
+    from ai_cli import main as _main
+
+    fake = MagicMock(returncode=1, stdout="", stderr="server exited unexpectedly\n")
+    with (
+        patch.object(_main.subprocess, "run", return_value=fake),
+        patch.object(tmux_binary, "which", return_value="/usr/bin/tmux"),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        _main._do_attach("c-myproject-1")
+
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "server exited unexpectedly" in captured.err
+    assert "/usr/bin/tmux" in captured.err
+    assert "[tmux] binary" in captured.err
+    assert "No tmux session named" not in captured.err
+
+
+def test_given_absent_tmux_session_when_do_attach_runs_then_reports_no_tmux_session_named(
+    capsys,
+) -> None:
+    from ai_cli import main as _main
+
+    fake = MagicMock(returncode=1, stdout="", stderr="can't find session: c-myproject-1\n")
+    with (
+        patch.object(_main.subprocess, "run", return_value=fake),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        _main._do_attach("c-myproject-1")
+
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "No tmux session named 'c-myproject-1'" in captured.err
+
+
+def test_given_missing_configured_tmux_when_do_attach_runs_then_reports_refusal_and_exits_one(tmp_path, capsys) -> None:
+    from ai_cli import main as _main
+
+    missing = tmp_path / "missing-tmux"
+    _write_config(f"[tmux]\nbinary = {_toml_path(missing)}\n")
+    with pytest.raises(SystemExit) as exc_info:
+        _main._do_attach("c-myproject-1")
+
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "missing-tmux" in captured.err
+    assert "not an executable file" in captured.err
+
+
+def test_given_tmux_not_on_path_when_do_attach_runs_then_reports_not_found_and_exits_one(
+    capsys,
+) -> None:
+    from ai_cli import main as _main
+
+    with (
+        patch.object(_main.subprocess, "run", side_effect=FileNotFoundError("tmux")),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        _main._do_attach("c-myproject-1")
+
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "tmux executable not found" in captured.err

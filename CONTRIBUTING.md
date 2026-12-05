@@ -156,6 +156,10 @@ uv run pytest tests/test_main.py
 uv run pytest tests/test_main.py::test_remote_flag_when_host_configured_then_sshs_to_host
 ```
 
+By default on macOS, pytest runs tests marked `real_tmux` or `real_pty` in one
+xdist worker per job. Use `real_pty` for tests that open a pseudo-terminal
+outside tmux. The other workers can run ordinary tests in parallel.
+
 ### Running a required CI check locally
 
 `scripts/run_local_ci.py` runs the commands of one required check (`lint`, `test`, `test-macos`
@@ -307,6 +311,17 @@ match the pin, so this can't drift silently again.
 4. Open a PR against `main`
 5. Describe what changed and why in the PR description
 
+### When the test plan fails
+
+A pull request runs only the test files its change can affect. If CI's `plan` job, or the
+`selected-tests` hook (`pre-commit run --hook-stage manual selected-tests`), reports a path that
+no rule maps, either add a test that reads that path or declare it in
+`config/test-selection.toml`: a `[[no_test]]` row when no test can observe it, or a `[[map]]` row
+naming the tests that do, each with a `reason`. Land the declaration in the same pull request, so
+it is reviewed with the change.
+[The CI status doc](docs/procedures/github-actions-status.md#declaring-a-path) explains the
+plan summary and the rules.
+
 ## Changelog Fragments
 
 A change's changelog entry goes in its own new file, not in `CHANGELOG.md`. Every pull request
@@ -345,7 +360,7 @@ written when a fragment is malformed or the changelog has no `## [Unreleased]` h
 - Mock at system boundaries only (subprocess, filesystem, network)
 - Session-launch tests that mock `os.execvp` must also mock `subprocess.run` when the
   path can create or manage a tmux session. The test safety guard rejects unmocked
-  `tmux`, `claude`, `gemini`, and `direnv` processes so tests cannot leave live sessions behind.
+  `tmux`, `claude`, `agy` (including `agy.exe`), and `direnv` processes so tests cannot leave live sessions behind.
 - Every public function needs at least one failure-path test
 
 ## Project Structure

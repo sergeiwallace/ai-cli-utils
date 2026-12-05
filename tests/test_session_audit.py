@@ -30,6 +30,7 @@ from pathlib import Path
 
 import pytest
 from conftest import run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli.cc_migrate import cc_project_dir
 from ai_cli.session_audit import (
@@ -44,6 +45,8 @@ from ai_cli.session_audit import (
     survey,
     triage,
 )
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 UUID_A = "aaaaaaaa-2222-4333-8444-555555555555"
 UUID_B = "bbbbbbbb-2222-4333-8444-555555555555"

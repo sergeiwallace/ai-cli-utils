@@ -23,9 +23,12 @@ from unittest.mock import patch
 import pytest
 from conftest import CHIEF_PROJECT, with_environment_config
 from conftest import run_cli as _run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import chief_of_staff as cos
 from ai_cli.transport import REMOTE_LAUNCH_REFUSED_EXIT
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 VALID_POLICY = '{"schema_version":1,"primary":"native","fallbacks":["agent-mail","fm-send"]}\n'
 
@@ -362,6 +365,23 @@ class TestCosCommand:
             launch.attach.assert_called_once_with("c-hub-chief-1")
         assert code == 0, err
         assert "attaching to the running chief-of-staff hub-chief-1" in err
+
+    def test_given_live_chief_when_launched_with_split_then_it_is_split_instead_of_attached(
+        self, seeded_home, monkeypatch
+    ):
+        registration = {"schema_version": 1, "native_agent_name": "hub-chief-1", "tmux_target": "c-hub-chief-1"}
+        cos.registration_path(seeded_home).write_text(json.dumps(registration))
+        monkeypatch.delenv("TERM_PROGRAM", raising=False)
+        monkeypatch.delenv("LC_TERMINAL", raising=False)
+        with ExitStack() as stack:
+            launch = _launch_patches(stack, live=True)
+            code, _out, err = run_cli(["ai", "cos", "-A"])
+            launch.assert_not_called()
+            launch.attach.assert_not_called()
+        assert code == 0, err
+        assert "split needs iTerm2 on macOS" in err
+        assert "attach with `ai attach c-hub-chief-1`" in err
+        assert "attaching to the running chief-of-staff" not in err
         assert json.loads(cos.registration_path(seeded_home).read_text()) == registration
         assert not cos.registry_path(seeded_home).exists()
 
@@ -594,6 +614,16 @@ def _explode(*_args, **_kwargs):
     raise AssertionError("a remote chief dispatch resolved or wrote chief state on the dispatching machine")
 
 
+def _which_finding(*programs):
+    """A ``shutil.which`` stand-in that finds ``programs`` and defers every other lookup.
+
+    A CI runner may lack an engine binary or ssh (the Windows runners have no ssh on PATH),
+    and the remote launch refuses without ssh before it reaches the mocked ssh runner.
+    """
+    real_which = shutil.which
+    return lambda cmd, *a, **k: f"/usr/bin/{cmd}" if cmd in programs else real_which(cmd, *a, **k)
+
+
 def _dispatcher_patches(stack: ExitStack) -> None:
     """The dispatching machine as the Mac sees it: no chief home, no host alias for this repo.
 
@@ -616,13 +646,7 @@ def _dispatcher_patches(stack: ExitStack) -> None:
     stack.enter_context(patch("ai_cli.session.get_project_prefix", return_value="hub"))
     stack.enter_context(patch("ai_cli.config.get_current_project_name", return_value="myhub"))
     stack.enter_context(patch("ai_cli.direnv_setup.ensure_direnv"))
-    real_which = shutil.which
-    stack.enter_context(
-        patch(
-            "shutil.which",
-            side_effect=lambda cmd, *a, **k: f"/usr/bin/{cmd}" if cmd in {"pi", "codex"} else real_which(cmd, *a, **k),
-        )
-    )
+    stack.enter_context(patch("shutil.which", side_effect=_which_finding("pi", "codex", "ssh")))
 
 
 class TestRemoteChief:
@@ -722,6 +746,7 @@ class TestRemoteChief:
         monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
         with (
             patch("ai_cli.main.sys.platform", "linux"),
+            patch("shutil.which", side_effect=_which_finding("ssh")),
             patch("ai_cli.chief_of_staff.write_registration", side_effect=_explode),
         ):
             runner = _run_cli_with_args(["ai", "cos", "-R", "-m", "fw"], REMOTE_CONFIG, capture_ssh_runner=True)
@@ -1309,6 +1334,62 @@ class TestRemoteRelaunchOfAChief:
         assert "no machine key" in err
 
 
+class TestRelaunchFromBootRecipe:
+    @staticmethod
+    def _record(chief_project, name):
+        return {
+            "id": "record-1",
+            "name": f"c-{name}",
+            "kind": "local",
+            "owning_host": "workstation",
+            "boot_recipe": {
+                "session_name": f"c-{name}",
+                "owning_host": "workstation",
+                "cwd": str(chief_project),
+                "project": "myhub",
+                "engine": "c",
+                "options": {},
+                "extra_args": [],
+                "shell": "sh",
+                "argv": ["ai", "c", f"c-{name}"],
+            },
+        }
+
+    @staticmethod
+    def _replay(record):
+        from ai_cli import session_commands
+
+        with ExitStack() as stack:
+            launch = _launch_patches(stack, live=False, real_names=True)
+            session_commands._launch_recipe(record, cause="remote_request")
+        return launch
+
+    def test_given_the_registered_chief_when_its_recipe_is_replayed_then_the_launch_carries_the_chief_role_and_home(
+        self, seeded_home, fw_alias, chief_project
+    ):
+        _register(seeded_home, agent="hub-fw-chief-1", target="c-hub-fw-chief-1")
+        launch = self._replay(self._record(chief_project, "hub-fw-chief-1"))
+        launch.assert_called_once()
+        assert launch.seen_env == {cos.FM_HOME_ENV: str(seeded_home), cos.ROLE_ENV: cos.ROLE}
+
+    def test_given_an_ordinary_session_when_its_recipe_is_replayed_then_the_launch_carries_no_chief_role_or_home(
+        self, seeded_home, fw_alias, chief_project, monkeypatch
+    ):
+        _register(seeded_home, agent="hub-fw-chief-1", target="c-hub-fw-chief-1")
+        monkeypatch.setenv(cos.ROLE_ENV, cos.ROLE)
+        monkeypatch.setenv(cos.FM_HOME_ENV, str(seeded_home))
+        launch = self._replay(self._record(chief_project, "hub-fw-worker-1"))
+        launch.assert_called_once()
+        assert launch.seen_env == {cos.FM_HOME_ENV: None, cos.ROLE_ENV: None}
+
+    def test_given_no_registered_chief_when_a_recipe_is_replayed_then_the_launch_carries_no_chief_role_or_home(
+        self, seeded_home, fw_alias, chief_project
+    ):
+        launch = self._replay(self._record(chief_project, "hub-fw-chief-1"))
+        launch.assert_called_once()
+        assert launch.seen_env == {cos.FM_HOME_ENV: None, cos.ROLE_ENV: None}
+
+
 @pytest.mark.skipif(importlib.util.find_spec("fcntl") is None, reason="POSIX-only: fcntl advisory locks")
 class TestRegistryLock:
     """``ai cos`` holds the registry lock across its whole load-change-save.
@@ -1532,6 +1613,7 @@ class TestRemoteChiefPaneName:
         monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
         with (
             patch("ai_cli.main.sys.platform", "linux"),
+            patch("shutil.which", side_effect=_which_finding("ssh")),
             patch("ai_cli.main._request_remote_chief_session", return_value=remote_session),
             patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None) as lease,
             patch("ai_cli.iterm2._emit_iterm2_profile_setup") as profile,
@@ -1650,16 +1732,11 @@ class TestExplicitChiefName:
         from conftest import _run_cli_with_args
 
         monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-        real_which = shutil.which
         with (
             patch("ai_cli.main.sys.platform", "linux"),
             patch("ai_cli.chief_of_staff.write_registration", side_effect=_explode),
             patch("ai_cli.main._request_remote_chief_session", return_value="") as asked,
-            # The cx engine refuses to start without codex on PATH, which a CI runner lacks.
-            patch(
-                "shutil.which",
-                side_effect=lambda cmd, *a, **k: "/usr/bin/codex" if cmd == "codex" else real_which(cmd, *a, **k),
-            ),
+            patch("shutil.which", side_effect=_which_finding("codex", "ssh")),
         ):
             runner = _run_cli_with_args(
                 ["ai", "cx", "--name", "alice", "-R", "-m", "fw", "-F"], REMOTE_CONFIG, capture_ssh_runner=True

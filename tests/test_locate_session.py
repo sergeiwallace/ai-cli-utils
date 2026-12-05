@@ -314,7 +314,9 @@ def test_given_the_cli_when_listed_then_every_command_this_design_adds_is_verb_n
 
 
 def test_given_ai_c_help_when_printed_then_the_three_naming_flags_have_one_line_each():
-    lines = CliRunner().invoke(_cli_group, ["c", "--help"], terminal_width=80).output.splitlines()
+    from test_one_help import _sections
+
+    lines = _sections(CliRunner().invoke(_cli_group, ["c", "--help"], terminal_width=80).output)["ai c"].splitlines()
 
     for flag in ("-N, --name", "-w, --with-name", "-u, --no-name"):
         [index] = [i for i, line in enumerate(lines) if flag in line]
@@ -331,6 +333,6 @@ def test_given_the_readme_when_read_then_session_names_shows_the_form_flags_keys
         assert flag in section
     for key in ("enabled", "name_with_label", "min_name_length", "max_name_length"):
         assert key in section
-    assert "Add it? [y/n]" in section and 'or "auto" to pick one' in section
+    assert "Add it? [y/n, or type another name]" in section and 'or "auto" to pick one' in section
     for name in ADDED:
         assert f"ai {name}" in section, f"the README does not list ai {name}"

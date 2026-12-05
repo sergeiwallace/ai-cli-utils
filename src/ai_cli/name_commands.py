@@ -106,11 +106,17 @@ def sync_names_command(dry_run: bool) -> None:
 @click.command("add-name", help="Session names: add a name to the name database without a prompt")
 @click.argument("name")
 @click.option("-r", "--reason", default=None, help="Why the name is added, recorded with it")
-def add_name_command(name: str, reason: str | None) -> None:
+@click.option(
+    "-w",
+    "--allow-word",
+    is_flag=True,
+    help="Add the name even when it is an English dictionary word, keeping it in the published keep_names",
+)
+def add_name_command(name: str, reason: str | None, allow_word: bool) -> None:
     registry = open_registry()
     value = name.lower()
     try:
-        added = reg.add_name(registry, value, added_by=_added_by(), reason=reason)
+        added = reg.add_name(registry, value, added_by=_added_by(), reason=reason, allow_word=allow_word)
     except reg.RegistryError as exc:
         _fail(exc)
         return
@@ -150,6 +156,7 @@ def show_name_config_command() -> None:
         settings = session_title.resolve_settings(
             enabled_flag=None, with_label_flag=None, policy_config=policy_config, host=_host(), policy_source=source
         )
+        reserved_setting = session_title.resolve_reserved_setting()
     except session_title.TitleError as exc:
         _out.error(Tag.NAMES, "config", str(exc))
         sys.exit(EXIT_REFUSED)
@@ -160,6 +167,10 @@ def show_name_config_command() -> None:
     ]
     for key in ("enabled", "name_with_label"):
         lines.append(f"{key:<18} {settings[key].value!s:<8} ({settings[key].layer})")
+    reserved = reserved_setting.value
+    assert isinstance(reserved, frozenset)
+    reserved_value = ", ".join(sorted(reserved)) if reserved else "(none)"
+    lines.append(f"reserved           {reserved_value:<8} ({reserved_setting.layer})")
     if registry is None:
         _out.emit(Tag.NAMES, "config", "\n".join(lines))
         return
@@ -605,6 +616,46 @@ def list_migrations_command(as_json: bool) -> None:
 
 
 @click.command(
+    "resolve-name",
+    help="Session names: print the current title of a session title, following every recorded rename",
+)
+@click.argument("title")
+@click.option(
+    "-j", "--json", "as_json", is_flag=True, help="Print one JSON object with the title, current title and chain"
+)
+def resolve_name_command(title: str, as_json: bool) -> None:
+    """Exit 0 with the current title, 2 when the ledger loops, 75 when the registry cannot be read.
+
+    A title never renamed resolves to itself, so a caller cannot tell "no successor"
+    from an unread registry except by the exit code: any read failure exits 75.
+    """
+    title = title.lower()
+    try:
+        discovery = reg.discover()
+        if discovery.registry is None:
+            raise reg.RegistryUnreachableError(discovery.reason)
+        chain = reg.rename_chain(discovery.registry.snapshot(), title)
+    except reg.RenameCycleError as exc:
+        _out.error(Tag.NAMES, "check", str(exc))
+        sys.exit(EXIT_REFUSED)
+    except (reg.RegistryError, OSError, ValueError) as exc:
+        _out.error(Tag.NAMES, "locate", f"cannot read the rename ledger, so {title} is unresolved: {exc}")
+        sys.exit(EXIT_UNREACHABLE)
+    current = str(chain[-1]["new_title"]) if chain else title
+    if as_json:
+        hops = [
+            {key: record.get(key) for key in ("old_title", "new_title", "status", "completed_at")} for record in chain
+        ]
+        _out.raw(
+            Untagged.JSON,
+            json.dumps({"title": title, "current": current, "renamed": bool(chain), "chain": hops}, sort_keys=True),
+        )
+        return
+    path = " -> ".join([title, *(str(record["new_title"]) for record in chain)])
+    _out.emit(Tag.NAMES, "locate", path if chain else f"{title} (never renamed)")
+
+
+@click.command(
     "find-names",
     help="Session names: find pool names by status, verdict scope, holder and hold state, or show a name's history",
 )
@@ -717,7 +768,10 @@ def list_names_command(as_json: bool, pool: bool) -> None:
             sys.exit(EXIT_UNREADABLE)
         _list_pool(snapshot, as_json)
         return
+    from .session_naming import machine_identity
+
     host = _host()
+    here = machine_identity(host)
     live = set(_tmux_session_names())
     rows = sorted(snapshot.rows.values(), key=lambda row: (str(row.get("machine")), row["token"]))
     try:
@@ -730,7 +784,7 @@ def list_names_command(as_json: bool, pool: bool) -> None:
 
     def running(row: dict) -> bool | None:
         """Whether this machine runs the row's session; None for another machine's row or a spare."""
-        if row.get("machine") != host or not row.get("title"):
+        if not here.holds(row) or not row.get("title"):
             return None
         return any(
             f"{engine}{remote}-{row['title']}" in live for engine in ("c", "g", "p", "cx") for remote in ("", "-r")
@@ -779,7 +833,7 @@ def list_names_command(as_json: bool, pool: bool) -> None:
 )
 @click.option("-L", "--max-length", type=int, default=None, help="Count only names of at most this many letters")
 def list_name_candidates_command(repo_alias: str | None, max_length: int | None) -> None:
-    from . import session_naming
+    from . import session_naming, session_title
     from .session import get_project_prefix
 
     registry = open_registry()
@@ -791,7 +845,7 @@ def list_name_candidates_command(repo_alias: str | None, max_length: int | None)
     slot = reg.Slot(repo="", repo_alias=alias, host_alias=_host_alias(), label=None, machine=_host(), client="")
     try:
         request, warnings = reg.pick_request(registry, snapshot, slot, spool=reg.read_spool(), max_length=max_length)
-    except reg.RegistryError as exc:
+    except (reg.RegistryError, session_title.TitleError) as exc:
         _fail(exc)
         return
     candidates, removed = session_naming.name_candidates(request)
@@ -833,7 +887,7 @@ def locate_session_command(query: str, as_json: bool) -> None:
     _out.emit(Tag.NAMES, "locate", "\n".join(session_locate.describe(located)))
 
 
-CLIENT_EXECUTABLES = {"claude-code": "claude", "codex": "codex", "pi": "pi", "gemini": "gemini"}
+CLIENT_EXECUTABLES = {"claude-code": "claude", "codex": "codex", "pi": "pi", "agy": "agy"}
 
 
 def _most_recent_record(client):
@@ -886,7 +940,19 @@ def _probe_cases(client, scratch: Path) -> list[dict]:
         cases.append(case(sc.PRESENT, sc.PRESENT, client.probe_transcript(Path(record.cwd), "")))
     worktree = scratch / "worktree"
     worktree.mkdir()
-    cases.append(case(sc.ABSENT, sc.ABSENT, client.probe_transcript(worktree, "")))
+    if client.can_probe_absence:
+        cases.append(case(sc.ABSENT, sc.ABSENT, client.probe_transcript(worktree, "")))
+    else:
+        cases.append(
+            {
+                "case": sc.ABSENT,
+                "expected": sc.ABSENT,
+                "actual": None,
+                "reason": f"{client.client} store cannot prove conversation absence",
+                "skipped": True,
+                "ok": True,
+            }
+        )
     missing_home = scratch / "missing-home"
     cases.append(case(sc.UNKNOWN, sc.UNKNOWN, type(client)(missing_home).probe_transcript(worktree, "")))
     return cases
@@ -953,6 +1019,7 @@ COMMANDS = (
     import_names_command,
     seed_name_verdicts_command,
     list_migrations_command,
+    resolve_name_command,
     find_names_command,
     reconcile_names_command,
     release_name_command,

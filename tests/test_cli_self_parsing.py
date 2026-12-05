@@ -194,11 +194,15 @@ def _run_stubbed(argv):
     ids=lambda v: " ".join(v) if v and not v[0].startswith("-") and len(v) < 3 else None,
 )
 def test_given_a_self_parsing_command_when_h_is_passed_then_click_help_lists_it_and_nothing_runs(argv, listed):
+    from test_one_help import _sections
+
     (code, out, err), mocks = _run_stubbed([*argv, "-h"])
 
     assert code == 0, err
-    assert out.startswith(f"Usage: ai {' '.join(argv)} ")
-    assert [item for item in listed if item not in out] == []
+    path = f"ai {' '.join(argv)}"
+    sections = _sections(out)
+    assert f"Usage: {path} " in sections[path]
+    assert [item for item in listed if item not in sections[path] and f"{path} {item}" not in sections] == []
     assert [m for m in mocks if m.called] == []
 
 

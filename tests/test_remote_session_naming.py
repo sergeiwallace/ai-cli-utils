@@ -4,8 +4,11 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import main, session, session_title
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 
 @pytest.mark.parametrize("engine", ["c", "g", "p", "cx"])

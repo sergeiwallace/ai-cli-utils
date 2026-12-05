@@ -7,8 +7,11 @@ did not say which machine was which, so the only way to tell was to read the rem
 from unittest.mock import patch
 
 import pytest
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli.main import _do_session_launch
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 
 def _launch(*, remote, config):

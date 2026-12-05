@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 
 import pytest
+from conftest import TMUX_ISOLATION_PARENT
+from process_ownership import watch_tmux_directory
 
 from ai_cli import config, main
 from ai_cli import session_registry as registry
@@ -110,13 +112,13 @@ fi
     monkeypatch.setattr(config, "get_xdg_state_home", lambda: state)
     monkeypatch.setattr(registry, "registry_path", lambda: state / "iterm2-sessions.json")
     monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: shell)
-    sockdir = Path(tempfile.mkdtemp(prefix="session-upgrade-", dir="/tmp"))
+    sockdir = Path(tempfile.mkdtemp(prefix="session-upgrade-", dir=TMUX_ISOLATION_PARENT))
     sock = str(sockdir / "tmux.sock")
 
     def run(*args):
         return subprocess.run([tmux, "-S", sock, *args], capture_output=True, text=True, encoding="utf-8", check=False)
 
-    try:
+    with watch_tmux_directory(sockdir):
         assert (
             run("new-session", "-d", "-c", str(tmp_path), "-s", "c-myproject-box-1", shell, str(script)).returncode == 0
         )
@@ -125,13 +127,6 @@ fi
         monkeypatch.setenv("TMUX", f"{sock},0,0")
         assert wait_for(lambda: (tmp_path / "attempted").exists()), run("capture-pane", "-p").stdout
         yield tmp_path, script, run
-    finally:
-        # This server has one disposable pane, no heartbeat ticker and no agent.
-        # Explicit socket ownership avoids host-wide process enumeration.
-        names = run("list-sessions", "-F", "#{session_name}")
-        if names.returncode == 0:
-            assert names.stdout.strip() == "c-myproject-box-1"
-            assert run("kill-server").returncode == 0
 
 
 def test_given_old_retrying_supervisor_when_package_changes_then_script_and_registry_converge_without_restart(

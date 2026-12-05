@@ -219,6 +219,24 @@ class TestCmdCdpStart:
         argv = mock_popen.call_args[0][0]
         assert argv.count("--remote-allow-origins=*") == 1
 
+    @pytest.mark.parametrize(
+        ("config", "expected"),
+        [({}, "--class=cdp-chrome"), ({"cdp": {"wm_class": "myapp"}}, "--class=myapp")],
+        ids=["default", "configured"],
+    )
+    def test_given_linux_when_starting_then_passes_the_window_class(self, tmp_path, config, expected):
+        with (
+            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
+            patch("ai_cli.tunnel.get_xdg_data_home", return_value=tmp_path),
+            patch("ai_cli.tunnel._find_chrome_binary", return_value="/usr/bin/chromium"),
+            patch("subprocess.Popen", return_value=MagicMock(pid=12345)) as mock_popen,
+            patch("urllib.request.urlopen"),
+        ):
+            _cmd_cdp_start(9222, False, config)
+
+        argv = mock_popen.call_args.args[0]
+        assert [arg for arg in argv if arg.startswith("--class=")] == [expected]
+
     def test_when_not_running_then_prints_ready(self, tmp_path, capsys):
         mock_proc = MagicMock()
         mock_proc.pid = 12345
@@ -409,7 +427,8 @@ class TestCmdCdpStartMacOS:
         with patch("ai_cli.tunnel._port_in_use", return_value=False):
             yield
 
-    def test_when_on_macos_then_uses_open_na_not_popen(self, tmp_path):
+    @pytest.mark.parametrize("config", [{}, {"cdp": {"wm_class": "myapp"}}], ids=["default", "configured"])
+    def test_when_on_macos_then_uses_open_na_not_popen(self, tmp_path, config):
         with (
             patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
             patch(
@@ -421,7 +440,7 @@ class TestCmdCdpStartMacOS:
             patch("urllib.request.urlopen"),
             patch("ai_cli.tunnel._find_chrome_pid_by_port", return_value=12345),
         ):
-            _cmd_cdp_start(9222, True, {})
+            _cmd_cdp_start(9222, True, config)
 
         mock_popen.assert_not_called()
         mock_run.assert_called_once()
@@ -429,6 +448,7 @@ class TestCmdCdpStartMacOS:
         assert cmd[:3] == ["open", "-na", "Google Chrome"]
         assert "--remote-debugging-port=9222" in cmd
         assert "--args" in cmd
+        assert not any(arg.startswith("--class=") for arg in cmd)
 
     def test_launch_args_carry_remote_allow_origins_exactly_once(self, tmp_path):
         # The macOS launch goes through `open -na`, a different code path from Popen, so the
@@ -480,6 +500,40 @@ class TestCmdCdpStartMacOS:
         pid_file = tmp_path / "cdp-9222.pid"
         assert pid_file.exists()
         assert json.loads(pid_file.read_text()) == {"pid": 55555, "port": 9222}
+
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="spawns and reaps a real process under the class's darwin patch; reap needs a real POSIX host",
+    )
+    def test_given_other_processes_argv_raising_system_error_when_started_then_the_browser_pid_is_still_found(
+        self, tmp_path, monkeypatch
+    ):
+        """psutil on macOS can raise SystemError, not AccessDenied, reading another process's argv
+        (``sysctl(KERN_PROCARGS2)``); one such process must not end the scan for the browser."""
+        browser = spawn_owned_sleeper(60, "--remote-debugging-port=9222")
+        try:
+            real_cmdline = psutil.Process.cmdline
+
+            def cmdline(self):
+                if self.pid != browser.pid:
+                    raise SystemError("<built-in function proc_cmdline> returned a result with an exception set")
+                return real_cmdline(self)
+
+            monkeypatch.setattr(psutil.Process, "cmdline", cmdline)
+            with (
+                patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
+                patch(
+                    "ai_cli.tunnel._find_chrome_binary",
+                    return_value="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                ),
+                patch("subprocess.run"),
+                patch("urllib.request.urlopen"),
+            ):
+                _cmd_cdp_start(9222, True, {})
+        finally:
+            reap(browser)
+
+        assert json.loads((tmp_path / "cdp-9222.pid").read_text()) == {"pid": browser.pid, "port": 9222}
 
     def test_when_on_macos_and_no_pid_found_then_no_pid_file(self, tmp_path, capsys):
         with (
