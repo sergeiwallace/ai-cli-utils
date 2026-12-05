@@ -1249,6 +1249,15 @@ drive it through pytest with real plans, so a change that mis-selects or stops r
 plan fails there. This assumes the plugin keeps that role: a change that made it alter what a
 test does at run time would no longer be covered by its own tests.
 
+The memory guard (2026-12-05). `pytest_memory_guard.py` also leaves the global `pytest-plugins` row
+for a bounded `memory-guard` row. It is loaded by the `addopts` in `pyproject.toml`, so every pytest
+process runs it, and it sets address-space limits, a watchdog and a notice file. The row selects the
+guard's own tests, which cover the limit, watchdog and cleanup paths, plus four test files that start
+real pytest sessions through the root `addopts` (the selection plugin, the shard plugin, the terminal
+group plugin and the planner's run mode). This is a bounded selection, not full-suite coverage: a guard
+change that only misbehaves under a test no selected file exercises is not caught by the pull request.
+The other root pytest plugins stay global.
+
 Predecessors on a candidate. Both derivations are ordinary selection rules, and a candidate's
 verdict is the ordinary plan of its whole diff (D-11), so a path a pull request ahead changes
 selects them on the candidate behind it: its obligations are kept. A global or unknown impact

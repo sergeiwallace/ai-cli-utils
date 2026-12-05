@@ -84,23 +84,30 @@ def _is_test_process(config: Any) -> bool:
 
 def _configure_controller(config: Any, limit_bytes: int) -> None:
     notice_directory = Path(tempfile.mkdtemp(prefix="pytest-memory-guard-"))
-    notice_file = notice_directory / "notices"
-    notice_file.touch(mode=0o600)
     previous_notice_file = (
         _NOTICE_FILE_ENV in os.environ,
         os.environ.get(_NOTICE_FILE_ENV),
     )
-    os.environ[_NOTICE_FILE_ENV] = str(notice_file)
     previous_malloc_cache = (
         _MALLOC_LARGE_CACHE_ENV in os.environ,
         os.environ.get(_MALLOC_LARGE_CACHE_ENV),
     )
-    if sys.platform == "darwin" and _MALLOC_LARGE_CACHE_ENV not in os.environ:
-        os.environ[_MALLOC_LARGE_CACHE_ENV] = "0"
     setattr(config, _CONTROLLER_LIMIT_ATTRIBUTE, limit_bytes)
     setattr(config, _NOTICE_DIRECTORY_ATTRIBUTE, notice_directory)
     setattr(config, _PREVIOUS_NOTICE_FILE_ATTRIBUTE, previous_notice_file)
     setattr(config, _PREVIOUS_MALLOC_CACHE_ATTRIBUTE, previous_malloc_cache)
+    add_cleanup = getattr(config, "add_cleanup", None)
+    if callable(add_cleanup):
+        add_cleanup(lambda: _cleanup_controller_notice_file(config))
+    try:
+        notice_file = notice_directory / "notices"
+        notice_file.touch(mode=0o600)
+        os.environ[_NOTICE_FILE_ENV] = str(notice_file)
+        if sys.platform == "darwin" and _MALLOC_LARGE_CACHE_ENV not in os.environ:
+            os.environ[_MALLOC_LARGE_CACHE_ENV] = "0"
+    except BaseException:
+        _cleanup_controller_notice_file(config)
+        raise
 
 
 def _cleanup_controller_notice_file(config: Any) -> None:
