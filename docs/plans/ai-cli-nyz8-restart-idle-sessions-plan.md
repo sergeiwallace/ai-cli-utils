@@ -117,7 +117,8 @@ it could not observe as verified.
 An automatic mode runs the same command when a trigger holds: the session is running an older
 Claude Code than the one installed, or the reachability probe positively establishes that it is
 not reachable. `UNKNOWN` and `LOCAL_ONLY` verdicts never trigger a restart, regardless of age. Timers and
-thresholds come from the config file, read at call time. The automatic mode ships enabled.
+thresholds come from the config file, read at call time. The automatic mode ships off (`auto =
+false`) and each host's rollout turns it on.
 
 Research behind every decision: [Claude Code session identity and reachability](../research/claude-code-session-identity-and-reachability.md).
 
@@ -156,7 +157,7 @@ launch to the heartbeat handler and keeps heartbeat publication unchanged.
 | `mechanism` | `"kill"` | `"kill"` or `"exit"` (inject `/exit` instead, D-1). |
 | `pre_step` | `true` | Run the `/save-state` pre-step when the context gate fails and an injection command is configured. |
 | `compaction_wait_seconds` | `1800` | How long the pre-step waits for the compaction. |
-| `auto` | `true` | Automatic mode on (D-7). |
+| `auto` | `false` | Automatic update and reachability triggers on (D-7). Off until a host's rollout turns it on; a host with no `[restart_session]` section runs no evaluator. |
 | `auto_interval_seconds` | `600` | How often a supervisor evaluates its own session. |
 
 `<config dir>/restart-session.d/*.toml` declares external commands, each an argv list with
@@ -211,15 +212,14 @@ below is agreed by the host chiefs and recorded in the Approval Log.
 | Fact | Where |
 |---|---|
 | The heartbeat starts `ai internal restart-auto <tmux session>` once per `auto_interval_seconds`, only when `[restart_session] auto` is true | `schedule_auto`, `restart_auto` |
-| `auto` defaults to `false` in code (`RESTART_SESSION_DEFAULTS`), although the table above lists `true`. fw-lnx has no `[restart_session]` section, so no evaluator runs there today | `src/ai_cli/config.py` |
+| `auto` defaults to `false` (`RESTART_SESSION_DEFAULTS`), and this plan now says so. fw-lnx has no `[restart_session]` section, so no evaluator runs there today | `src/ai_cli/config.py` |
 | `trigger_verdicts` returns `update` and `unreachable`; the evaluator enters `restart()` only when one is `YES` | `trigger_verdicts` |
 | `-Y/--restart-check` already runs every gate read-only (`_check`) | `_check` |
 | Windows has no kill path; the injection route or a refusal applies | AC-2.13 |
 
-The `auto` default is a finding of this work: the plan's Configuration table and the code disagree.
-This plan keeps the code's `false` for the update and reachability triggers, because turning them on
-is a separate rollout, and gives health sampling its own switch (below) so observation does not
-depend on it.
+The plan's earlier `auto = true` was wrong against the code; the chief ruled that the doc follows
+the code (Open Question 2). Turning the update and reachability triggers on is a separate rollout,
+and health sampling has its own switch (below) so observation does not depend on `auto`.
 
 ### Eligibility and protected lanes
 
@@ -991,7 +991,7 @@ and mobile verdicts, and missing observations stay pending.
 
 <a id="d-12"></a>
 
-#### D-12: What decides a safe boundary for a health recycle — `⏳ PENDING (decider: host chief)`
+#### D-12: What decides a safe boundary for a health recycle — ✅ Resolved by the fw-lnx chief (Opus)
 
 **Context.** A health trigger fires on numbers, not on a moment the session chose. The owner also
 wants a session-initiated clean exit at a safe boundary. Something has to say that the session is
@@ -1041,14 +1041,15 @@ could get wrong.
 
 ##### Recommendation
 
-> **Decision:** `PENDING` — recommendation (a); escalated to the host chief by a Sonnet-driven session, which may not resolve it
-<!-- decision-record: chosen-option=PENDING; ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
-<!-- decision-lineage: decision-id=AI-CLI-nyz8/D-12; decision-topic=health-recycle-safe-boundary; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=the supervisor outside recheck is the only authority for a health recycle boundary, and a session or banner signal only triggers it; applicability=scope:restart-session; outcome-id=pending; relation=different-question; related-decision-id=AI-CLI-nyz8/D-3; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+> **Decision:** ✅ Resolved by the fw-lnx chief (Opus), 2026-12-05T01:08Z — (a) The supervisor's outside recheck decides; the banner and the session's own request are trigger signals only
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=medium; ai-profile=interactive -->
+<!-- decision-lineage: decision-id=AI-CLI-nyz8/D-12; decision-topic=health-recycle-safe-boundary; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=the supervisor outside recheck is the only authority for a health recycle boundary, and a session or banner signal only triggers it; applicability=scope:restart-session; outcome-id=outside-recheck-only; relation=different-question; related-decision-id=AI-CLI-nyz8/D-3; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) keeps the one authority the owner asked for and mitigates both Cons by design: a refusal costs
-only a later retry, and the same gates serve both entry points. Implementation of the observe phase
-does not depend on this decision, because observe never acts. Anything that acts, including a
-session-initiated exit, waits for it.
+only a later retry, and the same gates serve both entry points. Anything that acts, including a
+session-initiated exit, waits for the outside recheck and never acts on a banner or a
+self-report alone. Ruled by the fw-lnx chief session (an AI decider, not the operator); the
+Sonnet-driven session that drafted D-12 escalated it as the tier floor requires.
 
 ---
 
@@ -1058,9 +1059,10 @@ session-initiated exit, waits for it.
    after a `--resume` relaunch under the title passed with `--name`? The rollout observes this
    on real sessions and records the answer in the research doc; no API exists to check it from
    the host.
-2. Should the plan's `auto` default (`true` in the Configuration table, `false` in
-   `RESTART_SESSION_DEFAULTS`) be reconciled by changing the doc or the code? T-07 leaves it alone
-   and gives health sampling its own switch.
+2. Resolved (fw-lnx chief, 2026-12-05T01:08Z): the `auto` default is reconciled in the doc, not
+   the code. `auto = false` in `RESTART_SESSION_DEFAULTS` is the safe default and matches
+   observe-first; the Configuration table and Overview now say so. Health sampling has its own
+   `mode` switch.
 
 <!-- /doc:region name="overview" -->
 
@@ -1449,5 +1451,7 @@ Audit backlog and the AC that covers each finding:
 |------|----------|-------|
 | 2026-10-18 | D-11: option (a) for implementation and rollout | Ruled by the host's chief-of-staff session (an AI decider, not the operator): restart by hand now, and a cross-host observer follow-up is filed. The completion gate in D-11 still stands. Full reachability is not claimed, and plan sign-off and epic closure wait for evidence or for the operator's own approval of the re-scope. |
 | 2026-10-18 | D-3: install-generated allowlist of exact verified MCP server runtime shapes | Ruled by the host's chief-of-staff session (an AI decider, not the operator) after a live check refused every other session. A birth-time-only rule was rejected because it cannot show server identity. The transcript reader must stream the whole history instead of refusing over 8 MiB. D-11's completion gate still stands, and no live proof or rollout runs until every gate passes. |
+| 2026-12-05 | D-12: option (a), the supervisor's outside recheck is the only authority on a safe boundary | Ruled by the fw-lnx chief-of-staff session (an AI decider, not the operator) at 01:08Z. The pane banner and a session's own exit request only trigger the recheck. Anything that acts waits for it. |
+| 2026-12-05 | Open Question 2: the `auto` default is fixed in the doc, not the code | Ruled by the same session. `auto = false` stays the safe default; health sampling has its own `mode` switch, default `observe`. No recycle fires until the fw-lnx chief, the ec2 merge coordinator and the owning session agree a named canary from observe output, never a chief, the lander or a session holding a P0. |
 
 <!-- /doc:region name="approval_log" -->
