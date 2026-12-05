@@ -39,7 +39,7 @@ from typing import TypeGuard
 import portalocker
 import psutil
 
-from . import config, session_run_state, tmux_binary
+from . import config, session_health, session_run_state, tmux_binary
 from .background_attach import daemon_client_environment
 from .process_probe import ProcessIdentity, StartTimeMatch, normalize_proc_start, probe_for
 
@@ -1823,7 +1823,7 @@ def schedule_auto(session: str, configuration: dict) -> None:
     """Reserve one interval under the shared lock, then spawn without waiting."""
     try:
         settings = config.read_restart_config(configuration)
-        if not settings["auto"]:
+        if not settings["auto"] and _health_settings(configuration)["mode"] == "off":
             return
         lock_path, _, _ = state_paths(session)
         path = lock_path.with_suffix(".auto.json")
@@ -1847,13 +1847,78 @@ def schedule_auto(session: str, configuration: dict) -> None:
         return
 
 
+def _health_settings(configuration: dict) -> dict:
+    """The validated health table, or the ``off`` mode when it is invalid: nothing runs on a bad setting."""
+    try:
+        return config.read_health_config(configuration)
+    except ValueError:
+        return {**config.HEALTH_DEFAULTS, "mode": "off"}
+
+
+def observe_health(session: str, record: dict, settings: dict, health: dict, commands: dict) -> dict:
+    """Sample one session's health and log what a recycle would have been; never acts.
+
+    Reads ``/proc`` numbers and the read-only check path only, so no signal, injection or
+    ``restart()`` is reachable from here.
+    """
+    now = time.time()
+    pid = record["pid"]
+    pids: list[int] = []
+    age: float | None = None
+    try:
+        agent = psutil.Process(pid)
+        age = now - agent.create_time()
+        parent = agent.parent()
+        top = parent if parent is not None and parent.pid > 1 else agent
+        pids = [top.pid, *(child.pid for child in top.children(recursive=True))]
+    except psutil.Error:
+        pass
+    lock_path, _, _ = state_paths(session)
+    state_path = lock_path.with_suffix(".health.json")
+    try:
+        state = _object(state_path) if state_path.exists() else {}
+    except Refusal:
+        state = {}
+    sample = session_health.sample_tree(pids, pid) if pids else None
+    state, result = session_health.advance(
+        state,
+        sample,
+        age_seconds=age,
+        latency_ms=session_health.connect_latency_ms(record.get("messagingSocketPath")),
+        now=now,
+        settings=health,
+        ticks_per_second=session_health.clock_ticks_per_second(),
+    )
+    try:
+        gates = _check(record, settings, commands)["gates"]
+        refusals = {reason for reason in gates.values() if reason != "PASS"}
+    except (Refusal, OSError, ValueError, TypeError, KeyError):
+        refusals = {"check-unavailable"}
+    refusals.add("health-observe")
+    never = session in health["never_sessions"]
+    if never:
+        refusals.add("never-session")
+        result["would_recycle"] = False
+    if result["metrics"]["unknown"]:
+        refusals.add("metric-unknown")
+    entry = {"session": session, "at": int(now), "mode": health["mode"], **result, "refusals": sorted(refusals)}
+    _atomic_json(state_path, state)
+    root = config.get_xdg_state_home() / "restart-session"
+    root.mkdir(parents=True, exist_ok=True)
+    with portalocker.Lock(root / "health.log", mode="a", encoding="utf-8", timeout=5) as output:
+        output.write(json.dumps(entry, sort_keys=True) + "\n")
+    return entry
+
+
 def restart_auto(session: str) -> dict:
     """Evaluate just this pane; only positive evidence enters the guarded path."""
     triggers = {"update": "UNKNOWN", "unreachable": "UNKNOWN"}
     report = _report("unavailable")
     try:
-        settings = config.read_restart_config(config.load_config())
-        if not settings["auto"]:
+        configuration = config.load_config()
+        settings = config.read_restart_config(configuration)
+        health = _health_settings(configuration)
+        if not settings["auto"] and health["mode"] == "off":
             report = _report("disabled")
         else:
             lock_path, _, _ = state_paths(session)
@@ -1862,12 +1927,19 @@ def restart_auto(session: str) -> dict:
             _, record = resolve_target(session)
             if _pane(record)[0] != session:
                 raise Refusal("target")
-            triggers = trigger_verdicts(record, load_commands())
-            report = (
-                restart(record["sessionId"], detached=True, automatic=True, expected_tmux_session=session)
-                if any(triggers.get(key) == "YES" for key in ("update", "unreachable"))
-                else _report("no-trigger")
-            )
+            commands = load_commands()
+            if health["mode"] != "off":
+                with contextlib.suppress(OSError, ValueError, TypeError, KeyError, portalocker.LockException):
+                    observe_health(session, record, settings, health, commands)
+            if settings["auto"]:
+                triggers = trigger_verdicts(record, commands)
+                report = (
+                    restart(record["sessionId"], detached=True, automatic=True, expected_tmux_session=session)
+                    if any(triggers.get(key) == "YES" for key in ("update", "unreachable"))
+                    else _report("no-trigger")
+                )
+            else:
+                report = _report("disabled")
     except Refusal as exc:
         report = _report(exc.reason)
     except (OSError, ValueError, TypeError, KeyError):

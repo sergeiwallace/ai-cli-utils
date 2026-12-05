@@ -620,6 +620,37 @@ remain unknown. A mobile-only failure cannot be detected without independent
 observation. Each evaluation appends one JSON line containing the tmux session,
 trigger verdicts and outcome to `<state dir>/restart-session/auto.log`.
 
+Session health sampling is separate from `auto` and is observe-only. With the default
+`mode = "observe"`, each heartbeat interval also starts the same detached evaluator, which
+reads one session's process-tree numbers and logs what a recycle would have been. It never
+signals, restarts or injects anything. Set `mode = "off"` to stop sampling. It reads only
+`VmRSS` and `VmSwap` from `/proc/<pid>/status`, CPU ticks from `/proc/<pid>/stat`, the
+session's age, and the time one passive connect to its messaging socket takes. It never
+opens an environment block, a command line or a transcript. The read-only restart check
+that runs beside it does read the session's transcript, so every host on the default now
+runs one evaluator per session each `auto_interval_seconds`.
+
+```toml
+[restart_session.health]
+mode = "observe"                 # "off" or "observe"
+never_sessions = []              # tmux session names never proposed
+sample_window_seconds = 60       # Shortest span a CPU rate is measured over
+assert_samples = 3               # Consecutive samples before RSS, swap or latency asserts
+clear_ratio = 0.8                # An asserted trigger clears at this fraction of its limit
+age_hours = 48                   # Age counts only together with sustained idle CPU
+idle_cpu_pct = 2.0
+idle_cpu_window_seconds = 1800
+rss_gib = 3.0                    # Tree RSS; 0 disables the trigger
+swap_gib = 0.5                   # Tree swap; 0 disables the trigger
+connect_latency_ms = 2000        # Messaging-socket connect time; 0 disables the trigger
+```
+
+Each evaluation writes the running streaks to `<state dir>/restart-session/<tmux session>.health.json`
+and appends one JSON line to `<state dir>/restart-session/health.log`: the metrics, each
+trigger's verdict, `would_recycle`, and the reasons the guarded check would refuse that
+session now. An unreadable metric is reported as unknown and never asserts a trigger. An
+invalid `[restart_session.health]` table turns sampling off.
+
 Automatic restarts use the same pre-step, idle/background/context gates, shared
 lock, conversation pin and cooldown as `-X`. Failed replacement verification
 suppresses automatic retries until passive verification succeeds or the operator

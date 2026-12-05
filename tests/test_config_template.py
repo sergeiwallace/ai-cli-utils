@@ -152,14 +152,34 @@ def _covered(read: str, template: set[str]) -> bool:
     )
 
 
+README_DOCUMENTED = {"restart_session.health"}
+
+
 def test_given_the_shipped_template_when_read_then_it_is_the_config_ai_writes_for_a_new_user():
     assert TEMPLATE.read_text(encoding="utf-8") == DEFAULT_CONFIG
+
+
+def test_given_the_health_table_when_the_readme_documents_it_then_every_default_matches():
+    """The README's ``[restart_session.health]`` example is the shipped ``HEALTH_DEFAULTS``.
+
+    The template omits it: a seeded value would pin a new user to today's default.
+    """
+    from ai_cli.config import HEALTH_DEFAULTS
+
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    section = readme[readme.index("\n[restart_session.health]\n") :]
+    block = section[: section.index("\n```\n")]
+
+    assert tomllib.loads(block)["restart_session"]["health"] == HEALTH_DEFAULTS
+    assert "health" not in tomllib.loads(DEFAULT_CONFIG)["restart_session"]
 
 
 def test_given_every_key_config_py_reads_when_checked_then_the_template_names_it():
     template = _template_keys(DEFAULT_CONFIG)
 
-    missing = sorted(read for read in _reads(SOURCE / "config.py") if not _covered(read, template))
+    missing = sorted(
+        read for read in _reads(SOURCE / "config.py") if read not in README_DOCUMENTED and not _covered(read, template)
+    )
 
     assert missing == [], f"config.py reads keys the template does not list: {missing}"
 
@@ -172,7 +192,7 @@ def test_given_a_template_table_when_any_module_reads_a_key_in_it_then_the_templ
         f"{path.name}: {read}"
         for path in sorted(SOURCE.glob("*.py"))
         for read in _reads(path)
-        if read.split(".")[0] in tables and not _covered(read, template)
+        if read.split(".")[0] in tables and read not in README_DOCUMENTED and not _covered(read, template)
     )
 
     assert missing == [], f"keys read in a documented table but missing from the template: {missing}"

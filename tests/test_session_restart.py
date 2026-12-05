@@ -375,6 +375,7 @@ def world(tmp_path, monkeypatch):
     )
     settings = {
         "restart_session": {
+            "health": {"mode": "off"},
             "min_uptime_seconds": 0,
             "settle_seconds": 0,
             "term_grace_seconds": 0,

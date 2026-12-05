@@ -244,7 +244,7 @@ or logged.
 | Session age | registry `procStart` of the agent pid | Age alone never proposes a restart (see rules). |
 | RSS | `VmRSS` in `/proc/<pid>/status`, summed over the pane's process tree (supervisor, agent, descendants) | The tree is the session's footprint; the agent pid alone hides its MCP servers. |
 | Swap | `VmSwap` from the same file, same sum | |
-| CPU, windowed | `utime + stime` from `/proc/<pid>/stat`, delta between two samples at least `sample_window_seconds` apart, per tree | Lifetime `%cpu` is never used: it reads a day-old session as busy. The previous counters live in `<state dir>/restart-session/<tmux session>.health.json`. |
+| CPU, windowed | `utime + stime + cutime + cstime` from `/proc/<pid>/stat` (a reaped child's time moves into its parent's `cutime` and `cstime`, so an exiting child never lowers the total; a total that still falls starts a new window instead of a negative rate), delta between two samples at least `sample_window_seconds` apart, per tree | Lifetime `%cpu` is never used: it reads a day-old session as busy. The previous counters live in `<state dir>/restart-session/<tmux session>.health.json`. |
 | Responsiveness | the existing local verdict and observer verdict, plus the latency of the passive messaging-socket connect | A slow connect for `assert_samples` samples in a row counts; one slow sample does not. |
 | Host pressure | `/proc/pressure/memory` (`some avg10`) and the `pswpin`, `pswpout` deltas in `/proc/vmstat` | The launch gate: nothing relaunches into pressure. |
 
@@ -320,7 +320,9 @@ The refusal reasons are the existing ones (`busy`, `background-work`, `context`,
 `cooldown`, `restart-fenced`, `supervisor-upgrade-required`, `no-boot-recipe`, `rc-activation`,
 `no-mechanism`) plus these new ones: `health-off`, `health-observe`, `not-canary`, `never-session`,
 `metric-unknown`, `pressure`, `stagger-concurrent`, `stagger-gap`, `rate-limit`, `no-benefit`,
-`unsupported-client`.
+`unsupported-client`. The check path can also be unreadable, which logs `check-unavailable` and is
+never taken as a pass. The keys for the pressure gate, stagger and rate limit (T-07b) ship with
+T-07b, not with the observe code.
 
 ### Phases
 
