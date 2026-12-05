@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -35,7 +36,7 @@ from legacy_run_state import legacy_run_state_helpers  # noqa: F401  (autouse fi
 from process_ownership import watch_tmux_directory
 from process_wait import process_wait_seconds
 
-from ai_cli.session_script import get_engine_script
+from ai_cli.session_script import get_engine_script, session_scope_slice
 
 _TMUX_RUNNABLE, _TMUX_SKIP_REASON = tmux_runnable()
 
@@ -300,3 +301,49 @@ def test_given_no_attached_client_and_a_slow_tmux_when_the_session_starts_then_t
         assert 0 < count <= 8, f"the attach wait polled {count} times; a 1 s wall bound allows a handful"
     finally:
         _release(_lines(started))
+
+
+def _account_runtime_dir() -> Path | None:
+    """The runtime directory of the account's own user manager, or None when it has none."""
+    if not sys.platform.startswith("linux") or not shutil.which("systemctl") or not shutil.which("systemd-run"):
+        return None
+    runtime = Path(f"/run/user/{os.getuid()}")
+    return runtime if (runtime / "systemd" / "private").is_socket() else None
+
+
+def _account_systemctl(runtime: Path, *args: str) -> str:
+    return subprocess.run(
+        ["systemctl", "--user", *args],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "XDG_RUNTIME_DIR": str(runtime)},
+        check=False,
+        timeout=30,
+    ).stdout.strip()
+
+
+@pytest.mark.real_tmux
+def test_given_the_account_user_manager_when_a_session_script_runs_its_agent_then_no_session_slice_is_left_loaded(
+    tmux_socket, tmp_path
+):
+    runtime = _account_runtime_dir()
+    if runtime is None:
+        pytest.skip("no user systemd manager for this account")
+    session = f"slice-probe-{uuid.uuid4().hex[:8]}"
+    unit = session_scope_slice(session)
+    assert unit is not None
+    try:
+        started = _start_session(tmux_socket, tmp_path, session, rewrite_once_during_startup=False)
+        try:
+            assert _wait_for_agent_start(tmux_socket, session, started), (
+                f"the agent never started; pane: {_pane_history(tmux_socket, session)!r}"
+            )
+        finally:
+            _release(_lines(started))
+            subprocess.run(["tmux", "-S", tmux_socket, "kill-server"], capture_output=True, check=False)
+            _release(_lines(started))
+        listed = _account_systemctl(runtime, "list-units", "--all", "--plain", "--no-legend", "--", unit)
+        assert listed == "", f"the session left {unit} in the user manager"
+    finally:
+        if _account_systemctl(runtime, "list-units", "--all", "--plain", "--no-legend", "--", unit):
+            _account_systemctl(runtime, "stop", "--", unit)
