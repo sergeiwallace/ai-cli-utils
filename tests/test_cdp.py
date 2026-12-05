@@ -671,9 +671,10 @@ class TestCdpStartRealChromeBoundary:
                 chrome = str(found[0])
         if not chrome:
             pytest.skip("no real Chrome/Chromium binary available on this machine")
-        runtime_dir = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+        runtime_dir = f"/run/user/{os.getuid()}"
         if not (Path(runtime_dir) / "wayland-0").exists():
             pytest.skip("no live Wayland session on this machine to prove the real fix against")
+        monkeypatch.setenv("XDG_RUNTIME_DIR", runtime_dir)
 
         monkeypatch.delenv("DISPLAY", raising=False)
         monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)

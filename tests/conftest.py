@@ -37,6 +37,7 @@ _STATE_SUBDIRECTORIES = {
     "XDG_CONFIG_HOME": "config",
     "XDG_DATA_HOME": "data",
     "XDG_CACHE_HOME": "cache",
+    "XDG_RUNTIME_DIR": "runtime",
     "CLAUDE_CONFIG_DIR": "home/.claude",
     "LOCALAPPDATA": "localappdata",
     "APPDATA": "appdata",
@@ -120,7 +121,7 @@ def _bootstrap_user_state() -> tuple[Path, tempfile.TemporaryDirectory, Path]:
         root = Path(temporary.name).resolve()
         # Replace startup paths even when pytest was launched with the real account home.
         os.environ.update(_state_environment(root))
-        for key in ("HOMEDRIVE", "HOMEPATH", "AI_CLI_CANONICAL_WORKTREE_REGISTRY"):
+        for key in ("HOMEDRIVE", "HOMEPATH", "AI_CLI_CANONICAL_WORKTREE_REGISTRY", "DBUS_SESSION_BUS_ADDRESS"):
             os.environ.pop(key, None)
         _scrub_credential_environment()
         if breach := _user_state_breach(root):
