@@ -165,7 +165,7 @@ tests = ["tests/test_copier_update.py", "tests/test_copier_update_parity_whitesp
 reason = "these tests run the copier command that copier-update drives"
 
 [[pyproject_tables]]
-tables = ["project.name", "project.version", "project.description", "project.readme", "project.authors", "project.keywords", "project.classifiers", "project.license", "project.requires-python", "tool.ai-cli"]
+tables = ["project.name", "project.version", "project.description", "project.readme", "project.authors", "project.keywords", "project.classifiers", "project.license", "project.license-files", "project.requires-python", "tool.ai-cli"]
 effect = "readers"
 reason = "package metadata only the tests that read pyproject.toml observe"
 
