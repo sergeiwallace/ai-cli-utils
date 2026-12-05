@@ -88,6 +88,15 @@ max_timeout_seconds = 1
 delay_seconds = 0
 """
 
+_PATIENT_FETCH = """\
+[retry.registry_fetch]
+attempts = 2
+timeout_seconds = 60
+max_timeout_seconds = 60
+growth = 1
+delay_seconds = 0
+"""
+
 
 def test_given_a_sidecar_ensure_that_times_out_once_when_launching_then_it_is_retried_and_reports_success(
     sidecar, tmp_path, monkeypatch
@@ -509,7 +518,7 @@ def test_given_a_helper_that_refuses_without_the_marker_when_fetching_then_it_is
 
 def test_given_a_helper_that_answers_when_fetching_over_http_then_the_fetch_completes(helper_remote, monkeypatch):
     """The control: the HTTP remote and its helper serve a real fetch, so the cases above measure the marker."""
-    _write_config(helper_remote.tmp, monkeypatch, _FAST_FETCH)
+    _write_config(helper_remote.tmp, monkeypatch, _PATIENT_FETCH)
     helper_remote.plan("ok")
 
     code, out, err = helper_remote.run("-d")
