@@ -151,6 +151,31 @@ def _transcript_grew(state: dict, size: int | None) -> bool | None:
     return size != previous
 
 
+TRIGGER_METRICS = {
+    "rss": ("tree",),
+    "swap": ("tree",),
+    "responsiveness": (),
+    "wasted_cpu": ("tree", "transcript", "cpu_baseline"),
+    "age": ("age", "tree", "transcript", "cpu_baseline"),
+}
+
+
+def unknown_metric_vetoes(result: dict) -> bool:
+    """Whether an unknown metric blocks acting on this observation.
+
+    An unknown metric vetoes only the asserted triggers that read it; age counts only with sustained
+    wasted CPU, as it proposes nothing alone. With no trigger counted any unknown metric vetoes.
+    ``metrics["unknown"]`` still lists every unknown metric for the log.
+    """
+    unknown = set(result["metrics"]["unknown"])
+    asserted = {name for name, on in result["triggers"].items() if on is True}
+    if "wasted_cpu" not in asserted:
+        asserted.discard("age")
+    if not asserted:
+        return bool(unknown)
+    return any(unknown.intersection(TRIGGER_METRICS.get(name, unknown)) for name in asserted)
+
+
 def advance(
     state: dict,
     sample: TreeSample | None,
