@@ -15,6 +15,7 @@ Covers previously-uncovered lines in ``ai_cli.main``:
 """
 
 import json
+import os
 import stat
 import sys
 from pathlib import Path
@@ -674,7 +675,7 @@ class TestRemoteLaunchWithNoRemoteHost:
             patch("ai_cli.config.load_config", return_value={"remote": {}}),
             patch("ai_cli.session.get_project_prefix", return_value="test-project"),
             patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.main.socket.gethostname", return_value="build-host-a"),
+            patch.dict(os.environ, {"AI_HOST": "build-host-a"}),
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()

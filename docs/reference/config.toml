@@ -469,11 +469,11 @@ nats_servers = ["nats://localhost:4222"]
 # tunnel_port = 4223
 
 [machine]
-## Identifier for this machine.
-## Auto-detected from the AI_HOST env var, then the marker_file below, then the hostname;
-## set manually to override. Worth setting by hand on a cloud host, where the hostname names
-## a lease rather than a machine and this key is written once and never re-detected.
-## Example values: "laptop", "build-server", "work-laptop"
+## Identifier for this machine, written once and never re-detected: from AI_HOST, then the
+## marker_file below; set manually to override. Never the hostname: an unidentified machine
+## is "unknown" and nothing is written. A fleet registry, if published, folds a former id to
+## the current name (README "Machine identity").
+## Example values: "laptop", "build-server"
 # host_id = ""
 ## A file your provisioning writes holding this machine's host id, read when AI_HOST is
 ## unset (a git hook, a cron job or an agent shell often has no login profile). Unset: no

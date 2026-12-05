@@ -8,7 +8,6 @@ Opt-out via [telemetry] enabled = false in config.toml (default: enabled).
 
 import json
 import os
-import socket
 import sqlite3
 import time
 from pathlib import Path
@@ -52,7 +51,7 @@ def _get_machine_id() -> str:
 
         return detect_machine_profile()["host_id"]
     except Exception:
-        return socket.gethostname()
+        return "unknown"
 
 
 def _is_enabled() -> bool:
