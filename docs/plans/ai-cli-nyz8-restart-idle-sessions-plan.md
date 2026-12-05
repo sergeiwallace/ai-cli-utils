@@ -274,8 +274,26 @@ reachability.
   (`<state dir>/restart-session/health-host.lock`): at most `max_concurrent` recycles in flight
   (default 1), at least `min_gap_seconds` between two recycles (default 900), at most
   `max_per_hour` (default 2).
-- Pressure gate: refuse while `psi_memory_some_avg10_max` or `swap_io_pages_per_s_max` is exceeded
-  on this host. A recycle that would add a launch to a host already under memory pressure waits.
+- Pressure gate: refuse while host memory pressure (some avg10) is at or above
+  `pressure_skip_avg10`. The reading is taken again just before the signal, after the guarded
+  check and the pre-step, so a spike during the check still stops the recycle. A recycle that would
+  add a launch to a host already under memory pressure waits.
+- The no-benefit record is `<tmux session>.health-recycle.json` (`at`, asserted trigger names),
+  written only when a health recycle ends `restarted`. It refuses a later recycle only when one of
+  the same triggers asserts again inside the window; a record that cannot be read refuses.
+
+### Rollout direction (2026-12-05)
+
+Health recycling operates now; it is not an extended observe pilot and has no separate approval
+ceremony. Sources, quoted as the relay's words and not as an owner message: the direction in
+git-inbox `2026-12-05T0908Z-mergify-research-20261201-10be8425-gpt-chat-59c820d2b66700b4`, and
+the owner's reply carried by `2026-12-05T0913Z-mergify-research-20261201-10be8425-gpt-chat-f1f5f2cd79c15dad`
+("yeah nico works ... and sounds good on the rest of that response"). The first safe actual
+restart on a host is part of the normal rollout: merge, install, set `mode = "act"` with
+`canary_sessions` naming one idle non-chief session and `never_sessions` listing the chiefs, the
+merge coordinator, the lander and any P0 holder, then measure that restart end to end and fix what
+it shows before emptying `canary_sessions`. The gates above are the rails; no step waits on a
+separate GO.
 
 ### Configuration, `[restart_session.health]`
 
@@ -286,8 +304,7 @@ and are meant to be moved by what the observe phase records, not defended.
 | Key | Default | Meaning |
 |---|---|---|
 | `mode` | `"observe"` | `off`, `observe` (sample and log, never act) or `act` (a trigger may enter the guarded path). |
-| `canary_sessions` | `[]` | In `act` mode only these tmux sessions may act, until `measured_rollout` is true. |
-| `measured_rollout` | `false` | Set only after the canary evidence is accepted; opens `act` to every eligible session subject to the stagger limits. |
+| `canary_sessions` | `[]` | In `act` mode only these tmux sessions may act. Empty means every eligible session, still subject to every gate and the stagger limits. An operator narrows it for the first real recycle on a host and empties it to widen. |
 | `never_sessions` | `[]` | Never proposed. |
 | `sample_window_seconds` | `60` | Minimum spacing of the two CPU samples. |
 | `assert_samples` | `3` | Hysteresis streak to assert. |
@@ -304,8 +321,7 @@ and are meant to be moved by what the observe phase records, not defended.
 | `max_concurrent` | `1` | Host-wide recycles in flight. |
 | `min_gap_seconds` | `900` | Host-wide spacing. |
 | `max_per_hour` | `2` | Host-wide rate. |
-| `psi_memory_some_avg10_max` | `10.0` | Memory pressure above which no recycle relaunches. |
-| `swap_io_pages_per_s_max` | `200` | Swap I/O above which no recycle relaunches. |
+| `pressure_skip_avg10` | `10.0` | Host memory pressure (some avg10) at which the full check is skipped, and above which a recycle refuses with `pressure`. It is read again just before the signal. `0` disables. |
 
 Health sampling is scheduled by the heartbeat whenever `mode` is not `off`, whether or not `auto`
 is true, through the same `schedule_auto` reservation so concurrent heartbeats never spawn two

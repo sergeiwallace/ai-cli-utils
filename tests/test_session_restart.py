@@ -1956,6 +1956,30 @@ def test_given_no_injector_when_exit_then_refusal(world, monkeypatch, signal_sup
     assert code == 1 and report["reason"] == "no-mechanism" and not world.signals
 
 
+def test_given_a_pre_signal_refusal_when_restart_then_it_stops_before_any_signal(world, monkeypatch):
+    monkeypatch.setattr(restart, "_signal_supported", lambda: True)
+    world.commands({"inject": ["inject", "{tmux_pane}", "{command}"], "observer": ["observer"]})
+
+    def refuse():
+        raise restart.Refusal("pressure")
+
+    report = restart.restart(SESSION_ID, pre_signal=refuse)
+
+    assert report["reason"] == "pressure"
+    assert not world.signals and not world.injected
+
+
+def test_given_a_passing_pre_signal_when_restart_then_it_runs_once_and_the_restart_proceeds(world, monkeypatch):
+    monkeypatch.setattr(restart, "_signal_supported", lambda: True)
+    world.commands({"inject": ["inject", "{tmux_pane}", "{command}"], "observer": ["observer"]})
+    calls = []
+
+    report = restart.restart(SESSION_ID, pre_signal=lambda: calls.append(1))
+
+    assert report["reason"] == "restarted"
+    assert calls == [1]
+
+
 @pytest.mark.parametrize("flag", ["-Y", "--restart-check"])
 def test_given_check_when_cli_then_no_action(world, flag):
     code, report, _ = world.cli(flag, SESSION_ID)
