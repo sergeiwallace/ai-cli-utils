@@ -187,6 +187,8 @@ For a stopped Claude Code session from any directory, use `ai adopt-session NAME
 
 For Codex CLI, desktop or app-server sessions, quit Codex and use -e cx with the exact thread ID or a unique name. Resume in the target repo with `ai cx FIRST_NAME -r`.
 
+For a stopped Antigravity conversation, use its UUID as SELECTOR with -e agy, then resume with `ai g FIRST_NAME -r`.
+
 To rename a session already in an `ai` slot, use `ai migrate-session`.
 
 Arguments:
@@ -937,6 +939,8 @@ A run that finishes then looks for references to OLD left behind. It runs the `[
 -f/--finish -a/--all re-plans every recorded migration on this host, verified or not, and finishes each partial one whose sessions are stopped, so a migration recorded before a fix (or stuck on a refusal since fixed) needs no hand run. A live pair, or one it cannot plan, is skipped and named. It checks the installed `ai` once, lists what it would finish and asks unless -y is given, and with -n/--dry-run writes nothing. It prints one row per pair and exits 1 if any pair is left partial or skipped.
 
 With -t/--to-name [NAME], reserve a first name (NAME, or the shortest free one) and migrate OLD to it; with -a/--all -T/--to-names, list every index-named session of the repo on this host, and with -y migrate each stopped one. -L/--max-length N picks names of at most N letters, within the configured limits; -O/--over-limit selects this host's sessions whose name is longer than max_name_length.
+
+From any directory, migrate a stopped Antigravity conversation with `ai migrate-session UUID -e agy -r REPO -t FIRST_NAME -n`. Remove -n and approve the plan, then resume with `ai g FIRST_NAME -r`.
 
 For legacy Claude Code and Antigravity adoption, see `ai adopt-session`.
 
