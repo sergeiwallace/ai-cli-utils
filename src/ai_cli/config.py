@@ -735,7 +735,7 @@ RELAUNCH_DEFAULTS = {
 }
 
 
-MESSAGING_DEFAULTS: dict = {"tunnel_hosts": []}
+MESSAGING_DEFAULTS: dict = {"backend": "auto", "tunnel_hosts": []}
 
 
 def read_messaging_config(config: dict) -> dict:
@@ -1331,6 +1331,7 @@ stale_after_seconds = 600
 # flag_aliases = ["mychief"]
 
 [messaging]
+backend = "auto"
 # NATS server URLs for fleet messaging (heartbeats, events)
 nats_servers = ["nats://localhost:4222"]
 ## Machine ids (see [machine] host_id) that open an SSH tunnel to the configured remote
