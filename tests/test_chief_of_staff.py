@@ -1334,6 +1334,62 @@ class TestRemoteRelaunchOfAChief:
         assert "no machine key" in err
 
 
+class TestRelaunchFromBootRecipe:
+    @staticmethod
+    def _record(chief_project, name):
+        return {
+            "id": "record-1",
+            "name": f"c-{name}",
+            "kind": "local",
+            "owning_host": "workstation",
+            "boot_recipe": {
+                "session_name": f"c-{name}",
+                "owning_host": "workstation",
+                "cwd": str(chief_project),
+                "project": "myhub",
+                "engine": "c",
+                "options": {},
+                "extra_args": [],
+                "shell": "sh",
+                "argv": ["ai", "c", f"c-{name}"],
+            },
+        }
+
+    @staticmethod
+    def _replay(record):
+        from ai_cli import session_commands
+
+        with ExitStack() as stack:
+            launch = _launch_patches(stack, live=False, real_names=True)
+            session_commands._launch_recipe(record, cause="remote_request")
+        return launch
+
+    def test_given_the_registered_chief_when_its_recipe_is_replayed_then_the_launch_carries_the_chief_role_and_home(
+        self, seeded_home, fw_alias, chief_project
+    ):
+        _register(seeded_home, agent="hub-fw-chief-1", target="c-hub-fw-chief-1")
+        launch = self._replay(self._record(chief_project, "hub-fw-chief-1"))
+        launch.assert_called_once()
+        assert launch.seen_env == {cos.FM_HOME_ENV: str(seeded_home), cos.ROLE_ENV: cos.ROLE}
+
+    def test_given_an_ordinary_session_when_its_recipe_is_replayed_then_the_launch_carries_no_chief_role_or_home(
+        self, seeded_home, fw_alias, chief_project, monkeypatch
+    ):
+        _register(seeded_home, agent="hub-fw-chief-1", target="c-hub-fw-chief-1")
+        monkeypatch.setenv(cos.ROLE_ENV, cos.ROLE)
+        monkeypatch.setenv(cos.FM_HOME_ENV, str(seeded_home))
+        launch = self._replay(self._record(chief_project, "hub-fw-worker-1"))
+        launch.assert_called_once()
+        assert launch.seen_env == {cos.FM_HOME_ENV: None, cos.ROLE_ENV: None}
+
+    def test_given_no_registered_chief_when_a_recipe_is_replayed_then_the_launch_carries_no_chief_role_or_home(
+        self, seeded_home, fw_alias, chief_project
+    ):
+        launch = self._replay(self._record(chief_project, "hub-fw-chief-1"))
+        launch.assert_called_once()
+        assert launch.seen_env == {cos.FM_HOME_ENV: None, cos.ROLE_ENV: None}
+
+
 @pytest.mark.skipif(importlib.util.find_spec("fcntl") is None, reason="POSIX-only: fcntl advisory locks")
 class TestRegistryLock:
     """``ai cos`` holds the registry lock across its whole load-change-save.
