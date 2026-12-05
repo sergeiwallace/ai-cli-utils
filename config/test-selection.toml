@@ -126,6 +126,12 @@ tests = [
 ]
 reason = "the root conftest records each variable a launch rewrites in its own environment before its hand-off, so teardown restores it; a test body sees the environment it saw before, and these tests run each rewriting launch path and then a reader in one serial inner session (D-17)"
 
+[[conftest_guards]]
+name = "tmp-path-never-reused"
+units = ["_tmp_path_never_reused", "_make_numbered_dir_never_reused"]
+tests = ["tests/test_tmp_path_isolation.py", "tests/test_temproot_isolation.py"]
+reason = "the root conftest numbers each tmp_path past every number its process already handed out, so a passed test's deleted dir is never given to a later test sharing its 30-character name prefix; it changes no test body, and these tests run real inner sessions that create and reuse tmp_path dirs (D-17)"
+
 [[import_names]]
 package = "pyyaml"
 modules = ["yaml"]

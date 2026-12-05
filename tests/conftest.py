@@ -475,35 +475,6 @@ def _cleanup_dead_symlinks_beside_a_concurrent_run(root: Path) -> None:
             left_dir.unlink(missing_ok=True)
 
 
-_ISSUED_TMP_NUMBERS: dict[tuple[str, str], int] = {}
-
-
-def _make_numbered_dir_never_reused(root: Path, prefix: str, mode: int = 0o700) -> Path:
-    """pytest's ``make_numbered_dir`` for ``tmp_path``, minus reusing a deleted test's number.
-
-    pytest names a test's dir after the first 30 characters of the test name and takes the
-    highest number on disk plus one. ``tmp_path_retention_policy = "failed"`` deletes each
-    passing test's dir, so every later test sharing those 30 characters (every case of a
-    parametrized test does) got the same path back. Whatever still wrote under the earlier
-    test's path then wrote into the later test's dir: on a macOS CI worker a fixture's
-    ``(tmp_path / "fleet").mkdir()`` raised ``FileExistsError`` on a dir it had just been
-    given. Numbering past every number this process issued keeps each test's path its own.
-    """
-    key = (str(root), prefix.lower())
-    for _ in range(10):
-        on_disk = max(map(_pytest.pathlib.parse_num, _pytest.pathlib.find_suffixes(root, prefix)), default=-1)
-        number = max(on_disk, _ISSUED_TMP_NUMBERS.get(key, -1)) + 1
-        _ISSUED_TMP_NUMBERS[key] = number
-        path = root.joinpath(f"{prefix}{number}")
-        try:
-            path.mkdir(mode=mode)
-        except OSError:
-            continue
-        _pytest.pathlib._force_symlink(root, prefix + "current", path)
-        return path
-    raise OSError(f"could not create numbered dir with prefix {prefix} in {root} after 10 tries")
-
-
 def pytest_configure(config):
     """Relocate the temp root to :func:`suite_temproot` before pytest first resolves ``basetemp``.
 
@@ -528,7 +499,6 @@ def pytest_configure(config):
     _pytest.pathlib.cleanup_dead_symlinks = _cleanup_dead_symlinks_beside_a_concurrent_run
     tmpdir_namespace = cast("dict[str, object]", vars(_pytest.tmpdir))
     tmpdir_namespace["cleanup_dead_symlinks"] = _cleanup_dead_symlinks_beside_a_concurrent_run
-    tmpdir_namespace["make_numbered_dir"] = _make_numbered_dir_never_reused
     if os.environ.get("PYTEST_DEBUG_TEMPROOT"):
         return
     root = suite_temproot(tempfile.gettempdir())
@@ -3204,6 +3174,46 @@ def _make_list_panes_output(*entries):
     mock.returncode = 0
     mock.stdout = lines
     return mock
+
+
+def _make_numbered_dir_never_reused(
+    root: Path, prefix: str, mode: int = 0o700, *, issued: dict[tuple[str, str], int]
+) -> Path:
+    """pytest's ``make_numbered_dir``, numbering past every number ``issued`` records for the prefix."""
+    key = (str(root), prefix.lower())
+    for _ in range(10):
+        on_disk = max(map(_pytest.pathlib.parse_num, _pytest.pathlib.find_suffixes(root, prefix)), default=-1)
+        number = max(on_disk, issued.get(key, -1)) + 1
+        issued[key] = number
+        path = root.joinpath(f"{prefix}{number}")
+        try:
+            path.mkdir(mode=mode)
+        except OSError:
+            continue
+        _pytest.pathlib._force_symlink(root, prefix + "current", path)
+        return path
+    raise OSError(f"could not create numbered dir with prefix {prefix} in {root} after 10 tries")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _tmp_path_never_reused():
+    """Never hand a test the ``tmp_path`` an earlier test in this process was given.
+
+    pytest names a test's dir after the first 30 characters of the test name and takes the
+    highest number on disk plus one. ``tmp_path_retention_policy = "failed"`` deletes each
+    passing test's dir, so every later test sharing those 30 characters (every case of a
+    parametrized test does) got the same path back. Whatever still wrote under the earlier
+    test's path then wrote into the later test's dir: on a macOS CI worker a fixture's
+    ``(tmp_path / "fleet").mkdir()`` raised ``FileExistsError`` on a dir it had just been
+    given. ``_pytest.tmpdir`` looks ``make_numbered_dir`` up on each ``mktemp``, so swapping
+    it for the session covers ``tmp_path`` and ``tmp_path_factory.mktemp``; the base dir's
+    ``pytest-N`` numbering goes through ``_pytest.pathlib`` and is unchanged.
+    """
+    tmpdir_namespace = cast("dict[str, object]", vars(_pytest.tmpdir))
+    original = tmpdir_namespace["make_numbered_dir"]
+    tmpdir_namespace["make_numbered_dir"] = functools.partial(_make_numbered_dir_never_reused, issued={})
+    yield
+    tmpdir_namespace["make_numbered_dir"] = original
 
 
 @pytest.fixture(autouse=True)
