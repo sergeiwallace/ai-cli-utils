@@ -65,7 +65,7 @@ from jinja2.sandbox import SandboxedEnvironment
 from . import output as _out
 from .config import get_canonical_source_repo, get_fleet_registry_path
 from .copier_mirror_lock import CopierMirrorLockError, copier_mirror_lock
-from .copier_pr import PendingUpdatePR, _open_update_pr
+from .copier_pr import EnvironmentSyncError, PendingUpdatePR, _open_update_pr, sync_locked_environment
 from .copier_recovery import (
     UnfiledRecoveryIssue,
     _anchor_failed_update,
@@ -1671,6 +1671,11 @@ def _do_update_in_worktree(
 
     if not push:
         return "ok", delivered_update if inspect else ""
+
+    try:
+        sync_locked_environment(wt_dir)
+    except EnvironmentSyncError as exc:
+        return "failed", str(exc)
 
     report = "Direct push to main is gated by the fleet project registry."
     if not pr_only and _has_merge_queue(wt_dir):
