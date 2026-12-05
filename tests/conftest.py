@@ -317,13 +317,13 @@ _protected_spawn_attempts: list[str] = []
 
 # The Windows branch of the same function, which the binary interception above cannot
 # see at all (AI-CLI-e9nm). ``notifications._send_os_notification`` raises a toast there
-# by calling ``plyer.notification.notify`` IN-PROCESS -- there is no subprocess to
+# by calling ``windows_toasts.WindowsToaster.show_toast`` IN-PROCESS -- there is no subprocess to
 # intercept, so a test that reaches that branch on Windows puts a real toast on the
 # operator's screen while the guard reports nothing. Recorded under this name rather
 # than a binary name because it is not a binary.
-_DESKTOP_ESCAPE_IMPORT = "plyer"
+_DESKTOP_ESCAPE_IMPORT = "windows_toasts"
 
-# Distinguishes "``plyer`` was absent from ``sys.modules``" from "it was present and
+# Distinguishes "``windows_toasts`` was absent from ``sys.modules``" from "it was present and
 # bound to ``None``", which is a real state a failed import can leave behind. ``None``
 # would restore as a module that cannot be imported from.
 _MISSING = object()
@@ -1944,48 +1944,54 @@ def _reject_real_agent_process(command, allowed_binaries=frozenset(), argv=None)
         )
 
 
-class _RefusingPlyerNotification:
-    """Stands in for ``plyer.notification`` so a Windows toast is refused and recorded."""
+class _RefusingToast:
+    """Stands in for ``windows_toasts.Toast``; holds what a toast would have shown."""
 
-    @staticmethod
-    def notify(**kwargs):
+    def __init__(self, text_fields=None, **kwargs):
+        self.text_fields = list(text_fields or [])
+        self.launch_action = kwargs.get("launch_action")
+
+
+class _RefusingWindowsToaster:
+    """Stands in for ``windows_toasts.WindowsToaster`` so a Windows toast is refused and recorded."""
+
+    def __init__(self, application_text: str) -> None:
+        self.application_text = application_text
+
+    def show_toast(self, toast) -> None:
         """Refuse the toast the way :func:`_reject_real_agent_process` refuses a spawn.
 
-        ``RuntimeError`` rather than ``ImportError`` on purpose, and that choice is the
-        whole mechanism: ``_send_os_notification`` wraps the plyer call in
-        ``except ImportError: pass`` to degrade silently when the optional
-        ``[notify-win]`` extra is absent, so an ``ImportError`` here would be swallowed
-        into a SUCCESS result with nothing recorded -- the exact blindness being closed.
-        A ``RuntimeError`` falls through to the outer ``except Exception``, which
-        reports failure, and the record below is what the teardown check turns into a
-        test failure.
+        ``RuntimeError`` rather than ``ImportError`` on purpose: an ``ImportError`` would
+        read as "library missing" and hide that a test reached the live branch. The
+        ``RuntimeError`` is caught by ``_send_os_notification`` and reported as a failed
+        result, and the record below is what the teardown check turns into a test failure.
         """
-        del kwargs
+        del toast
         _desktop_escape_attempts.append(_DESKTOP_ESCAPE_IMPORT)
         raise RuntimeError(
-            "test attempted to reach the operator's desktop through a real plyer toast. "
+            "test attempted to reach the operator's desktop through a real Windows toast. "
             "This branch takes no subprocess, so patch `ai_cli.notifications` itself (or "
-            "the plyer import) rather than a spawn boundary. Asserting a notification "
+            "the windows_toasts import) rather than a spawn boundary. Asserting a notification "
             "WOULD be sent is fine -- do it against a mock."
         )
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _refuse_real_plyer_toasts():
-    """Shadow ``plyer`` for the whole run so the Windows toast branch cannot fire.
+def _refuse_real_windows_toasts():
+    """Shadow ``windows_toasts`` for the whole run so the Windows toast branch cannot fire.
 
     Installed unconditionally, on every platform, for the same reason the binary guard
     is: the branch is selected by ``sys.platform``, and tests force that value in order
     to exercise the Windows path from a Mac or Linux host. Gating this on the host OS
     would leave the branch unguarded on the one platform where it is the live one.
 
-    Shadowing rather than ``setdefault``: where the optional ``[notify-win]`` extra IS
-    installed, the real module would otherwise win and raise a real toast. Where it is
-    absent, the import would raise ``ImportError`` and be swallowed -- so without this,
-    neither case is observable.
+    Shadowing rather than ``setdefault``: on Windows the real module is installed and
+    would otherwise win and raise a real toast. Elsewhere the import would fail, which
+    reports "library missing" and hides that the live branch was reached.
     """
     stub = types.ModuleType(_DESKTOP_ESCAPE_IMPORT)
-    stub.notification = _RefusingPlyerNotification  # type: ignore[attr-defined]
+    stub.Toast = _RefusingToast  # type: ignore[attr-defined]
+    stub.WindowsToaster = _RefusingWindowsToaster  # type: ignore[attr-defined]
     saved = sys.modules.get(_DESKTOP_ESCAPE_IMPORT, _MISSING)
     sys.modules[_DESKTOP_ESCAPE_IMPORT] = stub
     try:
