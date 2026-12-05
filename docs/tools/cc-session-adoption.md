@@ -45,6 +45,27 @@ after a partial transfer. The
 [`migrate-session` form](cc-session-migration.md#migrating-an-unmanaged-session)
 uses the same transfer.
 
+## Adopting a Codex conversation
+
+Use `-e cx` for a local Codex CLI, desktop, or `codex app-server --remote-control`
+conversation. Quit Codex and its app-server on the host that holds the rollout.
+From any directory, pass the exact thread ID or a unique current name and the
+target repo root.
+
+```sh
+ai adopt-session "example thread" -e cx -r ~/projects/myrepo -m ada -n
+ai adopt-session "example thread" -e cx -r ~/projects/myrepo -m ada -y
+cd ~/projects/myrepo
+ai cx ada -r
+```
+
+Use the same `CODEX_HOME` for adoption and resume if you launched with a
+custom store. Adoption updates the thread's recorded workspace and its name
+under the same thread ID. The command requires a local JSONL rollout. For a
+compressed rollout, resume it in Codex and send a turn to materialize it.
+Quit Codex before adopting it. If adoption stops partway, repeat the original
+command.
+
 ## Adopting an Antigravity conversation
 
 Antigravity adoption is explicit and owner-approved. On the host that owns the

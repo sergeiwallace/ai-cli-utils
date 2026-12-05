@@ -10451,9 +10451,13 @@ def _adopt_unmanaged(tag, engine, selector, repo, first_name, source, dry_run, y
         "Register a session started outside `ai` for managed resume.\n\n"
         "Antigravity adoption is explicit and owner-approved. Select `-e agy` with a conversation UUID, "
         "an agy PID or a tmux session name, and stop the conversation before applying the plan.\n\n"
+        "For clients with an unmanaged-session adapter, use `ai adopt-session SELECTOR -e CLIENT "
+        "-r REPO -m FIRST_NAME -n` from any directory. Remove -n to apply the plan.\n\n"
         "For a stopped Claude Code session from any directory, use `ai adopt-session NAME_OR_UUID "
         "-e claude -r REPO -m FIRST_NAME -n`. Remove -n to apply, then run `ai c FIRST_NAME -r` "
         "in the target repo. Use -s to narrow the search to its original workspace.\n\n"
+        "For Codex CLI, desktop or app-server sessions, quit Codex and use -e cx with the "
+        "exact thread ID or a unique name. Resume in the target repo with `ai cx FIRST_NAME -r`.\n\n"
         "\b\nTo rename a session already in an `ai` slot, use `ai migrate-session`."
     ),
 )
@@ -11376,9 +11380,13 @@ def _remote_migration_status(names: list[str], *, every: bool) -> int:
     "migrate-session",
     help=(
         "Rename a managed session or adopt an unmanaged session into a named slot.\n\n"
+        "For clients with an unmanaged-session adapter, use `ai migrate-session SELECTOR -e CLIENT "
+        "-r REPO -t FIRST_NAME -n` from any directory. Remove -n to apply the plan.\n\n"
         "For a stopped Claude Code session from any directory, use `ai migrate-session NAME_OR_UUID "
         "-e claude -r REPO -t FIRST_NAME -n`. Remove -n to apply, then run `ai c FIRST_NAME -r` "
         "in the target repo. Use -C to narrow the search to its original workspace.\n\n"
+        "For Codex CLI, desktop or app-server sessions, quit Codex and use -e cx with the "
+        "exact thread ID or a unique name. Resume in the target repo with `ai cx FIRST_NAME -r`.\n\n"
         "Afterwards it cleans up the old name in every other repo: a clean, landed "
         "`.worktrees/OLD` slot is retired (tips anchored, checkout removed) and an empty "
         "`OLD-agents` container removed; anything kept is named with its reason and the "

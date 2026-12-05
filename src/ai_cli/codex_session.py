@@ -426,6 +426,10 @@ def _index_entries(home: Path) -> list[dict]:
         text = (home / INDEX_FILE).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
+    return _parse_index(text)
+
+
+def _parse_index(text: str) -> list[dict]:
     entries = []
     for line in text.splitlines():
         try:

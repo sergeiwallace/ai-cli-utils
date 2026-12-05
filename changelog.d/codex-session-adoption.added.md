@@ -1,0 +1,1 @@
+- Use `ai adopt-session` or `ai migrate-session` with `-e cx` to move a stopped local Codex thread into a named worktree from any directory. Resume the thread with `ai cx NAME -r` in the target repo.
