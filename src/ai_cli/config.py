@@ -2068,6 +2068,20 @@ def get_worktree_venv_sync_timeout() -> float:
     return float(value)
 
 
+DEFAULT_COPIER_PR_PUSH_TIMEOUT = 900.0
+
+
+def get_copier_pr_push_timeout() -> float:
+    """``[copier] pr_push_timeout_seconds``, read at call time; positive, else the default."""
+    try:
+        value = load_config().get("copier", {}).get("pr_push_timeout_seconds")
+    except Exception:
+        return DEFAULT_COPIER_PR_PUSH_TIMEOUT
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
+        return DEFAULT_COPIER_PR_PUSH_TIMEOUT
+    return float(value)
+
+
 def get_environment_repo() -> str:
     """``[project] environment_repo``, read at call time; "" when unset."""
     try:
