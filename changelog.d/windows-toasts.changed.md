@@ -1,0 +1,1 @@
+- Windows desktop notifications use Windows-Toasts, installed with the base package, in place of plyer and the removed `[notify-win]` extra. A missing library or a refused toast is now reported as a failed `os` channel instead of a silent success.

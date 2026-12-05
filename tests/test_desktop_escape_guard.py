@@ -71,12 +71,12 @@ class TestTheOriginalMistakeIsCaught:
         test. Nothing is raised here -- deliberately -- and the attempt is still
         recorded, which is what the autouse teardown check turns into a failure.
 
-        Runs on every platform rather than skipping Windows: since AI-CLI-e9nm the plyer
+        Runs on every platform rather than skipping Windows: since AI-CLI-e9nm the toast
         branch is refused by a ``sys.modules`` stub, so all three branches now swallow a
         refusal and all three are recorded. The skip this used to carry was a real
         coverage loss on the one platform whose branch had no other guard.
         """
-        expected = {"darwin": "osascript", "win32": "plyer"}.get(sys.platform, "notify-send")
+        expected = {"darwin": "osascript", "win32": "windows_toasts"}.get(sys.platform, "notify-send")
 
         result = notifications._send_os_notification("title", "body")
 
@@ -88,9 +88,9 @@ class TestTheOriginalMistakeIsCaught:
     ):
         """The in-process branch the subprocess interception cannot see (AI-CLI-e9nm).
 
-        Windows raises its toast by calling ``plyer.notification.notify`` in-process, so
-        there is no spawn to refuse and the binary guard is structurally blind to it.
-        ``sys.modules["plyer"]`` is shadowed for the whole session instead.
+        Windows raises its toast by calling ``windows_toasts.WindowsToaster.show_toast``
+        in-process, so there is no spawn to refuse and the binary guard is structurally
+        blind to it. ``sys.modules["windows_toasts"]`` is shadowed for the whole session instead.
 
         Forced rather than skipped off Windows, matching every other test here: the
         branch is chosen by ``sys.platform``, so gating this on the host OS would leave
@@ -100,23 +100,25 @@ class TestTheOriginalMistakeIsCaught:
             result = notifications._send_os_notification("title", "body")
 
         assert result.success is False, "the swallowed failure is the stub's refusal"
-        assert expect_desktop_escape == ["plyer"]
+        assert expect_desktop_escape == ["windows_toasts"]
 
     def test_given_the_toast_is_refused_when_reported_then_the_message_names_the_right_boundary(
         self, expect_desktop_escape
     ):
         """Pointing the reader at a spawn boundary here would send them somewhere that
         does not exist, so the message has to name the import instead."""
+        toasts = sys.modules["windows_toasts"]
+        toaster, toast = toasts.WindowsToaster("app"), toasts.Toast(text_fields=["t", "b"])
         with pytest.raises(RuntimeError) as raised:
-            sys.modules["plyer"].notification.notify(title="t", message="b")
+            toaster.show_toast(toast)
 
         message = str(raised.value)
-        assert "real plyer toast" in message
+        assert "real Windows toast" in message
         assert "no subprocess" in message
-        assert expect_desktop_escape == ["plyer"]
+        assert expect_desktop_escape == ["windows_toasts"]
 
     def test_given_a_non_windows_platform_when_notifying_then_the_toast_stub_stays_silent(self, expect_desktop_escape):
-        """Negative control for the import guard: it must record the plyer branch only.
+        """Negative control for the import guard: it must record the toast branch only.
 
         Without this, a stub that recorded on every call -- or a platform check that
         selected the Windows branch unconditionally -- would satisfy the test above

@@ -2,11 +2,16 @@
 
 import json
 import logging
+import os
+import sys
+import types
 import urllib.error
 import urllib.request
 from email.message import Message
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from ai_cli.notifications import (
     NotificationManager,
@@ -285,45 +290,85 @@ class TestSendOsNotification:
         assert r.success is False
         assert r.channel == "os"
 
-    def test_when_win32_and_plyer_installed_then_calls_plyer_notify(self):
-        mock_plyer = MagicMock()
-        with (
-            patch("sys.platform", "win32"),
-            patch.dict("sys.modules", {"plyer": mock_plyer, "plyer.notification": mock_plyer.notification}),
-            patch("builtins.__import__", wraps=_make_plyer_import(mock_plyer)),
-        ):
+    def test_given_darwin_when_notifying_then_osascript_gets_the_same_arguments_as_before(self):
+        with patch("sys.platform", "darwin"), patch("subprocess.run") as mock_run:
+            _send_os_notification("Title", "Body")
+        mock_run.assert_called_once_with(
+            [
+                "osascript",
+                "-e",
+                "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run",
+                "Title",
+                "Body",
+            ],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+
+    def test_given_linux_when_notifying_then_notify_send_gets_the_same_arguments_as_before(self):
+        with patch("sys.platform", "linux"), patch("subprocess.run") as mock_run:
+            _send_os_notification("Title", "Body")
+        mock_run.assert_called_once_with(["notify-send", "Title", "Body"], capture_output=True, timeout=5, check=False)
+
+    def test_given_win32_when_notifying_then_one_toast_carries_title_and_body(self):
+        fake = _FakeWindowsToasts()
+        with patch("sys.platform", "win32"), patch.dict("sys.modules", {"windows_toasts": fake}):
             r = _send_os_notification("Alert", "Details")
-        assert r.success is True
+        assert r == NotificationResult(channel="os", success=True)
+        assert [t.text_fields for t in fake.shown] == [["Alert", "Details"]]
+        assert fake.toaster_names == ["ai-cli-utils"]
+
+    def test_given_win32_without_windows_toasts_when_notifying_then_failure_names_the_package(self):
+        with patch("sys.platform", "win32"), patch.dict("sys.modules", {"windows_toasts": None}):
+            r = _send_os_notification("Alert", "Details")
         assert r.channel == "os"
+        assert r.success is False
+        assert r.error is not None
+        assert "windows-toasts" in r.error
 
-    def test_when_win32_and_plyer_not_installed_then_returns_success(self):
-        """Silently degrades when plyer is not installed — no crash, success=True."""
-
-        def raise_import(name, *args, **kwargs):
-            if name == "plyer":
-                raise ImportError("plyer not installed")
-            return original_import(name, *args, **kwargs)
-
-        import builtins
-
-        original_import = builtins.__import__
+    def test_given_win32_without_windows_toasts_when_notifier_sends_then_os_channel_is_logged_failed(self):
         with (
+            patch.dict("os.environ", _clear_env(), clear=True),
             patch("sys.platform", "win32"),
-            patch("builtins.__import__", side_effect=raise_import),
+            patch.dict("sys.modules", {"windows_toasts": None}),
+            patch("ai_cli.quota_db.log_notification") as log,
         ):
-            r = _send_os_notification("Alert", "Details")
-        assert r.success is True
+            results = Notifier(channels_config={"os_fallback": True}).send("Alert", "Details")
+        assert [(r.channel, r.success) for r in results] == [("os", False)]
+        assert log.call_args.kwargs["channels_failed"] == ["os"]
+        assert log.call_args.kwargs["channels_succeeded"] == []
 
-    def test_when_win32_and_subprocess_not_called(self):
-        """On Windows, subprocess.run must never be called (no osascript / notify-send)."""
-        mock_plyer = MagicMock()
+    def test_given_win32_when_show_toast_raises_then_failure_carries_the_exception_text(self):
+        fake = _FakeWindowsToasts(error=OSError("toast platform unavailable"))
+        with patch("sys.platform", "win32"), patch.dict("sys.modules", {"windows_toasts": fake}):
+            r = _send_os_notification("Alert", "Details")
+        assert r.channel == "os"
+        assert r.success is False
+        assert r.error is not None
+        assert "toast platform unavailable" in r.error
+
+    def test_given_win32_when_notifying_then_no_subprocess_is_run(self):
+        fake = _FakeWindowsToasts()
         with (
             patch("sys.platform", "win32"),
+            patch.dict("sys.modules", {"windows_toasts": fake}),
             patch("subprocess.run") as mock_run,
-            patch("builtins.__import__", wraps=_make_plyer_import(mock_plyer)),
         ):
             _send_os_notification("Alert", "Body")
         mock_run.assert_not_called()
+
+    @pytest.mark.skipif(
+        sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true",
+        reason="raises a real toast, so only on the Windows CI job, where no operator's desktop is reached",
+    )
+    def test_given_the_windows_ci_job_when_the_real_library_shows_a_toast_then_the_result_is_clean(self):
+        with patch.dict("sys.modules"):
+            del sys.modules["windows_toasts"]
+            r = _send_os_notification("ai-cli-utils CI", "Windows-Toasts smoke test")
+        print(f"real toast result: success={r.success} error={r.error!r}")
+        assert r.channel == "os"
+        assert r.success is True or (r.error and "windows-toasts is not installed" not in r.error)
 
 
 def test_given_plaintext_or_userinfo_endpoint_when_sending_then_request_is_not_constructed():
@@ -361,18 +406,31 @@ class TestRetiredNtfySection:
         assert "ntfy" not in caplog.text.lower()
 
 
-def _make_plyer_import(mock_plyer):
-    """Helper: returns an __import__ side-effect that resolves 'plyer' to mock_plyer."""
-    import builtins
+class _FakeWindowsToasts(types.ModuleType):
+    """Stands in for the ``windows_toasts`` module and records every toast it is asked to show."""
 
-    original = builtins.__import__
+    def __init__(self, error: Exception | None = None) -> None:
+        super().__init__("windows_toasts")
+        self.shown: list = []
+        self.toaster_names: list[str] = []
+        fake = self
 
-    def _import(name, *args, **kwargs):
-        if name == "plyer":
-            return mock_plyer
-        return original(name, *args, **kwargs)
+        class Toast:
+            def __init__(self, text_fields=None, **kwargs):
+                self.text_fields = list(text_fields or [])
+                self.launch_action = kwargs.get("launch_action")
 
-    return _import
+        class WindowsToaster:
+            def __init__(self, application_text: str) -> None:
+                fake.toaster_names.append(application_text)
+
+            def show_toast(self, toast) -> None:
+                if error is not None:
+                    raise error
+                fake.shown.append(toast)
+
+        self.Toast = Toast
+        self.WindowsToaster = WindowsToaster
 
 
 class TestNotifierLog:
