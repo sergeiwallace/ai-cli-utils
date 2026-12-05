@@ -147,7 +147,7 @@ def test_given_a_changed_retry_config_when_the_next_launch_runs_then_the_new_val
 
 
 _UPLOAD_PACK = """\
-import pathlib, sys, time
+import pathlib, sys, threading
 here = pathlib.Path(__file__).parent
 counter = here / "upload-pack-calls"
 n = int(counter.read_text()) + 1 if counter.exists() else 1
@@ -155,7 +155,10 @@ counter.write_text(str(n))
 plan = (here / "upload-pack-plan").read_text().split()
 step = plan[min(n, len(plan)) - 1]
 if step == "hang":
-    time.sleep(8)
+    reader = threading.Thread(target=sys.stdin.buffer.read, daemon=True)
+    reader.start()
+    reader.join(8)
+    sys.exit(1)
 elif step == "unresolvable":
     sys.stderr.write("fatal: unable to access 'https://example.com/env.git/': Could not resolve host: example.com\\n")
     sys.exit(128)
