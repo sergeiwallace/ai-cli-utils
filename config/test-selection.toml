@@ -102,9 +102,7 @@ reason = "the planner's own tests, the CI selection contract and the whole-tree 
 [[conftest_guards]]
 name = "desktop-escape-toast-guard"
 units = [
-    "_refuse_real_plyer_toasts",
     "_refuse_real_windows_toasts",
-    "_RefusingPlyerNotification",
     "_RefusingToast",
     "_RefusingWindowsToaster",
     "_DESKTOP_ESCAPE_IMPORT",
