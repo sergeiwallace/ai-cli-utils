@@ -999,6 +999,15 @@ def get_engine_script(
         # it; a shell with nothing left says 127. The exec shim parks rather than
         # stopping itself, because a stop in the job table made zsh report that stop
         # here, and then a wrong code from this second `wait`, in place of the exit.
+    # BEGIN RUN STATE child-wait-signals
+        # INT and WINCH are ignored for the length of the wait, not merely recorded. A
+        # trapped signal that lands while bash is reaping the child can lose the child's
+        # status outright: bash 5.2 then returned 128+n from the first `wait` and 255
+        # from the second, for a child it had already reaped, so a terminal Ctrl+C's 130
+        # read as a crash and the agent was started again. The counts only matter while a
+        # child is being promoted, and that loop runs with the traps in place.
+        trap '' INT WINCH
+    # END RUN STATE
         _child_wait_status=0
         while :; do
           wait "$_child_pid"
@@ -1010,6 +1019,10 @@ def get_engine_script(
             break
           fi
         done
+    # BEGIN RUN STATE child-wait-signals-restore
+        trap '_supervisor_record_int' INT
+        trap '_supervisor_record_winch' WINCH
+    # END RUN STATE
         return "$_child_wait_status"
       }}
     # BEGIN RUN STATE promotion-step-wait
