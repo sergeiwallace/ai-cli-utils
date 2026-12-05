@@ -753,6 +753,24 @@ def read_messaging_config(config: dict) -> dict:
     return result
 
 
+LOCAL_BUS_DEFAULTS: dict = {"retention_days": 7, "max_events": 100000, "poll_seconds": 2.0}
+
+
+def read_local_bus_config(config: dict) -> dict:
+    """Validate ``[messaging.local]``, the SQLite event bus settings, filling in the defaults."""
+    section = config.get("messaging", {}).get("local", {})
+    if not isinstance(section, dict):
+        raise ValueError("messaging.local must be a table")
+    result = LOCAL_BUS_DEFAULTS | section
+    for key in ("retention_days", "poll_seconds"):
+        value = result[key]
+        if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"invalid messaging.local.{key}: use a positive number")
+    if isinstance(result["max_events"], bool) or not isinstance(result["max_events"], int) or result["max_events"] < 1:
+        raise ValueError("invalid messaging.local.max_events: use a positive whole number")
+    return result
+
+
 RESUME_RESTORE_PLACEHOLDER = "{session_id}"
 DEFAULT_RESUME_RESTORE_TIMEOUT = 300.0
 
@@ -1344,6 +1362,11 @@ nats_servers = ["nats://localhost:4222"]
 ## Local port of the NATS SSH tunnel, started on demand when this is set. Unset (the
 ## default) starts no tunnel.
 # tunnel_port = 4223
+
+[messaging.local]
+retention_days = 7
+max_events = 100000
+poll_seconds = 2.0
 
 [machine]
 ## Identifier for this machine.
