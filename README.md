@@ -280,6 +280,7 @@ after changing a command's help, never edit it by hand.
 | [`ai set-name-status`](docs/reference/cli.md#ai-set-name-status) | Session names: set the general status of one or more names in one commit; only approved names are picked, unreviewed is every name nobody has ruled on, rejected is never picked or taken by hand |
 | [`ai set-name-verdict`](docs/reference/cli.md#ai-set-name-verdict) | Session names: approve or reject names for one repository, host or session only; a scoped rejection keeps the name out of picks there, a session approval lets that session take it by hand |
 | [`ai setup`](docs/reference/cli.md#ai-setup) | Run interactive setup wizard |
+| [`ai show-launch-logs`](docs/reference/cli.md#ai-show-launch-logs) | Print the newest launch log of SESSION, or list them all with -l/--list. |
 | [`ai show-name-config`](docs/reference/cli.md#ai-show-name-config) | Session names: print each naming setting, its value and the layer that set it |
 | [`ai ssh`](docs/reference/cli.md#ai-ssh) | Open an interactive SSH shell on ALIAS, or the configured default when omitted |
 | [`ai sync`](docs/reference/cli.md#ai-sync) | Sync CC session data (JSONL + memory files) across machines |
@@ -1635,6 +1636,25 @@ Each phase is the line's operation (see
   tmux panes and bare sessions with a launcher-owned PTY. On a remote launch, SSH
   and mosh also report the saved startup diagnostic when the connection ends.
   New launch logs are created with owner-only permissions on POSIX systems.
+- A launch that crashes writes its traceback into its log as `[launch] crash:` lines
+  before it exits, `ai sessions relaunch` and boot relaunches included, and the
+  session script started by a relaunch appends to that relaunch's log. Inside tmux,
+  what the session script's own programs that are not `ai` print to stderr (the
+  `direnv export` that loads `.envrc`, entering the worktree) is logged as
+  `[session] stderr:` lines too. The agent's own output goes only to the pane; when it
+  exits early, its last lines are logged as above.
+- Find and read a session's launch logs with `ai show-launch-logs [SESSION]`: the
+  newest log by default, `-n/--number N` for the N newest, `-l/--list` for every
+  log with its error and warning counts. SESSION is the name the launch was given
+  (`ai c 3` writes `3-<time>-<pid>.log`), the session's name or its tmux session;
+  each log names the session it resolved to. Inside a session it needs no argument
+  (it reads `AI_SESSION_NAME`), and `AI_CLI_SESSION_LAUNCH_LOG` holds the path of
+  the log of the launch that started it, so a session can be told "review your
+  launch logs" and read them itself. A remote `-R` session's log is on the remote
+  host, where the session runs. The directory is `launch-logs/` under the state
+  directory: `$XDG_STATE_HOME/ai-cli-utils` (by default `~/.local/state/ai-cli-utils`)
+  on Linux and macOS, `%LOCALAPPDATA%\ai-cli-utils` on Windows. The newest 20 logs
+  per launch name are kept.
 - `--dry-run` prints its plan of resolved values on stdout instead of launching.
 - Every line starts at column 0 of its own row and the process exits on a fresh row,
   even after `ai c -R` reattaches: on a terminal each line ends in CR LF, text from a

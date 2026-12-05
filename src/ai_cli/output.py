@@ -150,6 +150,7 @@ class Untagged(StrEnum):
     TERMINAL_CONTROL = "a terminal escape sequence, not a line"
     TABLE = "an aligned table a person reads; a tag on each row would break its columns"
     CAPABILITY = "a capability token a deployment's probe matches as a whole line"
+    LOG_FILE = "a stored log file's own lines, printed as they were written"
 
 
 class Level(StrEnum):

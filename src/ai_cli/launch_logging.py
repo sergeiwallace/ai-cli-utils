@@ -17,6 +17,7 @@ import signal
 import subprocess
 import sys
 import threading
+import traceback
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,6 +31,10 @@ _LOG_DIRECTORY = "launch-logs"
 # The generated session script passes its launch's log path to `ai internal emit` and
 # `ai internal progress` in this variable, so their warnings and errors are stored there.
 LAUNCH_LOG_ENV = "AI_CLI_LAUNCH_LOG"
+SESSION_LAUNCH_LOG_ENV = "AI_CLI_SESSION_LAUNCH_LOG"
+_IDENTITY_PREFIX = "launch log for session "
+_LOG_NAME = re.compile(r"^(?P<stem>.+)-(?P<stamp>\d{8}T\d{6}\.\d{6}Z)-\d+(?:-\d+)?\.log$")
+_IDENTITY_SCAN_BYTES = 65536
 #: Set by the mosh wrapper of ``ai c -R``: a file on this host that receives a copy of this
 #: launch's log lines, so the launching machine can read why a refused launch failed after mosh
 #: has cleared the screen. Read once and removed from the environment, so nothing the launch
@@ -164,6 +169,17 @@ class LaunchLog:
         """Return the original stderr stream without re-recording a line."""
         return self.stderr._stream  # type: ignore[attr-defined]
 
+    def record_exception(self, exc: BaseException) -> None:
+        """Write ``exc``'s traceback into the log, one line per traceback line.
+
+        A launch that raises unwinds through the code that closes its log, so the traceback
+        Python prints afterwards reaches the terminal only.
+        """
+        lines = traceback.format_exception(type(exc), exc, exc.__traceback__)
+        for line in "".join(lines).splitlines():
+            if line.strip():
+                self.write_line(_out.file_text_line(f"[launch] crash: {inert(line)}"))
+
 
 def create_launch_log(session_name: str) -> LaunchLog:
     """Create a timestamped launch log and retain only recent logs per session.
@@ -172,7 +188,7 @@ def create_launch_log(session_name: str) -> LaunchLog:
     records nothing rather than an error: diagnostics are never why a launch fails.
     """
     safe_name = _safe_session_name(session_name)
-    log_dir = config.get_xdg_state_home() / _LOG_DIRECTORY
+    log_dir = log_directory()
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -226,6 +242,62 @@ def open_launch_log(path: str) -> LaunchLog:
     except OSError:
         return LaunchLog(path=None)
     return LaunchLog(path=log_path, _file=log_file)
+
+
+def log_directory() -> Path:
+    """The directory holding every launch log on this host."""
+    return config.get_xdg_state_home() / _LOG_DIRECTORY
+
+
+def record_identity(path: str | None, ai_name: str, tmux_session: str) -> None:
+    """Name the session a launch resolved to in its log.
+
+    A log file is named after what the launch was given (``ai c 3`` writes ``3-...log``),
+    which is not yet the session's name; this line is how :func:`session_launch_logs`
+    finds the log by the session's name or its tmux session.
+    """
+    if not path:
+        return
+    log = open_launch_log(path)
+    try:
+        log.write_line(_out.file_text_line(f"{_IDENTITY_PREFIX}{ai_name} (tmux session {tmux_session})"))
+    finally:
+        log.close()
+
+
+def _names_session(path: Path, session: str) -> bool:
+    """Whether the top of ``path`` names ``session``: its identity line, or (in a log from
+    before identity lines) the launcher's ``session: resolved NAME`` or handoff line."""
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            head = handle.read(_IDENTITY_SCAN_BYTES)
+    except OSError:
+        return False
+    if f"{_IDENTITY_PREFIX}{session} (" in head or f"(tmux session {session})" in head:
+        return True
+    name = re.escape(session)
+    return re.search(rf"\] session: resolved {name}(?=[\s(]|$)|\] handoff: .*\({name}\)$", head, re.M) is not None
+
+
+def session_launch_logs(session: str) -> list[Path]:
+    """Every launch log of ``session`` on this host, newest first.
+
+    ``session`` is the name the launch was given, the session's name or its tmux session.
+    A log matches when its file is named after ``session`` or its identity line
+    (:func:`record_identity`) names it.
+    """
+    directory = log_directory()
+    safe = _safe_session_name(session)
+    try:
+        candidates = list(directory.glob("*.log"))
+    except OSError:
+        return []
+    found = []
+    for path in candidates:
+        match = _LOG_NAME.match(path.name)
+        if match and (match["stem"] == safe or _names_session(path, session)):
+            found.append((match["stamp"], path.name, path))
+    return [path for _stamp, _name, path in sorted(found, reverse=True)]
 
 
 def _pane_tail() -> str:

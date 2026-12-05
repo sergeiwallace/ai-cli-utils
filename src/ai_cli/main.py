@@ -119,7 +119,14 @@ from .iterm2 import (  # noqa: F401
     _resolve_iterm2_config,
     _set_iterm2_name_by_tty,
 )
-from .launch_logging import AGENT_DIAGNOSTIC_ENV, REMOTE_DIAGNOSTIC_ENV, create_launch_log
+from .launch_log_commands import COMMANDS as _LAUNCH_LOG_COMMANDS
+from .launch_logging import (
+    AGENT_DIAGNOSTIC_ENV,
+    REMOTE_DIAGNOSTIC_ENV,
+    SESSION_LAUNCH_LOG_ENV,
+    create_launch_log,
+    record_identity,
+)
 from .launch_reporter import InstallOrigin, LaunchReporter
 from .name_commands import COMMANDS as _NAME_COMMANDS
 from .output import Tag, Untagged
@@ -7435,6 +7442,7 @@ def _do_session_launch(
             else None
         )
     reporter.phase("session").outcome(_new_note or f"resolved {ai_name}")
+    record_identity(launch_log_path, ai_name, session_id)
     if probe and _holds_canonical_record(session_id):
         reporter.error(
             "session",
@@ -7812,6 +7820,8 @@ def _do_session_launch(
             _register_run_state(new_start=True)
             if agy_sign_in_token:
                 os.environ[_agy_session.SIGN_IN_VERIFIED_ENV] = agy_sign_in_token
+            if launch_log_path:
+                os.environ[SESSION_LAUNCH_LOG_ENV] = launch_log_path
             if engine == "c":
                 _refresh_claude_plugins()
             reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
@@ -8422,6 +8432,9 @@ def _session_command(engine: str):
                 launch_reason=launch_reason,
                 split=split,
             )
+        except Exception as exc:
+            launch_log.record_exception(exc)
+            raise
         finally:
             _launch_reporter.activate(previous_reporter)
             _out.attach_file_sink(previous_file_sink)
@@ -9625,6 +9638,8 @@ def cmd_doctor(dry_run):
 _cli_group.add_command(_sessions_group)
 for _name_command in _NAME_COMMANDS:
     _cli_group.add_command(_name_command)
+for _launch_log_command in _LAUNCH_LOG_COMMANDS:
+    _cli_group.add_command(_launch_log_command)
 
 
 @_cli_group.group("memory", help="Memory-file watchers and helpers")
