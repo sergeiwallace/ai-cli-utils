@@ -20,6 +20,12 @@ it is not enough to adopt a session: several other pieces of state are keyed by
 the **project slug** or the session's **name** rather than by the session UUID,
 and those are exactly the ones that break. Adoption is the whole job.
 
+Clients with an unmanaged-session adapter can adopt from outside any repository
+using `ai adopt-session SELECTOR -e CLIENT -r REPO -m FIRST_NAME -n`. Pass the
+target repository root explicitly. Use `-s PATH` if the adapter needs the
+original workspace, and remove `-n` to apply the plan. This uses the same
+plan as [adapter-backed migration](cc-session-migration.md#migrating-an-unmanaged-session).
+
 ## Adopting an Antigravity conversation
 
 Antigravity adoption is explicit and owner-approved. On the host that owns the
