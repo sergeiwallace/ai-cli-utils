@@ -105,6 +105,7 @@ units = [
     "_refuse_real_windows_toasts",
     "_RefusingToast",
     "_RefusingWindowsToaster",
+    "_RefusingInteractableWindowsToaster",
     "_DESKTOP_ESCAPE_IMPORT",
 ]
 tests = ["tests/test_desktop_escape_guard.py", "tests/test_notifications.py"]
