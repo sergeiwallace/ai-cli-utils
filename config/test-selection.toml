@@ -223,6 +223,11 @@ name = "untested-maintenance-files"
 paths = ["scripts/export_conversations.py", "scripts/generate_iterm2_icons.py", "scripts/session-broker.py", "config/audit_risk_tiers.yaml"]
 reason = "maintenance scripts and a config no test runs or reads directly; only the repository-wide scanners read them"
 
+[[no_test]]
+name = "licence-texts"
+paths = ["LICENSE-Apache-2.0", "NOTICE.ai-harness"]
+reason = "licence text and upstream notice that no test reads; only the packaging metadata names them"
+
 [[scanners]]
 name = "shell-suites"
 tests = ["tests/test_shell_suites.py"]
