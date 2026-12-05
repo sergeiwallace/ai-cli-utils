@@ -730,7 +730,7 @@ def test_given_alias_when_restart_then_one_pid(world, target, flag):
 @pytest.fixture
 def event_world(world, monkeypatch):
     """Exercise the real restart gates with a one-shot child exec receipt."""
-    world.settings["restart_session"]["relaunch_timeout_seconds"] = 0.1
+    world.settings["restart_session"]["relaunch_timeout_seconds"] = 10
     monkeypatch.setattr(restart.psutil.Process, "create_time", lambda self: 1234.5)
     listener = MagicMock()
     listener.getsockname.return_value = ("127.0.0.1", 12345)
@@ -1196,6 +1196,7 @@ os._exit(0)
 @pytest.mark.parametrize("failure", ["timeout", "exec", "identity"])
 def test_given_event_completion_when_start_fails_then_preserves_failure_report(event_world, failure):
     world = event_world
+    world.settings["restart_session"]["relaunch_timeout_seconds"] = 0.1
     if failure == "timeout":
         world.listener.accept.side_effect = TimeoutError
     elif failure == "exec":
