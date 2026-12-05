@@ -3,11 +3,25 @@ import os
 import subprocess
 from pathlib import Path
 
+import portalocker
 import pytest
 from click.testing import CliRunner
 from conftest import run_cli
+from test_agy_session import CONV_1, CONV_2, _seed_agy_home
 
-from ai_cli import adopt_migrate, cc_adopt, config, name_registry, session, session_migrate, session_naming
+from ai_cli import (
+    adopt_migrate,
+    agy_adopt,
+    agy_session,
+    cc_adopt,
+    config,
+    name_registry,
+    session,
+    session_migrate,
+    session_naming,
+    session_registry,
+    tmux_binary,
+)
 from ai_cli.cc_migrate import cc_project_dir, transcript_agent_name, transcript_title
 from ai_cli.main import _cli_group
 from ai_cli.name_sqlite import SqliteRegistry
@@ -332,3 +346,101 @@ def test_given_interrupted_claude_publication_when_retried_then_artifacts_are_ca
     assert not original.exists()
     assert (target.stat().st_ino, target.stat().st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
     assert [path.name for path in (Path.home() / ".claude" / "tasks" / title).glob("*.json")] == ["1.json"]
+
+
+@pytest.fixture
+def outside_agy(outside_session, tmp_path, monkeypatch):
+    repo, original, registry, _ = outside_session
+    home = tmp_path / "home"
+    workspace = original.parent
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr(session_registry, "_local_session_alive", lambda _: False)
+    monkeypatch.setattr(agy_adopt.psutil, "process_iter", lambda: iter(()))
+    monkeypatch.setattr(agy_session, "_detect_version", lambda _: "1.5.14")
+    store = _seed_agy_home(
+        home,
+        db_rows=[(CONV_1, [str(workspace)], "example conversation")],
+        cache={str(workspace): CONV_1},
+        conv_files=[CONV_1],
+        oauth=False,
+    )
+    return repo, registry, store
+
+
+@pytest.mark.parametrize(("command", "name_option"), [("adopt-session", "--name"), ("migrate-session", "--to-name")])
+def test_given_agy_outside_git_when_adopted_into_named_slot_then_first_name_resumes_it(
+    outside_agy, monkeypatch, command, name_option
+):
+    repo, registry, store = outside_agy
+    native = {path: path.read_bytes() for path in store.rglob("*") if path.is_file()}
+    worktree = repo / ".worktrees" / "myrepo-box-ada"
+    args = [command, CONV_1, "--engine", "agy", "--repo", str(repo), name_option, "ada"]
+    runner = CliRunner()
+    preview = runner.invoke(_cli_group, [*args, "--dry-run"], catch_exceptions=False)
+    assert preview.exit_code == 0, preview.output
+    assert str(worktree) in preview.output
+    canceled = runner.invoke(_cli_group, args, input="n\n", catch_exceptions=False)
+    assert canceled.exit_code == 1, canceled.output
+    assert "Adoption canceled" in canceled.output
+    assert not worktree.exists()
+    assert not registry.path.exists()
+
+    applied = runner.invoke(_cli_group, [*args, "--yes"], catch_exceptions=False)
+    assert applied.exit_code == 0, applied.output
+    assert worktree in session.registered_worktrees(repo)
+    assert registry.inspect().rows["ada"]["client"] == "agy"
+    assert {path: path.read_bytes() for path in store.rglob("*") if path.is_file()} == native
+
+    target = f"g-{worktree.name}"
+    record = config.get_xdg_state_home() / "sessions" / f"{target}.agy.json"
+    assert json.loads(record.read_bytes())["adopted_from"] == str(Path.cwd())
+    stamp = record.stat().st_mtime_ns
+    repeated = runner.invoke(_cli_group, [*args, "--yes"], catch_exceptions=False)
+    assert repeated.exit_code == 0, repeated.output
+    assert record.stat().st_mtime_ns == stamp
+
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("AI_CLI_SESSION_NAMES", "1")
+    monkeypatch.setattr(session, "_get_projects_dir", lambda: repo.parent)
+    monkeypatch.setattr(session, "_resolve_is_remote", lambda *_, **__: False)
+    monkeypatch.setattr(session, "_tmux_session_names", list)
+    monkeypatch.setattr("ai_cli.tmux_setup.tmux_present", lambda: True)
+    run = subprocess.run
+
+    def no_live_tmux(command, **kwargs):
+        if command[:2] == tmux_binary.argv("has-session"):
+            return subprocess.CompletedProcess(command, 1)
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", no_live_tmux)
+    code, out, err = run_cli(["ai", "g", "ada", "-r", "-d"])
+    assert code == 0, out + err
+    assert target in out
+    assert str(worktree) in out
+    assert "attach-session" in out
+    assert agy_session.bound_slot_conversation(record, worktree, target) == CONV_1
+
+
+def test_given_agy_missing_native_data_when_migrating_then_refusal_names_the_uuid(outside_agy):
+    repo, registry, _ = outside_agy
+    args = ["migrate-session", CONV_2, "-e", "agy", "-r", str(repo), "-t", "ada", "-y"]
+    refused = CliRunner().invoke(_cli_group, args, catch_exceptions=False)
+    assert refused.exit_code != 0
+    assert f"no native Antigravity conversation data exists for {CONV_2}" in refused.output
+    assert not (repo / ".worktrees").exists()
+    assert not registry.path.exists()
+
+
+def test_given_agy_presence_lock_is_held_when_migrating_then_refusal_precedes_reservation(outside_agy):
+    repo, registry, store = outside_agy
+    lock = store / "presence" / f"{CONV_1}.lock"
+    lock.parent.mkdir()
+    args = ["migrate-session", CONV_1, "-e", "agy", "-r", str(repo), "-t", "ada", "-y"]
+    with lock.open("wb") as handle:
+        portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
+        refused = CliRunner().invoke(_cli_group, args, catch_exceptions=False)
+    assert refused.exit_code != 0
+    assert f"Antigravity conversation {CONV_1} still holds its presence lock" in refused.output
+    assert not (repo / ".worktrees").exists()
+    assert not registry.path.exists()
