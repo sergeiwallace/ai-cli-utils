@@ -31,6 +31,14 @@ def _executable(path: Path, body: str) -> None:
     path.chmod(0o700)
 
 
+@pytest.fixture(params=["bash", "zsh"])
+def shell(request) -> str:
+    path = shutil.which(request.param)
+    if path is None:
+        pytest.skip(f"{request.param} is unavailable")
+    return path
+
+
 @pytest.fixture
 def runtime_dir():
     with tempfile.TemporaryDirectory(prefix="scope-") as root:
@@ -69,7 +77,16 @@ def _fake_systemd_run(bin_dir: Path, log: Path, mode: str = "exec") -> None:
     )
 
 
-def _run(tmp_path: Path, script: str, session: str, path: Path, runtime: Path, extra: str = "", launches: int = 1):
+def _run(
+    tmp_path: Path,
+    script: str,
+    session: str,
+    path: Path,
+    runtime: Path,
+    extra: str = "",
+    launches: int = 1,
+    shell: str | None = None,
+):
     start = script.index("    run_agent() {")
     end = script.index("    first_run=true", start)
     state = tmp_path / "state"
@@ -97,7 +114,7 @@ ai() {{ printf 'AI %s\\n' "$*" >> {log}; }}
     env = {key: value for key, value in os.environ.items() if key != "DBUS_SESSION_BUS_ADDRESS"}
     env.update(PATH=str(path), XDG_RUNTIME_DIR=str(runtime))
     child = spawn_owned(
-        [shutil.which("bash"), str(harness)],
+        [shell or shutil.which("bash"), str(harness)],
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -132,7 +149,9 @@ def _script(session: str) -> str:
     )
 
 
-def test_given_two_sessions_when_each_starts_its_agent_then_each_runs_in_its_own_slice(tmp_path, tools, runtime_dir):
+def test_given_two_sessions_when_each_starts_its_agent_then_each_runs_in_its_own_slice(
+    tmp_path, tools, runtime_dir, shell
+):
     slices = []
     for session in ("c-session-1", "c-session-2"):
         root = tmp_path / session
@@ -140,7 +159,7 @@ def test_given_two_sessions_when_each_starts_its_agent_then_each_runs_in_its_own
         bin_dir = root / "bin"
         shutil.copytree(tools, bin_dir, symlinks=True)
         _fake_systemd_run(bin_dir, root / "systemd-run.log")
-        _run(root, _script(session), session, bin_dir, runtime_dir)
+        _run(root, _script(session), session, bin_dir, runtime_dir, shell=shell)
         (call,) = _scope_calls(root)
         assert call["argv"][:4] == ["--user", "--scope", "--quiet", "--collect"]
         slices.append(_slice(call["argv"]))
@@ -153,10 +172,12 @@ def test_given_two_sessions_when_each_starts_its_agent_then_each_runs_in_its_own
 
 
 def test_given_a_scoped_launch_when_the_agent_starts_then_the_pid_the_script_records_is_the_agents_own(
-    tmp_path, tools, runtime_dir
+    tmp_path, tools, runtime_dir, shell
 ):
     _fake_systemd_run(tools, tmp_path / "systemd-run.log")
-    pids, recorded, emitted = _run(tmp_path, _script("c-session-1"), "c-session-1", tools, runtime_dir, launches=2)
+    pids, recorded, emitted = _run(
+        tmp_path, _script("c-session-1"), "c-session-1", tools, runtime_dir, launches=2, shell=shell
+    )
 
     calls = _scope_calls(tmp_path)
     assert [str(call["pid"]) for call in calls] == pids
@@ -167,10 +188,12 @@ def test_given_a_scoped_launch_when_the_agent_starts_then_the_pid_the_script_rec
 
 
 def test_given_systemd_run_fails_before_the_command_when_the_agent_starts_then_it_starts_without_a_scope(
-    tmp_path, tools, runtime_dir
+    tmp_path, tools, runtime_dir, shell
 ):
     _fake_systemd_run(tools, tmp_path / "systemd-run.log", mode="fail")
-    pids, recorded, emitted = _run(tmp_path, _script("c-session-1"), "c-session-1", tools, runtime_dir, launches=2)
+    pids, recorded, emitted = _run(
+        tmp_path, _script("c-session-1"), "c-session-1", tools, runtime_dir, launches=2, shell=shell
+    )
 
     (call,) = _scope_calls(tmp_path)
     assert recorded[0] == str(call["pid"])
