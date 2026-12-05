@@ -310,6 +310,9 @@ def _environment(world, generation: str, tui_seconds: float, tmux: tuple[str, st
     tmp = world["tmp"]
     env = {key: value for key, value in os.environ.items() if key not in ("TMUX", "TMUX_PANE", PUBLISHER_ENV)}
     env |= {
+        "_": sys.executable,
+        "PWD": str(world["project"]),
+        "SHLVL": "1",
         "PATH": f"{world['bin']}{os.pathsep}{os.environ['PATH']}",
         "PYTHONPATH": str(REPO / "src"),
         "HOME": str(tmp / "home"),
