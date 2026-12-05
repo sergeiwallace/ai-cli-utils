@@ -1875,6 +1875,7 @@ def observe_health(session: str, record: dict, settings: dict, health: dict, com
     ``restart()`` is reachable from here.
     """
     now = time.time()
+    host = {**session_health.host_pressure(), "read_at": int(now)}
     pid = record["pid"]
     pids: list[int] = []
     age: float | None = None
@@ -1915,15 +1916,20 @@ def observe_health(session: str, record: dict, settings: dict, health: dict, com
     if never:
         result["would_recycle"] = False
     sampled = not result["would_recycle"] and not never and _sample_turn(session, settings)
-    evaluated = result["would_recycle"] or sampled
+    wanted = result["would_recycle"] or sampled
+    pressure = host["memory_some_avg10"]
+    pressured = health["pressure_skip_avg10"] > 0 and pressure is not None and pressure >= health["pressure_skip_avg10"]
+    evaluated = wanted and not pressured
     if evaluated:
         try:
             gates = _check(record, settings, commands)["gates"]
             refusals = {reason for reason in gates.values() if reason != "PASS"}
         except (Refusal, OSError, ValueError, TypeError, KeyError):
             refusals = {"check-unavailable"}
+    elif never:
+        refusals = {"never-session"}
     else:
-        refusals = {"never-session"} if never else {"not-evaluated"}
+        refusals = {"host-pressure"} if wanted else {"not-evaluated"}
     refusals.add("health-observe")
     if result["metrics"]["unknown"]:
         refusals.add("metric-unknown")
@@ -1935,7 +1941,7 @@ def observe_health(session: str, record: dict, settings: dict, health: dict, com
         "refusals": sorted(refusals),
         "evaluated": evaluated,
         "sample": sampled,
-        "host": {**session_health.host_pressure(), "read_at": int(now)},
+        "host": host,
     }
     _atomic_json(state_path, state)
     root = config.get_xdg_state_home() / "restart-session"
