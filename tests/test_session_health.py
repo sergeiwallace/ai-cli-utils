@@ -226,7 +226,7 @@ def test_given_ac_7_5_the_shipped_defaults_when_read_then_health_is_observe():
 @pytest.mark.parametrize(
     "bad",
     [
-        {"mode": "act"},
+        {"mode": "reap"},
         {"mode": True},
         {"never_sessions": "gil"},
         {"never_sessions": ["a b"]},
@@ -245,7 +245,7 @@ def test_given_ac_7_5_an_invalid_health_value_when_read_then_it_is_refused(bad):
 
 
 def test_given_ac_7_5_an_invalid_health_table_when_settings_resolve_then_the_mode_is_off():
-    assert restart._health_settings({"restart_session": {"health": {"mode": "act"}}})["mode"] == "off"
+    assert restart._health_settings({"restart_session": {"health": {"mode": "reap"}}})["mode"] == "off"
     assert restart._health_settings({"restart_session": {"health": []}})["mode"] == "off"
 
 
@@ -563,7 +563,7 @@ def test_given_ac_7_10_health_off_and_auto_off_when_a_heartbeat_arrives_then_not
 
 
 def test_given_ac_7_10_an_invalid_health_table_when_a_heartbeat_arrives_then_nothing_is_spawned(home):
-    assert heartbeat_spawns(home, {"restart_session": {"health": {"mode": "act"}}}) == 0
+    assert heartbeat_spawns(home, {"restart_session": {"health": {"mode": "reap"}}}) == 0
 
 
 def test_given_ac_7_10_observe_mode_when_the_evaluator_runs_then_it_does_not_enter_the_restart_path(home, monkeypatch):
