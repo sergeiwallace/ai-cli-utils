@@ -224,6 +224,15 @@ growth = 20
 delay_seconds = 0
 """
 
+_HELPER_FETCH = """\
+[retry.registry_fetch]
+attempts = 2
+timeout_seconds = 60
+max_timeout_seconds = 60
+growth = 1
+delay_seconds = 0
+"""
+
 
 def _fetch_outcome(err: str) -> str:
     [line] = [
@@ -466,7 +475,7 @@ def helper_remote(launch, monkeypatch):
 def test_given_a_helper_that_reports_a_transient_failure_once_when_fetching_then_it_is_retried_and_completes(
     helper_remote, monkeypatch
 ):
-    _write_config(helper_remote.tmp, monkeypatch, _FAST_FETCH)
+    _write_config(helper_remote.tmp, monkeypatch, _HELPER_FETCH)
     helper_remote.plan("transient", "ok")
 
     code, out, err = helper_remote.run("-d")
@@ -480,7 +489,7 @@ def test_given_a_helper_that_reports_a_transient_failure_once_when_fetching_then
 def test_given_a_helper_that_reports_a_transient_failure_every_time_when_fetching_then_it_names_attempts_and_cause(
     helper_remote, monkeypatch
 ):
-    _write_config(helper_remote.tmp, monkeypatch, _FAST_FETCH)
+    _write_config(helper_remote.tmp, monkeypatch, _HELPER_FETCH)
     helper_remote.plan("transient")
 
     code, out, err = helper_remote.run("-d")
@@ -497,7 +506,7 @@ def test_given_a_helper_that_reports_a_transient_failure_every_time_when_fetchin
 def test_given_a_helper_that_refuses_without_the_marker_when_fetching_then_it_is_reported_once_as_refused(
     helper_remote, monkeypatch
 ):
-    _write_config(helper_remote.tmp, monkeypatch, _FAST_FETCH)
+    _write_config(helper_remote.tmp, monkeypatch, _HELPER_FETCH)
     helper_remote.plan("refuse")
 
     code, out, err = helper_remote.run("-d")
@@ -509,7 +518,7 @@ def test_given_a_helper_that_refuses_without_the_marker_when_fetching_then_it_is
 
 def test_given_a_helper_that_answers_when_fetching_over_http_then_the_fetch_completes(helper_remote, monkeypatch):
     """The control: the HTTP remote and its helper serve a real fetch, so the cases above measure the marker."""
-    _write_config(helper_remote.tmp, monkeypatch, _FAST_FETCH)
+    _write_config(helper_remote.tmp, monkeypatch, _HELPER_FETCH)
     helper_remote.plan("ok")
 
     code, out, err = helper_remote.run("-d")
