@@ -32,7 +32,7 @@ import uuid
 from collections import Counter, deque
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TypeGuard
 
@@ -321,12 +321,13 @@ def _ledger_path(path: Path) -> Path:
     return config.get_xdg_state_home() / "restart-session" / "transcript-ledger" / f"{digest}.json"
 
 
-def _ledger_resume(path: Path, source, status: os.stat_result) -> dict | None:
+def _ledger_resume(path: Path, source, status: os.stat_result, since: float | None) -> dict | None:
     try:
         state = json.loads(_ledger_path(path).read_text(encoding="utf-8"))
         size, length = state["size"], state["last_line_length"]
         if (
             state["schema"] != LEDGER_SCHEMA
+            or state["since"] != since
             or state["path"] != str(path)
             or (state["dev"], state["ino"]) != (status.st_dev, status.st_ino)
             or status.st_size < size
@@ -361,10 +362,12 @@ def _ledger_save(
     tasks: sqlite3.Connection,
     tail: deque[tuple[dict, int]],
     retention_days: int,
+    since: float | None,
 ) -> None:
     target = _ledger_path(path)
     state = {
         "schema": LEDGER_SCHEMA,
+        "since": since,
         "path": str(path),
         "dev": status.st_dev,
         "ino": status.st_ino,
@@ -393,13 +396,46 @@ def _ledger_save(
                 stale.unlink(missing_ok=True)
 
 
+def _launched_before(row: dict, since: float | None) -> bool:
+    """Whether a row is timestamped before ``since`` (epoch seconds); an absent or unparseable stamp is not."""
+    stamp = row.get("timestamp")
+    if since is None or not isinstance(stamp, str):
+        return False
+    try:
+        moment = datetime.fromisoformat(stamp)
+    except ValueError:
+        return False
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.timestamp() < since
+
+
+def _launch_floor(record: dict) -> float | None:
+    """The live agent process's start (epoch seconds), or ``None`` when it cannot be read."""
+    try:
+        return psutil.Process(record["pid"]).create_time()
+    except (psutil.Error, KeyError, TypeError, ValueError, OSError):
+        return None
+
+
+def record_tail(record: dict, **options) -> list[dict]:
+    """``transcript_tail`` for a registry record, ignoring background launches older than its live process."""
+    return transcript_tail(transcript_path(record), _launch_floor(record), **options)
+
+
 def transcript_tail(
     path: Path,
+    since: float | None = None,
     *,
     incremental: bool = False,
     retention_days: int = config.HEALTH_DEFAULTS["ledger_retention_days"],
 ) -> list[dict]:
-    """Scan every record, or only the appended ones when a verified ledger is resumed."""
+    """Scan every record, or only the appended ones when a verified ledger is resumed.
+
+    A background launch stamped before ``since`` cannot still be running, because tasks end with their
+    agent process, so it is not counted. Without ``since``, or for a row whose stamp is missing or will
+    not parse, every launch counts. A saved ledger is resumed only for the same ``since``.
+    """
     tail: deque[tuple[dict, int]] = deque()
     tail_size = 0
     seen = False
@@ -415,7 +451,7 @@ def transcript_tail(
                 with path.open("rb") as source:
                     before = os.fstat(source.fileno())
                     start = 0
-                    resumed = _ledger_resume(path, source, before) if incremental else None
+                    resumed = _ledger_resume(path, source, before, since) if incremental else None
                     if resumed is not None:
                         start = resumed["size"]
                         tasks.executemany(
@@ -454,6 +490,8 @@ def transcript_tail(
                             # Sidechains cannot establish a main turn boundary, but
                             # their task launches still count as background evidence.
                             for task_id, completed in _background_events(row):
+                                if not completed and _launched_before(row, since):
+                                    continue
                                 tasks.execute(
                                     "INSERT INTO tasks VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
                                     "launched = MAX(launched, excluded.launched), "
@@ -474,7 +512,7 @@ def transcript_tail(
                     ):
                         raise ValueError("incomplete or changing transcript")
                     if incremental and last_line is not None:
-                        _ledger_save(path, before, last_line, tasks, tail, retention_days)
+                        _ledger_save(path, before, last_line, tasks, tail, retention_days, since)
                 if tasks.execute("SELECT 1 FROM tasks WHERE launched = 1 AND completed = 0 LIMIT 1").fetchone():
                     raise _UnfinishedBackgroundLaunch("background-work", "unfinished background launch")
         return _TranscriptTail(row for row, _ in tail)
@@ -623,9 +661,9 @@ def context_pre_step(
 
     # Capability probes can take time; repeat the idle/background checks after them.
     current = fresh()
-    idle_gate(current, transcript_tail(path), settings)
+    idle_gate(current, transcript_tail(path, _launch_floor(current)), settings)
     descendants_gate(current["pid"], Path(current["cwd"]))
-    rows = transcript_tail(path)
+    rows = transcript_tail(path, _launch_floor(current))
     idle_gate(_fresh(record_path, record), rows, settings)
     check_lock()
     before = boundaries(rows)
@@ -640,7 +678,7 @@ def context_pre_step(
         current = fresh(require_idle=False)
         last_pass_detail = ""
         try:
-            rows = transcript_tail(path)
+            rows = transcript_tail(path, _launch_floor(current))
         except _UnreadableTranscript:
             rows = None
             idle_since = None
@@ -1489,7 +1527,7 @@ def assess(
     if not record.get("cwd") or not cwd.is_dir():
         raise Refusal("not-managed", "working directory unavailable")
     activation_gate(cwd)
-    rows = transcript_tail(transcript_path(record))
+    rows = record_tail(record)
     idle_gate(record, rows, settings)
     descendants_gate(record["pid"], cwd)
     if not context_gate(rows, settings):
@@ -2323,8 +2361,8 @@ def _check(record: dict, settings: dict, commands: dict) -> dict:
     rows: list[dict] = []
     unreadable: Refusal | None = None
     try:
-        rows = transcript_tail(
-            transcript_path(record),
+        rows = record_tail(
+            record,
             incremental=True,
             retention_days=_health_settings(config.load_config())["ledger_retention_days"],
         )
@@ -2763,7 +2801,7 @@ def _act(
     if mechanism == "exit" or not _signal_supported():
         if not commands.get("inject"):
             raise Refusal("no-mechanism")
-        rows = transcript_tail(transcript_path(current))
+        rows = record_tail(current)
         idle_gate(_fresh(record_path, record), rows, settings)
         _inject_exit(record, commands)
         return None
@@ -2773,7 +2811,7 @@ def _act(
             is not StartTimeMatch.MATCH
         ):
             raise Refusal("identity", "agent birth changed before signal")
-        rows = transcript_tail(transcript_path(current))
+        rows = record_tail(current)
         idle_gate(_fresh(record_path, record), rows, settings)
         os.kill(record["pid"], signal.SIGTERM)
     except ProcessLookupError:
@@ -2785,7 +2823,7 @@ def _act(
         _validate_request(request, session, child=False)
         if not commands.get("inject"):
             raise Refusal("no-mechanism") from None
-        rows = transcript_tail(transcript_path(current))
+        rows = record_tail(current)
         idle_gate(_fresh(record_path, record), rows, settings)
         _inject_exit(record, commands)
         return None
@@ -2803,7 +2841,7 @@ def _act(
                 is not StartTimeMatch.MATCH
             ):
                 raise Refusal("identity")
-            rows = transcript_tail(transcript_path(current))
+            rows = record_tail(current)
             idle_gate(_fresh(record_path, record), rows, settings)
             os.kill(record["pid"], signal.SIGKILL)
 
@@ -2915,7 +2953,7 @@ def restart(
                 while True:
                     record = _fresh(record_path, record)
                     try:
-                        idle_gate(record, transcript_tail(transcript_path(record)), settings)
+                        idle_gate(record, record_tail(record), settings)
                         break
                     except Refusal as exc:
                         if exc.reason != "busy" or time.monotonic() >= deadline:
