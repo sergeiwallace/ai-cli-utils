@@ -385,7 +385,7 @@ def _ledger_save(
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8") as output:
                 json.dump(state, output)
-            Path(temporary).replace(target)
+            replace_file(Path(temporary), target)
         finally:
             Path(temporary).unlink(missing_ok=True)
         cutoff = time.time() - retention_days * 86400
