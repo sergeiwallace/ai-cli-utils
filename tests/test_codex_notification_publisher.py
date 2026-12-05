@@ -310,6 +310,9 @@ def _environment(world, generation: str, tui_seconds: float, tmux: tuple[str, st
     tmp = world["tmp"]
     env = {key: value for key, value in os.environ.items() if key not in ("TMUX", "TMUX_PANE", PUBLISHER_ENV)}
     env |= {
+        "_": sys.executable,
+        "PWD": str(world["project"]),
+        "SHLVL": "1",
         "PATH": f"{world['bin']}{os.pathsep}{os.environ['PATH']}",
         "PYTHONPATH": str(REPO / "src"),
         "HOME": str(tmp / "home"),
@@ -808,9 +811,21 @@ def test_given_begin_prints_unparsable_stdout_when_launching_then_it_is_handled_
 
 
 @posix_only
+@pytest.mark.parametrize("parent", ["a shell", "an exec that dropped the shell's variables"])
 def test_given_no_publisher_command_configured_when_launching_then_no_phase_is_called_and_the_launch_is_unchanged(
-    world,
+    world, monkeypatch, parent
 ):
+    """The baseline launch skips bash, so its environment must not depend on how pytest started.
+
+    bash hands every command it runs ``_``, ``PWD`` and ``SHLVL``, but its ``exec`` builtin
+    passes no ``_`` once the shell has run a command, so a pytest a push gate starts through
+    ``exec`` has none. ``_environment`` gives both launches all three.
+    """
+    for name, value in {"_": sys.executable, "PWD": str(world["project"]), "SHLVL": "1"}.items():
+        if parent == "a shell":
+            monkeypatch.setenv(name, value)
+        else:
+            monkeypatch.delenv(name, raising=False)
     _write_config(world, None)
 
     launch = _launch(world)
