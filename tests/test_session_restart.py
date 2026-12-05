@@ -3514,12 +3514,12 @@ def test_given_ac_l_5_unfinished_launch_when_read_before_injection_then_refuses_
     transcript_tail = restart.transcript_tail
     reads = 0
 
-    def read(path):
+    def read(path, since=None):
         nonlocal reads
         reads += 1
         if reads == read_number:
             background_launch.start()
-        return transcript_tail(path)
+        return transcript_tail(path, since)
 
     monkeypatch.setattr(restart, "transcript_tail", read)
     code, report, _ = world.cli("-X", SESSION_ID)
