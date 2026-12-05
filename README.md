@@ -695,7 +695,9 @@ non-chief session, then empty it to widen.
 Each evaluation writes the running streaks to `<state dir>/restart-session/<tmux session>.health.json`
 and appends one JSON line to `<state dir>/restart-session/health.log`: the metrics, each
 trigger's verdict, `would_recycle`, and the reasons the guarded check would refuse that
-session now. An unreadable metric is reported as unknown and never asserts a trigger. An
+session now. An unreadable metric is reported as unknown and never asserts a trigger; in
+`act` mode it vetoes only a recycle proposed by a trigger that reads it, so an unknown
+`cpu_baseline` blocks `wasted_cpu` and `age` but not `rss`, `swap` or `responsiveness`. An
 invalid `[restart_session.health]` table turns sampling off.
 
 Wasted CPU is CPU above the session's own settled baseline, not an absolute floor: the
