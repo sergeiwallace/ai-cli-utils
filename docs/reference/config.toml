@@ -468,6 +468,11 @@ nats_servers = ["nats://localhost:4222"]
 ## default) starts no tunnel.
 # tunnel_port = 4223
 
+[messaging.local]
+retention_days = 7
+max_events = 100000
+poll_seconds = 2.0
+
 [machine]
 ## Identifier for this machine.
 ## Auto-detected from the AI_HOST env var, then the marker_file below, then the hostname;
