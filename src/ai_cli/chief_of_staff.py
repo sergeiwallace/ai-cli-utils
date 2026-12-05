@@ -42,6 +42,7 @@ from pathlib import Path
 
 from . import config as _config
 from . import tmux_binary
+from .atomic_file import replace_file
 
 try:
     import fcntl as _fcntl
@@ -391,7 +392,7 @@ def _write_private_json(path: Path, data: dict) -> None:
         fh.write("\n")
         fh.flush()
         os.fsync(fh.fileno())
-    tmp.replace(path)
+    replace_file(tmp, path)
 
 
 def write_registration(

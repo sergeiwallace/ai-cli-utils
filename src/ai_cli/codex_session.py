@@ -38,6 +38,7 @@ from pathlib import Path
 import portalocker
 
 from . import output, tmux_binary
+from .atomic_file import replace_file
 from .output import Untagged
 from .process_probe import StartTimeMatch, normalize_proc_start, probe_for
 from .session_clients import PRESENT, Codex
@@ -198,7 +199,7 @@ def _check_writer(launch: dict) -> None:
 def _write(path: Path, doc: dict) -> None:
     staged = path.with_suffix(".pending")
     staged.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-    staged.replace(path)
+    replace_file(staged, path)
 
 
 def _client() -> Codex:
@@ -371,7 +372,7 @@ def confirm(path: Path, token: str, event: object) -> None:
                 _write(path, doc)
                 notify(path, token)
             except BaseException:
-                rollback.replace(path)
+                replace_file(rollback, path)
                 raise
 
 
@@ -515,7 +516,7 @@ def bind_pane(
     try:
         directory.mkdir(parents=True, exist_ok=True)
         staging.write_text(json.dumps(record), encoding="utf-8")
-        staging.replace(target)
+        replace_file(staging, target)
     except OSError as exc:
         staging.unlink(missing_ok=True)
         return f"could not write {target}: {exc}"

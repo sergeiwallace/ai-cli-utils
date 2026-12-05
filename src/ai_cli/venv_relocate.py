@@ -17,6 +17,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from . import config as _config
+from .atomic_file import replace_file
 
 _SCRIPT_DIRS = ("bin", "Scripts")
 _NAMED_FILES = ("pyvenv.cfg",)
@@ -121,7 +122,7 @@ def _rewrite(path: Path, pattern: re.Pattern[bytes], spellings: dict[bytes, byte
         with os.fdopen(handle, "wb") as out:
             out.write(updated)
         Path(temp_name).chmod(mode)
-        Path(temp_name).replace(path)
+        replace_file(Path(temp_name), path)
     except BaseException:
         Path(temp_name).unlink(missing_ok=True)
         raise
@@ -185,7 +186,7 @@ def repoint_checkout_record(record: Path, old_root: Path, new_root: Path) -> boo
             out.flush()
             os.fsync(out.fileno())
         Path(temp_name).chmod(record.stat().st_mode)
-        Path(temp_name).replace(record)
+        replace_file(Path(temp_name), record)
     except BaseException:
         Path(temp_name).unlink(missing_ok=True)
         raise

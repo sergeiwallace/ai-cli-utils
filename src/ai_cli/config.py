@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import overload
 
 from . import output as _out
+from .atomic_file import replace_file
 from .output import Tag
 
 _INSPECTION_ONLY = ContextVar("inspection_only", default=False)
@@ -484,7 +485,7 @@ def _write_secure_config(config_path: Path, content: str) -> None:
         Path(temp_name).chmod(0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(content)
-        Path(temp_name).replace(config_path)
+        replace_file(Path(temp_name), config_path)
     except Exception:
         with contextlib.suppress(FileNotFoundError):
             Path(temp_name).unlink()

@@ -39,6 +39,7 @@ import portalocker
 
 from . import config as _config
 from . import output as _out
+from .atomic_file import replace_file
 from .codex_session import ATTACHED_ENV, LAUNCH_TOKEN_ENV, SLOT_RECORD_ENV, enroll_attached_thread
 from .internal_actions import internal_usage
 from .output import Tag
@@ -250,7 +251,7 @@ def _save_json(path: Path, value: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     scratch = path.with_suffix(f".{os.getpid()}.tmp")
     scratch.write_text(json.dumps(value), encoding="utf-8")
-    scratch.replace(path)
+    replace_file(scratch, path)
 
 
 def _prune_states(keep: Path) -> None:
