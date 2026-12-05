@@ -206,14 +206,16 @@ def session_scope_slice(session: str) -> str | None:
     return name if session and len(name) <= _UNIT_NAME_MAX else None
 
 
-def session_scope_blocks(slice_name: str | None) -> tuple[str, str, str]:
-    """The run_agent lines that start the agent in its own scope under ``slice_name``.
+def session_scope_blocks(slice_name: str | None) -> tuple[str, str, str, str]:
+    """The lines that run the agent in its own scope under ``slice_name`` and stop that slice.
 
-    Returns the argument save, the wrapper and the fallback, each bracketed so a program
-    rendered without them still certifies. All three are empty when ``slice_name`` is None.
+    Returns the run_agent argument save, wrapper and fallback, and the supervisor cleanup
+    that stops the slice once no process is left in it, each bracketed so a program
+    rendered without them still certifies. All four are empty when ``slice_name`` is None.
     """
     if slice_name is None:
-        return "", "", ""
+        return "", "", "", ""
+    unit = shlex.quote(slice_name)
     prefix = shlex.join(
         ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={slice_name}", "--", "sh", "-c"]
     )
@@ -244,7 +246,15 @@ def session_scope_blocks(slice_name: str | None) -> tuple[str, str, str]:
         "      fi\n"
         "    # END SESSION SCOPE\n"
     )
-    return save, wrap, fallback
+    stop = (
+        "    # BEGIN SESSION SCOPE slice-stop\n"
+        '        if [[ -S "${XDG_RUNTIME_DIR:-}/systemd/private" ]] && command -v systemctl >/dev/null 2>&1 &&\n'
+        f'          [[ "$(systemctl --user show -p TasksCurrent --value -- {unit} 2>/dev/null)" == 0 ]]; then\n'
+        f"          systemctl --user stop -- {unit} 2>/dev/null || true\n"
+        "        fi\n"
+        "    # END SESSION SCOPE\n"
+    )
+    return save, wrap, fallback, stop
 
 
 def _native_windows_launcher() -> bool:
@@ -647,7 +657,7 @@ def get_engine_script(
         _supervisor_foreground=0"""
     _child_run = _windows_child_run if windows else _posix_child_run
     _agent_run = WINDOWS_AGENT_RUN if windows else POSIX_AGENT_RUN
-    _scope_save, _scope_wrap, _scope_fallback = session_scope_blocks(
+    _scope_save, _scope_wrap, _scope_fallback, _scope_stop = session_scope_blocks(
         session_scope_slice(session)
         if sys.platform.startswith("linux") and _config.per_session_scope_enabled(config_file_text())
         else None
@@ -936,7 +946,7 @@ def get_engine_script(
           "$_ai_state_dir/session-agent-exits-$tmux_session" "$_ai_reload_reason_file"
         ai internal release-color-slot "$ai_name" 2>/dev/null
         ai internal cleanup-session-files "$ai_name" 2>/dev/null
-    # BEGIN RUN STATE return-client
+{_scope_stop}    # BEGIN RUN STATE return-client
         # A client `ai c` switched in from another tmux session goes back there before this
         # session ends, rather than leaving tmux with it (tmux_ownership.return_switched_client).
         if $_supervisor_tmux_ownership_established; then

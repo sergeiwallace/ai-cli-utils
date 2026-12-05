@@ -1,0 +1,1 @@
+- Stop a Linux session's per-session systemd slice when the session ends and no process is left in it, so the user manager no longer keeps an empty slice for every session that has run.
