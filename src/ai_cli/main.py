@@ -10461,6 +10461,8 @@ def _adopt_unmanaged(tag, engine, selector, repo, first_name, source, dry_run, y
         "in the target repo. Use -s to narrow the search to its original workspace.\n\n"
         "For Codex CLI, desktop or app-server sessions, quit Codex and use -e cx with the "
         "exact thread ID or a unique name. Resume in the target repo with `ai cx FIRST_NAME -r`.\n\n"
+        "For a stopped Antigravity conversation, use its UUID as SELECTOR with -e agy, "
+        "then resume with `ai g FIRST_NAME -r`.\n\n"
         "\b\nTo rename a session already in an `ai` slot, use `ai migrate-session`."
     ),
 )
@@ -10550,18 +10552,18 @@ def cmd_adopt_session(
         new_index is not None,
         task_namespace,
     )
+    if engine == "agy" and not human_name:
+        if adopt_every or transcript is not None or on_collision != "gate" or new_title or new_index is not None:
+            raise click.UsageError("Claude Code transcript, bulk and retitle options require -e claude")
+        if task_namespace:
+            raise click.UsageError("Claude Code task namespace and retitle options require -e claude")
+        _adopt_agy(name, repo, source, conversation, pid, tmux_session, paired_host, stopped, dry_run, yes)
+        return
     named_claude = engine == "claude" and repo is not None and human_name and not any(legacy_claude_options)
     if named_claude or (engine != "claude" and (engine in ADAPTERS or engine != "agy")):
         if any((*legacy_claude_options, conversation, pid, tmux_session, paired_host, stopped)):
             raise click.UsageError("Adapter adoption takes SELECTOR, --repo, --name and optional --source")
         _adopt_unmanaged(Tag.ADOPT, engine, name, repo, human_name, source, dry_run, yes)
-        return
-    if engine == "agy":
-        if adopt_every or transcript is not None or on_collision != "gate" or new_title or new_index is not None:
-            raise click.UsageError("Claude Code transcript, bulk and retitle options require -e claude")
-        if task_namespace or human_name:
-            raise click.UsageError("Claude Code task namespace and retitle options require -e claude")
-        _adopt_agy(name, repo, source, conversation, pid, tmux_session, paired_host, stopped, dry_run, yes)
         return
     if conversation is not None or pid is not None or tmux_session is not None or paired_host or stopped:
         raise click.UsageError("Antigravity adoption options require -e agy")
@@ -11433,6 +11435,9 @@ def _remote_migration_status(names: list[str], *, every: bool) -> int:
         "host, and with -y migrate each stopped one. -L/--max-length N picks names of at most N "
         "letters, within the configured limits; -O/--over-limit selects this host's sessions whose "
         "name is longer than max_name_length.\n\n"
+        "From any directory, migrate a stopped Antigravity conversation with "
+        "`ai migrate-session UUID -e agy -r REPO -t FIRST_NAME -n`. Remove -n and approve the plan, "
+        "then resume with `ai g FIRST_NAME -r`.\n\n"
         "\b\nFor legacy Claude Code and Antigravity adoption, see `ai adopt-session`."
     ),
 )

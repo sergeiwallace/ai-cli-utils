@@ -11,6 +11,7 @@ from typing import Protocol
 import portalocker
 
 from . import config, name_registry, session, session_migrate, session_naming, session_title
+from .agy_adopt import AgyAdapter
 from .canonical_worktrees import register_canonical_worktree
 from .cc_adopt import ClaudeAdapter
 from .codex_adopt import CodexAdapter
@@ -55,6 +56,7 @@ class Adapter(Protocol):
 ADAPTERS: dict[str, Adapter] = {
     "claude": ClaudeAdapter(),
     "cx": CodexAdapter(),
+    "agy": AgyAdapter(),
 }
 
 
