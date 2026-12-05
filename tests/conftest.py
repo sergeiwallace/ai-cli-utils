@@ -2702,18 +2702,47 @@ def _strip_inherited_launch_reason(monkeypatch):
     monkeypatch.delenv(LAUNCH_REASON_VAR, raising=False)
 
 
-@pytest.fixture(autouse=True)
-def _isolate_launch_reexec_marker(monkeypatch):
-    """No test sees, or leaves behind, the launcher's restart-after-update marker.
+def _launch_handoff_environment() -> tuple[str, ...]:
+    """The variables a launch rewrites in its own environment for the engine it hands off to."""
+    from ai_cli import agy_session, launch_logging
+    from ai_cli.background_attach import PARENT_AGENT_IDENTITY_ENV
 
-    A launch that auto-updated writes ``AI_CLI_LAUNCH_REEXEC=1`` into ``os.environ``
-    itself before ``execvp``. A test that patches ``execvp`` keeps that write, so the next
-    launch in the same worker announced "Continuing" instead of "Starting". Setting it
-    through ``monkeypatch`` first records it as absent, so teardown removes whatever the
-    code under test wrote.
+    return (
+        "AI_CLI_LAUNCH_REEXEC",
+        *PARENT_AGENT_IDENTITY_ENV,
+        launch_logging.AGENT_DIAGNOSTIC_ENV,
+        "AI_SESSION_NAME",
+        "AI_CLI_SESSION_NAME",
+        "CLAUDE_CODE_TASK_LIST_ID",
+        "AI_TMUX_SESSION",
+        "AGY_RUN_AGY_BIN",
+        agy_session.SLOT_RECORD_ENV,
+        agy_session.LAUNCH_TOKEN_ENV,
+        agy_session.SIGN_IN_VERIFIED_ENV,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_launch_handoff_environment(monkeypatch):
+    """No test sees, or leaves behind, what a launch wrote into its own environment.
+
+    Just before ``execvp`` a launch rewrites ``os.environ`` for the engine that inherits it:
+    it drops the launching agent's session identity, consumes its caller's diagnostic-file
+    address, pins the session name and, for Antigravity, exports the slot record, the
+    launch token and the runner. A test that patches the hand-off keeps every one of those
+    writes, so a later test in the same worker passed or failed on test order (one launch
+    announced "Continuing" instead of "Starting" after another left ``AI_CLI_LAUNCH_REEXEC``).
+
+    Only these named variables, never the whole environment: anything else a test leaves
+    changed is still a leak to fix where it lives. Setting each through ``monkeypatch``
+    first records its current value, or its absence, so teardown restores it.
     """
-    monkeypatch.setenv("AI_CLI_LAUNCH_REEXEC", "")
-    monkeypatch.delenv("AI_CLI_LAUNCH_REEXEC")
+    for name in _launch_handoff_environment():
+        if name in os.environ:
+            monkeypatch.setenv(name, os.environ[name])
+        else:
+            monkeypatch.setenv(name, "")
+            monkeypatch.delenv(name)
 
 
 @pytest.fixture(autouse=True)
