@@ -1,0 +1,1 @@
+- Adopt or migrate a stopped Claude Code conversation from any directory by name or UUID, then resume it under a reserved first name in the target repository.
