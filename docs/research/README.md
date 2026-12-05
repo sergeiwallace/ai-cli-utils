@@ -13,3 +13,7 @@ External investigation with citations and sources.
 - Rough ideas or brainstorms -> use `brainstorming/` instead
 - Learning notes without external citations -> use `learn/` instead
 - Tradeoff analyses from discussions -> use `analysis/` instead
+
+## Windows research
+- [Windows CI matrix test failures](windows-ci-matrix-test-failures.md): root cause and fix scoping
+- [Windows notifications, a NATS substitute on Windows, and Windows-safe session state](windows-notifications-and-event-bus.md): toast libraries with deep links and event-bus options compared; plan in [windows-notifications-and-local-event-bus-plan.md](../plans/windows-notifications-and-local-event-bus-plan.md)
