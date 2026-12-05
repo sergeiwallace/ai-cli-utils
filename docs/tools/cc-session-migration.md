@@ -176,6 +176,19 @@ issues the plan will carry. See the equivalent
 [`ai adopt-session` command](cc-session-adoption.md#adopting-a-stopped-claude-code-conversation-from-any-directory)
 for the artifacts carried to the new slot.
 
+For a stopped Codex CLI, desktop, or `codex app-server --remote-control`
+conversation, use `-e cx` and its exact thread ID or unique name.
+
+```sh
+ai migrate-session "example thread" -e cx -r ~/projects/myrepo -t ada -n
+ai migrate-session "example thread" -e cx -r ~/projects/myrepo -t ada -y
+cd ~/projects/myrepo
+ai cx ada -r
+```
+
+Follow the same store and shutdown requirements as for
+[Codex adoption](cc-session-adoption.md#adopting-a-codex-conversation).
+
 If an adapter-backed transfer fails after reserving the name, repeat the same
 command. The local ownership receipt ties the reservation to the selected
 conversation. If the process stopped before writing that receipt, resolve the
