@@ -541,7 +541,7 @@ def read_restart_config(config: dict) -> dict:
     section = config.get("restart_session", {})
     if not isinstance(section, dict):
         raise ValueError("restart_session must be a table")
-    result = RESTART_SESSION_DEFAULTS | section
+    result = RESTART_SESSION_DEFAULTS | {key: value for key, value in section.items() if key != "health"}
     for key, default in RESTART_SESSION_DEFAULTS.items():
         value = result[key]
         if isinstance(default, bool):
@@ -561,6 +561,55 @@ def read_restart_config(config: dict) -> dict:
                 valid = valid and value > 0
         if not valid:
             raise ValueError(f"invalid restart_session.{key}")
+    return result
+
+
+HEALTH_DEFAULTS = {
+    "mode": "observe",
+    "never_sessions": [],
+    "sample_window_seconds": 60,
+    "assert_samples": 3,
+    "clear_ratio": 0.8,
+    "age_hours": 48,
+    "idle_cpu_pct": 2.0,
+    "idle_cpu_window_seconds": 1800,
+    "rss_gib": 3.0,
+    "swap_gib": 0.5,
+    "connect_latency_ms": 2000,
+}
+
+
+def read_health_config(config: dict) -> dict:
+    """Validate a fresh ``[restart_session.health]`` table; any invalid value raises.
+
+    ``mode`` is ``off`` or ``observe``: sample and log, never act. The acting mode lands with the
+    canary. ``read_restart_config`` ignores this table; it has its own validator here.
+    """
+    section = config.get("restart_session", {})
+    if not isinstance(section, dict):
+        raise ValueError("restart_session must be a table")
+    health = section.get("health", {})
+    if not isinstance(health, dict):
+        raise ValueError("restart_session.health must be a table")
+    result = HEALTH_DEFAULTS | health
+    for key in HEALTH_DEFAULTS:
+        value = result[key]
+        if key == "mode":
+            valid = value in ("off", "observe")
+        elif key == "never_sessions":
+            valid = isinstance(value, list) and all(
+                isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in value
+            )
+        else:
+            valid = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+            if key in ("assert_samples", "sample_window_seconds"):
+                valid = valid and isinstance(value, int) and value > 0
+            elif key == "clear_ratio":
+                valid = valid and 0 < value <= 1
+            else:
+                valid = valid and value >= 0
+        if not valid:
+            raise ValueError(f"invalid restart_session.health.{key}")
     return result
 
 
