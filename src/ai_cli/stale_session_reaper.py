@@ -26,6 +26,7 @@ import portalocker
 import psutil
 
 from . import tmux_binary
+from .atomic_file import replace_file
 from .process_probe import ProcessIdentity, ProcessProbe, probe_for
 
 LOGGER = logging.getLogger(__name__)
@@ -313,7 +314,7 @@ def write_heartbeat(
                 json.dump(record, output, separators=(",", ":"))
                 output.flush()
                 os.fsync(output.fileno())
-            Path(temporary_name).replace(path)
+            replace_file(Path(temporary_name), path)
         except Exception:
             with contextlib.suppress(OSError):
                 Path(temporary_name).unlink()
