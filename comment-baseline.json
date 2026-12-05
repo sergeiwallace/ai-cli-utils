@@ -77,7 +77,7 @@
   "src/ai_cli/name_schema.py": 13,
   "src/ai_cli/name_sqlite.py": 3,
   "src/ai_cli/native_deps.py": 48,
-  "src/ai_cli/notifications.py": 3,
+  "src/ai_cli/notifications.py": 2,
   "src/ai_cli/output.py": 44,
   "src/ai_cli/output_settings.py": 4,
   "src/ai_cli/output_validation.py": 5,
