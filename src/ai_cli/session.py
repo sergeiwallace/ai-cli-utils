@@ -1382,24 +1382,44 @@ def session_worktree_slot(repo_root: Path, ai_name: str, *, probe: bool = False)
 
 @overload
 def create_worktree(
-    ai_name: str, *, with_status: Literal[False] = False, repo_root: Path | None = None, probe: bool = False
+    ai_name: str,
+    *,
+    with_status: Literal[False] = False,
+    repo_root: Path | None = None,
+    probe: bool = False,
+    fresh: bool = False,
 ) -> Path | None: ...
 
 
 @overload
 def create_worktree(
-    ai_name: str, *, with_status: Literal[True], repo_root: Path | None = None, probe: bool = False
+    ai_name: str,
+    *,
+    with_status: Literal[True],
+    repo_root: Path | None = None,
+    probe: bool = False,
+    fresh: bool = False,
 ) -> tuple[Path, bool] | None: ...
 
 
 @overload
 def create_worktree(
-    ai_name: str, *, with_status: bool, repo_root: Path | None = None, probe: bool = False
+    ai_name: str,
+    *,
+    with_status: bool,
+    repo_root: Path | None = None,
+    probe: bool = False,
+    fresh: bool = False,
 ) -> Path | tuple[Path, bool] | None: ...
 
 
 def create_worktree(
-    ai_name: str, *, with_status: bool = False, repo_root: Path | None = None, probe: bool = False
+    ai_name: str,
+    *,
+    with_status: bool = False,
+    repo_root: Path | None = None,
+    probe: bool = False,
+    fresh: bool = False,
 ) -> Path | tuple[Path, bool] | None:
     """Create or reuse a session worktree.
 
@@ -1407,6 +1427,7 @@ def create_worktree(
     describe the operation that actually occurred. With ``probe=True`` the worktree
     is made under :func:`probe_worktree_base`, outside the repository, instead of
     ``<repo>/.worktrees/``.
+    With ``fresh=True`` an occupied slot or branch is refused without recovery.
     """
     repo_root = repo_root or detect_repo_root()
     if not repo_root:
@@ -1448,15 +1469,20 @@ def create_worktree(
     # a launcher can report "created" only for the git command it actually won.
     try:
         with portalocker.Lock(str(lock_path), mode="a", timeout=20):
+            if fresh and (wt_dir.exists() or wt_dir.is_symlink() or _local_branch_exists(repo_root, branch_name)):
+                raise RuntimeError(f"worktree slot or branch already exists for {wt_dir}")
             # Verify it is still registered as a valid worktree; clear this slot's own
             # stale entry first. Compare filesystem identity too: on a case-insensitive
             # filesystem, a differently-cased prefix can spell the same live checkout.
             # Relink first: a slot whose records name another spelling of its path reads
             # as a stale entry holding this branch, and the cleanup would deregister it.
-            _repair_slot_linkage(repo_root, wt_dir)
-            _remove_stale_slot_registrations(repo_root, wt_dir, branch_name)
+            if not fresh:
+                _repair_slot_linkage(repo_root, wt_dir)
+                _remove_stale_slot_registrations(repo_root, wt_dir, branch_name)
             registered = _registered_worktree_at(wt_dir, registered_worktrees(repo_root))
             if registered is not None:
+                if fresh:
+                    raise RuntimeError(f"worktree slot already exists for {wt_dir}")
                 branch = _current_branch(registered)
                 _, upstream = _resolve_worktree_target(repo_root) if branch is not None else (None, None)
                 _initialize_worktree(repo_root, registered, branch, upstream, reused=True)
@@ -1539,6 +1565,8 @@ def create_worktree(
                 check=False,
             )
             created = res.returncode == 0
+            if fresh and not created:
+                raise RuntimeError(f"git worktree add failed for {wt_dir}: {_git_stderr(res)}")
             if not created:
                 first_add = res
                 res = subprocess.run(

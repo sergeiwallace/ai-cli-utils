@@ -191,7 +191,7 @@ after changing a command's help, never edit it by hand.
 | Command | Summary |
 |---|---|
 | [`ai add-name`](docs/reference/cli.md#ai-add-name) | Session names: add a name to the name database without a prompt |
-| [`ai adopt-session`](docs/reference/cli.md#ai-adopt-session) | Register a Claude Code or Antigravity session started outside `ai` for managed resume. |
+| [`ai adopt-session`](docs/reference/cli.md#ai-adopt-session) | Register a session started outside `ai` for managed resume. |
 | [`ai attach`](docs/reference/cli.md#ai-attach) | Attach to a tmux session by name |
 | [`ai audit-sessions`](docs/reference/cli.md#ai-audit-sessions) | Survey titled Claude Code sessions fleet-wide and report which `ai c <n>` cannot resume |
 | [`ai backfill-trust`](docs/reference/cli.md#ai-backfill-trust) | Register Claude Code workspace trust for every repo under a root (fixes 'workspace has not been trusted' permission drops, GH #72896) |
@@ -230,7 +230,7 @@ after changing a command's help, never edit it by hand.
 | [`ai ls`](docs/reference/cli.md#ai-ls) | List tmux sessions (fzf picker when available) |
 | [`ai memory`](docs/reference/cli.md#ai-memory) | Memory-file watchers and helpers |
 | [`ai memory watch`](docs/reference/cli.md#ai-memory-watch) | Run the memory-file watcher daemon |
-| [`ai migrate-session`](docs/reference/cli.md#ai-migrate-session) | Rename a session already registered in an `ai` slot. |
+| [`ai migrate-session`](docs/reference/cli.md#ai-migrate-session) | Rename a managed session or adopt an unmanaged session into a named slot. |
 | [`ai migrate-transcript`](docs/reference/cli.md#ai-migrate-transcript) | Move a Claude Code session transcript from one project root to another, such as from a repo root to its worktree |
 | [`ai notifications`](docs/reference/cli.md#ai-notifications) | Notification delivery and history |
 | [`ai notifications list`](docs/reference/cli.md#ai-notifications-list) | List configured notification channels |
