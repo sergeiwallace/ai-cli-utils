@@ -268,6 +268,7 @@ def test_given_a_partial_migration_when_the_remote_side_refuses_then_the_refusal
     text = record.read_text(encoding="utf-8")
     assert f"refusing to launch {NEW}" in text
     assert f"{FINISH} {migrated['repo']}" in text
+    assert f"`ai c {NEW} -P`" in text, "the way back into the session reaches the launcher too"
     assert _ledger(migrated)
 
 

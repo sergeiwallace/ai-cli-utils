@@ -46,12 +46,13 @@ def _ledger(slot) -> list[dict]:
 
 
 def _launch(
-    slot, tmux: list[str] | None = None, *flags: str, live: bool | None = None
+    slot, tmux: list[str] | None = None, *flags: str, live: bool | None = None, remote: bool = False
 ) -> tuple[int, str, str, list[dict]]:
     """``ai c 3 [flags]`` resolving to NEW; returns the exit code, output and what each launch saw.
 
     A bare launch, unless ``live`` is given: then a tmux launch whose tmux reports NEW's
-    session with a live pane (``True``) or none (``False``).
+    session with a live pane (``True``) or none (``False``). With ``remote`` the launch is the
+    remote side of ``ai c -R``, as ``--is-remote`` makes it.
     """
     launched: list[dict] = []
     logs = slot["state"] / "launch-logs"
@@ -72,7 +73,7 @@ def _launch(
             ("ai_cli.session.build_session_name", {"return_value": (f"c-{NEW}", NEW)}),
             ("ai_cli.session.detect_repo_root", {"return_value": str(slot["repo"])}),
             ("ai_cli.session.is_current_project_resolved", {"return_value": True}),
-            ("ai_cli.session._resolve_is_remote", {"return_value": False}),
+            ("ai_cli.session._resolve_is_remote", {"return_value": remote}),
             ("ai_cli.session._tmux_session_names", {"return_value": list(tmux or [])}),
             ("ai_cli.config._get_projects_dir", {"return_value": slot["repo"].parent}),
             ("ai_cli.trust.ensure_workspace_trusted", {}),
@@ -593,3 +594,55 @@ def test_given_new_stopped_and_a_part_left_when_a_tmux_launch_starts_it_then_it_
     assert launched == []
     assert _ledger(migrated) == rows
     assert f"`{FINISH} {migrated['repo']}`" in _refusal(err)
+
+
+def _way_back_first(line: str, way_back: str, finish: str) -> None:
+    """The refusal names the command that starts the session anyway before the one that finishes it."""
+    assert way_back in line, line
+    assert finish in line, line
+    assert line.index(way_back) < line.index(finish), f"the way back into the session comes first: {line}"
+
+
+def test_given_a_partial_migration_when_new_is_launched_then_the_refusal_names_the_override_launch_before_the_finish(
+    migrated, hooks
+):
+    hooks("10-notes", "notes", fail="plan")
+
+    code, out, err, launched = _launch(migrated)
+
+    assert code == 1, out + err
+    assert launched == []
+    _way_back_first(_refusal(err), f"`ai c {NEW} -P`", f"`{FINISH} {migrated['repo']}`")
+
+
+def test_given_a_partial_migration_when_new_is_relaunched_from_its_recipe_then_the_refusal_names_the_override_first(
+    migrated, hooks, capfd
+):
+    from ai_cli.main import PartialMigrationRefusal
+
+    hooks("10-notes", "notes", fail="plan")
+
+    with pytest.raises(PartialMigrationRefusal) as refused:
+        _replay(migrated)
+
+    finish = f"`{FINISH} {migrated['repo']}`"
+    relaunch = f"`ai sessions relaunch c-{NEW} -P`"
+    _way_back_first(_refusal(capfd.readouterr().err), relaunch, finish)
+    _way_back_first(refused.value.reason, relaunch, finish)
+    assert f"`ai c {NEW} -P`" in refused.value.reason, "the interactive way back is named too"
+
+
+def test_given_a_partial_migration_on_the_remote_side_when_new_is_launched_then_the_refusal_names_the_remote_override(
+    migrated, hooks
+):
+    hooks("10-notes", "notes", fail="plan")
+
+    with patch("ai_cli.session_naming.host_id", return_value="remote-host"):
+        code, out, err, launched = _launch(migrated, None, "--is-remote", "-p", "myrepo", remote=True)
+
+    assert code != 0, out + err
+    assert launched == []
+    refusal = _refusal(err)
+    _way_back_first(refusal, f"`ai c {NEW} -R -P`", f"`{FINISH} {migrated['repo']}`")
+    assert "on this host" in refusal, "the finish command runs where the ledger is, not where the launch began"
+    assert f"`ai c {NEW} -P`" not in refusal, "a local -P launch would start the session on the wrong machine"

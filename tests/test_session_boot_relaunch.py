@@ -719,7 +719,9 @@ def test_given_a_partial_migration_when_boot_relaunch_runs_then_it_is_refused_an
     assert len(refusal) == 1, result.output
     assert "parts left: migration (failed:" in refusal[0]
     assert partial_boot.finish in refusal[0]
-    assert "allow-partial" not in refusal[0], "the refusal names the finish, not the override"
+    way_back = f"`ai sessions relaunch {PARTIAL} -P`"
+    assert refusal[0].index(way_back) < refusal[0].index(partial_boot.finish), "the way back comes first"
+    assert reasons[PARTIAL].index(way_back) < reasons[PARTIAL].index(partial_boot.finish)
 
 
 def test_given_a_partial_migration_when_named_relaunch_runs_then_it_is_refused_with_the_finish_command(partial_boot):
@@ -728,6 +730,10 @@ def test_given_a_partial_migration_when_named_relaunch_runs_then_it_is_refused_w
     assert result.exit_code == 1, result.output
     assert _created(partial_boot.calls) == []
     assert partial_boot.finish in result.output
+    way_back = f"`ai sessions relaunch {PARTIAL} -P`"
+    refused = [line for line in result.output.splitlines() if f"{PARTIAL}: refused: " in line]
+    assert len(refused) == 1, result.output
+    assert refused[0].index(way_back) < refused[0].index(partial_boot.finish), refused[0]
 
 
 @pytest.mark.parametrize("flag", ["-P", "--allow-partial-migration"])
