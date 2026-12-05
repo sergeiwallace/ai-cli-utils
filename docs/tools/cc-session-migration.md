@@ -159,22 +159,22 @@ Implementation: `src/ai_cli/cc_migrate.py` (library, stdlib-only) and the
 
 ## Migrating an unmanaged session
 
-For a session started outside `ai`, a client with an unmanaged-session adapter
-can migrate it from any directory. Pass the repository root explicitly and give
-the session a first name.
+Exit the unmanaged Claude Code session, then run from any directory. Pass
+its current conversation name or UUID, the target repository root, and a first
+name to reserve.
 
 ```sh
-ai migrate-session session-1 -e CLIENT -r ~/projects/myproject -t ada -n
-ai migrate-session session-1 -e CLIENT -r ~/projects/myproject -t ada -y
+ai migrate-session session-1 -e claude -r ~/projects/myproject -t ada -n
+ai migrate-session session-1 -e claude -r ~/projects/myproject -t ada -y
+cd ~/projects/myproject
+ai c ada -r
 ```
 
-`CLIENT` is the adapter's engine name and `session-1` stands for its session
-selector. Use `-C PATH` if the adapter needs the original workspace. The
+Use `-C/--source PATH` to restrict the search to the original workspace. The
 preview lists the qualified worktree, first name, client records and Beads
-issues the plan will carry. After a successful transfer, use the client's
-launcher with the first name and `-r` to resume. The older Claude Code and
-Antigravity adoption procedures remain available through
-[`ai adopt-session`](cc-session-adoption.md).
+issues the plan will carry. See the equivalent
+[`ai adopt-session` command](cc-session-adoption.md#adopting-a-stopped-claude-code-conversation-from-any-directory)
+for the artifacts carried to the new slot.
 
 If an adapter-backed transfer fails after reserving the name, repeat the same
 command. The local ownership receipt ties the reservation to the selected
