@@ -122,9 +122,16 @@ def test_given_a_configured_push_timeout_when_the_update_pr_opens_then_the_push_
 def test_given_a_push_that_outlives_its_timeout_when_the_update_pr_opens_then_the_error_names_the_timeout(
     forge, monkeypatch
 ):
-    root, wt_dir, _ = forge
-    _pre_push_hook(root, "echo 'running the test gate' >&2\nsleep 30\n")
+    _, wt_dir, _ = forge
     monkeypatch.setattr("ai_cli.copier_pr._config.get_copier_pr_push_timeout", lambda: 1.0)
+    delegate = subprocess.run
+
+    def stalled_push(cmd, *args, **kwargs):
+        if cmd[0] == "git" and "push" in cmd:
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        return delegate(cmd, *args, **kwargs)
+
+    monkeypatch.setattr("ai_cli.copier_pr.subprocess.run", stalled_push)
 
     with pytest.raises(RuntimeError) as raised:
         _open_update_pr(wt_dir, "myproject", "https://example.com/project-template.git")
