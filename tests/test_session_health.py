@@ -658,3 +658,55 @@ def test_given_a_session_with_no_state_file_yet_when_the_slot_turns_then_it_stil
             turns.add(tick)
 
     assert turns == {0, 1, 2, 3}
+
+
+def stub_check_world(monkeypatch, tmp_path, read):
+    """Every collaborator of the guarded check except the transcript read is a pass."""
+    from contextlib import nullcontext
+
+    for gate in ("managed_gate", "boot_recipe_gate", "activation_gate", "descendants_gate"):
+        monkeypatch.setattr(restart, gate, lambda *args: None)
+    monkeypatch.setattr(restart, "idle_gate", lambda record, rows, settings: None)
+    monkeypatch.setattr(restart, "context_gate", lambda rows, settings: True)
+    monkeypatch.setattr(restart, "transcript_path", lambda record: tmp_path / "transcript.jsonl")
+    monkeypatch.setattr(restart, "transcript_tail", read)
+    monkeypatch.setattr(restart, "_pane", lambda record: ("session", "%1"))
+    monkeypatch.setattr(restart, "state_paths", lambda session: (tmp_path, tmp_path / "result", tmp_path / "request"))
+    monkeypatch.setattr(restart, "session_lock", lambda session: nullcontext(object()))
+    monkeypatch.setattr(restart, "_reconcile_failed_request", lambda record, lock: True)
+    monkeypatch.setattr(restart, "trigger_verdicts", lambda record, commands: {})
+    monkeypatch.setattr(restart, "_signal_supported", lambda: True)
+
+
+def test_given_a_guarded_check_when_it_runs_then_the_transcript_is_read_once_for_both_gates(monkeypatch, tmp_path):
+    reads = []
+    stub_check_world(monkeypatch, tmp_path, lambda path: reads.append(path) or [{"type": "user"}])
+
+    report = restart._check(
+        {"cwd": str(tmp_path), "pid": 1}, config.read_restart_config(config.load_config()), {"inject": ["x"]}
+    )
+
+    assert len(reads) == 1
+    assert report["gates"]["idle-background-transcript"] == "PASS"
+    assert report["gates"]["context"] == "PASS"
+
+
+def test_given_an_unfinished_background_launch_when_checked_then_both_transcript_gates_refuse_after_one_read(
+    monkeypatch, tmp_path
+):
+    reads = []
+
+    def read(path):
+        reads.append(path)
+        raise restart.Refusal("background-work", "unfinished background launch")
+
+    stub_check_world(monkeypatch, tmp_path, read)
+
+    report = restart._check(
+        {"cwd": str(tmp_path), "pid": 1}, config.read_restart_config(config.load_config()), {"inject": ["x"]}
+    )
+
+    assert len(reads) == 1
+    assert report["gates"]["idle-background-transcript"] == "background-work"
+    assert report["gates"]["context"] == "background-work"
+    assert report["reason"] == "refused"
