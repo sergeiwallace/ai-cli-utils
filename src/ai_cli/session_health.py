@@ -150,16 +150,25 @@ def advance(
     now: float,
     settings: dict,
     ticks_per_second: int,
+    generation: list | tuple | None = None,
 ) -> tuple[dict, dict]:
     """Fold one sample into ``state``; return ``(state, verdict)`` with metrics, triggers and ``would_recycle``.
 
     Age proposes only together with sustained idle CPU; idle CPU alone never proposes anything.
     A total that falls means a process left the tree without being reaped inside it and its ticks
     are gone: a new window starts rather than a negative rate or a stale baseline.
+    State belongs to one ``generation`` (the agent's pid and start time): a different or unknown
+    generation starts clean, and a missing sample ends the idle run, so neither can bridge a streak.
     """
+    wanted = None if generation is None else list(generation)
+    if state.get("generation") != wanted:
+        state = {"generation": wanted}
     cpu_pct: float | None = None
     previous = state.get("cpu")
-    if sample is not None:
+    if sample is None:
+        state.pop("idle_since", None)
+        state["cpu"] = None
+    else:
         if isinstance(previous, dict):
             elapsed = now - previous.get("at", now)
             moved = sample.ticks - previous.get("ticks", sample.ticks)

@@ -1865,9 +1865,12 @@ def observe_health(session: str, record: dict, settings: dict, health: dict, com
     pid = record["pid"]
     pids: list[int] = []
     age: float | None = None
+    generation: list | None = None
     try:
         agent = psutil.Process(pid)
-        age = now - agent.create_time()
+        started = agent.create_time()
+        age = now - started
+        generation = [pid, round(started, 2)]
         parent = agent.parent()
         top = parent if parent is not None and parent.pid > 1 else agent
         pids = [top.pid, *(child.pid for child in top.children(recursive=True))]
@@ -1888,20 +1891,32 @@ def observe_health(session: str, record: dict, settings: dict, health: dict, com
         now=now,
         settings=health,
         ticks_per_second=session_health.clock_ticks_per_second(),
+        generation=generation,
     )
-    try:
-        gates = _check(record, settings, commands)["gates"]
-        refusals = {reason for reason in gates.values() if reason != "PASS"}
-    except (Refusal, OSError, ValueError, TypeError, KeyError):
-        refusals = {"check-unavailable"}
-    refusals.add("health-observe")
     never = session in health["never_sessions"]
     if never:
-        refusals.add("never-session")
         result["would_recycle"] = False
+    evaluated = result["would_recycle"]
+    if evaluated:
+        try:
+            gates = _check(record, settings, commands)["gates"]
+            refusals = {reason for reason in gates.values() if reason != "PASS"}
+        except (Refusal, OSError, ValueError, TypeError, KeyError):
+            refusals = {"check-unavailable"}
+    else:
+        refusals = {"never-session"} if never else {"not-evaluated"}
+    refusals.add("health-observe")
     if result["metrics"]["unknown"]:
         refusals.add("metric-unknown")
-    entry = {"session": session, "at": int(now), "mode": health["mode"], **result, "refusals": sorted(refusals)}
+    entry = {
+        "session": session,
+        "at": int(now),
+        "mode": health["mode"],
+        **result,
+        "refusals": sorted(refusals),
+        "evaluated": evaluated,
+        "host": {**session_health.host_pressure(), "read_at": int(now)},
+    }
     _atomic_json(state_path, state)
     root = config.get_xdg_state_home() / "restart-session"
     root.mkdir(parents=True, exist_ok=True)
