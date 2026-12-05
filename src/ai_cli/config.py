@@ -348,6 +348,21 @@ def auto_restart_enabled(path: str | Path) -> bool:
     return not (isinstance(section, dict) and section.get("auto_restart") is False)
 
 
+def per_session_scope_enabled(path: str | Path) -> bool:
+    """``[session] per_session_scope`` in the config file at ``path``, read now; never raises.
+
+    On Linux with a reachable systemd user manager, a session's agent runs in its own
+    transient scope under a slice of its own. Missing, true or anything but ``false`` keeps
+    that on; an unreadable or malformed file keeps it on too. Read when the session script
+    is written, so an edit applies at the session's next launch or template refresh.
+    """
+    try:
+        section = tomllib.loads(Path(path).read_text(encoding="utf-8")).get("session", {})
+    except Exception:
+        return True
+    return not (isinstance(section, dict) and section.get("per_session_scope") is False)
+
+
 RESTART_STOP_WINDOW_DEFAULT_SECONDS = 3
 
 

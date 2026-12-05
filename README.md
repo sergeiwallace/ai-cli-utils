@@ -446,6 +446,32 @@ read at each exit, so an edit applies at the next one. A session whose relaunch 
 owner set to `never` (`ai sessions policy <slug> never`) is not restarted either, and the
 exit says so. The `never` a probe gets by default only keeps it from boot relaunch.
 
+#### One systemd scope per session (Linux)
+
+On Linux with a running systemd user manager, the wrapper starts each agent in a transient
+scope under a slice of its own session, `ai_cli-<session>.slice`, with the session name
+escaped as `systemd-escape` does (`session-1` becomes `ai_cli-session\x2d1.slice`). It runs
+`systemd-run --user --scope --quiet --collect --slice=<slice> -- <command>`, outermost, so the
+restart, environment and display wrappers still apply inside it.
+
+Claude Code puts the cgroup it runs every Bash tool command in, `claude-code-bash`, next to
+its own cgroup. Without a scope every session started from one service shares that cgroup
+and its memory limit, so one session's heavy command reclaims and swaps the memory of every
+other session's tools. In its own slice each session gets its own `claude-code-bash`. No
+memory limit changes; only where the agent runs.
+
+`systemd-run --scope` executes the command in its own process, so the pid the wrapper
+records and signals is still the agent's. The wrapper uses a scope only when `systemd-run`
+is on `PATH`, `$XDG_RUNTIME_DIR/systemd/private` is a socket (the user manager is running)
+and the session state directory is writable. When `systemd-run` fails before it starts the
+command (the user bus is unreachable, the scope cannot be created), the agent starts again
+at once without a scope, the session prints a warning, and the session stops trying scopes
+until its session shell is replaced. A marker file the command writes as it starts tells
+those two cases apart from the agent's own exit. macOS, Windows and Linux without a systemd
+user manager start the agent as before. Turn scopes off with
+`[session] per_session_scope = false`; it is read when the session script is written, so an
+edit applies at the session's next launch.
+
 #### Restarting an idle Claude Code session
 
 ```bash
