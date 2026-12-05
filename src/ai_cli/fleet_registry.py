@@ -16,7 +16,6 @@ Foundation module: imports nothing from ai_cli.
 
 import ast
 import json
-import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,10 +47,9 @@ class RegistryUnreadable(ValueError):
     """A registry source exists but does not hold a registry."""
 
 
-def artifact_path() -> Path:
-    """Where the environment's installer writes the artifact: ``$XDG_CONFIG_HOME``, else ``~/.config``."""
-    base = os.environ.get("XDG_CONFIG_HOME") or str(Path(os.environ.get("HOME") or Path.home()) / ".config")
-    return Path(base) / ARTIFACT_RELPATH
+def artifact_path(config_base: Path) -> Path:
+    """Where the environment's installer writes the artifact under the XDG config base ``config_base``."""
+    return config_base / ARTIFACT_RELPATH
 
 
 def _registry_from(source: Path, machines: object, aliases: object) -> FleetRegistry:
@@ -108,15 +106,18 @@ def _cached(path: Path, reader: Callable[[Path], FleetRegistry]) -> FleetRegistr
     return _CACHE[key]
 
 
-def load_registry(fallback: Callable[[], Path | None]) -> tuple[FleetRegistry | None, list[str]]:
+def load_registry(config_base: Path, fallback: Callable[[], Path | None]) -> tuple[FleetRegistry | None, list[str]]:
     """The first readable registry, artifact then fallback, and a problem line per unreadable source.
+
+    ``config_base`` is the XDG config base (``$XDG_CONFIG_HOME``, else ``~/.config``), resolved
+    by the caller.
 
     ``fallback`` is called only when the artifact does not answer, so a caller can defer the
     config read that locates it. ``(None, [])`` means no registry is published here at all.
     """
     problems: list[str] = []
     try:
-        registry = _cached(artifact_path(), _read_artifact)
+        registry = _cached(artifact_path(config_base), _read_artifact)
     except RegistryUnreadable as exc:
         registry = None
         problems.append(f"fleet registry artifact unreadable, ignored: {exc}")

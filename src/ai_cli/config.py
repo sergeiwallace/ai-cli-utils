@@ -180,7 +180,8 @@ def _fleet_registry_for(config: dict | None) -> _fleet_registry.FleetRegistry | 
     def fallback() -> Path | None:
         return _fleet_fallback_module(load_config(read_only=True) if config is None else config)
 
-    registry, problems = _fleet_registry.load_registry(fallback)
+    config_base = resolve_base_dir("XDG_CONFIG_HOME", Path.home() / ".config")
+    registry, problems = _fleet_registry.load_registry(config_base, fallback)
     for problem in problems:
         _report_host_id_problem(problem)
     return registry
