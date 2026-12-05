@@ -66,6 +66,25 @@ compressed rollout, resume it in Codex and send a turn to materialize it.
 Quit Codex before adopting it. If adoption stops partway, repeat the original
 command.
 
+## Adopting a Pi session
+
+Exit Pi, then pass the session ID or exact title from any directory. For a
+record saved by a custom launcher, pass its JSONL path. If a title matches
+multiple workspaces, narrow the search with `-s/--source` or use the exact path.
+
+```sh
+ai adopt-session session-1 -e pi -r ~/projects/myproject -m ada -n
+ai adopt-session session-1 -e pi -r ~/projects/myproject -m ada -y
+cd ~/projects/myproject
+ai p ada -r
+```
+
+The adapter keeps the original JSONL and installs a copy for the worktree.
+Pi's history, compaction summaries, and extension data stored in that file
+follow the session. Beads issues assigned to the exact recorded Pi title
+are re-keyed to the qualified slot title. For an unnamed Pi record, there
+is no recorded title to use as the old Beads assignee.
+
 ## Adopting an Antigravity conversation
 
 Antigravity adoption is explicit and owner-approved. On the host that owns the

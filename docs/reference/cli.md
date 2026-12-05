@@ -189,6 +189,8 @@ For Codex CLI, desktop or app-server sessions, quit Codex and use -e cx with the
 
 For a stopped Antigravity conversation, use its UUID as SELECTOR with -e agy, then resume with `ai g FIRST_NAME -r`.
 
+For Pi (-e pi), exit the session and pass its ID, exact title or JSONL path as SELECTOR. Resume with `ai p FIRST_NAME -r` from the target repo.
+
 To rename a session already in an `ai` slot, use `ai migrate-session`.
 
 Arguments:
@@ -208,7 +210,7 @@ Arguments:
 | `-n` | `--dry-run` |  | Show what would happen without writing anything |
 | `-y` | `--yes` |  | Skip the confirmation prompt (never covers a title collision) |
 | `-m` | `--name` | `TEXT` | Adopt into a slot named with this first name, reserved first  [default: ""] |
-| `-e` | `--engine` | `TEXT` | Session client (claude, agy, or an installed adoption adapter)  [default: claude] |
+| `-e` | `--engine` | `TEXT` | Session client (claude, agy, pi, or an installed adoption adapter)  [default: claude] |
 | `-u` | `--conversation` | `TEXT` | Exact Antigravity conversation UUID |
 | `-P` | `--pid` | `INTEGER RANGE` | Discover the Antigravity conversation from an agy PID  [x>=1] |
 | `-M` | `--tmux-session` | `TEXT` | Discover the Antigravity conversation from a tmux session |
@@ -921,6 +923,8 @@ For clients with an unmanaged-session adapter, use `ai migrate-session SELECTOR 
 For a stopped Claude Code session from any directory, use `ai migrate-session NAME_OR_UUID -e claude -r REPO -t FIRST_NAME -n`. Remove -n to apply, then run `ai c FIRST_NAME -r` in the target repo. Use -C to narrow the search to its original workspace.
 
 For Codex CLI, desktop or app-server sessions, quit Codex and use -e cx with the exact thread ID or a unique name. Resume in the target repo with `ai cx FIRST_NAME -r`.
+
+For Pi (-e pi), exit the session and pass its ID, exact title or JSONL path as SELECTOR. Resume with `ai p FIRST_NAME -r` from the target repo.
 
 Afterwards it cleans up the old name in every other repo: a clean, landed `.worktrees/OLD` slot is retired (tips anchored, checkout removed) and an empty `OLD-agents` container removed; anything kept is named with its reason and the command exits 1. On a repo whose OLD slot is such a leftover, it does only that cleanup, even while NEW is live elsewhere.
 
