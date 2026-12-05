@@ -40,6 +40,7 @@ import portalocker
 import psutil
 
 from . import config, health_pacing, session_health, session_run_state, tmux_binary
+from .atomic_file import replace_file
 from .background_attach import daemon_client_environment
 from .process_probe import ProcessIdentity, StartTimeMatch, normalize_proc_start, probe_for
 
@@ -89,7 +90,7 @@ def _atomic_json(path: Path, value: dict) -> None:
             json.dump(value, output, sort_keys=True)
             output.flush()
             os.fsync(output.fileno())
-        Path(temporary).replace(path)
+        replace_file(Path(temporary), path)
         # fsync the rename too, so the pin survives a host crash before signalling.
         if os.name == "posix":
             directory = os.open(path.parent, os.O_RDONLY)

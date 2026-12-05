@@ -78,6 +78,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import session_migrate_hooks as _hooks
+from .atomic_file import replace_file
 from .cc_migrate import (
     RECORD_NAME_KEYS,
     MigrationResult,
@@ -491,7 +492,7 @@ def retitle_transcript(path: Path, old_title: str, new_title: str) -> int:
                 out.write(raw)
         stat = path.stat()
         os.utime(temp, (stat.st_atime, stat.st_mtime))
-        temp.replace(path)
+        replace_file(temp, path)
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
@@ -556,7 +557,7 @@ def neutralise_worktree_state(path: Path, dest_root: Path) -> int:
                 out.write(raw)
         stat = path.stat()
         os.utime(temp, (stat.st_atime, stat.st_mtime))
-        temp.replace(path)
+        replace_file(temp, path)
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
@@ -1055,7 +1056,7 @@ def migrate_resume_artifacts(
             # The source survives only when it holds the later epoch; the target is
             # then replaced whole, so the kept marker is the bytes its writer wrote.
             if _marker_epoch(move.source) == move.kept:
-                move.source.replace(move.dest)
+                replace_file(move.source, move.dest)
             else:
                 move.source.unlink()
         elif move.action == "remove-stale-lock":

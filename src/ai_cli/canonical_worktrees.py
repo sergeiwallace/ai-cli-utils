@@ -17,6 +17,7 @@ from typing import Literal
 
 import portalocker
 
+from .atomic_file import replace_file
 from .config import get_xdg_data_home
 
 REGISTRY_FILENAME = "canonical-session-worktrees.json"
@@ -140,7 +141,7 @@ def _write_registry(path: Path, payload: dict) -> None:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 json.dump(payload, handle, indent=2, sort_keys=True)
                 handle.write("\n")
-            Path(temporary).replace(path)
+            replace_file(Path(temporary), path)
         except Exception:
             Path(temporary).unlink(missing_ok=True)
             raise

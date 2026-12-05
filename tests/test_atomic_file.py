@@ -1,6 +1,7 @@
 """Shared state files are replaced through one helper that survives a Windows sharing violation."""
 
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -11,6 +12,8 @@ import pytest
 
 from ai_cli import atomic_file, session_registry
 from ai_cli.atomic_file import replace_file
+
+SRC = Path(__file__).resolve().parents[1] / "src"
 
 
 def _staged(tmp_path: Path, content: str = "new") -> tuple[Path, Path]:
@@ -161,3 +164,29 @@ def test_given_other_process_loads_registry_in_loop_when_written_100_times_then_
         reader.terminate()
         reader.wait(10)
     assert json.loads(path.read_text(encoding="utf-8"))["n"] == 99
+
+
+_REPLACE_CALL = re.compile(r"\.replace\([^,()\"']+\)|os\.replace\(")
+_DATETIME = re.compile(r"tzinfo=|microsecond=")
+
+_NOT_ADOPTED = {
+    ("ai_cli/background_attach.py", "prompt_file.replace(kept)"),
+    ("ai_cli/main.py", "temporary.replace(script_path)"),
+    ("ai_cli/main.py", "script_path.replace(aside)"),
+    ("ai_cli/session_clients.py", "change.path.replace(change.moved_from)"),
+    ("ai_cli/session_clients.py", "record.path.replace(target)"),
+    ("ai_cli/session_migrate_links.py", "temporary.replace(path)"),
+}
+
+
+def test_given_source_tree_when_replace_calls_scanned_then_only_classified_sites_bypass_replace_file():
+    """Each plain site moves a file to a name no other process opens, renames a link, or is the
+    session-script writer, which keeps its own move-aside fallback for a script that stays open."""
+    plain = set()
+    for path in sorted(SRC.rglob("*.py")):
+        if path.name == "atomic_file.py":
+            continue
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if _REPLACE_CALL.search(line) and not _DATETIME.search(line):
+                plain.add((path.relative_to(SRC).as_posix(), line.strip()))
+    assert plain == _NOT_ADOPTED

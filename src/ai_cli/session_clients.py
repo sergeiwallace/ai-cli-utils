@@ -34,6 +34,7 @@ from urllib.parse import urlparse
 from urllib.request import url2pathname
 from uuid import UUID
 
+from .atomic_file import replace_file
 from .cc_migrate import RECORD_NAME_KEYS, cc_project_dir
 
 PRESENT, ABSENT, UNKNOWN = "present", "absent", "unknown"
@@ -85,7 +86,7 @@ def _read_first_json(path: Path) -> dict | None:
 def _write_atomic(path: Path, data: bytes) -> None:
     staged = path.with_name(f".{path.name}.ai-cli-rename")
     staged.write_bytes(data)
-    staged.replace(path)
+    replace_file(staged, path)
 
 
 def _rewrite_lines(path: Path, rewrite) -> bytes | None:

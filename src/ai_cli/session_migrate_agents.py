@@ -49,6 +49,7 @@ from pathlib import Path
 
 from . import config as _config
 from . import session_migrate_links as _links
+from .atomic_file import replace_file
 from .branch_rename import anchor_ref, rename_branch_anchored
 from .git_repair import _git_env
 from .venv_relocate import needs_relocation, relocate_venv, repoint_checkout_record, stale_checkout_record
@@ -383,7 +384,7 @@ def _replace_provenance_owner(worktree: Path, old_owner: str, new_owner: str) ->
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
-        temporary.replace(path)
+        replace_file(temporary, path)
         if path.read_bytes() != payload:
             return "record read-back did not match"
     except OSError as exc:

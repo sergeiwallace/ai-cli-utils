@@ -249,6 +249,12 @@ paths = ["src/**", "scripts/**", ".githooks/**", "config/**"]
 reason = "parses every ai invocation in the tracked files under these paths"
 
 [[scanners]]
+name = "state-file-replace"
+tests = ["tests/test_atomic_file.py"]
+paths = ["src/**/*.py"]
+reason = "finds every single-argument replace call in the package and checks it goes through replace_file"
+
+[[scanners]]
 name = "config-template"
 tests = ["tests/test_config_template.py"]
 paths = ["src/ai_cli/*.py"]
