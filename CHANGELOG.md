@@ -23,6 +23,10 @@ Note: the Gemini CLI was deprecated; `ai g` now launches the Antigravity CLI (ag
 
 ### Fixed
 
+- A chief-of-staff session relaunched from its recorded launch recipe (a boot or `remote_request`
+  relaunch) keeps `AI_SESSION_ROLE` and `FM_HOME`: the replay hands them over only when this
+  machine's validated chief home registers that very session as its chief. Any other replayed
+  session starts without them, even when the replaying process carries them.
 - An `ai c -t` probe now restarts after `/exit` inside tmux like any session. Its default relaunch
   policy `never` keeps it from boot relaunch only; a `never` set with `ai sessions policy` still stops
   the restart, and the exit now says so.
