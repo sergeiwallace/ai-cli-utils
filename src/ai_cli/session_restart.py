@@ -39,7 +39,7 @@ from typing import TypeGuard
 import portalocker
 import psutil
 
-from . import config, session_health, session_run_state, tmux_binary
+from . import config, health_pacing, session_health, session_run_state, tmux_binary
 from .background_attach import daemon_client_environment
 from .process_probe import ProcessIdentity, StartTimeMatch, normalize_proc_start, probe_for
 
@@ -1930,7 +1930,7 @@ def observe_health(session: str, record: dict, settings: dict, health: dict, com
         refusals = {"never-session"}
     else:
         refusals = {"host-pressure"} if wanted else {"not-evaluated"}
-    refusals.add("health-observe")
+    refusals.add("health-act" if health["mode"] == "act" else "health-observe")
     if result["metrics"]["unknown"]:
         refusals.add("metric-unknown")
     entry = {
@@ -1951,6 +1951,105 @@ def observe_health(session: str, record: dict, settings: dict, health: dict, com
     return entry
 
 
+def _health_log(entry: dict) -> None:
+    """Append one action line to ``health.log``; the log is evidence, never a reason to stop."""
+    root = config.get_xdg_state_home() / "restart-session"
+    with contextlib.suppress(OSError, portalocker.LockException):
+        root.mkdir(parents=True, exist_ok=True)
+        with portalocker.Lock(root / "health.log", mode="a", encoding="utf-8", timeout=5) as output:
+            output.write(json.dumps(entry, sort_keys=True) + "\n")
+
+
+def _pressure_gate(health: dict) -> Callable[[], None]:
+    """A fresh host-pressure read for the instant before the signal; the evaluation's reading is minutes old."""
+
+    def check() -> None:
+        pressure = session_health.host_pressure()["memory_some_avg10"]
+        if health["pressure_skip_avg10"] > 0 and pressure is not None and pressure >= health["pressure_skip_avg10"]:
+            raise Refusal("pressure")
+
+    return check
+
+
+def _health_candidate(entry: dict) -> bool:
+    """Whether the observation proposes a recycle and only the act gate itself stands in the way."""
+    return (
+        entry.get("would_recycle") is True
+        and entry.get("evaluated") is True
+        and set(entry.get("refusals", [])) == {"health-act"}
+    )
+
+
+def _health_gate_refusal(session: str, health: dict, entry: dict, now: float) -> tuple[str | None, list[str]]:
+    """The first recycle gate that refuses (canary, cooldown, no-benefit), and the asserted trigger names."""
+    asserted = sorted(name for name, on in entry.get("triggers", {}).items() if on is True)
+    if health["canary_sessions"] and session not in health["canary_sessions"]:
+        return "not-canary", asserted
+    lock_path, result_path, _ = state_paths(session)
+    try:
+        previous = _object(result_path) if result_path.exists() else {}
+        last_restart = previous.get("last_restart", 0)
+        if not isinstance(last_restart, (int, float)) or now - last_restart < health["health_cooldown_seconds"]:
+            return "health-cooldown", asserted
+    except Refusal:
+        return "health-cooldown", asserted
+    record_path = lock_path.with_suffix(".health-recycle.json")
+    try:
+        last = _object(record_path) if record_path.exists() else None
+        if (
+            last is not None
+            and now - last["at"] < health["no_benefit_window_seconds"]
+            and set(asserted) & set(last["triggers"])
+        ):
+            return "no-benefit", asserted
+    except (Refusal, KeyError, TypeError, ValueError):
+        return "no-benefit", asserted
+    return None, asserted
+
+
+def _recycle_for_health(session: str, record: dict, health: dict, entry: dict) -> dict | None:
+    """Recycle one gated session through the guarded restart path; ``None`` when a gate refuses first.
+
+    The guarded check already ran in ``observe_health`` (chief, lander, busy, background work), and
+    ``restart`` runs it again under the session lock. This adds the health-only rails: canary
+    allowlist, cooldown, the no-benefit record, a fresh pressure read just before the signal, and
+    host-wide pacing. Every attempt writes one ``health.log`` line.
+    """
+    now = time.time()
+    root = config.get_xdg_state_home() / "restart-session"
+    refusal, asserted = _health_gate_refusal(session, health, entry, now)
+    if refusal is None:
+        refusal = health_pacing.reserve(root, session, health, now)
+    if refusal is not None:
+        _health_log({"session": session, "at": int(now), "action": "skip", "reason": refusal})
+        return None
+    _, result_path, _ = state_paths(session)
+    reason = "error"
+    try:
+        report = restart(
+            record["sessionId"],
+            detached=True,
+            automatic=True,
+            expected_tmux_session=session,
+            pre_signal=_pressure_gate(health),
+        )
+        reason = report["reason"]
+    finally:
+        try:
+            acted = _object(result_path).get("last_restart", 0) >= now
+        except (Refusal, OSError, TypeError):
+            acted = False
+        health_pacing.release(root, session, now, acted=acted)
+        _health_log({"session": session, "at": int(now), "action": "recycle", "reason": reason})
+    if reason == "restarted":
+        with contextlib.suppress(OSError):
+            _atomic_json(
+                state_paths(session)[0].with_suffix(".health-recycle.json"),
+                {"at": time.time(), "triggers": asserted},
+            )
+    return report
+
+
 def restart_auto(session: str) -> dict:
     """Evaluate just this pane; only positive evidence enters the guarded path."""
     triggers = {"update": "UNKNOWN", "unreachable": "UNKNOWN"}
@@ -1969,10 +2068,16 @@ def restart_auto(session: str) -> dict:
             if _pane(record)[0] != session:
                 raise Refusal("target")
             commands = load_commands()
+            recycled = None
+            entry: dict = {}
             if health["mode"] != "off":
                 with contextlib.suppress(OSError, ValueError, TypeError, KeyError, portalocker.LockException):
-                    observe_health(session, record, settings, health, commands)
-            if settings["auto"]:
+                    entry = observe_health(session, record, settings, health, commands)
+            if health["mode"] == "act" and _health_candidate(entry):
+                recycled = _recycle_for_health(session, record, health, entry)
+            if recycled is not None:
+                report = recycled
+            elif settings["auto"]:
                 triggers = trigger_verdicts(record, commands)
                 report = (
                     restart(record["sessionId"], detached=True, automatic=True, expected_tmux_session=session)
@@ -2657,8 +2762,13 @@ def restart(
     automatic: bool = False,
     expected_tmux_session: str | None = None,
     event_completion: bool = False,
+    pre_signal: Callable[[], None] | None = None,
 ) -> dict:
-    """One command path; callers never acquire a lock on a helper's behalf."""
+    """One command path; callers never acquire a lock on a helper's behalf.
+
+    ``pre_signal`` runs once every gate has passed and nothing has been written or signalled yet;
+    it raises ``Refusal`` to stop the restart there (the health recycle's fresh pressure read).
+    """
     record: dict | None = None
     try:
         settings = config.read_restart_config(config.load_config())
@@ -2716,6 +2826,8 @@ def restart(
             )
             if (settings["mechanism"] == "exit" or not _signal_supported()) and not commands.get("inject"):
                 raise Refusal("no-mechanism")
+            if pre_signal is not None:
+                pre_signal()
             if event_completion and os.name == "posix":
                 request_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 request_path.parent.chmod(0o700)

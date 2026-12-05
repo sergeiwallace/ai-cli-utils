@@ -620,10 +620,11 @@ remain unknown. A mobile-only failure cannot be detected without independent
 observation. Each evaluation appends one JSON line containing the tmux session,
 trigger verdicts and outcome to `<state dir>/restart-session/auto.log`.
 
-Session health sampling is separate from `auto` and is observe-only. With the default
+Session health sampling is separate from `auto`. With the default
 `mode = "observe"`, each heartbeat interval also starts the same detached evaluator, which
-reads one session's process-tree numbers and logs what a recycle would have been. It never
-signals, restarts or injects anything. Set `mode = "off"` to stop sampling. It reads only
+reads one session's process-tree numbers and logs what a recycle would have been. In
+`observe` it never signals, restarts or injects anything; `mode = "act"` is described below
+the settings block. Set `mode = "off"` to stop sampling. It reads only
 `VmRSS` and `VmSwap` from `/proc/<pid>/status`, CPU ticks from `/proc/<pid>/stat`, the
 session's age, and the time one passive connect to its messaging socket takes. It never
 opens an environment block, a command line or a transcript. The read-only restart check
@@ -632,7 +633,7 @@ runs one evaluator per session each `auto_interval_seconds`.
 
 ```toml
 [restart_session.health]
-mode = "observe"                 # "off" or "observe"
+mode = "observe"                 # "off", "observe" (log only) or "act" (recycle a gated session)
 never_sessions = []              # tmux session names never proposed
 sample_window_seconds = 60       # Shortest span a CPU rate is measured over
 assert_samples = 3               # Consecutive samples before RSS, swap or latency asserts
@@ -645,7 +646,24 @@ rss_gib = 3.0                    # Tree RSS; 0 disables the trigger
 swap_gib = 0.5                   # Tree swap; 0 disables the trigger
 connect_latency_ms = 2000        # Messaging-socket connect time; 0 disables the trigger
 pressure_skip_avg10 = 10.0       # Host memory pressure (some avg10) at which the full check is skipped; 0 disables
+canary_sessions = []             # In act mode only these tmux sessions may be recycled; empty means every eligible session
+health_cooldown_seconds = 21600  # Per-session cooldown after any restart before a health recycle
+no_benefit_window_seconds = 7200 # A trigger that asserts again this soon after a health recycle blocks another
+max_concurrent = 1               # Host-wide health recycles in flight
+min_gap_seconds = 900            # Host-wide spacing between two health recycles
+max_per_hour = 2                 # Host-wide health recycles per hour
 ```
+
+With `mode = "act"` a session whose metric proposes a recycle and whose guarded check refuses
+nothing (not a chief, lander or merge coordinator named in `never_sessions`; idle; no background
+work; context gates pass) enters the same guarded restart path as `-X`, detached and automatic,
+under the session lock. Before it, the evaluator checks the canary list, the health cooldown, the
+no-benefit record, and the host-wide pacing ledger `<state dir>/restart-session/health-host.json`;
+and just before the signal it reads host memory pressure again and refuses at or above
+`pressure_skip_avg10`. A session the operator exited by hand is never relaunched. A refused
+recycle spends no pacing budget. Each attempt appends one `health.log` line with `session`, `at`,
+`action` (`recycle` or `skip`) and `reason`. Start with `canary_sessions` naming one idle
+non-chief session, then empty it to widen.
 
 Each evaluation writes the running streaks to `<state dir>/restart-session/<tmux session>.health.json`
 and appends one JSON line to `<state dir>/restart-session/health.log`: the metrics, each

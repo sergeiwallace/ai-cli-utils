@@ -578,14 +578,31 @@ HEALTH_DEFAULTS = {
     "swap_gib": 0.5,
     "connect_latency_ms": 2000,
     "pressure_skip_avg10": 10.0,
+    "canary_sessions": [],
+    "health_cooldown_seconds": 21600,
+    "no_benefit_window_seconds": 7200,
+    "max_concurrent": 1,
+    "min_gap_seconds": 900,
+    "max_per_hour": 2,
 }
+
+_HEALTH_NAME_LISTS = ("never_sessions", "canary_sessions")
+_HEALTH_POSITIVE_INTS = (
+    "assert_samples",
+    "sample_window_seconds",
+    "idle_baseline_samples",
+    "max_concurrent",
+    "max_per_hour",
+)
 
 
 def read_health_config(config: dict) -> dict:
     """Validate a fresh ``[restart_session.health]`` table; any invalid value raises.
 
-    ``mode`` is ``off`` or ``observe``: sample and log, never act. The acting mode lands with the
-    canary. ``read_restart_config`` ignores this table; it has its own validator here.
+    ``mode`` is ``off``, ``observe`` (sample and log, never act) or ``act`` (recycle a session
+    that passes every gate through the guarded restart path). ``canary_sessions`` is an optional
+    allowlist for ``act``: empty means every eligible session. ``read_restart_config`` ignores
+    this table; it has its own validator here.
     """
     section = config.get("restart_session", {})
     if not isinstance(section, dict):
@@ -597,14 +614,14 @@ def read_health_config(config: dict) -> dict:
     for key in HEALTH_DEFAULTS:
         value = result[key]
         if key == "mode":
-            valid = value in ("off", "observe")
-        elif key == "never_sessions":
+            valid = value in ("off", "observe", "act")
+        elif key in _HEALTH_NAME_LISTS:
             valid = isinstance(value, list) and all(
                 isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in value
             )
         else:
             valid = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-            if key in ("assert_samples", "sample_window_seconds", "idle_baseline_samples"):
+            if key in _HEALTH_POSITIVE_INTS:
                 valid = valid and isinstance(value, int) and value > 0
             elif key == "clear_ratio":
                 valid = valid and 0 < value <= 1
