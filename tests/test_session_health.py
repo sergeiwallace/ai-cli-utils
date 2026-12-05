@@ -548,7 +548,7 @@ def test_given_ac_7_10_observe_mode_when_the_evaluator_runs_then_it_does_not_ent
 
 
 def test_given_a_platform_without_sysconf_when_ticks_are_read_then_the_linux_default_is_used(monkeypatch):
-    monkeypatch.delattr(session_health.os, "sysconf")
+    monkeypatch.delattr(session_health.os, "sysconf", raising=False)
 
     assert session_health.clock_ticks_per_second() == session_health.LINUX_USER_HZ
 
