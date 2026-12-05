@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 import portalocker
@@ -17,6 +18,9 @@ from . import agy_session, config, name_registry, session_naming, session_regist
 from .canonical_worktrees import register_canonical_worktree
 from .session_adopt import AdoptionError, _ensure_worktree
 from .session_clients import PRESENT, Antigravity
+
+if TYPE_CHECKING:
+    from .adopt_migrate import Destination, Transfer
 
 
 def _native_id(value: str) -> str:
@@ -155,33 +159,17 @@ class Adoption:
     targets: set[str]
 
 
-def plan(
-    repo: Path,
-    title: str,
-    *,
-    conversation: str | None,
-    source: Path | None,
-    pid: int | None,
-    tmux: str | None,
-    paired_host: bool,
-    stopped: bool,
-) -> Adoption:
-    session_naming.validate_session_text(title)
-    client = Antigravity()
-    selected = _native_id(conversation) if conversation is not None else _discover(client, pid, tmux)
-    targets = {f"g-{title}", f"g-r-{title}"}
-    if tmux is not None:
-        targets.add(tmux)
-    with _presence_guard(client, selected, stopped):
-        _require_stopped(client, selected, targets, stopped)
+def _require_native_data(client: Antigravity, selected: str) -> None:
     if (
         not (client.conversations_dir() / f"{selected}.db").is_file()
         and not (client.store_root() / "brain" / selected).is_dir()
     ):
         raise AdoptionError(f"no native Antigravity conversation data exists for {selected}")
-    worktree, create = _ensure_worktree(repo, title, True, reserve_name=True)
-    target = f"g-{'r-' if paired_host else ''}{title}"
-    route = "paired-host-tmux" if paired_host else "local-tmux"
+
+
+def _plan_binding(
+    client: Antigravity, selected: str, source: Path | None, worktree: Path, target: str
+) -> tuple[Path, Path, bool]:
     record = config.get_xdg_state_home() / "sessions" / f"{target}.agy.json"
     agy_session._ensure_conversation_unowned(record, selected)
     current = agy_session.bound_slot_conversation(record, worktree, target, client)
@@ -204,9 +192,82 @@ def plan(
     proof = client.probe_conversation(source, selected)
     if proof.state != PRESENT:
         raise AdoptionError(proof.reason)
-    return Adoption(
-        repo, title, target, route, selected, source, worktree, create, record, current == selected, targets
-    )
+    return source, record, current == selected
+
+
+def _client_version(command: str) -> str:
+    argv = shlex.split(command)
+    if not argv:
+        raise AdoptionError("configured Antigravity command is empty")
+    return agy_session._detect_version(argv[0])
+
+
+class AgyAdapter:
+    client = Antigravity.client
+    engine = "g"
+
+    def plan(self, selector: str, source: Path | None, destination: Destination) -> Transfer:
+        from .adopt_migrate import Transfer
+
+        client = Antigravity()
+        selected = _native_id(selector)
+        title, worktree = destination.title, destination.worktree
+        target = f"g-{title}"
+        targets = {target, f"g-r-{title}"}
+        with _presence_guard(client, selected, stopped=False):
+            _require_stopped(client, selected, targets, stopped=False)
+            _require_native_data(client, selected)
+            workspace, record, _ = _plan_binding(client, selected, source, worktree, target)
+
+        def apply() -> None:
+            with _presence_guard(client, selected, stopped=False):
+                _require_stopped(client, selected, targets, stopped=False)
+                _require_native_data(client, selected)
+                _, record, already_bound = _plan_binding(client, selected, workspace, worktree, target)
+                if already_bound:
+                    return
+                command = config.load_config(read_only=True).get("agy", {}).get("command") or "agy"
+                agy_session.prepare(
+                    record,
+                    worktree,
+                    target,
+                    fresh=False,
+                    route="local-tmux",
+                    client_version=_client_version(command),
+                    adopt_conversation=(selected, target),
+                    adopted_from=workspace,
+                )
+
+        return Transfer(
+            selected, workspace, (f"Bind Antigravity conversation {selected} to {target} in {record}",), apply
+        )
+
+
+def plan(
+    repo: Path,
+    title: str,
+    *,
+    conversation: str | None,
+    source: Path | None,
+    pid: int | None,
+    tmux: str | None,
+    paired_host: bool,
+    stopped: bool,
+) -> Adoption:
+    session_naming.validate_session_text(title)
+    client = Antigravity()
+    selected = _native_id(conversation) if conversation is not None else _discover(client, pid, tmux)
+    targets = {f"g-{title}", f"g-r-{title}"}
+    if tmux is not None:
+        targets.add(tmux)
+    with _presence_guard(client, selected, stopped):
+        _require_stopped(client, selected, targets, stopped)
+    _require_native_data(client, selected)
+    worktree, create = _ensure_worktree(repo, title, True, reserve_name=True)
+    target = f"g-{'r-' if paired_host else ''}{title}"
+    route = "paired-host-tmux" if paired_host else "local-tmux"
+    source, record, already_adopted = _plan_binding(client, selected, source, worktree, target)
+    return Adoption(repo, title, target, route, selected, source, worktree, create, record, already_adopted, targets)
 
 
 def register_name(adoption: Adoption, *, dry_run: bool) -> None:
@@ -266,10 +327,7 @@ def apply(adoption: Adoption, *, stopped: bool, command: str) -> None:
         _require_stopped(client, adoption.conversation, adoption.targets, stopped)
         if adoption.already_adopted:
             return
-        argv = shlex.split(command)
-        if not argv:
-            raise AdoptionError("configured Antigravity command is empty")
-        version = agy_session._detect_version(argv[0])
+        version = _client_version(command)
         register_name(adoption, dry_run=False)
         if adoption.create_worktree:
             worktree, _ = _ensure_worktree(adoption.repo, adoption.title, False)
