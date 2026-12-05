@@ -1,0 +1,1 @@
+- Adopt or migrate a stopped Pi session from any directory into a named repository worktree with `-e pi`, then resume it by its first name.
