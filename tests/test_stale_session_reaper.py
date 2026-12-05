@@ -993,6 +993,75 @@ def test_given_real_tmux_child_when_terminal_and_direct_signals_arrive_then_deli
     assert events.read_text(encoding="utf-8").splitlines() == ["WINCH", "INT"]
 
 
+_SIGNAL_AT_EXIT_AGENT = (
+    "supervisor = os.getppid()\n"
+    "exit_seen, agent_alive = os.pipe()\n"
+    "if os.fork() == 0:\n"
+    "    signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+    "    os.close(agent_alive)\n"
+    "    os.read(exit_seen, 1)\n"
+    "    for _ in range(3):\n"
+    "        try:\n"
+    "            os.kill(supervisor, signal.SIGWINCH)\n"
+    "        except ProcessLookupError:\n"
+    "            break\n"
+    "    os._exit(0)\n"
+    "os.close(exit_seen)\n"
+    "def on_int(*_):\n"
+    "    record(events, 'INT')\n"
+    "    raise SystemExit(130)\n"
+    "signal.signal(signal.SIGINT, on_int)\n"
+    "record(os.environ['AI_CLI_TEST_LAUNCHES'], 'START')\n"
+    "while True:\n"
+    "    time.sleep(0.05)\n"
+)
+
+_SIGNAL_AT_EXIT_TRIALS = 6
+
+
+@pytest.mark.real_tmux
+def test_given_supervisor_signal_at_agent_exit_when_terminal_ctrl_c_stops_agent_then_session_ends_without_relaunch(
+    real_tmux_socket: str, tmp_path: Path, supported_session_shell: str
+):
+    """A record-only signal reaching the supervisor as the agent exits keeps the exit's status.
+
+    Each stub agent leaves a witness that waits for the agent's exit and then sends the
+    supervisor a burst of SIGWINCH, which the supervisor traps and only records. The witness
+    ignores SIGINT, because it shares the agent's process group and so also receives the
+    terminal's Ctrl+C. A trapped signal landing while bash reaped the child lost the child's
+    status: `wait` returned the signal's 128+n and the retry for a status still owed returned
+    255, so the supervisor saw neither 130 nor 77 and started a second agent. One session
+    loses that race only some of the time, so several run side by side and every one must end
+    with a single launch.
+    """
+    shell_name = Path(supported_session_shell).name
+    trials = []
+    for trial in range(_SIGNAL_AT_EXIT_TRIALS):
+        session_id = f"signal-at-exit-{shell_name}-{trial}"
+        launches, events, _ = _start_stub_agent_session(
+            real_tmux_socket, tmp_path / str(trial), supported_session_shell, session_id, _SIGNAL_AT_EXIT_AGENT
+        )
+        trials.append((session_id, launches, events))
+    for _, launches, _ in trials:
+        _wait_for_lines(launches, 1)
+
+    for session_id, _, _ in trials:
+        assert _tmux_run(real_tmux_socket, "send-keys", "-t", session_id, "C-c").returncode == 0
+
+    for session_id, launches, events in trials:
+        _wait_for_condition(
+            f"{session_id} to end or relaunch its agent",
+            lambda session_id=session_id, launches=launches: (
+                _tmux_run(real_tmux_socket, "has-session", "-t", session_id).returncode != 0
+                or len(launches.read_text(encoding="utf-8").splitlines()) > 1
+            ),
+        )
+        assert launches.read_text(encoding="utf-8").splitlines() == ["START"], session_id
+        assert events.read_text(encoding="utf-8").splitlines() == ["INT"], session_id
+    for session_id, _, _ in trials:
+        _wait_for_missing_session(real_tmux_socket, session_id)
+
+
 @pytest.mark.real_tmux
 def test_given_managed_pane_with_remain_on_exit_when_process_exits_then_tmux_marks_it_dead(real_tmux_socket: str):
     _create_dead_managed_session(real_tmux_socket, "managed-pane")
