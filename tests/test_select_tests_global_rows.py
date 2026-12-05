@@ -411,7 +411,12 @@ def shipped_repo(root: Path) -> Path:
         },
         "pytest_select_plan.py": FILES["pytest_select_plan.py"],
         "pytest_memory_guard.py": FILES["pytest_memory_guard.py"],
+        "pytest_terminal_group.py": "def pytest_terminal_summary(terminalreporter):\n    return None\n",
         "tests/test_pytest_select_plan.py": FILES["tests/test_pytest_select_plan.py"],
+        "tests/test_pytest_memory_guard.py": "def test_guard():\n    assert True\n",
+        "tests/test_pytest_ci_shard.py": "def test_shard():\n    assert True\n",
+        "tests/test_pytest_terminal_group.py": "def test_group():\n    assert True\n",
+        "tests/test_select_tests_run.py": "def test_run():\n    assert True\n",
         "tests/test_unrelated.py": FILES["tests/test_unrelated.py"],
     }
     return init(root, files)
@@ -433,12 +438,36 @@ def test_given_a_change_to_the_selection_plugin_under_the_shipped_config_when_pl
     assert "tests/test_unrelated.py" not in chosen
     assert "bounded-trigger" in {reason["rule"] for reason in chosen["tests/test_pytest_select_plan.py"]}
 
-    commit(repo, {"pytest_memory_guard.py": "def pytest_configure(config):\n    return 1\n"})
+    commit(repo, {"pytest_terminal_group.py": "def pytest_terminal_summary(terminalreporter):\n    return 1\n"})
 
     code, data, result = plan(repo)
 
     assert code == 1
-    assert [item["changed_path"] for item in data["global_impact"]] == ["pytest_memory_guard.py"]
+    assert [item["changed_path"] for item in data["global_impact"]] == ["pytest_terminal_group.py"]
+
+
+def test_given_a_change_to_the_memory_guard_under_the_shipped_config_when_planned_then_the_bounded_set_is_selected(
+    tmp_path: Path,
+):
+    repo = shipped_repo(tmp_path / "myproject")
+    commit(repo, {"pytest_memory_guard.py": "def pytest_configure(config):\n    return 1\n"})
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    assert data["mode"] == "selected"
+    assert data["global_impact"] == []
+    chosen = selected(data)
+    assert set(chosen) == {
+        "tests/test_pytest_memory_guard.py",
+        "tests/test_pytest_select_plan.py",
+        "tests/test_pytest_ci_shard.py",
+        "tests/test_pytest_terminal_group.py",
+        "tests/test_select_tests_run.py",
+    }
+    for reasons in chosen.values():
+        assert "bounded-trigger" in {reason["rule"] for reason in reasons}
+    assert "tests/test_unrelated.py" not in chosen
 
 
 def candidate(root: Path, ahead: dict[str, str], batch: dict[str, str]) -> Queue:
