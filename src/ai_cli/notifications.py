@@ -216,7 +216,8 @@ def _send_os_notification(title: str, body: str) -> NotificationResult:
     """Fire an OS-native desktop notification.
 
     - macOS: osascript
-    - Windows: plyer (optional extra ``[notify-win]``); silently degrades if not installed
+    - Windows: a Windows-Toasts toast, raised in-process; a missing library or a refused
+      toast is reported as a failure
     - Linux/other: notify-send
     """
     try:
@@ -235,11 +236,10 @@ def _send_os_notification(title: str, body: str) -> NotificationResult:
             )
         elif sys.platform == "win32":
             try:
-                from plyer import notification as _plyer_notify
-
-                _plyer_notify.notify(title=title, message=body, app_name="ai-cli-utils")
-            except ImportError:
-                pass  # [notify-win] extra not installed — silently degrade
+                from windows_toasts import Toast, WindowsToaster
+            except ImportError as exc:
+                return NotificationResult(channel="os", success=False, error=f"windows-toasts is not installed: {exc}")
+            WindowsToaster("ai-cli-utils").show_toast(Toast(text_fields=[title, body]))
         else:
             subprocess.run(["notify-send", title, body], capture_output=True, timeout=5, check=False)
         return NotificationResult(channel="os", success=True)

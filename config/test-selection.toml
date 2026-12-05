@@ -164,6 +164,11 @@ package = "copier"
 tests = ["tests/test_copier_update.py", "tests/test_copier_update_parity_whitespace.py", "tests/test_copier_update_unchanged_conflicts.py"]
 reason = "these tests run the copier command that copier-update drives"
 
+[[lock_packages]]
+package = "plyer"
+tests = ["tests/test_notifications.py", "tests/test_desktop_escape_guard.py"]
+reason = "the Windows toast library this package used before windows-toasts; these tests drive the Windows notification branch and the guard that shadows its module"
+
 [[pyproject_tables]]
 tables = ["project.name", "project.version", "project.description", "project.readme", "project.authors", "project.keywords", "project.classifiers", "project.license", "project.requires-python", "tool.ai-cli"]
 effect = "readers"
