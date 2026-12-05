@@ -1030,6 +1030,9 @@ published_branch_sync = "report"
 ## Seconds that first `uv sync` may take before the launch stops and says so.
 # venv_sync_timeout_seconds = 900
 
+[copier]
+pr_push_timeout_seconds = 900
+
 [direnv]
 ## Preflight direnv on session launch: when a .envrc applies but direnv is not
 ## usable, try one unattended install (scoop/winget/choco, brew, or the system
@@ -2080,6 +2083,20 @@ def get_worktree_venv_sync_timeout() -> float:
         return DEFAULT_WORKTREE_VENV_SYNC_TIMEOUT
     if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
         return DEFAULT_WORKTREE_VENV_SYNC_TIMEOUT
+    return float(value)
+
+
+DEFAULT_COPIER_PR_PUSH_TIMEOUT = 900.0
+
+
+def get_copier_pr_push_timeout() -> float:
+    """``[copier] pr_push_timeout_seconds``, read at call time; positive, else the default."""
+    try:
+        value = load_config().get("copier", {}).get("pr_push_timeout_seconds")
+    except Exception:
+        return DEFAULT_COPIER_PR_PUSH_TIMEOUT
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
+        return DEFAULT_COPIER_PR_PUSH_TIMEOUT
     return float(value)
 
 
