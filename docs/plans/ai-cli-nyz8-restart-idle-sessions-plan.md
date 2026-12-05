@@ -66,6 +66,7 @@ Coverage index (non-authoritative; the raw record governs):
 - [Overview](#overview)
 - [Existing behaviour this builds on](#existing-behaviour-this-builds-on)
 - [Configuration](#configuration)
+- [Session health recycling (AI-CLI-slljz)](#session-health-recycling-ai-cli-slljz)
 - [Decisions](#decisions)
   - [D-1: Restart mechanism](#d-1)
   - [D-2: How a target is named](#d-2)
@@ -78,6 +79,7 @@ Coverage index (non-authoritative; the raw record governs):
   - [D-9: Coexisting with the harness's update-restart pass](#d-9)
   - [D-10: Making sure the relaunch resumes the same conversation](#d-10)
   - [D-11: Restarting for a failure no probe on the host can see](#d-11)
+  - [D-12: What decides a safe boundary for a health recycle](#d-12)
 - [Open Questions](#open-questions)
 - [Task Breakdown](#task-breakdown)
   - [T-01: Research (AI-CLI-nyz8.1)](#t-01-research-ai-cli-nyz81)
@@ -86,6 +88,7 @@ Coverage index (non-authoritative; the raw record governs):
   - [T-04: Automatic triggers (AI-CLI-nyz8.4)](#t-04-automatic-triggers-ai-cli-nyz84)
   - [T-05: Rollout (AI-CLI-nyz8.5)](#t-05-rollout-ai-cli-nyz85)
   - [T-06: Feedback delivery](#t-06-feedback-delivery)
+  - [T-07: Metric-triggered health recycling (AI-CLI-slljz)](#t-07-metric-triggered-health-recycling-ai-cli-slljz)
 - [Verification](#verification)
 - [Risks](#risks)
 - [Feedback Rounds](#feedback-rounds)
@@ -114,7 +117,8 @@ it could not observe as verified.
 An automatic mode runs the same command when a trigger holds: the session is running an older
 Claude Code than the one installed, or the reachability probe positively establishes that it is
 not reachable. `UNKNOWN` and `LOCAL_ONLY` verdicts never trigger a restart, regardless of age. Timers and
-thresholds come from the config file, read at call time. The automatic mode ships enabled.
+thresholds come from the config file, read at call time. The automatic mode ships off (`auto =
+false`) and each host's rollout turns it on.
 
 Research behind every decision: [Claude Code session identity and reachability](../research/claude-code-session-identity-and-reachability.md).
 
@@ -153,7 +157,7 @@ launch to the heartbeat handler and keeps heartbeat publication unchanged.
 | `mechanism` | `"kill"` | `"kill"` or `"exit"` (inject `/exit` instead, D-1). |
 | `pre_step` | `true` | Run the `/save-state` pre-step when the context gate fails and an injection command is configured. |
 | `compaction_wait_seconds` | `1800` | How long the pre-step waits for the compaction. |
-| `auto` | `true` | Automatic mode on (D-7). |
+| `auto` | `false` | Automatic update and reachability triggers on (D-7). Off until a host's rollout turns it on; a host with no `[restart_session]` section runs no evaluator. |
 | `auto_interval_seconds` | `600` | How often a supervisor evaluates its own session. |
 
 `<config dir>/restart-session.d/*.toml` declares external commands, each an argv list with
@@ -191,6 +195,157 @@ change a settings file. Missing, false or unreadable activation refuses with `rc
 even when a bridge id exists. A failed reconnection is recorded against the conversation and
 suppresses further automatic attempts until a passive probe passes or the operator retries by
 hand; cooldown alone never restarts a session whose last restart failed.
+
+## Session health recycling (AI-CLI-slljz)
+
+Owner amendment (2026-12-05, relayed through the fw-lnx chief): recycle long-running sessions on
+measured health, not only on an update or a lost connection, with the same safety this plan already
+demands. It extends this plan's one authority, `src/ai_cli/session_restart.py`, its heartbeat
+scheduler (D-7) and its guarded act path. It adds no supervisor, no poller and no second
+restart path. A metric trigger only proposes a restart, exactly as D-8's triggers do: every gate of
+D-3, D-4, D-9, D-10 and AC-2.14 still runs, the pre-step still checkpoints with `/save-state`, and
+the relaunch still pins the same conversation in the same pane. No recycle fires until the canary
+below is agreed by the host chiefs and recorded in the Approval Log.
+
+### What the code does today
+
+| Fact | Where |
+|---|---|
+| The heartbeat starts `ai internal restart-auto <tmux session>` once per `auto_interval_seconds`, only when `[restart_session] auto` is true | `schedule_auto`, `restart_auto` |
+| `auto` defaults to `false` (`RESTART_SESSION_DEFAULTS`), and this plan now says so. fw-lnx has no `[restart_session]` section, so no evaluator runs there today | `src/ai_cli/config.py` |
+| `trigger_verdicts` returns `update` and `unreachable`; the evaluator enters `restart()` only when one is `YES` | `trigger_verdicts` |
+| `-Y/--restart-check` already runs every gate read-only (`_check`) | `_check` |
+| Windows has no kill path; the injection route or a refusal applies | AC-2.13 |
+
+The plan's earlier `auto = true` was wrong against the code; the chief ruled that the doc follows
+the code (Open Question 2). Turning the update and reachability triggers on is a separate rollout,
+and health sampling has its own switch (below) so observation does not depend on `auto`.
+
+### Eligibility and protected lanes
+
+- Only a Claude Code session with a live registry record under an `ai c` supervisor is eligible.
+  Codex and Gemini panes have no registry record or pinned-resume path here. They stay out of this
+  change; their numbers come from the harness's own windowed snapshot, and any recycle of a hosted
+  client needs that client's own supported continuity route, never this one.
+- `never_sessions` in `[restart_session.health]` lists tmux sessions that are never proposed: the
+  host chiefs, the lander, the merge coordinator, a P0 owner, parity lanes and any session an
+  operator names. It is read from this host's own config at call time. A message from a peer never
+  edits it, and an entry cannot be removed by the evaluator.
+- An invalid or unreadable `[restart_session.health]` table sets `mode` to `off` for that call
+  (fail closed), the same rule `read_restart_config` applies to the rest of the section.
+
+### Metrics, all read-only
+
+Every sample is numbers only. No environment block, command line, transcript text or prompt is read
+or logged.
+
+| Metric | Source | Notes |
+|---|---|---|
+| Session age | registry `procStart` of the agent pid | Age alone never proposes a restart (see rules). |
+| RSS | `VmRSS` in `/proc/<pid>/status`, summed over the pane's process tree (supervisor, agent, descendants) | The tree is the session's footprint; the agent pid alone hides its MCP servers. |
+| Swap | `VmSwap` from the same file, same sum | |
+| CPU, windowed | `utime + stime` from `/proc/<pid>/stat`, delta between two samples at least `sample_window_seconds` apart, per tree | Lifetime `%cpu` is never used: it reads a day-old session as busy. The previous counters live in `<state dir>/restart-session/<tmux session>.health.json`. |
+| Responsiveness | the existing local verdict and observer verdict, plus the latency of the passive messaging-socket connect | A slow connect for `assert_samples` samples in a row counts; one slow sample does not. |
+| Host pressure | `/proc/pressure/memory` (`some avg10`) and the `pswpin`, `pswpout` deltas in `/proc/vmstat` | The launch gate: nothing relaunches into pressure. |
+
+A metric that cannot be read (no `/proc`, a non-Linux host, a vanished pid) is `UNKNOWN`.
+`UNKNOWN` never asserts a trigger and never lets a recycle proceed, the rule D-8 already sets for
+reachability.
+
+### Trigger rules
+
+- Resource triggers: RSS, swap and responsiveness each assert on their own.
+- Age asserts a proposal only together with sustained idle CPU (the windowed CPU stays under
+  `idle_cpu_pct` for `idle_cpu_window_seconds`). On fw-lnx all 15 panes are the same age, so an age
+  threshold on its own would propose every session in the same hour.
+- Sustained idle CPU is a qualifier, not a trigger by itself. The 2026-12-05 windowed snapshot
+  found 7 of 15 panes under 2% CPU for 60 s while every one of them was healthy, so idle CPU alone
+  is not evidence of a problem. It stays configurable and is recorded.
+- Hysteresis: a trigger asserts after `assert_samples` consecutive samples at or above its
+  threshold and clears only after samples at or below `clear_ratio` times the threshold. The
+  per-session state file holds the streak.
+- Cooldown: `health_cooldown_seconds` (default 21600) applies per session on top of
+  `cooldown_seconds`, counted from the same durable `last_restart` record D-9 owns.
+- No benefit: if the same trigger asserts again within `no_benefit_window_seconds` after a health
+  recycle, the evaluator suppresses further health recycles for that session and records
+  `no-benefit`. The cause was not the session, so recycling it again proves nothing.
+- Staggering, per host and shared across sessions under one host lock
+  (`<state dir>/restart-session/health-host.lock`): at most `max_concurrent` recycles in flight
+  (default 1), at least `min_gap_seconds` between two recycles (default 900), at most
+  `max_per_hour` (default 2).
+- Pressure gate: refuse while `psi_memory_some_avg10_max` or `swap_io_pages_per_s_max` is exceeded
+  on this host. A recycle that would add a launch to a host already under memory pressure waits.
+
+### Configuration, `[restart_session.health]`
+
+Read on every call, validated like the rest of the section. Starting values come from the
+2026-12-05 windowed snapshot of the fw-lnx panes (RSS 0.16 to 3.22 GiB, swap 0.15 to 0.30 GiB each)
+and are meant to be moved by what the observe phase records, not defended.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `mode` | `"observe"` | `off`, `observe` (sample and log, never act) or `act` (a trigger may enter the guarded path). |
+| `canary_sessions` | `[]` | In `act` mode only these tmux sessions may act, until `measured_rollout` is true. |
+| `measured_rollout` | `false` | Set only after the canary evidence is accepted; opens `act` to every eligible session subject to the stagger limits. |
+| `never_sessions` | `[]` | Never proposed. |
+| `sample_window_seconds` | `60` | Minimum spacing of the two CPU samples. |
+| `assert_samples` | `3` | Hysteresis streak to assert. |
+| `clear_ratio` | `0.8` | Fraction of the threshold at or below which a trigger clears. |
+| `age_hours` | `48` | Age at which age plus idle CPU proposes a restart. `0` disables. |
+| `idle_cpu_pct` | `2.0` | Windowed CPU at or below which the session counts as idle. |
+| `idle_cpu_window_seconds` | `1800` | How long it must stay idle. |
+| `rss_gib` | `3.0` | Tree RSS that asserts. `0` disables. |
+| `swap_gib` | `0.5` | Tree swap that asserts. `0` disables. |
+| `connect_latency_ms` | `2000` | Slow passive connect that counts toward responsiveness. `0` disables. |
+| `health_cooldown_seconds` | `21600` | Per-session cooldown for a health recycle. |
+| `no_benefit_window_seconds` | `7200` | See no benefit above. |
+| `max_concurrent` | `1` | Host-wide recycles in flight. |
+| `min_gap_seconds` | `900` | Host-wide spacing. |
+| `max_per_hour` | `2` | Host-wide rate. |
+| `psi_memory_some_avg10_max` | `10.0` | Memory pressure above which no recycle relaunches. |
+| `swap_io_pages_per_s_max` | `200` | Swap I/O above which no recycle relaunches. |
+
+Health sampling is scheduled by the heartbeat whenever `mode` is not `off`, whether or not `auto`
+is true, through the same `schedule_auto` reservation so concurrent heartbeats never spawn two
+evaluators. The `update` and `unreachable` triggers still need `auto`.
+
+### The observe record
+
+Each evaluation appends one JSON line to `<state dir>/restart-session/health.log`, under the same
+lock the auto log uses: session, timestamp, age, tree RSS, tree swap, windowed CPU, connect latency,
+host pressure, each trigger's streak and state, `would_recycle` (the proposal that would have been
+made), and the refusal list the guarded path returned for that session, read through the
+`-Y` check path. Observe mode calls `_check`, never `restart`, and `restart` is unreachable from it.
+The refusal reasons are the existing ones (`busy`, `background-work`, `context`, `locked`,
+`cooldown`, `restart-fenced`, `supervisor-upgrade-required`, `no-boot-recipe`, `rc-activation`,
+`no-mechanism`) plus these new ones: `health-off`, `health-observe`, `not-canary`, `never-session`,
+`metric-unknown`, `pressure`, `stagger-concurrent`, `stagger-gap`, `rate-limit`, `no-benefit`,
+`unsupported-client`.
+
+### Phases
+
+1. Observe. Ships with `mode = "observe"`. Both hosts collect at least 48 hours of windowed
+   samples next to the harness's before-snapshot. Exit: the thresholds above are confirmed or moved
+   from recorded data, and the list of sessions the evaluator would have refused, with reasons, is
+   reviewed.
+2. Canary. One idle, non-protected session per host, named by the host chief (ec2: the merge
+   coordinator's pick of an idle liaison session; fw-lnx: not yet named), added to
+   `canary_sessions` with `mode = "act"` on that host only. The chiefs record the agreement in the
+   Approval Log first. Exit: one recycle that kept the same transcript, session id, address and
+   pane, resumed with the checkpoint, and showed lower tree RSS and swap afterwards.
+3. Measured rollout. `measured_rollout = true` per host, staggered by the limits above.
+4. Failback. Set `mode = "observe"` (read at the next call, no restart needed). A session in the
+   middle of a recycle finishes under its D-9 lock and D-10 fence; failback never interrupts one.
+
+Abort and fail back at once on any of: a relaunch into another transcript, a lost background
+task, a recycle after a manual exit, a second recycle within the cooldown, or a host pressure
+reading above the gate at relaunch.
+
+### Report
+
+Each phase reports the owner claim, the deployed `ai-cli-utils` version per host, before and after
+metrics per recycled session (sanitised numbers only), every refusal reason seen with its count,
+and the failback evidence (the config line, the next `health.log` line showing `health-observe`).
 
 ## Decisions
 
@@ -834,12 +989,80 @@ and mobile verdicts, and missing observations stay pending.
 
 ---
 
+<a id="d-12"></a>
+
+#### D-12: What decides a safe boundary for a health recycle — ✅ Resolved by the fw-lnx chief (Opus)
+
+**Context.** A health trigger fires on numbers, not on a moment the session chose. The owner also
+wants a session-initiated clean exit at a safe boundary. Something has to say that the session is
+at a boundary where a recycle loses nothing. Today D-3 and D-4 decide it from outside: registry
+status, the transcript, the descendant list and the context gate, re-checked immediately before the
+signal. The pane's own update banner is a separate, weaker signal. Serves the health work
+(AI-CLI-slljz): the choice decides whether a recycle can ever act on evidence the session itself
+could get wrong.
+
+##### (a) The supervisor's outside recheck decides; the banner and the session's own request are trigger signals only
+
+**Pros:**
+
+- One authority, already built and tested (D-3, D-4, D-9, D-10), and it fails closed on unknown.
+- A session that wants to exit at a boundary only writes a request the supervisor then checks, so a
+  wrong self-report cannot cause a recycle.
+- No new evidence class to certify.
+
+**Cons:**
+
+- A session that is at a boundary but whose transcript the gates cannot prove refuses and waits for
+  the next interval.
+- A session-initiated exit takes the same path and latency as a metric trigger.
+
+##### (b) The pane banner or the session's own statement decides
+
+**Pros:**
+
+- Fastest path to a recycle.
+
+**Cons:**
+
+- A banner is text in a pane, and a session can be wrong about its own background work, which is
+  the failure D-3 exists to prevent.
+- Introduces a second authority beside the guarded path, which the owner ruled out.
+
+##### (c) Both must agree
+
+**Pros:**
+
+- A self-report adds a second opinion to the outside recheck.
+
+**Cons:**
+
+- The outside recheck already has every veto, so the self-report only adds a way to refuse, and
+  one more evidence source to keep correct.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by the fw-lnx chief (Opus), 2026-12-05T01:08Z — (a) The supervisor's outside recheck decides; the banner and the session's own request are trigger signals only
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=medium; ai-profile=interactive -->
+<!-- decision-lineage: decision-id=AI-CLI-nyz8/D-12; decision-topic=health-recycle-safe-boundary; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=the supervisor outside recheck is the only authority for a health recycle boundary, and a session or banner signal only triggers it; applicability=scope:restart-session; outcome-id=outside-recheck-only; relation=different-question; related-decision-id=AI-CLI-nyz8/D-3; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) keeps the one authority the owner asked for and mitigates both Cons by design: a refusal costs
+only a later retry, and the same gates serve both entry points. Anything that acts, including a
+session-initiated exit, waits for the outside recheck and never acts on a banner or a
+self-report alone. Ruled by the fw-lnx chief session (an AI decider, not the operator); the
+Sonnet-driven session that drafted D-12 escalated it as the tier floor requires.
+
+---
+
 ## Open Questions
 
 1. Does the mobile app's Code tab list a session whose registry carries a `bridgeSessionId`
    after a `--resume` relaunch under the title passed with `--name`? The rollout observes this
    on real sessions and records the answer in the research doc; no API exists to check it from
    the host.
+2. Resolved (fw-lnx chief, 2026-12-05T01:08Z): the `auto` default is reconciled in the doc, not
+   the code. `auto = false` in `RESTART_SESSION_DEFAULTS` is the safe default and matches
+   observe-first; the Configuration table and Overview now say so. Health sampling has its own
+   `mode` switch.
 
 <!-- /doc:region name="overview" -->
 
@@ -1102,6 +1325,69 @@ Any prompt-cutoff work is separate and cannot substitute for these delivery obli
   ACs only with matching report/submission/issue/comment receipts. Dropping a route requires an
   explicit operator re-scope in the Approval Log; no completion is inferred from another owner.
 
+### T-07: Metric-triggered health recycling (AI-CLI-slljz)
+
+Implements [Session health recycling](#session-health-recycling-ai-cli-slljz). T-07a is the
+observe phase and ships first. T-07b (canary) and T-07c (measured rollout) are separate PRs that
+each wait for the Approval Log entry the phase requires.
+
+T-07a, this repo, observe only:
+
+- [ ] AC-7.1 The sampler shall read tree RSS and swap from `/proc/<pid>/status`, windowed CPU
+  from `/proc/<pid>/stat` deltas, connect latency and host pressure, and shall read no
+  environment block, command line or transcript text for them. A test patches the readers and
+  fails if any of those paths is opened.
+- [ ] AC-7.2 If a metric cannot be read, then its trigger state shall be `UNKNOWN`, shall not
+  assert, and `would_recycle` shall be false. Tests cover a missing `/proc`, a vanished pid and a
+  malformed file.
+- [ ] AC-7.3 When a metric stays at or above its threshold for `assert_samples` consecutive
+  samples, its trigger shall assert, and it shall clear only at or below `clear_ratio` times the
+  threshold. A test drives a series that oscillates around the threshold and asserts exactly one
+  assert and no flapping.
+- [ ] AC-7.4 Age plus idle CPU shall propose a restart only when both hold, and idle CPU alone
+  shall never propose one. Tests cover each alone and both together.
+- [ ] AC-7.5 While `mode` is `observe` or `off`, no code path shall reach `restart()`, send a
+  signal or inject a command. A test replaces both with failing fakes and runs a full evaluation
+  with every trigger asserted.
+- [ ] AC-7.6 When `mode` is not `off`, the heartbeat shall schedule one evaluation per
+  `auto_interval_seconds` with `auto` false, reserving the interval under the session lock so two
+  heartbeats spawn one evaluator. With `mode = "off"` and `auto` false it shall start none.
+- [ ] AC-7.7 Each evaluation shall append one line to `health.log` with the fields in the
+  observe record, and the line shall contain no text from the session's environment, command line
+  or transcript. A test greps the line for a planted marker in each of those.
+- [ ] AC-7.8 An invalid `[restart_session.health]` value shall set `mode` to `off` for that call
+  and never raise into the heartbeat. A table-driven test covers every key's wrong type and range.
+- [ ] AC-7.9 Sessions in `never_sessions`, and any session without a registry record under an
+  `ai c` supervisor, shall log `never-session` or `unsupported-client` and never propose.
+- [ ] AC-7.10 The observe phase shall be validated natively: on fw-lnx and on the ec2 host, the
+  installed package runs for 48 hours with `mode = "observe"`, `health.log` lines exist for every
+  eligible session, no signal or injection occurred, and the report carries the before snapshot, the
+  deployed version and the refusal-reason counts.
+
+T-07b, this repo, canary, after the Approval Log records the chiefs' agreement:
+
+- [ ] AC-7.11 Where `mode` is `act`, only a session in `canary_sessions` may enter `restart()`
+  (until `measured_rollout`), and every other session shall log `not-canary`.
+- [ ] AC-7.12 When the host pressure gate is exceeded at proposal time or again immediately before
+  the signal, the recycle shall refuse with `pressure` and signal nothing.
+- [ ] AC-7.13 The stagger limits shall hold across sessions on one host under the host lock: tests
+  start several evaluators at once and assert at most `max_concurrent` in flight, `min_gap_seconds`
+  between actions and `max_per_hour` per hour.
+- [ ] AC-7.14 When the same trigger asserts again within `no_benefit_window_seconds` of a health
+  recycle, the evaluator shall record `no-benefit` and propose nothing for that session.
+- [ ] AC-7.15 A health recycle shall keep the session's transcript, session id, tmux session and
+  pane (the AC-2.8 identity checks), run the `/save-state` pre-step first, and never convert a
+  session to background, fork it or signal it with `SIGKILL` before `term_grace_seconds`. After a
+  manual exit (Ctrl+C stop window, `/exit` typed by the operator, exit 77 or 79) the next evaluation
+  shall not relaunch it; a test runs one tick after each.
+- [ ] AC-7.16 Setting `mode = "observe"` shall stop all further proposals on the next evaluation
+  without interrupting a recycle already holding its lock; a test shows both.
+- [ ] AC-7.17 The canary shall be one recycle observed end to end, with the before and after
+  tree RSS and swap recorded, before T-07c opens.
+
+T-07c, this repo, measured rollout: `measured_rollout` per host, with the AC-7.12 to AC-7.16 tests
+re-run against the deployed version and the report fields above recorded per host.
+
 ## Verification
 
 - Specification regression guard: `uv run --no-sync pytest -q -n 0 tests/test_restart_plan_contract.py`
@@ -1142,6 +1428,10 @@ Audit backlog and the AC that covers each finding:
 | A failure only the mobile app shows goes undetected | Observer hook, unobserved surfaces named in every report, D-11 |
 | The relaunch resumes another conversation | Durable exact-UUID pin with no fallback and compatible-child preparation (D-10) |
 | Remote Control does not start on relaunch | Refuse unless `remoteControlAtStartup` is true (AC-2.14) |
+| A metric trigger recycles a healthy session or a whole host at once (all 15 fw-lnx panes are the same age) | Age needs idle CPU, hysteresis, per-host stagger and rate limits, the pressure gate, and observe-first (T-07) |
+| A recycle relaunches into a host already under memory pressure | Pressure gate checked at proposal and again before the signal (AC-7.12) |
+| A health recycle does not help and repeats | `no-benefit` suppression (AC-7.14) |
+| A session or banner claims a safe boundary it does not have | Only the outside recheck decides (D-12 recommendation) |
 
 <!-- /doc:region name="task_breakdown" -->
 
@@ -1161,5 +1451,7 @@ Audit backlog and the AC that covers each finding:
 |------|----------|-------|
 | 2026-10-18 | D-11: option (a) for implementation and rollout | Ruled by the host's chief-of-staff session (an AI decider, not the operator): restart by hand now, and a cross-host observer follow-up is filed. The completion gate in D-11 still stands. Full reachability is not claimed, and plan sign-off and epic closure wait for evidence or for the operator's own approval of the re-scope. |
 | 2026-10-18 | D-3: install-generated allowlist of exact verified MCP server runtime shapes | Ruled by the host's chief-of-staff session (an AI decider, not the operator) after a live check refused every other session. A birth-time-only rule was rejected because it cannot show server identity. The transcript reader must stream the whole history instead of refusing over 8 MiB. D-11's completion gate still stands, and no live proof or rollout runs until every gate passes. |
+| 2026-12-05 | D-12: option (a), the supervisor's outside recheck is the only authority on a safe boundary | Ruled by the fw-lnx chief-of-staff session (an AI decider, not the operator) at 01:08Z. The pane banner and a session's own exit request only trigger the recheck. Anything that acts waits for it. |
+| 2026-12-05 | Open Question 2: the `auto` default is fixed in the doc, not the code | Ruled by the same session. `auto = false` stays the safe default; health sampling has its own `mode` switch, default `observe`. No recycle fires until the fw-lnx chief, the ec2 merge coordinator and the owning session agree a named canary from observe output, never a chief, the lander or a session holding a P0. |
 
 <!-- /doc:region name="approval_log" -->
