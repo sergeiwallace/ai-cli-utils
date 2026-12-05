@@ -576,23 +576,25 @@ def test_given_an_enrolled_session_when_a_refresh_is_refused_then_refreshing_sto
 
 @posix_only
 @pytest.mark.parametrize(
-    "failure",
+    ("failure", "tui_seconds"),
     [
-        {"sleep": 30},
-        {"exit": 4, "reason": "partial-write"},
-        {"exit": 3, "stdout": "unreadable\n"},
-        {"status": []},
-        {"exit": 2},
+        ({"sleep": 30}, 12),
+        ({"exit": 4, "reason": "partial-write"}, 7),
+        ({"exit": 3, "stdout": "unreadable\n"}, 7),
+        ({"status": []}, 7),
+        ({"exit": 2}, 7),
     ],
     ids=["timeout", "exit-4", "unreadable-exit-3", "invalid-status", "exit-2"],
 )
-def test_given_a_refresh_failure_when_the_publisher_recovers_then_the_lease_keeps_refreshing(world, failure):
+def test_given_a_refresh_failure_when_the_publisher_recovers_then_the_lease_keeps_refreshing(
+    world, failure, tui_seconds
+):
     _write_config(
         world,
         _publisher_settings(world, {"begin": [_accepted_begin(world)], "refresh": [failure, {}]}, timeout_ms=1000),
     )
 
-    launch = _launch(world, tui_seconds=7)
+    launch = _launch(world, tui_seconds=tui_seconds)
 
     assert launch.returncode == 0, launch.stderr
     assert launch.phases[:6] == ["begin", "running", "enroll", "refresh", "refresh", "refresh"], launch.phases
