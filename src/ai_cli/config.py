@@ -577,6 +577,7 @@ HEALTH_DEFAULTS = {
     "rss_gib": 3.0,
     "swap_gib": 0.5,
     "connect_latency_ms": 2000,
+    "pressure_skip_avg10": 10.0,
 }
 
 

@@ -253,6 +253,7 @@ def test_given_ac_7_5_an_invalid_health_table_when_settings_resolve_then_the_mod
 def home(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "get_xdg_state_home", lambda: tmp_path)
     monkeypatch.setattr(restart.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(restart.session_health, "host_pressure", lambda: {"memory_some_avg10": 0.0, "swap_pages": 0})
     return tmp_path
 
 
@@ -392,6 +393,43 @@ def test_given_the_host_under_pressure_when_evaluated_then_pressure_and_freshnes
     assert entry["host"]["memory_some_avg10"] == 12.5
     assert entry["host"]["swap_pages"] == 7
     assert entry["host"]["read_at"] == entry["at"]
+
+
+@pytest.mark.parametrize(
+    ("pressure", "bound", "runs"),
+    [(12.5, 10.0, False), (10.0, 10.0, False), (9.9, 10.0, True), (None, 10.0, True), (50.0, 0, True)],
+)
+def test_given_host_memory_pressure_when_a_candidate_is_evaluated_then_the_full_check_runs_only_below_the_bound(
+    home, monkeypatch, pressure, bound, runs
+):
+    calls = []
+    monkeypatch.setattr(
+        restart.session_health, "host_pressure", lambda: {"memory_some_avg10": pressure, "swap_pages": 0}
+    )
+    monkeypatch.setattr(restart, "_check", lambda *args: calls.append(args) or {"gates": {"context": "PASS"}})
+    monkeypatch.setattr(restart.psutil, "Process", FakeAgent)
+    monkeypatch.setattr(
+        restart.session_health, "sample_tree", lambda pids, root: session_health.TreeSample(1024 * 1024, 0, 0)
+    )
+
+    entry = restart.observe_health(
+        "session-1",
+        {"pid": os.getpid(), "messagingSocketPath": None},
+        config.read_restart_config({}),
+        settings(pressure_skip_avg10=bound, **CANDIDATE),
+        {},
+    )
+
+    assert (len(calls) == 1) is runs
+    assert entry["evaluated"] is runs
+    assert ("host-pressure" in entry["refusals"]) is not runs
+    assert entry["triggers"]["rss"] is True
+    assert entry["host"]["memory_some_avg10"] == pressure
+
+
+def test_given_ac_7_5_a_negative_pressure_bound_when_read_then_it_is_refused():
+    with pytest.raises(ValueError, match="pressure_skip_avg10"):
+        config.read_health_config({"restart_session": {"health": {"pressure_skip_avg10": -1}}})
 
 
 def test_given_no_proc_filesystem_when_sampled_then_the_tree_is_unknown_never_healthy(tmp_path):
