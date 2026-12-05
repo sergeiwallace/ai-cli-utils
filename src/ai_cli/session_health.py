@@ -108,8 +108,17 @@ def connect_latency_ms(path: str | None, timeout: float = 5.0) -> float | None:
         return None
 
 
+LINUX_USER_HZ = 100
+
+
 def clock_ticks_per_second() -> int:
-    return os.sysconf("SC_CLK_TCK")
+    sysconf = getattr(os, "sysconf", None)
+    if sysconf is None:
+        return LINUX_USER_HZ
+    try:
+        return int(sysconf("SC_CLK_TCK"))
+    except (ValueError, OSError):
+        return LINUX_USER_HZ
 
 
 def _advance_streak(state: dict, name: str, value: float | None, threshold: float, settings: dict) -> bool:
