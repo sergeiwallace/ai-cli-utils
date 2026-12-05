@@ -571,8 +571,9 @@ HEALTH_DEFAULTS = {
     "assert_samples": 3,
     "clear_ratio": 0.8,
     "age_hours": 48,
-    "idle_cpu_pct": 2.0,
     "idle_cpu_window_seconds": 1800,
+    "idle_baseline_samples": 6,
+    "idle_margin_pct": 5.0,
     "rss_gib": 3.0,
     "swap_gib": 0.5,
     "connect_latency_ms": 2000,
@@ -602,7 +603,7 @@ def read_health_config(config: dict) -> dict:
             )
         else:
             valid = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-            if key in ("assert_samples", "sample_window_seconds"):
+            if key in ("assert_samples", "sample_window_seconds", "idle_baseline_samples"):
                 valid = valid and isinstance(value, int) and value > 0
             elif key == "clear_ratio":
                 valid = valid and 0 < value <= 1

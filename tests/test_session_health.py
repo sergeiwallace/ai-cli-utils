@@ -18,7 +18,7 @@ def settings(**overrides):
     return {**config.HEALTH_DEFAULTS, **overrides}
 
 
-def fold(samples, *, health=None, age=None, latency=None, step=60):
+def fold(samples, *, health=None, age=None, latency=None, step=60, transcript=lambda index: 1000):
     """Feed ``(rss_gib, swap_gib, ticks)`` samples ``step`` seconds apart; return every verdict."""
     health = health or settings()
     state: dict = {}
@@ -30,7 +30,14 @@ def fold(samples, *, health=None, age=None, latency=None, step=60):
             else session_health.TreeSample(int(sample[0] * KIB_PER_GIB), int(sample[1] * KIB_PER_GIB), sample[2])
         )
         state, verdict = session_health.advance(
-            state, tree, age_seconds=age, latency_ms=latency, now=index * step, settings=health, ticks_per_second=TICKS
+            state,
+            tree,
+            age_seconds=age,
+            latency_ms=latency,
+            now=index * step,
+            settings=health,
+            ticks_per_second=TICKS,
+            transcript_bytes=transcript(index),
         )
         verdicts.append(verdict)
     return verdicts
@@ -121,33 +128,85 @@ def test_given_ac_7_3_slow_connects_when_folded_then_responsiveness_asserts():
     assert verdicts[-1]["would_recycle"] is True
 
 
-def idle_run(*, age_hours, minutes=31):
-    steady = [(1.0, 0.0, 0)] * (minutes + 1)
-    return fold(steady, age=age_hours * 3600)
+def wasted_run(*, age_hours, minutes=31, settled_pct=12, busy_pct=30, transcript=lambda index: 1000):
+    settled = [(1.0, 0.0, index * settled_pct * 60) for index in range(8)]
+    base = settled[-1][2]
+    wasted = [(1.0, 0.0, base + index * busy_pct * 60) for index in range(1, minutes + 1)]
+    return fold(settled + wasted, age=age_hours * 3600, transcript=transcript)
 
 
-def test_given_ac_7_4_old_and_idle_when_folded_then_age_proposes_a_recycle():
-    verdict = idle_run(age_hours=49)[-1]
+def test_given_ac_7_4_old_and_wasting_cpu_when_folded_then_age_proposes_a_recycle():
+    verdict = wasted_run(age_hours=49)[-1]
 
-    assert verdict["triggers"]["idle"] and verdict["triggers"]["age"]
+    assert verdict["triggers"]["wasted_cpu"] and verdict["triggers"]["age"]
     assert verdict["would_recycle"] is True
 
 
-def test_given_ac_7_4_idle_but_young_when_folded_then_idle_alone_never_proposes():
-    verdict = idle_run(age_hours=1)[-1]
+def test_given_ac_7_4_wasting_but_young_when_folded_then_wasted_cpu_alone_never_proposes():
+    verdict = wasted_run(age_hours=1)[-1]
 
-    assert verdict["triggers"]["idle"] is True
+    assert verdict["triggers"]["wasted_cpu"] is True
     assert verdict["would_recycle"] is False
 
 
-def test_given_ac_7_4_old_but_busy_when_folded_then_age_alone_never_proposes():
-    busy = [(1.0, 0.0, index * 60 * TICKS) for index in range(32)]
+def test_given_a_session_settled_at_a_high_level_when_folded_then_it_is_never_wasting():
+    steady = [(1.0, 0.0, index * 14 * 60) for index in range(60)]
 
-    verdict = fold(busy, age=49 * 3600)[-1]
+    verdict = fold(steady, age=49 * 3600)[-1]
 
-    assert verdict["triggers"]["age"] is True
-    assert verdict["triggers"]["idle"] is False
+    assert verdict["triggers"]["wasted_cpu"] is False
+    assert verdict["metrics"]["cpu_baseline_pct"] == 14.0
     assert verdict["would_recycle"] is False
+
+
+def test_given_a_growing_transcript_when_folded_then_busy_cpu_is_not_waste():
+    verdict = wasted_run(age_hours=49, transcript=lambda index: 1000 + index)[-1]
+
+    assert verdict["triggers"]["wasted_cpu"] is False
+    assert verdict["would_recycle"] is False
+
+
+def test_given_a_margin_not_exceeded_when_folded_then_cpu_is_not_waste():
+    verdict = wasted_run(age_hours=49, settled_pct=12, busy_pct=16)[-1]
+
+    assert verdict["triggers"]["wasted_cpu"] is False
+
+
+def test_given_no_full_baseline_when_folded_then_the_session_is_unknown_never_idle():
+    verdicts = fold([(1.0, 0.0, index * 90 * 60) for index in range(5)], age=49 * 3600)
+
+    assert verdicts[-1]["metrics"]["cpu_baseline_pct"] is None
+    assert "cpu_baseline" in verdicts[-1]["metrics"]["unknown"]
+    assert not any(verdict["triggers"]["wasted_cpu"] for verdict in verdicts)
+
+
+def test_given_an_unknown_transcript_size_when_folded_then_no_waste_is_asserted():
+    verdict = wasted_run(age_hours=49, transcript=lambda index: None)[-1]
+
+    assert verdict["triggers"]["wasted_cpu"] is False
+    assert "transcript" in verdict["metrics"]["unknown"]
+
+
+def test_given_a_sustained_excursion_when_folded_then_the_baseline_does_not_drift_up_to_meet_it():
+    verdicts = wasted_run(age_hours=49, minutes=40)
+
+    assert verdicts[-1]["metrics"]["cpu_baseline_pct"] == 12.0
+    assert verdicts[-1]["triggers"]["wasted_cpu"] is True
+
+
+def test_given_the_baseline_size_and_margin_in_config_when_folded_then_they_apply():
+    wide = settings(idle_margin_pct=25.0)
+    short = settings(idle_baseline_samples=2)
+
+    assert config.read_health_config({"restart_session": {"health": {"idle_baseline_samples": 3}}})
+    with pytest.raises(ValueError, match="idle_baseline_samples"):
+        config.read_health_config({"restart_session": {"health": {"idle_baseline_samples": 0}}})
+    with pytest.raises(ValueError, match="idle_margin_pct"):
+        config.read_health_config({"restart_session": {"health": {"idle_margin_pct": -1}}})
+    settled = [(1.0, 0.0, index * 12 * 60) for index in range(4)]
+    busy = [(1.0, 0.0, settled[-1][2] + index * 30 * 60) for index in range(1, 40)]
+    assert fold(settled + busy, health=wide)[-1]["triggers"]["wasted_cpu"] is False
+    assert fold(settled + busy, health=short)[-1]["triggers"]["wasted_cpu"] is True
 
 
 def test_given_ac_7_4_ticks_that_fall_when_folded_then_the_window_restarts_and_is_never_negative():
@@ -235,25 +294,167 @@ def test_given_ac_7_6_an_observed_session_when_evaluated_then_nothing_is_signall
     assert "health-observe" in entry["refusals"]
 
 
+CANDIDATE = {"rss_gib": 0.0001, "assert_samples": 1}
+
+
 def test_given_ac_7_6_a_refusing_gate_when_evaluated_then_its_reason_is_logged(home, monkeypatch):
-    entry = evaluate(home, monkeypatch, gates={"background-descendants": "background-work", "context": "PASS"})
+    entry = evaluate(
+        home,
+        monkeypatch,
+        health=CANDIDATE,
+        gates={"background-descendants": "background-work", "context": "PASS"},
+    )
 
     assert "background-work" in entry["refusals"]
     assert "PASS" not in entry["refusals"]
+    assert entry["evaluated"] is True
 
 
 def test_given_ac_7_6_an_unavailable_check_when_evaluated_then_check_unavailable_is_logged(home, monkeypatch):
     monkeypatch.setattr(restart.psutil, "Process", FakeAgent)
+    monkeypatch.setattr(
+        restart.session_health, "sample_tree", lambda pids, root: session_health.TreeSample(1024 * 1024, 0, 0)
+    )
 
     def broken(record, settings, commands):
         raise restart.Refusal("target")
 
     monkeypatch.setattr(restart, "_check", broken)
     entry = restart.observe_health(
-        "session-1", {"pid": os.getpid()}, config.read_restart_config({}), settings(), commands={}
+        "session-1", {"pid": os.getpid()}, config.read_restart_config({}), settings(**CANDIDATE), commands={}
     )
 
     assert "check-unavailable" in entry["refusals"]
+
+
+def test_given_a_session_with_no_candidate_when_evaluated_then_the_full_check_never_runs(home, monkeypatch):
+    monkeypatch.setattr(restart, "_sample_turn", lambda session, settings: False)
+    monkeypatch.setattr(restart, "_check", lambda *args: (_ for _ in ()).throw(AssertionError("full check")))
+    monkeypatch.setattr(restart.psutil, "Process", FakeAgent)
+    monkeypatch.setattr(
+        restart.session_health, "sample_tree", lambda pids, root: session_health.TreeSample(1024 * 1024, 0, 0)
+    )
+
+    entry = restart.observe_health(
+        "session-1", {"pid": os.getpid(), "messagingSocketPath": None}, config.read_restart_config({}), settings(), {}
+    )
+
+    assert entry["evaluated"] is False
+    assert "not-evaluated" in entry["refusals"]
+    assert entry["would_recycle"] is False
+
+
+def test_given_a_candidate_when_evaluated_then_the_full_check_runs_once(home, monkeypatch):
+    calls = []
+    monkeypatch.setattr(restart, "_check", lambda *args: calls.append(args) or {"gates": {"context": "PASS"}})
+    monkeypatch.setattr(restart.psutil, "Process", FakeAgent)
+    monkeypatch.setattr(
+        restart.session_health, "sample_tree", lambda pids, root: session_health.TreeSample(1024 * 1024, 0, 0)
+    )
+
+    entry = restart.observe_health(
+        "session-1",
+        {"pid": os.getpid(), "messagingSocketPath": None},
+        config.read_restart_config({}),
+        settings(**CANDIDATE),
+        {},
+    )
+
+    assert len(calls) == 1
+    assert entry["evaluated"] is True
+    assert "not-evaluated" not in entry["refusals"]
+
+
+def test_given_a_never_session_that_is_a_candidate_when_evaluated_then_the_full_check_never_runs(home, monkeypatch):
+    monkeypatch.setattr(restart, "_check", lambda *args: (_ for _ in ()).throw(AssertionError("full check")))
+    monkeypatch.setattr(restart.psutil, "Process", FakeAgent)
+    monkeypatch.setattr(
+        restart.session_health, "sample_tree", lambda pids, root: session_health.TreeSample(1024 * 1024, 0, 0)
+    )
+
+    entry = restart.observe_health(
+        "session-1",
+        {"pid": os.getpid(), "messagingSocketPath": None},
+        config.read_restart_config({}),
+        settings(never_sessions=["session-1"], **CANDIDATE),
+        {},
+    )
+
+    assert entry["evaluated"] is False
+    assert "never-session" in entry["refusals"]
+
+
+def test_given_the_host_under_pressure_when_evaluated_then_pressure_and_freshness_are_logged(home, monkeypatch):
+    monkeypatch.setattr(restart.session_health, "host_pressure", lambda: {"memory_some_avg10": 12.5, "swap_pages": 7})
+
+    entry = evaluate(home, monkeypatch)
+
+    assert entry["host"]["memory_some_avg10"] == 12.5
+    assert entry["host"]["swap_pages"] == 7
+    assert entry["host"]["read_at"] == entry["at"]
+
+
+def test_given_no_proc_filesystem_when_sampled_then_the_tree_is_unknown_never_healthy(tmp_path):
+    assert session_health.sample_tree([os.getpid()], os.getpid(), proc=tmp_path / "absent") is None
+    assert session_health.host_pressure(proc=tmp_path / "absent") == {"memory_some_avg10": None, "swap_pages": None}
+
+
+def test_given_a_missing_sample_mid_run_when_folded_then_the_waste_streak_restarts():
+    settled = [(1.0, 0.0, index * 12 * 60) for index in range(8)]
+    busy = [(1.0, 0.0, settled[-1][2] + index * 30 * 60) for index in range(1, 27)]
+    gap = [None]
+    after = [(1.0, 0.0, 0)] + [(1.0, 0.0, index * 30 * 60) for index in range(1, 8)]
+
+    verdict = fold(settled + busy + gap + after, age=49 * 3600)[-1]
+
+    assert verdict["triggers"]["wasted_cpu"] is False
+    assert verdict["would_recycle"] is False
+
+
+def test_given_an_unbroken_run_when_folded_then_the_streak_still_asserts():
+    assert wasted_run(age_hours=49, minutes=40)[-1]["triggers"]["wasted_cpu"] is True
+
+
+def advance_in(state, generation, *, rss_gib=1.0):
+    return session_health.advance(
+        state,
+        session_health.TreeSample(int(rss_gib * KIB_PER_GIB), 0, 0),
+        age_seconds=1,
+        latency_ms=None,
+        now=0,
+        settings=settings(rss_gib=0.5, assert_samples=1),
+        ticks_per_second=TICKS,
+        generation=generation,
+    )
+
+
+def test_given_a_replacement_generation_when_folded_then_it_inherits_no_streak_or_idle_time():
+    state, first = advance_in({}, [100, 5.0])
+    state["idle_since"] = -4000
+    state["baseline"] = [12.0]
+
+    state, second = advance_in(state, [200, 9.0], rss_gib=0.1)
+
+    assert first["triggers"]["rss"] is True
+    assert second["triggers"]["rss"] is False
+    assert "idle_since" not in state
+    assert state["generation"] == [200, 9.0]
+
+
+def test_given_the_same_generation_when_folded_then_the_streak_carries_over():
+    state, _ = advance_in({}, [100, 5.0])
+
+    state, second = advance_in(state, [100, 5.0])
+
+    assert second["triggers"]["rss"] is True
+
+
+def test_given_an_unknown_generation_when_folded_then_no_old_state_is_inherited():
+    state, _ = advance_in({}, [100, 5.0])
+
+    state, second = advance_in(state, None, rss_gib=0.1)
+
+    assert second["triggers"]["rss"] is False
 
 
 def test_given_ac_7_7_a_never_session_when_evaluated_then_it_is_never_proposed(home, monkeypatch):
@@ -287,7 +488,18 @@ def test_given_ac_7_9_planted_secrets_when_evaluated_then_no_log_line_carries_th
 
     assert len(lines) == 2
     assert "ENV_MARKER_9f3a" not in log
-    assert set(lines[0]) == {"session", "at", "mode", "metrics", "triggers", "would_recycle", "refusals"}
+    assert set(lines[0]) == {
+        "session",
+        "at",
+        "mode",
+        "metrics",
+        "triggers",
+        "would_recycle",
+        "refusals",
+        "evaluated",
+        "sample",
+        "host",
+    }
     assert (home / "restart-session" / "session-1.health.json").exists()
 
 
@@ -339,3 +551,72 @@ def test_given_a_platform_without_sysconf_when_ticks_are_read_then_the_linux_def
     monkeypatch.delattr(session_health.os, "sysconf", raising=False)
 
     assert session_health.clock_ticks_per_second() == session_health.LINUX_USER_HZ
+
+
+def test_given_the_sample_slot_when_a_non_candidate_is_evaluated_then_it_is_marked_and_never_acted_on(
+    home, monkeypatch
+):
+    monkeypatch.setattr(restart, "_sample_turn", lambda session, settings: True)
+
+    entry = evaluate(home, monkeypatch, gates={"context": "PASS", "background-descendants": "background-work"})
+
+    assert entry["sample"] is True
+    assert entry["evaluated"] is True
+    assert entry["would_recycle"] is False
+    assert "background-work" in entry["refusals"]
+
+
+def test_given_a_candidate_when_evaluated_then_it_is_not_marked_as_a_sample(home, monkeypatch):
+    monkeypatch.setattr(restart, "_sample_turn", lambda session, settings: True)
+
+    entry = evaluate(home, monkeypatch, health=CANDIDATE)
+
+    assert entry["sample"] is False
+    assert entry["evaluated"] is True
+
+
+def test_given_a_never_session_in_the_sample_slot_when_evaluated_then_the_full_check_never_runs(home, monkeypatch):
+    monkeypatch.setattr(restart, "_sample_turn", lambda session, settings: True)
+    monkeypatch.setattr(restart, "_check", lambda *args: (_ for _ in ()).throw(AssertionError("full check")))
+    monkeypatch.setattr(restart.psutil, "Process", FakeAgent)
+    monkeypatch.setattr(
+        restart.session_health, "sample_tree", lambda pids, root: session_health.TreeSample(1024 * 1024, 0, 0)
+    )
+
+    entry = restart.observe_health(
+        "session-1",
+        {"pid": os.getpid(), "messagingSocketPath": None},
+        config.read_restart_config({}),
+        settings(never_sessions=["session-1"]),
+        {},
+    )
+
+    assert entry["sample"] is False
+    assert entry["evaluated"] is False
+
+
+def test_given_several_sessions_when_the_interval_turns_then_exactly_one_holds_the_slot_round_robin(home, monkeypatch):
+    names = ["alpha", "beta", "gamma"]
+    for name in names:
+        (home / "restart-session").mkdir(exist_ok=True)
+        (home / "restart-session" / f"{name}.health.json").write_text("{}", encoding="utf-8")
+    interval = config.read_restart_config({})["auto_interval_seconds"]
+    holders = []
+    for tick in range(6):
+        monkeypatch.setattr(restart.time, "time", lambda tick=tick: tick * interval + 1.0)
+        turn = [name for name in names if restart._sample_turn(name, {"auto_interval_seconds": interval})]
+        assert len(turn) == 1
+        holders.append(turn[0])
+
+    assert holders == names + names
+
+
+def test_given_a_session_with_no_state_file_yet_when_the_slot_turns_then_it_still_gets_its_turn(home, monkeypatch):
+    interval = 600
+    turns = set()
+    for tick in range(4):
+        monkeypatch.setattr(restart.time, "time", lambda tick=tick: tick * interval + 1.0)
+        if restart._sample_turn("fresh", {"auto_interval_seconds": interval}):
+            turns.add(tick)
+
+    assert turns == {0, 1, 2, 3}

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import socket
+import statistics
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -141,6 +142,15 @@ def _advance_streak(state: dict, name: str, value: float | None, threshold: floa
     return bool(asserted.get(name))
 
 
+def _transcript_grew(state: dict, size: int | None) -> bool | None:
+    """Whether the transcript changed since the last sample; ``None`` when either size is unknown."""
+    previous = state.get("transcript")
+    state["transcript"] = size
+    if size is None or previous is None:
+        return None
+    return size != previous
+
+
 def advance(
     state: dict,
     sample: TreeSample | None,
@@ -150,16 +160,31 @@ def advance(
     now: float,
     settings: dict,
     ticks_per_second: int,
+    generation: list | tuple | None = None,
+    transcript_bytes: int | None = None,
 ) -> tuple[dict, dict]:
     """Fold one sample into ``state``; return ``(state, verdict)`` with metrics, triggers and ``would_recycle``.
 
-    Age proposes only together with sustained idle CPU; idle CPU alone never proposes anything.
+    Wasted CPU is CPU above the session's own settled baseline while its transcript does not grow.
+    The baseline is the median of its last ``idle_baseline_samples`` settled samples, so no absolute
+    floor applies; a sample above baseline plus ``idle_margin_pct`` never enters it. Until a full
+    baseline exists the session is unknown, never idle. Age proposes only together with sustained
+    wasted CPU, which alone never proposes anything.
     A total that falls means a process left the tree without being reaped inside it and its ticks
     are gone: a new window starts rather than a negative rate or a stale baseline.
+    State belongs to one ``generation`` (the agent's pid and start time): a different or unknown
+    generation starts clean, and a missing sample or transcript size ends the run, so neither can
+    bridge a streak.
     """
+    wanted = None if generation is None else list(generation)
+    if state.get("generation") != wanted:
+        state = {"generation": wanted}
     cpu_pct: float | None = None
     previous = state.get("cpu")
-    if sample is not None:
+    if sample is None:
+        state.pop("idle_since", None)
+        state["cpu"] = None
+    else:
         if isinstance(previous, dict):
             elapsed = now - previous.get("at", now)
             moved = sample.ticks - previous.get("ticks", sample.ticks)
@@ -169,14 +194,24 @@ def advance(
                 state["cpu"] = None
         if cpu_pct is not None or not isinstance(state.get("cpu"), dict):
             state["cpu"] = {"ticks": sample.ticks, "at": now}
-    if cpu_pct is None:
-        pass
-    elif cpu_pct <= settings["idle_cpu_pct"]:
+    grew = _transcript_grew(state, transcript_bytes)
+    baseline = state.setdefault("baseline", [])
+    window = settings["idle_baseline_samples"]
+    median = statistics.median(baseline[-window:]) if len(baseline) >= window else None
+    if cpu_pct is None or grew is not False:
+        state.pop("idle_since", None)
+    elif median is None:
+        state.pop("idle_since", None)
+        baseline.append(round(cpu_pct, 2))
+        del baseline[:-window]
+    elif cpu_pct > median + settings["idle_margin_pct"]:
         state.setdefault("idle_since", now)
     else:
         state.pop("idle_since", None)
+        baseline.append(round(cpu_pct, 2))
+        del baseline[:-window]
     idle_for = now - state["idle_since"] if "idle_since" in state else 0.0
-    idle = settings["idle_cpu_window_seconds"] > 0 and idle_for >= settings["idle_cpu_window_seconds"]
+    wasted = settings["idle_cpu_window_seconds"] > 0 and idle_for >= settings["idle_cpu_window_seconds"]
     rss_gib = sample.rss_kib / KIB_PER_GIB if sample else None
     swap_gib = sample.swap_kib / KIB_PER_GIB if sample else None
     triggers = {
@@ -185,19 +220,29 @@ def advance(
         "responsiveness": _advance_streak(
             state, "responsiveness", latency_ms, settings["connect_latency_ms"], settings
         ),
-        "idle": idle,
+        "wasted_cpu": wasted,
         "age": bool(
             age_seconds is not None and settings["age_hours"] > 0 and age_seconds >= settings["age_hours"] * 3600
         ),
     }
-    unknown = sorted(name for name, value in (("tree", sample), ("age", age_seconds)) if value is None)
+    unknown = sorted(
+        name
+        for name, value in (
+            ("tree", sample),
+            ("age", age_seconds),
+            ("transcript", transcript_bytes),
+            ("cpu_baseline", median if sample is not None else 0),
+        )
+        if value is None
+    )
     metrics = {
         "age_hours": None if age_seconds is None else round(age_seconds / 3600, 2),
         "rss_gib": None if rss_gib is None else round(rss_gib, 3),
         "swap_gib": None if swap_gib is None else round(swap_gib, 3),
         "cpu_pct": None if cpu_pct is None else round(cpu_pct, 2),
+        "cpu_baseline_pct": None if median is None else round(median, 2),
         "connect_latency_ms": None if latency_ms is None else round(latency_ms, 1),
         "unknown": unknown,
     }
-    proposed = triggers["rss"] or triggers["swap"] or triggers["responsiveness"] or (triggers["age"] and idle)
+    proposed = triggers["rss"] or triggers["swap"] or triggers["responsiveness"] or (triggers["age"] and wasted)
     return state, {"metrics": metrics, "triggers": triggers, "would_recycle": bool(proposed)}
