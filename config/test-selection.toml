@@ -61,6 +61,18 @@ tests = ["tests/test_pytest_select_plan.py"]
 reason = "loaded only by -p pytest_select_plan, it chooses which test files are collected and changes no test body; its own tests drive it through pytest with real plans (D-12)"
 
 [[full_triggers]]
+name = "memory-guard"
+paths = ["pytest_memory_guard.py"]
+tests = [
+    "tests/test_pytest_memory_guard.py",
+    "tests/test_pytest_select_plan.py",
+    "tests/test_pytest_ci_shard.py",
+    "tests/test_pytest_terminal_group.py",
+    "tests/test_select_tests_run.py",
+]
+reason = "loaded by pyproject addopts, it sets address-space limits and a watchdog for every pytest process but changes no test body; a bounded selection checks it: its own tests cover the limit, watchdog and notice-file cleanup paths, and the other selected files start real pytest sessions through the root addopts, so each lane's selected run loads the guard (D-12)"
+
+[[full_triggers]]
 name = "pytest-plugins"
 paths = ["pytest_*.py"]
 reason = "a root pytest plugin runs for every test"
