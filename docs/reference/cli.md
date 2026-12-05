@@ -181,7 +181,11 @@ Register a session started outside `ai` for managed resume.
 
 Antigravity adoption is explicit and owner-approved. Select `-e agy` with a conversation UUID, an agy PID or a tmux session name, and stop the conversation before applying the plan.
 
+For clients with an unmanaged-session adapter, use `ai adopt-session SELECTOR -e CLIENT -r REPO -m FIRST_NAME -n` from any directory. Remove -n to apply the plan.
+
 For a stopped Claude Code session from any directory, use `ai adopt-session NAME_OR_UUID -e claude -r REPO -m FIRST_NAME -n`. Remove -n to apply, then run `ai c FIRST_NAME -r` in the target repo. Use -s to narrow the search to its original workspace.
+
+For Codex CLI, desktop or app-server sessions, quit Codex and use -e cx with the exact thread ID or a unique name. Resume in the target repo with `ai cx FIRST_NAME -r`.
 
 To rename a session already in an `ai` slot, use `ai migrate-session`.
 
@@ -910,7 +914,11 @@ ai migrate-session [OPTIONS] [OLD] [NEW]
 
 Rename a managed session or adopt an unmanaged session into a named slot.
 
+For clients with an unmanaged-session adapter, use `ai migrate-session SELECTOR -e CLIENT -r REPO -t FIRST_NAME -n` from any directory. Remove -n to apply the plan.
+
 For a stopped Claude Code session from any directory, use `ai migrate-session NAME_OR_UUID -e claude -r REPO -t FIRST_NAME -n`. Remove -n to apply, then run `ai c FIRST_NAME -r` in the target repo. Use -C to narrow the search to its original workspace.
+
+For Codex CLI, desktop or app-server sessions, quit Codex and use -e cx with the exact thread ID or a unique name. Resume in the target repo with `ai cx FIRST_NAME -r`.
 
 Afterwards it cleans up the old name in every other repo: a clean, landed `.worktrees/OLD` slot is retired (tips anchored, checkout removed) and an empty `OLD-agents` container removed; anything kept is named with its reason and the command exits 1. On a repo whose OLD slot is such a leftover, it does only that cleanup, even while NEW is live elsewhere.
 
