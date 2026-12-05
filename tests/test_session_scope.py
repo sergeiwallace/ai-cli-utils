@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -23,7 +24,7 @@ from ai_cli.session_script import get_engine_script
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="systemd scopes are Linux-only")
 
-_TOOLS = ("sh", "date", "cat", "rm", "tty", "mkdir")
+_TOOLS = ("sh", "date", "cat", "rm", "tty", "mkdir", "sleep")
 
 
 def _executable(path: Path, body: str) -> None:
@@ -262,17 +263,32 @@ def test_given_macos_when_the_script_is_written_then_it_has_no_scope(monkeypatch
     assert "SESSION SCOPE" not in other
 
 
-def _fake_systemctl(bin_dir: Path, log: Path, tasks: str) -> None:
+def _fake_systemctl(bin_dir: Path, log: Path, *readings: str) -> None:
     _executable(
         bin_dir / "systemctl",
         f"#!{sys.executable}\n"
         "import json, sys\n"
         "argv = sys.argv[1:]\n"
-        f"with open({str(log)!r}, 'a', encoding='utf-8') as out:\n"
+        f"log = {str(log)!r}\n"
+        "with open(log, 'a', encoding='utf-8') as out:\n"
         "    out.write(json.dumps(argv) + '\\n')\n"
         "if 'show' in argv:\n"
-        f"    print({tasks!r})\n",
+        "    with open(log, encoding='utf-8') as recorded:\n"
+        "        shown = sum('show' in json.loads(line) for line in recorded)\n"
+        f"    readings = {list(readings)!r}\n"
+        "    print(readings[min(shown, len(readings)) - 1])\n",
     )
+
+
+def _calls(log: Path) -> list[list]:
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+
+
+def _calls_once(log: Path, done, seconds: float = 30) -> list[list]:
+    deadline = time.monotonic() + seconds
+    while not done(_calls(log)) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return _calls(log)
 
 
 def _exit_supervisor(tmp_path: Path, script: str, session: str, path: Path, runtime: Path, shell: str) -> list[list]:
@@ -315,33 +331,50 @@ exit 0
     finally:
         reap(child)
     assert child.returncode == 0, err
-    log = tmp_path / "systemctl.log"
-    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+    return _calls(tmp_path / "systemctl.log")
+
+
+_SLICE = "ai_cli-c\\x2dsession\\x2d1.slice"
+_STOP = ["--user", "stop", "--", _SLICE]
 
 
 def test_given_an_empty_session_slice_when_the_session_script_exits_then_it_stops_that_slice(
     tmp_path, tools, runtime_dir, shell
 ):
-    _fake_systemctl(tools, tmp_path / "systemctl.log", tasks="0")
+    _fake_systemctl(tools, tmp_path / "systemctl.log", "0")
     calls = _exit_supervisor(tmp_path, _script("c-session-1"), "c-session-1", tools, runtime_dir, shell)
 
-    assert ["--user", "stop", "--", "ai_cli-c\\x2dsession\\x2d1.slice"] in calls
+    assert _STOP in calls
+
+
+def test_given_a_session_slice_whose_last_process_is_still_exiting_when_the_session_script_exits_then_it_stops_that_slice_once_empty(
+    tmp_path, tools, runtime_dir, shell
+):
+    log = tmp_path / "systemctl.log"
+    _fake_systemctl(tools, log, "1", "1", "0")
+    _exit_supervisor(tmp_path, _script("c-session-1"), "c-session-1", tools, runtime_dir, shell)
+    calls = _calls_once(log, lambda calls: _STOP in calls)
+
+    assert _STOP in calls, calls
+    assert sum("show" in call for call in calls) == 3, calls
 
 
 def test_given_a_session_slice_with_processes_when_the_session_script_exits_then_it_leaves_that_slice_running(
     tmp_path, tools, runtime_dir, shell
 ):
-    _fake_systemctl(tools, tmp_path / "systemctl.log", tasks="2")
-    calls = _exit_supervisor(tmp_path, _script("c-session-1"), "c-session-1", tools, runtime_dir, shell)
+    log = tmp_path / "systemctl.log"
+    _fake_systemctl(tools, log, "2", "2", "[not set]")
+    _exit_supervisor(tmp_path, _script("c-session-1"), "c-session-1", tools, runtime_dir, shell)
+    calls = _calls_once(log, lambda calls: sum("show" in call for call in calls) >= 3)
 
-    assert any("show" in call and "ai_cli-c\\x2dsession\\x2d1.slice" in call for call in calls), calls
+    assert sum("show" in call and _SLICE in call for call in calls) == 3, calls
     assert not any("stop" in call for call in calls), calls
 
 
 def test_given_no_reachable_user_manager_when_the_session_script_exits_then_it_never_calls_systemctl(
     tmp_path, tools, runtime_dir, shell
 ):
-    _fake_systemctl(tools, tmp_path / "systemctl.log", tasks="0")
+    _fake_systemctl(tools, tmp_path / "systemctl.log", "0")
     (runtime_dir / "systemd" / "private").unlink()
     calls = _exit_supervisor(tmp_path, _script("c-session-1"), "c-session-1", tools, runtime_dir, shell)
 

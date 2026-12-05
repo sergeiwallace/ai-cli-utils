@@ -120,10 +120,11 @@ def _lines(path: Path) -> list[str]:
 
 
 @pytest.fixture
-def tmux_socket():
+def tmux_socket(monkeypatch):
     if not _TMUX_RUNNABLE:
         pytest.skip(_TMUX_SKIP_REASON)
     sock_dir = tempfile.mkdtemp(prefix="ai-cli-reload-")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", sock_dir)
     sock = f"{sock_dir}/tmux.sock"
     with watch_tmux_directory(Path(sock_dir)):
         yield sock
@@ -322,28 +323,82 @@ def _account_systemctl(runtime: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+def _lingering_agent(started: Path) -> str:
+    return (
+        f"#!{sys.executable}\nimport os, signal, sys, time\n"
+        "def _linger(*_):\n"
+        "    time.sleep(2)\n"
+        "    sys.exit(0)\n"
+        "signal.signal(signal.SIGHUP, _linger)\n"
+        "signal.signal(signal.SIGTERM, _linger)\n"
+        f"open({str(started)!r}, 'a').write(f'{{os.getpid()}}\\n')\n"
+        "time.sleep(300)\n"
+    )
+
+
+def _pane_pid(sock: str, session: str) -> int:
+    shown = subprocess.run(
+        ["tmux", "-S", sock, "display-message", "-p", "-t", session, "#{pane_pid}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return int(shown.stdout.strip())
+
+
+def _gone_within(seconds: float, gone) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if gone():
+            return True
+        time.sleep(0.2)
+    return gone()
+
+
+def _process_gone(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    return False
+
+
 @pytest.mark.real_tmux
-def test_given_the_account_user_manager_when_a_session_script_runs_its_agent_then_no_session_slice_is_left_loaded(
-    tmux_socket, tmp_path
+def test_given_the_account_user_manager_and_an_agent_slow_to_exit_when_its_session_is_killed_then_no_session_slice_is_left_loaded(
+    tmux_socket, tmp_path, monkeypatch
 ):
     runtime = _account_runtime_dir()
     if runtime is None:
         pytest.skip("no user systemd manager for this account")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
     session = f"slice-probe-{uuid.uuid4().hex[:8]}"
     unit = session_scope_slice(session)
     assert unit is not None
+    started = tmp_path / "started"
+
+    def listed() -> str:
+        return _account_systemctl(runtime, "list-units", "--all", "--plain", "--no-legend", "--", unit)
+
     try:
-        started = _start_session(tmux_socket, tmp_path, session, rewrite_once_during_startup=False)
-        try:
-            assert _wait_for_agent_start(tmux_socket, session, started), (
-                f"the agent never started; pane: {_pane_history(tmux_socket, session)!r}"
-            )
-        finally:
-            _release(_lines(started))
-            subprocess.run(["tmux", "-S", tmux_socket, "kill-server"], capture_output=True, check=False)
-            _release(_lines(started))
-        listed = _account_systemctl(runtime, "list-units", "--all", "--plain", "--no-legend", "--", unit)
-        assert listed == "", f"the session left {unit} in the user manager"
+        _start_session(
+            tmux_socket,
+            tmp_path,
+            session,
+            rewrite_once_during_startup=False,
+            extra_fakes={"claude": _lingering_agent(started)},
+        )
+        assert _wait_for_agent_start(tmux_socket, session, started), (
+            f"the agent never started; pane: {_pane_history(tmux_socket, session)!r}"
+        )
+        supervisor = _pane_pid(tmux_socket, session)
+        assert listed(), f"the agent did not run in {unit}, so its absence later would prove nothing"
+        subprocess.run(["tmux", "-S", tmux_socket, "kill-session", "-t", session], capture_output=True, check=False)
+        assert _gone_within(60, lambda: _process_gone(supervisor)), "the session's supervisor never exited"
+        assert _gone_within(20, lambda: listed() == ""), f"the session left {unit} in the user manager: {listed()!r}"
     finally:
-        if _account_systemctl(runtime, "list-units", "--all", "--plain", "--no-legend", "--", unit):
+        _release(_lines(started))
+        subprocess.run(["tmux", "-S", tmux_socket, "kill-server"], capture_output=True, check=False)
+        if listed():
             _account_systemctl(runtime, "stop", "--", unit)
