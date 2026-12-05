@@ -9773,7 +9773,10 @@ def cmd_notifications_log(last, since, from_date, to_date, source, failed):
         channels_str = " ".join(f"{ch}✓" if ch in succeeded else f"{ch}✗" for ch in row.get("channels_attempted", []))
         title_val = row["title"]
         title_trunc = title_val[:33] + "..." if len(title_val) > 36 else title_val
-        _out.emit(Tag.NOTIFY, "list", f"{time_str:<22} {row.get('source', ''):<14} {title_trunc:<36} {channels_str}")
+        line = f"{time_str:<22} {row.get('source', ''):<14} {title_trunc:<36} {channels_str}"
+        if row.get("url"):
+            line = f"{line}  {row['url']}"
+        _out.emit(Tag.NOTIFY, "list", line)
     sys.exit(0)
 
 

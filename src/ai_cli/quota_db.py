@@ -132,7 +132,8 @@ def _init_db(conn: sqlite3.Connection) -> None:
             tags                TEXT,
             channels_attempted  TEXT NOT NULL,
             channels_succeeded  TEXT NOT NULL,
-            channels_failed     TEXT NOT NULL
+            channels_failed     TEXT NOT NULL,
+            url                 TEXT
         );
         CREATE INDEX IF NOT EXISTS notification_log_fired_at ON notification_log (fired_at);
         CREATE INDEX IF NOT EXISTS notification_log_source   ON notification_log (source);
@@ -146,20 +147,26 @@ def _init_db(conn: sqlite3.Connection) -> None:
     conn.commit()
     # Migrate columns added after the initial schema (ALTER TABLE ADD COLUMN is a no-op
     # on new DBs; existing DBs gain the column without a full rebuild).
-    _migrate_snapshot_columns(conn)
+    _migrate_added_columns(conn)
 
 
-def _migrate_snapshot_columns(conn: sqlite3.Connection) -> None:
-    """Add columns to quota_snapshots that were introduced after the initial schema."""
-    existing = {row[1] for row in conn.execute("PRAGMA table_info(quota_snapshots)")}
-    new_cols = [
+_ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
+    "quota_snapshots": [
         ("weekly_sonnet_pct", "REAL"),
         ("extra_pct", "REAL"),
         ("weekly_model_name", "TEXT"),  # label for the secondary per-model weekly line
-    ]
-    for col, typedef in new_cols:
-        if col not in existing:
-            conn.execute(f"ALTER TABLE quota_snapshots ADD COLUMN {col} {typedef}")
+    ],
+    "notification_log": [("url", "TEXT")],
+}
+
+
+def _migrate_added_columns(conn: sqlite3.Connection) -> None:
+    """Add columns that were introduced after each table's initial schema."""
+    for table, new_cols in _ADDED_COLUMNS.items():
+        existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        for col, typedef in new_cols:
+            if col not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typedef}")
     conn.commit()
 
 
@@ -470,6 +477,7 @@ def log_notification(
     channels_attempted: list[str],
     channels_succeeded: list[str],
     channels_failed: list[str],
+    url: str | None = None,
 ) -> None:
     """Insert a notification delivery record into notification_log."""
     import json as _json
@@ -479,8 +487,8 @@ def log_notification(
     conn.execute(
         """INSERT INTO notification_log
            (fired_at, source, title, body, priority, tags,
-            channels_attempted, channels_succeeded, channels_failed)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            channels_attempted, channels_succeeded, channels_failed, url)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             now_iso,
             source,
@@ -491,6 +499,7 @@ def log_notification(
             _json.dumps(channels_attempted),
             _json.dumps(channels_succeeded),
             _json.dumps(channels_failed),
+            url,
         ),
     )
     conn.commit()

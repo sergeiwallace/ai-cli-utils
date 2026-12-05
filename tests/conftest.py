@@ -1976,6 +1976,14 @@ class _RefusingWindowsToaster:
         )
 
 
+class _RefusingInteractableWindowsToaster(_RefusingWindowsToaster):
+    """Stands in for ``windows_toasts.InteractableWindowsToaster``, the toaster a configured AUMID selects."""
+
+    def __init__(self, application_text: str, notifier_aumid: str | None = None) -> None:
+        super().__init__(application_text)
+        self.notifier_aumid = notifier_aumid
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _refuse_real_windows_toasts():
     """Shadow ``windows_toasts`` for the whole run so the Windows toast branch cannot fire.
@@ -1992,6 +2000,7 @@ def _refuse_real_windows_toasts():
     stub = types.ModuleType(_DESKTOP_ESCAPE_IMPORT)
     stub.Toast = _RefusingToast  # type: ignore[attr-defined]
     stub.WindowsToaster = _RefusingWindowsToaster  # type: ignore[attr-defined]
+    stub.InteractableWindowsToaster = _RefusingInteractableWindowsToaster  # type: ignore[attr-defined]
     saved = sys.modules.get(_DESKTOP_ESCAPE_IMPORT, _MISSING)
     sys.modules[_DESKTOP_ESCAPE_IMPORT] = stub
     try:
