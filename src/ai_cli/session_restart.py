@@ -662,7 +662,7 @@ def context_pre_step(
     # Capability probes can take time; repeat the idle/background checks after them.
     current = fresh()
     idle_gate(current, transcript_tail(path, _launch_floor(current)), settings)
-    descendants_gate(current["pid"], Path(current["cwd"]))
+    descendants_gate(current["pid"], Path(current["cwd"]), current.get("name"))
     rows = transcript_tail(path, _launch_floor(current))
     idle_gate(_fresh(record_path, record), rows, settings)
     check_lock()
@@ -693,7 +693,7 @@ def context_pre_step(
             # Allow the full idle interval even if compaction used its wait budget.
             deadline += settings["settle_seconds"]
         if rows is not None and compacted:
-            descendants_gate(current["pid"], Path(current["cwd"]))
+            descendants_gate(current["pid"], Path(current["cwd"]), current.get("name"))
             try:
                 idle_gate(current, rows, {**settings, "settle_seconds": 0})
             except Refusal as exc:
@@ -949,14 +949,45 @@ def _mcp_npx_descendants(children: list[psutil.Process], entries: list[dict], cw
             )
 
 
-def descendants_gate(pid: int, cwd: Path) -> None:
-    """Allow only configured MCP server roots and their own descendants."""
+INBOX_WATCH_WRAPPER = re.compile(
+    r"eval '[^';&|$`()<>\s]*/inbox watch --session (?P<identity>[^\s';&|$`()<>]+)' < /dev/null( && pwd -P >\| \S+)?$"
+)
+
+
+def _own_watch_identity(agent: psutil.Process, session: str | None) -> str | None:
+    if not session:
+        return None
+    try:
+        host = agent.environ().get("AI_HOST")
+    except (OSError, psutil.Error, SystemError):
+        return None
+    return f"{session}@{host}" if host else None
+
+
+def _inbox_watch_wrapper_identity(argv: list[str]) -> str | None:
+    if len(argv) != 3 or Path(argv[0]).name != "bash" or argv[1] != "-c":
+        return None
+    found = INBOX_WATCH_WRAPPER.search(argv[2])
+    return found["identity"] if found else None
+
+
+def _is_inbox_watch(argv: list[str], identity: str) -> bool:
+    if len(argv) < 5 or not Path(argv[0]).name.startswith("python") or argv[-3:] != ["watch", "--session", identity]:
+        return False
+    options = argv[1:-3]
+    return Path(options[-1]).name == "inbox_cli.py" and options in (["-P", options[-1]], [options[-1]])
+
+
+def descendants_gate(pid: int, cwd: Path, session: str | None = None) -> None:
+    """Allow only configured MCP server roots, their descendants and the session's own inbox watch."""
     try:
         commands = _mcp_commands(cwd)
         entries = _mcp_allowlist()
         agent = psutil.Process(pid)
         children = agent.children(recursive=True)
         started = agent.create_time()
+        wrapper_identity: dict[int, str] = {}
+        claimed: set[int] = set()
         allowed: dict[int, int] = {}
         runtimes: dict[int, list[dict]] = {}
         helpers: dict[int, list[psutil.Process]] = {}
@@ -979,6 +1010,24 @@ def descendants_gate(pid: int, cwd: Path) -> None:
                                 if _mcp_matches(argv, command, args, cwd):
                                     server = True
                                     break
+                if session and not server and parent not in allowed:
+                    own_watch = False
+                    if parent == pid:
+                        found = _inbox_watch_wrapper_identity(child.cmdline())
+                        if found is not None and found == _own_watch_identity(agent, session):
+                            wrapper_identity[child_id] = found
+                            own_watch = True
+                    elif (
+                        parent in wrapper_identity
+                        and parent not in claimed
+                        and _is_inbox_watch(child.cmdline(), wrapper_identity[parent])
+                    ):
+                        claimed.add(parent)
+                        own_watch = True
+                    if own_watch:
+                        del pending[child_id]
+                        progress = True
+                        continue
                 if parent in allowed or server:
                     root = allowed.get(parent, child_id)
                     allowed[child_id] = root
@@ -1529,7 +1578,7 @@ def assess(
     activation_gate(cwd)
     rows = record_tail(record)
     idle_gate(record, rows, settings)
-    descendants_gate(record["pid"], cwd)
+    descendants_gate(record["pid"], cwd, record.get("name"))
     if not context_gate(rows, settings):
         detail = (
             context_pre_step(record, settings, commands, record_path, managed, check_lock)
@@ -2379,7 +2428,7 @@ def _check(record: dict, settings: dict, commands: dict) -> dict:
         ("boot-recipe", lambda: boot_recipe_gate(record)),
         ("rc-activation", lambda: activation_gate(cwd)),
         ("idle-background-transcript", lambda: idle_gate(record, transcript_rows(), settings)),
-        ("background-descendants", lambda: descendants_gate(record["pid"], cwd)),
+        ("background-descendants", lambda: descendants_gate(record["pid"], cwd, record.get("name"))),
     ):
         try:
             check()
