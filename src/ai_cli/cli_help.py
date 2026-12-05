@@ -92,7 +92,43 @@ class OneHelpContext(click.Context):
         return root.command.get_help(root)
 
 
-class HelpGroup(click.Group):
+def _interactive() -> bool:
+    """Whether a person reads the help: both stdin and stdout are a terminal."""
+    return sys.stdin.isatty() and click.get_text_stream("stdout").isatty()
+
+
+def _show_help(ctx: click.Context, _param: click.Parameter, value: bool) -> None:
+    """Click's help callback, through Click's pager on a terminal.
+
+    The help is the whole reference, far longer than a terminal, so printed straight it
+    scrolls off the screen. ``click.echo_via_pager`` honours ``$PAGER`` and falls back to
+    ``less`` or ``more`` on every platform; piped or redirected, the text prints unchanged.
+    """
+    if not value or ctx.resilient_parsing:
+        return
+    text = ctx.get_help()
+    if _interactive():
+        click.echo_via_pager(text + "\n", color=ctx.color)
+    else:
+        click.echo(text, color=ctx.color)
+    ctx.exit()
+
+
+class PagedHelp:
+    """A command whose ``-h``/``--help`` goes through :func:`_show_help`."""
+
+    def get_help_option(self, ctx: click.Context) -> click.Option | None:
+        option = super().get_help_option(ctx)  # type: ignore[misc]
+        if option is not None:
+            option.callback = _show_help
+        return option
+
+
+class PagedHelpCommand(PagedHelp, click.Command):
+    """A plain command in the ``ai`` tree; :meth:`HelpGroup.add_command` gives every plain command this class."""
+
+
+class HelpGroup(PagedHelp, click.Group):
     """A group whose command list prints each command's complete description.
 
     Click's default list prints the first sentence cut to fit one line. Every group
@@ -105,6 +141,8 @@ class HelpGroup(click.Group):
 
     def add_command(self, cmd: click.Command, name: str | None = None) -> None:
         cmd.context_class = OneHelpContext
+        if type(cmd) is click.Command:
+            cmd.__class__ = PagedHelpCommand
         super().add_command(cmd, name)
 
     def format_commands(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
@@ -120,6 +158,7 @@ class HelpGroup(click.Group):
 
 
 HelpGroup.group_class = HelpGroup
+HelpGroup.command_class = PagedHelpCommand
 
 
 def guide_url() -> str:
