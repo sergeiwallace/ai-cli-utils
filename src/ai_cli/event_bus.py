@@ -187,13 +187,18 @@ class LocalBus(EventBus):
         for, so many processes opening a new database at once retry it until the busy timeout.
         """
         deadline = time.monotonic() + self.busy_timeout
-        while conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+        while True:
             try:
-                conn.execute("PRAGMA journal_mode=WAL")
+                mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0].lower()
             except sqlite3.OperationalError:
                 if time.monotonic() >= deadline:
                     raise
-                time.sleep(0.02)
+            else:
+                if mode == "wal":
+                    break
+                if time.monotonic() >= deadline:
+                    raise sqlite3.OperationalError(f"the event bus database stayed in {mode} journal mode, not WAL")
+            time.sleep(0.02)
         with self._write(conn):
             for statement in _SCHEMA:
                 conn.execute(statement)
@@ -220,7 +225,7 @@ class LocalBus(EventBus):
             new_id = conn.execute(
                 "INSERT INTO events (subject, payload, ts) VALUES (?, ?, ?)", (subject, text, ts)
             ).lastrowid
-            conn.execute("DELETE FROM events WHERE id <= ?", (new_id - self.max_events,))
+            conn.execute("DELETE FROM events WHERE id <= ?", ((new_id or 0) - self.max_events,))
             key = str(self.path)
             now = time.monotonic()
             if now - _age_pruned.get(key, -math.inf) >= _AGE_PRUNE_INTERVAL:
