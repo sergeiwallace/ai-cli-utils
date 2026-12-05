@@ -135,6 +135,80 @@ def test_given_act_mode_when_observed_then_the_refusal_is_health_act_not_health_
     assert "health-observe" not in entry["refusals"]
 
 
+@pytest.fixture
+def observed_tree(monkeypatch):
+    class Agent:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def create_time(self):
+            return 0.0
+
+        def parent(self):
+            return None
+
+        def children(self, recursive=False):
+            return []
+
+    monkeypatch.setattr(restart.psutil, "Process", Agent)
+    monkeypatch.setattr(session_health, "sample_tree", lambda pids, root: session_health.TreeSample(1024 * 1024, 0, 0))
+    monkeypatch.setattr(restart, "_check", lambda record, settings, commands: {"gates": {"context": "PASS"}})
+
+
+def observe(health):
+    merged = {**config.HEALTH_DEFAULTS, "mode": "act", "assert_samples": 1, **health}
+    return restart.observe_health(SESSION, {"pid": os.getpid()}, config.read_restart_config({}), merged, commands={})
+
+
+def test_given_rss_asserted_and_cpu_baseline_unknown_when_observed_then_only_the_act_gate_stands_in_the_way(
+    home, monkeypatch, observed_tree
+):
+    entry = observe({"rss_gib": 0.0001})
+
+    assert entry["triggers"]["rss"] is True
+    assert entry["metrics"]["cpu_baseline_pct"] is None
+    assert "cpu_baseline" in entry["metrics"]["unknown"]
+    assert entry["refusals"] == ["health-act"]
+    assert restart._health_candidate(entry)
+    logged = [json.loads(line) for line in (home / "restart-session" / "health.log").read_text().splitlines()]
+    assert "cpu_baseline" in logged[-1]["metrics"]["unknown"]
+
+
+def test_given_wasted_cpu_the_only_asserted_trigger_and_cpu_baseline_unknown_when_observed_then_it_is_refused(
+    home, monkeypatch, observed_tree
+):
+    verdict = {
+        "metrics": {"unknown": ["cpu_baseline"]},
+        "triggers": {"rss": False, "swap": False, "responsiveness": False, "wasted_cpu": True, "age": False},
+        "would_recycle": False,
+    }
+    monkeypatch.setattr(session_health, "advance", lambda state, sample, **kwargs: (state, verdict))
+    monkeypatch.setattr(restart, "_sample_turn", lambda session, settings: True)
+
+    entry = observe({})
+
+    assert "metric-unknown" in entry["refusals"]
+    assert not restart._health_candidate(entry)
+
+
+def test_given_age_asserted_without_wasted_cpu_when_rss_is_asserted_then_an_unknown_baseline_does_not_veto():
+    result = {
+        "metrics": {"unknown": ["cpu_baseline"]},
+        "triggers": {"rss": True, "swap": False, "responsiveness": False, "wasted_cpu": False, "age": True},
+    }
+
+    assert not session_health.unknown_metric_vetoes(result)
+
+
+def test_given_a_missing_process_tree_when_rss_is_asserted_then_the_tree_metric_still_vetoes():
+    result = {
+        "metrics": {"unknown": ["tree", "cpu_baseline"]},
+        "triggers": {"rss": True, "swap": False, "responsiveness": False, "wasted_cpu": False, "age": False},
+    }
+
+    assert session_health.unknown_metric_vetoes(result)
+
+
 def test_given_a_gated_candidate_when_evaluated_then_the_guarded_restart_runs_once_detached_and_automatic(
     home, monkeypatch
 ):

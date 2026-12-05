@@ -2032,7 +2032,7 @@ def observe_health(session: str, record: dict, settings: dict, health: dict, com
     else:
         refusals = {"host-pressure"} if wanted else {"not-evaluated"}
     refusals.add("health-act" if health["mode"] == "act" else "health-observe")
-    if result["metrics"]["unknown"]:
+    if session_health.unknown_metric_vetoes(result):
         refusals.add("metric-unknown")
     entry = {
         "session": session,
