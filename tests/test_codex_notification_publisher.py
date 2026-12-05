@@ -170,7 +170,7 @@ if "app-server" in args:
         note(engine=os.getpid(), argv=args, ppid=os.getppid(), env=env, attached=attached)
         server.serve_forever()
     sys.exit(0)
-note(tui=args, pid=os.getpid(), env=env, keys=sorted(os.environ), attached=attached)
+note(tui=args, pid=os.getpid(), env=env, keys=sorted(set(os.environ) - {"_"}), attached=attached)
 scenario = os.environ.get("FAKE_THREAD_SCENARIO", "")
 tui_id, second_id, resumed_id = json.loads(os.environ.get("FAKE_THREAD_IDS", "[null, null, null]"))
 if "--remote" in args:
