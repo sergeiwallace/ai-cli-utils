@@ -63,11 +63,16 @@ slower process start) or to its timing:
 
 ## Fix
 
-`tests/conftest.py:pytest_configure` replaces the `make_numbered_dir` that `_pytest.tmpdir` uses for `tmp_path` and
-`tmp_path_factory.mktemp` with `_make_numbered_dir_never_reused`. It takes the next number past both the highest on
-disk and the highest this process has already handed out for that prefix, so a passed test's deleted directory number
-is never reused. A late write then lands in a directory no live test owns, which pytest removes with the base
-directory at the end of the run. The base directory's own `pytest-N` numbering is unchanged.
+The session-scoped autouse fixture `_tmp_path_never_reused` in `tests/conftest.py` replaces the `make_numbered_dir`
+that `_pytest.tmpdir` uses for `tmp_path` and `tmp_path_factory.mktemp` with `_make_numbered_dir_never_reused`. It
+takes the next number past both the highest on disk and the highest this process has already handed out for that
+prefix, so a passed test's deleted directory number is never reused. A late write then lands in a directory no live
+test owns, which pytest removes with the base directory at the end of the run. The base directory's own `pytest-N`
+numbering is unchanged.
+
+The fixture reaches every test, so the `tmp-path-never-reused` row under `[[conftest_guards]]` in
+`config/test-selection.toml` declares it and its helper, with the tests that drive them, and a change to either
+selects those tests instead of failing the plan closed.
 
 ## Regression tests
 
@@ -81,3 +86,4 @@ fails with the CI error, `FileExistsError: ... test_inner_given_a_shared_tmp_0/f
 - `tests/test_tmp_path_isolation.py`: `1 failed` at the base commit, `1 passed, 2 skipped` with the fix.
 - The eight `test_given_no_published_generation_...` cases, run serially, now get `genera0` to `genera7`.
 - `tests/test_migrate_to_name.py -n 4`: five runs in a row passed.
+- The whole suite, `-n 8`: `10186 passed, 209 skipped, 1 xfailed`.
