@@ -22,7 +22,7 @@ def pager(monkeypatch):
     paged: list[str] = []
     state = {"tty": True}
     monkeypatch.setattr(click, "echo_via_pager", lambda text, **_kwargs: paged.append(str(text)))
-    monkeypatch.setattr("ai_cli.cli_help._interactive", lambda: state["tty"])
+    monkeypatch.setattr("ai_cli.output._interactive", lambda: state["tty"])
     return paged, state
 
 

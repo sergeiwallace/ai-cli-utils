@@ -92,25 +92,17 @@ class OneHelpContext(click.Context):
         return root.command.get_help(root)
 
 
-def _interactive() -> bool:
-    """Whether a person reads the help: both stdin and stdout are a terminal."""
-    return sys.stdin.isatty() and click.get_text_stream("stdout").isatty()
-
-
 def _show_help(ctx: click.Context, _param: click.Parameter, value: bool) -> None:
-    """Click's help callback, through Click's pager on a terminal.
+    """Click's help callback, through the pager on a terminal (:func:`ai_cli.output.page`).
 
     The help is the whole reference, far longer than a terminal, so printed straight it
-    scrolls off the screen. ``click.echo_via_pager`` honours ``$PAGER`` and falls back to
-    ``less`` or ``more`` on every platform; piped or redirected, the text prints unchanged.
+    scrolls off the screen; piped or redirected, the text prints unchanged.
     """
     if not value or ctx.resilient_parsing:
         return
-    text = ctx.get_help()
-    if _interactive():
-        click.echo_via_pager(text + "\n", color=ctx.color)
-    else:
-        click.echo(text, color=ctx.color)
+    from . import output
+
+    output.page(output.Untagged.HELP, ctx.get_help())
     ctx.exit()
 
 
