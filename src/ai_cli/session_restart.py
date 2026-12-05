@@ -46,7 +46,6 @@ from .process_probe import ProcessIdentity, StartTimeMatch, normalize_proc_start
 TAIL_LIMIT = 8 * 1024 * 1024
 CHUNK_SIZE = 64 * 1024
 LEDGER_SCHEMA = 1
-LEDGER_RETENTION_SECONDS = 14 * 24 * 60 * 60
 _LEDGER_TASK_STATES = frozenset({(0, 0), (0, 1), (1, 0), (1, 1)})
 POLL_SECONDS = 0.2
 RESTART_PIN_PROTOCOL = "restart-pin-v1"
@@ -361,6 +360,7 @@ def _ledger_save(
     last_line: bytes,
     tasks: sqlite3.Connection,
     tail: deque[tuple[dict, int]],
+    retention_days: int,
 ) -> None:
     target = _ledger_path(path)
     state = {
@@ -387,13 +387,18 @@ def _ledger_save(
             Path(temporary).replace(target)
         finally:
             Path(temporary).unlink(missing_ok=True)
-        cutoff = time.time() - LEDGER_RETENTION_SECONDS
+        cutoff = time.time() - retention_days * 86400
         for stale in target.parent.glob("*.json"):
             if stale != target and stale.stat().st_mtime < cutoff:
                 stale.unlink(missing_ok=True)
 
 
-def transcript_tail(path: Path, *, incremental: bool = False) -> list[dict]:
+def transcript_tail(
+    path: Path,
+    *,
+    incremental: bool = False,
+    retention_days: int = config.HEALTH_DEFAULTS["ledger_retention_days"],
+) -> list[dict]:
     """Scan every record, or only the appended ones when a verified ledger is resumed."""
     tail: deque[tuple[dict, int]] = deque()
     tail_size = 0
@@ -469,7 +474,7 @@ def transcript_tail(path: Path, *, incremental: bool = False) -> list[dict]:
                     ):
                         raise ValueError("incomplete or changing transcript")
                     if incremental and last_line is not None:
-                        _ledger_save(path, before, last_line, tasks, tail)
+                        _ledger_save(path, before, last_line, tasks, tail, retention_days)
                 if tasks.execute("SELECT 1 FROM tasks WHERE launched = 1 AND completed = 0 LIMIT 1").fetchone():
                     raise _UnfinishedBackgroundLaunch("background-work", "unfinished background launch")
         return _TranscriptTail(row for row, _ in tail)
@@ -2318,7 +2323,11 @@ def _check(record: dict, settings: dict, commands: dict) -> dict:
     rows: list[dict] = []
     unreadable: Refusal | None = None
     try:
-        rows = transcript_tail(transcript_path(record), incremental=True)
+        rows = transcript_tail(
+            transcript_path(record),
+            incremental=True,
+            retention_days=_health_settings(config.load_config())["ledger_retention_days"],
+        )
     except Refusal as exc:
         unreadable = exc
 

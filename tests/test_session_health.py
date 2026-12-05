@@ -681,7 +681,9 @@ def stub_check_world(monkeypatch, tmp_path, read):
 def test_given_a_guarded_check_when_it_runs_then_the_transcript_is_read_once_for_both_gates(monkeypatch, tmp_path):
     reads = []
     stub_check_world(
-        monkeypatch, tmp_path, lambda path, incremental=False: reads.append(incremental) or [{"type": "user"}]
+        monkeypatch,
+        tmp_path,
+        lambda path, incremental=False, retention_days=0: reads.append(incremental) or [{"type": "user"}],
     )
 
     report = restart._check(
@@ -698,7 +700,7 @@ def test_given_an_unfinished_background_launch_when_checked_then_both_transcript
 ):
     reads = []
 
-    def read(path, incremental=False):
+    def read(path, incremental=False, retention_days=0):
         reads.append(path)
         raise restart.Refusal("background-work", "unfinished background launch")
 

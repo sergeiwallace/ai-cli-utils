@@ -206,16 +206,42 @@ def test_given_a_stale_ledger_for_another_transcript_when_one_is_saved_then_it_i
     restart.transcript_tail(transcript, incremental=True)
     stale = restart._ledger_path(transcript).parent / "old.json"
     stale.write_text("{}", encoding="utf-8")
-    old = time.time() - restart.LEDGER_RETENTION_SECONDS - 60
+    old = time.time() - 3 * 86400 - 60
     os.utime(stale, (old, old))
     recent = restart._ledger_path(transcript).parent / "recent.json"
     recent.write_text("{}", encoding="utf-8")
 
     write(transcript, [turn(1)], mode="a")
-    restart.transcript_tail(transcript, incremental=True)
+    restart.transcript_tail(transcript, incremental=True, retention_days=3)
 
     assert not stale.exists()
     assert recent.exists()
+
+
+def test_given_the_default_retention_when_a_ledger_is_saved_then_a_ledger_inside_it_is_kept(state_home, transcript):
+    write(transcript, [turn(0)])
+    restart.transcript_tail(transcript, incremental=True)
+    inside = restart._ledger_path(transcript).parent / "inside.json"
+    inside.write_text("{}", encoding="utf-8")
+    age = time.time() - (config.HEALTH_DEFAULTS["ledger_retention_days"] - 1) * 86400
+    os.utime(inside, (age, age))
+
+    write(transcript, [turn(1)], mode="a")
+    restart.transcript_tail(transcript, incremental=True)
+
+    assert inside.exists()
+
+
+@pytest.mark.parametrize("value", [0, -1, 1.5, True, "14"])
+def test_given_an_invalid_ledger_retention_when_the_health_config_is_read_then_it_is_refused(value):
+    with pytest.raises(ValueError, match="ledger_retention_days"):
+        config.read_health_config({"restart_session": {"health": {"ledger_retention_days": value}}})
+
+
+def test_given_a_configured_retention_when_the_health_config_is_read_then_it_is_returned():
+    health = config.read_health_config({"restart_session": {"health": {"ledger_retention_days": 30}}})
+
+    assert health["ledger_retention_days"] == 30
 
 
 def test_given_a_full_scan_when_the_ledger_is_not_requested_then_no_state_is_written(state_home, transcript):
