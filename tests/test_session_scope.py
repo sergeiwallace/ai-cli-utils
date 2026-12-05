@@ -13,7 +13,6 @@ import socket
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 import pytest
@@ -284,13 +283,6 @@ def _calls(log: Path) -> list[list]:
     return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
 
 
-def _calls_once(log: Path, done, seconds: float = 30) -> list[list]:
-    deadline = time.monotonic() + seconds
-    while not done(_calls(log)) and time.monotonic() < deadline:
-        time.sleep(0.1)
-    return _calls(log)
-
-
 def _exit_supervisor(tmp_path: Path, script: str, session: str, path: Path, runtime: Path, shell: str) -> list[list]:
     start = script.index("      _supervisor_cleanup() {")
     end = script.index("\n      }\n", start) + len("\n      }\n")
@@ -350,22 +342,22 @@ def test_given_an_empty_session_slice_when_the_session_script_exits_then_it_stop
 def test_given_a_session_slice_whose_last_process_is_still_exiting_when_the_session_script_exits_then_it_stops_that_slice_once_empty(
     tmp_path, tools, runtime_dir, shell
 ):
-    log = tmp_path / "systemctl.log"
-    _fake_systemctl(tools, log, "1", "1", "0")
-    _exit_supervisor(tmp_path, _script("c-session-1"), "c-session-1", tools, runtime_dir, shell)
-    calls = _calls_once(log, lambda calls: _STOP in calls)
+    _fake_systemctl(tools, tmp_path / "systemctl.log", "1", "1", "0")
+    _fake_systemd_run(tools, tmp_path / "systemd-run.log")
+    calls = _exit_supervisor(tmp_path, _script("c-session-1"), "c-session-1", tools, runtime_dir, shell)
 
-    assert _STOP in calls, calls
+    assert calls[-1] == _STOP, calls
     assert sum("show" in call for call in calls) == 3, calls
+    assert [call["argv"][:3] for call in _scope_calls(tmp_path)] == [["--user", "--quiet", "--collect"]]
+    assert not any(arg.startswith("--slice") for call in _scope_calls(tmp_path) for arg in call["argv"])
 
 
 def test_given_a_session_slice_with_processes_when_the_session_script_exits_then_it_leaves_that_slice_running(
     tmp_path, tools, runtime_dir, shell
 ):
-    log = tmp_path / "systemctl.log"
-    _fake_systemctl(tools, log, "2", "2", "[not set]")
-    _exit_supervisor(tmp_path, _script("c-session-1"), "c-session-1", tools, runtime_dir, shell)
-    calls = _calls_once(log, lambda calls: sum("show" in call for call in calls) >= 3)
+    _fake_systemctl(tools, tmp_path / "systemctl.log", "2", "2", "[not set]")
+    _fake_systemd_run(tools, tmp_path / "systemd-run.log")
+    calls = _exit_supervisor(tmp_path, _script("c-session-1"), "c-session-1", tools, runtime_dir, shell)
 
     assert sum("show" in call and _SLICE in call for call in calls) == 3, calls
     assert not any("stop" in call for call in calls), calls

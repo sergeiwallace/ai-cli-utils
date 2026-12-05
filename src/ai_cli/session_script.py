@@ -186,6 +186,8 @@ WINDOWS_CHILD_INT = """    # BEGIN SHELL RETURN windows-interrupt
 
 SESSION_SCOPE_SLICE_PREFIX = "ai_cli"
 _UNIT_NAME_MAX = 255
+_SLICE_STOP_POLLS = 50
+_SLICE_STOP_POLL_SECONDS = 0.2
 _SCOPE_MARKER_WRITE = 'printf \'\' 2>/dev/null >"$0"; exec "$@"'
 
 
@@ -246,11 +248,23 @@ def session_scope_blocks(slice_name: str | None) -> tuple[str, str, str, str]:
         "      fi\n"
         "    # END SESSION SCOPE\n"
     )
+    shown = "systemctl --user show -p TasksCurrent --value -- {} 2>/dev/null"
+    stop_unit = "systemctl --user stop -- {} 2>/dev/null"
+    arg = '"$1"'
+    poll = (
+        f'i=0; while [ "$i" -lt {_SLICE_STOP_POLLS} ]; do sleep {_SLICE_STOP_POLL_SECONDS}; '
+        f't=$({shown.format(arg)}); case "$t" in 0) {stop_unit.format(arg)}; exit 0;; ""|*[!0-9]*) exit 0;; esac; '
+        "i=$((i + 1)); done"
+    )
     stop = (
         "    # BEGIN SESSION SCOPE slice-stop\n"
-        '        if [[ -S "${XDG_RUNTIME_DIR:-}/systemd/private" ]] && command -v systemctl >/dev/null 2>&1 &&\n'
-        f'          [[ "$(systemctl --user show -p TasksCurrent --value -- {unit} 2>/dev/null)" == 0 ]]; then\n'
-        f"          systemctl --user stop -- {unit} 2>/dev/null || true\n"
+        '        if [[ -S "${XDG_RUNTIME_DIR:-}/systemd/private" ]] && command -v systemctl >/dev/null 2>&1; then\n'
+        f"          _ai_scope_tasks=$({shown.format(unit)})\n"
+        '          if [[ "$_ai_scope_tasks" == 0 ]]; then\n'
+        f"            {stop_unit.format(unit)} || true\n"
+        '          elif [[ "$_ai_scope_tasks" =~ ^[0-9]+$ ]] && command -v systemd-run >/dev/null 2>&1; then\n'
+        f"            systemd-run --user --quiet --collect -- sh -c {shlex.quote(poll)} sh {unit} </dev/null >/dev/null 2>&1 || true\n"
+        "          fi\n"
         "        fi\n"
         "    # END SESSION SCOPE\n"
     )

@@ -1,1 +1,1 @@
-- Stop a Linux session's per-session systemd slice when the session ends and no process is left in it, so the user manager no longer keeps an empty slice for every session that has run.
+- Stop a Linux session's per-session systemd slice when the session ends and no process is left in it, so the user manager no longer keeps an empty slice for every session that has run. When the agent is still exiting as the session ends, as after `tmux kill-session`, a short-lived user service stops the slice once it is empty, waiting at most 10 seconds.
