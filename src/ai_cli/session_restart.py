@@ -46,6 +46,7 @@ from ._claude_registration import (
     claude_registration_digest,
     parse_identities,
 )
+from .atomic_file import replace_file
 from .background_attach import daemon_client_environment
 from .process_probe import ProcessIdentity, StartTimeMatch, normalize_proc_start, probe_for
 
@@ -97,7 +98,7 @@ def _atomic_json(path: Path, value: dict) -> None:
             json.dump(value, output, sort_keys=True)
             output.flush()
             os.fsync(output.fileno())
-        Path(temporary).replace(path)
+        replace_file(Path(temporary), path)
         # fsync the rename too, so the pin survives a host crash before signalling.
         if os.name == "posix":
             directory = os.open(path.parent, os.O_RDONLY)
@@ -393,7 +394,7 @@ def _ledger_save(
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8") as output:
                 json.dump(state, output)
-            Path(temporary).replace(target)
+            replace_file(Path(temporary), target)
         finally:
             Path(temporary).unlink(missing_ok=True)
         cutoff = time.time() - retention_days * 86400

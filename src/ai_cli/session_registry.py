@@ -32,6 +32,7 @@ from . import config as _config
 from . import iterm2 as _iterm2
 from . import session as _session
 from . import tmux_binary
+from .atomic_file import replace_file
 from .config import get_remote_machine, get_xdg_state_home
 
 LOGGER = logging.getLogger(__name__)
@@ -165,7 +166,7 @@ def _write(path: Path, doc: dict) -> None:
             fh.write("\n")
             fh.flush()
             os.fsync(fh.fileno())
-        temp_path.replace(path)
+        replace_file(temp_path, path)
         if os.name != "nt":
             directory = os.open(path.parent, os.O_RDONLY)
             try:

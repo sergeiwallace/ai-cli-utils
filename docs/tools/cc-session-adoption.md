@@ -72,6 +72,20 @@ Antigravity adoption is explicit and owner-approved. On the host that owns the
 conversation, stop agy and close its tmux session. Preview the binding, confirm
 it, then resume through the launcher.
 
+To adopt into a first-name slot from any directory, pass the conversation UUID
+as the selector, the destination repository root with `--repo`, and the first
+name with `--name`.
+
+```sh
+ai adopt-session 11111111-2222-4333-8444-555555555555 -e agy -r ~/projects/myproject -m ada -n
+ai adopt-session 11111111-2222-4333-8444-555555555555 -e agy -r ~/projects/myproject -m ada
+ai g ada -r -p myproject
+```
+
+Use `-s/--source` to specify the original workspace if more than one matches
+the UUID. To select a qualified slot directly or discover the UUID by PID or
+tmux session, use the form below.
+
 ```sh
 ai adopt-session myrepo-box-ada -e agy -r . -u 11111111-2222-4333-8444-555555555555 -n
 ai adopt-session myrepo-box-ada -e agy -r . -u 11111111-2222-4333-8444-555555555555 -y
@@ -94,7 +108,7 @@ source workspace because agy resumes an exact UUID across directories. The nativ
 conversation, artifacts and indexes stay in place. A successful rerun reports
 the existing binding.
 
-Adoption prints a tmux command that runs the managed agy launcher with
+The qualified-slot form prints a tmux command that runs the managed agy launcher with
 `--dangerously-skip-permissions`. For a confirmed local slot, add
 `-d -- --dangerously-skip-permissions` to an `ai g` launch to preview the pane
 command with the same permission flag. The managed launcher checks the slot

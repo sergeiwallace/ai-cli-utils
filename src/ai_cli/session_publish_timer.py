@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from . import session_run_state as state
+from .atomic_file import replace_file
 
 LABEL = "org.ai-cli-utils.session-publish"
 UNIT = "ai-session-publish"
@@ -31,7 +32,7 @@ def write_unit(path: Path, content: bytes) -> None:
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        temporary.replace(path)
+        replace_file(temporary, path)
     finally:
         if temporary.exists():
             temporary.read_bytes()

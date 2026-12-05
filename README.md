@@ -116,11 +116,8 @@ uv tool install .
 ai --version
 ```
 
-For Windows toast notifications, install the optional extra:
-
-```bash
-uv tool install "ai-cli-utils[notify-win]"
-```
+Windows toast notifications need no extra install: the toast library is a
+Windows-only dependency of the base package.
 
 **Unavailable or unverified on Windows:**
 

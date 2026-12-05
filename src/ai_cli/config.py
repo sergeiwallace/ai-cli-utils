@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import overload
 
 from . import output as _out
+from .atomic_file import replace_file
 from .output import Tag
 
 _INSPECTION_ONLY = ContextVar("inspection_only", default=False)
@@ -484,7 +485,7 @@ def _write_secure_config(config_path: Path, content: str) -> None:
         Path(temp_name).chmod(0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(content)
-        Path(temp_name).replace(config_path)
+        replace_file(Path(temp_name), config_path)
     except Exception:
         with contextlib.suppress(FileNotFoundError):
             Path(temp_name).unlink()
@@ -737,7 +738,7 @@ RELAUNCH_DEFAULTS = {
 }
 
 
-MESSAGING_DEFAULTS: dict = {"tunnel_hosts": []}
+MESSAGING_DEFAULTS: dict = {"backend": "auto", "tunnel_hosts": []}
 
 
 def read_messaging_config(config: dict) -> dict:
@@ -1333,6 +1334,7 @@ stale_after_seconds = 600
 # flag_aliases = ["mychief"]
 
 [messaging]
+backend = "auto"
 # NATS server URLs for fleet messaging (heartbeats, events)
 nats_servers = ["nats://localhost:4222"]
 ## Machine ids (see [machine] host_id) that open an SSH tunnel to the configured remote

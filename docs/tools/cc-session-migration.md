@@ -189,6 +189,19 @@ ai cx ada -r
 Follow the same store and shutdown requirements as for
 [Codex adoption](cc-session-adoption.md#adopting-a-codex-conversation).
 
+For Antigravity, stop the conversation and close its tmux session on the host
+that owns it. Pass the conversation UUID as the selector.
+
+```sh
+ai migrate-session 11111111-2222-4333-8444-555555555555 -e agy -r ~/projects/myproject -t ada -n
+ai migrate-session 11111111-2222-4333-8444-555555555555 -e agy -r ~/projects/myproject -t ada
+ai g ada -r -p myproject
+```
+
+If the UUID matches multiple workspaces, add `-C/--source` with the original
+workspace. Approval binds the UUID to the new worktree and keeps the native
+conversation and its artifacts in the Antigravity store.
+
 If an adapter-backed transfer fails after reserving the name, repeat the same
 command. The local ownership receipt ties the reservation to the selected
 conversation. If the process stopped before writing that receipt, resolve the

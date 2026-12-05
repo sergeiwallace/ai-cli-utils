@@ -112,6 +112,20 @@ units = [
 tests = ["tests/test_desktop_escape_guard.py", "tests/test_notifications.py"]
 reason = "the root conftest's desktop-escape toast guard shadows one module in sys.modules so a test cannot raise a real toast; it changes no test body, and its own tests drive the refusal and the notifier branch it stands in for (D-17)"
 
+[[conftest_guards]]
+name = "launch-handoff-environment-isolation"
+units = [
+    "_isolate_launch_reexec_marker",
+    "_isolate_launch_handoff_environment",
+    "_launch_handoff_environment",
+]
+tests = [
+    "tests/test_launch_environment_isolation.py",
+    "tests/test_launch_reexec_isolation.py",
+    "tests/test_launch_reporter.py",
+]
+reason = "the root conftest records each variable a launch rewrites in its own environment before its hand-off, so teardown restores it; a test body sees the environment it saw before, and these tests run each rewriting launch path and then a reader in one serial inner session (D-17)"
+
 [[import_names]]
 package = "pyyaml"
 modules = ["yaml"]
@@ -163,6 +177,11 @@ reason = "these tests run the commit-msg hook through the pre-commit framework a
 package = "copier"
 tests = ["tests/test_copier_update.py", "tests/test_copier_update_parity_whitespace.py", "tests/test_copier_update_unchanged_conflicts.py"]
 reason = "these tests run the copier command that copier-update drives"
+
+[[lock_packages]]
+package = "plyer"
+tests = ["tests/test_notifications.py", "tests/test_desktop_escape_guard.py"]
+reason = "the Windows toast library this package used before windows-toasts; these tests drive the Windows notification branch and the guard that shadows its module"
 
 [[pyproject_tables]]
 tables = ["project.name", "project.version", "project.description", "project.readme", "project.authors", "project.keywords", "project.classifiers", "project.license", "project.license-files", "project.requires-python", "tool.ai-cli"]
@@ -265,6 +284,12 @@ name = "cli-invocations"
 tests = ["tests/test_cli_self_parsing.py"]
 paths = ["src/**", "scripts/**", ".githooks/**", "config/**"]
 reason = "parses every ai invocation in the tracked files under these paths"
+
+[[scanners]]
+name = "state-file-replace"
+tests = ["tests/test_atomic_file.py"]
+paths = ["src/**/*.py"]
+reason = "finds every single-argument replace call in the package and checks it goes through replace_file"
 
 [[scanners]]
 name = "config-template"
