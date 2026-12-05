@@ -255,8 +255,9 @@ reachability.
 ### Trigger rules
 
 - Resource triggers: RSS, swap and responsiveness each assert on their own.
-- Age asserts a proposal only together with sustained idle CPU (the windowed CPU stays under
-  `idle_cpu_pct` for `idle_cpu_window_seconds`). On fw-lnx all 15 panes are the same age, so an age
+- Age asserts a proposal only together with sustained wasted CPU (the windowed CPU stays above
+  the session's own settled baseline by `idle_margin_pct` for `idle_cpu_window_seconds`, with no
+  transcript growth). On fw-lnx all 15 panes are the same age, so an age
   threshold on its own would propose every session in the same hour.
 - Sustained idle CPU is a qualifier, not a trigger by itself. The 2026-12-05 windowed snapshot
   found 7 of 15 panes under 2% CPU for 60 s while every one of them was healthy, so idle CPU alone
@@ -291,9 +292,10 @@ and are meant to be moved by what the observe phase records, not defended.
 | `sample_window_seconds` | `60` | Minimum spacing of the two CPU samples. |
 | `assert_samples` | `3` | Hysteresis streak to assert. |
 | `clear_ratio` | `0.8` | Fraction of the threshold at or below which a trigger clears. |
-| `age_hours` | `48` | Age at which age plus idle CPU proposes a restart. `0` disables. |
-| `idle_cpu_pct` | `2.0` | Windowed CPU at or below which the session counts as idle. |
-| `idle_cpu_window_seconds` | `1800` | How long it must stay idle. |
+| `age_hours` | `48` | Age at which age plus wasted CPU proposes a restart. `0` disables. |
+| `idle_cpu_window_seconds` | `1800` | How long CPU must stay above baseline with no transcript growth. |
+| `idle_baseline_samples` | `6` | Settled samples whose median is the session's own CPU baseline. |
+| `idle_margin_pct` | `5.0` | CPU points above that baseline that count as wasted. |
 | `rss_gib` | `3.0` | Tree RSS that asserts. `0` disables. |
 | `swap_gib` | `0.5` | Tree swap that asserts. `0` disables. |
 | `connect_latency_ms` | `2000` | Slow passive connect that counts toward responsiveness. `0` disables. |

@@ -1855,6 +1855,19 @@ def _health_settings(configuration: dict) -> dict:
         return {**config.HEALTH_DEFAULTS, "mode": "off"}
 
 
+def _sample_turn(session: str, settings: dict) -> bool:
+    """Whether this session holds the one measurement-only slot of the current interval.
+
+    Every evaluator derives the same answer from the sessions that have a health state file, so
+    the slot goes round robin to one session per interval without any shared lock.
+    """
+    lock_path, _, _ = state_paths(session)
+    names = {path.name.removesuffix(".health.json") for path in lock_path.parent.glob("*.health.json")}
+    ordered = sorted(names | {session})
+    slot = int(time.time() // settings["auto_interval_seconds"])
+    return ordered[slot % len(ordered)] == session
+
+
 def observe_health(session: str, record: dict, settings: dict, health: dict, commands: dict) -> dict:
     """Sample one session's health and log what a recycle would have been; never acts.
 
@@ -1883,6 +1896,10 @@ def observe_health(session: str, record: dict, settings: dict, health: dict, com
     except Refusal:
         state = {}
     sample = session_health.sample_tree(pids, pid) if pids else None
+    try:
+        transcript_bytes = transcript_path(record).stat().st_size
+    except (Refusal, OSError):
+        transcript_bytes = None
     state, result = session_health.advance(
         state,
         sample,
@@ -1892,11 +1909,13 @@ def observe_health(session: str, record: dict, settings: dict, health: dict, com
         settings=health,
         ticks_per_second=session_health.clock_ticks_per_second(),
         generation=generation,
+        transcript_bytes=transcript_bytes,
     )
     never = session in health["never_sessions"]
     if never:
         result["would_recycle"] = False
-    evaluated = result["would_recycle"]
+    sampled = not result["would_recycle"] and not never and _sample_turn(session, settings)
+    evaluated = result["would_recycle"] or sampled
     if evaluated:
         try:
             gates = _check(record, settings, commands)["gates"]
@@ -1915,6 +1934,7 @@ def observe_health(session: str, record: dict, settings: dict, health: dict, com
         **result,
         "refusals": sorted(refusals),
         "evaluated": evaluated,
+        "sample": sampled,
         "host": {**session_health.host_pressure(), "read_at": int(now)},
     }
     _atomic_json(state_path, state)

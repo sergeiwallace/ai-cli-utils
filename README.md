@@ -637,9 +637,10 @@ never_sessions = []              # tmux session names never proposed
 sample_window_seconds = 60       # Shortest span a CPU rate is measured over
 assert_samples = 3               # Consecutive samples before RSS, swap or latency asserts
 clear_ratio = 0.8                # An asserted trigger clears at this fraction of its limit
-age_hours = 48                   # Age counts only together with sustained idle CPU
-idle_cpu_pct = 2.0
-idle_cpu_window_seconds = 1800
+age_hours = 48                   # Age counts only together with sustained wasted CPU
+idle_cpu_window_seconds = 1800   # How long CPU must stay above baseline with no transcript growth
+idle_baseline_samples = 6        # Settled samples whose median is the session's own baseline
+idle_margin_pct = 5.0            # CPU points above that baseline that count as wasted
 rss_gib = 3.0                    # Tree RSS; 0 disables the trigger
 swap_gib = 0.5                   # Tree swap; 0 disables the trigger
 connect_latency_ms = 2000        # Messaging-socket connect time; 0 disables the trigger
@@ -650,6 +651,15 @@ and appends one JSON line to `<state dir>/restart-session/health.log`: the metri
 trigger's verdict, `would_recycle`, and the reasons the guarded check would refuse that
 session now. An unreadable metric is reported as unknown and never asserts a trigger. An
 invalid `[restart_session.health]` table turns sampling off.
+
+Wasted CPU is CPU above the session's own settled baseline, not an absolute floor: the
+baseline is the median of its last `idle_baseline_samples` samples taken while its transcript
+did not grow (only the file's size is read), and a sample more than `idle_margin_pct` points
+above it never enters the baseline. CPU stays above that line for `idle_cpu_window_seconds`
+with no transcript growth before the session counts as wasting CPU; until a full baseline
+exists the session is unknown, never idle. The full guarded check runs only for a session a
+metric proposes to recycle, plus one other session per interval chosen round robin: that
+line carries `"sample": true`, is measurement only and is never acted on.
 
 Automatic restarts use the same pre-step, idle/background/context gates, shared
 lock, conversation pin and cooldown as `-X`. Failed replacement verification
