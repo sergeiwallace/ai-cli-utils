@@ -16,6 +16,7 @@ import yaml
 from conftest import run_cli
 
 from ai_cli.config import get_canonical_source_repo
+from ai_cli.copier_pr import PendingUpdatePR, _command_error_detail
 from ai_cli.copier_update import (
     EX_CONFIG,
     EX_PARTIAL_MUTATION,
@@ -41,6 +42,7 @@ from ai_cli.copier_update import (
     _template_diff,
     _update_one_isolated,
     _verify_update_parity,
+    _worktree_removed,
     run_copier_update,
     write_copier_update_inspection,
 )
@@ -2742,6 +2744,216 @@ def test_given_merge_queue_when_updating_then_main_is_pushed_only_without_one(ru
         assert "updated + pushed" in output
         assert pushes == ["HEAD:main"]
     anchor.assert_not_called()
+
+
+def test_given_pr_branch_push_fails_with_stderr_when_updating_then_error_detail_is_reported(run_with_pr_remote, capsys):
+    """PR command failures retain stderr/stdout diagnostics in the recovery issue and output."""
+    project, _, remote, _, _, issue = run_with_pr_remote
+    remote.error = "branch"
+
+    assert _run_isolated([project], "/usr/bin/copier", True) == EX_PARTIAL_MUTATION
+    output = capsys.readouterr().out
+    assert "PUSH FAILED" in output
+    assert "PR branch push failed (exit 1): branch push rejected" in output
+    assert "PR branch push failed (exit 1): branch push rejected" in issue.call_args.args[-1]
+
+    empty = subprocess.CompletedProcess(["git"], 1, "", "   \n")
+    assert _command_error_detail(empty) == ""
+
+    noisy = subprocess.CompletedProcess(
+        ["git"],
+        1,
+        "remote: hook line 1\rremote: hook line 2\n\n",
+        "   error:   failed to push some refs  \n",
+    )
+    assert _command_error_detail(noisy) == "remote: hook line 1\nremote: hook line 2\nerror: failed to push some refs"
+
+    long_err = subprocess.CompletedProcess(["git"], 1, "", "a" * 1200 + "\nfinal-cause")
+    detail = _command_error_detail(long_err, limit=100)
+    assert len(detail) <= 100
+    assert detail.startswith("...")
+    assert detail.endswith("final-cause")
+
+
+_REF_DELETE_GUARD_HOOK = """#!/usr/bin/env bash
+set -euo pipefail
+action=${1:-}
+[[ "$action" == prepared ]] || exit 0
+zero=0000000000000000000000000000000000000000
+records=()
+guarded=
+while read -r old new ref; do
+  records+=("$old $new $ref")
+  if [[ "$new" == "$zero" && "$ref" == refs/heads/* ]]; then
+    guarded=1
+  fi
+done
+exec </dev/null
+[[ -n "$guarded" ]] || exit 0
+repo=$(git rev-parse --show-toplevel)
+arm=$(git -C "$repo" config --get aih.refDeleteBranchArm 2>/dev/null || true)
+log_file=$(git -C "$repo" config --get aih.testHookLog 2>/dev/null || true)
+for record in "${records[@]}"; do
+  old=${record%% *}
+  record=${record#* }
+  new=${record%% *}
+  ref=${record#* }
+  [[ "$new" == "$zero" && "$ref" == refs/heads/* ]] || continue
+  branch=${ref#refs/heads/}
+  tip=$(git -C "$repo" rev-parse --verify --quiet "$ref" 2>/dev/null || true)
+  [[ -n "$tip" ]] || tip=$old
+  backup=$(git -C "$repo" config --get "branch.$branch.aih-backup" 2>/dev/null || true)
+  target=$(git -C "$repo" config --get "branch.$branch.aih-target" 2>/dev/null || true)
+  if [[ "$backup" == *:refs/heads/* ]]; then
+    backup_ref="refs/remotes/${backup%%:*}/${backup#*:refs/heads/}"
+    if [[ "$(git -C "$repo" rev-parse --verify --quiet "$backup_ref" 2>/dev/null || true)" == "$tip" ]]; then
+      [[ -n "$log_file" ]] && printf 'allow=proof1 backup=%s target=%s\\n' "$backup" "$target" >>"$log_file"
+      continue
+    fi
+  fi
+  resolved_target=$target
+  if [[ -z "$resolved_target" ]] && git -C "$repo" rev-parse --verify --quiet refs/remotes/origin/main >/dev/null 2>&1; then
+    resolved_target=refs/remotes/origin/main
+  fi
+  if [[ -n "$resolved_target" ]] && git -C "$repo" merge-base --is-ancestor "$tip" "$resolved_target" 2>/dev/null; then
+    [[ -n "$log_file" ]] && printf 'allow=proof2 backup=%s target=%s\\n' "$backup" "$target" >>"$log_file"
+    continue
+  fi
+  if [[ -n "$resolved_target" ]] && git -C "$repo" rev-parse --verify --quiet "$resolved_target" >/dev/null 2>&1; then
+    base=$(git -C "$repo" merge-base "$tip" "$resolved_target" 2>/dev/null || true)
+    if [[ -n "$base" ]]; then
+      mapfile -t paths < <(git -C "$repo" diff --name-only "$base" "$tip")
+      if (( ${#paths[@]} > 0 )); then
+        matched=1
+        for p in "${paths[@]}"; do
+          b_tip=$(git -C "$repo" rev-parse --verify --quiet "$tip:$p" 2>/dev/null || true)
+          b_tgt=$(git -C "$repo" rev-parse --verify --quiet "$resolved_target:$p" 2>/dev/null || true)
+          if [[ "$b_tip" != "$b_tgt" ]]; then
+            matched=0
+            break
+          fi
+        done
+        if [[ "$matched" == 1 ]]; then
+          [[ -n "$log_file" ]] && printf 'allow=proof4 backup=%s target=%s\\n' "$backup" "$target" >>"$log_file"
+          continue
+        fi
+      fi
+    fi
+  fi
+  [[ -n "$log_file" ]] && printf 'refuse backup=%s target=%s\\n' "$backup" "$target" >>"$log_file"
+  if [[ "$arm" == enabled ]]; then
+    printf 'worktree branch deletion refused: %s\\n' "$branch" >&2
+    exit 1
+  fi
+done
+exit 0
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fixture hook is a POSIX shell script")
+def test_given_armed_ref_delete_guard_when_pr_route_runs_and_reuses_then_worktree_branch_cleans_up(tmp_path):
+    """Armed reference-transaction branch deletion succeeds on PR creation and matching PR reuse."""
+    template = tmp_path / "project-template"
+    template.mkdir()
+    (template / "README.md").write_text("v1\n")
+    _init_git_repo(template)
+    short = subprocess.check_output(["git", "-C", str(template), "rev-parse", "--short", "HEAD"], text=True).strip()
+    pr_branch = f"copier-update/{short}"
+    pr_url = "https://github.com/example/myproject/pull/42"
+
+    bare_origin = tmp_path / "origin.git"
+    subprocess.run(
+        ["git", "init", "--bare", "--initial-branch=main", str(bare_origin)], check=True, capture_output=True
+    )
+
+    project = tmp_path / "myproject"
+    project.mkdir()
+    (project / ".gitignore").write_text(".worktrees/\n")
+    (project / "message.txt").write_text("before\n")
+    _make_answers(project, str(template))
+    _init_git_repo(project)
+    subprocess.run(["git", "-C", str(project), "branch", "-M", "main"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(project), "remote", "add", "origin", str(bare_origin)],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(["git", "-C", str(project), "push", "-u", "origin", "main"], check=True, capture_output=True)
+
+    hook_log = tmp_path / "hook.log"
+    hook_path = project / ".git" / "hooks" / "reference-transaction"
+    hook_path.write_text(_REF_DELETE_GUARD_HOOK)
+    hook_path.chmod(0o755)
+    subprocess.run(["git", "-C", str(project), "config", "aih.refDeleteBranchArm", "enabled"], check=True)
+    subprocess.run(["git", "-C", str(project), "config", "aih.testHookLog", str(hook_log)], check=True)
+
+    real_run = subprocess.run
+    pr_state = {"open": False, "content": "after\n", "commit_date": "2026-01-01T00:00:00Z"}
+
+    def intercept(cmd, **kwargs):
+        if cmd[0] == "gh":
+            args = cmd[1:]
+            if args[:2] == ["pr", "list"]:
+                rows = [{"number": 42, "url": pr_url}] if pr_state["open"] else []
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(rows), "")
+            if args[:2] == ["pr", "create"]:
+                pr_state["open"] = True
+                return subprocess.CompletedProcess(cmd, 0, pr_url + "\n", "")
+        if cmd[:2] == ["git", "-C"] and cmd[3:] == ["remote", "get-url", "origin"]:
+            return subprocess.CompletedProcess(cmd, 0, "https://github.com/example/myproject.git\n", "")
+        if cmd[:2] == ["git", "-C"] and len(cmd) >= 4 and cmd[3] == "commit":
+            env = {
+                **(kwargs.get("env") or os.environ),
+                "GIT_AUTHOR_DATE": pr_state["commit_date"],
+                "GIT_COMMITTER_DATE": pr_state["commit_date"],
+            }
+            return real_run(cmd, **{**kwargs, "env": env})
+        return real_run(cmd, **kwargs)
+
+    def fake_copier_update(wt_dir, _copier_bin, _resolved_source, **_kwargs):
+        (wt_dir / "message.txt").write_text(pr_state["content"])
+        return None, {}, TemplateChanges(set(), set(), set(), set())
+
+    wt_dir = project / ".worktrees" / "copier-update"
+    with (
+        patch("ai_cli.copier_update.subprocess.run", side_effect=intercept),
+        patch("ai_cli.copier_update._prepare_dependencies", return_value=None),
+        patch("ai_cli.copier_update._run_copier_update", side_effect=fake_copier_update),
+    ):
+        status1, detail1 = _update_one_isolated(project, "/usr/bin/copier", push=True, pr_only=True)
+        assert status1 == "prpending"
+        assert detail1 == PendingUpdatePR(42, pr_url)
+        assert _worktree_removed(project, wt_dir, "copier-update-tmp")
+
+        subprocess.run(
+            ["git", "-C", str(project), "update-ref", "-d", f"refs/remotes/origin/{pr_branch}"],
+            check=True,
+            capture_output=True,
+        )
+        pr_state["commit_date"] = "2026-01-02T00:00:00Z"
+        status2, detail2 = _update_one_isolated(project, "/usr/bin/copier", push=True, pr_only=True)
+        assert status2 == "prpending"
+        assert detail2 == PendingUpdatePR(42, pr_url)
+        assert _worktree_removed(project, wt_dir, "copier-update-tmp")
+        assert (
+            subprocess.run(
+                ["git", "-C", str(project), "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{pr_branch}"],
+                capture_output=True,
+                check=False,
+            ).returncode
+            == 0
+        )
+
+        pr_state["content"] = "diverged\n"
+        pr_state["commit_date"] = "2026-01-03T00:00:00Z"
+        status3, detail3 = _update_one_isolated(project, "/usr/bin/copier", push=True, pr_only=True)
+        assert status3 == "recoveryfail"
+        assert isinstance(detail3, str) and "worktree or branch cleanup failed" in detail3
+
+    log_lines = hook_log.read_text().splitlines()
+    assert log_lines[0] == f"allow=proof1 backup=origin:refs/heads/{pr_branch} target="
+    assert log_lines[1] == f"allow=proof4 backup= target=refs/remotes/origin/{pr_branch}"
+    assert log_lines[2] == f"refuse backup= target=refs/remotes/origin/{pr_branch}"
 
 
 def test_run_isolated_mixed_results(tmp_path, capsys):
