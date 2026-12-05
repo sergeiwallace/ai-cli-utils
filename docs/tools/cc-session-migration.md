@@ -202,6 +202,18 @@ If the UUID matches multiple workspaces, add `-C/--source` with the original
 workspace. Approval binds the UUID to the new worktree and keeps the native
 conversation and its artifacts in the Antigravity store.
 
+For Pi, exit the session and use `-e pi` with its ID, exact title, or JSONL
+path. Both commands use the same transfer, including the saved history,
+in-record extension state, and Beads re-key described in the
+[Pi adoption guide](cc-session-adoption.md#adopting-a-pi-session).
+
+```sh
+ai migrate-session session-1 -e pi -r ~/projects/myproject -t ada -n
+ai migrate-session session-1 -e pi -r ~/projects/myproject -t ada -y
+cd ~/projects/myproject
+ai p ada -r
+```
+
 If an adapter-backed transfer fails after reserving the name, repeat the same
 command. The local ownership receipt ties the reservation to the selected
 conversation. If the process stopped before writing that receipt, resolve the
