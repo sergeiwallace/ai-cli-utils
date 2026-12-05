@@ -644,6 +644,7 @@ idle_margin_pct = 5.0            # CPU points above that baseline that count as 
 rss_gib = 3.0                    # Tree RSS; 0 disables the trigger
 swap_gib = 0.5                   # Tree swap; 0 disables the trigger
 connect_latency_ms = 2000        # Messaging-socket connect time; 0 disables the trigger
+pressure_skip_avg10 = 10.0       # Host memory pressure (some avg10) at which the full check is skipped; 0 disables
 ```
 
 Each evaluation writes the running streaks to `<state dir>/restart-session/<tmux session>.health.json`
@@ -659,7 +660,10 @@ above it never enters the baseline. CPU stays above that line for `idle_cpu_wind
 with no transcript growth before the session counts as wasting CPU; until a full baseline
 exists the session is unknown, never idle. The full guarded check runs only for a session a
 metric proposes to recycle, plus one other session per interval chosen round robin: that
-line carries `"sample": true`, is measurement only and is never acted on.
+line carries `"sample": true`, is measurement only and is never acted on. The host memory
+pressure is read first on every evaluation; at or above `pressure_skip_avg10` the full check is
+skipped for every session, the cheap `/proc` metrics still run, and the line carries
+`"evaluated": false` with the refusal `host-pressure`. An unreadable pressure never skips.
 
 Automatic restarts use the same pre-step, idle/background/context gates, shared
 lock, conversation pin and cooldown as `-X`. Failed replacement verification
