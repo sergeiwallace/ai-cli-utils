@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import config as _config
 from .copier_recovery import _template_tip
 from .git_repair import _git_env
 
@@ -58,9 +60,14 @@ def _open_update_pr(wt_dir: Path, project_name: str, source: str) -> PendingUpda
             number, url = rows[0]["number"], rows[0]["url"]
             if type(number) is not int or number < 1 or not isinstance(url, str) or not url:
                 raise ValueError("expected a PR number and URL")
-            return PendingUpdatePR(number, url)
+            existing = PendingUpdatePR(number, url)
+        else:
+            existing = None
     except (ValueError, TypeError, KeyError) as exc:
         raise RuntimeError("PR lookup returned invalid data") from exc
+    if existing is not None:
+        _record_published_tip(run, git, ref)
+        return existing
 
     remote = run(
         [*git, "ls-remote", "--exit-code", "--refs", "origin", ref],
@@ -70,6 +77,7 @@ def _open_update_pr(wt_dir: Path, project_name: str, source: str) -> PendingUpda
     if remote.returncode == 2:
         # An empty lease permits creation only, even if the branch appears after the lookup.
         run([*git, "push", f"--force-with-lease={ref}:", "origin", f"HEAD:{ref}"], "PR branch push")
+    _record_published_tip(run, git, ref)
 
     created = run(
         [
@@ -92,3 +100,25 @@ def _open_update_pr(wt_dir: Path, project_name: str, source: str) -> PendingUpda
     if match is None:
         raise RuntimeError("PR creation did not return a pull request URL")
     return PendingUpdatePR(int(match[1]), url)
+
+
+def _record_published_tip(run: Callable[..., subprocess.CompletedProcess], git: list[str], ref: str) -> None:
+    """Record where the temp branch's tip is published, so a guarded branch delete can prove it.
+
+    Written only when ``[worktree] marker_prefix`` is configured, as
+    ``branch.<temp branch>.<prefix>-backup = origin:<ref>``, and only when the fetched
+    remote branch is exactly the local tip. Best-effort: the PR does not depend on it.
+    """
+    prefix = _config.get_worktree_marker_prefix()
+    if not prefix:
+        return
+    tracking = "refs/remotes/origin/" + ref.removeprefix("refs/heads/")
+    try:
+        run([*git, "fetch", "origin", f"+{ref}:{tracking}"], "PR branch fetch")
+        tip = run([*git, "rev-parse", "HEAD"], "Tip lookup").stdout.strip()
+        published = run([*git, "rev-parse", "--verify", tracking], "Published tip lookup").stdout.strip()
+        local = run([*git, "symbolic-ref", "--short", "HEAD"], "Branch lookup").stdout.strip()
+        if tip and tip == published and local:
+            run([*git, "config", f"branch.{local}.{prefix}-backup", f"origin:{ref}"], "Backup record")
+    except RuntimeError:
+        return
