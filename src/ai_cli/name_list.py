@@ -37,6 +37,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import __version__
+from .atomic_file import replace_file
 
 SCHEMA = 1
 DATA_DIR = Path(__file__).parent / "data" / "session-names"
@@ -269,7 +270,7 @@ def write_outputs(directory: Path, generation: Generation) -> None:
                 handle.write(text)
             # mkstemp creates the file owner-only; the list is shared data, readable by all.
             staged.chmod(0o644)
-            staged.replace(directory / filename)
+            replace_file(staged, directory / filename)
         except BaseException:
             with contextlib.suppress(FileNotFoundError):
                 staged.unlink()

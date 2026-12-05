@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import Any
 
 from . import output as _out
+from .atomic_file import replace_file
 from .config import get_xdg_state_home
 from .launch_logging import AGENT_TAIL_LIMIT, agent_program, record_agent_exit
 from .transport import _terminate_after_child, restore_terminal
@@ -88,7 +89,7 @@ def _record_input(path: Path) -> None:
             os.write(fd, f"{time.time():.6f}\n".encode())
         finally:
             os.close(fd)
-        temporary.replace(path)
+        replace_file(temporary, path)
 
 
 def _copy_winsize(src: int, dst: int) -> None:

@@ -55,6 +55,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
+from .atomic_file import replace_file
 from .cc_migrate import cc_project_dir
 
 # Pattern to match embedded path references in any JSON string value
@@ -367,7 +368,7 @@ def _copy_or_rewrite_file(
         try:
             os.write(fd, content.encode("utf-8"))
             os.close(fd)
-            Path(tmp_path).replace(dest)
+            replace_file(Path(tmp_path), dest)
         except Exception:
             os.close(fd)
             Path(tmp_path).unlink(missing_ok=True)
