@@ -1,6 +1,14 @@
 {
   "scheme": "semantic-v1",
-  "sha256": "ee12b1e18f30b9e65b0ea31eb5b5179e50d95ce4cd68cbe120b9bea3ac7a12c4",
+  "identities": {
+    "server_name": "example-core",
+    "marketplace": "example-market",
+    "plugins": [
+      {"plugin_id": "example-core@example-market", "receipt_key": "claude"},
+      {"plugin_id": "example-extra@example-market", "receipt_key": "claude-beads"}
+    ]
+  },
+  "sha256": "4b74b740c345e80dbd6d8a42b8c05180d3a24dbd2cdc2ae32e8d6d648a338664",
   "receipt": {
     "claude": {"generation": "/opt/harness/artifacts/0.1.0"},
     "claude-beads": {"generation": "/opt/harness/artifacts/0.1.0"}
@@ -8,17 +16,17 @@
   "registries": {
     "settings.json": {
       "enabledPlugins": {
-        "ai-harness-core@ai-harness-core-local": true,
-        "ai-harness-beads@ai-harness-core-local": true
+        "example-core@example-market": true,
+        "example-extra@example-market": true
       },
       "extraKnownMarketplaces": {
-        "ai-harness-core-local": {
+        "example-market": {
           "source": {"source": "directory", "path": "/opt/harness/artifacts/0.1.0"}
         }
       }
     },
     "plugins/known_marketplaces.json": {
-      "ai-harness-core-local": {
+      "example-market": {
         "source": {"source": "directory", "path": "/opt/harness/artifacts/0.1.0"},
         "installLocation": "/opt/harness/artifacts/0.1.0",
         "lastUpdated": "2026-11-21T17:39:00Z"
@@ -30,17 +38,17 @@
     "plugins/installed_plugins.json": {
       "version": 2,
       "plugins": {
-        "ai-harness-core@ai-harness-core-local": [
+        "example-core@example-market": [
           {
-            "installPath": "/opt/harness/artifacts/0.1.0/plugins/ai-harness-core",
+            "installPath": "/opt/harness/artifacts/0.1.0/plugins/example-core",
             "version": "0.1.0",
             "scope": "user",
             "lastUpdated": "2026-11-21T17:39:00Z"
           }
         ],
-        "ai-harness-beads@ai-harness-core-local": [
+        "example-extra@example-market": [
           {
-            "installPath": "/opt/harness/artifacts/0.1.0/plugins/ai-harness-beads",
+            "installPath": "/opt/harness/artifacts/0.1.0/plugins/example-extra",
             "version": "0.1.0",
             "scope": "user"
           }
@@ -59,35 +67,35 @@
     {
       "name": "client refreshes a timestamp",
       "file": "plugins/installed_plugins.json",
-      "keys": ["plugins", "ai-harness-core@ai-harness-core-local", 0, "lastUpdated"],
+      "keys": ["plugins", "example-core@example-market", 0, "lastUpdated"],
       "value": "2026-11-21T17:40:00Z",
       "expected": "same"
     },
     {
       "name": "Core marketplace source moves",
       "file": "plugins/known_marketplaces.json",
-      "keys": ["ai-harness-core-local", "source", "path"],
+      "keys": ["example-market", "source", "path"],
       "value": "/opt/other-generation",
       "expected": "different"
     },
     {
       "name": "Beads version changes",
       "file": "plugins/installed_plugins.json",
-      "keys": ["plugins", "ai-harness-beads@ai-harness-core-local", 0, "version"],
+      "keys": ["plugins", "example-extra@example-market", 0, "version"],
       "value": "2.0.0",
       "expected": "different"
     },
     {
       "name": "Core installed row is removed",
       "file": "plugins/installed_plugins.json",
-      "keys": ["plugins", "ai-harness-core@ai-harness-core-local"],
+      "keys": ["plugins", "example-core@example-market"],
       "expected": "invalid"
     },
     {
       "name": "Core direct MCP row conflicts with plugin registration",
       "file": "settings.json",
       "keys": ["mcpServers"],
-      "value": {"ai-harness-core": {"command": "/opt/other/python"}},
+      "value": {"example-core": {"command": "/opt/other/python"}},
       "expected": "invalid"
     }
   ]

@@ -156,7 +156,7 @@ def test_given_v1_certificate_when_loaded_then_restart_mcp_remedy_is_required(ru
     tree.allowlist.write_text(original.replace("version = 2", "version = 1", 1), encoding="utf-8")
     with pytest.raises(restart.Refusal, match="background-work") as caught:
         restart.descendants_gate(1, tree.cwd)
-    assert "ai-harness apply --only restart-mcp" in caught.value.detail
+    assert "restart-mcp apply step" in caught.value.detail
 
 
 def _write_json(path, data):
@@ -184,35 +184,57 @@ def _mutated_document(document, case):
 
 def test_given_pinned_fixture_when_digest_recomputed_then_producer_cases_match(tmp_path):
     raw = REGISTRATION_FIXTURE.read_bytes()
-    assert hashlib.sha256(raw).hexdigest() == "6235322cce5f93bfa2471e7589e48fb019a31b6121c67b678dabe84d61c752d0"
+    assert hashlib.sha256(raw).hexdigest() == "ec972d18fa453cc19ddab5b7d23b264921bafc55b43321afd6edceaec7ce8f23"
 
-    from ai_cli._claude_registration import CLAUDE_DIGEST_SCHEME, ArtifactError, claude_registration_digest
+    from ai_cli._claude_registration import (
+        CLAUDE_DIGEST_SCHEME,
+        ArtifactError,
+        claude_registration_digest,
+        parse_identities,
+    )
 
     fixture = json.loads(raw)
     assert fixture["scheme"] == CLAUDE_DIGEST_SCHEME
+    identities = parse_identities(fixture["identities"])
     directory = tmp_path.resolve() / "claude"
     receipt = tmp_path.resolve() / "registration.json"
     _write_json(receipt, fixture["receipt"])
     _write_registries(directory, fixture["registries"])
-    assert claude_registration_digest(directory, receipt) == fixture["sha256"]
+    assert claude_registration_digest(directory, receipt, identities) == fixture["sha256"]
     for case in fixture["cases"]:
         path = directory / case["file"]
         original = fixture["registries"][case["file"]]
         _write_json(path, _mutated_document(original, case))
         if case["expected"] == "invalid":
             with pytest.raises(ArtifactError):
-                claude_registration_digest(directory, receipt)
+                claude_registration_digest(directory, receipt, identities)
         else:
-            digest = claude_registration_digest(directory, receipt)
+            digest = claude_registration_digest(directory, receipt, identities)
             assert (digest == fixture["sha256"]) == (case["expected"] == "same"), case["name"]
         _write_json(path, original)
 
 
-def _write_core_certificate(tree, *, include_registration=True):
-    lines = [
-        "version = 2",
+def _identities_lines(identities):
+    lines = ["[registration_identities]"]
+    lines.append(f"server_name = {json.dumps(identities['server_name'])}")
+    lines.append(f"marketplace = {json.dumps(identities['marketplace'])}")
+    rows = ", ".join(
+        f"{{ plugin_id = {json.dumps(row['plugin_id'])}, receipt_key = {json.dumps(row['receipt_key'])} }}"
+        for row in identities["plugins"]
+    )
+    lines.append(f"plugins = [{rows}]")
+    return lines
+
+
+def _write_core_certificate(tree, *, include_registration=True, identities="fixture"):
+    lines = ["version = 2"]
+    if identities == "fixture":
+        lines.extend(_identities_lines(tree.fixture["identities"]))
+    elif identities is not None:
+        lines.extend(identities)
+    lines += [
         "[[servers]]",
-        'name = "ai-harness-core"',
+        f"name = {json.dumps(tree.fixture['identities']['server_name'])}",
         f"executable = {json.dumps(str(tree.root / 'python'))}",
         f"argv = {json.dumps(tree.argv)}",
     ]
@@ -253,7 +275,7 @@ def core_tree(runtime_tree, monkeypatch):
     _write_json(tree.root / "artifact.json", {"package_version": "0.1.0"})
     _write_json(
         tree.root / ".mcp.json",
-        {"mcpServers": {"ai-harness-core": {"command": tree.argv[0], "args": tree.argv[1:]}}},
+        {"mcpServers": {tree.fixture["identities"]["server_name"]: {"command": tree.argv[0], "args": tree.argv[1:]}}},
     )
     (tree.root / "server.py").write_text("def main():\n    pass\n", encoding="utf-8")
     _write_core_certificate(tree)
@@ -372,3 +394,55 @@ def test_given_core_certificate_when_registry_is_unreadable_then_gate_refuses(co
     monkeypatch.setattr(Path, "open", denied)
     with pytest.raises(restart.Refusal, match="background-work"):
         restart.descendants_gate(1, tree.cwd)
+
+
+def test_given_core_certificate_when_identities_table_is_absent_then_any_stamp_is_refused(core_tree):
+    tree = core_tree
+    restart.descendants_gate(1, tree.cwd)
+    _write_core_certificate(tree, identities=None)
+    with pytest.raises(restart.Refusal, match="background-work"):
+        restart.descendants_gate(1, tree.cwd)
+
+
+def test_given_core_certificate_when_stamped_entry_is_not_the_named_server_then_gate_refuses(core_tree):
+    tree = core_tree
+    restart.descendants_gate(1, tree.cwd)
+    renamed = deepcopy(tree.fixture["identities"])
+    renamed["server_name"] = "another-server"
+    _write_core_certificate(tree, identities=_identities_lines(renamed))
+    with pytest.raises(restart.Refusal, match="background-work"):
+        restart.descendants_gate(1, tree.cwd)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda table: table.pop("marketplace"),
+        lambda table: table.update(extra="unexpected"),
+        lambda table: table.update(server_name=""),
+        lambda table: table.update(plugins=[]),
+        lambda table: table["plugins"][0].pop("receipt_key"),
+        lambda table: table["plugins"].append(dict(table["plugins"][0])),
+    ],
+)
+def test_given_core_certificate_when_identities_table_is_malformed_then_gate_refuses(core_tree, mutate):
+    tree = core_tree
+    restart.descendants_gate(1, tree.cwd)
+    table = deepcopy(tree.fixture["identities"])
+    mutate(table)
+    lines = ["[registration_identities]"]
+    lines.extend(f"{key} = {json.dumps(value)}" for key, value in table.items())
+    _write_core_certificate(tree, identities=lines)
+    with pytest.raises(restart.Refusal, match="background-work"):
+        restart.descendants_gate(1, tree.cwd)
+
+
+def test_given_core_certificate_when_receipt_key_gates_digest_then_other_plugin_names_change_it(core_tree):
+    from ai_cli._claude_registration import claude_registration_digest, parse_identities
+
+    tree = core_tree
+    identities = parse_identities(tree.fixture["identities"])
+    other = parse_identities({**tree.fixture["identities"], "marketplace": "example-other"})
+    assert claude_registration_digest(tree.claude, tree.receipt, identities) == tree.fixture["sha256"]
+    with pytest.raises(ValueError):
+        claude_registration_digest(tree.claude, tree.receipt, other)

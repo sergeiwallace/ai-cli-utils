@@ -4,7 +4,7 @@ version = "0.9.0"
 description = "Unified AI session manager and automation toolkit for Claude Code, Codex, Antigravity (agy), and pi"
 readme = "README.md"
 license = "MIT AND Apache-2.0"
-license-files = ["LICENSE", "LICENSE-Apache-2.0", "NOTICE.ai-harness"]
+license-files = ["LICENSE", "LICENSE-Apache-2.0", "NOTICE.upstream"]
 # ONE supported interpreter, upper bound included on purpose. The project is
 # built, linted, type-checked and tested on exactly one Python version, so
 # declaring an open `>=` range would claim support for interpreters nothing ever

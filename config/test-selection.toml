@@ -225,7 +225,7 @@ reason = "maintenance scripts and a config no test runs or reads directly; only 
 
 [[no_test]]
 name = "licence-texts"
-paths = ["LICENSE-Apache-2.0", "NOTICE.ai-harness"]
+paths = ["LICENSE-Apache-2.0", "NOTICE.upstream"]
 reason = "licence text and upstream notice that no test reads; only the packaging metadata names them"
 
 [[scanners]]
