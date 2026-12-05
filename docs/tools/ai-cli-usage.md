@@ -1082,10 +1082,16 @@ or a `gh` command fails, the command saves a verified backup anchor, files a rec
 and returns a nonzero exit code.
 
 A project with no `.beads/` of its own, because its work is tracked in another repository's
-store, gets no issue filed and no store created. The command keeps the issue body under the
-project's Git directory (`.git/copier-update-recovery/`) and prints the `bd-new` command that
-files it, with `STORE_REPO` standing for the repository whose store tracks that work. The
-run still reports the conflict, parity or push failure with its backup anchor.
+store, never gets a store created. When its entry in the fleet project registry
+(`config/fleet-projects.toml`) names that store with `beads_store`, and the store repository is
+checked out beside the project, the command files the issue there with
+`bd-new --repo <store repository>`. An entry that also sets `beads_store_prefix` adds
+`--store <prefix>`, so the issue lands in that sub-store (for example `DG` for
+`<store repository>/dg`). With no registry entry, or no checkout of the named repository, the
+command keeps the issue body under the project's Git directory (`.git/copier-update-recovery/`)
+and prints the `bd-new` command that files it, with `STORE_REPO` standing for the repository
+whose store tracks that work. The run still reports the conflict, parity or push failure with
+its backup anchor.
 
 ### ai update
 
