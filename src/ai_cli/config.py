@@ -600,6 +600,7 @@ HEALTH_DEFAULTS = {
     "max_concurrent": 1,
     "min_gap_seconds": 900,
     "max_per_hour": 2,
+    "ledger_retention_days": 14,
 }
 
 _HEALTH_NAME_LISTS = ("never_sessions", "canary_sessions")
@@ -609,6 +610,7 @@ _HEALTH_POSITIVE_INTS = (
     "idle_baseline_samples",
     "max_concurrent",
     "max_per_hour",
+    "ledger_retention_days",
 )
 
 

@@ -46,6 +46,8 @@ from .process_probe import ProcessIdentity, StartTimeMatch, normalize_proc_start
 
 TAIL_LIMIT = 8 * 1024 * 1024
 CHUNK_SIZE = 64 * 1024
+LEDGER_SCHEMA = 1
+_LEDGER_TASK_STATES = frozenset({(0, 0), (0, 1), (1, 0), (1, 1)})
 POLL_SECONDS = 0.2
 RESTART_PIN_PROTOCOL = "restart-pin-v1"
 START_RECEIPT_READ_TIMEOUT_SECONDS = 0.25
@@ -315,11 +317,95 @@ class _UnfinishedBackgroundLaunch(Refusal):
     """A transcript launch has no matching completion yet."""
 
 
-def transcript_tail(path: Path) -> list[dict]:
-    """Scan every record, with a bounded tail and a disk-backed background ledger."""
+def _ledger_path(path: Path) -> Path:
+    digest = hashlib.sha256(os.fsencode(path)).hexdigest()[:32]
+    return config.get_xdg_state_home() / "restart-session" / "transcript-ledger" / f"{digest}.json"
+
+
+def _ledger_resume(path: Path, source, status: os.stat_result) -> dict | None:
+    try:
+        state = json.loads(_ledger_path(path).read_text(encoding="utf-8"))
+        size, length = state["size"], state["last_line_length"]
+        if (
+            state["schema"] != LEDGER_SCHEMA
+            or state["path"] != str(path)
+            or (state["dev"], state["ino"]) != (status.st_dev, status.st_ino)
+            or status.st_size < size
+            or (
+                status.st_mtime_ns < state["mtime_ns"]
+                if status.st_size > size
+                else status.st_mtime_ns != state["mtime_ns"]
+            )
+            or type(length) is not int
+            or not 0 < length <= size
+            or not isinstance(state["tasks"], dict)
+            or not all(tuple(value) in _LEDGER_TASK_STATES for value in state["tasks"].values())
+            or not isinstance(state["tail"], list)
+            or not all(
+                isinstance(item, list) and len(item) == 2 and isinstance(item[0], dict) and type(item[1]) is int
+                for item in state["tail"]
+            )
+        ):
+            return None
+        source.seek(size - length)
+        if hashlib.sha256(source.read(length)).hexdigest() != state["last_line_sha256"]:
+            return None
+        return state
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _ledger_save(
+    path: Path,
+    status: os.stat_result,
+    last_line: bytes,
+    tasks: sqlite3.Connection,
+    tail: deque[tuple[dict, int]],
+    retention_days: int,
+) -> None:
+    target = _ledger_path(path)
+    state = {
+        "schema": LEDGER_SCHEMA,
+        "path": str(path),
+        "dev": status.st_dev,
+        "ino": status.st_ino,
+        "size": status.st_size,
+        "mtime_ns": status.st_mtime_ns,
+        "last_line_length": len(last_line) + 1,
+        "last_line_sha256": hashlib.sha256(last_line + b"\n").hexdigest(),
+        "tasks": {
+            task_id: [launched, completed]
+            for task_id, launched, completed in tasks.execute("SELECT id, launched, completed FROM tasks")
+        },
+        "tail": [[row, length] for row, length in tail],
+    }
+    with contextlib.suppress(OSError, ValueError, TypeError):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+                json.dump(state, output)
+            Path(temporary).replace(target)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+        cutoff = time.time() - retention_days * 86400
+        for stale in target.parent.glob("*.json"):
+            if stale != target and stale.stat().st_mtime < cutoff:
+                stale.unlink(missing_ok=True)
+
+
+def transcript_tail(
+    path: Path,
+    *,
+    incremental: bool = False,
+    retention_days: int = config.HEALTH_DEFAULTS["ledger_retention_days"],
+) -> list[dict]:
+    """Scan every record, or only the appended ones when a verified ledger is resumed."""
     tail: deque[tuple[dict, int]] = deque()
     tail_size = 0
     seen = False
+    resumed: dict | None = None
+    last_line: bytes | None = None
     try:
         # An on-disk ledger bounds memory even when the history contains many tasks,
         # including notifications recorded before their corresponding launch rows.
@@ -329,7 +415,19 @@ def transcript_tail(path: Path) -> list[dict]:
                 tasks.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, launched INTEGER, completed INTEGER)")
                 with path.open("rb") as source:
                     before = os.fstat(source.fileno())
-                    remaining = before.st_size
+                    start = 0
+                    resumed = _ledger_resume(path, source, before) if incremental else None
+                    if resumed is not None:
+                        start = resumed["size"]
+                        tasks.executemany(
+                            "INSERT INTO tasks VALUES (?, ?, ?)",
+                            ((task_id, *state) for task_id, state in resumed["tasks"].items()),
+                        )
+                        tail.extend((row, length) for row, length in resumed["tail"])
+                        tail_size = sum(length for _, length in tail)
+                        seen = True
+                    source.seek(start)
+                    remaining = before.st_size - start
                     pending = b""
                     while remaining:
                         chunk = source.read(min(CHUNK_SIZE, remaining))
@@ -343,6 +441,7 @@ def transcript_tail(path: Path) -> list[dict]:
                         for line in lines:
                             if len(line) > TAIL_LIMIT:
                                 raise ValueError("record exceeds evidence buffer")
+                            last_line = line
                             if not line.strip():
                                 continue
                             row = json.loads(line)
@@ -375,6 +474,8 @@ def transcript_tail(path: Path) -> list[dict]:
                         or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)
                     ):
                         raise ValueError("incomplete or changing transcript")
+                    if incremental and last_line is not None:
+                        _ledger_save(path, before, last_line, tasks, tail, retention_days)
                 if tasks.execute("SELECT 1 FROM tasks WHERE launched = 1 AND completed = 0 LIMIT 1").fetchone():
                     raise _UnfinishedBackgroundLaunch("background-work", "unfinished background launch")
         return _TranscriptTail(row for row, _ in tail)
@@ -2223,7 +2324,11 @@ def _check(record: dict, settings: dict, commands: dict) -> dict:
     rows: list[dict] = []
     unreadable: Refusal | None = None
     try:
-        rows = transcript_tail(transcript_path(record))
+        rows = transcript_tail(
+            transcript_path(record),
+            incremental=True,
+            retention_days=_health_settings(config.load_config())["ledger_retention_days"],
+        )
     except Refusal as exc:
         unreadable = exc
 
