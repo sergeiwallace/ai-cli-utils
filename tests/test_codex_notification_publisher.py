@@ -143,9 +143,9 @@ def start_thread(connection, thread):
     connection.send(json.dumps({"method": "initialized"}))
     rpc(connection, "thread/start", threadId=thread)
 
-def wait_for_refresh(count=1):
+def wait_for_refresh(count=1, seconds=15):
     log = Path(os.environ["FAKE_CODEX_LOG"]).with_name("publisher.log")
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + seconds
     while log.read_text().count('"phase": "refresh"') < count:
         if time.monotonic() >= deadline:
             raise TimeoutError("publisher did not reach refresh")
@@ -190,6 +190,8 @@ if "--remote" in args:
                     turns = [(second, second_id), (tui, tui_id)]
                     for connection, thread in reversed(turns) if scenario == "after" else turns:
                         rpc(connection, "turn/start", threadId=thread)
+        if scenario == "three-refreshes":
+            wait_for_refresh(3, seconds=90)
         if scenario in {"exit-during-retry", "wrapper-exit-during-retry"}:
             wait_for_refresh(2)
             if scenario == "wrapper-exit-during-retry":
@@ -576,25 +578,23 @@ def test_given_an_enrolled_session_when_a_refresh_is_refused_then_refreshing_sto
 
 @posix_only
 @pytest.mark.parametrize(
-    ("failure", "tui_seconds"),
+    "failure",
     [
-        ({"sleep": 30}, 12),
-        ({"exit": 4, "reason": "partial-write"}, 7),
-        ({"exit": 3, "stdout": "unreadable\n"}, 7),
-        ({"status": []}, 7),
-        ({"exit": 2}, 7),
+        {"sleep": 30},
+        {"exit": 4, "reason": "partial-write"},
+        {"exit": 3, "stdout": "unreadable\n"},
+        {"status": []},
+        {"exit": 2},
     ],
     ids=["timeout", "exit-4", "unreadable-exit-3", "invalid-status", "exit-2"],
 )
-def test_given_a_refresh_failure_when_the_publisher_recovers_then_the_lease_keeps_refreshing(
-    world, failure, tui_seconds
-):
+def test_given_a_refresh_failure_when_the_publisher_recovers_then_the_lease_keeps_refreshing(world, failure):
     _write_config(
         world,
         _publisher_settings(world, {"begin": [_accepted_begin(world)], "refresh": [failure, {}]}, timeout_ms=1000),
     )
 
-    launch = _launch(world, tui_seconds=tui_seconds)
+    launch = _launch(world, scenario="three-refreshes")
 
     assert launch.returncode == 0, launch.stderr
     assert launch.phases[:6] == ["begin", "running", "enroll", "refresh", "refresh", "refresh"], launch.phases
