@@ -157,6 +157,30 @@ ai c <n>       # then check the conversation history is present
 Implementation: `src/ai_cli/cc_migrate.py` (library, stdlib-only) and the
 `migrate-transcript` command in `src/ai_cli/main.py`. Tests: `tests/test_cc_migrate.py`.
 
+## Migrating an unmanaged session
+
+For a session started outside `ai`, a client with an unmanaged-session adapter
+can migrate it from any directory. Pass the repository root explicitly and give
+the session a first name.
+
+```sh
+ai migrate-session session-1 -e CLIENT -r ~/projects/myproject -t ada -n
+ai migrate-session session-1 -e CLIENT -r ~/projects/myproject -t ada -y
+```
+
+`CLIENT` is the adapter's engine name and `session-1` stands for its session
+selector. Use `-C PATH` if the adapter needs the original workspace. The
+preview lists the qualified worktree, first name, client records and Beads
+issues the plan will carry. After a successful transfer, use the client's
+launcher with the first name and `-r` to resume. The older Claude Code and
+Antigravity adoption procedures remain available through
+[`ai adopt-session`](cc-session-adoption.md).
+
+If an adapter-backed transfer fails after reserving the name, repeat the same
+command. The local ownership receipt ties the reservation to the selected
+conversation. If the process stopped before writing that receipt, resolve the
+held name through the name registry before retrying.
+
 ## Repeating a session rename
 
 `migrate-transcript` above moves conversations between roots. To retry an entire
