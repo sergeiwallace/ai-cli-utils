@@ -30,6 +30,7 @@ from typing import Any
 
 from . import output as _out
 from . import quota as _quota
+from .atomic_file import replace_file
 from .output import Untagged
 
 _RESET = _quota._STATUSLINE_RESET
@@ -236,7 +237,7 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(data, fh, sort_keys=True)
             fh.write("\n")
-        Path(tmp_name).replace(path)
+        replace_file(Path(tmp_name), path)
     finally:
         Path(tmp_name).unlink(missing_ok=True)
 
