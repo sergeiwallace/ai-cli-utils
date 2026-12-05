@@ -1,0 +1,1 @@
+- A Ctrl+C or clean exit no longer starts the agent again when a signal reaches the session supervisor at the moment the agent exits.
