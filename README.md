@@ -1058,9 +1058,13 @@ a naming example) is not counted ([contract](docs/reference/migrate-session-hook
 `ai c NEW` never starts a session whose recorded migration is partial. Before the
 worktree or the session exists, it finishes any migration to NEW this host recorded
 unfinished and re-plans the ones recorded finished. If a part is still left, it starts
-nothing, prints the parts left and the `ai migrate-session OLD NEW --finish -r REPO`
-command, and exits 1. `-P/--allow-partial-migration` starts it anyway and writes the
-parts left into the launch log ([details](docs/tools/cc-session-adoption.md#migrating-a-session-that-already-has-a-slot-ai-migrate-session)).
+nothing, prints the parts left, and exits 1. The refusal first names the way back into
+the session, `ai c NEW -P` (`-P/--allow-partial-migration`), which starts it anyway and
+writes the parts left into the launch log, then the
+`ai migrate-session OLD NEW --finish -r REPO` command. A relaunch names
+`ai sessions relaunch NAME -P`; the remote side of `-R` names `ai c NEW -R -P`
+([guide](docs/tools/ai-cli-usage.md#ai-c),
+[details](docs/tools/cc-session-adoption.md#migrating-a-session-that-already-has-a-slot-ai-migrate-session)).
 
 A session that is finished for good has its home slot retired by its owner with
 `ai retire-session NAME`; no automatic reap removes a session home. The worktree is the

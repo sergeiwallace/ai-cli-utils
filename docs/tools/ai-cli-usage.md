@@ -20,6 +20,10 @@ arguments. It is generated from the command declarations and the internal action
 prints, and it includes the hidden commands and options other tools pass to `ai`. The generated
 [CLI reference](../reference/cli.md) holds the same commands, options and actions.
 
+The help runs to thousands of lines, so on a terminal it opens in a pager: `$PAGER` when set,
+else `less` or `more`. Search it with `/` in `less`, and quit with `q`. Piped or redirected
+(`ai c -h | grep -- -P`, `ai -h > help.txt`), it prints unchanged.
+
 ## Table of Contents
 
 - [Start, resume, attach](#start-resume-attach)
@@ -292,6 +296,8 @@ Launch (or resume) a Claude Code session in a tmux worktree. The primary command
   after config and the tmux preflight, the worktree path and branch. It returns above
   every write, so it creates no worktree or branch, registers no workspace trust, reaps
   no stale sessions, and does not auto-update the CLI.
+- `-P`/`--allow-partial-migration` — start the session even though a recorded migration to
+  it is partial. See "A launch refused by a partial migration" below.
 - `-X`/`--restart-session [TARGET]` — restart an existing idle managed Claude Code
   session by title, conversation UUID or tmux session name; also available at the top level.
 - `-Y`/`--restart-check [TARGET]` — check the restart gates without acting.
@@ -306,6 +312,34 @@ Launch (or resume) a Claude Code session in a tmux worktree. The primary command
   and the existing remote `launch_id` or `null`. Birth times are Unix epoch seconds.
   Local and peer verification remain `UNVERIFIED`. Without this flag, the usual restart
   verification, output and exit codes apply. Remote `ai c -R -X -E` forwards the mode.
+
+**A launch refused by a partial migration.** Before it starts a session, `ai c` finishes
+any `ai migrate-session` this host recorded for the session's name. When something is
+still left over (a hook that refuses, a file still named after the old name), the launch
+is refused and starts nothing. Usually the session itself moved fine and is still usable,
+for example to fix the leftover. So the refusal names two commands, in this order:
+
+1. The way back into the session: the same launch with `-P`/`--allow-partial-migration`.
+   It starts the session anyway, prints one warning per partial migration and writes the
+   parts left into the launch log. The pair stays partial on the ledger.
+2. The command that finishes the migration: `ai migrate-session OLD NEW --finish -r REPO`.
+
+```text
+[launch] migrate: Error: refusing to launch myrepo-box-ada: the migration myrepo-3 -> myrepo-box-ada is partial; parts left: hook notes (failed: ...); to use myrepo-box-ada now, start it with `ai c myrepo-box-ada -P` (-P/--allow-partial-migration), which records the parts left in its launch log; or finish the migration with `ai migrate-session myrepo-3 myrepo-box-ada --finish -r /home/user/projects/myrepo`, then launch again
+```
+
+Which way back the refusal names depends on how the launch started:
+
+| Launch | Way back the refusal names |
+| --- | --- |
+| `ai c NAME` (also `ai g`, `ai p`, `ai cx`) | `ai c NAME -P` |
+| `ai sessions relaunch NAME`, or a boot relaunch | `ai sessions relaunch NAME -P` (detached) or `ai c NAME -P` |
+| `ai c NAME -R`, refused on the remote host | `ai c NAME -R -P`, run from the launching machine; the finish command runs on the remote host |
+
+`-P` is read only from that one command line, never from config, the environment or a
+boot recipe. It does not override the refusal for a migration ledger written by a newer
+`ai` (run `ai update --force`). `ai migrate-session -s NAME` lists what is left, read-only.
+Details: [Migrating a session that already has a slot](cc-session-adoption.md#migrating-a-session-that-already-has-a-slot-ai-migrate-session).
 
 Session naming convention: the title is `{repo-alias}-{host-alias}-[{label}-]{N}`, or with
 human names `{repo-alias}-{host-alias}-[{label}-]{name}`; its tmux session is `c-<title>` (local) or
