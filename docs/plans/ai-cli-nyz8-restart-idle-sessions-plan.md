@@ -316,6 +316,7 @@ and are meant to be moved by what the observe phase records, not defended.
 | `rss_gib` | `3.0` | Tree RSS that asserts. `0` disables. |
 | `swap_gib` | `0.5` | Tree swap that asserts. `0` disables. |
 | `connect_latency_ms` | `2000` | Slow passive connect that counts toward responsiveness. `0` disables. |
+| `ledger_retention_days` | `14` | Days a per-transcript scan ledger under `<state dir>/restart-session/transcript-ledger/` is kept after its last write. Must be a positive integer. |
 | `health_cooldown_seconds` | `21600` | Per-session cooldown for a health recycle. |
 | `no_benefit_window_seconds` | `7200` | See no benefit above. |
 | `max_concurrent` | `1` | Host-wide recycles in flight. |

@@ -678,6 +678,7 @@ no_benefit_window_seconds = 7200 # A trigger that asserts again this soon after 
 max_concurrent = 1               # Host-wide health recycles in flight
 min_gap_seconds = 900            # Host-wide spacing between two health recycles
 max_per_hour = 2                 # Host-wide health recycles per hour
+ledger_retention_days = 14       # Days a per-transcript scan ledger is kept after its last write; a positive integer
 ```
 
 With `mode = "act"` a session whose metric proposes a recycle and whose guarded check refuses
