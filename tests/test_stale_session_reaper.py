@@ -841,19 +841,22 @@ def test_given_clean_child_exit_when_supervisor_finishes_then_tmux_session_is_re
     _wait_for_missing_session(real_tmux_socket, session_id)
 
 
-@pytest.mark.real_tmux
-def test_given_real_tmux_child_when_terminal_and_direct_signals_arrive_then_delivery_follows_topology(
-    real_tmux_socket: str, tmp_path: Path, supported_session_shell: str
-):
-    """A terminal Ctrl+C targets the child, while direct supervisor signals do not."""
-    shell_name = Path(supported_session_shell).name
-    session_id = f"signal-topology-{shell_name}"
-    bin_dir = tmp_path / "bin"
+def _start_stub_agent_session(
+    socket: str, root: Path, shell: str, session_id: str, agent_body: str
+) -> tuple[Path, Path, Path]:
+    """Start the generated supervisor under ``shell`` in a real pane whose agent is a stub.
+
+    The session's child script execs ``claude``, a Python stub that runs ``agent_body``
+    after recording START in the launches file. Returns the launches, events and
+    first-interrupt marker paths, which the stub reads from its environment.
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    bin_dir = root / "bin"
     bin_dir.mkdir()
-    events = tmp_path / "events.log"
-    launches = tmp_path / "agent-launches.log"
-    interrupt_state = tmp_path / "first-interrupt"
-    state_home = tmp_path / "state"
+    events = root / "events.log"
+    launches = root / "agent-launches.log"
+    interrupt_state = root / "first-interrupt"
+    state_home = root / "state"
     exit_request = state_home / "ai-cli-utils" / f"session-int-exit-{session_id}"
     _write_isolated_tmux_wrapper(bin_dir / "tmux")
     _write_executable(
@@ -875,25 +878,7 @@ def test_given_real_tmux_child_when_terminal_and_direct_signals_arrive_then_deli
         "\n"
         "events = os.environ['AI_CLI_TEST_EVENTS']\n"
         "interrupt_state = os.environ['AI_CLI_TEST_INT_STATE']\n"
-        "exit_request = os.environ['AI_CLI_TEST_EXIT_REQUEST']\n"
-        "def on_int(*_):\n"
-        "    record(events, 'INT')\n"
-        "    if os.path.exists(interrupt_state):\n"
-        "        open(exit_request, 'w', encoding='utf-8').close()\n"
-        "        raise SystemExit(77)\n"
-        "    open(interrupt_state, 'w', encoding='utf-8').close()\n"
-        "    raise SystemExit(130)\n"
-        "def on_winch(*_):\n"
-        "    record(events, 'WINCH')\n"
-        "def on_term(*_):\n"
-        "    record(events, 'TERM')\n"
-        "    raise SystemExit(143)\n"
-        "signal.signal(signal.SIGINT, on_int)\n"
-        "signal.signal(signal.SIGWINCH, on_winch)\n"
-        "signal.signal(signal.SIGTERM, on_term)\n"
-        "record(os.environ['AI_CLI_TEST_LAUNCHES'], 'START')\n"
-        "while True:\n"
-        "    time.sleep(0.05)\n",
+        "exit_request = os.environ['AI_CLI_TEST_EXIT_REQUEST']\n" + agent_body,
     )
     sessions_dir = state_home / "ai-cli-utils" / "sessions"
     sessions_dir.mkdir(parents=True)
@@ -902,7 +887,7 @@ if [ "${1:-}" = "--ai-cli-child-body" ]; then
   exec claude
 fi
 """
-    with patch("ai_cli.session_script.resolve_session_shell", return_value=supported_session_shell):
+    with patch("ai_cli.session_script.resolve_session_shell", return_value=shell):
         supervisor_script = get_engine_script(
             "c",
             "test-session",
@@ -910,10 +895,10 @@ fi
             "test-",
             "myproject",
             is_remote=False,
-            worktree_dir=str(tmp_path),
+            worktree_dir=str(root),
         )
     (sessions_dir / f"{session_id}.sh").write_text(child_script, encoding="utf-8")
-    supervisor = tmp_path / "supervisor.sh"
+    supervisor = root / "supervisor.sh"
     supervisor.write_text(_with_promotion_budget(supervisor_script, 30), encoding="utf-8")
     environment = {
         **os.environ,
@@ -921,21 +906,21 @@ fi
         "AI_CLI_TEST_EXIT_REQUEST": str(exit_request),
         "AI_CLI_TEST_INT_STATE": str(interrupt_state),
         "AI_CLI_TEST_LAUNCHES": str(launches),
-        "AI_CLI_TEST_TMUX_SOCKET": real_tmux_socket,
+        "AI_CLI_TEST_TMUX_SOCKET": socket,
         "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
         "XDG_STATE_HOME": str(state_home),
-        # See _zsh_rc_free_home. This test builds its own environment rather than going
+        # See _zsh_rc_free_home. This helper builds its own environment rather than going
         # through _start_generated_supervisor, so it needs the same scrub: without it
         # ~/.zshenv re-prepends ~/.local/bin and the REAL `claude` shadows the stub, so
         # nothing is ever appended to agent-launches.log. That is why the [zsh] leg
         # failed while [bash] passed -- bash sources no rc file when non-interactive.
-        "ZDOTDIR": str(_zsh_rc_free_home(tmp_path)),
+        "ZDOTDIR": str(_zsh_rc_free_home(root)),
     }
 
     created = _tmux_new_session(
-        real_tmux_socket,
+        socket,
         session_id,
-        [supported_session_shell, str(supervisor)],
+        [shell, str(supervisor)],
         environment,
         (
             "PATH",
@@ -948,8 +933,42 @@ fi
             "AI_CLI_TEST_TMUX_SOCKET",
         ),
     )
-
     assert created.returncode == 0, created.stderr
+    return launches, events, interrupt_state
+
+
+_TOPOLOGY_AGENT = (
+    "def on_int(*_):\n"
+    "    record(events, 'INT')\n"
+    "    if os.path.exists(interrupt_state):\n"
+    "        open(exit_request, 'w', encoding='utf-8').close()\n"
+    "        raise SystemExit(77)\n"
+    "    open(interrupt_state, 'w', encoding='utf-8').close()\n"
+    "    raise SystemExit(130)\n"
+    "def on_winch(*_):\n"
+    "    record(events, 'WINCH')\n"
+    "def on_term(*_):\n"
+    "    record(events, 'TERM')\n"
+    "    raise SystemExit(143)\n"
+    "signal.signal(signal.SIGINT, on_int)\n"
+    "signal.signal(signal.SIGWINCH, on_winch)\n"
+    "signal.signal(signal.SIGTERM, on_term)\n"
+    "record(os.environ['AI_CLI_TEST_LAUNCHES'], 'START')\n"
+    "while True:\n"
+    "    time.sleep(0.05)\n"
+)
+
+
+@pytest.mark.real_tmux
+def test_given_real_tmux_child_when_terminal_and_direct_signals_arrive_then_delivery_follows_topology(
+    real_tmux_socket: str, tmp_path: Path, supported_session_shell: str
+):
+    """A terminal Ctrl+C targets the child, while direct supervisor signals do not."""
+    session_id = f"signal-topology-{Path(supported_session_shell).name}"
+    launches, events, _ = _start_stub_agent_session(
+        real_tmux_socket, tmp_path, supported_session_shell, session_id, _TOPOLOGY_AGENT
+    )
+
     _wait_for_lines(launches, 1)
     pane = _tmux_run(real_tmux_socket, "display-message", "-p", "-t", session_id, "#{pane_pid}")
     assert pane.returncode == 0, pane.stderr
