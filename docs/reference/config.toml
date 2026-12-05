@@ -173,6 +173,9 @@ published_branch_sync = "report"
 ## Seconds that first `uv sync` may take before the launch stops and says so.
 # venv_sync_timeout_seconds = 900
 
+[copier]
+pr_push_timeout_seconds = 900
+
 [direnv]
 ## Preflight direnv on session launch: when a .envrc applies but direnv is not
 ## usable, try one unattended install (scoop/winget/choco, brew, or the system
