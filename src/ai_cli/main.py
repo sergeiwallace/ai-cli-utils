@@ -5582,7 +5582,7 @@ def _resolve_session_identity(
         return target
 
     def slot_held(slot: str) -> bool:
-        """Whether a live session, a worktree or a migration record already holds this index slot."""
+        """Whether a live session, a worktree, a session-registry record or a migration record holds this index slot."""
         from .session_migrate import recorded_migrations
 
         prefixes = [naming_prefix]
@@ -5598,10 +5598,17 @@ def _resolve_session_identity(
             for old, _, recorded_repo in recorded_migrations(_config.get_xdg_state_home())
             if recorded_repo == repo_root
         }
+        recorded: set[str] = set()
+        with contextlib.suppress(_session_registry.RegistryError, OSError):
+            recorded = {
+                str(record.get("name"))
+                for record in _session_registry.load_registry()["sessions"]
+                if isinstance(record, dict) and record.get("kind") == "local"
+            }
         for prefix in prefixes:
             prefix_slot = _session._slot_name(name, prefix)
             title = f"{prefix.lower()}-{prefix_slot}"
-            if title in retired or (repo_root / ".worktrees" / title).is_dir():
+            if title in retired or f"{engine}-{title}" in recorded or (repo_root / ".worktrees" / title).is_dir():
                 return True
             try:
                 if use_tmux and _session._resolve_explicit_tmux_slot(engine, prefix, prefix_slot):
