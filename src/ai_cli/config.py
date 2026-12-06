@@ -1359,15 +1359,15 @@ stale_after_seconds = 600
 # flag_aliases = ["mychief"]
 
 [messaging]
+## auto: the local SQLite bus on Windows, NATS at nats_servers elsewhere; "nats" or "local"
+## picks one. Read on every call. A Windows machine with a NATS server sets "nats".
 backend = "auto"
-# NATS server URLs for fleet messaging (heartbeats, events)
 nats_servers = ["nats://localhost:4222"]
-## Machine ids (see [machine] host_id) that open an SSH tunnel to the configured remote
-## machine when the local NATS port is unreachable. Read on every connect. Empty (the
-## default) opens no tunnel on any machine.
+## Machine ids (see [machine] host_id) that open an SSH tunnel to the remote machine when the
+## local NATS port is unreachable; read on every connect, empty opens none. Never on Windows:
+## forward the port yourself (ssh -NL 4222:localhost:4222) and set backend = "nats".
 # tunnel_hosts = ["my-workstation"]
-## Local port of the NATS SSH tunnel, started on demand when this is set. Unset (the
-## default) starts no tunnel.
+## Local port of the NATS SSH tunnel, started on demand when set; unset starts none.
 # tunnel_port = 4223
 
 [messaging.local]
