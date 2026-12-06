@@ -65,7 +65,7 @@ def run_setup(cwd: Path | None = None) -> int:
     ensure_direnv(repo_root)
 
     # tmux, same contract, one extra requirement: verify it EXECUTES, never that
-    # `which tmux` answers (AI-CLI-i2ih AC-1). A tmux on PATH that cannot load
+    # `which tmux` answers. A tmux on PATH that cannot load
     # its own shared libraries silently disables the launcher's whole
     # detach/reattach story, and an install that only checked for the file
     # reported success throughout. ensure_tmux repairs the loader path where it
@@ -92,7 +92,7 @@ def run_setup(cwd: Path | None = None) -> int:
 
     # zsh, the interpreter a session prefers to run under. Provisioned here rather
     # than at launch because a package-manager solve is minutes, and a launch must
-    # never wait on one (AI-CLI-s2q2). `ai setup` is an explicit command with a
+    # never wait on one. `ai setup` is an explicit command with a
     # human in front of it, so this is also the one place escalation is offered --
     # gated on stdin being a terminal, so a scripted or piped install can never
     # block on an unanswerable password prompt.

@@ -534,7 +534,7 @@ def _set_iterm2_name_by_tty(tty: str, name: str) -> bool:
     the user is looking at — with no possibility of collision.  This is the
     authoritative replacement for GUID-based matching, which drifted whenever a
     stored ``ITERM_SESSION_ID`` was inherited or shared across re-attaches
-    (AI-CLI-59 root cause).
+    (the root cause of a rename landing on the wrong pane).
 
     Returns True when a matching pane was found and renamed, else False.
     """
@@ -849,5 +849,5 @@ def _emit_iterm2_profile_setup(
     # Resolve the pane by this process's controlling tty — the physical pane the
     # launcher runs in, which is exactly the pane tmux is about to take over.
     # tty matching can't collide across sessions the way an inherited/shared
-    # ITERM_SESSION_ID GUID could (AI-CLI-59 root cause).
+    # ITERM_SESSION_ID GUID could, which renamed the wrong pane.
     _defer_iterm2_name_by_tty(_current_pane_tty(), session_name)
