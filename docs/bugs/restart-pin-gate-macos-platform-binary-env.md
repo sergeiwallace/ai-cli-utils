@@ -1,21 +1,18 @@
 ---
-title: "[AI-CLI-ds41] The restart pin gate refuses every macOS supervisor"
+title: "The restart pin gate refuses every macOS supervisor"
 category: bugs
 tags: [bug, restart, macos, supervisor, tmux]
 status: fix-in-review
 severity: P1
-task: AI-CLI-ds41
 ---
 
-# [AI-CLI-ds41] Restart pin gate refuses every macOS supervisor
+# Restart pin gate refuses every macOS supervisor
 
 **Status:** fix-in-review
 
 **Severity:** P1 (`ai -X` session restart never works on macOS)
 
 **Created:** 2026-10-19
-
-**Task:** `AI-CLI-ds41`
 
 ## Symptoms
 

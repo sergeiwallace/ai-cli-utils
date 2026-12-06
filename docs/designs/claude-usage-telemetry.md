@@ -1,10 +1,10 @@
 ---
 title: Claude Usage Telemetry — Token Tracking and Quota Pacing
 category: design
-tags: [claude, quota, telemetry, token-tracking, pacing, AI-CLI-22, AI-CLI-23, AI-CLI-55, AI-CLI-56]
+tags: [claude, quota, telemetry, token-tracking, pacing]
 status: approved
 source: R-5 deep-think 2026-04-01, opus synthesis 2026-04-01
-citation_review: pending — review claims against citation validation reports as part of AI-CLI-53 doc audit
+citation_review: pending — review claims against citation validation reports as part of the design and plan doc audit
 template_version: "design-1.0.0"
 ---
 <!-- doc:region name="overview" kind="replaceable" -->
@@ -15,7 +15,7 @@ template_version: "design-1.0.0"
 
 **Created:** 2026-04-01
 
-**Tasks:** AI-CLI-22 (hidden pane scraper), AI-CLI-23 (native API investigation), AI-CLI-55 (Sonnet % in statusline), AI-CLI-56 (duplicate statusline boxes)
+**Tasks:** hidden pane scraper; native API investigation; Sonnet % in statusline; duplicate statusline boxes
 **Research:** R-5 (deep-think, 2026-04-01)
 
 <!-- FEEDBACK RULES (for AI agents):
@@ -97,11 +97,11 @@ R-5 (deep-think, 2026-04-01) surveyed Anthropic's official surfaces, community t
 | 3 | Central store | (a) SQLite on primary machine, (b) Redis, (c) HTTP webhook to Python server | (a) SQLite | Simplest; no additional infrastructure; both machines accessible via SSH/Tailscale | **Approved** |
 | 4 | Cross-machine transport | (a) UDP packets, (b) HTTP POST to central server, (c) SSH-tunneled SQLite writes, (d) Shared filesystem | (b) HTTP POST | Reliable delivery, trivial Python receiver, works over Tailscale | **Approved** |
 | 5 | Alerting channel | (a) ntfy.sh, (b) Slack webhook, (c) Terminal-only | (b) Slack | ntfy push notifications are broken — appear as generic "ntfy message" with no visible content without opening the app; Slack delivers rich message previews natively | **Approved** |
-| 6 | Statusline format when Sonnet % is absent (AI-CLI-55) | (A) omit Sonnet field, (B) show dimmed placeholder + fire background scrape | (B) dimmed placeholder + scrape | Consistent with session % handling; background scrape means placeholder is short-lived | **Approved** |
-| 7 | Sonnet quota label (AI-CLI-55) | `son`, `sonnet`, `S` | `S` (with `W` for all-models weekly) | Terse; consistent with statusline style | **Approved** |
-| 8 | Sonnet % alert thresholds (AI-CLI-55) | Same as all-models, or tighter | Same as all-models | Consistent; revisable after observing real usage | **Approved** |
-| 9 | Statusline label names and styling (AI-CLI-64) | (A) color/bold `W`/`S`, (B) `Week`/`Son`, (C) `All`/`Son`, (D) icons, (E) adaptive-width with color/bold | (E) adaptive-width | `Week`/`Son` when terminal wide enough; `W`/`S` when narrow; both styled with bold + distinct color as field headers | **Approved** |
-| 10 | Sonnet pace % visibility (AI-CLI-64) | (a) always show dimmed placeholder + background scrape, (b) omit until populated | (a) dimmed placeholder + scrape | Consistent with D6 and weekly pace behavior; prevents layout jitter | **Approved** |
+| 6 | Statusline format when Sonnet % is absent | (A) omit Sonnet field, (B) show dimmed placeholder + fire background scrape | (B) dimmed placeholder + scrape | Consistent with session % handling; background scrape means placeholder is short-lived | **Approved** |
+| 7 | Sonnet quota label | `son`, `sonnet`, `S` | `S` (with `W` for all-models weekly) | Terse; consistent with statusline style | **Approved** |
+| 8 | Sonnet % alert thresholds | Same as all-models, or tighter | Same as all-models | Consistent; revisable after observing real usage | **Approved** |
+| 9 | Statusline label names and styling | (A) color/bold `W`/`S`, (B) `Week`/`Son`, (C) `All`/`Son`, (D) icons, (E) adaptive-width with color/bold | (E) adaptive-width | `Week`/`Son` when terminal wide enough; `W`/`S` when narrow; both styled with bold + distinct color as field headers | **Approved** |
+| 10 | Sonnet pace % visibility | (a) always show dimmed placeholder + background scrape, (b) omit until populated | (a) dimmed placeholder + scrape | Consistent with D6 and weekly pace behavior; prevents layout jitter | **Approved** |
 
 <!-- DECISION FORMATTING (historical-task) — applies when filling in REAL option content below:
   each option's Pros and Cons must be BULLETED lists, and `**Pros:**` / `**Cons:**` must be
@@ -375,7 +375,7 @@ Option (b), Slack webhook. The ntfy notification bug makes option (a) useless as
 
 ---
 
-#### Decision 6: Statusline Format When Sonnet % Is Absent (AI-CLI-55) — `APPROVED: (B)`
+#### Decision 6: Statusline Format When Sonnet % Is Absent — `APPROVED: (B)`
 
 ##### (A) Omit Sonnet field entirely
 
@@ -400,7 +400,7 @@ Option (B). Consistency with the rest of the widget and stable width both favor 
 
 ---
 
-#### Decision 7: Sonnet Quota Label (AI-CLI-55) — `APPROVED: S / W`
+#### Decision 7: Sonnet Quota Label — `APPROVED: S / W`
 
 Options: `son`, `sonnet`, or `S` for the Sonnet label; implicit all-models label.
 
@@ -413,7 +413,7 @@ Both values now labeled. Terse, consistent with statusline aesthetic. Format: `�
 
 ---
 
-#### Decision 8: Sonnet % Alert Thresholds (AI-CLI-55) — `APPROVED: same as all-models`
+#### Decision 8: Sonnet % Alert Thresholds — `APPROVED: same as all-models`
 
 Options: same thresholds as all-models (<50% green, 50–75% yellow, ≥75% red), or tighter thresholds given Sonnet is easier to hit.
 
@@ -426,9 +426,9 @@ Consistent and revisable after observing real usage. If Sonnet is consistently h
 
 ---
 
-#### Decision 9: Statusline Label Names and Styling (AI-CLI-64) — `APPROVED: (E)`
+#### Decision 9: Statusline Label Names and Styling — `APPROVED: (E)`
 
-The v1 statusline uses `W` (weekly all-models) and `S` (Sonnet) as right-positioned labels. AI-CLI-64 moves labels left. The question is whether the label text and presentation should also change.
+The v1 statusline uses `W` (weekly all-models) and `S` (Sonnet) as right-positioned labels. Statusline format v2 moves labels left. The question is whether the label text and presentation should also change.
 
 ##### (A) Keep `W`/`S` with ANSI color/bold
 
@@ -504,9 +504,9 @@ Option (E). Adaptive behavior gives `Week`/`Son` readability in normal-width ter
 
 ---
 
-#### Decision 10: Sonnet Pace % Visibility (AI-CLI-64) — `APPROVED: (a)`
+#### Decision 10: Sonnet Pace % Visibility — `APPROVED: (a)`
 
-AI-CLI-64 adds pace % for Sonnet (mirroring the all-models `→8%`). The question is what to show when `weekly_sonnet_pct` hasn't been scraped yet (so no pace baseline exists).
+Statusline format v2 adds pace % for Sonnet (mirroring the all-models `→8%`). The question is what to show when `weekly_sonnet_pct` hasn't been scraped yet (so no pace baseline exists).
 
 ##### (a) Always show — dimmed placeholder when absent
 
@@ -707,7 +707,7 @@ min_anchor_interval_hours = 12     # don't accept anchors more frequently
 
 ## Integration
 
-> **2026-11-15 (AI-CLI-pyaz):** every `/usage` scrape is retired. The statusline writes
+> **2026-11-15:** every `/usage` scrape is retired. The statusline writes
 > Claude Code's native `rate_limits` values to a state file (`[quota] state_file`, default
 > `~/.claude/state/quota.json`), and `ai quota publish` sends the seven-day reading to the three
 > targets below when it is current (at most `[quota] max_age_seconds`, default 1800, old, with its
@@ -769,12 +769,12 @@ min_anchor_interval_hours = 12     # don't accept anchors more frequently
 - hw-scheduling jobs: `claude_quota_scrape` (Hetzner, 10 min), `claude_quota_sync` (Mac fallback, 10 min)
 - Renamed `quota_sync` → `gemini_cost_sync` in hw-scheduling to eliminate naming ambiguity
 
-### Phase 3: Alerting + Pacing *(partially shipped — gaps remain, tracked in `AI-CLI-58`)*
+### Phase 3: Alerting + Pacing *(partially shipped — gaps remain, tracked as a follow-up task)*
 
 **What's shipped:**
 - `compute_burn_rate()` in `quota_db.py` — actual vs expected %/day, multiplier, displayed in `ai quota status`
 - `quota_watch()` daemon — polls every 300s, fires threshold alerts (50/75/90%) via `_notify_threshold()`
-- Notification dispatch via Discord webhook + ntfy + OS native (`Notifier` class, `AI-CLI-25`)
+- Notification dispatch via Discord webhook + ntfy + OS native (`Notifier` class)
 - `ai quota history` — weekly summaries (peak %, snapshot count, week start)
 - NATS publish on threshold cross (`quota.threshold.{N}` subject)
 
@@ -798,22 +798,22 @@ min_anchor_interval_hours = 12     # don't accept anchors more frequently
 
 ### Phase 4: Statusline Improvements
 
-- **`AI-CLI-55`** ✅ — Shipped v0.5.3. Format: `📊 42% W ✅ →8% | 87% S`. Labels: `W` (weekly all-models), `S` (Sonnet). Sonnet color-coded independently.
-- **`AI-CLI-56`** ✅ — Shipped v0.5.5. Duplicate-box bug fixed (DB migration + bash cache flag).
-- **`AI-CLI-64`** — Statusline format v2. See below for spec and open decisions.
+- **Sonnet % in statusline** ✅ — Shipped v0.5.3. Format: `📊 42% W ✅ →8% | 87% S`. Labels: `W` (weekly all-models), `S` (Sonnet). Sonnet color-coded independently.
+- **Duplicate statusline boxes** ✅ — Shipped v0.5.5. Duplicate-box bug fixed (DB migration + bash cache flag).
+- **Statusline format v2.** See below for spec and open decisions.
 - Model-level usage breakdown in `ai quota status`
 - Refine pacing algorithm from real usage data
-- Investigate native CC usage API (`AI-CLI-23`)
+- Investigate native CC usage API
 
 > **Feedback:** Open design decisions for Phase 4 — please review before implementation starts:
 >
-> **D-6 (AI-CLI-55): Statusline format when Sonnet % is absent**
+> **D-6: Statusline format when Sonnet % is absent**
 > If `weekly_sonnet_pct` is `None` (not yet scraped), should the statusline: (A) omit the Sonnet field entirely, showing only `📊 42% all`; or (B) show a placeholder `📊 42% all | —% son`? Recommendation: A — omit when absent, consistent with how `session_pct` is handled.
 >
-> **D-7 (AI-CLI-55): Label for Sonnet quota**
+> **D-7: Label for Sonnet quota**
 > Should the label be `son` (short, fits narrow tmux panes), `sonnet` (explicit), or `S` (minimal)? Recommendation: `son` — matches the existing terse statusline style.
 >
-> **D-8 (AI-CLI-55): Thresholds for Sonnet %**
+> **D-8: Thresholds for Sonnet %**
 > Confirmed same thresholds as all-models %? (<50% green, <50–75% yellow, ≥75% red). Or should Sonnet use tighter thresholds given it's easier to hit? Recommendation: same thresholds for consistency, revisable after observing real usage.
 >
 > **Feedback Round 2:**
@@ -823,7 +823,7 @@ min_anchor_interval_hours = 12     # don't accept anchors more frequently
 >
 > **Feedback Round 1:** Approved — phasing updated to reflect Option D (tmux scraping) as primary. Option C (anchoring) moved to Phase 4 fallback only. Architecture approved.
 
-### AI-CLI-64: Statusline Format v2 Spec
+### Statusline Format v2 Spec
 
 **Current format (v1):** `📊 42% W ✅ →8% | 87% S`
 
@@ -905,8 +905,8 @@ Terminal width passed from `statusline-command.sh` as `AI_CLI_STATUSLINE_COLS=$C
 | Date | Decision | Notes |
 |------|----------|-------|
 | 2026-04-01 | Round 1 | D-1 through D-4 approved as-is. D-5 switched to Slack (ntfy notifications broken — no visible content in OS banner). D-1 choice updated to option (d) tmux scraping as primary (option (c) hybrid as fallback). All OQs resolved. Architecture and phasing approved. Status: DRAFT → APPROVED. |
-| 2026-04-25 | Round 2 (Phase 4) | D-6: show dimmed `-% S` when Sonnet absent + fire immediate background scrape. D-7: labels are `W` (all-models weekly) and `S` (Sonnet); format `📊 42% W ✅ →8% \| 87% S`. D-8: same thresholds as all-models %. AI-CLI-55 unblocked. |
-| 2026-04-29 | Round 3 (AI-CLI-64) | D-9: approved option (E) — adaptive-width labels (`Week`/`Son` ≥80 cols, `W`/`S` <80 cols) with bold + distinct ANSI color to style labels as field headers. D-10: approved option (a) — dimmed placeholder + background scrape when Sonnet pace absent (same as weekly pace + D-6 behavior). D6–D8 added to Decision Summary and Details from existing Phase 4 feedback history. AI-CLI-64 now unblocked. |
+| 2026-04-25 | Round 2 (Phase 4) | D-6: show dimmed `-% S` when Sonnet absent + fire immediate background scrape. D-7: labels are `W` (all-models weekly) and `S` (Sonnet); format `📊 42% W ✅ →8% \| 87% S`. D-8: same thresholds as all-models %. Sonnet % in statusline unblocked. |
+| 2026-04-29 | Round 3 | D-9: approved option (E) — adaptive-width labels (`Week`/`Son` ≥80 cols, `W`/`S` <80 cols) with bold + distinct ANSI color to style labels as field headers. D-10: approved option (a) — dimmed placeholder + background scrape when Sonnet pace absent (same as weekly pace + D-6 behavior). D6–D8 added to Decision Summary and Details from existing Phase 4 feedback history. Statusline format v2 now unblocked. |
 
 ---
 

@@ -5,7 +5,6 @@ tags: [plan, migrate-session, launch, hooks]
 status: active
 source: "None"
 template_version: "plan-1.0.0"
-task: AI-CLI-ofp7
 stub: false
 ---
 
@@ -20,7 +19,7 @@ stub: false
 ## Founding Ask Coverage
 
 `canonical_root_json`: N/A (no ask-fidelity root was minted for this task). `founding_ask_ref_sha256`: N/A.
-The owning Beads issue `AI-CLI-ofp7` quotes the maintainer's asks and the numbered gaps in full. The
+The owning Beads issue quotes the maintainer's asks and the numbered gaps in full. The
 operator's governing ask for this run, verbatim:
 
 ```text
@@ -31,7 +30,7 @@ Coverage index (non-authoritative):
 
 | Ask entry | Where covered |
 |-----------|---------------|
-| "finished and working end-to-end and any gaps or bugs addressed" | T-01 to T-07; each closes numbered gaps of `AI-CLI-ofp7` |
+| "finished and working end-to-end and any gaps or bugs addressed" | T-01 to T-07; each closes numbered gaps of the owning issue |
 | "/merge in" | Batch Plan exit gates: each task lands as its own merged PR |
 | "tested to work for whichever cc sessions we've partially migrated on any and all machine hosts" | T-03 `--status` finds every partial migration on a host, `-R` reaches another host; T-05 finishes the stopped ones. Running it against the real sessions is the operator's step after merge, not this plan's (this plan's work runs on fixtures only) |
 | "once its working, we'll start winding down all the cc sessions ... /save-state and auto-compact and exit" | Out of this repo: operator-run, after T-03 to T-05 merge. T-07's `--relaunch` is the tool for each session's stop, migrate and relaunch |
@@ -41,7 +40,7 @@ Coverage index (non-authoritative):
 
 **Created:** 2026-11-11
 
-**Task:** AI-CLI-ofp7 (this repo), with a companion change to the hooks in the private tooling that installs them.
+**Task:** this repo's migrate-session completeness task, with a companion change to the hooks in the private tooling that installs them.
 
 <!-- FEEDBACK RULES (for AI agents):
   1. Never edit, rewrite, or remove user-written feedback. It is permanent record.
@@ -373,7 +372,7 @@ Each part writes a done marker to the ledger; finished means every marker presen
 
 > **Decision:** ✅ Resolved by ofp7-migrate-complete — (a) Re-plan with the same planner
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=default; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-ofp7/D-1; decision-topic=migrate-session-work-left-predicate; governs=artifact:ai-cli-utils/session_migrate.finish_session; normalized-proposition=finished-means-empty-dry-run-replan; applicability=repo:ai-cli-utils; outcome-id=AI-CLI-ofp7; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-1; decision-topic=migrate-session-work-left-predicate; governs=artifact:ai-cli-utils/session_migrate.finish_session; normalized-proposition=finished-means-empty-dry-run-replan; applicability=repo:ai-cli-utils; outcome-id=migrate-session-completeness; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) is the issue's own acceptance wording ("finished is recorded only when a re-plan finds nothing
 left"), so Gate 0 keeps it. The cost Con is mitigated by running the re-plan once per writing run and
@@ -417,13 +416,13 @@ before this fix. `-a/--all` re-plans every recorded pair. A NAME argument narrow
 
 > **Decision:** ✅ Resolved by ofp7-migrate-complete — (a) Unverified pairs, `-a` adds verified ones
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=default; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-ofp7/D-2; decision-topic=migrate-session-status-default-scope; governs=artifact:ai-cli-utils/main.cmd_migrate_session; normalized-proposition=status-default-replans-unverified-pairs; applicability=repo:ai-cli-utils; outcome-id=AI-CLI-ofp7; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-2; decision-topic=migrate-session-status-default-scope; governs=artifact:ai-cli-utils/main.cmd_migrate_session; normalized-proposition=status-default-replans-unverified-pairs; applicability=repo:ai-cli-utils; outcome-id=migrate-session-completeness; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 The acceptance names `-a` as optional, so (a) keeps every listed requirement: `-a` lists every recorded
 migration. The Con is mitigated by the launch guard (T-04), which re-plans a pair at its own launch
 whatever its row says, so a dirtied verified pair is caught before it can start.
 
-> **Revised 2026-11-12 (AI-CLI-1xoj):** the launch guard no longer re-plans a pair whose latest row
+> **Revised 2026-11-12:** the launch guard no longer re-plans a pair whose latest row
 > is a verified `finished`. That row is the proof of record. Re-proving it at every launch made
 > launch availability depend on every Beads store and every hook on the host: an unreadable store
 > in another repo, or `git worktree list` failing there, refused the launch of a migration an empty
@@ -469,7 +468,7 @@ config, that starts the session anyway and prints the parts left.
 
 > **Decision:** ✅ Resolved by ofp7-migrate-complete — (b) Explicit override flag
 <!-- decision-record: chosen-option=(b); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=default; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-ofp7/D-3; decision-topic=partial-migration-launch-override; governs=artifact:ai-cli-utils/main._finish_recorded_migrations; normalized-proposition=launch-guard-has-explicit-override-flag; applicability=repo:ai-cli-utils; outcome-id=AI-CLI-ofp7; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-3; decision-topic=partial-migration-launch-override; governs=artifact:ai-cli-utils/main._finish_recorded_migrations; normalized-proposition=launch-guard-has-explicit-override-flag; applicability=repo:ai-cli-utils; outcome-id=migrate-session-completeness; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 The acceptance allows the flag, so this does not narrow the rule. The Con is mitigated three ways that
 do not depend on intent: the flag is per invocation and never read from config or the environment, the
@@ -516,7 +515,7 @@ A hook in `migrate-session.d/` publishes stores.
 
 > **Decision:** ✅ Resolved by ofp7-migrate-complete — (a) Configured publish command
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=default; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-ofp7/D-4; decision-topic=migrate-session-beads-publish-route; governs=artifact:ai-cli-utils/session_migrate._apply_beads; normalized-proposition=beads-publish-is-a-configured-command; applicability=repo:ai-cli-utils; outcome-id=AI-CLI-ofp7; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-4; decision-topic=migrate-session-beads-publish-route; governs=artifact:ai-cli-utils/session_migrate._apply_beads; normalized-proposition=beads-publish-is-a-configured-command; applicability=repo:ai-cli-utils; outcome-id=migrate-session-completeness; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) delivers "publishes each store it changed and verifies convergence" where the command is
 configured. Its Con is mitigated by the private tooling's installer writing the entry on every host it

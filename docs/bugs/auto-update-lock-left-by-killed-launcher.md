@@ -1,21 +1,18 @@
 ---
-title: "[AI-CLI-2kko] A launcher killed during auto-update leaves the update lock held"
+title: "A launcher killed during auto-update leaves the update lock held"
 category: bugs
 tags: [bug, update, lock, launch, transport]
 status: fix-in-review
 severity: P1
-task: AI-CLI-2kko
 ---
 
-# [AI-CLI-2kko] Auto-update lock left by a killed launcher
+# Auto-update lock left by a killed launcher
 
 **Status:** fix-in-review
 
 **Severity:** P1 (every launch stalls 90 s, and the install never updates)
 
 **Created:** 2026-10-19
-
-**Task:** `AI-CLI-2kko`
 
 ## Symptoms
 

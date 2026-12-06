@@ -4,7 +4,6 @@ category: design
 tags: [design, codex, pi, session-names, resume]
 status: ACTIVE
 template_version: "design-1.0.0"
-task: AI-CLI-kbvf
 ---
 <!-- Full structure: see TEMPLATE.md in this directory -->
 
@@ -17,7 +16,7 @@ session, and that is fixed here too.
 
 ## Founding Ask Coverage
 
-The owner's words are reproduced from the two issues (AI-CLI-kbvf, AI-CLI-6iiu) with one
+The owner's words are reproduced from the two issues with one
 kind of redaction: private session, host and peer names are replaced by `[session]`,
 `[host]` and `[peer]`, because this repository is a public package. Nothing else changes.
 
@@ -61,7 +60,7 @@ transcript the first time when i ran just `/rename [session]` and then exited [.
 | "local and remote ... all machine profiles / hosts / operating systems" | D-3: one resolver and one injector run on the owning host for local, `-R`, tmux, `--once` and bare-pty launches. |
 | "might be broken for ai p" | R-2 and D-4: confirmed and fixed in the same lines. |
 
-> **Post-build review:** founding-ask-narrowed: Founding ask "all machine profiles / hosts / operating systems": cannot be built: a native Windows bare launch with no tmux has no harness-owned input path (`os.openpty` is POSIX-only; a ConPTY host is the open AI-CLI-ysht), so nothing can type `/rename` there. That launch still resumes by name once the session has been named, and it prints a one-line hint to run `/rename <name>` once.
+> **Post-build review:** founding-ask-narrowed: Founding ask "all machine profiles / hosts / operating systems": cannot be built: a native Windows bare launch with no tmux has no harness-owned input path (`os.openpty` is POSIX-only; a ConPTY host is an open follow-up), so nothing can type `/rename` there. That launch still resumes by name once the session has been named, and it prints a one-line hint to run `/rename <name>` once.
 
 ## Codex facts (measured 2026-11-15, Codex CLI 0.169.0, Linux x86_64)
 
@@ -127,7 +126,7 @@ new tmux session, so `first_run` is true and a new Codex thread was created each
 bare path did the same unless `-r` was given, and the `--once` path always ran `codex`.
 Nothing ever named the thread.
 
-**R-2 (`ai p`, AI-CLI-tc25).** The same `first_run` gate dropped `--continue` on every
+**R-2 (`ai p`).** The same `first_run` gate dropped `--continue` on every
 relaunch, so `ai p <name>` started a new Pi session each time. The bare path continued only
 with `-r`, and `--once` never did. Pi 1.5.2's `--continue` is scoped to the current
 directory (the session worktree) and starts a fresh session when there is none (measured),
@@ -280,10 +279,10 @@ script's path writes a record; a `--once` or bare launch does not yet.
 ## Not changed here
 
 - Pi 1.5.2 refuses `--provider` without `--model` ("Error: --provider requires --model"),
-  so `ai p` with the default provider exits at once on that Pi. Recorded on AI-CLI-tc25.
+  so `ai p` with the default provider exits at once on that Pi. Recorded on the R-2 task.
 - A second Ctrl+C that lands while the wrapper writes the exit prints "Session exit
   persistence failed" although the exit was recorded. A resumed Codex quits on the first
-  Ctrl+C, so a double press hits this more often. Filed separately (AI-CLI-1m8b).
+  Ctrl+C, so a double press hits this more often. Filed separately.
 
 ## Verification
 

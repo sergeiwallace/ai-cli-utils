@@ -5,7 +5,6 @@ tags: [plan, sessions, help, docs, output]
 status: active
 source: "None"
 template_version: "plan-1.0.0"
-task: AI-CLI-k2r8
 stub: false
 ---
 
@@ -57,7 +56,7 @@ NAME.
 
 **Created:** 2026-11-12
 
-**Tasks:** AI-CLI-k2r8, AI-CLI-rhnd, AI-CLI-cha0, built in that order on one branch.
+**Tasks:** three tasks (the sessions table, its group and fleet views, and the full `ai -h` tree), built in that order on one branch.
 
 <!-- doc:end -->
 
@@ -137,14 +136,14 @@ written into source. When the metadata is missing, the line names the doc's repo
 
 ## Task Breakdown
 
-**T-01 (AI-CLI-k2r8). Table, grouping, sorting, config.** `output.table()` and `Untagged.TABLE`;
+**T-01. Table, grouping, sorting, config.** `output.table()` and `Untagged.TABLE`;
 `ai sessions list` prints the table; `-g/--group-by`, `-s/--sort-by`; `[sessions_list]` defaults in
 `session_list_view.py`, the template and the reference file.
 
-**T-02 (AI-CLI-rhnd). Views.** Bare `ai sessions`; `-a/--all`; `-S/--scope`; snapshot reading in
+**T-02. Views.** Bare `ai sessions`; `-a/--all`; `-S/--scope`; snapshot reading in
 `session_state_publish.read_snapshots()`.
 
-**T-03 (AI-CLI-cha0). Help and docs.** The root tree, the "Start, resume, attach" section and the URL;
+**T-03. Help and docs.** The root tree, the "Start, resume, attach" section and the URL;
 the generated regions in `README.md` and the CLI guide; a one-line summary for every command (the
 `migrate-transcript` summary is cut at "e.g." today and is reworded).
 

@@ -1,5 +1,5 @@
 ---
-title: AI-CLI-208 — new session/worktree/CC-title lowercasing fix — audit
+title: New session/worktree/CC-title lowercasing fix — audit
 category: audit
 tags: [audit, ai-cli-208, session, worktree, casing]
 status: converged-with-follow-up
@@ -8,9 +8,9 @@ source: "independent-audit"
 template_version: "audit-1.0.0"
 ---
 
-# AI-CLI-208 — new session/worktree/CC-title lowercasing fix — audit
+# New session/worktree/CC-title lowercasing fix — audit
 
-**Status:** Round 2 complete — converged with one follow-up (AI-CLI-209, pre-existing, out of scope)
+**Status:** Round 2 complete — converged with one follow-up (a pre-existing follow-up, out of scope)
 
 **Created:** 2026-08-10
 
@@ -51,7 +51,7 @@ template_version: "audit-1.0.0"
 
 Commit `2b3a6b2` changes the session-name builder and two test modules so a raw
 uppercase project prefix produces lowercase new session artifacts. The audit
-verified that change against the current source tree, the AI-CLI-206 behavior at
+verified that change against the current source tree, the resume-matching behavior at
 `2519721`, the full launch-to-worktree-to-iTerm2/CC consumer chain, and the
 acceptance criteria reproduced in the reviewer prompt.
 
@@ -69,7 +69,7 @@ later audit-scaffold commit `30c86bd`; this is not a stale-source audit.
   `get_project_prefix()`.
 - Every new-name path for tmux session IDs, `ai_name`, worktree directories,
   Claude `--name`/`customTitle`, and iTerm2 profile/title setup.
-- AI-CLI-206's explicit-slot matching and existing-name casing preservation at
+- The resume-matching fix's explicit-slot matching and existing-name casing preservation at
   `2519721`.
 - Casing assumptions in `_prefix_from_session_name()`, `resolve_session()`,
   `find_recent_session()`, `main.py`, `iterm2.py`, `session_script.py`, and other
@@ -84,7 +84,7 @@ later audit-scaffold commit `30c86bd`; this is not a stale-source audit.
   non-session consumers.
 - Implementing source or test fixes; this audit invocation is write-scoped to
   this audit document only.
-- A live external tracker read. `bd show AI-CLI-ms2i` was attempted but the local
+- A live external tracker read. `bd show <issue-id>` was attempted but the local
   embedded database could not acquire its read lock under the sandbox. The scope
   and AC text reproduced in the Round 1 reviewer prompt is therefore the
   authoritative requirement set used here.
@@ -103,7 +103,7 @@ The audit distinguishes **CONFIRMED** findings (all eight below) from
 **PLAUSIBLE** hypotheses (none). The normal pytest harness could not run because
 its autouse fixture and real-tmux fixture require a writable temporary directory,
 which this audit sandbox intentionally denies. The affected production functions
-and the AI-CLI-206 test bodies that do not require filesystem fixtures were run
+and the resume-matching test bodies that do not require filesystem fixtures were run
 directly with mocked subprocess boundaries; the pytest limitation is not counted
 as a product failure or a false pass.
 
@@ -116,7 +116,7 @@ as a product failure or a false pass.
 | Severity | Count | Of which fixed | Of which deferred |
 |----------|-------|----------------|-------------------|
 | CRITICAL / P0 | 0 | 0 | 0 |
-| MAJOR / P1 | 1 | 0 | 1 (AI-CLI-209) |
+| MAJOR / P1 | 1 | 0 | 1 |
 | MINOR / P2 | 0 | 0 | 0 |
 | Cosmetic / P3 | 1 | 1 | 0 |
 | **Total** | **2** | **1** | **1** |
@@ -128,13 +128,13 @@ Seven Round 1 findings are verified fixed. N-2 (P3, malformed module
 docstring) is fixed directly in this pass. N-1 (P1, remote named-session
 preview identity diverges from the server-allocated name) is a real,
 independently-verified finding — but verified (`git show 2519721^:src/ai_cli/main.py`)
-to be a **pre-existing bug that predates AI-CLI-206/208 entirely**: the
+to be a **pre-existing bug that predates both the resume-matching fix and this one entirely**: the
 remote pre-transport preview never allocated an index for a named session,
-with or without casing. AI-CLI-208's scope is casing (worktree/tmux/title
+with or without casing. This fix's scope is casing (worktree/tmux/title
 always lowercase); N-1 is an orthogonal index-allocation-across-a-network-
 boundary problem whose correct fix (a remote preflight/handshake, per its
 own Round 2 recommendation) is a small protocol change, not a casing fix.
-Deferred to **AI-CLI-209** (P1, filed and linked as `related` to this
+Deferred to **a follow-up issue** (P1, filed and linked as `related` to this
 issue) rather than expanding this fix's scope or blocking it indefinitely.
 Not a silent drop — it is a new, tracked, P1 bd issue with the audit's full
 evidence carried into its description.
@@ -158,14 +158,14 @@ same test this session).
 **Round 1 date:** 2026-08-10
 
 **Round 1 scope:** Full IC, JA, DV, and open-scope review of the target commit,
-the AI-CLI-206 predecessor behavior, and all naming/title consumers surfaced by
+the resume-matching predecessor behavior, and all naming/title consumers surfaced by
 source-wide symbol searches.
 
 ### R1 Summary
 
 Eight confirmed findings: 3 P1, 3 P2, and 2 P3. The target correctly lowercases
 the registered prefix in the main new-allocation builder and preserves raw prefix
-resolution plus AI-CLI-206 explicit-slot reuse. It does not cover two adjacent
+resolution plus resume-matching explicit-slot reuse. It does not cover two adjacent
 launch paths, does not lowercase user-supplied name components, and does not
 provide the exact fleet-registry-to-real-worktree regression test required by the
 AC. No inline fixes were made because every finding is in read-only source/tests,
@@ -244,7 +244,7 @@ return find_recent_session(f"{prefix}{name}-")
 
 **Why it matters:** A user can create `c-app-1` successfully and then immediately
 receive “No matching session found for 'c-APP-1'” from `ai c --resume 1` in the
-same registered repository. The explicit-slot AI-CLI-206 path is case-insensitive,
+same registered repository. The explicit-slot resume-matching path is case-insensitive,
 but the separate reattach path is not.
 
 **Verification command:**
@@ -432,7 +432,7 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python -c 'from unittest.mock import pa
 **Recommendation:** Strip accepted full-name prefixes case-insensitively (or
 generate strip prefixes from the normalized prefix) before deciding whether the
 remainder is an index. Preserve the original candidate only when an existing
-session/worktree is returned by the AI-CLI-206 matching helpers. Add a raw `APP`
+session/worktree is returned by the resume-matching helpers. Add a raw `APP`
 round-trip test using `c-app-1`, `c-r-app-1`, and `app-1` inputs.
 
 #### JA-2: Uppercase requested names still create uppercase artifacts — `MINOR` / `P2`
@@ -471,7 +471,7 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python -c 'from unittest.mock import pa
 `('c-app-Planning-1', 'app-Planning-1')`.
 
 **Recommendation:** Lowercase the sanitized `clean_name` only on new allocation.
-Keep the early AI-CLI-206 existing-candidate return unchanged so mixed-case legacy
+Keep the early resume-matching existing-candidate return unchanged so mixed-case legacy
 artifacts retain their exact names. Add local, bare, and remote named-launch tests
 with uppercase and mixed-case requested names.
 
@@ -547,7 +547,7 @@ def test_given_registered_repo_when_resolving_then_returns_same_prefix_for_workt
 ```
 
 **Why it matters:** The label claims `PROJECT` remains the worktree/title prefix,
-which is precisely what AI-CLI-208 changes. Because the body checks only resolver
+which is precisely what this fix changes. Because the body checks only resolver
 output, the stale behavioral claim continues to pass and can mislead future
 reviewers.
 
@@ -815,7 +815,7 @@ create its temporary tmux socket.**
 
 ### R2 Recommendations
 
-**MUST be fixed before AI-CLI-208 ships:**
+**MUST be fixed before this fix ships:**
 
 - N-1: make the remote client's profile/color/cleanup identity exactly match
   the server's canonical allocated identity for named and occupied-index cases,
@@ -843,7 +843,7 @@ clear correctness work into unnecessary product-policy debate.
 
 | ID | Priority | Issue | Linked finding(s) | Owner | Target |
 |----|----------|-------|-------------------|-------|--------|
-| I-09 | P1 | Make remote named-session profile/color/cleanup identity exactly match the server's canonical allocated identity. | DV-1, N-1 | **Deferred — AI-CLI-209** (bd, P1, `related` to this issue) | Separate protocol-level fix; verified pre-existing, out of AI-CLI-208's casing scope |
+| I-09 | P1 | Make remote named-session profile/color/cleanup identity exactly match the server's canonical allocated identity. | DV-1, N-1 | **Deferred — a follow-up issue** (bd, P1, `related` to this issue) | Separate protocol-level fix; verified pre-existing, out of this fix's casing scope |
 | I-10 | P3 | Repair the malformed integration-test module docstring. | N-2 | Orchestrating session | **Fixed** in `tests/test_session_launch_integration.py` |
 
 ## Already-Correct Items
@@ -857,19 +857,19 @@ clear correctness work into unnecessary product-policy debate.
   `src/ai_cli/session.py:589-622`; target tests assert `PROJECT` remains raw while
   outputs become `c-project-1` / `project-1`
   (`tests/test_session.py:1504-1521`).
-- ✅ AI-CLI-206 explicit tmux matching remains case-insensitive and returns the
+- ✅ Resume-matching explicit tmux matching remains case-insensitive and returns the
   exact existing name (`src/ai_cli/session.py:279-302,611-618`). Direct
   reproduction returned `('c-r-App-7', 'App-7')` from raw `APP`.
-- ✅ AI-CLI-206 bare matching remains case-insensitive and returns the exact
+- ✅ Resume-matching bare matching remains case-insensitive and returns the exact
   existing directory casing (`src/ai_cli/session.py:305-327,611-618`). Direct
   reproduction returned `('c-App-7', 'App-7')`.
-- ✅ AI-CLI-206 auto-index matching still treats a legacy remote lowercase
+- ✅ Resume-matching auto-index matching still treats a legacy remote lowercase
   session as occupying the raw-uppercase local slot
   (`src/ai_cli/session.py:330-348`); direct reproduction returned `next 2`.
-- ✅ The four non-filesystem AI-CLI-206 regression test bodies ran directly: the
+- ✅ The four non-filesystem resume-matching regression test bodies ran directly: the
   explicit tmux reuse test passed for both engines, the ambiguity test passed,
   `find_next_index` passed, and the launch reuse test passed. The target commit
-  does not modify the six AI-CLI-206 matching/index functions.
+  does not modify the six resume-matching and index functions.
 - ✅ `_prefix_from_session_name()` already normalizes its extracted result and has
   no production call site (`src/ai_cli/session.py:220-234`; source-wide `rg`).
 - ✅ The normal local consumer chain uses the builder's returned values verbatim:
@@ -984,11 +984,11 @@ clear correctness work into unnecessary product-policy debate.
 
 **History and external requirement artifacts:**
 
-- Full target diff for `2b3a6b2` and full AI-CLI-206 diff for `2519721`, including
+- Full target diff for `2b3a6b2` and full resume-matching fix diff for `2519721`, including
   every modified source/test hunk and commit metadata.
 - `git log` for the target files between `2519721` and `2b3a6b2`, and current-tree
   diff against the target.
-- AI-CLI-208 external issue read attempted through `bd`; unavailable because the
+- The fix's external issue read attempted through `bd`; unavailable because the
   embedded database lock could not be opened. The full AC text in the reviewer
   prompt was read and used instead.
 
@@ -1051,14 +1051,14 @@ rg -n '/Users/bob' tests/test_project.py
 
 # Preserved-behavior reproductions
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python -c '<tmux/bare legacy-case and raw-prefix checks>'
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:tests .venv/bin/python -c '<direct AI-CLI-206 test-body checks>'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:tests .venv/bin/python -c '<direct resume-matching test-body checks>'
 
 # Test runner attempt: blocked before test execution because the sandbox denies
 # the writable temp root required by tests/conftest.py::_isolate_quota_state.
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/bin/python -c '<pytest.main focused AI-CLI-206 nodes>'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/bin/python -c '<pytest.main focused resume-matching nodes>'
 
 # External issue lookup (failed: embedded database lock unavailable)
-bd show AI-CLI-ms2i
+bd show <issue-id>
 ```
 
 Round 2 commands:
@@ -1121,7 +1121,7 @@ as `FAIL — fixed inline` with the commit hash of your fix.
 
 ## Your Task
 
-Audit the AI-CLI-208 fix (files: `src/ai_cli/session.py`, `tests/test_session.py`,
+Audit the lowercasing fix (files: `src/ai_cli/session.py`, `tests/test_session.py`,
 `tests/test_session_launch_integration.py`) at commit `2b3a6b2` in
 `/Users/user/projects/ai-cli-utils/.worktrees/ai-cli-1` against the following scope on
 these validation dimensions:
@@ -1132,7 +1132,7 @@ regardless of the fleet-registry prefix's registered casing (e.g. a registry pre
 never produce a new worktree/session/title containing "APP" — only "app"). Meanwhile
 `resolve_project_prefix()` and `get_project_prefix()` must keep returning the registry's raw,
 unmodified value for any other consumer (their own docstrings and any bd-task-id-prefix use are
-out of scope for lowercasing). AI-CLI-206's case-insensitive RESUME matching (commit `2519721`,
+out of scope for lowercasing). The earlier fix's case-insensitive RESUME matching (commit `2519721`,
 same file: `_resolve_explicit_tmux_slot`, `_resolve_explicit_bare_slot`, `_matching_tmux_sessions`,
 `_matching_worktrees`, `find_next_index`, `_find_next_index_from_worktrees`) — which intentionally
 preserves whatever casing an *existing* worktree/session already has when reusing it — must be
@@ -1155,7 +1155,7 @@ Acceptance criteria to verify:
 - The CC session's customTitle (iTerm2 tab/pane title, set from ai_name) is always lowercase.
 - resolve_project_prefix()/get_project_prefix()'s return value is UNCHANGED (still returns the
   registry's literal casing).
-- No regression to AI-CLI-206's fix (case-insensitive resume matching for a legacy
+- No regression to the resume-matching fix (case-insensitive resume matching for a legacy
   uppercase-cased worktree/session must keep working exactly as it does today).
 - A regression test exists: a fleet-registry prefix registered uppercase; a brand new session
   launch (no pre-existing worktree/session for that slot); asserts the resulting worktree dir,
@@ -1212,7 +1212,7 @@ Record every file you read in `## Appendix: Files Read`, grouped by category.
 3. `tests/test_session_launch_integration.py` — every test using `build_session_name` /
    `_do_session_launch` with a registered prefix.
 4. `tests/test_bare_worktree.py`, `tests/test_worktree_container_collision.py`,
-   `tests/test_main.py` — AI-CLI-206's regression tests; verify none of them silently now assert
+   `tests/test_main.py` — the resume-matching fix's regression tests; verify none of them silently now assert
    stale (pre-lowercasing) expectations that happen to still pass for the wrong reason.
 
 ### Consumers of ai_name / session naming (pattern-consistency review)
@@ -1227,8 +1227,8 @@ Record every file you read in `## Appendix: Files Read`, grouped by category.
 
 ### bd issue
 
-8. AI-CLI-208 (external ref; hash id AI-CLI-ms2i) — full description and acceptance criteria (see
-   Scope above; also `bd show AI-CLI-ms2i` if `bd` is reachable in your environment — otherwise
+8. This fix's issue (external ref) — full description and acceptance criteria (see
+   Scope above; also `bd show <issue-id>` if `bd` is reachable in your environment — otherwise
    rely on the Scope section above, which reproduces it).
 
 ## Output
@@ -1267,7 +1267,7 @@ verification)
 ```text
 You are a principal staff engineer specializing in developer-experience tooling and CLI session
 management (same domain as Round 1, a fresh invocation for independent verification). You are
-reading the Round 1 audit of the AI-CLI-208 fix — see the Round 1 Reviewer Prompt above in this
+reading the Round 1 audit of the lowercasing fix — see the Round 1 Reviewer Prompt above in this
 same audit doc. This is the Round 2 verification pass.
 
 Your task is to verify that EVERY Round 1 finding (IC-N / JA-N / DV-N / F-N) and EVERY AD-N

@@ -1,7 +1,7 @@
 ---
 title: "Citation Validation for ai gemini Research Output"
 category: design
-tags: [citation-validation, gemini, research, lychee, semantic-scholar, AI-CLI-50]
+tags: [citation-validation, gemini, research, lychee, semantic-scholar]
 status: archived
 source: claude-sonnet-4-6 2026-04-21
 ---
@@ -96,7 +96,7 @@ ai-cli-utils is a **public open-source package**. The companion validator is a p
 
 **Shared library:** `ai-citation-validator` is a new standalone PyPI package. Both ai-cli-utils and companion declare it as a hard dependency. All `citation_validator/` code lives in that package — neither repo vendors a copy. Changes ship to the shared package first; both repos update their pinned version. The shared package bundles the Tier 2 Python deps (`semanticscholar`, `arxiv`, `pdfplumber`, etc.) as its own hard dependencies, so ai-cli-utils and companion get them transitively. NLI extra: `ai-citation-validator[nli]` — both repos can use `ai-cli-utils[citation-nli]` / `companion[citation-nli]` which pull `ai-citation-validator[nli]`.
 
-**Prerequisite:** Create `ai-citation-validator` package repo, publish initial version to PyPI, add as dependency to companion and ai-cli-utils. This is a separate task (AI-CLI-51 or COMP-40 — TBD).
+**Prerequisite:** Create `ai-citation-validator` package repo, publish initial version to PyPI, add as dependency to companion and ai-cli-utils. This is a separate task (owner TBD).
 
 > **Feedback:** Publish as shared library. No drift. Long-term plan: migrate to companion research as the primary research command; ai-cli-utils `--depth` config will replicate current research workflow. For now, shared library keeps both in sync.
 

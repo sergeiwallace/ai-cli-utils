@@ -1,21 +1,18 @@
 ---
-title: "AI-CLI-127: Fable statusline meter silently relabeled missing data"
+title: "Fable statusline meter silently relabeled missing data"
 category: bugs
 tags: [bug, statusline, quota, fable]
 status: fixed
 severity: P1
-task: AI-CLI-127
 ---
 
-# AI-CLI-127: Fable Statusline Meter Silently Relabeled Missing Data
+# Fable Statusline Meter Silently Relabeled Missing Data
 
 **Status:** fixed
 
 **Severity:** P1
 
 **Created:** 2026-07-29
-
-**Task:** AI-CLI-127
 
 ## Symptoms
 

@@ -12,8 +12,6 @@ source: claude-sonnet-4-6
 
 **Created:** 2026-04-25
 
-**Task:** `[AI-CLI-62]`
-
 <!-- FEEDBACK RULES (for AI agents):
   1. Never edit, rewrite, or remove user-written feedback. It is permanent record.
   2. When the user writes feedback: commit the doc immediately BEFORE responding or revising.
@@ -248,7 +246,7 @@ project_type = "tool"
 
 **Cons:**
 
-- `ai setup` currently exists (`AI-CLI-12`) but is not well-documented as a first-run step
+- `ai setup` currently exists but is not well-documented as a first-run step
 - New users may not know to run it
 
 #### (b) First-run auto-detect + prompt on first `ai c N`

@@ -1,22 +1,19 @@
 ---
-title: "AI-CLI-56: Duplicate prompt boxes / statusline in scrollback buffer"
+title: "Duplicate prompt boxes / statusline in scrollback buffer"
 category: bugs
 tags: [bug, statusline, quota, scrollback]
 status: fix-deployed
 severity: P0
-task: AI-CLI-56
-fixed_by: "AI-CLI-55 regression + cache stampede — fixed in this document's tracking session"
+fixed_by: "Sonnet-column schema regression + cache stampede — fixed in this document's tracking session"
 ---
 
-# AI-CLI-56: Duplicate Prompt Boxes / Statusline in Scrollback Buffer
+# Duplicate Prompt Boxes / Statusline in Scrollback Buffer
 
 **Status:** fix-deployed
 
 **Severity:** P0
 
 **Created:** 2026-04-24
-
-**Task:** AI-CLI-56
 
 ## Symptoms
 
@@ -42,7 +39,7 @@ Two independent bugs compound to produce the symptom:
 ### Bug A — Python: missing DB column causes silent exception
 
 `quota_statusline_part()` opens a raw `sqlite3.connect()` without calling `_init_db()`. When
-AI-CLI-55 added `weekly_sonnet_pct` to the `CREATE TABLE IF NOT EXISTS` statement, existing
+the Sonnet quota change added `weekly_sonnet_pct` to the `CREATE TABLE IF NOT EXISTS` statement, existing
 installations with an older DB schema were not migrated (ALTER TABLE only runs inside
 `_init_db()`, which is bypassed by the direct connect). The resulting `SELECT` query:
 
@@ -51,7 +48,7 @@ SELECT usage_percent, snapshotted_at, weekly_sonnet_pct FROM quota_snapshots
 ```
 
 raises `sqlite3.OperationalError: table quota_snapshots has no column named weekly_sonnet_pct`
-on any DB created before AI-CLI-55. The outer `except Exception: pass` silently swallowed it,
+on any DB created before the Sonnet quota change. The outer `except Exception: pass` silently swallowed it,
 leaving `quota_statusline_part()` returning `0` with **no stdout output**.
 
 ### Bug B — Bash: empty cached value bypasses the 30-second cache
@@ -70,7 +67,7 @@ scrollback buffer.
 
 | # | Date | What was tried | Outcome |
 |---|------|----------------|---------|
-| 1 | 2026-04-24 | Added 30s quota cache, 60s telemetry rate-limit, 5s branch cache to the bash statusline script. Added `\033[K` (erase-to-EOL) and newline stripping. | Shipped in commits `8125175` / `4ee7bf4`. Appeared to fix the issue but regression returned after AI-CLI-55 ship because the Python-side bug (Bug A) triggered the bash-side bug (Bug B) that the original fix failed to anticipate. |
+| 1 | 2026-04-24 | Added 30s quota cache, 60s telemetry rate-limit, 5s branch cache to the bash statusline script. Added `\033[K` (erase-to-EOL) and newline stripping. | Shipped in commits `8125175` / `4ee7bf4`. Appeared to fix the issue but regression returned after the Sonnet quota change shipped because the Python-side bug (Bug A) triggered the bash-side bug (Bug B) that the original fix failed to anticipate. |
 | 2 | 2026-04-24 | Fixed DB migration path (Bug A) and replaced empty-string cache guard with explicit validity flag (Bug B). | Shipped in `e2bde8f`. Fixed those two bugs but a third root cause (Bug C, cache stampede) remained. Issue recurred after each 30s cache expiry window — visible as a burst of simultaneous redraws. |
 
 ## Root Cause Analysis — Round 2 (2026-04-27)

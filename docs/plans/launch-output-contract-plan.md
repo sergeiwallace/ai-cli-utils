@@ -2,7 +2,6 @@
 
 **Status:** IMPLEMENTED (awaiting review of the launching session)
 **Created:** 2026-09-27
-**Task:** AI-CLI-1o9b
 **Research:** [📄 docs/research/launch-sequence-progress-logging-cli-ux.md](../research/launch-sequence-progress-logging-cli-ux.md)
 
 ## Founding Ask Coverage
@@ -55,7 +54,7 @@ this ask, so `founding_ask_ref_sha256` is `N/A`):
 ## Overview
 
 The `ai c` / `ai g` / `ai p` / `ai cx` launcher already has a phase reporter (`launch_reporter.py`,
-shipped 2026-09 as AI-CLI-itba) that emits `[launch] Phase: outcome` lines for about half of the
+shipped 2026-09) that emits `[launch] Phase: outcome` lines for about half of the
 launch sequence. The other half still reaches the terminal through `print(..., file=sys.stderr)` in
 three further vocabularies (`ai-cli:`, `ai-cli-utils:`, and bare `Error:`/`Warning:`/`WARNING:`/
 `Info:`), so the operator sees a mix. This plan makes the existing reporter the single emitter for
@@ -404,7 +403,7 @@ the human words win where they truly conflict, so this records which reading is 
 
 > **Decision:** ✅ Resolved by engineer (Claude) — (b) TTY-gated colour via Click
 <!-- decision-record: chosen-option=(b); ai-family=claude; ai-model=us.anthropic.claude-fable-5-1; ai-effort=default; ai-profile=engineer -->
-<!-- decision-lineage: decision-id=AI-CLI-1o9b/D-1; decision-topic=launcher-output-colour; governs=src/ai_cli/launch_reporter.py; normalized-proposition=colour-is-tty-gated-and-no-color-aware; applicability=repo:ai-cli-utils; outcome-id=launch-output-contract; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-1; decision-topic=launcher-output-colour; governs=src/ai_cli/launch_reporter.py; normalized-proposition=colour-is-tty-gated-and-no-color-aware; applicability=repo:ai-cli-utils; outcome-id=launch-output-contract; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 The Con (test surface) is mitigated by having every existing test keep reading a non-TTY capture,
 which is stripped, and by one explicit negative-control test on an `io.StringIO` stream.
@@ -450,7 +449,7 @@ which is stripped, and by one explicit negative-control test on an `io.StringIO`
 
 > **Decision:** ✅ Resolved by engineer (Claude) — (b) elapsed time plus heartbeat
 <!-- decision-record: chosen-option=(b); ai-family=claude; ai-model=us.anthropic.claude-fable-5-1; ai-effort=default; ai-profile=engineer -->
-<!-- decision-lineage: decision-id=AI-CLI-1o9b/D-2; decision-topic=launcher-progress-indicator; governs=src/ai_cli/launch_reporter.py; normalized-proposition=heartbeat-not-bar; applicability=repo:ai-cli-utils; outcome-id=launch-output-contract; relation=different-question; related-decision-id=AI-CLI-1o9b/D-3; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-2; decision-topic=launcher-progress-indicator; governs=src/ai_cli/launch_reporter.py; normalized-proposition=heartbeat-not-bar; applicability=repo:ai-cli-utils; outcome-id=launch-output-contract; relation=different-question; related-decision-id=D-3; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 This departs from the operator's literal word "load bars". The evidence is the phase table in the
 research (section 6): twelve phases, none with a stable total. If a future phase gains one (for
@@ -491,7 +490,7 @@ and recommended none for this change.
 
 - Hard no, and not a preference. The launcher ends by handing the terminal to another process via
   `os.execvp` or attach. A renderer owning screen state must be torn down before that handoff, and a
-  dropped or abnormal exit skips the teardown. AI-CLI-w679 shipped this week to fix exactly this
+  dropped or abnormal exit skips the teardown. The SSH keepalive and reattach change shipped this week to fix exactly this
   class: a terminal left emitting SGR mouse reports because mode state survived a boundary the remote
   never cleanly crossed. `transport.restore_terminal` exists for that class; this plan adds no second
   instance of it.
@@ -513,7 +512,7 @@ and recommended none for this change.
 
 > **Decision:** ✅ Resolved by engineer (Claude) — (c) Click-only reporter, extended
 <!-- decision-record: chosen-option=(c); ai-family=claude; ai-model=us.anthropic.claude-fable-5-1; ai-effort=default; ai-profile=engineer -->
-<!-- decision-lineage: decision-id=AI-CLI-1o9b/D-3; decision-topic=launcher-output-library; governs=pyproject.toml:dependencies; normalized-proposition=no-new-output-dependency; applicability=repo:ai-cli-utils; outcome-id=launch-output-contract; relation=different-question; related-decision-id=AI-CLI-1o9b/D-2; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-3; decision-topic=launcher-output-library; governs=pyproject.toml:dependencies; normalized-proposition=no-new-output-dependency; applicability=repo:ai-cli-utils; outcome-id=launch-output-contract; relation=different-question; related-decision-id=D-2; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 Answer to the operator's library question, in one line: the industry-standard Python choices are
 Rich (styling, spinners, progress, live displays), tqdm (iterable progress bars) and structlog
@@ -558,7 +557,7 @@ execs into another process, which is why the repo's own research picked Click, a
 
 > **Decision:** ✅ Resolved by engineer (Claude) — (b) module-level active reporter
 <!-- decision-record: chosen-option=(b); ai-family=claude; ai-model=us.anthropic.claude-fable-5-1; ai-effort=default; ai-profile=engineer -->
-<!-- decision-lineage: decision-id=AI-CLI-1o9b/D-4; decision-topic=reporter-access-from-helpers; governs=src/ai_cli/launch_reporter.py; normalized-proposition=active-reporter-accessor; applicability=repo:ai-cli-utils; outcome-id=launch-output-contract; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-4; decision-topic=reporter-access-from-helpers; governs=src/ai_cli/launch_reporter.py; normalized-proposition=active-reporter-accessor; applicability=repo:ai-cli-utils; outcome-id=launch-output-contract; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 ---
 

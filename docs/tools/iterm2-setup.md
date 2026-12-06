@@ -227,7 +227,7 @@ Window title uses a heuristic derived from the active tmux session names (common
   `"Touch Bar Items"`, which is not a profile key either. iTerm2 parses a profile that files
   bindings under `"Key Mappings"` without complaint and ignores them, so the binding fails
   silently. That is how Shift+Enter was dead in every generated session from 2026-04-11
-  (`4333b35`) until AI-CLI-gjtk: the dict was lifted verbatim out of the export file it replaced.
+  (`4333b35`) until the iTerm2 profile-defaults cleanup: the dict was lifted verbatim out of the export file it replaced.
 - **Corrected 2026-09-25 — `"Title Components"` does NOT break key mappings.** This entry
   previously said it "breaks all key mappings in that profile (test confirmed 2026-04-01)", and
   `icon_generator.py` had been setting both keys ever since, so the doc read as a live warning

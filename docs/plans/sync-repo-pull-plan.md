@@ -5,7 +5,6 @@ tags: [sync, git, worktrees, repos, safety]
 status: approved
 source: session-2
 date: 2026-04-25
-linked_task: AI-CLI-63
 template_version: "plan-1.0.0"
 ---
 <!-- doc:region name="overview" kind="replaceable" -->
@@ -15,8 +14,6 @@ template_version: "plan-1.0.0"
 **Status:** APPROVED
 
 **Created:** 2026-04-25
-
-**Task:** `AI-CLI-63`
 
 <!-- COMP-128 / D5 (c): list EVERY `## ` and EVERY `### ` heading in the real doc,
   with GitHub-style anchors (lowercase, spaces→hyphens, punctuation stripped) so

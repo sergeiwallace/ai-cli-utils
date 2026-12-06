@@ -178,6 +178,6 @@ the module resident — it would report a bricked environment as healthy.
 
 ## Not addressed here
 
-`AI-CLI-140` — this command converts an editable tool install into a copy. Same
+A separate bug: this command converts an editable tool install into a copy. Same
 command, separate defect. This fix deliberately preserves existing behaviour on that
 axis rather than widening scope.

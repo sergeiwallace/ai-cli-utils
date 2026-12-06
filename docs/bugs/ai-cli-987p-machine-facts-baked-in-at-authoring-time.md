@@ -2,9 +2,6 @@
 title: "Machine facts baked in at authoring time: a lease hostname as durable identity, and a literal projects root"
 status: fixed
 kind: bug
-issue: AI-CLI-987p
-related:
-  - AI-CLI-hgna
 ---
 
 # Machine facts baked in at authoring time
@@ -93,7 +90,7 @@ the affected host: in a non-interactive shell `AI_HOST` was unset while `/etc/au
 held the answer. The fallback is reached exactly where it is least observed.
 
 **That `~/user-default-efs` in `canonical_worktrees` is the same bug.** It is not, and this was
-checked rather than assumed. `AI-CLI-hgna` already fixed it: the path is accepted only when
+checked rather than assumed. An earlier mount-check fix already fixed it: the path is accepted only when
 `_is_network_backed` confirms a network mount, so the directory `credo` creates on this EC2 host
 no longer satisfies it. Measured: `findmnt -t nfs,nfs4` returns nothing here and the registry
 resolves to the XDG data directory. Left unchanged.
