@@ -321,11 +321,14 @@ def test_given_zsh_on_path_when_session_launched_then_zsh_is_still_the_interpret
 
 
 def _run_agent_body() -> str:
-    """The real ``run_agent`` definition, sliced verbatim out of the real template."""
+    """The real ``run_agent`` definition and the ``_ai_logged`` it calls, sliced verbatim out of the real template."""
     script = get_engine_script("c", "sr-1", "c-sr-1", "c-sr-", "sr", worktree_dir="/tmp/wt", project_name="myproject")
-    start = script.index("run_agent() {")
-    end = script.index("\n    }\n", start) + len("\n    }\n")
-    return script[start:end]
+    functions = []
+    for name in ("_ai_logged", "run_agent"):
+        start = script.index(f"{name}() {{")
+        end = script.index("\n    }\n", start) + len("\n    }\n")
+        functions.append(script[start:end])
+    return "".join(functions)
 
 
 def _invoke_run_agent(tmp_path: Path, bin_dir: Path, agent_marker: Path) -> subprocess.CompletedProcess:
