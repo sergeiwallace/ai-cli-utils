@@ -175,6 +175,24 @@ tests = [
 ]
 reason = "the root conftest resolves an unset [messaging] backend to NATS on every OS; it changes no test body, and only a test that opens the event bus sees it: the bus's own tests and the tests of every caller that opens it"
 
+[[conftest_guards]]
+name = "offline-word-list"
+units = [
+    "_offline_word_list",
+    "SESSION_COMMON_WORDS",
+]
+tests = [
+    "tests/test_word_list_isolation.py",
+    "tests/test_name_registry.py",
+    "tests/test_naming_entry_points.py",
+    "tests/test_session_names_list.py",
+    "tests/test_session_migrate_name_policy.py",
+    "tests/test_migrate_to_name.py",
+    "tests/test_migrate_to_name_resume.py",
+    "tests/test_agy_adopt.py",
+]
+reason = "the root conftest refuses a word-list download and answers the default common-word read with a fixed set; it changes no test body, and only a test that reads the common words or downloads the list sees it: the isolation tests and the naming tests that read the list"
+
 [[import_names]]
 package = "pyyaml"
 modules = ["yaml"]
