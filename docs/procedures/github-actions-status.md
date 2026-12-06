@@ -212,15 +212,15 @@ Coverage is uploaded only from full runs, so every figure is a whole-suite figur
 
 ### Before a push
 
-The `selected-tests` hook runs `select_tests.py run` locally. For now it ships at pre-commit's
-`manual` stage, so it runs only when asked:
-`pre-commit run --hook-stage manual selected-tests`. It plans the commit, `HEAD` by default,
+The `selected-tests` hook runs `select_tests.py run` locally as the pre-push gate. The
+whole-suite `test-gate` hook is at the `manual` stage: no commit, push or pull-request gate runs
+the full suite, which runs only on the scheduled job against `main`. The hook plans the commit, `HEAD` by default,
 and fails on an unmapped path. A global-impact path does not refuse the push; the hook says the
 pull request's plan will fail closed, so the change has to be split or bounded.
 When that commit is `HEAD` and the tree is clean, it runs the
 changed test files every time and the rest of the selection within a 600-second budget,
-reporting anything it left to CI. It moves to the pre-push stage once machines that serialise
-test runs set `SELECT_TESTS_WRAPPER` to the command prefix that does it.
+reporting anything it left to CI. A machine that serialises test runs sets
+`SELECT_TESTS_WRAPPER` to the command prefix that does it.
 
 ## Hosted first, with a self-hosted fallback
 
