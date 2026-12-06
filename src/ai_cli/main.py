@@ -35,6 +35,7 @@ from . import config as _config
 from . import direnv_setup as _direnv_setup
 from . import iterm2 as _iterm2
 from . import iterm2_restore as _iterm2_restore
+from . import launch_imports as _launch_imports
 from . import launch_reporter as _launch_reporter
 from . import native_deps as _native_deps
 from . import output as _out
@@ -531,6 +532,22 @@ def _refresh_claude_plugins() -> None:
         _out.emit(Tag.SESSION, "refresh", text, err=True, level=_EMIT_LEVELS[level])
 
     refresh_plugins(emit)
+
+
+def _runs_on_pty(compact_transport: _compact_transport.CompactTransport | None, *, agy_print_bare: bool) -> bool:
+    """Whether the bare launch hosts the agent on a launcher-owned pty.
+
+    Only when the compact transport resolved to the pty, the launch is not a headless
+    print run, and this platform can import ``pty_host`` at all. The last check means a
+    Windows launch never imports or calls the POSIX-only module, whatever it was handed,
+    and takes the plain handoff instead.
+    """
+    return (
+        compact_transport is not None
+        and compact_transport.kind == "pty"
+        and not agy_print_bare
+        and _launch_imports.supported("pty_host")
+    )
 
 
 def _pty_handoff(
@@ -1368,7 +1385,7 @@ def _confirm_mismatched_title_resume(title: str, candidate: Path) -> bool:
         f"but its current title is '{current_title}', not '{title}'.",
         err=True,
     )
-    if not sys.stdin.isatty():
+    if not _out.stdin_is_tty():
         _out.emit(Tag.LAUNCH, "resume", "Non-interactive session — starting fresh instead of resuming it.", err=True)
         return False
     try:
@@ -6436,7 +6453,7 @@ def _do_session_launch(
         not project_prefix_override
         and not name
         and not project
-        and not _config.validate_registry_completeness(interactive=sys.stdin.isatty())
+        and not _config.validate_registry_completeness(interactive=_out.stdin_is_tty())
     ):
         sys.exit(1)
 
@@ -7806,7 +7823,7 @@ def _do_session_launch(
             if not agy_print_bare:
                 _transport.restore_terminal()
                 _transport.flush_terminal_input()
-            on_pty = compact_transport is not None and compact_transport.kind == "pty" and not agy_print_bare
+            on_pty = _runs_on_pty(compact_transport, agy_print_bare=agy_print_bare)
             if engine == "cx":
                 fifo = None
                 if on_pty:
@@ -8406,7 +8423,7 @@ def _session_command(engine: str):
                 launch_log_path=str(launch_log.path) if launch_log.path is not None else None,
                 dry_run=dry_run,
                 remote_args=list(remote_args),
-                attach=sys.stdin.isatty() and not split,
+                attach=_out.stdin_is_tty() and not split,
                 naming=naming,
                 allow_partial_migration=allow_partial_migration,
                 probe=probe,
@@ -12378,7 +12395,23 @@ def cli() -> None:
     millisecond startup for bash-hook callers) and delegates everything else
     to the Click command group. Click usage errors exit with code 1 so the
     exit contract matches the argparse/sys.argv dispatcher it replaces.
+
+    An ``ai_cli`` module that fails to import mid-command (the install was replaced
+    under a running launch) is reported as one line with a retry hint and a nonzero
+    exit, for every lazy import at once; see :mod:`ai_cli.launch_imports`.
     """
+    try:
+        _dispatch_cli()
+    except ImportError as exc:
+        message = _launch_imports.install_changed_message(exc)
+        if message is None:
+            raise
+        _out.error(Tag.CLI, "install", message)
+        sys.exit(_launch_imports.INSTALL_CHANGED_EXIT)
+
+
+def _dispatch_cli() -> None:
+    """Run the ``ai internal`` fast path or the Click group, mapping their failures to exit codes."""
     if len(sys.argv) > 1 and sys.argv[1] == "internal":
         try:
             _handle_internal(sys.argv[2:])

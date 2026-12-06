@@ -125,6 +125,15 @@ def test_given_a_deleted_baselined_comment_when_hook_runs_then_fails_until_updat
     assert ratchet(repo).returncode == 0
 
 
+def test_given_any_platform_when_update_writes_the_baseline_then_it_uses_lf_line_endings(repo):
+    write(repo, "app.py", "x = 1  # one\ny = 2  # two\n")
+    ratchet(repo, "--init")
+    write(repo, "app.py", "x = 1  # one\ny = 2\n")
+
+    assert ratchet(repo, "--update").returncode == 0
+    assert b"\r\n" not in (repo / "comment-baseline.json").read_bytes()
+
+
 def test_given_every_comment_deleted_when_update_runs_then_entry_leaves(repo):
     write(repo, "app.py", "x = 1  # one\n")
     ratchet(repo, "--init")
