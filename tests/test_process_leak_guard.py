@@ -39,13 +39,15 @@ _PARENT_WITH_CHILD = (
 )
 
 
-def _pid_is_gone(pid: int, timeout: float = 10.0) -> bool:
-    """Return True once *pid* is no longer running (or is already a zombie)."""
+def _pid_is_gone(pid: int, timeout: float = 10.0, *, create_time: float | None = None) -> bool:
+    """Return True once *pid* is no longer running, is a zombie, or now names a process other than *create_time*'s."""
     deadline = monotonic() + timeout
     while True:
         try:
             proc = psutil.Process(pid)
             if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
+                return True
+            if create_time is not None and float(proc.create_time()) != create_time:
                 return True
         except psutil.NoSuchProcess:
             return True
@@ -870,12 +872,12 @@ def test_given_leaked_and_unrelated_processes_when_sessionfinish_runs_then_reaps
         assert unrelated.stdout is not None
         assert unrelated.stdout.readline().strip() == "ready"
         unrelated.stdout.close()
-        assert psutil.pid_exists(child_pid)
+        child_ct = float(psutil.Process(child_pid).create_time())
 
         suite_conftest._run_sessionfinish_guards(session)
         leaked.wait(timeout=10)
         assert _pid_is_gone(leaked.pid)
-        assert _pid_is_gone(child_pid)
+        assert _pid_is_gone(child_pid, create_time=child_ct)
         assert unrelated.poll() is None, "an unrelated process without this run's marker must survive"
         assert session.exitstatus == pytest.ExitCode.TESTS_FAILED
         reporter.write_sep.assert_called_once()
@@ -931,14 +933,14 @@ def test_given_spawned_parent_whose_environ_read_fails_when_sessionfinish_runs_t
         assert leaked.stdout is not None
         child_pid = int(leaked.stdout.readline().strip())
         leaked.stdout.close()
-        assert psutil.pid_exists(child_pid)
+        child_ct = float(psutil.Process(child_pid).create_time())
         monkeypatch.setattr(psutil.Process, "environ", environ_denied_for_spawned_parent)
 
         suite_conftest._run_sessionfinish_guards(session)
         monkeypatch.setattr(psutil.Process, "environ", real_environ)
 
         assert _pid_is_gone(leaked.pid)
-        assert _pid_is_gone(child_pid)
+        assert _pid_is_gone(child_pid, create_time=child_ct)
         leaked.wait(timeout=10)
         assert session.exitstatus == pytest.ExitCode.TESTS_FAILED
         message = reporter.write_line.call_args.args[0]
@@ -1161,7 +1163,7 @@ def test_given_leaked_parent_supervising_nested_pytest_controller_and_worker_whe
         suite_conftest.reap_surviving_pytest_processes(found, run_id=isolated_run_id)
         leaked.wait(timeout=10)
         assert _pid_is_gone(leaked.pid)
-        assert _pid_is_gone(actual_parent_pid)
+        assert _pid_is_gone(actual_parent_pid, create_time=actual_parent_ct)
         assert ctrl_handle.is_running() and ctrl_handle.status() != psutil.STATUS_ZOMBIE
         assert worker_handle.is_running() and worker_handle.status() != psutil.STATUS_ZOMBIE
         assert helper_handle.is_running() and helper_handle.status() != psutil.STATUS_ZOMBIE
@@ -1617,7 +1619,7 @@ def test_given_tmux_teardown_failure_when_psmux_teardown_runs_then_still_reaps_s
         server_proc.wait(timeout=10)
         straggler.wait(timeout=10)
         assert _pid_is_gone(server_proc.pid)
-        assert _pid_is_gone(server_child_pid)
+        assert _pid_is_gone(server_child_pid, create_time=server_child_ct)
         assert _pid_is_gone(straggler.pid)
     finally:
         reap(server_proc)
@@ -2393,8 +2395,8 @@ def test_given_late_forked_descendant_after_initial_snapshot_when_reaping_then_r
         assert snapshot_calls >= 2
         assert outcome.survivors == []
         assert outcome.unconfirmed == []
-        assert _pid_is_gone(parent_pid, timeout=10.0)
-        assert _pid_is_gone(owned_pid, timeout=10.0)
+        assert _pid_is_gone(parent_pid, timeout=10.0, create_time=parent_ct)
+        assert _pid_is_gone(owned_pid, timeout=10.0, create_time=owned_ct)
         assert unowned_handle.is_running() and unowned_handle.status() != psutil.STATUS_ZOMBIE
     finally:
         cleanup_handles: list[psutil.Process] = []
