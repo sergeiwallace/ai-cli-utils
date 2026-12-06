@@ -877,15 +877,13 @@ do not remove a request merely to bypass its refusal.
 
 #### Session names
 
-Every session is named `{repo-alias}-{host-alias}-{optional-slug}-{N}`, and that
-one name is its worktree directory (`.worktrees/<name>`), its branch (`wt-<name>`),
-its transcript title and its pinned task list. `N` auto-increments from 1, and an
-omitted slug leaves no double hyphen:
+A session's name is its worktree directory (`.worktrees/<name>`), its branch
+(`wt-<name>`), its transcript title and its pinned task list. A new session always
+takes a human first name (below). Sessions started before first names carry an index
+instead, `{repo-alias}-{host-alias}-{optional-slug}-{N}`, and still reattach by it:
 
 ```bash
-ai c            # myrepo-box-1
-ai c review     # myrepo-box-review-1
-ai c 3          # myrepo-box-3 (or the existing session in that slot)
+ai c 3          # the existing session myrepo-box-3; refused when no session holds it
 ```
 
 ##### Human session names
@@ -901,7 +899,7 @@ ai c review         # myrepo-box-review-ada
 ai c -N cleo        # myrepo-box-cleo: choose the name yourself (the label stays positional)
 ai c -N cleo review # myrepo-box-review-cleo
 ai c ada            # reattaches to myrepo-box-ada if this repo holds it here; never creates it
-ai c 3              # an index slot, exactly as before
+ai c 3              # the existing index session myrepo-box-3; refused when none holds it
 ```
 
 | Flag | Effect for this launch |
@@ -911,7 +909,6 @@ ai c 3              # an index slot, exactly as before
 | `-w/--with-name` | With a label, keep a first name after it. |
 | `-u/--no-name` | With a label, drop the first name: `myrepo-box-review`. |
 | `-S/--session-names` | Use a first name, whatever the config says. |
-| `-I/--no-session-names` | Use an index, whatever the config says. |
 
 A name is picked from the name database: a generated list of first names of 3 to 4
 letters with common English words removed, plus any name added by hand. The picker
@@ -942,8 +939,10 @@ alias, or outside the limits is refused whatever the flags.
 
 Settings live in `[session_names]` in `config.toml`. A new config file ships every
 key there commented out, so the shared registry's `[hosts.<host id>]` and
-`[defaults]` decide, and with neither, names are off. Uncomment a key to override
-them on one machine:
+`[defaults]` decide, and with neither, names are on. Uncomment a key to override
+them on one machine. With names off, a launch that would start a new session is
+refused, naming the setting that turned them off; an existing index session still
+reattaches:
 
 ```toml
 [session_names]

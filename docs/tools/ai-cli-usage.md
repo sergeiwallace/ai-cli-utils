@@ -279,8 +279,9 @@ Launch (or resume) a Claude Code session in a tmux worktree. The primary command
 - `-N`/`--name NAME` — name the new session with this first name. It is checked like a picked
   one; a name not yet in the name database asks to be added. Never passed to the engine.
 - `-w`/`--with-name`, `-u`/`--no-name` — with a label, keep or drop the first name for this launch.
-- `-S`/`--session-names`, `-I`/`--no-session-names` — use human names or index names for this
-  launch, whatever the config says.
+- `-S`/`--session-names` — use human names for this launch, whatever the config says. With
+  names off, a new session is refused rather than given an index; an existing index session
+  still reattaches.
 - `-p PROJECT` — the project to launch in, given either as a registered task prefix or as the
   name of a repository directory under the projects directory. The launcher enters that
   directory before it creates the worktree, and refuses the launch when the directory is not
