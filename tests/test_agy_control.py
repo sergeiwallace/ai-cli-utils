@@ -214,11 +214,13 @@ def test_given_confined_peer_when_bridge_checks_ancestry_then_kernel_pid_matches
         "s.sendall(str(os.getpid()).encode() + b'\\n'); assert s.recv(1) == b'+'"
     )
     client = [python, "-B", "-c", client_code]
+    help_text = subprocess.run([bwrap, "--help"], capture_output=True, text=True, check=False).stdout
+    disable_userns = ["--disable-userns"] if "--disable-userns" in help_text else []
     argv = [
         bwrap,
         "--die-with-parent",
         "--unshare-user",
-        "--disable-userns",
+        *disable_userns,
         "--unshare-pid",
         "--unshare-ipc",
         "--unshare-uts",

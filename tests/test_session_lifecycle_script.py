@@ -15,7 +15,7 @@ from process_wait import scaled
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
 from ai_cli.session_lifecycle_script import lifecycle_command, session_state_functions
-from ai_cli.session_script import WINDOWS_AGENT_RUN, get_engine_script
+from ai_cli.session_script import get_engine_script
 
 
 @pytest.fixture
@@ -320,14 +320,18 @@ def test_given_agent_setup_before_launch_when_script_generated_then_run_time_clo
 ):
     monkeypatch.setattr("ai_cli.session_script._native_windows_launcher", lambda: windows)
     script = get_engine_script("c", "session-1", "c-session-1", "c-session-", "myproject")
-    run_agent = script.split("    run_agent() {", 1)[1]
+    run_agent = script.split("    run_agent() {", 1)[1].split("\n    }\n", 1)[0]
     clock = run_agent.index("start_ts=$(date +%s)")
+    assert run_agent.count("start_ts=$(date +%s)") == 1
     # Setup that can take seconds on a loaded host must come before the clock starts.
     assert run_agent.index("direnv export bash") < clock
     assert run_agent.index("refresh_plugins()") < clock
+    assert run_agent.index("_reset_agent_terminal\n") < clock
     # POSIX backgrounds the agent; native Windows runs it in the foreground.
-    launch = WINDOWS_AGENT_RUN if windows else '"$@" <&0 &'
-    assert clock < run_agent.index(launch)
+    wait = run_agent.index('      "$@"\n      agent_exit_code=$?' if windows else 'wait "$active_agent_pid"')
+    assert clock < wait
+    if not windows:
+        assert run_agent.index("_agent_tty=$(tty") < run_agent.index("active_agent_pid=$!") < clock
 
 
 def _counting_agent(tmp_path, name, config_file, *, flip_on_run=None):
