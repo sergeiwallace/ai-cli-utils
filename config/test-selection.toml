@@ -102,11 +102,10 @@ reason = "the planner's own tests, the CI selection contract and the whole-tree 
 [[conftest_guards]]
 name = "desktop-escape-toast-guard"
 units = [
-    "_refuse_real_plyer_toasts",
     "_refuse_real_windows_toasts",
-    "_RefusingPlyerNotification",
     "_RefusingToast",
     "_RefusingWindowsToaster",
+    "_RefusingInteractableWindowsToaster",
     "_DESKTOP_ESCAPE_IMPORT",
 ]
 tests = ["tests/test_desktop_escape_guard.py", "tests/test_notifications.py"]
@@ -125,6 +124,16 @@ tests = [
     "tests/test_launch_reporter.py",
 ]
 reason = "the root conftest records each variable a launch rewrites in its own environment before its hand-off, so teardown restores it; a test body sees the environment it saw before, and these tests run each rewriting launch path and then a reader in one serial inner session (D-17)"
+
+[[conftest_guards]]
+name = "tmp-path-never-reused"
+units = ["_tmp_path_never_reused", "_make_numbered_dir_never_reused"]
+tests = [
+    "tests/test_migrate_to_name.py",
+    "tests/test_temproot_isolation.py",
+    "tests/test_tmp_path_isolation.py",
+]
+reason = "the root conftest numbers each tmp_path past every number its process already handed out, so a passed test's deleted dir is never given to a later test sharing its 30-character name prefix; it changes no test body, the isolation tests run real inner sessions that create and reuse tmp_path dirs, and the migrate-to-name tests are the eight same-prefix cases the reuse broke (D-17)"
 
 [[import_names]]
 package = "pyyaml"
@@ -184,7 +193,7 @@ tests = ["tests/test_notifications.py", "tests/test_desktop_escape_guard.py"]
 reason = "the Windows toast library this package used before windows-toasts; these tests drive the Windows notification branch and the guard that shadows its module"
 
 [[pyproject_tables]]
-tables = ["project.name", "project.version", "project.description", "project.readme", "project.authors", "project.keywords", "project.classifiers", "project.license", "project.requires-python", "tool.ai-cli"]
+tables = ["project.name", "project.version", "project.description", "project.readme", "project.authors", "project.keywords", "project.classifiers", "project.license", "project.license-files", "project.requires-python", "tool.ai-cli"]
 effect = "readers"
 reason = "package metadata only the tests that read pyproject.toml observe"
 
@@ -241,6 +250,11 @@ reason = "demo recordings and the scripts that produced them"
 name = "untested-maintenance-files"
 paths = ["scripts/export_conversations.py", "scripts/generate_iterm2_icons.py", "scripts/session-broker.py", "config/audit_risk_tiers.yaml"]
 reason = "maintenance scripts and a config no test runs or reads directly; only the repository-wide scanners read them"
+
+[[no_test]]
+name = "licence-texts"
+paths = ["LICENSE-Apache-2.0", "NOTICE.upstream"]
+reason = "licence text and upstream notice that no test reads; only the packaging metadata names them"
 
 [[scanners]]
 name = "shell-suites"

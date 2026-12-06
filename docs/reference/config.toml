@@ -144,6 +144,13 @@
 ## Enable system notifications on task completion
 notify_on_exit = true
 
+[notifications]
+os_fallback = true
+url_schemes = ["https", "http", "file", "vscode"]
+
+[notifications.windows]
+app_id = ""
+
 [quota]
 ## State file the statusline writes from Claude Code's rate_limits payload; `ai quota publish`
 ## reads it on every call. A window counts as current while its newest reading is at most
@@ -467,6 +474,11 @@ nats_servers = ["nats://localhost:4222"]
 ## Local port of the NATS SSH tunnel, started on demand when this is set. Unset (the
 ## default) starts no tunnel.
 # tunnel_port = 4223
+
+[messaging.local]
+retention_days = 7
+max_events = 100000
+poll_seconds = 2.0
 
 [machine]
 ## Identifier for this machine.
