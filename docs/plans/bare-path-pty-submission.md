@@ -2,7 +2,6 @@
 
 **Status:** IMPLEMENTED (awaiting review)
 **Created:** 2026-10-14
-**Task:** AI-CLI-0nvi
 
 ## Founding Ask Coverage
 
@@ -112,6 +111,6 @@ and must confirm the compaction from the transcript instead.
 ## Out of scope
 
 - The supervisor-side transport that writes to the FIFO lives outside this package.
-- A Windows pseudo-console (ConPTY) transport, tracked separately as AI-CLI-ysht.
+- A Windows pseudo-console (ConPTY) transport, tracked separately.
 - Any terminal-UX kinks of running a session through the proxy; they are fixed when a bare session
   is actually used, per the decision.

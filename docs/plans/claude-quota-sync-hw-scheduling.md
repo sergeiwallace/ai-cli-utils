@@ -2,11 +2,11 @@
 
 **Status:** SUPERSEDED 2026-11-16 (was: DEPLOYED, Batches 1–3 shipped)
 
-> **Superseded 2026-11-16 (AI-CLI-pyaz):** the `/usage` scrape this plan built is retired. Quota now comes from Claude Code's native statusline `rate_limits`, published by `ai quota publish`; see [claude-usage-telemetry.md](../designs/claude-usage-telemetry.md) and [cc-statusline.md](../designs/cc-statusline.md). This plan is kept as history.
+> **Superseded 2026-11-16:** the `/usage` scrape this plan built is retired. Quota now comes from Claude Code's native statusline `rate_limits`, published by `ai quota publish`; see [claude-usage-telemetry.md](../designs/claude-usage-telemetry.md) and [cc-statusline.md](../designs/cc-statusline.md). This plan is kept as history.
 
 **Created:** 2026-04-07
 
-**Tasks:** AI-CLI-22 (quota scraping), AI-CLI-56 (stale-while-revalidate cache)
+**Tasks:** quota scraping, and a stale-while-revalidate cache
 **Design:** `docs/designs/claude-usage-telemetry.md`
 **Related:** `src/ai_cli/quota.py` — `quota_sync_from_remote()` (shipped 2026-04-07)
 

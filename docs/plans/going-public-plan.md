@@ -11,7 +11,6 @@ source: "R-2 research"
 **Status:** APPROVED
 **Created:** 2026-03-29
 **Research:** [`docs/research/github-repo-automation.md`](../research/github-repo-automation.md)
-**Task:** AI-CLI-6
 
 <!-- COMP-128 / D5 (c): list EVERY `## ` and EVERY `### ` heading in the real doc,
   with GitHub-style anchors (lowercase, spaces→hyphens, punctuation stripped) so
@@ -27,7 +26,7 @@ source: "R-2 research"
 - [Overview](#overview)
 - [Task Breakdown](#task-breakdown)
 - [Completion Status](#completion-status)
-- [AI-CLI-9: Flip Repo Public](#ai-cli-9-flip-repo-public--step-by-step)
+- [Flip Repo Public](#flip-repo-public--step-by-step)
 - [Deferred Items](#deferred-items)
 - [Approval Log](#approval-log)
 
@@ -157,7 +156,7 @@ Implement all "do now" and "do before going public" recommendations from R-2 res
 | T-6 | Partial | Auto-delete branches + auto-merge enabled. Rulesets blocked (needs public repo) |
 | T-7 | Partial | Secret scan clean, GH Release v0.1.1 created, .gitignore updated. Remaining: Codecov token, CodeQL |
 
-## AI-CLI-9: Flip Repo Public — Step-by-Step
+## Flip Repo Public — Step-by-Step
 
 Remaining steps to complete before and after making the repo public. Do them in order.
 
@@ -217,7 +216,7 @@ Ask a CC session to verify these before flipping:
 > `test-macos` — not the `lint` + `test (3.12)` pair prescribed here. Two reasons the
 > prescription below is stale: the Python matrix was consolidated onto a single version, so
 > no `test (3.12)` context exists to require any more, and the choice of all four jobs
-> rather than two was made deliberately (AI-CLI-66mk). `test-macos` lost its
+> rather than two was made deliberately. `test-macos` lost its
 > `continue-on-error` in the same change, because a job permitted to fail cannot gate
 > anything.
 >
@@ -306,17 +305,17 @@ In Settings > Code security and analysis:
 
 ## Deferred Items
 
-| Item | Roadmap task | Trigger |
+| Item | Tracked | Trigger |
 |------|-------------|---------|
-| Release Drafter | AI-CLI-7 | When project gets regular external PRs |
+| Release Drafter | Yes | When project gets regular external PRs |
 | Stale bot | — | When open issues > 50 |
 | All Contributors | — | When contributors > 5 |
 | Auto-labeler | — | When PRs > 20/month |
-| pyright CI | AI-CLI-8 | After type annotation audit |
+| pyright CI | Yes | After type annotation audit |
 | Codecov badge in README | — | Done (coverage reached 91%) |
-| SSH integration tests | AI-CLI-12 | See below |
+| SSH integration tests | Yes | See below |
 
-## AI-CLI-12: Coverage push to ~97-98%
+## Coverage push to ~97-98%
 
 Three parallel tracks. Do in order — re-evaluate SSH need after NATS CI results.
 
@@ -448,9 +447,9 @@ markers = ["integration: requires Hetzner SSH access"]
 #### Step 6: Session config update
 
 Add to `CLAUDE.md` (ai-cli-utils project):
-> If the `integration` CI job is failing, create a P1 task `[AI-CLI-integration-fix]` and investigate before other work.
+> If the `integration` CI job is failing, create a P1 task to fix it and investigate before other work.
 
-## AI-CLI-12 Follow-up: Coverage Push 97% → ~99%
+## Coverage Push Follow-up: 97% → ~99%
 
 **Status:** APPROVED 2026-03-31
 **Baseline:** 539 tests, 97% total, 59 uncovered lines across 7 modules
@@ -511,4 +510,4 @@ Test `_replicate_to_worktrees` with unreadable JSONL file (chmod 000) → `excep
 |------|----------|-------|
 | 2026-03-29 | Plan approved | User approved autonomous implementation |
 | 2026-03-31 | Follow-up approved | All groups A-F + ai ls/attach approved |
-| 2026-03-31 | AI-CLI-12 complete | 587 tests, 100% line coverage. CI fixed (6 sync_push isolation failures). reviewer.md updated with Opus escalation guidance. Both Opus (security) and Sonnet (general quality) reviewer passes completed. |
+| 2026-03-31 | Coverage push complete | 587 tests, 100% line coverage. CI fixed (6 sync_push isolation failures). reviewer.md updated with Opus escalation guidance. Both Opus (security) and Sonnet (general quality) reviewer passes completed. |

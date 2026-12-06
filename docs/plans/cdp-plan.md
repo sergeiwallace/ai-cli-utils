@@ -11,8 +11,6 @@ status: draft
 
 **Created:** 2026-04-05
 
-**Task:** `[AI-CLI-34]`
-
 ## Table of Contents
 
 - [Overview](#overview)
@@ -290,7 +288,7 @@ Config access: `config.get("cdp", {}).get("port", 9222)` / `.get("binary_path", 
 |------|--------|
 | `src/ai_cli/main.py` | Add `_find_chrome_binary()`, `_cmd_cdp_start()`, `_cmd_cdp_stop()`, `_cmd_cdp_status()`, dispatch block in `cli()`, DEFAULT_CONFIG comment |
 | `tests/test_cdp.py` | New test file — full coverage of all four functions |
-| `docs/roadmap/master-roadmap.md` | Add `[AI-CLI-34]` entry |
+| `docs/roadmap/master-roadmap.md` | Add the CDP task entry |
 | `docs/tools/ai-cli-usage.md` | Add `ai cdp` command reference |
 
 ### Test strategy
@@ -377,7 +375,7 @@ Update usage reference and roadmap.
 **Deliverables:**
 
 - `docs/tools/ai-cli-usage.md` — `ai cdp` section
-- `docs/roadmap/master-roadmap.md` — AI-CLI-34 marked in progress → done
+- `docs/roadmap/master-roadmap.md` — the CDP task marked in progress → done
 
 **Acceptance criteria:**
 
@@ -411,7 +409,7 @@ Update usage reference and roadmap.
 
 2. **Windows support**: `--remote-debugging-port` works on Chrome for Windows, but
    `SIGTERM` (`os.kill(pid, 15)`) is not available on Windows — need `os.kill(pid, 9)` or
-   `subprocess.Popen.terminate()`. Should Windows stop be included now or deferred to AI-CLI-29?
+   `subprocess.Popen.terminate()`. Should Windows stop be included now or deferred to the Windows support task?
 
 3. **`--user-data-dir` cleanup**: `start` creates `/tmp/chrome-debug-<port>/`. `stop` does
    not clean it up (Chrome may still be writing). Add cleanup to `stop`, or leave it as

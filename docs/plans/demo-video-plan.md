@@ -3,7 +3,6 @@ title: "Terminal Demo Video — Implementation Plan"
 category: plan
 tags: [demo, gif, screencapture, ffmpeg, readme]
 status: in_progress
-task: AI-CLI-52
 template_version: "plan-1.0.0"
 ---
 <!-- doc:region name="overview" kind="replaceable" -->

@@ -1,4 +1,4 @@
-# AI-CLI-14: Cross-Session Signaling — Implementation Plan
+# Cross-Session Signaling — Implementation Plan
 
 > **Superseded:** In v0.8.0 the handoff command, queue, NATS ingress, and
 > automatic delivery hooks were retired. This plan describes the removed system
@@ -6,7 +6,6 @@
 
 **Status:** COMPLETE
 **Created:** 2026-04-01
-**Task:** AI-CLI-14
 
 <!-- COMP-128 / D5 (c): list EVERY `## ` and EVERY `### ` heading in the real doc,
   with GitHub-style anchors (lowercase, spaces→hyphens, punctuation stripped) so

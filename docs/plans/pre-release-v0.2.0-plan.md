@@ -43,7 +43,6 @@ Full pre-release sequence for the next version bump and PyPI publish. Covers tes
 
 ### Phase 1 — Test Quality and Coverage
 
-**Task:** `[AI-CLI-17]`
 **Plan:** `docs/plans/test-quality-coverage-plan.md`
 **Status:** Done
 
@@ -120,7 +119,6 @@ refactor but adds scope beyond this release. Option C solves Group A but not B o
 
 ### Phase 2 — Process Hygiene
 
-**Task:** `[AI-CLI-28]`
 **Plan:** `docs/plans/process-hygiene-plan.md`
 **Status:** Done
 
@@ -132,7 +130,6 @@ Add `ai ps` command showing all ai-cli-managed processes (mosh-server orphans, s
 
 ### Phase 3 — Privacy Audit
 
-**Task:** `[AI-CLI-30]`
 **Status:** Done
 
 Scrub all proprietary and personal references from code, tests, docs, and comments. Must conform to Public Open-Source Package Standards in `CLAUDE.md`.
@@ -173,7 +170,6 @@ Expected residual after cleanup: only `CLAUDE.md`, `GEMINI.md`, `README.md` (whe
 
 ### Phase 3.5 — CLAUDE.md / GEMINI.md Alignment
 
-**Task:** `[AI-CLI-31]`
 **Status:** Done
 
 Write a lint script that extracts shared sections from both `CLAUDE.md` and `GEMINI.md` and fails if they differ. Wire to CI. Small lift — shared sections are already defined, GEMINI.md was just synced with CLAUDE.md additions in this release.
@@ -184,7 +180,6 @@ Write a lint script that extracts shared sections from both `CLAUDE.md` and `GEM
 
 ### Phase 3.6 — iTerm2 Shift+Enter Key Binding Automation
 
-**Task:** `[AI-CLI-37]`
 **Status:** Not started
 
 Currently the Shift+Enter → newline binding for CC sessions is a manual step: import `assets/iterm2-key-bindings/shift_enter_cc_new_line_iterm2_key_binding.itermkeymap` via iTerm2 Preferences. This is fragile — new users miss it.
@@ -388,8 +383,8 @@ Done
 
 These tasks are intentionally deferred until after the release:
 
-- **`[AI-CLI-16]`** — Handoff queue reliability + testing (same-machine and cross-machine scenarios, all 5 pickup layers)
-- **`[AI-CLI-29]`** — Windows out-of-box support (OS-aware paths, Windows-compatible subprocess calls, CI matrix expansion)
+- **Handoff queue task** — Handoff queue reliability + testing (same-machine and cross-machine scenarios, all 5 pickup layers)
+- **Windows support task** — Windows out-of-box support (OS-aware paths, Windows-compatible subprocess calls, CI matrix expansion)
 
 ---
 
