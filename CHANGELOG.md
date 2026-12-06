@@ -20,16 +20,9 @@ Note: the Gemini CLI was deprecated; `ai g` now launches the Antigravity CLI (ag
 ### Changed
 
 - Session list configuration and scope use machine host group terminology; the old scope and host key are no longer accepted.
-- A new session always takes a human first name. `-I/--no-session-names` is removed, human
-  names are on by default, and with them turned off (`AI_CLI_SESSION_NAMES=0`, `config.toml`
-  `[session_names] enabled = false`, or the shared policy file) a launch that would start a new
-  index session such as `myproject-box-2` is refused, naming the setting that turned them off.
-  An existing index session still reattaches by its title.
 
 ### Fixed
 
-- A host with no host alias (the old naming convention) names a session `myproject-cleo`,
-  no longer `myproject--cleo`.
 - A chief-of-staff session relaunched from its recorded launch recipe (a boot or `remote_request`
   relaunch) keeps `AI_SESSION_ROLE` and `FM_HOME`: the replay hands them over only when this
   machine's validated chief home registers that very session as its chief. Any other replayed
