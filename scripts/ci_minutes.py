@@ -28,7 +28,7 @@ import json
 import statistics
 import subprocess
 import sys
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 WORKFLOWS = ("CI", "CI (macOS)", "CI (Windows)")
@@ -46,6 +46,17 @@ def moment(value: str | None) -> datetime | None:
     if parsed.tzinfo is None:
         raise MinutesError(f"timestamp {value!r} has no time zone; give one, for example 2026-11-24T00:00:00Z")
     return parsed
+
+
+def query_time(value: datetime | None) -> str:
+    """A bound of the `created` qualifier, in UTC with a `Z`.
+
+    An `isoformat()` offset carries a `+`, which a query string reads as a space, and GitHub
+    then matches no run at all and reports no error.
+    """
+    if value is None:
+        return "*"
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def system_of(labels: list[str]) -> str:
@@ -87,7 +98,7 @@ class Source:
     def runs(self, since: datetime | None, until: datetime | None) -> list[dict]:
         if self.recorded is not None:
             return self._read("runs.json")["workflow_runs"]
-        window = f"{since.isoformat() if since else '*'}..{until.isoformat() if until else '*'}"
+        window = f"{query_time(since)}..{query_time(until)}"
         return gh_lines(self.repository, f"actions/runs?per_page=100&created={window}", "workflow_runs")
 
     def jobs(self, run_id: int) -> list[dict]:
