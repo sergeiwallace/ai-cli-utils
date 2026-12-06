@@ -2025,11 +2025,7 @@ def _can_prompt() -> bool:
     terminal the create-and-prompt tier is skipped in favour of the loud,
     actionable failure.
     """
-    try:
-        return sys.stdin.isatty()
-    except (AttributeError, ValueError):
-        # A closed or replaced stdin is not a terminal.
-        return False
+    return _out.stdin_is_tty()
 
 
 def _prompt_and_persist_prefix(root: Path) -> str:
