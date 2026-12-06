@@ -256,3 +256,40 @@ def test_given_the_root_conftest_deleted_when_planned_then_the_root_conftest_row
     impact = data["global_impact"][0]
     assert impact["changed_path"] == "tests/conftest.py"
     assert "[[full_triggers]] root-conftest" in impact["evidence"]
+
+
+QUIET = (
+    '@pytest.fixture(autouse=True)\ndef _quiet_updates():\n    with patch("myapp.main._auto_update"):\n        yield\n'
+)
+
+
+def quiet_updates(doc: str, message: str, comment: str = "") -> dict[str, str]:
+    body = f'    """{doc}"""\n    assert patch, "{message}"\n    with patch("myapp.main._auto_update"):{comment}\n        yield\n'
+    return conftest_change(QUIET, f"@pytest.fixture(autouse=True)\ndef _quiet_updates():\n{body}")
+
+
+def test_given_an_autouse_fixture_whose_docstring_and_a_comment_change_when_planned_then_nothing_global_is_selected(
+    repo: Path,
+):
+    commit(repo, quiet_updates("Keep updates quiet.", "updates stay quiet"))
+    commit(repo, quiet_updates("Silence the update check.", "updates stay quiet", "  # every test"))
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    assert data["mode"] == "selected"
+    assert data["global_impact"] == []
+    assert data["unmapped"] == []
+
+
+def test_given_an_autouse_fixture_whose_non_docstring_string_changes_when_planned_then_it_fails_closed_as_global(
+    repo: Path,
+):
+    commit(repo, quiet_updates("Keep updates quiet.", "updates stay quiet"))
+    commit(repo, quiet_updates("Keep updates quiet.", "updates must stay quiet"))
+
+    code, data, result = plan(repo)
+
+    assert code == 1
+    assert data["mode"] == "failed"
+    assert "_quiet_updates, an autouse fixture" in global_detail(data, "tests/conftest.py")
