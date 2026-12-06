@@ -50,6 +50,14 @@ _sl_claim_lock() {
   ( set -C; printf '%d' "$now" > "$lock" ) 2>/dev/null
 }
 
+_sl_quota_record_enabled() {
+  local artifact="${XDG_CONFIG_HOME:-$HOME/.config}/ai-fleet/machines.json" setting
+  [[ -f "$artifact" ]] || return 0
+  setting=$(jq -r --arg host "$1" \
+    '(.aliases[$host] // $host) as $m | .machines[$m].quota_record' "$artifact" 2>/dev/null)
+  [[ "$setting" != false ]]
+}
+
 # Windows Git Bash (msys/cygwin): CC doesn't close the stdin pipe, so plain `cat`
 # blocks forever → the script hangs → lock file persists with a live PID → every
 # subsequent render just replays _sl_last → statusline freezes. Add a 2-second
@@ -464,9 +472,11 @@ else
     IFS= read -r _tts < "$_tcache" 2>/dev/null
     [[ "$_tts" =~ ^[0-9]+$ ]] && (( $(date +%s) - _tts < 60 )) && _do_record=0
   fi
-  if (( _do_record )) && [[ -n "${AI_HOST:-}" && "${AI_HOST}" != "acn-windows" ]]; then
+  if (( _do_record )) && [[ -n "${AI_HOST:-}" ]]; then
     printf '%d' "$(date +%s)" > "$_tcache" 2>/dev/null
-    ai quota record "${_telem_session}" "${AI_HOST}" "${model_id}" "${_telem_tokens}" >/dev/null 2>&1 &
+    if _sl_quota_record_enabled "$AI_HOST"; then
+      ai quota record "${_telem_session}" "${AI_HOST}" "${model_id}" "${_telem_tokens}" >/dev/null 2>&1 &
+    fi
   fi
 
   # Quota indicator (cached, stale-while-revalidate)
