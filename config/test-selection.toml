@@ -38,15 +38,15 @@ files_per_shard = 334
 max_shards = 1
 
 [shards.macos]
-files_per_shard = 167
-max_shards = 2
-seconds_per_shard = 5760
+files_per_shard = 92
+max_shards = 4
+seconds_per_shard = 2880
 durations = "config/test-durations-macos.json"
 
 [shards.windows]
-files_per_shard = 28
-max_shards = 12
-seconds_per_shard = 2100
+files_per_shard = 18
+max_shards = 20
+seconds_per_shard = 1260
 durations = "config/test-durations-windows.json"
 
 [[full_triggers]]
