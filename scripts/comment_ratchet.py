@@ -683,7 +683,7 @@ def load_baseline(path: Path) -> dict[str, int]:
 
 def write_baseline(path: Path, counts: dict[str, int]) -> None:
     kept = {p: n for p, n in sorted(counts.items()) if n > 0}
-    path.write_text(json.dumps(kept, indent=2) + "\n")
+    path.write_text(json.dumps(kept, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 def report_errors(errors: dict[str, str]) -> None:
