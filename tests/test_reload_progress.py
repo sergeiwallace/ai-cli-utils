@@ -31,6 +31,7 @@ import fcntl
 import os
 import re
 import shlex
+import shutil
 import signal
 import struct
 import subprocess
@@ -414,19 +415,25 @@ def test_given_quick_agent_exit_when_session_ends_then_no_interactive_shell_star
     original = Session._fakes
 
     def fakes(bin_dir, *args):
-        """Stand-ins whose terminal reset outlasts the quick-exit window, as on a loaded host.
+        """Stand-ins whose supervisor helpers outlast the quick-exit window, as on a loaded host.
 
-        That reset is the supervisor's time before the agent forks, not the agent's run, so it
-        must not make a quick exit look like a healthy run.
+        The terminal reset and the terminal lookup are the supervisor's own program starts before
+        the agent forks, not the agent's run, so neither may make a quick exit look like a
+        healthy run. On a loaded host each such start can cost most of a second. The agent is a
+        shell program, not an interpreter, so its own run stays well inside the window there.
         """
         original(bin_dir, *args)
-        agent = bin_dir / "claude"
-        source = agent.read_text(encoding="utf-8")
-        assert "sys.exit(1)" in source
-        agent.write_text(source.replace("sys.exit(1)", f"sys.exit({exit_code})"), encoding="utf-8")
-        stty = bin_dir / "stty"
-        stty.write_text("#!/bin/sh\nsleep 4\n", encoding="utf-8")
-        stty.chmod(0o755)
+        real_tty = shutil.which("tty")
+        assert real_tty
+        started = shlex.quote(str(bin_dir.parent / "agent-started"))
+        stand_ins = {
+            "claude": f"#!/bin/sh\necho $$ >> {started}\nexit {exit_code}\n",
+            "stty": "#!/bin/sh\nsleep 4\n",
+            "tty": f'#!/bin/sh\nsleep 3\nexec {shlex.quote(real_tty)} "$@"\n',
+        }
+        for name, body in stand_ins.items():
+            (bin_dir / name).write_text(body, encoding="utf-8")
+            (bin_dir / name).chmod(0o755)
 
     monkeypatch.setattr(Session, "_fakes", staticmethod(fakes))
     session = session_factory(reload_on=(), agent_runs=(0.0,), renderer=False)
