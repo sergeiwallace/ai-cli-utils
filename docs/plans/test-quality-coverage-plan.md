@@ -2,7 +2,6 @@
 
 **Status:** APPROVED
 **Created:** 2026-04-04
-**Task:** `[AI-CLI-17]`
 
 <!-- COMP-128 / D5 (c): list EVERY `## ` and EVERY `### ` heading in the real doc,
   with GitHub-style anchors (lowercase, spaces→hyphens, punctuation stripped) so
@@ -25,7 +24,7 @@
 
 ## Overview
 
-Comprehensive test suite quality audit and coverage recovery following the test_main.py split (AI-CLI-12 follow-up). Current coverage: 94% (down from 98%). Three categories of work: (1) fix test quality issues (vacuous assertions, over-mocking, real subprocess in unit tests), (2) fill coverage gaps across all modules, (3) remove lazily-added `# pragma: no cover` annotations from sync.py and replace with real tests. Target: ~100% coverage with no pragmas except `__main__` and unavoidable ImportError fallbacks.
+Comprehensive test suite quality audit and coverage recovery following the test_main.py split (a follow-up to the coverage push). Current coverage: 94% (down from 98%). Three categories of work: (1) fix test quality issues (vacuous assertions, over-mocking, real subprocess in unit tests), (2) fill coverage gaps across all modules, (3) remove lazily-added `# pragma: no cover` annotations from sync.py and replace with real tests. Target: ~100% coverage with no pragmas except `__main__` and unavoidable ImportError fallbacks.
 
 > **Feedback Round 1:**
 > - <enter feedback here>
@@ -253,7 +252,7 @@ This `with` block is empty (`pass`). The context manager enters and exits with n
 **Size:** S
 **Batch:** 1
 
-All three `# pragma: no cover` annotations in sync.py were added lazily during the AI-CLI-12 coverage push. All three are mockable.
+All three `# pragma: no cover` annotations in sync.py were added lazily during the earlier coverage push. All three are mockable.
 
 **sync.py:1293 — `except Exception` in `rglob` stat loop**
 
@@ -698,14 +697,14 @@ Flat function names like `test_build_session_name_no_name_when_no_sessions_then_
 Update all docs affected by the test suite changes.
 
 **Deliverables:**
-- `docs/roadmap/master-roadmap.md`: mark `[AI-CLI-17]` complete
+- `docs/roadmap/master-roadmap.md`: mark this task complete
 - `CLAUDE.md` (project-level): update test file list if it references test_main.py as the monolith
 - `docs/tools/ai-cli-usage.md`: no changes expected (CLI interface unchanged)
 - `README.md`: update coverage badge % if it references a specific number
 - Any architecture or design docs that mention test structure or coverage numbers
 
 **Acceptance criteria:**
-- [ ] AI-CLI-17 marked `[x]` in roadmap
+- [ ] This task marked `[x]` in roadmap
 - [ ] No docs reference stale test structure (monolithic test_main.py)
 - [ ] Coverage % in any docs reflects new baseline
 

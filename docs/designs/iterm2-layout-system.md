@@ -12,11 +12,9 @@ source: ai-cli-utils
 
 **Created:** 2026-04-04
 
-**Task:** `[AI-CLI-26]`
-
 **Related:**
 - `docs/designs/iterm2-title-color-system.md` — color slot assignment system this integrates with
-- `docs/roadmap/master-roadmap.md` — `[AI-CLI-24]` per-project color preference, `[AI-CLI-20]` UX redesign
+- `docs/roadmap/master-roadmap.md` — the per-project color preference and UX redesign tasks
 
 ## Table of Contents
 
@@ -347,7 +345,7 @@ The `ai c N` → layout integration happens in `main.py`'s session launch path. 
 
 1. **Multiple windows vs tabs**: Should a layout be able to define multiple iTerm2 windows, or always a single window with multiple tabs? (Current design: single window, multiple tabs.)
 2. **Layout update vs create**: If a layout with matching name is already open, should `ai layout <name>` add tabs to the existing window or create a new window?
-3. **Pane naming**: Should leaf panes support a `name` field that sets the session name (feeds into the color/title system from AI-CLI-20)?
+3. **Pane naming**: Should leaf panes support a `name` field that sets the session name (feeds into the color/title system from the UX redesign)?
 
 > **Feedback Round 1 (2026-04-04):** (1) Single window only — user maximizes one window full-screen, tabs are workflow tiers. (2) Create new window if layout already open. (3) Pane `name` field deferred to Phase 3.
 

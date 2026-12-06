@@ -45,7 +45,7 @@ Follow-up: after the initial project-validation fix, the same reconnect reaches
 worktree setup but exits with "could not create or reuse the isolated session worktree"
 when the launcher starts outside the session's repository.
 
-Second follow-up (AI-CLI-fkvp): with both fixes merged, `ai c 1 -R`, with or without
+Second follow-up: with both fixes merged, `ai c 1 -R`, with or without
 `-p`, against a session whose pane had died exited with
 `cannot enter existing session directory: cannot resolve directory for c-r-<ai_name>`.
 The `-p`-less reproduction rules project selection out: the refusal is inside the
@@ -170,7 +170,7 @@ again (exit 1); restoring it and running
 `uv run pytest tests/test_session_launch_integration.py -k 'live_remote or fresh_remote' -n 0 -q --tb=short`
 passed all five cases (exit 0). Document validation and `git diff --check` also passed.
 
-Second follow-up verification (AI-CLI-fkvp):
+Second follow-up verification:
 
 - Frozen regression
   `test_given_dead_remote_session_when_relaunched_from_elsewhere_then_reuses_its_worktree`,
@@ -232,7 +232,7 @@ regression in an existing launch path. The fallback probe initially returned no
 directory; a real private tmux probe established the complete exact pane target
 `=SESSION:` with `pane_current_path`, and all 199 focused cases passed.
 
-2026-10-15: Second follow-up (AI-CLI-fkvp), Opus worker delegated by the session
+2026-10-15: Second follow-up, Opus worker delegated by the session
 tracking the reattach chain. Read the live registry (hook shape dominant) and the dead
 pane's formats on a private tmux server (`pane_current_path` empty, `pane_start_path`
 kept), froze the two-case RED, then broadened the registry match and added the

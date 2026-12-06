@@ -16,8 +16,6 @@ template_version: "bug-1.0.0"
 
 **Created:** 2026-11-18
 
-**Task:** AI-CLI-ttrf
-
 ## Table of Contents
 
 - [Symptoms](#symptoms)

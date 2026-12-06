@@ -17,7 +17,7 @@ unit; a row whose supervisor died with the host must be able to leave `running`,
 boot; stale remote rows on the launcher host must never be replayed; and the fix must not set
 any session's relaunch policy to `never`. All four are covered. Showing an earlier boot's
 record distinctly in `ai sessions list` before the boot pass runs is a separate issue
-(AI-CLI-o214).
+.
 
 **Status:** resolved
 

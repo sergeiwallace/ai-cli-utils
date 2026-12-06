@@ -1,5 +1,5 @@
 ---
-title: AI-CLI-1wzz cross-session mosh/tmux kill fix — audit
+title: Cross-session mosh/tmux kill fix — audit
 category: audit
 tags: [audit]
 status: converged
@@ -12,7 +12,7 @@ delegation_provenance:
 ---
 <!-- Canonical Jinja source: STUB.md.jinja. This direct-copy stub is retained for consumers that have not migrated to rendering it. -->
 
-# AI-CLI-1wzz cross-session mosh/tmux kill fix — audit
+# Cross-session mosh/tmux kill fix — audit
 
 **Status:** findings-pending-fix
 
@@ -922,7 +922,7 @@ policy.**
 
 ### R2 Recommendations
 
-**MUST be fixed before closing AI-CLI-1wzz or claiming class-wide verification:**
+**MUST be fixed before closing the bug or claiming class-wide verification:**
 
 - N-1: move dead-pane authorization into the atomic tmux fingerprint fence.
 - JA-1 and DV-1: carry both PARTIAL dispositions forward until N-1 is fixed and a mutation-style
@@ -969,7 +969,7 @@ session that ran this loop.
 review the invariants register and record a human decision event over it — then dispatch a
 real Round 3 confirmation of the `N-1` fix through the driver, or (b) accept this session's
 independent manual verification (diff read + RED/GREEN stash test + independent suite re-run)
-as sufficient and close `AI-CLI-1wzz` without a formal Round 3. `AI-CLI-1wzz`'s bug record
+as sufficient and close the bug without a formal Round 3. The bug record
 correctly says `fix-implemented`, not `fix-verified`, reflecting this open item either way.
 
 (A real, separate driver bug found investigating this: the halt-handling path in
@@ -1234,7 +1234,7 @@ collection; 2/8 checks confirm N-2 and its missing regression. No test pass coun
 
 ### R3 Recommendations
 
-**MUST be fixed before closing AI-CLI-1wzz or claiming the class invariant:**
+**MUST be fixed before closing the bug or claiming the class invariant:**
 
 - N-2: replace the name-only configuration-failure kill with captured owned identity plus an
   atomic fence, and add a same-name replacement mutation regression.
@@ -1252,7 +1252,7 @@ collection; 2/8 checks confirm N-2 and its missing regression. No test pass coun
 
 - None. N-2 is a destructive lifecycle-boundary defect.
 
-**Closure verdict:** `AI-CLI-1wzz` is **not safe to close**. N-1's source fix is credible, but its
+**Closure verdict:** the bug is **not safe to close**. N-1's source fix is credible, but its
 required runtime verification is incomplete, and the class invariant remains false at N-2.
 
 ## Round 4 — Verification Pass (append-only)
@@ -1493,7 +1493,7 @@ PASS count is claimed.**
 
 ### R4 Recommendations
 
-**MUST be fixed before closing AI-CLI-1wzz or claiming the class invariant:**
+**MUST be fixed before closing the bug or claiming the class invariant:**
 
 - N-3: bind new-session ownership to the opaque ID returned by creation before writing a marker;
   never acquire ownership by marking whichever session currently holds a mutable name.
@@ -1519,7 +1519,7 @@ PASS count is claimed.**
 
 - None. Every new issue is in the destructive lifecycle ownership boundary.
 
-**Closure verdict:** `AI-CLI-1wzz` is **not safe to close**. The required runtime tests did not
+**Closure verdict:** the bug is **not safe to close**. The required runtime tests did not
 execute, JA-1 and DV-1 fail, and the eighth-mechanism sweep found three additional MAJOR gaps.
 
 ## Decisions Requiring Team Input
@@ -1614,7 +1614,7 @@ different product policies. No AD-N entry is warranted.
 | 2026-09-10/11 | Fix round | JA-2 corrected directly by the orchestrating session (commit `ad72d4f`, docs-only). N-7 fixed by Codex (`gpt-5.6-terra`, `implement-network`, high effort), independently RED/GREEN-verified, merged as PR #136 (commit `552a883`). |
 | 2026-09-10 | Round 7 | Codex (GPT-5, exact deployment ID not exposed; `audit`, medium effort): N-7 and JA-2 PASS at source/history level; runtime still BLOCKED before collection; no new finding; not safe to close under the runtime-evidence gap alone; audit-doc-only edit. |
 | 2026-09-11 | Round 8 (failed write) | Codex (`gpt-5.6-sol`, `audit`, medium effort, `--allow-test-execution`): unblocked `mktemp -d`/pytest collection for the first time, but real tmux AF_UNIX socket creation remained denied and the write to this file was rejected twice (cross-platform sandbox refusal); no artifact produced, not counted as a trusted round; see "Round 8 attempt" section above for its reported (unverified-by-write) stdout. |
-| 2026-09-11 | Closure Determination | Orchestrating session (Claude Sonnet 5, non-audit-round): full-suite run on `552a883` shows zero failures beyond a pre-existing, independently-diffed 29-item flaky baseline; every N-1 through N-7/JA-1/DV-1/JA-2 finding has a merged fix with an independently RED/GREEN-verified mutation regression. Determined `AI-CLI-1wzz` safe to close; the runtime-evidence gap is an accepted audit-tool sandbox limitation, not an open code-safety gap. Pending human review. |
+| 2026-09-11 | Closure Determination | Orchestrating session (Claude Sonnet 5, non-audit-round): full-suite run on `552a883` shows zero failures beyond a pre-existing, independently-diffed 29-item flaky baseline; every N-1 through N-7/JA-1/DV-1/JA-2 finding has a merged fix with an independently RED/GREEN-verified mutation regression. Determined the bug safe to close; the runtime-evidence gap is an accepted audit-tool sandbox limitation, not an open code-safety gap. Pending human review. |
 
 <!-- /doc:region name="audit_log" -->
 
@@ -1993,7 +1993,7 @@ read it from there before concluding it is missing.
    sites, and read its generation-fenced/lease-gated design (the bug doc cites this as the
    established "safe ownership rule").
 8. src/ai_cli/session.py — `_sweep_orphaned_claude_bg_spares()` / `_has_live_tmux_session()` (site
-   of a prior, related fix in this same recurring bug class — AI-CLI-pzjy).
+   of a prior, related fix in this same recurring bug class).
 9. Any other file a grep for `kill-session`, `kill_session`, `SIGTERM`, `os.kill(`, `pkill` in
    `src/ai_cli/*.py` surfaces — expand this list during the run, do not treat the list above as
    exhaustive.
@@ -2227,7 +2227,7 @@ Recommendations). Append a row to the Audit Log. Update the Status Summary cross
 Never fabricate; cite file:line for every claim.
 
 If ALL of JA-1, DV-1, and N-1 come back PASS with no new blocking issues, say explicitly in your
-R3 Recommendations whether you believe `AI-CLI-1wzz` is now safe to close (all 10 findings across
+R3 Recommendations whether you believe the bug is now safe to close (all 10 findings across
 2 rounds resolved) — this is the specific question this round exists to answer.
 
 ## Files to read
@@ -2310,9 +2310,9 @@ Recommendations). Append a row to the Audit Log. Update the Status Summary cross
 Never fabricate; cite file:line for every claim, and cite the actual pytest output for every test
 claim.
 
-**This is the round that determines whether AI-CLI-1wzz can close.** If JA-1, DV-1, N-1, and N-2
+**This is the round that determines whether the bug can close.** If JA-1, DV-1, N-1, and N-2
 all come back PASS with real (not blocked) test execution, and your sweep for an 8th mechanism
-finds nothing new, say explicitly in your R4 Recommendations that AI-CLI-1wzz is safe to close. If
+finds nothing new, say explicitly in your R4 Recommendations that the bug is safe to close. If
 anything is still open or you find a new issue, say explicitly that it is not.
 
 ## Files to read
@@ -2504,7 +2504,7 @@ No pytest or real-tmux PASS is claimed.**
 
 ### R5 Recommendations
 
-**MUST be fixed before closing AI-CLI-1wzz or claiming class-wide verification:**
+**MUST be fixed before closing the bug or claiming class-wide verification:**
 
 - N-6: remove the supervisor's mutable-name ownership bootstrap and independent token writer;
   establish one creator/supervisor identity and add pre-bootstrap rename/reuse plus real generated-
@@ -2526,7 +2526,7 @@ No pytest or real-tmux PASS is claimed.**
 
 - None. N-6 is the original recurring cross-session kill class, not a neighboring cleanup item.
 
-**Closure verdict:** `AI-CLI-1wzz` is **not safe to close**. N-3 and N-5 are credible source fixes,
+**Closure verdict:** the bug is **not safe to close**. N-3 and N-5 are credible source fixes,
 but N-4 is incomplete, N-6 preserves a reachable cross-session kill, JA-1/DV-1 fail, and this
 worker could not independently execute the real-tmux launch or cited regression suite.
 
@@ -2787,7 +2787,7 @@ is claimed.**
 
 ### R6 Recommendations
 
-**MUST be fixed before closing AI-CLI-1wzz or claiming class-wide verification:**
+**MUST be fixed before closing the bug or claiming class-wide verification:**
 
 - JA-2: correct the bug record's stale claim that a baked tmux name is teardown safety evidence,
   and carry every actual prior MUST item in the next backlog.
@@ -2811,7 +2811,7 @@ is claimed.**
 - None under this round's explicit systemic mutable-name hunt. N-7 is the repeated root pattern,
   and JA-2 preserves the rejected safety rationale that enabled it.
 
-**Closure verdict:** `AI-CLI-1wzz` is **not safe to close**. PR #135 credibly removes N-6's
+**Closure verdict:** the bug is **not safe to close**. PR #135 credibly removes N-6's
 name-based supervisor bootstrap in source, but the required real-tmux proof and regression suite
 did not execute; Round 5's stale-rationale MUST item remains unfixed/omitted (JA-2); and the
 systemic hunt found a further post-capture mutable-name identity defect (N-7).
@@ -3039,7 +3039,7 @@ socket creation or test collection. No test PASS is claimed.**
 
 ### R7 Recommendations
 
-**MUST be completed before closing AI-CLI-1wzz or claiming class-wide verification:**
+**MUST be completed before closing the bug or claiming class-wide verification:**
 
 - JA-1/DV-1/N-6/N-7: execute the N-1-through-N-7 runtime regressions, including both hostile
   real-tmux rename/name-reuse seams, in an independent audit environment that can create a
@@ -3058,7 +3058,7 @@ socket creation or test collection. No test PASS is claimed.**
 
 - None. No new implementation finding was surfaced.
 
-**Closure verdict:** `AI-CLI-1wzz` is **not safe to close under the founding ask's Round 7
+**Closure verdict:** the bug is **not safe to close under the founding ask's Round 7
 criterion**. PR #136 and JA-2 are correct in source, the destructive inventory has no remaining
 unfenced or post-capture name-targeted site, and no new MAJOR/CRITICAL finding was found. However,
 JA-1, DV-1, N-6, and N-7 remain execution-level PARTIAL because this fourth consecutive audit
@@ -3160,13 +3160,13 @@ confirmed separately, see Closure Determination):
   `47 failed, 2819 passed, 29 skipped, 1 teardown error`.
 - "Eight non-socket ownership regressions passed in both modes."
 - Destructive sweep: unchanged at 169 `subprocess.run` calls / 21 files / 3 fenced tmux-kill sites.
-- No new AI-CLI-1wzz implementation finding was identified.
+- No new implementation finding for this bug was identified.
 
 The elevated failure counts (33-47) versus the orchestrating session's own directly-measured
 26 (see below) are consistent with the confirmed AF_UNIX socket restriction in this tool's sandbox
 cascading into every real-tmux-dependent test in `tests/test_stale_session_reaper.py` and
 `tests/test_session_launch_shell_resolution.py` that this session's own environment does not share
--- not evidence of a new product defect, since no new AI-CLI-1wzz finding was reported and the
+-- not evidence of a new product defect, since no new finding for this bug was reported and the
 destructive-call inventory was unchanged.
 
 ## Closure Determination (orchestrating session, non-audit-round)
@@ -3215,7 +3215,7 @@ confirmed-working real tmux and temp-directory access (this session is not sandb
     `tests/test_stale_session_reaper.py` (heartbeat timeouts, "supervisor child did not become
     ready", and one previously-confirmed-flaky Ctrl+C-during-preflight test that fails
     nondeterministically on this same baseline commit too, reproduced 2/3 and 3/3 runs at different
-    points in this initiative) -- none are new, none are caused by any AI-CLI-1wzz fix.
+    points in this initiative) -- none are new, none are caused by any fix for this bug.
   - Explicitly re-ran every named N-1 through N-7 mutation regression together in one pass: 7 passed,
     1 failed (`test_given_clean_child_exit_when_supervisor_finishes_then_it_kills_its_tmux_session[zsh]`
     -- the same known pre-existing zsh-specific flake, confirmed failing identically on the
@@ -3227,7 +3227,7 @@ confirmed-working real tmux and temp-directory access (this session is not sandb
   gated by an atomic opaque-ID(+generation) compare-and-kill, zero raw name-targeted kills, zero
   `kill-window`/`kill-pane` sites anywhere in the tree.
 
-**Determination:** `AI-CLI-1wzz` is **safe to close**. Every MAJOR/CRITICAL finding raised across
+**Determination:** the bug is **safe to close**. Every MAJOR/CRITICAL finding raised across
 Rounds 1 through 7 (F-1 through F-6, IC-1, JA-1, DV-1, N-1 through N-7, JA-2) has a merged fix with
 an independently-reproduced RED/GREEN mutation regression, and a full-suite run on the final commit
 shows zero failures beyond a pre-existing, independently-diffed flaky baseline. The sole outstanding

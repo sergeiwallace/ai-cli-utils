@@ -22,8 +22,6 @@ read as benign.
 
 **Created:** 2026-07-30
 
-**Task:** AI-CLI-146
-
 ## Symptoms
 
 Every full-suite run ends `… passed, 7 skipped`. All seven skips share one

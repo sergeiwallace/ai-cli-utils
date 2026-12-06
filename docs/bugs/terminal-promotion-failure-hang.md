@@ -128,7 +128,7 @@ real Linux host (Fedora, kernel 7.2.5):
   `SIGCONT` afterward -> child exits with the queued `SIGTERM`) was also
   re-confirmed directly against this same Linux host before writing the fix.
 
-## Follow-up: the retry budget counted attempts, not time (AI-CLI-ozid, 2026-10-19)
+## Follow-up: the retry budget counted attempts, not time (2026-10-19)
 
 The regression above later timed out on loaded machines, sometimes with nothing on
 stderr. A timed-out run also left its child running: one was found under PID 1 five
@@ -158,7 +158,7 @@ Two causes, both reproduced on macOS:
   tree before anything dies. With a forced 8 s timeout, the old teardown left two parked
   child shims under PID 1. The new one left none.
 
-## Follow-up: bash 3.2 dropped a Ctrl+C during a promotion attempt (AI-CLI-oyb7s, 2026-12-01)
+## Follow-up: bash 3.2 dropped a Ctrl+C during a promotion attempt (2026-12-01)
 
 A macOS CI shard failed
 `test_given_ctrl_c_after_the_child_reports_but_before_promotion_starts_when_supervised_then_it_is_an_interrupt[bash]`
@@ -268,7 +268,7 @@ trigger from the resulting cleanup deadlock.
 |---|---|---|
 | 2026-09-20 | Investigation recorded | Static causal chain and a real stopped-child signal experiment support the cleanup hypothesis; no production fix because Linux tmux RED evidence is unavailable. |
 | 2026-09-21 | Live Linux evidence and macOS pty attempt recorded | Live stopped children had pending `SIGTERM` and Linux supervisors waited in `sigsuspend`. The macOS pty reached the real promotion error but exited, so Iron Gate 5 prevents a production edit until a Linux RED regression is run. |
-| 2026-09-22 | Fixed and verified on real Linux (AI-CLI-jpnd) | Built a deterministic non-controlling-pty RED regression, confirmed it hangs on current source, applied a `kill -CONT -"$_child_pid"` fix after the existing `kill -TERM`, re-verified GREEN, reverted-and-reconfirmed RED, then restored the fix. Full test suite run on both Linux (Framework) and macOS shows zero new failures beyond the pre-existing set tracked under `AI-CLI-u3zc`. |
-| 2026-10-19 | Retry budget is wall-clock time; timed-out test reaps its tree (AI-CLI-ozid) | The attempt-counted loop cost one interpreter start per attempt. A slow-attempt regression went red before the fix and green after, and a forced timeout no longer leaves a child running. |
-| 2026-12-01 | Promotion steps run in the background and are collected with `wait` (AI-CLI-oyb7s) | bash 3.2 dropped a SIGINT that arrived while it waited on a foreground attempt or sleep. A regression whose attempt sends the press and ends by SIGTERM went red on bash 3.2 before the fix and green after. |
+| 2026-09-22 | Fixed and verified on real Linux | Built a deterministic non-controlling-pty RED regression, confirmed it hangs on current source, applied a `kill -CONT -"$_child_pid"` fix after the existing `kill -TERM`, re-verified GREEN, reverted-and-reconfirmed RED, then restored the fix. Full test suite run on both Linux (Framework) and macOS shows zero new failures beyond the pre-existing set tracked separately. |
+| 2026-10-19 | Retry budget is wall-clock time; timed-out test reaps its tree | The attempt-counted loop cost one interpreter start per attempt. A slow-attempt regression went red before the fix and green after, and a forced timeout no longer leaves a child running. |
+| 2026-12-01 | Promotion steps run in the background and are collected with `wait` | bash 3.2 dropped a SIGINT that arrived while it waited on a foreground attempt or sleep. A regression whose attempt sends the press and ends by SIGTERM went red on bash 3.2 before the fix and green after. |
 | 2026-12-06 | Promotion step never waits on a step that is already gone | bash 5.2 lost the status of a step that exited as a trapped signal interrupted `wait`, and the second `wait` blocked while the session child lived. A regression whose sleep steps send SIGWINCH and then SIGINT as they exit hung 6 of 6 before the fix and passed 6 of 6 after. |

@@ -103,7 +103,7 @@ Rejected hypotheses:
 
 | # | Date | What was tried | Outcome |
 |---|------|----------------|---------|
-| 1 | 2026-11 | AI-CLI-ofp7 D-2: re-plan every pair at its own launch, so a dirtied verified pair is caught | Made launch availability depend on every store and hook on the host; this doc revises it |
+| 1 | 2026-11 | The migrate-session completeness plan's D-2: re-plan every pair at its own launch, so a dirtied verified pair is caught | Made launch availability depend on every store and hook on the host; this doc revises it |
 
 ## Fix
 

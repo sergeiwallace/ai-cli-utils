@@ -1,21 +1,18 @@
 ---
-title: "[AI-CLI-maze, AI-CLI-mmgm4, AI-CLI-zzmbn] Session-exit tests fail on a loaded host, and a stop press can wait out the restart window"
+title: "Session-exit tests fail on a loaded host, and a stop press can wait out the restart window"
 category: bugs
 tags: [bug, session, interrupt, flaky-test, restart-window]
 status: fix-deployed
 severity: P2
-task: AI-CLI-maze
 ---
 
-# [AI-CLI-maze, AI-CLI-mmgm4, AI-CLI-zzmbn] Session-exit tests fail on a loaded host
+# Session-exit tests fail on a loaded host
 
 **Status:** fix-deployed
 
 **Severity:** P2
 
 **Created:** 2026-11-22
-
-**Task:** `AI-CLI-maze`, `AI-CLI-mmgm4`, `AI-CLI-zzmbn`
 
 ## Symptoms
 

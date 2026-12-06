@@ -22,7 +22,7 @@ same way until a human intervenes.
 
 **Created:** 2026-08-21
 
-**Task:** `AI-CLI-ai-c-1-msxj` (hash `AI-CLI-pcv`), P1 bug, "ai c 1 — stale orphan worktree
+**Task:** P1 bug, "ai c 1 — stale orphan worktree
 directory blocks launch on Windows". The diagnosis below could not be written into the issue:
 this project's Beads store is broken on this machine (see Lessons Learned).
 
@@ -59,7 +59,7 @@ holds real files. The launch dies several steps later:
 
 ```text
 RuntimeError: create_worktree: failed to set upstream=origin/main on branch 'wt-app-1' after
-retry (AI-CLI-128 …). git stderr: fatal: branch 'wt-app-1' does not exist
+retry (…). git stderr: fatal: branch 'wt-app-1' does not exist
 ```
 
 A message about a branch, with nothing pointing at the repository mix-up that caused it.

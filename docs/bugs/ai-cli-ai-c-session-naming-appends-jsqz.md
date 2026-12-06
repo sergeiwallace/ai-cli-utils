@@ -4,15 +4,12 @@ category: bug
 tags: [bug, session, tmux, worktree, naming]
 status: fixed
 severity: P1
-task: AI-CLI-ai-c-session-naming-appends-jsqz
 template_version: "bug-1.0.0"
 ---
 
 # ai c appends a second index to a custom name ending in a number
 
 **Status:** fixed
-
-**Task:** `AI-CLI-ai-c-session-naming-appends-jsqz`
 
 **Created:** 2026-08-17
 
@@ -41,7 +38,7 @@ in a numeric segment. For example, `feature-1` was allocated as
 From a registered project with prefix `myproject`, run:
 
 ```console
-$ ai c feature-1
+ai c feature-1
 ```
 
 Before the fix, the launch allocated tmux session `c-myproject-feature-1-1` and
