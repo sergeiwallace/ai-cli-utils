@@ -1,6 +1,7 @@
 import asyncio
 import socket
 import subprocess
+import sys
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -294,7 +295,16 @@ class TestNATSClientSubscribe:
 
 
 class TestSshTunnel:
-    """Tests for NATSClient._open_ssh_tunnel host-list tunnel logic."""
+    """Tests for NATSClient._open_ssh_tunnel host-list tunnel logic, off Windows."""
+
+    @pytest.fixture(autouse=True)
+    def _off_windows(self, monkeypatch):
+        """Run as Linux: Windows never opens the tunnel, which test_windows_bus_defaults covers.
+
+        A loop is made first, because asyncio picks its loop type from ``sys.platform``.
+        """
+        asyncio.new_event_loop().close()
+        monkeypatch.setattr(sys, "platform", "linux")
 
     @pytest.mark.parametrize(
         ("host", "config"),
