@@ -75,7 +75,7 @@ def npx_tree(tmp_path, monkeypatch):
     allowlist.parent.mkdir(parents=True)
 
     def write_entries(installations):
-        lines = ["version = 1"]
+        lines = ["version = 2"]
         for index, installed in enumerate(installations):
             lines.extend(
                 [
@@ -375,6 +375,7 @@ def world(tmp_path, monkeypatch):
     )
     settings = {
         "restart_session": {
+            "health": {"mode": "off"},
             "min_uptime_seconds": 0,
             "settle_seconds": 0,
             "term_grace_seconds": 0,
@@ -729,7 +730,7 @@ def test_given_alias_when_restart_then_one_pid(world, target, flag):
 @pytest.fixture
 def event_world(world, monkeypatch):
     """Exercise the real restart gates with a one-shot child exec receipt."""
-    world.settings["restart_session"]["relaunch_timeout_seconds"] = 0.1
+    world.settings["restart_session"]["relaunch_timeout_seconds"] = 10
     monkeypatch.setattr(restart.psutil.Process, "create_time", lambda self: 1234.5)
     listener = MagicMock()
     listener.getsockname.return_value = ("127.0.0.1", 12345)
@@ -1195,6 +1196,7 @@ os._exit(0)
 @pytest.mark.parametrize("failure", ["timeout", "exec", "identity"])
 def test_given_event_completion_when_start_fails_then_preserves_failure_report(event_world, failure):
     world = event_world
+    world.settings["restart_session"]["relaunch_timeout_seconds"] = 0.1
     if failure == "timeout":
         world.listener.accept.side_effect = TimeoutError
     elif failure == "exec":
@@ -1704,7 +1706,7 @@ def test_given_bad_target_when_restart_then_no_signal(world, monkeypatch, kind):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="tmux panes are POSIX-only")
 def test_given_the_pane_holds_a_claude_attach_client_when_restart_then_the_refusal_names_it(world):
-    """AI-CLI-qe0c: a pane running `claude attach <id>` has no registry record, so the target
+    """A pane running `claude attach <id>` has no registry record, so the target
     was reported as "0 candidates". The refusal names the attach client and the remedy."""
     world.registry.unlink()
     fake_run = restart.subprocess.run
@@ -1953,6 +1955,30 @@ def test_given_no_injector_when_exit_then_refusal(world, monkeypatch, signal_sup
     world.settings["restart_session"]["mechanism"] = "exit" if signal_supported else "kill"
     code, report, _ = world.cli("-X", SESSION_ID)
     assert code == 1 and report["reason"] == "no-mechanism" and not world.signals
+
+
+def test_given_a_pre_signal_refusal_when_restart_then_it_stops_before_any_signal(world, monkeypatch):
+    monkeypatch.setattr(restart, "_signal_supported", lambda: True)
+    world.commands({"inject": ["inject", "{tmux_pane}", "{command}"], "observer": ["observer"]})
+
+    def refuse():
+        raise restart.Refusal("pressure")
+
+    report = restart.restart(SESSION_ID, pre_signal=refuse)
+
+    assert report["reason"] == "pressure"
+    assert not world.signals and not world.injected
+
+
+def test_given_a_passing_pre_signal_when_restart_then_it_runs_once_and_the_restart_proceeds(world, monkeypatch):
+    monkeypatch.setattr(restart, "_signal_supported", lambda: True)
+    world.commands({"inject": ["inject", "{tmux_pane}", "{command}"], "observer": ["observer"]})
+    calls = []
+
+    report = restart.restart(SESSION_ID, pre_signal=lambda: calls.append(1))
+
+    assert report["reason"] == "restarted"
+    assert calls == [1]
 
 
 @pytest.mark.parametrize("flag", ["-Y", "--restart-check"])
@@ -3489,12 +3515,12 @@ def test_given_ac_l_5_unfinished_launch_when_read_before_injection_then_refuses_
     transcript_tail = restart.transcript_tail
     reads = 0
 
-    def read(path):
+    def read(path, since=None):
         nonlocal reads
         reads += 1
         if reads == read_number:
             background_launch.start()
-        return transcript_tail(path)
+        return transcript_tail(path, since)
 
     monkeypatch.setattr(restart, "transcript_tail", read)
     code, report, _ = world.cli("-X", SESSION_ID)

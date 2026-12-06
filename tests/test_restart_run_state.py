@@ -137,6 +137,16 @@ def test_given_program_launched_before_codex_display_when_compared_then_it_is_co
     assert session_restart._compatible(current, before_feature)
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the session scope is rendered on Linux only")
+def test_given_program_launched_before_session_scopes_when_compared_then_it_is_compatible(programs):
+    _, current = programs
+    bracket = r"(?ms)^    # BEGIN SESSION SCOPE[^\n]*\n.*?^    # END SESSION SCOPE\n"
+    before_feature = re.sub(bracket, "", current)
+    assert "systemd-run" in current and "systemd-run" not in before_feature
+    assert session_restart._compatible(before_feature, current)
+    assert session_restart._compatible(current, before_feature)
+
+
 @pytest.mark.parametrize("program", ["legacy", "current"])
 def test_given_outside_insertion_edit_when_ac_i_2_compared_then_program_is_rejected(programs, program):
     legacy, current = programs
@@ -337,7 +347,7 @@ def test_given_promotion_interrupt_when_ac_i_3_breaks_then_final_exit_persists_f
 
 
 def test_given_program_sending_the_single_pop_terminal_restore_when_compared_then_it_is_compatible(programs):
-    """A live session rendered its restore with one `CSI < u` before AI-CLI-ftxh6.
+    """A live session rendered its restore with one `CSI < u` before the restore was doubled.
 
     The restore is printf data, so a changed byte string must not make every
     running supervisor uncertifiable for an in-place upgrade.

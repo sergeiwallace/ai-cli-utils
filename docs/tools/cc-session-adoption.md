@@ -20,11 +20,71 @@ it is not enough to adopt a session: several other pieces of state are keyed by
 the **project slug** or the session's **name** rather than by the session UUID,
 and those are exactly the ones that break. Adoption is the whole job.
 
+## Adopting a stopped Claude Code conversation from any directory
+
+Exit the plain `claude` process. Supply its current conversation name or UUID,
+the target repository root, and the first name you want to reserve.
+
+```sh
+ai adopt-session session-1 -e claude -r ~/projects/myproject -m ada -n
+ai adopt-session session-1 -e claude -r ~/projects/myproject -m ada -y
+cd ~/projects/myproject
+ai c ada -r
+```
+
+Use `-s/--source PATH` to restrict lookup to the original working directory, or
+pass the UUID if several records share the name. A source outside Git and a
+source inside another repository's worktree use the same command.
+
+The new slot uses the registry's qualified worktree name. Adoption carries
+the conversation and its sidecar, copies project memory, moves the
+UUID-derived tasks into the slot's task list, and reassigns matching Beads
+issues. Resume uses the first name. Enable `remoteControlAtStartup` in your
+Claude Code settings to start Remote Control on resume. Repeat the same command
+after a partial transfer. The
+[`migrate-session` form](cc-session-migration.md#migrating-an-unmanaged-session)
+uses the same transfer.
+
+## Adopting a Codex conversation
+
+Use `-e cx` for a local Codex CLI, desktop, or `codex app-server --remote-control`
+conversation. Quit Codex and its app-server on the host that holds the rollout.
+From any directory, pass the exact thread ID or a unique current name and the
+target repo root.
+
+```sh
+ai adopt-session "example thread" -e cx -r ~/projects/myrepo -m ada -n
+ai adopt-session "example thread" -e cx -r ~/projects/myrepo -m ada -y
+cd ~/projects/myrepo
+ai cx ada -r
+```
+
+Use the same `CODEX_HOME` for adoption and resume if you launched with a
+custom store. Adoption updates the thread's recorded workspace and its name
+under the same thread ID. The command requires a local JSONL rollout. For a
+compressed rollout, resume it in Codex and send a turn to materialize it.
+Quit Codex before adopting it. If adoption stops partway, repeat the original
+command.
+
 ## Adopting an Antigravity conversation
 
 Antigravity adoption is explicit and owner-approved. On the host that owns the
 conversation, stop agy and close its tmux session. Preview the binding, confirm
 it, then resume through the launcher.
+
+To adopt into a first-name slot from any directory, pass the conversation UUID
+as the selector, the destination repository root with `--repo`, and the first
+name with `--name`.
+
+```sh
+ai adopt-session 11111111-2222-4333-8444-555555555555 -e agy -r ~/projects/myproject -m ada -n
+ai adopt-session 11111111-2222-4333-8444-555555555555 -e agy -r ~/projects/myproject -m ada
+ai g ada -r -p myproject
+```
+
+Use `-s/--source` to specify the original workspace if more than one matches
+the UUID. To select a qualified slot directly or discover the UUID by PID or
+tmux session, use the form below.
 
 ```sh
 ai adopt-session myrepo-box-ada -e agy -r . -u 11111111-2222-4333-8444-555555555555 -n
@@ -48,7 +108,7 @@ source workspace because agy resumes an exact UUID across directories. The nativ
 conversation, artifacts and indexes stay in place. A successful rerun reports
 the existing binding.
 
-Adoption prints a tmux command that runs the managed agy launcher with
+The qualified-slot form prints a tmux command that runs the managed agy launcher with
 `--dangerously-skip-permissions`. For a confirmed local slot, add
 `-d -- --dangerously-skip-permissions` to an `ai g` launch to preview the pane
 command with the same permission flag. The managed launcher checks the slot

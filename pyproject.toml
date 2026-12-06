@@ -3,7 +3,8 @@ name = "ai-cli-utils"
 version = "0.9.0"
 description = "Unified AI session manager and automation toolkit for Claude Code, Codex, Antigravity (agy), and pi"
 readme = "README.md"
-license = "MIT"
+license = "MIT AND Apache-2.0"
+license-files = ["LICENSE", "LICENSE-Apache-2.0", "NOTICE.upstream"]
 # ONE supported interpreter, upper bound included on purpose. The project is
 # built, linted, type-checked and tested on exactly one Python version, so
 # declaring an open `>=` range would claim support for interpreters nothing ever
@@ -30,7 +31,6 @@ classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -57,6 +57,7 @@ dependencies = [
     # ZoneInfoNotFoundError without it, breaking offset-aware datetime parsing
     # in quota reset-time handling.
     "tzdata>=2025.2; sys_platform == 'win32'",
+    "windows-toasts>=1.4.0; sys_platform == 'win32'",
     "structlog>=25.4",
     "rich>=15.0",
 ]
@@ -93,7 +94,6 @@ artifacts = ["src/ai_cli/data/**"]
 exclude = [".direnv", ".venv", ".worktrees"]
 
 [project.optional-dependencies]
-notify-win = ["plyer>=2.1"]
 dev = [
     "pytest>=8",
     "pytest-cov>=5",
@@ -153,6 +153,7 @@ markers = [
     "real_circusd: test owns an isolated circusd daemon and stops it by pidfile at teardown",
     "real_pty: test uses a real pseudo-terminal outside tmux",
     "real_nats: test drives NATSClient.connect itself (opts out of the conftest connection block)",
+    "auto_bus_backend: test resolves [messaging] backend = \"auto\" by platform (opts out of the conftest NATS pin)",
     "real_reaper_spawn: test drives _start_stale_session_reaper_for_launch itself (opts out of the conftest no-op; must mock subprocess.Popen itself)",
     "shipped_output_datetime: test renders the shipped datetime element (opts out of the conftest switch that leaves it off; must freeze the clock itself)",
 ]

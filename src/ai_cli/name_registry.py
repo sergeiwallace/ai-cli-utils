@@ -46,10 +46,11 @@ from typing import TypeVar
 
 import portalocker
 
-from . import __version__, git_transport, name_list, session_naming
+from . import __version__, bounded_run, git_transport, name_list, session_naming
 from . import config as _config
 from . import output as _out
 from . import retry as _retry
+from .atomic_file import replace_file
 from .git_repair import _GIT_TARGETING_VARS
 from .output import Tag
 
@@ -631,9 +632,7 @@ class FleetRegistry(Registry):
     ) -> subprocess.CompletedProcess[bytes]:
         command = ["git", "-C", str(self.repo), "-c", "gc.auto=0", "-c", "maintenance.auto=false", *args]
         try:
-            result = subprocess.run(
-                command, input=input, capture_output=True, timeout=timeout, env=self._env(env), check=False
-            )
+            result = bounded_run.run(command, input=input, timeout=timeout, env=self._env(env))
         except subprocess.TimeoutExpired as exc:
             self._clear_own_lock()
             raise RegistryUnreachableError(
@@ -1809,7 +1808,7 @@ def _write_spool_entry(entry: dict) -> None:
         handle.write(encode_json(entry))
         handle.flush()
         os.fsync(handle.fileno())
-    Path(staged).replace(target)
+    replace_file(Path(staged), target)
     with contextlib.suppress(OSError, AttributeError):
         directory_fd = os.open(directory, os.O_RDONLY)
         try:

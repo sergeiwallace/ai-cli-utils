@@ -60,7 +60,8 @@ def _branch_at_main(repo: Path, branch: str) -> str:
 
 @pytest.fixture
 def fleet(tmp_path):
-    projects = tmp_path / "projects"
+    """Keep the synthetic agent project slugs within Claude Code's length cap."""
+    projects = tmp_path / "p"
     repo = _init(projects / "myrepo")
     slot = repo / ".worktrees" / OLD
     _git("worktree", "add", "-q", str(slot), "-b", f"wt-{OLD}", cwd=repo)

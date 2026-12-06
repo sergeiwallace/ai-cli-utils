@@ -7,7 +7,6 @@ import re
 import secrets
 import shlex
 import shutil
-import socket
 import subprocess
 import sys
 import threading
@@ -3103,13 +3102,11 @@ def _dispatch_internal(argv: list[str]) -> None:
             sys.exit(1)
         import asyncio
 
-        from .messaging import NATSClient
+        from .event_bus import open_bus
 
-        nats_servers = config.get("messaging", {}).get("nats_servers", ["nats://localhost:4222"])
-        client = NATSClient(servers=nats_servers)
-        # NATS unavailable — non-fatal
+        # Bus unavailable or misconfigured: non-fatal
         with contextlib.suppress(Exception):
-            asyncio.run(client.publish_event(argv[1], argv[2]))
+            asyncio.run(open_bus(config).publish_event(argv[1], argv[2]))
         sys.exit(0)
     elif action == "acquire-generation-lease":
         if len(argv) != 2:
@@ -3141,7 +3138,7 @@ def _dispatch_internal(argv: list[str]) -> None:
             sys.exit(1)
         import asyncio
 
-        from .messaging import NATSClient
+        from .event_bus import open_bus
 
         try:
             data = json.loads(argv[2])
@@ -3197,11 +3194,9 @@ def _dispatch_internal(argv: list[str]) -> None:
                         )
             except Exception:
                 _out.emit(Tag.INTERNAL, "heartbeat", "heartbeat ledger not written: heartbeat_invalid", err=True)
-        nats_servers = config.get("messaging", {}).get("nats_servers", ["nats://localhost:4222"])
-        client = NATSClient(servers=nats_servers)
-        # NATS unavailable — non-fatal
+        # Bus unavailable or misconfigured: non-fatal
         with contextlib.suppress(Exception):
-            asyncio.run(client.publish_heartbeat(argv[1], data))
+            asyncio.run(open_bus(config).publish_heartbeat(argv[1], data))
         from .session_restart import schedule_auto
 
         schedule_auto(argv[1], config)
@@ -3232,16 +3227,16 @@ def _dispatch_internal(argv: list[str]) -> None:
             sys.exit(1)
         import asyncio
 
-        from .messaging import NATSClient
+        from .event_bus import open_bus
 
         session_id = argv[1]
         event_verb = argv[2]
         subject = f"session.{session_id}.{event_verb}"
-        nats_servers = config.get("messaging", {}).get("nats_servers", ["nats://localhost:4222"])
-        client = NATSClient(servers=nats_servers)
-        # NATS unavailable — non-fatal
+        # Bus unavailable or misconfigured: non-fatal
         with contextlib.suppress(Exception):
-            asyncio.run(client.publish(subject, {"session_id": session_id, "event": event_verb, "ts": time.time()}))
+            asyncio.run(
+                open_bus(config).publish(subject, {"session_id": session_id, "event": event_verb, "ts": time.time()})
+            )
         sys.exit(0)
     elif action == "publish":
         if len(argv) < 3:
@@ -3249,18 +3244,16 @@ def _dispatch_internal(argv: list[str]) -> None:
             sys.exit(1)
         import asyncio
 
-        from .messaging import NATSClient
+        from .event_bus import open_bus
 
         subject = argv[1]
         try:
             payload = json.loads(argv[2])
         except (json.JSONDecodeError, IndexError):
             payload = {}
-        nats_servers = config.get("messaging", {}).get("nats_servers", ["nats://localhost:4222"])
-        client = NATSClient(servers=nats_servers)
-        # NATS unavailable — non-fatal
+        # Bus unavailable or misconfigured: non-fatal
         with contextlib.suppress(Exception):
-            asyncio.run(client.publish(subject, payload))
+            asyncio.run(open_bus(config).publish(subject, payload))
         sys.exit(0)
     elif action == "quota-subscriber":
         _internal_quota_subscriber(config)
@@ -3327,21 +3320,18 @@ async def _on_quota_snapshot_handler(data: dict) -> None:
 
 
 def _internal_quota_subscriber(config: dict) -> None:
-    # Persistent daemon: subscribes to quota.snapshot via JetStream durable consumer.
+    # Persistent daemon: subscribes to quota.snapshot through a durable consumer on the bus.
     # Runs as a Circus-managed process on Mac, independent of CC session lifecycle.
-    # Missed messages during downtime are replayed on reconnect (JetStream durability).
+    # Missed messages during downtime are replayed on reconnect (durable consumer).
     import asyncio
 
-    from .messaging import NATSClient
-
-    qs_servers = config.get("messaging", {}).get("nats_servers", ["nats://localhost:4222"])
-    qs_client = NATSClient(servers=qs_servers)
+    from .event_bus import open_bus
 
     # Not covered: subscribe_durable blocks indefinitely on success; exception
-    # path requires a live NATS server to fail mid-subscription.
+    # path requires a live bus to fail mid-subscription.
     with contextlib.suppress(Exception):
         asyncio.run(
-            qs_client.subscribe_durable(
+            open_bus(config).subscribe_durable(
                 "quota.snapshot",
                 "quota-subscriber-mac",
                 _on_quota_snapshot_handler,
@@ -6780,7 +6770,7 @@ def _do_session_launch(
                 "remote",
                 "[remote] host not set in ~/.config/ai-cli-utils/config.toml.\n"
                 f"  -R launches the session on the configured remote host, and this machine "
-                f"({socket.gethostname()}) has none.\n"
+                f"({_config.detect_machine_profile()['host_id']}) has none.\n"
                 "  To launch here, drop -R. To launch on the remote, run the command from the client machine.",
             )
             sys.exit(1)
@@ -9756,6 +9746,46 @@ def cmd_notifications_list():
     sys.exit(0)
 
 
+@cmd_notifications_group.command("send", help="Send a notification through the configured channels")
+@click.option("-t", "--title", required=True, help="Notification title")
+@click.option("-b", "--body", required=True, help="Notification body")
+@click.option("-u", "--url", default=None, help="Link opened on click (Windows) or appended to the body")
+@click.option(
+    "-p",
+    "--priority",
+    type=click.Choice(["urgent", "high", "default", "low"]),
+    default="default",
+    show_default=True,
+    help="Notification priority",
+)
+@click.option(
+    "-c",
+    "--channel",
+    "channels",
+    type=click.Choice(["discord", "os"]),
+    multiple=True,
+    help="Only attempt this channel (repeatable); the OS fallback still fires when every channel fails",
+)
+@click.option("-S", "--source", default=None, help="Source recorded in the notification log (e.g. nightly-job)")
+def cmd_notifications_send(title, body, url, priority, channels, source):
+    from .notifications import Notifier
+
+    results = Notifier().send(
+        title, body, priority=priority, channels=list(channels) or None, source=source or "", url=url
+    )
+    if not results:
+        _out.error(Tag.NOTIFY, "notify", "no channel was attempted: none is configured and os_fallback is off")
+        sys.exit(1)
+    for r in results:
+        if not r.success:
+            _out.error(Tag.NOTIFY, "notify", f"{r.channel} failed: {r.error or 'unknown error'}")
+        elif r.error:
+            _out.warning(Tag.NOTIFY, "notify", f"{r.channel} sent: {r.error}")
+        else:
+            _out.emit(Tag.NOTIFY, "notify", f"{r.channel} sent")
+    sys.exit(0 if any(r.success for r in results) else 1)
+
+
 @cmd_notifications_group.command("log", help="Show notification history")
 @click.option("-n", "--last", default=10, show_default=True, help="Show last N notifications")
 @click.option("-s", "--since", default=None, help="Since DATETIME or relative (2h, 30m, 1d, yesterday)")
@@ -9785,7 +9815,10 @@ def cmd_notifications_log(last, since, from_date, to_date, source, failed):
         channels_str = " ".join(f"{ch}✓" if ch in succeeded else f"{ch}✗" for ch in row.get("channels_attempted", []))
         title_val = row["title"]
         title_trunc = title_val[:33] + "..." if len(title_val) > 36 else title_val
-        _out.emit(Tag.NOTIFY, "list", f"{time_str:<22} {row.get('source', ''):<14} {title_trunc:<36} {channels_str}")
+        line = f"{time_str:<22} {row.get('source', ''):<14} {title_trunc:<36} {channels_str}"
+        if row.get("url"):
+            line = f"{line}  {row['url']}"
+        _out.emit(Tag.NOTIFY, "list", line)
     sys.exit(0)
 
 
@@ -10413,12 +10446,65 @@ def _adopt_agy(name, repo, source, conversation, pid, tmux_session, paired_host,
         raise click.ClickException(str(exc)) from exc
 
 
+def _adopt_unmanaged(tag, engine, selector, repo, first_name, source, dry_run, yes):
+    from . import adopt_migrate
+    from .session_adopt import AdoptionError
+
+    if not repo or not selector or not first_name:
+        raise click.UsageError("Unmanaged adoption requires a session selector, --repo and an explicit first name")
+    adapter = adopt_migrate.ADAPTERS.get(engine)
+    if adapter is None:
+        raise click.UsageError(f"no unmanaged-session adapter is available for --engine {engine}")
+
+    def show(plan, preview):
+        action = "Would adopt" if preview else "Adopted"
+        _out.emit(tag, "adopt", f"{action} {selector} from {plan.transfer.workspace} into {plan.destination.worktree}")
+        if preview:
+            name_action = "Keep" if plan.reserved else "Reserve"
+            slot_action = "Create" if plan.create else "Reuse"
+            _out.emit(tag, "adopt", f"  {name_action} first name {plan.first_name}")
+            _out.emit(tag, "adopt", f"  {slot_action} slot {plan.destination.title}")
+        for line in (*plan.transfer.moves, *(move.describe() for move in plan.result.moves)):
+            _out.emit(tag, "adopt", f"  {line}")
+        for warning in plan.result.warnings:
+            _out.emit(tag, "adopt", f"  {warning}", err=True)
+
+    def confirm(plan):
+        show(plan, True)
+        return _out.confirm(tag, "adopt", f"Adopt {selector} into {plan.destination.title}?")
+
+    try:
+        plan = adopt_migrate.adopt(
+            repo,
+            first_name.lower(),
+            adapter,
+            selector,
+            source,
+            dry_run=dry_run,
+            confirm=None if yes else confirm,
+        )
+    except (AdoptionError, OSError, RuntimeError, ValueError, portalocker.exceptions.LockException) as exc:
+        raise click.ClickException(str(exc)) from exc
+    show(plan, dry_run)
+    if plan.result.failed:
+        raise click.ClickException("Adoption is partial. Repeat the same command to retry the Beads re-key.")
+
+
 @_cli_group.command(
     "adopt-session",
     help=(
-        "Register a Claude Code or Antigravity session started outside `ai` for managed resume.\n\n"
+        "Register a session started outside `ai` for managed resume.\n\n"
         "Antigravity adoption is explicit and owner-approved. Select `-e agy` with a conversation UUID, "
         "an agy PID or a tmux session name, and stop the conversation before applying the plan.\n\n"
+        "For clients with an unmanaged-session adapter, use `ai adopt-session SELECTOR -e CLIENT "
+        "-r REPO -m FIRST_NAME -n` from any directory. Remove -n to apply the plan.\n\n"
+        "For a stopped Claude Code session from any directory, use `ai adopt-session NAME_OR_UUID "
+        "-e claude -r REPO -m FIRST_NAME -n`. Remove -n to apply, then run `ai c FIRST_NAME -r` "
+        "in the target repo. Use -s to narrow the search to its original workspace.\n\n"
+        "For Codex CLI, desktop or app-server sessions, quit Codex and use -e cx with the "
+        "exact thread ID or a unique name. Resume in the target repo with `ai cx FIRST_NAME -r`.\n\n"
+        "For a stopped Antigravity conversation, use its UUID as SELECTOR with -e agy, "
+        "then resume with `ai g FIRST_NAME -r`.\n\n"
         "\b\nTo rename a session already in an `ai` slot, use `ai migrate-session`."
     ),
 )
@@ -10428,14 +10514,14 @@ def _adopt_agy(name, repo, source, conversation, pid, tmux_session, paired_host,
     "--source",
     type=click.Path(file_okay=False, path_type=Path),
     default=None,
-    help="Project root the session ran in (default: the repo root)",
+    help="Workspace the session ran in (legacy Claude Code default: the repo root)",
 )
 @click.option(
     "-r",
     "--repo",
     type=click.Path(file_okay=False, path_type=Path),
     default=None,
-    help="Repo root that owns .worktrees/ (default: detected from the current directory)",
+    help="Repo root that owns .worktrees/ (required with an unmanaged-session adapter)",
 )
 @click.option(
     "-c",
@@ -10460,7 +10546,7 @@ def _adopt_agy(name, repo, source, conversation, pid, tmux_session, paired_host,
 @click.option(
     "-m", "--name", "human_name", default="", help="Adopt into a slot named with this first name, reserved first"
 )
-@click.option("-e", "--engine", type=click.Choice(["claude", "agy"]), default="claude", help="Session client")
+@click.option("-e", "--engine", default="claude", help="Session client (claude, agy, or an installed adoption adapter)")
 @click.option("-u", "--conversation", help="Exact Antigravity conversation UUID")
 @click.option("-P", "--pid", type=click.IntRange(min=1), help="Discover the Antigravity conversation from an agy PID")
 @click.option("-M", "--tmux-session", help="Discover the Antigravity conversation from a tmux session")
@@ -10496,15 +10582,30 @@ def cmd_adopt_session(
     Use this for a session started outside ``ai``; to rename a session already
     registered in an ``ai`` slot, use ``ai migrate-session``.
     """
+    from .adopt_migrate import ADAPTERS
     from .cc_migrate import find_transcript
     from .session_adopt import AdoptionError, TitleCollision, adopt_all, adopt_session, split_ai_name
 
-    if engine == "agy":
+    legacy_claude_options = (
+        transcript,
+        adopt_every,
+        on_collision != "gate",
+        new_title,
+        new_index is not None,
+        task_namespace,
+    )
+    if engine == "agy" and not human_name:
         if adopt_every or transcript is not None or on_collision != "gate" or new_title or new_index is not None:
             raise click.UsageError("Claude Code transcript, bulk and retitle options require -e claude")
-        if task_namespace or human_name:
+        if task_namespace:
             raise click.UsageError("Claude Code task namespace and retitle options require -e claude")
         _adopt_agy(name, repo, source, conversation, pid, tmux_session, paired_host, stopped, dry_run, yes)
+        return
+    named_claude = engine == "claude" and repo is not None and human_name and not any(legacy_claude_options)
+    if named_claude or (engine != "claude" and (engine in ADAPTERS or engine != "agy")):
+        if any((*legacy_claude_options, conversation, pid, tmux_session, paired_host, stopped)):
+            raise click.UsageError("Adapter adoption takes SELECTOR, --repo, --name and optional --source")
+        _adopt_unmanaged(Tag.ADOPT, engine, name, repo, human_name, source, dry_run, yes)
         return
     if conversation is not None or pid is not None or tmux_session is not None or paired_host or stopped:
         raise click.UsageError("Antigravity adoption options require -e agy")
@@ -11325,7 +11426,14 @@ def _remote_migration_status(names: list[str], *, every: bool) -> int:
 @_cli_group.command(
     "migrate-session",
     help=(
-        "Rename a session already registered in an `ai` slot.\n\n"
+        "Rename a managed session or adopt an unmanaged session into a named slot.\n\n"
+        "For clients with an unmanaged-session adapter, use `ai migrate-session SELECTOR -e CLIENT "
+        "-r REPO -t FIRST_NAME -n` from any directory. Remove -n to apply the plan.\n\n"
+        "For a stopped Claude Code session from any directory, use `ai migrate-session NAME_OR_UUID "
+        "-e claude -r REPO -t FIRST_NAME -n`. Remove -n to apply, then run `ai c FIRST_NAME -r` "
+        "in the target repo. Use -C to narrow the search to its original workspace.\n\n"
+        "For Codex CLI, desktop or app-server sessions, quit Codex and use -e cx with the "
+        "exact thread ID or a unique name. Resume in the target repo with `ai cx FIRST_NAME -r`.\n\n"
         "Afterwards it cleans up the old name in every other repo: a clean, landed "
         "`.worktrees/OLD` slot is retired (tips anchored, checkout removed) and an empty "
         "`OLD-agents` container removed; anything kept is named with its reason and the "
@@ -11369,7 +11477,10 @@ def _remote_migration_status(names: list[str], *, every: bool) -> int:
         "host, and with -y migrate each stopped one. -L/--max-length N picks names of at most N "
         "letters, within the configured limits; -O/--over-limit selects this host's sessions whose "
         "name is longer than max_name_length.\n\n"
-        "\b\nFor a session started outside `ai`, use `ai adopt-session`."
+        "From any directory, migrate a stopped Antigravity conversation with "
+        "`ai migrate-session UUID -e agy -r REPO -t FIRST_NAME -n`. Remove -n and approve the plan, "
+        "then resume with `ai g FIRST_NAME -r`.\n\n"
+        "\b\nFor legacy Claude Code and Antigravity adoption, see `ai adopt-session`."
     ),
 )
 @click.argument("old", required=False, default="")
@@ -11440,6 +11551,8 @@ def _remote_migration_status(names: list[str], *, every: bool) -> int:
 @click.option("-T", "--to-names", is_flag=True, help="With -a/--all: migrate each one to a picked first name")
 @click.option("-L", "--max-length", type=int, default=None, help="Pick names of at most this many letters")
 @click.option("-O", "--over-limit", is_flag=True, help="With -a -T: only names longer than max_name_length")
+@click.option("-e", "--engine", help="Adopt an unmanaged session using this client's adapter")
+@click.option("-C", "--source", type=click.Path(file_okay=False, path_type=Path), help="Unmanaged session workspace")
 def cmd_migrate_session(
     old,
     new,
@@ -11456,6 +11569,8 @@ def cmd_migrate_session(
     to_names,
     max_length,
     over_limit,
+    engine,
+    source,
 ):
     """Move the session in slot OLD (``.worktrees/OLD``) to NEW, losing nothing.
 
@@ -11485,6 +11600,26 @@ def cmd_migrate_session(
     from .session_adopt import AdoptionError
     from .session_migrate import finish_session, migrate_session, rekey_beads
 
+    if engine is not None:
+        if any(
+            (
+                new,
+                finish,
+                accept_kept_hold,
+                beads_only,
+                status,
+                remote,
+                sweep,
+                to_names,
+                max_length is not None,
+                over_limit,
+            )
+        ):
+            raise click.UsageError("--engine takes SELECTOR, --repo, --to-name and optional --source")
+        _adopt_unmanaged(Tag.MIGRATE, engine, old, repo, to_name, source, dry_run, yes)
+        return
+    if source is not None:
+        raise click.UsageError("--source requires --engine")
     if accept_kept_hold and (not finish or beads_only or status or remote or sweep or to_names or over_limit):
         raise click.UsageError("--accept-kept-hold requires --finish for one migration")
     if remote or status:

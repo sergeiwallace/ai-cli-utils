@@ -115,6 +115,7 @@ from . import session_migrate_agents as _agents
 from . import session_migrate_hooks as _hooks
 from . import session_migrate_links as _links
 from . import session_registry as _session_registry
+from .atomic_file import replace_file
 from .background_attach import is_copy_title
 from .branch_rename import rename_branch_anchored
 from .canonical_worktrees import (
@@ -366,7 +367,7 @@ def _rewrite_transcript_cwd(path: Path, old_root: str, new_root: str) -> None:
                 out.write(_rewrite_line(raw, old_root, new_root))
         stat = path.stat()
         os.utime(temp, (stat.st_atime, stat.st_mtime))
-        temp.replace(path)
+        replace_file(temp, path)
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
@@ -559,7 +560,7 @@ def _apply_memory(renames: list[PlannedMove], rewrites: list[PlannedMove], resul
             temp.unlink()
             result.warnings.append(f"memory index {index} FAILED: changed during the migration; re-run with --finish")
             continue
-        temp.replace(index)
+        replace_file(temp, index)
 
 
 def _session_names(home: Path, repo_root: Path, *exclude: str) -> set[str]:
@@ -1784,7 +1785,7 @@ def queue_migration_context(new: str, tmux_session: str, state_dir: Path | None 
                 handle.write(content)
                 temp = Path(handle.name)
             try:
-                temp.replace(prompt)
+                replace_file(temp, prompt)
             except BaseException:
                 temp.unlink(missing_ok=True)
                 raise
@@ -2735,7 +2736,7 @@ def _write_migration_file(path: Path, data: bytes, *, expected: bytes | None = N
         if expected is None:
             os.link(temporary, path)  # Atomic create-if-absent; supported by Git worktree filesystems.
         else:
-            temporary.replace(path)
+            replace_file(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 

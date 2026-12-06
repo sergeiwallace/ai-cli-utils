@@ -781,7 +781,7 @@ def test_given_a_dead_record_with_no_exit_when_restoring_then_the_sweep_records_
 
 
 def test_given_a_dead_record_still_reading_running_when_swept_then_its_run_state_reads_exited(machine):
-    """AI-CLI-coiz: the sweep wrote ``exit`` but left ``run_state`` running, which every reader reads first."""
+    """The sweep wrote ``exit`` but left ``run_state`` running, which every reader reads first."""
     from ai_cli import session_run_state
 
     machine.config("")

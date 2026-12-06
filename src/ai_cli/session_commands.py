@@ -18,6 +18,7 @@ import click
 import psutil
 
 from . import (
+    chief_of_staff,
     config,
     output,
     session_boot_unit,
@@ -770,6 +771,11 @@ def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migr
     # a partial migration it was told to start past, can be read after the fact.
     launch_log = create_launch_log(record["name"])
     previous_sink = output.attach_file_sink(launch_log.write_line)
+    role_names = (chief_of_staff.ROLE_ENV, chief_of_staff.FM_HOME_ENV)
+    previous_role_env = {name: os.environ.get(name) for name in role_names}
+    for name in role_names:
+        os.environ.pop(name, None)
+    os.environ.update(chief_of_staff.verified_chief_environment(recipe["session_name"]))
     try:
         os.chdir(recipe["cwd"])
         _do_session_launch(
@@ -802,6 +808,11 @@ def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migr
         output.attach_file_sink(previous_sink)
         launch_log.close()
         os.chdir(previous_cwd)
+        for name, value in previous_role_env.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 def _launch_failure(exc: BaseException) -> str:

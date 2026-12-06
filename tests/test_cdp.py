@@ -575,7 +575,7 @@ class TestCmdCdpStartMacOS:
 
 
 # These assert Linux display composition, so they must declare the platform they are
-# about rather than inheriting the host's (AI-CLI-ta1l). Without it the whole class
+# about rather than inheriting the host's. Without it the whole class
 # asserts against whatever the runner happens to be.
 @_simulate_linux
 class TestLinuxDisplayEnv:

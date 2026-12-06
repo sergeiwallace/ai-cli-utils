@@ -101,6 +101,13 @@ beside the queue.
   it selects the tests that request or call them (`conftest-reach`). A module-level statement
   (an `if`, a call) in a module the conftest loads reaches every test; moving that code into a
   function bounds it.
+- Or declare it, when the global unit is a suite-wide guard whose effect its own tests check. A
+  `[[conftest_guards]]` row in `config/test-selection.toml` names the conftest units (the hook or
+  autouse fixture, the classes and bindings it uses; both names of a renamed unit) and the tests
+  that drive them. A change whose global reach runs only through declared units selects those
+  tests (`bounded-guard`, D-17). An undeclared hook, autouse fixture or import-time statement in
+  the same reach still fails closed, and a row naming a unit the conftest defines on neither side
+  of the diff fails the plan.
 - The summary names the conftest unit and line that made the path global, or the construct the
   planner could not follow (a star import, a computed attribute, the module object passed on
   whole) for an unknown-impact path.
@@ -120,6 +127,12 @@ an autouse fixture or hook reaches, an import, an assignment that calls somethin
 top-level statement fail closed as global. `exec` or `eval` in the conftest, or a nested
 `conftest.py` naming a reaching unit, fail closed as unknown impact. Adding or deleting the
 conftest still fails on the `root-conftest` row.
+
+A touched statement in the conftest, or in a module the conftest uses, counts as changed only
+when its syntax tree differs once docstrings are dropped. A change to docstrings, comments or
+blank lines alone is not global and selects nothing through the conftest, even inside a hook or
+an autouse fixture. Any other change to the tree, a non-docstring string such as an assertion
+message included, still fails closed, and so does a statement that only moved.
 
 A modified `uv.lock` is planned per package (D-14). A package that changed, was added or was
 removed selects the tests importing it or any package depending on it, directly or through the

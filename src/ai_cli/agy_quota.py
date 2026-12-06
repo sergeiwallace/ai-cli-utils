@@ -30,6 +30,7 @@ from typing import Any
 
 from . import output as _out
 from . import quota as _quota
+from .atomic_file import replace_file
 from .output import Untagged
 
 _RESET = _quota._STATUSLINE_RESET
@@ -236,7 +237,7 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(data, fh, sort_keys=True)
             fh.write("\n")
-        Path(tmp_name).replace(path)
+        replace_file(Path(tmp_name), path)
     finally:
         Path(tmp_name).unlink(missing_ok=True)
 
@@ -349,46 +350,40 @@ def _select_primary_bucket(buckets: dict[str, dict[str, Any]]) -> str | None:
 
 
 def read_agy_quota_kv() -> dict[str, Any] | None:
-    """Read the latest Antigravity quota state from NATS KV (300ms cap)."""
+    """Read the latest Antigravity quota state from the event bus key-value store (300ms cap)."""
     machine = os.environ.get("AI_HOST", "")
     kv_key = f"quota.agy.current.{machine}" if machine else "quota.agy.current"
     result: list[dict[str, Any] | None] = [None]
 
     def _read() -> None:
+        from .event_bus import NatsBus, open_bus
+
         try:
             from .config import load_config as _load_config
 
             cfg = _load_config()
-            nats_servers = cfg.get("messaging", {}).get("nats_servers")
+            bus = open_bus(cfg)
         except Exception:
             return
-        if not nats_servers:
+        if isinstance(bus, NatsBus) and not cfg.get("messaging", {}).get("nats_servers"):
             return
 
-        from .messaging import NATSClient
+        async def _read_kv() -> dict[str, Any] | None:
+            loaded = await bus.kv_get("hw_state", kv_key)
+            if loaded is None and machine:
+                loaded = await bus.kv_get("hw_state", "quota.agy.current")
+            return loaded
 
         async def _do() -> None:
-            client = NATSClient(servers=nats_servers)
             try:
-                await asyncio.wait_for(client.connect(), timeout=0.25)
-                if client.js:
-                    kv = await asyncio.wait_for(client.js.key_value("hw_state"), timeout=0.1)
-                    try:
-                        entry = await asyncio.wait_for(kv.get(kv_key), timeout=0.1)
-                    except Exception:
-                        if machine:
-                            entry = await asyncio.wait_for(kv.get("quota.agy.current"), timeout=0.1)
-                        else:
-                            raise
-                    if entry.value is not None:
-                        loaded = json.loads(entry.value)
-                        if isinstance(loaded, dict):
-                            result[0] = loaded
+                loaded = await asyncio.wait_for(_read_kv(), timeout=0.45)
+                if isinstance(loaded, dict):
+                    result[0] = loaded
             except Exception:
                 pass
             finally:
                 with contextlib.suppress(Exception):
-                    await client.close()
+                    await bus.close()
 
         with contextlib.suppress(Exception):
             asyncio.run(_do())
@@ -467,7 +462,7 @@ def publish_agy_quota(
     now: datetime | None = None,
     state_path: Path | None = None,
 ) -> bool:
-    """Publish fresh Antigravity quota state to NATS when current; returns True if sent."""
+    """Publish fresh Antigravity quota state to the event bus when current; returns True if sent."""
     default_path, max_age = agy_quota_settings()
     target = state_path or default_path
     now_dt = (now or datetime.now(UTC)).astimezone(UTC)
@@ -476,14 +471,19 @@ def publish_agy_quota(
     if status["status"] != "ok" or raw is None:
         return False
 
+    from .event_bus import NatsBus, open_bus
+
     try:
         from .config import load_config
 
         cfg = load_config()
-        nats_servers = cfg.get("messaging", {}).get("nats_servers", ["nats://localhost:4222"])
     except Exception:
-        nats_servers = ["nats://localhost:4222"]
-    if not nats_servers:
+        cfg = {}
+    try:
+        bus = open_bus(cfg)
+    except Exception:
+        return False
+    if isinstance(bus, NatsBus) and not cfg.get("messaging", {}).get("nats_servers", True):
         return False
 
     machine = os.environ.get("AI_HOST", "")
@@ -497,17 +497,13 @@ def publish_agy_quota(
         "ts": now_dt.timestamp(),
     }
 
-    from .messaging import NATSClient
-
     sent = False
 
     async def _do_publish() -> None:
         nonlocal sent
-        client = NATSClient(servers=nats_servers)
         try:
-            await client.connect()
-            if client.nc:
-                await client.publish("quota.agy.snapshot", snapshot_payload)
+            if await bus.connect():
+                await bus.publish("quota.agy.snapshot", snapshot_payload)
                 hw_payload = {
                     "id": str(_uuid.uuid4()),
                     "machine": machine,
@@ -518,18 +514,14 @@ def publish_agy_quota(
                     "scraped_at": now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
                     "raw": json.dumps(snapshot_payload, sort_keys=True),
                 }
-                await client.publish("hw.events.usage.agy.snapshot", hw_payload)
-                if client.js:
-                    with contextlib.suppress(Exception):
-                        kv = await client.js.key_value("hw_state")
-                        encoded = json.dumps(snapshot_payload, sort_keys=True).encode()
-                        if machine:
-                            await kv.put(f"quota.agy.current.{machine}", encoded)
-                        await kv.put("quota.agy.current", encoded)
+                await bus.publish("hw.events.usage.agy.snapshot", hw_payload)
+                if machine:
+                    await bus.kv_put("hw_state", f"quota.agy.current.{machine}", snapshot_payload)
+                await bus.kv_put("hw_state", "quota.agy.current", snapshot_payload)
                 sent = True
         finally:
             with contextlib.suppress(Exception):
-                await client.close()
+                await bus.close()
 
     with contextlib.suppress(Exception):
         asyncio.run(_do_publish())

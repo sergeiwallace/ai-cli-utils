@@ -1,13 +1,13 @@
 """zsh provisioning: install where the host cannot take it away, adopt at launch.
 
-WHY THIS EXISTS (AI-CLI-s2q2). ``session_script.SESSION_SHELL_PREFERENCE`` is
+WHY THIS EXISTS. ``session_script.SESSION_SHELL_PREFERENCE`` is
 ``("zsh", "bash")``, so zsh is the interpreter a session prefers, and it is the
 macOS default login shell. On a host without zsh the 16 real-shell signal
 regressions in ``test_stale_session_reaper.py`` skip — which means the shell
 production prefers is the one nothing verifies, while bash, the fallback, is fully
 covered.
 
-Two contracts carry the weight, and both were learned from AI-CLI-i2ih:
+Two contracts carry the weight, and both were learned from a tmux whose shared library vanished:
 
 * **The install target must survive a host rebuild.** A conda base prefix is a fine
   place to put a tool until that prefix is on an ephemeral filesystem — measured on
@@ -311,7 +311,7 @@ class TestEnsureZsh:
                 assert zsh_setup.zsh_runs() is False
 
     def test_given_zsh_resolves_but_exits_nonzero_then_it_does_not_run(self):
-        """Presence is not runnability -- the same conflation as AI-CLI-d89q, and a
+        """Presence is not runnability -- the same conflation as ``which tmux``, and a
         pane whose interpreter fails to exec is torn down with only `[exited]`."""
         with (
             patch("ai_cli.zsh_setup.zsh_present", return_value=True),

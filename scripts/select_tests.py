@@ -26,7 +26,11 @@ as its own evidence. A path in a row without ``tests`` reaches every test, so th
 bounded. A change to a name the root conftest uses selects the tests that request the conftest
 fixtures or call the conftest helpers reaching it (``conftest-reach``, D-12); it is global impact
 only when a hook, an autouse fixture or the conftest's import-time code reaches it, or when it is
-a module-level statement in a module the conftest loads. A path no rule maps and no
+a module-level statement in a module the conftest loads. A statement counts as changed for
+these conftest rules only when its syntax tree differs once docstrings are dropped, so a
+docstring, comment or blank-line edit is never global. A hook or autouse fixture that a
+``[[conftest_guards]]`` row declares is bounded instead: the change selects that row's tests
+(``bounded-guard``, D-17), and every undeclared one still fails closed. A path no rule maps and no
 ``[[no_test]]`` row declares makes the plan ``failed`` too: unknown impact is never run as
 everything and never skipped. Only a push, schedule or dispatch event plans ``full``.
 
@@ -74,6 +78,8 @@ from __future__ import annotations
 
 import argparse
 import ast
+import copy
+import difflib
 import json
 import math
 import os
@@ -143,6 +149,14 @@ class LockRow:
 
 
 @dataclass(frozen=True)
+class GuardRow:
+    name: str
+    units: tuple[str, ...]
+    tests: tuple[str, ...]
+    reason: str
+
+
+@dataclass(frozen=True)
 class TableRow:
     tables: tuple[str, ...]
     effect: str
@@ -188,6 +202,7 @@ class Config:
     pyproject_path: str = ""
     pyproject_tables: tuple[TableRow, ...] = ()
     lock_packages: dict[str, LockRow] = field(default_factory=dict)
+    conftest_guards: tuple[GuardRow, ...] = ()
 
 
 def glob_regex(pattern: str) -> re.Pattern[str]:
@@ -282,6 +297,24 @@ def _lock_rows(data: dict) -> dict[str, LockRow]:
     return found
 
 
+def _guard_rows(data: dict) -> tuple[GuardRow, ...]:
+    rows = []
+    for i, raw in enumerate(data.get("conftest_guards", [])):
+        where = f"[[conftest_guards]] row {i + 1}"
+        if not isinstance(raw, dict):
+            raise PlanError(f"{where} must be a table")
+        name, reason = raw.get("name"), raw.get("reason")
+        if isinstance(name, str) and name:
+            where = f"{where} ({name})"
+        if not isinstance(name, str) or not name or not isinstance(reason, str) or not reason:
+            raise PlanError(f"{where} needs a name and a reason")
+        units, tests = _strings(raw, "units", where), _strings(raw, "tests", where)
+        if not units or not tests:
+            raise PlanError(f"{where} needs at least one name in units and one glob in tests")
+        rows.append(GuardRow(name, units, tests, reason))
+    return tuple(rows)
+
+
 def _table_rows(data: dict) -> tuple[TableRow, ...]:
     rows = []
     for i, raw in enumerate(data.get("pyproject_tables", [])):
@@ -366,6 +399,7 @@ def load_config(path: Path, display: str, repo: Path) -> Config:
         pyproject_path=data.get("pyproject", {}).get("path", ""),
         pyproject_tables=_table_rows(data),
         lock_packages=_lock_rows(data),
+        conftest_guards=_guard_rows(data),
     )
     if not isinstance(config.local_budget, int | float) or config.local_budget < 0:
         raise PlanError("[local] budget_seconds must be a number of seconds, 0 or more")
@@ -811,6 +845,37 @@ def statements(module: ast.Module) -> list[Statement]:
         else:
             found.append(Statement("other", (), start, end))
     return found
+
+
+def docstring_free(node: ast.AST) -> str:
+    """``node`` dumped without line numbers or any docstring it holds; comments are never in the tree."""
+    node = copy.deepcopy(node)
+    for inner in list(ast.walk(node)):
+        if isinstance(inner, ast.Module | ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) and inner.body:
+            first = inner.body[0]
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
+                inner.body = inner.body[1:]
+    return ast.dump(node)
+
+
+def semantic_statements(base: ast.Module, head: ast.Module, changed: list[Touched]) -> list[Touched]:
+    """The touched statements whose syntax tree, docstrings dropped, differs between the two sides.
+
+    The two sides' top-level statements are aligned in order, so a statement that only moved still
+    counts as changed.
+    """
+    sides = (base, head)
+    dumps = [[docstring_free(node) for node in module.body] for module in sides]
+    differ = [set(range(len(found))) for found in dumps]
+    for block in difflib.SequenceMatcher(None, *dumps, autojunk=False).get_matching_blocks():
+        differ[0] -= set(range(block.a, block.a + block.size))
+        differ[1] -= set(range(block.b, block.b + block.size))
+    kept = {statements(module)[index] for module, indexes in zip(sides, differ, strict=True) for index in indexes}
+    return [item for item in changed if item[0] in kept]
 
 
 def changed_lines(repo: Path, base: str, head: str, path: str) -> tuple[set[int], set[int]]:
@@ -1970,6 +2035,9 @@ class Planner:
         if changed is None:
             self.fail_unknown(path, f"{path}: unknown impact: it does not parse on one side, and {conftest} uses it.")
             return None, []
+        base, head = (parse(tree.text(path) or "") for tree in (self.base_tree, self.head.tree))
+        if base is not None and head is not None:
+            changed = semantic_statements(base, head, changed)
         names: dict[str, str] = {}
         for stmt, low, high in changed:
             if stmt.kind == "other" and loaded:
@@ -1985,7 +2053,8 @@ class Planner:
         bound = self.head_bound(path)
         targets = {(path, name) for name in names}
         found = graph.reach(targets, frozenset((p, n) for p, n in targets if n not in bound))
-        everyone = self.reaches_everyone(path, graph, found, names)
+        guarded: dict[str, tuple[GuardRow, str]] = {}
+        everyone = self.reaches_everyone(path, graph, found, names, guarded)
         if everyone is not None:
             return everyone, []
         unknown = graph.unknown.get(path) or graph.unknown.get("*")
@@ -1997,20 +2066,67 @@ class Planner:
                 "planner cannot follow. Name the attribute in the conftest, or keep the change out of what it reaches.",
             )
             return None, []
-        return None, self.reach_reasons(path, graph, found, names)
+        return None, self.guard_reasons(path, guarded) + self.reach_reasons(path, graph, found, names)
 
     def reaches_everyone(
-        self, path: str, graph: ConftestGraph, found: dict[str, tuple[int, str, str]], names: dict[str, str]
+        self,
+        path: str,
+        graph: ConftestGraph,
+        found: dict[str, tuple[int, str, str]],
+        names: dict[str, str],
+        guarded: dict[str, tuple[GuardRow, str]],
     ) -> Reason | None:
-        """A global-impact reason when a hook, an autouse fixture or import-time code is in the reach."""
+        """A global-impact reason when an undeclared hook, autouse fixture or import-time code is in the reach.
+
+        A hook or autouse fixture a ``[[conftest_guards]]`` row declares is bounded instead: its
+        row is added to ``guarded`` with the unit it bounds (D-17).
+        """
         conftest = self.config.conftest
         for unit, (line, origin, _via) in sorted(found.items(), key=lambda item: item[1][0]):
             kind = graph.kind(unit)
             if kind in ("hook", "autouse", "module"):
                 what = "import-time code" if kind == "module" else f"{unit}, {UNIT_KINDS[kind]},"
                 detail = f"{conftest} {what} reaches {origin}, changed ({names[origin]})"
+                row = self.declared_guard(unit) if kind != "module" else None
+                if row is not None:
+                    guarded.setdefault(row.name, (row, detail))
+                    continue
                 return Reason("global-impact", path, f"{conftest}:{line}", detail)
         return None
+
+    def declared_guard(self, unit: str) -> GuardRow | None:
+        return next((row for row in self.config.conftest_guards if unit in row.units), None)
+
+    def guard_reasons(self, path: str, guarded: dict[str, tuple[GuardRow, str]]) -> list[Reason]:
+        """D-17: the tests of each ``[[conftest_guards]]`` row bounding a hook or autouse fixture the change reaches."""
+        conftest = self.config.conftest
+        sides = [self.head.tree, *([self.base_tree] if self.base_tree is not None else [])]
+        defined = {
+            name for tree in sides for stmt in self.module_statements(tree, conftest) or [] for name in stmt.names
+        }
+        found: list[Reason] = []
+        for name, (row, detail) in sorted(guarded.items()):
+            where = f"{path}: [[conftest_guards]] row {name} in {self.config.path}"
+            missing = [unit for unit in row.units if unit not in defined]
+            if missing:
+                self.fail_unknown(
+                    path,
+                    f"{where} names {', '.join(missing)}, which {conftest} defines on neither side of this change. "
+                    "Drop the stale name from the row's units.",
+                )
+                continue
+            evidence = f"{self.config.path} [[conftest_guards]] {name}"
+            matched = [
+                Reason("bounded-guard", path, evidence, f"{detail}; {row.reason}", test)
+                for test in self.head.test_files
+                if first_match(test, row.tests)
+            ]
+            if not matched:
+                self.fail_unknown(
+                    path, f"{where} names tests ({', '.join(row.tests)}) that match no test file. Fix the row's tests."
+                )
+            found += matched
+        return found
 
     def conftest_edit(self, path: str) -> tuple[Reason | None, list[Reason]]:
         """D-13: plan a modified root conftest from the top-level statements its diff touches."""
@@ -2023,7 +2139,9 @@ class Planner:
         before = ConftestScanner(base, self.head.known, self.head.package_of(path), self.config.session_end_hooks).graph
         head = parse(self.head.tree.text(path) or "")
         sides = [module.body for module in (base, head) if module is not None]
+        changed = semantic_statements(base, head, changed) if head is not None else changed
         names: dict[str, str] = {}
+        guarded: dict[str, tuple[GuardRow, str]] = {}
         for stmt, low, high in changed:
             where = span(low, high)
             if stmt.kind == "doc":
@@ -2046,15 +2164,18 @@ class Planner:
             for unit in (graph.units.get(name), before.units.get(name)):
                 if unit is not None and unit.kind in ("hook", "autouse"):
                     detail = f"{path} {name}, {UNIT_KINDS[unit.kind]}, changed ({where})"
-                    return Reason("global-impact", path, f"{path}:{low}", detail), []
+                    row = self.declared_guard(name)
+                    if row is None:
+                        return Reason("global-impact", path, f"{path}:{low}", detail), []
+                    guarded.setdefault(row.name, (row, detail))
             names.setdefault(name, where)
             for unit in (graph.units.get(name), before.units.get(name)):
                 if unit is not None and unit.fixture and unit.fixture != name:
                     names.setdefault(unit.fixture, where)
         if not names:
-            return None, []
+            return None, [Reason("conftest-edit", path, path, "only comments, blank lines or docstrings changed")]
         found = graph.reach(set(), seeds={name: name for name in names})
-        everyone = self.reaches_everyone(path, graph, found, names)
+        everyone = self.reaches_everyone(path, graph, found, names, guarded)
         if everyone is not None:
             return everyone, []
         if "*" in graph.unknown:
@@ -2066,7 +2187,8 @@ class Planner:
             )
             return None, []
         extra = {name: (name, name) for name in names}
-        return None, self.reach_reasons(path, graph, found, names, "conftest-edit", extra)
+        reasons = self.reach_reasons(path, graph, found, names, "conftest-edit", extra)
+        return None, self.guard_reasons(path, guarded) + reasons
 
     def conftest_file_reasons(self, path: str) -> list[Reason]:
         """The root conftest's own path-literal, scanner and map rows; the import rule does not apply (D-13)."""

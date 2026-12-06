@@ -877,7 +877,7 @@ def test_run_copier_update_when_projects_dir_none_then_uses_home_projects(tmp_pa
 
 
 # ---------------------------------------------------------------------------
-# Isolated worktree flow (AI-CLI-91)
+# Isolated worktree flow
 # ---------------------------------------------------------------------------
 
 
@@ -2841,7 +2841,7 @@ def test_run_copier_update_dry_run_shows_isolated_mode(tmp_path, capsys):
 
 
 # ---------------------------------------------------------------------------
-# Scoped conflict detection (false-positive regression, AI-CLI-91)
+# Scoped conflict detection (false-positive regression)
 # ---------------------------------------------------------------------------
 
 
@@ -3236,3 +3236,101 @@ def test_given_an_unreadable_fleet_manifest_when_updating_then_it_warns_and_skip
 
     assert (consumer / "feature.txt").read_text() == "redacted update\n"
     assert "bd_fleet_prefixes.yaml" in capsys.readouterr().err
+
+
+_GUARD_HOOK = """#!/bin/sh
+# Refuse a branch delete unless the branch records a remote branch holding its exact tip.
+[ "$1" = prepared ] || exit 0
+while read -r old new ref; do
+  case "$ref" in refs/heads/*) ;; *) continue ;; esac
+  [ "$new" = 0000000000000000000000000000000000000000 ] || continue
+  branch=${ref#refs/heads/}
+  backup=$(git config --get "branch.$branch.myprefix-backup") || { echo "refused $branch" >&2; exit 1; }
+  tracking="refs/remotes/${backup%%:*}/${backup#*:refs/heads/}"
+  [ "$(git rev-parse --verify "$tracking")" = "$(git rev-parse --verify "$ref")" ] || exit 1
+done
+exit 0
+"""
+
+
+@pytest.fixture
+def guarded_update_worktree(tmp_path):
+    """A clone whose reference-transaction hook guards branch deletes, with a committed temp worktree."""
+    env = {**os.environ, "GIT_AUTHOR_NAME": "user", "GIT_AUTHOR_EMAIL": "user@example.com"}
+    env |= {"GIT_COMMITTER_NAME": "user", "GIT_COMMITTER_EMAIL": "user@example.com"}
+
+    def git(*args, cwd):
+        return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=True).stdout
+
+    origin = tmp_path / "origin.git"
+    root = tmp_path / "myproject"
+    git("init", "-q", "--bare", "-b", "main", str(origin), cwd=tmp_path)
+    git("init", "-q", "-b", "main", str(root), cwd=tmp_path)
+    git("remote", "add", "origin", str(origin), cwd=root)
+    (root / "file.txt").write_text("base\n")
+    git("add", "file.txt", cwd=root)
+    git("commit", "-q", "-m", "base", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    (hooks / "reference-transaction").write_text(_GUARD_HOOK)
+    (hooks / "reference-transaction").chmod(0o755)
+    git("config", "core.hooksPath", str(hooks), cwd=root)
+    wt_dir = root / ".worktrees" / "copier-update"
+    git("worktree", "add", "-q", str(wt_dir), "-b", "copier-update-tmp", "origin/main", cwd=root)
+    (wt_dir / "file.txt").write_text("updated\n")
+    git("commit", "-q", "-am", "chore: copier update from project-template", cwd=wt_dir)
+
+    real_run = subprocess.run
+
+    def run(cmd, *args, **kwargs):
+        if cmd[0] == "gh":
+            out = "[]" if cmd[1:3] == ["pr", "list"] else "https://github.com/example/myproject/pull/7\n"
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+        if cmd[3:] == ["remote", "get-url", "origin"]:
+            return subprocess.CompletedProcess(cmd, 0, "git@github.com:example/myproject.git\n", "")
+        return real_run(cmd, *args, **kwargs)
+
+    with (
+        patch("ai_cli.copier_pr.subprocess.run", side_effect=run),
+        patch("ai_cli.copier_pr._template_tip", return_value=("abcdef0" + "a" * 33, "abcdef0")),
+        patch("ai_cli.copier_update.repair_bare_worktree_config"),
+    ):
+        yield root, wt_dir, lambda *args: git(*args, cwd=root)
+
+
+def test_given_a_marker_prefix_and_a_delete_guard_when_the_update_pr_opens_then_cleanup_deletes_the_temp_branch(
+    guarded_update_worktree, monkeypatch
+):
+    from ai_cli.copier_pr import _open_update_pr
+    from ai_cli.copier_update import _cleanup_worktree
+
+    root, wt_dir, git = guarded_update_worktree
+    monkeypatch.setattr("ai_cli.copier_pr._config.get_worktree_marker_prefix", lambda: "myprefix")
+
+    pr = _open_update_pr(wt_dir, "myproject", "https://example.com/project-template.git")
+    assert pr.number == 7
+    assert git("config", "--get", "branch.copier-update-tmp.myprefix-backup").strip() == (
+        "origin:refs/heads/copier-update/abcdef0"
+    )
+
+    _cleanup_worktree(root, wt_dir, "copier-update-tmp")
+
+    assert git("branch", "--list", "copier-update-tmp") == ""
+    assert git("ls-remote", "origin", "refs/heads/copier-update/abcdef0") != ""
+
+
+def test_given_no_marker_prefix_when_the_update_pr_opens_then_no_backup_key_is_written(
+    guarded_update_worktree, monkeypatch
+):
+    from ai_cli.copier_pr import _open_update_pr
+
+    root, wt_dir, git = guarded_update_worktree
+    monkeypatch.setattr("ai_cli.copier_pr._config.get_worktree_marker_prefix", lambda: "")
+
+    _open_update_pr(wt_dir, "myproject", "https://example.com/project-template.git")
+
+    keys = subprocess.run(
+        ["git", "config", "--get-regexp", r"^branch\..*-backup$"], cwd=root, capture_output=True, text=True, check=False
+    )
+    assert keys.stdout == ""

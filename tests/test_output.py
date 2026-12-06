@@ -88,7 +88,7 @@ def test_given_a_colour_opt_out_on_a_tty_when_emitting_then_no_escape_is_written
         monkeypatch.setenv(key, value)
     stream = _TtyStream()
     output.error(Tag.LAUNCH, "request", "boom", file=stream)
-    # A terminal record ends in CR LF on POSIX (AI-CLI-8h3u); a Windows console keeps LF.
+    # A terminal record ends in CR LF on POSIX; a Windows console keeps LF.
     assert stream.getvalue() == "[launch] request: Error: boom" + ("\n" if os.name == "nt" else "\r\n")
 
 

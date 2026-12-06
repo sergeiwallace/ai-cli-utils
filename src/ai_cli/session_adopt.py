@@ -78,6 +78,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import session_migrate_hooks as _hooks
+from .atomic_file import replace_file
 from .cc_migrate import (
     RECORD_NAME_KEYS,
     MigrationResult,
@@ -491,11 +492,28 @@ def retitle_transcript(path: Path, old_title: str, new_title: str) -> int:
                 out.write(raw)
         stat = path.stat()
         os.utime(temp, (stat.st_atime, stat.st_mtime))
-        temp.replace(path)
+        replace_file(temp, path)
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
     return changed
+
+
+def _neutralise_worktree_record(raw: str, dest: str) -> str:
+    try:
+        record = json.loads(raw)
+    except ValueError:
+        return raw
+    if not isinstance(record, dict):
+        return raw
+    kind = record.get("type")
+    if kind == "worktree-state" and record.get("worktreeSession") is not None:
+        record["worktreeSession"] = None
+    elif kind == "relocated" and record.get("relocatedCwd") not in (None, dest):
+        record["relocatedCwd"] = dest
+    else:
+        return raw
+    return json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
 
 
 def neutralise_worktree_state(path: Path, dest_root: Path) -> int:
@@ -537,26 +555,12 @@ def neutralise_worktree_state(path: Path, dest_root: Path) -> int:
     try:
         with path.open("r", encoding="utf-8") as src, temp.open("w", encoding="utf-8") as out:
             for raw in src:
-                stripped = raw.strip()
-                if stripped:
-                    try:
-                        record = json.loads(stripped)
-                    except (json.JSONDecodeError, ValueError):
-                        record = None
-                    if isinstance(record, dict):
-                        kind = record.get("type")
-                        if kind == "worktree-state" and record.get("worktreeSession") is not None:
-                            record["worktreeSession"] = None
-                            raw = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
-                            changed += 1
-                        elif kind == "relocated" and record.get("relocatedCwd") not in (None, dest):
-                            record["relocatedCwd"] = dest
-                            raw = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
-                            changed += 1
-                out.write(raw)
+                rewritten = _neutralise_worktree_record(raw, dest)
+                changed += rewritten is not raw
+                out.write(rewritten)
         stat = path.stat()
         os.utime(temp, (stat.st_atime, stat.st_mtime))
-        temp.replace(path)
+        replace_file(temp, path)
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
@@ -1055,7 +1059,7 @@ def migrate_resume_artifacts(
             # The source survives only when it holds the later epoch; the target is
             # then replaced whole, so the kept marker is the bytes its writer wrote.
             if _marker_epoch(move.source) == move.kept:
-                move.source.replace(move.dest)
+                replace_file(move.source, move.dest)
             else:
                 move.source.unlink()
         elif move.action == "remove-stale-lock":

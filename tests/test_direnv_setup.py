@@ -365,7 +365,7 @@ def test_given_unreadable_registry_when_refreshing_path_then_no_raise(monkeypatc
 
 
 def test_given_no_injected_winreg_when_refreshing_path_then_the_real_registry_is_unreachable(monkeypatch):
-    """The suite-wide guard, pinned from the consumer side (AI-CLI-8elu).
+    """The suite-wide guard, pinned from the consumer side.
 
     Every test above injects its own ``winreg``, so none of them would notice the
     ambient one going live. This is the one that would: it forces the Windows branch
@@ -395,7 +395,7 @@ def test_given_no_injected_winreg_when_refreshing_path_then_the_real_registry_is
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the real winreg is importable on Windows")
 def test_given_host_without_winreg_when_a_dependency_probes_for_it_then_the_suite_guard_does_not_fake_one(monkeypatch):
-    """Regression (AI-CLI-v8pmb): the suite-wide guard must not invent ``winreg`` off Windows.
+    """Regression: the suite-wide guard must not invent ``winreg`` off Windows.
 
     ``dateutil.tz.win`` decides "am I on Windows" by importing ``winreg`` and then calls
     ``winreg.ConnectRegistry`` at import time. A POSIX-side stub made that import succeed,

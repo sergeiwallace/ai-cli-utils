@@ -1,4 +1,4 @@
-"""A bare ``ai c`` launch hosts the agent on a pty the launcher owns (AI-CLI-0nvi).
+"""A bare ``ai c`` launch hosts the agent on a pty the launcher owns.
 
 The auto-compact prompt is submitted by writing to the terminal that owns the agent.
 tmux gives a submitter that terminal; a bare launch used to ``execvp`` the agent, and

@@ -32,19 +32,28 @@ import uuid
 from collections import Counter, deque
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TypeGuard
 
 import portalocker
 import psutil
 
-from . import config, session_run_state, tmux_binary
+from . import config, health_pacing, session_health, session_run_state, tmux_binary
+from ._claude_registration import (
+    CLAUDE_DIGEST_SCHEME,
+    RegistrationIdentities,
+    claude_registration_digest,
+    parse_identities,
+)
+from .atomic_file import replace_file
 from .background_attach import daemon_client_environment
 from .process_probe import ProcessIdentity, StartTimeMatch, normalize_proc_start, probe_for
 
 TAIL_LIMIT = 8 * 1024 * 1024
 CHUNK_SIZE = 64 * 1024
+LEDGER_SCHEMA = 1
+_LEDGER_TASK_STATES = frozenset({(0, 0), (0, 1), (1, 0), (1, 1)})
 POLL_SECONDS = 0.2
 RESTART_PIN_PROTOCOL = "restart-pin-v1"
 START_RECEIPT_READ_TIMEOUT_SECONDS = 0.25
@@ -89,7 +98,7 @@ def _atomic_json(path: Path, value: dict) -> None:
             json.dump(value, output, sort_keys=True)
             output.flush()
             os.fsync(output.fileno())
-        Path(temporary).replace(path)
+        replace_file(Path(temporary), path)
         # fsync the rename too, so the pin survives a host crash before signalling.
         if os.name == "posix":
             directory = os.open(path.parent, os.O_RDONLY)
@@ -314,11 +323,131 @@ class _UnfinishedBackgroundLaunch(Refusal):
     """A transcript launch has no matching completion yet."""
 
 
-def transcript_tail(path: Path) -> list[dict]:
-    """Scan every record, with a bounded tail and a disk-backed background ledger."""
+def _ledger_path(path: Path) -> Path:
+    digest = hashlib.sha256(os.fsencode(path)).hexdigest()[:32]
+    return config.get_xdg_state_home() / "restart-session" / "transcript-ledger" / f"{digest}.json"
+
+
+def _ledger_resume(path: Path, source, status: os.stat_result, since: float | None) -> dict | None:
+    try:
+        state = json.loads(_ledger_path(path).read_text(encoding="utf-8"))
+        size, length = state["size"], state["last_line_length"]
+        if (
+            state["schema"] != LEDGER_SCHEMA
+            or state["since"] != since
+            or state["path"] != str(path)
+            or (state["dev"], state["ino"]) != (status.st_dev, status.st_ino)
+            or status.st_size < size
+            or (
+                status.st_mtime_ns < state["mtime_ns"]
+                if status.st_size > size
+                else status.st_mtime_ns != state["mtime_ns"]
+            )
+            or type(length) is not int
+            or not 0 < length <= size
+            or not isinstance(state["tasks"], dict)
+            or not all(tuple(value) in _LEDGER_TASK_STATES for value in state["tasks"].values())
+            or not isinstance(state["tail"], list)
+            or not all(
+                isinstance(item, list) and len(item) == 2 and isinstance(item[0], dict) and type(item[1]) is int
+                for item in state["tail"]
+            )
+        ):
+            return None
+        source.seek(size - length)
+        if hashlib.sha256(source.read(length)).hexdigest() != state["last_line_sha256"]:
+            return None
+        return state
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _ledger_save(
+    path: Path,
+    status: os.stat_result,
+    last_line: bytes,
+    tasks: sqlite3.Connection,
+    tail: deque[tuple[dict, int]],
+    retention_days: int,
+    since: float | None,
+) -> None:
+    target = _ledger_path(path)
+    state = {
+        "schema": LEDGER_SCHEMA,
+        "since": since,
+        "path": str(path),
+        "dev": status.st_dev,
+        "ino": status.st_ino,
+        "size": status.st_size,
+        "mtime_ns": status.st_mtime_ns,
+        "last_line_length": len(last_line) + 1,
+        "last_line_sha256": hashlib.sha256(last_line + b"\n").hexdigest(),
+        "tasks": {
+            task_id: [launched, completed]
+            for task_id, launched, completed in tasks.execute("SELECT id, launched, completed FROM tasks")
+        },
+        "tail": [[row, length] for row, length in tail],
+    }
+    with contextlib.suppress(OSError, ValueError, TypeError):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+                json.dump(state, output)
+            replace_file(Path(temporary), target)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+        cutoff = time.time() - retention_days * 86400
+        for stale in target.parent.glob("*.json"):
+            if stale != target and stale.stat().st_mtime < cutoff:
+                stale.unlink(missing_ok=True)
+
+
+def _launched_before(row: dict, since: float | None) -> bool:
+    """Whether a row is timestamped before ``since`` (epoch seconds); an absent or unparseable stamp is not."""
+    stamp = row.get("timestamp")
+    if since is None or not isinstance(stamp, str):
+        return False
+    try:
+        moment = datetime.fromisoformat(stamp)
+    except ValueError:
+        return False
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.timestamp() < since
+
+
+def _launch_floor(record: dict) -> float | None:
+    """The live agent process's start (epoch seconds), or ``None`` when it cannot be read."""
+    try:
+        return psutil.Process(record["pid"]).create_time()
+    except (psutil.Error, KeyError, TypeError, ValueError, OSError):
+        return None
+
+
+def record_tail(record: dict, **options) -> list[dict]:
+    """``transcript_tail`` for a registry record, ignoring background launches older than its live process."""
+    return transcript_tail(transcript_path(record), _launch_floor(record), **options)
+
+
+def transcript_tail(
+    path: Path,
+    since: float | None = None,
+    *,
+    incremental: bool = False,
+    retention_days: int = config.HEALTH_DEFAULTS["ledger_retention_days"],
+) -> list[dict]:
+    """Scan every record, or only the appended ones when a verified ledger is resumed.
+
+    A background launch stamped before ``since`` cannot still be running, because tasks end with their
+    agent process, so it is not counted. Without ``since``, or for a row whose stamp is missing or will
+    not parse, every launch counts. A saved ledger is resumed only for the same ``since``.
+    """
     tail: deque[tuple[dict, int]] = deque()
     tail_size = 0
     seen = False
+    resumed: dict | None = None
+    last_line: bytes | None = None
     try:
         # An on-disk ledger bounds memory even when the history contains many tasks,
         # including notifications recorded before their corresponding launch rows.
@@ -328,7 +457,19 @@ def transcript_tail(path: Path) -> list[dict]:
                 tasks.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, launched INTEGER, completed INTEGER)")
                 with path.open("rb") as source:
                     before = os.fstat(source.fileno())
-                    remaining = before.st_size
+                    start = 0
+                    resumed = _ledger_resume(path, source, before, since) if incremental else None
+                    if resumed is not None:
+                        start = resumed["size"]
+                        tasks.executemany(
+                            "INSERT INTO tasks VALUES (?, ?, ?)",
+                            ((task_id, *state) for task_id, state in resumed["tasks"].items()),
+                        )
+                        tail.extend((row, length) for row, length in resumed["tail"])
+                        tail_size = sum(length for _, length in tail)
+                        seen = True
+                    source.seek(start)
+                    remaining = before.st_size - start
                     pending = b""
                     while remaining:
                         chunk = source.read(min(CHUNK_SIZE, remaining))
@@ -342,6 +483,7 @@ def transcript_tail(path: Path) -> list[dict]:
                         for line in lines:
                             if len(line) > TAIL_LIMIT:
                                 raise ValueError("record exceeds evidence buffer")
+                            last_line = line
                             if not line.strip():
                                 continue
                             row = json.loads(line)
@@ -355,6 +497,8 @@ def transcript_tail(path: Path) -> list[dict]:
                             # Sidechains cannot establish a main turn boundary, but
                             # their task launches still count as background evidence.
                             for task_id, completed in _background_events(row):
+                                if not completed and _launched_before(row, since):
+                                    continue
                                 tasks.execute(
                                     "INSERT INTO tasks VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
                                     "launched = MAX(launched, excluded.launched), "
@@ -374,6 +518,8 @@ def transcript_tail(path: Path) -> list[dict]:
                         or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)
                     ):
                         raise ValueError("incomplete or changing transcript")
+                    if incremental and last_line is not None:
+                        _ledger_save(path, before, last_line, tasks, tail, retention_days, since)
                 if tasks.execute("SELECT 1 FROM tasks WHERE launched = 1 AND completed = 0 LIMIT 1").fetchone():
                     raise _UnfinishedBackgroundLaunch("background-work", "unfinished background launch")
         return _TranscriptTail(row for row, _ in tail)
@@ -522,9 +668,9 @@ def context_pre_step(
 
     # Capability probes can take time; repeat the idle/background checks after them.
     current = fresh()
-    idle_gate(current, transcript_tail(path), settings)
-    descendants_gate(current["pid"], Path(current["cwd"]))
-    rows = transcript_tail(path)
+    idle_gate(current, transcript_tail(path, _launch_floor(current)), settings)
+    descendants_gate(current["pid"], Path(current["cwd"]), current.get("name"))
+    rows = transcript_tail(path, _launch_floor(current))
     idle_gate(_fresh(record_path, record), rows, settings)
     check_lock()
     before = boundaries(rows)
@@ -539,7 +685,7 @@ def context_pre_step(
         current = fresh(require_idle=False)
         last_pass_detail = ""
         try:
-            rows = transcript_tail(path)
+            rows = transcript_tail(path, _launch_floor(current))
         except _UnreadableTranscript:
             rows = None
             idle_since = None
@@ -554,7 +700,7 @@ def context_pre_step(
             # Allow the full idle interval even if compaction used its wait budget.
             deadline += settings["settle_seconds"]
         if rows is not None and compacted:
-            descendants_gate(current["pid"], Path(current["cwd"]))
+            descendants_gate(current["pid"], Path(current["cwd"]), current.get("name"))
             try:
                 idle_gate(current, rows, {**settings, "settle_seconds": 0})
             except Refusal as exc:
@@ -674,6 +820,29 @@ def _mcp_matches(argv: list[str], command: str, args: list[str], cwd: Path) -> b
     )
 
 
+def _validate_mcp_registration(entry: dict, paths: set[Path], identities: RegistrationIdentities | None) -> None:
+    if identities is None or entry["name"] != identities.server_name:
+        if "claude_registration" in entry:
+            raise ValueError("unexpected registration stamp")
+        return
+    registration = entry.get("claude_registration")
+    if (
+        not isinstance(registration, dict)
+        or registration.keys() != {"receipt", "scheme", "sha256"}
+        or registration["scheme"] != CLAUDE_DIGEST_SCHEME
+        or not isinstance(registration["receipt"], str)
+        or not isinstance(registration["sha256"], str)
+        or not re.fullmatch(r"[0-9a-f]{64}", registration["sha256"])
+    ):
+        raise ValueError("invalid registration stamp")
+    receipt = Path(registration["receipt"])
+    if receipt not in paths:
+        raise ValueError("receipt stamp missing")
+    directory = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    if claude_registration_digest(directory, receipt, identities) != registration["sha256"]:
+        raise ValueError("stale registration stamp")
+
+
 def _mcp_allowlist() -> list[dict]:
     """Consume installer-verified shapes; never derive trust from live children."""
     path = config.get_xdg_config_home() / "restart-session.d" / "mcp-servers.toml"
@@ -684,10 +853,15 @@ def _mcp_allowlist() -> list[dict]:
         return []
     except (OSError, ValueError) as exc:
         raise Refusal("background-work", "MCP allowlist unreadable; regenerate the allowlist") from exc
+    if type(data.get("version")) is int and data["version"] == 1:
+        raise Refusal(
+            "background-work", "MCP allowlist version 1; regenerate it with the harness restart-mcp apply step"
+        )
     name = "mcp-servers.toml"
     try:
-        if type(data.get("version")) is not int or data["version"] != 1 or not isinstance(data.get("servers"), list):
+        if type(data.get("version")) is not int or data["version"] != 2 or not isinstance(data.get("servers"), list):
             raise ValueError("invalid schema")
+        identities = parse_identities(data["registration_identities"]) if "registration_identities" in data else None
         names = set()
         for entry in data["servers"]:
             if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not entry["name"]:
@@ -739,6 +913,7 @@ def _mcp_allowlist() -> list[dict]:
                     raise ValueError("stale identity stamp")
             if Path(executable) not in paths:
                 raise ValueError("executable stamp missing")
+            _validate_mcp_registration(entry, paths, identities)
         return data["servers"]
     except (OSError, ValueError, TypeError) as exc:
         raise Refusal(
@@ -810,14 +985,45 @@ def _mcp_npx_descendants(children: list[psutil.Process], entries: list[dict], cw
             )
 
 
-def descendants_gate(pid: int, cwd: Path) -> None:
-    """Allow only configured MCP server roots and their own descendants."""
+INBOX_WATCH_WRAPPER = re.compile(
+    r"eval '[^';&|$`()<>\s]*/inbox watch --session (?P<identity>[^\s';&|$`()<>]+)' < /dev/null( && pwd -P >\| \S+)?$"
+)
+
+
+def _own_watch_identity(agent: psutil.Process, session: str | None) -> str | None:
+    if not session:
+        return None
+    try:
+        host = agent.environ().get("AI_HOST")
+    except (OSError, psutil.Error, SystemError):
+        return None
+    return f"{session}@{host}" if host else None
+
+
+def _inbox_watch_wrapper_identity(argv: list[str]) -> str | None:
+    if len(argv) != 3 or Path(argv[0]).name != "bash" or argv[1] != "-c":
+        return None
+    found = INBOX_WATCH_WRAPPER.search(argv[2])
+    return found["identity"] if found else None
+
+
+def _is_inbox_watch(argv: list[str], identity: str) -> bool:
+    if len(argv) < 5 or not Path(argv[0]).name.startswith("python") or argv[-3:] != ["watch", "--session", identity]:
+        return False
+    options = argv[1:-3]
+    return Path(options[-1]).name == "inbox_cli.py" and options in (["-P", options[-1]], [options[-1]])
+
+
+def descendants_gate(pid: int, cwd: Path, session: str | None = None) -> None:
+    """Allow only configured MCP server roots, their descendants and the session's own inbox watch."""
     try:
         commands = _mcp_commands(cwd)
         entries = _mcp_allowlist()
         agent = psutil.Process(pid)
         children = agent.children(recursive=True)
         started = agent.create_time()
+        wrapper_identity: dict[int, str] = {}
+        claimed: set[int] = set()
         allowed: dict[int, int] = {}
         runtimes: dict[int, list[dict]] = {}
         helpers: dict[int, list[psutil.Process]] = {}
@@ -840,6 +1046,24 @@ def descendants_gate(pid: int, cwd: Path) -> None:
                                 if _mcp_matches(argv, command, args, cwd):
                                     server = True
                                     break
+                if session and not server and parent not in allowed:
+                    own_watch = False
+                    if parent == pid:
+                        found = _inbox_watch_wrapper_identity(child.cmdline())
+                        if found is not None and found == _own_watch_identity(agent, session):
+                            wrapper_identity[child_id] = found
+                            own_watch = True
+                    elif (
+                        parent in wrapper_identity
+                        and parent not in claimed
+                        and _is_inbox_watch(child.cmdline(), wrapper_identity[parent])
+                    ):
+                        claimed.add(parent)
+                        own_watch = True
+                    if own_watch:
+                        del pending[child_id]
+                        progress = True
+                        continue
                 if parent in allowed or server:
                     root = allowed.get(parent, child_id)
                     allowed[child_id] = root
@@ -1022,7 +1246,7 @@ def _normalize_program(text: str) -> str:
             1,
         )
     text = re.sub(
-        r"(?ms)^    # BEGIN (PINNED RESTART|RUN STATE|BACKGROUND ATTACH|HOST REFRESH|PLUGIN REFRESH|MIGRATION FINISH|CODEX DISPLAY|CODEX THREAD|TRANSCRIPT RESTORE|PROJECT ENV|LAUNCH LOG|EMIT STAMP|TMUX BINARY)[^\n]*\n.*?^    # END \1\n",
+        r"(?ms)^    # BEGIN (PINNED RESTART|RUN STATE|BACKGROUND ATTACH|HOST REFRESH|PLUGIN REFRESH|MIGRATION FINISH|CODEX DISPLAY|CODEX THREAD|TRANSCRIPT RESTORE|PROJECT ENV|LAUNCH LOG|EMIT STAMP|TMUX BINARY|SESSION SCOPE)[^\n]*\n.*?^    # END \1\n",
         "",
         text,
     )
@@ -1388,9 +1612,9 @@ def assess(
     if not record.get("cwd") or not cwd.is_dir():
         raise Refusal("not-managed", "working directory unavailable")
     activation_gate(cwd)
-    rows = transcript_tail(transcript_path(record))
+    rows = record_tail(record)
     idle_gate(record, rows, settings)
-    descendants_gate(record["pid"], cwd)
+    descendants_gate(record["pid"], cwd, record.get("name"))
     if not context_gate(rows, settings):
         detail = (
             context_pre_step(record, settings, commands, record_path, managed, check_lock)
@@ -1823,7 +2047,7 @@ def schedule_auto(session: str, configuration: dict) -> None:
     """Reserve one interval under the shared lock, then spawn without waiting."""
     try:
         settings = config.read_restart_config(configuration)
-        if not settings["auto"]:
+        if not settings["auto"] and _health_settings(configuration)["mode"] == "off":
             return
         lock_path, _, _ = state_paths(session)
         path = lock_path.with_suffix(".auto.json")
@@ -1847,13 +2071,218 @@ def schedule_auto(session: str, configuration: dict) -> None:
         return
 
 
+def _health_settings(configuration: dict) -> dict:
+    """The validated health table, or the ``off`` mode when it is invalid: nothing runs on a bad setting."""
+    try:
+        return config.read_health_config(configuration)
+    except ValueError:
+        return {**config.HEALTH_DEFAULTS, "mode": "off"}
+
+
+def _sample_turn(session: str, settings: dict) -> bool:
+    """Whether this session holds the one measurement-only slot of the current interval.
+
+    Every evaluator derives the same answer from the sessions that have a health state file, so
+    the slot goes round robin to one session per interval without any shared lock.
+    """
+    lock_path, _, _ = state_paths(session)
+    names = {path.name.removesuffix(".health.json") for path in lock_path.parent.glob("*.health.json")}
+    ordered = sorted(names | {session})
+    slot = int(time.time() // settings["auto_interval_seconds"])
+    return ordered[slot % len(ordered)] == session
+
+
+def observe_health(session: str, record: dict, settings: dict, health: dict, commands: dict) -> dict:
+    """Sample one session's health and log what a recycle would have been; never acts.
+
+    Reads ``/proc`` numbers and the read-only check path only, so no signal, injection or
+    ``restart()`` is reachable from here.
+    """
+    now = time.time()
+    host = {**session_health.host_pressure(), "read_at": int(now)}
+    pid = record["pid"]
+    pids: list[int] = []
+    age: float | None = None
+    generation: list | None = None
+    try:
+        agent = psutil.Process(pid)
+        started = agent.create_time()
+        age = now - started
+        generation = [pid, round(started, 2)]
+        parent = agent.parent()
+        top = parent if parent is not None and parent.pid > 1 else agent
+        pids = [top.pid, *(child.pid for child in top.children(recursive=True))]
+    except psutil.Error:
+        pass
+    lock_path, _, _ = state_paths(session)
+    state_path = lock_path.with_suffix(".health.json")
+    try:
+        state = _object(state_path) if state_path.exists() else {}
+    except Refusal:
+        state = {}
+    sample = session_health.sample_tree(pids, pid) if pids else None
+    try:
+        transcript_bytes = transcript_path(record).stat().st_size
+    except (Refusal, OSError):
+        transcript_bytes = None
+    state, result = session_health.advance(
+        state,
+        sample,
+        age_seconds=age,
+        latency_ms=session_health.connect_latency_ms(record.get("messagingSocketPath")),
+        now=now,
+        settings=health,
+        ticks_per_second=session_health.clock_ticks_per_second(),
+        generation=generation,
+        transcript_bytes=transcript_bytes,
+    )
+    never = session in health["never_sessions"]
+    if never:
+        result["would_recycle"] = False
+    sampled = not result["would_recycle"] and not never and _sample_turn(session, settings)
+    wanted = result["would_recycle"] or sampled
+    pressure = host["memory_some_avg10"]
+    pressured = health["pressure_skip_avg10"] > 0 and pressure is not None and pressure >= health["pressure_skip_avg10"]
+    evaluated = wanted and not pressured
+    if evaluated:
+        try:
+            gates = _check(record, settings, commands)["gates"]
+            refusals = {reason for reason in gates.values() if reason != "PASS"}
+        except (Refusal, OSError, ValueError, TypeError, KeyError):
+            refusals = {"check-unavailable"}
+    elif never:
+        refusals = {"never-session"}
+    else:
+        refusals = {"host-pressure"} if wanted else {"not-evaluated"}
+    refusals.add("health-act" if health["mode"] == "act" else "health-observe")
+    if session_health.unknown_metric_vetoes(result):
+        refusals.add("metric-unknown")
+    entry = {
+        "session": session,
+        "at": int(now),
+        "mode": health["mode"],
+        **result,
+        "refusals": sorted(refusals),
+        "evaluated": evaluated,
+        "sample": sampled,
+        "host": host,
+    }
+    _atomic_json(state_path, state)
+    root = config.get_xdg_state_home() / "restart-session"
+    root.mkdir(parents=True, exist_ok=True)
+    with portalocker.Lock(root / "health.log", mode="a", encoding="utf-8", timeout=5) as output:
+        output.write(json.dumps(entry, sort_keys=True) + "\n")
+    return entry
+
+
+def _health_log(entry: dict) -> None:
+    """Append one action line to ``health.log``; the log is evidence, never a reason to stop."""
+    root = config.get_xdg_state_home() / "restart-session"
+    with contextlib.suppress(OSError, portalocker.LockException):
+        root.mkdir(parents=True, exist_ok=True)
+        with portalocker.Lock(root / "health.log", mode="a", encoding="utf-8", timeout=5) as output:
+            output.write(json.dumps(entry, sort_keys=True) + "\n")
+
+
+def _pressure_gate(health: dict) -> Callable[[], None]:
+    """A fresh host-pressure read for the instant before the signal; the evaluation's reading is minutes old."""
+
+    def check() -> None:
+        pressure = session_health.host_pressure()["memory_some_avg10"]
+        if health["pressure_skip_avg10"] > 0 and pressure is not None and pressure >= health["pressure_skip_avg10"]:
+            raise Refusal("pressure")
+
+    return check
+
+
+def _health_candidate(entry: dict) -> bool:
+    """Whether the observation proposes a recycle and only the act gate itself stands in the way."""
+    return (
+        entry.get("would_recycle") is True
+        and entry.get("evaluated") is True
+        and set(entry.get("refusals", [])) == {"health-act"}
+    )
+
+
+def _health_gate_refusal(session: str, health: dict, entry: dict, now: float) -> tuple[str | None, list[str]]:
+    """The first recycle gate that refuses (canary, cooldown, no-benefit), and the asserted trigger names."""
+    asserted = sorted(name for name, on in entry.get("triggers", {}).items() if on is True)
+    if health["canary_sessions"] and session not in health["canary_sessions"]:
+        return "not-canary", asserted
+    lock_path, result_path, _ = state_paths(session)
+    try:
+        previous = _object(result_path) if result_path.exists() else {}
+        last_restart = previous.get("last_restart", 0)
+        if not isinstance(last_restart, (int, float)) or now - last_restart < health["health_cooldown_seconds"]:
+            return "health-cooldown", asserted
+    except Refusal:
+        return "health-cooldown", asserted
+    record_path = lock_path.with_suffix(".health-recycle.json")
+    try:
+        last = _object(record_path) if record_path.exists() else None
+        if (
+            last is not None
+            and now - last["at"] < health["no_benefit_window_seconds"]
+            and set(asserted) & set(last["triggers"])
+        ):
+            return "no-benefit", asserted
+    except (Refusal, KeyError, TypeError, ValueError):
+        return "no-benefit", asserted
+    return None, asserted
+
+
+def _recycle_for_health(session: str, record: dict, health: dict, entry: dict) -> dict | None:
+    """Recycle one gated session through the guarded restart path; ``None`` when a gate refuses first.
+
+    The guarded check already ran in ``observe_health`` (chief, lander, busy, background work), and
+    ``restart`` runs it again under the session lock. This adds the health-only rails: canary
+    allowlist, cooldown, the no-benefit record, a fresh pressure read just before the signal, and
+    host-wide pacing. Every attempt writes one ``health.log`` line.
+    """
+    now = time.time()
+    root = config.get_xdg_state_home() / "restart-session"
+    refusal, asserted = _health_gate_refusal(session, health, entry, now)
+    if refusal is None:
+        refusal = health_pacing.reserve(root, session, health, now)
+    if refusal is not None:
+        _health_log({"session": session, "at": int(now), "action": "skip", "reason": refusal})
+        return None
+    _, result_path, _ = state_paths(session)
+    reason = "error"
+    try:
+        report = restart(
+            record["sessionId"],
+            detached=True,
+            automatic=True,
+            expected_tmux_session=session,
+            pre_signal=_pressure_gate(health),
+        )
+        reason = report["reason"]
+    finally:
+        try:
+            acted = _object(result_path).get("last_restart", 0) >= now
+        except (Refusal, OSError, TypeError):
+            acted = False
+        health_pacing.release(root, session, now, acted=acted)
+        _health_log({"session": session, "at": int(now), "action": "recycle", "reason": reason})
+    if reason == "restarted":
+        with contextlib.suppress(OSError):
+            _atomic_json(
+                state_paths(session)[0].with_suffix(".health-recycle.json"),
+                {"at": time.time(), "triggers": asserted},
+            )
+    return report
+
+
 def restart_auto(session: str) -> dict:
     """Evaluate just this pane; only positive evidence enters the guarded path."""
     triggers = {"update": "UNKNOWN", "unreachable": "UNKNOWN"}
     report = _report("unavailable")
     try:
-        settings = config.read_restart_config(config.load_config())
-        if not settings["auto"]:
+        configuration = config.load_config()
+        settings = config.read_restart_config(configuration)
+        health = _health_settings(configuration)
+        if not settings["auto"] and health["mode"] == "off":
             report = _report("disabled")
         else:
             lock_path, _, _ = state_paths(session)
@@ -1862,12 +2291,25 @@ def restart_auto(session: str) -> dict:
             _, record = resolve_target(session)
             if _pane(record)[0] != session:
                 raise Refusal("target")
-            triggers = trigger_verdicts(record, load_commands())
-            report = (
-                restart(record["sessionId"], detached=True, automatic=True, expected_tmux_session=session)
-                if any(triggers.get(key) == "YES" for key in ("update", "unreachable"))
-                else _report("no-trigger")
-            )
+            commands = load_commands()
+            recycled = None
+            entry: dict = {}
+            if health["mode"] != "off":
+                with contextlib.suppress(OSError, ValueError, TypeError, KeyError, portalocker.LockException):
+                    entry = observe_health(session, record, settings, health, commands)
+            if health["mode"] == "act" and _health_candidate(entry):
+                recycled = _recycle_for_health(session, record, health, entry)
+            if recycled is not None:
+                report = recycled
+            elif settings["auto"]:
+                triggers = trigger_verdicts(record, commands)
+                report = (
+                    restart(record["sessionId"], detached=True, automatic=True, expected_tmux_session=session)
+                    if any(triggers.get(key) == "YES" for key in ("update", "unreachable"))
+                    else _report("no-trigger")
+                )
+            else:
+                report = _report("disabled")
     except Refusal as exc:
         report = _report(exc.reason)
     except (OSError, ValueError, TypeError, KeyError):
@@ -2000,12 +2442,29 @@ def _reconcile_failed_request(record: dict, check_lock: Callable[[], None]) -> b
 def _check(record: dict, settings: dict, commands: dict) -> dict:
     gates = {}
     cwd = Path(record.get("cwd") or Path.cwd())
+
+    rows: list[dict] = []
+    unreadable: Refusal | None = None
+    try:
+        rows = record_tail(
+            record,
+            incremental=True,
+            retention_days=_health_settings(config.load_config())["ledger_retention_days"],
+        )
+    except Refusal as exc:
+        unreadable = exc
+
+    def transcript_rows() -> list[dict]:
+        if unreadable is not None:
+            raise unreadable
+        return rows
+
     for name, check in (
         ("live-supervisor-uptime", lambda: managed_gate(record, settings)),
         ("boot-recipe", lambda: boot_recipe_gate(record)),
         ("rc-activation", lambda: activation_gate(cwd)),
-        ("idle-background-transcript", lambda: idle_gate(record, transcript_tail(transcript_path(record)), settings)),
-        ("background-descendants", lambda: descendants_gate(record["pid"], cwd)),
+        ("idle-background-transcript", lambda: idle_gate(record, transcript_rows(), settings)),
+        ("background-descendants", lambda: descendants_gate(record["pid"], cwd, record.get("name"))),
     ):
         try:
             check()
@@ -2013,7 +2472,7 @@ def _check(record: dict, settings: dict, commands: dict) -> dict:
         except Refusal as exc:
             gates[name] = exc.reason
     try:
-        gates["context"] = "PASS" if context_gate(transcript_tail(transcript_path(record)), settings) else "context"
+        gates["context"] = "PASS" if context_gate(transcript_rows(), settings) else "context"
     except Refusal as exc:
         gates["context"] = exc.reason
     session, _ = _pane(record)
@@ -2427,7 +2886,7 @@ def _act(
     if mechanism == "exit" or not _signal_supported():
         if not commands.get("inject"):
             raise Refusal("no-mechanism")
-        rows = transcript_tail(transcript_path(current))
+        rows = record_tail(current)
         idle_gate(_fresh(record_path, record), rows, settings)
         _inject_exit(record, commands)
         return None
@@ -2437,7 +2896,7 @@ def _act(
             is not StartTimeMatch.MATCH
         ):
             raise Refusal("identity", "agent birth changed before signal")
-        rows = transcript_tail(transcript_path(current))
+        rows = record_tail(current)
         idle_gate(_fresh(record_path, record), rows, settings)
         os.kill(record["pid"], signal.SIGTERM)
     except ProcessLookupError:
@@ -2449,7 +2908,7 @@ def _act(
         _validate_request(request, session, child=False)
         if not commands.get("inject"):
             raise Refusal("no-mechanism") from None
-        rows = transcript_tail(transcript_path(current))
+        rows = record_tail(current)
         idle_gate(_fresh(record_path, record), rows, settings)
         _inject_exit(record, commands)
         return None
@@ -2467,7 +2926,7 @@ def _act(
                 is not StartTimeMatch.MATCH
             ):
                 raise Refusal("identity")
-            rows = transcript_tail(transcript_path(current))
+            rows = record_tail(current)
             idle_gate(_fresh(record_path, record), rows, settings)
             os.kill(record["pid"], signal.SIGKILL)
 
@@ -2531,8 +2990,13 @@ def restart(
     automatic: bool = False,
     expected_tmux_session: str | None = None,
     event_completion: bool = False,
+    pre_signal: Callable[[], None] | None = None,
 ) -> dict:
-    """One command path; callers never acquire a lock on a helper's behalf."""
+    """One command path; callers never acquire a lock on a helper's behalf.
+
+    ``pre_signal`` runs once every gate has passed and nothing has been written or signalled yet;
+    it raises ``Refusal`` to stop the restart there (the health recycle's fresh pressure read).
+    """
     record: dict | None = None
     try:
         settings = config.read_restart_config(config.load_config())
@@ -2574,7 +3038,7 @@ def restart(
                 while True:
                     record = _fresh(record_path, record)
                     try:
-                        idle_gate(record, transcript_tail(transcript_path(record)), settings)
+                        idle_gate(record, record_tail(record), settings)
                         break
                     except Refusal as exc:
                         if exc.reason != "busy" or time.monotonic() >= deadline:
@@ -2590,6 +3054,8 @@ def restart(
             )
             if (settings["mechanism"] == "exit" or not _signal_supported()) and not commands.get("inject"):
                 raise Refusal("no-mechanism")
+            if pre_signal is not None:
+                pre_signal()
             if event_completion and os.name == "posix":
                 request_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 request_path.parent.chmod(0o700)

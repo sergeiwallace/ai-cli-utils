@@ -84,7 +84,7 @@ section of the [CLI reference](../reference/cli.md).
 | Command | Summary |
 |---|---|
 | [`ai add-name`](../reference/cli.md#ai-add-name) | Session names: add a name to the name database without a prompt |
-| [`ai adopt-session`](../reference/cli.md#ai-adopt-session) | Register a Claude Code or Antigravity session started outside `ai` for managed resume. |
+| [`ai adopt-session`](../reference/cli.md#ai-adopt-session) | Register a session started outside `ai` for managed resume. |
 | [`ai attach`](../reference/cli.md#ai-attach) | Attach to a tmux session by name |
 | [`ai audit-sessions`](../reference/cli.md#ai-audit-sessions) | Survey titled Claude Code sessions fleet-wide and report which `ai c <n>` cannot resume |
 | [`ai backfill-trust`](../reference/cli.md#ai-backfill-trust) | Register Claude Code workspace trust for every repo under a root (fixes 'workspace has not been trusted' permission drops, GH #72896) |
@@ -123,11 +123,12 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai ls`](../reference/cli.md#ai-ls) | List tmux sessions (fzf picker when available) |
 | [`ai memory`](../reference/cli.md#ai-memory) | Memory-file watchers and helpers |
 | [`ai memory watch`](../reference/cli.md#ai-memory-watch) | Run the memory-file watcher daemon |
-| [`ai migrate-session`](../reference/cli.md#ai-migrate-session) | Rename a session already registered in an `ai` slot. |
+| [`ai migrate-session`](../reference/cli.md#ai-migrate-session) | Rename a managed session or adopt an unmanaged session into a named slot. |
 | [`ai migrate-transcript`](../reference/cli.md#ai-migrate-transcript) | Move a Claude Code session transcript from one project root to another, such as from a repo root to its worktree |
 | [`ai notifications`](../reference/cli.md#ai-notifications) | Notification delivery and history |
 | [`ai notifications list`](../reference/cli.md#ai-notifications-list) | List configured notification channels |
 | [`ai notifications log`](../reference/cli.md#ai-notifications-log) | Show notification history |
+| [`ai notifications send`](../reference/cli.md#ai-notifications-send) | Send a notification through the configured channels |
 | [`ai p`](../reference/cli.md#ai-p) | Launch a Pi session |
 | [`ai probe-transcripts`](../reference/cli.md#ai-probe-transcripts) | Session names: prove each installed client's transcript probe answers present, absent and unknown |
 | [`ai ps`](../reference/cli.md#ai-ps) | Process hygiene — show/kill stale ai-cli processes. |
@@ -214,7 +215,7 @@ ai -V          # same, short form
 ### Platform support
 
 - **Linux / macOS**: full feature set.
-- **Windows (MSYS2 / Git Bash)**: experimental. The Windows-specific session-launch paths exist, but real tmux-server integration is unverified and its integration suite is skipped after a Windows CI hang. Requires tmux installed via MSYS2 (`pacman -S tmux`). Remote sessions (`ai c -R`) and `ai ssh` work over a `transport = "ssh"` remote, using the `ssh` first on PATH (Git for Windows' or the Windows OpenSSH Client), with reconnect and the exit receipt as on POSIX; Windows has no SIGHUP, so closing the terminal window ends the launcher without its exit cleanup (detach instead). The mosh transport is untested on Windows; SSH tunnels (`ai tunnel`) and iTerm2 color slot management are unavailable. Desktop notifications work when the `[notify-win]` optional extra is installed (`pip install "ai-cli-utils[notify-win]"`).
+- **Windows (MSYS2 / Git Bash)**: experimental. The Windows-specific session-launch paths exist, but real tmux-server integration is unverified and its integration suite is skipped after a Windows CI hang. Requires tmux installed via MSYS2 (`pacman -S tmux`). Remote sessions (`ai c -R`) and `ai ssh` work over a `transport = "ssh"` remote, using the `ssh` first on PATH (Git for Windows' or the Windows OpenSSH Client), with reconnect and the exit receipt as on POSIX; Windows has no SIGHUP, so closing the terminal window ends the launcher without its exit cleanup (detach instead). The mosh transport is untested on Windows; SSH tunnels (`ai tunnel`) and iTerm2 color slot management are unavailable. Desktop notifications use Windows toasts with no extra install.
 
 Subcommands are dispatched through a Click command-group tree, so `--help` works at every level (e.g. `ai tunnel --help`, `ai quota --help`). The only pre-Click fast path is `ai internal <action>`, which is reserved for machine-to-machine bash-hook callers.
 
@@ -1091,10 +1092,16 @@ or a `gh` command fails, the command saves a verified backup anchor, files a rec
 and returns a nonzero exit code.
 
 A project with no `.beads/` of its own, because its work is tracked in another repository's
-store, gets no issue filed and no store created. The command keeps the issue body under the
-project's Git directory (`.git/copier-update-recovery/`) and prints the `bd-new` command that
-files it, with `STORE_REPO` standing for the repository whose store tracks that work. The
-run still reports the conflict, parity or push failure with its backup anchor.
+store, never gets a store created. When its entry in the fleet project registry
+(`config/fleet-projects.toml`) names that store with `beads_store`, and the store repository is
+checked out beside the project, the command files the issue there with
+`bd-new --repo <store repository>`. An entry that also sets `beads_store_prefix` adds
+`--store <prefix>`, so the issue lands in that sub-store (for example `DG` for
+`<store repository>/dg`). With no registry entry, or no checkout of the named repository, the
+command keeps the issue body under the project's Git directory (`.git/copier-update-recovery/`)
+and prints the `bd-new` command that files it, with `STORE_REPO` standing for the repository
+whose store tracks that work. The run still reports the conflict, parity or push failure with
+its backup anchor.
 
 ### ai update
 

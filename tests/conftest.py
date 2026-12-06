@@ -239,10 +239,10 @@ _TMUX_BINARY = shutil.which("tmux")
 
 # Anything that puts a banner on the operator's screen or scripts their live
 # terminal. Guarded at the process boundary rather than per call site because per-call
-# discipline has now failed twice here, in two different subsystems: AI-CLI-jk7v (one
+# discipline has now failed twice here, in two different subsystems: once when one
 # test of seven siblings patched the log path but not ``subprocess.run``, so EVERY
-# pytest run in this repo raised a real desktop notification, for weeks) and
-# AI-CLI-tevy (tests writing the real iTerm2 profile directory).
+# pytest run in this repo raised a real desktop notification, for weeks, and once
+# when tests wrote the real iTerm2 profile directory.
 #
 # ``osascript`` covers both, and on purpose: ``notifications.py`` uses it for the
 # banner and ``iterm2.py:313`` uses it to script the running terminal, which is the
@@ -257,7 +257,7 @@ _PROTECTED_TEST_BINARIES = (
 )
 
 # Programs that RUN a command string handed to them, which is what makes a guard on the
-# program name alone insufficient (AI-CLI-013v). Measured: a test drove
+# program name alone insufficient. Measured: a test drove
 # ``os.execvp("zsh", ["zsh", "-c", "<real ssh command>; ..."])``, the program was ``zsh``
 # and so not protected, ``ssh`` was only a substring of the payload the guard never read,
 # and the exec REPLACED the pytest process -- the run ended mid-collection with exit 0, no
@@ -316,14 +316,14 @@ _SHELL_PAYLOAD_WORD = re.compile(r"[^\s;&|()<>'\"`$={}]+")
 _protected_spawn_attempts: list[str] = []
 
 # The Windows branch of the same function, which the binary interception above cannot
-# see at all (AI-CLI-e9nm). ``notifications._send_os_notification`` raises a toast there
-# by calling ``plyer.notification.notify`` IN-PROCESS -- there is no subprocess to
+# see at all. ``notifications._send_os_notification`` raises a toast there
+# by calling ``windows_toasts.WindowsToaster.show_toast`` IN-PROCESS -- there is no subprocess to
 # intercept, so a test that reaches that branch on Windows puts a real toast on the
 # operator's screen while the guard reports nothing. Recorded under this name rather
 # than a binary name because it is not a binary.
-_DESKTOP_ESCAPE_IMPORT = "plyer"
+_DESKTOP_ESCAPE_IMPORT = "windows_toasts"
 
-# Distinguishes "``plyer`` was absent from ``sys.modules``" from "it was present and
+# Distinguishes "``windows_toasts`` was absent from ``sys.modules``" from "it was present and
 # bound to ``None``", which is a real state a failed import can leave behind. ``None``
 # would restore as a module that cannot be imported from.
 _MISSING = object()
@@ -629,7 +629,7 @@ def case_insensitive_filesystem(tmp_path: Path):
 
     A case-alias test used to create a worktree and *then* discover it could not
     run, throwing the checkout away — seconds of I/O on a throttled filesystem,
-    every run, on every case-sensitive host (AI-CLI-bug-tests-skip-capability-probe-bfqy).
+    every run, on every case-sensitive host.
     Deciding at fixture setup means the test body is never entered.
     """
     yield from _case_insensitive_filesystem_impl(tmp_path)
@@ -713,8 +713,7 @@ def tmux_runnable() -> tuple[bool, str]:
     up, for two reasons. It is what `ai c` itself does on the next launch, so
     skipping here while the launcher succeeds would report the suite as unable to
     test a path that in fact works; and it is the only way these tests observe
-    the repair against a real tmux server rather than a fixture (AI-CLI-i2ih
-    AC-5). The repair installs nothing and only edits this process's environment,
+    the repair against a real tmux server rather than a fixture. The repair installs nothing and only edits this process's environment,
     which real-tmux tests then inherit.
 
     Shared by every module that gates on a live tmux. It used to be copied per
@@ -1887,7 +1886,7 @@ def payload_word_reaches_a_real_binary(word: str) -> bool:
 def shell_payload_protected_binary(program, argv, allowed_binaries=frozenset()) -> str | None:
     """The protected binary a shell's command string would really run, or ``None``.
 
-    This is the AI-CLI-013v half of the guard: the program is allowed, the string it is
+    This is the shell-payload half of the guard: the program is allowed, the string it is
     told to run is not. Matching is on each word's BASENAME, so ``/usr/bin/ssh`` and a
     bare ``ssh`` are the same finding, and each candidate is then checked against
     :func:`payload_word_reaches_a_real_binary` so a test's own stub stays usable.
@@ -1912,7 +1911,7 @@ def _reject_real_agent_process(command, allowed_binaries=frozenset(), argv=None)
     ``argv`` carries the full argument vector when the caller cannot pass it as
     ``command``: ``os.execvp`` takes the program and the argv as two separate arguments, so
     the guard would otherwise see only ``zsh`` and never the ``-c`` string that is the
-    whole hazard in AI-CLI-013v.
+    whole hazard: a shell whose ``-c`` payload runs a protected binary.
     """
     program = _command_program(command)
     if program == "tmux" and _tmux_argv_is_read_only(command):
@@ -1922,7 +1921,7 @@ def _reject_real_agent_process(command, allowed_binaries=frozenset(), argv=None)
         raise RuntimeError(
             f"test attempted to reach the operator's desktop through a real `{program}` process. "
             "Patch subprocess.run (or the notifier itself), not only the paths it writes: "
-            "redirecting the log while leaving the spawn live is exactly how AI-CLI-jk7v put a "
+            "redirecting the log while leaving the spawn live is exactly how one test put a "
             "banner on the screen on every run for weeks. Asserting a notification WOULD be sent "
             "is fine -- do it against a mock."
         )
@@ -1937,55 +1936,70 @@ def _reject_real_agent_process(command, allowed_binaries=frozenset(), argv=None)
         raise RuntimeError(
             f"test attempted to run a real `{laundered}` through a `{program}` command string. "
             "A shell is allowed here; using one as a laundering route to a protected binary is "
-            "not. Measured (AI-CLI-013v): an os.execvp of a shell whose -c payload ran ssh "
+            "not. Measured: an os.execvp of a shell whose -c payload ran ssh "
             "REPLACED the pytest process, so the run ended mid-collection with exit 0, no "
             "summary and no results, and a real outbound connection was attempted. Mock "
             "subprocess.run, subprocess.Popen or os.execvp explicitly in this test."
         )
 
 
-class _RefusingPlyerNotification:
-    """Stands in for ``plyer.notification`` so a Windows toast is refused and recorded."""
+class _RefusingToast:
+    """Stands in for ``windows_toasts.Toast``; holds what a toast would have shown."""
 
-    @staticmethod
-    def notify(**kwargs):
+    def __init__(self, text_fields=None, **kwargs):
+        self.text_fields = list(text_fields or [])
+        self.launch_action = kwargs.get("launch_action")
+
+
+class _RefusingWindowsToaster:
+    """Stands in for ``windows_toasts.WindowsToaster`` so a Windows toast is refused and recorded."""
+
+    def __init__(self, application_text: str) -> None:
+        self.application_text = application_text
+
+    def show_toast(self, toast) -> None:
         """Refuse the toast the way :func:`_reject_real_agent_process` refuses a spawn.
 
-        ``RuntimeError`` rather than ``ImportError`` on purpose, and that choice is the
-        whole mechanism: ``_send_os_notification`` wraps the plyer call in
-        ``except ImportError: pass`` to degrade silently when the optional
-        ``[notify-win]`` extra is absent, so an ``ImportError`` here would be swallowed
-        into a SUCCESS result with nothing recorded -- the exact blindness being closed.
-        A ``RuntimeError`` falls through to the outer ``except Exception``, which
-        reports failure, and the record below is what the teardown check turns into a
-        test failure.
+        ``RuntimeError`` rather than ``ImportError`` on purpose: an ``ImportError`` would
+        read as "library missing" and hide that a test reached the live branch. The
+        ``RuntimeError`` is caught by ``_send_os_notification`` and reported as a failed
+        result, and the record below is what the teardown check turns into a test failure.
         """
-        del kwargs
+        del toast
         _desktop_escape_attempts.append(_DESKTOP_ESCAPE_IMPORT)
         raise RuntimeError(
-            "test attempted to reach the operator's desktop through a real plyer toast. "
+            "test attempted to reach the operator's desktop through a real Windows toast. "
             "This branch takes no subprocess, so patch `ai_cli.notifications` itself (or "
-            "the plyer import) rather than a spawn boundary. Asserting a notification "
+            "the windows_toasts import) rather than a spawn boundary. Asserting a notification "
             "WOULD be sent is fine -- do it against a mock."
         )
 
 
+class _RefusingInteractableWindowsToaster(_RefusingWindowsToaster):
+    """Stands in for ``windows_toasts.InteractableWindowsToaster``, the toaster a configured AUMID selects."""
+
+    def __init__(self, application_text: str, notifier_aumid: str | None = None) -> None:
+        super().__init__(application_text)
+        self.notifier_aumid = notifier_aumid
+
+
 @pytest.fixture(scope="session", autouse=True)
-def _refuse_real_plyer_toasts():
-    """Shadow ``plyer`` for the whole run so the Windows toast branch cannot fire.
+def _refuse_real_windows_toasts():
+    """Shadow ``windows_toasts`` for the whole run so the Windows toast branch cannot fire.
 
     Installed unconditionally, on every platform, for the same reason the binary guard
     is: the branch is selected by ``sys.platform``, and tests force that value in order
     to exercise the Windows path from a Mac or Linux host. Gating this on the host OS
     would leave the branch unguarded on the one platform where it is the live one.
 
-    Shadowing rather than ``setdefault``: where the optional ``[notify-win]`` extra IS
-    installed, the real module would otherwise win and raise a real toast. Where it is
-    absent, the import would raise ``ImportError`` and be swallowed -- so without this,
-    neither case is observable.
+    Shadowing rather than ``setdefault``: on Windows the real module is installed and
+    would otherwise win and raise a real toast. Elsewhere the import would fail, which
+    reports "library missing" and hides that the live branch was reached.
     """
     stub = types.ModuleType(_DESKTOP_ESCAPE_IMPORT)
-    stub.notification = _RefusingPlyerNotification  # type: ignore[attr-defined]
+    stub.Toast = _RefusingToast  # type: ignore[attr-defined]
+    stub.WindowsToaster = _RefusingWindowsToaster  # type: ignore[attr-defined]
+    stub.InteractableWindowsToaster = _RefusingInteractableWindowsToaster  # type: ignore[attr-defined]
     saved = sys.modules.get(_DESKTOP_ESCAPE_IMPORT, _MISSING)
     sys.modules[_DESKTOP_ESCAPE_IMPORT] = stub
     try:
@@ -1999,7 +2013,7 @@ def _refuse_real_plyer_toasts():
 
 @pytest.fixture(scope="session", autouse=True)
 def _refuse_real_windows_registry_reads():
-    """Shadow ``winreg`` for the whole run so no test can reread the real PATH (AI-CLI-8elu).
+    """Shadow ``winreg`` for the whole run so no test can reread the real PATH.
 
     ``direnv_setup.refresh_windows_path`` is the sole consumer. It exists to merge the
     machine's persisted ``Path`` into THIS process after an installer wrote the registry
@@ -2035,7 +2049,7 @@ def _refuse_real_windows_registry_reads():
     is Windows". ``dateutil.tz.win`` (python-dateutil 4) does ``import winreg`` and then
     calls ``winreg.ConnectRegistry`` at import time, so a POSIX-side stub turned its
     documented ImportError into an AttributeError inside any test that first imported
-    ``freezegun`` (AI-CLI-v8pmb). Tests that want the Windows branch inject their own fake
+    ``freezegun``. Tests that want the Windows branch inject their own fake
     (``monkeypatch.setitem(sys.modules, "winreg", ...)``), which wins on every host.
     """
     try:
@@ -2209,7 +2223,7 @@ def _reject_real_agent_processes(request, monkeypatch):
     def guarded_execvp(*args, **kwargs):
         command = args[0] if args else kwargs.get("file")
         # execvp's argv is its SECOND argument, and it carries the -c payload the
-        # program name alone cannot reveal (AI-CLI-013v).
+        # program name alone cannot reveal.
         argv = args[1] if len(args) > 1 else kwargs.get("args")
         _reject_real_agent_process(command, argv=argv)
         return real_execvp(*args, **kwargs)
@@ -2265,7 +2279,7 @@ def expect_desktop_escape():
 
 @pytest.fixture(autouse=True)
 def _fail_on_desktop_escape(request):
-    """Fail any test that tried to put a banner on the operator's screen (AI-CLI-8n4h).
+    """Fail any test that tried to put a banner on the operator's screen.
 
     The refusal in :func:`_reject_real_agent_process` is the prevention; this is the
     report. Both are needed: ``notifications._send_os_notification`` catches
@@ -2283,7 +2297,7 @@ def _fail_on_desktop_escape(request):
         f"this test tried to spawn {sorted(set(attempted))} and reach the operator's desktop. "
         "The spawn was refused, so nothing appeared on screen -- but patch the notifier or "
         "subprocess.run in the test rather than relying on this guard. Patching only the paths "
-        "the notifier writes is not enough: that is exactly AI-CLI-jk7v."
+        "the notifier writes is not enough: that is exactly how a banner reached the screen on every run."
     )
 
 
@@ -2300,7 +2314,7 @@ def expect_protected_spawn():
 
 @pytest.fixture(autouse=True)
 def _fail_on_laundered_protected_spawn(request):
-    """Fail any test that ran a protected binary through a shell command string (AI-CLI-013v).
+    """Fail any test that ran a protected binary through a shell command string.
 
     The refusal in :func:`_reject_real_agent_process` is the prevention; this is the report,
     and both are needed for the same reason they are for the desktop escapes: the refusal
@@ -2510,7 +2524,7 @@ def canonical_registry_breach() -> str:
 
 @pytest.fixture(autouse=True)
 def _redirect_canonical_worktree_registry(monkeypatch, tmp_path_factory):
-    """Point the canonical-worktree registry at a per-test file (AI-CLI-u2ox).
+    """Point the canonical-worktree registry at a per-test file.
 
     Measured 2026-09-27: the operator's real registry held 938 entries, 935 of them pytest
     temp paths like ``.../pytest-of-<user>/pytest-1/popen-gw6/test_.../worktrees/<name>-1``
@@ -2520,7 +2534,8 @@ def _redirect_canonical_worktree_registry(monkeypatch, tmp_path_factory):
     and one that is 99.7% test noise cannot answer it.
 
     At the PROCESS BOUNDARY, not per call site, because per-call discipline has already
-    failed twice in this file for exactly this class (AI-CLI-jk7v, AI-CLI-tevy): a launch
+    failed twice in this file for exactly this class (the desktop banner and the iTerm2
+    profile directory above): a launch
     test reaches ``register_canonical_worktree`` several frames down and has no reason to
     know a registry write is involved.
 
@@ -2545,7 +2560,7 @@ def _guard_real_canonical_worktree_registry(_redirect_canonical_worktree_registr
     assert not breach, (
         f"this test could write the operator's real canonical-worktree registry: {breach}. That "
         "registry is what deletion guards read to decide whether a path is a canonical session "
-        "worktree, and test entries make it unusable for that (AI-CLI-u2ox: 935 of 938 entries "
+        "worktree, and test entries make it unusable for that (once, 935 of 938 entries "
         "were pytest temp paths). Point AI_CLI_CANONICAL_WORKTREE_REGISTRY at a tmp_path of your "
         "own if this test needs its own registry; do not point it back at the real one."
     )
@@ -2624,11 +2639,11 @@ def _isolate_workspace_trust_registry(monkeypatch, tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def _strip_git_targeting_env_vars(monkeypatch):
-    """Never inherit GIT_DIR/GIT_WORK_TREE/etc. into test subprocesses (AI-CLI-121).
+    """Never inherit GIT_DIR/GIT_WORK_TREE/etc. into test subprocesses.
 
     `git_repair._git_env()` already strips these before every git subprocess the app's own
     code issues, specifically because they redirect git's repo/worktree targeting rather than
-    honoring `-C`/`cwd` — see that module's docstring for the full AI-CLI-99 rationale. Tests
+    honoring `-C`/`cwd` — see that module's docstring for the full rationale. Tests
     that shell out to `git` directly in their own ephemeral fixture repos (`test_sync.py`,
     `test_trust.py`, `test_setup.py`, `test_git_repair.py`) never got the
     same protection. Confirmed live: invoking the full suite through this repo's own pre-commit
@@ -2665,7 +2680,7 @@ def _strip_inherited_supervisor_vars(monkeypatch):
     ``AI_CLI_RUN_GENERATION`` and ``AI_CLI_SUPERVISOR_*`` exports. A fixture supervisor
     started by a test then passes the runner's generation to its child, which skips
     acquiring its own, so every ``running`` transition is refused as a stale generation
-    and the child never starts its agent (AI-CLI-znml).
+    and the child never starts its agent.
     """
     for var in [
         name for name in os.environ if name == "AI_CLI_RUN_GENERATION" or name.startswith("AI_CLI_SUPERVISOR_")
@@ -2687,23 +2702,52 @@ def _strip_inherited_launch_reason(monkeypatch):
     monkeypatch.delenv(LAUNCH_REASON_VAR, raising=False)
 
 
-@pytest.fixture(autouse=True)
-def _isolate_launch_reexec_marker(monkeypatch):
-    """No test sees, or leaves behind, the launcher's restart-after-update marker.
+def _launch_handoff_environment() -> tuple[str, ...]:
+    """The variables a launch rewrites in its own environment for the engine it hands off to."""
+    from ai_cli import agy_session, launch_logging
+    from ai_cli.background_attach import PARENT_AGENT_IDENTITY_ENV
 
-    A launch that auto-updated writes ``AI_CLI_LAUNCH_REEXEC=1`` into ``os.environ``
-    itself before ``execvp``. A test that patches ``execvp`` keeps that write, so the next
-    launch in the same worker announced "Continuing" instead of "Starting". Setting it
-    through ``monkeypatch`` first records it as absent, so teardown removes whatever the
-    code under test wrote.
+    return (
+        "AI_CLI_LAUNCH_REEXEC",
+        *PARENT_AGENT_IDENTITY_ENV,
+        launch_logging.AGENT_DIAGNOSTIC_ENV,
+        "AI_SESSION_NAME",
+        "AI_CLI_SESSION_NAME",
+        "CLAUDE_CODE_TASK_LIST_ID",
+        "AI_TMUX_SESSION",
+        "AGY_RUN_AGY_BIN",
+        agy_session.SLOT_RECORD_ENV,
+        agy_session.LAUNCH_TOKEN_ENV,
+        agy_session.SIGN_IN_VERIFIED_ENV,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_launch_handoff_environment(monkeypatch):
+    """No test sees, or leaves behind, what a launch wrote into its own environment.
+
+    Just before ``execvp`` a launch rewrites ``os.environ`` for the engine that inherits it:
+    it drops the launching agent's session identity, consumes its caller's diagnostic-file
+    address, pins the session name and, for Antigravity, exports the slot record, the
+    launch token and the runner. A test that patches the hand-off keeps every one of those
+    writes, so a later test in the same worker passed or failed on test order (one launch
+    announced "Continuing" instead of "Starting" after another left ``AI_CLI_LAUNCH_REEXEC``).
+
+    Only these named variables, never the whole environment: anything else a test leaves
+    changed is still a leak to fix where it lives. Setting each through ``monkeypatch``
+    first records its current value, or its absence, so teardown restores it.
     """
-    monkeypatch.setenv("AI_CLI_LAUNCH_REEXEC", "")
-    monkeypatch.delenv("AI_CLI_LAUNCH_REEXEC")
+    for name in _launch_handoff_environment():
+        if name in os.environ:
+            monkeypatch.setenv(name, os.environ[name])
+        else:
+            monkeypatch.setenv(name, "")
+            monkeypatch.delenv(name)
 
 
 @pytest.fixture(autouse=True)
 def _no_real_nats_connections(request, monkeypatch):
-    """Never let a test open a real NATS connection (AI-CLI-121 class).
+    """Never let a test open a real NATS connection (the same class as the git variables above).
 
     Fleet event publishers are fire-and-forget: they build a ``NATSClient`` and
     ``asyncio.run(...)`` a publish, wrapped in ``except Exception: pass``. That
@@ -2734,8 +2778,27 @@ def _no_real_nats_connections(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _nats_is_the_default_bus(request, monkeypatch):
+    """Resolve ``[messaging] backend = "auto"`` to NATS on every OS, Windows included.
+
+    The callers' tests fake the NATS client, and their parity is defined with the NATS
+    backend. The shipped config template sets ``auto`` itself, so the pin acts where
+    ``auto`` is resolved. A test of ``auto`` opts out with the ``auto_bus_backend`` marker;
+    a test of the local backend sets ``backend = "local"``.
+    """
+    if request.node.get_closest_marker("auto_bus_backend"):
+        return
+    from ai_cli import event_bus
+
+    resolve = event_bus._resolve_backend
+    monkeypatch.setattr(
+        event_bus, "_resolve_backend", lambda backend: "nats" if backend == "auto" else resolve(backend)
+    )
+
+
+@pytest.fixture(autouse=True)
 def _telemetry_ends_with_the_test():
-    """Drop log records buffered for telemetry, and any attached launch log, when a test ends (AI-CLI-2gq3).
+    """Drop log records buffered for telemetry, and any attached launch log, when a test ends.
 
     The output module buffers every warning and error for telemetry and stores the
     batch at the next ``flush_sinks()``, which ``atexit`` also runs. Left in place, a
@@ -2751,7 +2814,7 @@ def _telemetry_ends_with_the_test():
 
 @pytest.fixture(autouse=True)
 def _undated_output_lines(request):
-    """Render lines without the datetime element unless a test is about it (AI-CLI-fx4b).
+    """Render lines without the datetime element unless a test is about it.
 
     The shipped default leads every line with the wall-clock time, which no line
     assertion written as ``[tag] text`` can match. The datetime's own tests, and any
@@ -2907,12 +2970,12 @@ def _no_real_session_reaper_spawn(request, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _isolate_quota_state(tmp_path_factory, monkeypatch):
-    """Hermetic quota/statusline tests — never touch real user quota state (AI-CLI-97).
+    """Hermetic quota/statusline tests — never touch real user quota state.
 
     1. **Real quota DB.** ``_get_quota_db_path()`` falls back to the real
        ``~/.local/state/ai-cli/quota.db`` when no override is set, so an unisolated
        test reads/writes real quota history. Redirect it to a per-test tmp file.
-    2. **Real reset-anchor file (AI-CLI-180).** ``_get_reset_anchor_path()`` was never
+    2. **Real reset-anchor file.** ``_get_reset_anchor_path()`` was never
        redirected, so any test reaching ``record_quota_snapshot(reset_at=...)`` wrote the
        real ``~/.local/state/ai-cli/quota-reset-anchor.txt``. That file *defines* the quota
        week boundary, and ``_get_current_week_start()`` re-reads it on every call — so one
@@ -2956,7 +3019,7 @@ def _run_cli_with_args(argv, config_override=None, capture_ssh_runner=False):
 
     ``capture_ssh_runner=True`` returns the mock for
     ``transport.run_ssh_with_reconnect`` instead of the ``execvp`` mock. The
-    pure-SSH remote path stopped ``execvp``-ing a shell in AI-CLI-w679 -- it runs
+    pure-SSH remote path stopped ``execvp``-ing a shell -- it runs
     in-process now so a dropped link can be reattached and the terminal handed
     back -- so tests of THAT path assert against the ssh argv list passed to the
     runner, rather than against a joined shell string. Every other path (mosh,
@@ -3075,7 +3138,7 @@ def remote_allocation_reply(command):
     """What ``ai internal allocate-session-name`` prints on a remote host with no live sessions.
 
     ``ai c -R`` asks the remote host which session a slot resolves to, numeric slots
-    included (AI-CLI-6dft). Returns the reply for an ssh call that runs the allocator,
+    included. Returns the reply for an ssh call that runs the allocator,
     or None for any other command, so a fake ``subprocess.run`` can answer it first.
     """
     if not isinstance(command, (list, tuple)) or not command or "allocate-session-name" not in str(command[-1]):
@@ -3139,6 +3202,46 @@ def _make_list_panes_output(*entries):
     mock.returncode = 0
     mock.stdout = lines
     return mock
+
+
+def _make_numbered_dir_never_reused(
+    root: Path, prefix: str, mode: int = 0o700, *, issued: dict[tuple[str, str], int]
+) -> Path:
+    """pytest's ``make_numbered_dir``, numbering past every number ``issued`` records for the prefix."""
+    key = (str(root), prefix.lower())
+    for _ in range(10):
+        on_disk = max(map(_pytest.pathlib.parse_num, _pytest.pathlib.find_suffixes(root, prefix)), default=-1)
+        number = max(on_disk, issued.get(key, -1)) + 1
+        issued[key] = number
+        path = root.joinpath(f"{prefix}{number}")
+        try:
+            path.mkdir(mode=mode)
+        except OSError:
+            continue
+        _pytest.pathlib._force_symlink(root, prefix + "current", path)
+        return path
+    raise OSError(f"could not create numbered dir with prefix {prefix} in {root} after 10 tries")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _tmp_path_never_reused():
+    """Never hand a test the ``tmp_path`` an earlier test in this process was given.
+
+    pytest names a test's dir after the first 30 characters of the test name and takes the
+    highest number on disk plus one. ``tmp_path_retention_policy = "failed"`` deletes each
+    passing test's dir, so every later test sharing those 30 characters (every case of a
+    parametrized test does) got the same path back. Whatever still wrote under the earlier
+    test's path then wrote into the later test's dir: on a macOS CI worker a fixture's
+    ``(tmp_path / "fleet").mkdir()`` raised ``FileExistsError`` on a dir it had just been
+    given. ``_pytest.tmpdir`` looks ``make_numbered_dir`` up on each ``mktemp``, so swapping
+    it for the session covers ``tmp_path`` and ``tmp_path_factory.mktemp``; the base dir's
+    ``pytest-N`` numbering goes through ``_pytest.pathlib`` and is unchanged.
+    """
+    tmpdir_namespace = cast("dict[str, object]", vars(_pytest.tmpdir))
+    original = tmpdir_namespace["make_numbered_dir"]
+    tmpdir_namespace["make_numbered_dir"] = functools.partial(_make_numbered_dir_never_reused, issued={})
+    yield
+    tmpdir_namespace["make_numbered_dir"] = original
 
 
 @pytest.fixture(autouse=True)

@@ -502,8 +502,8 @@ class TestGetEngineScriptIterm2Slot:
 
     def test_script_set_iterm2_name_targets_tmux_session_not_guid_env(self):
         # set-iterm2-name must resolve the pane by the tmux session's live client
-        # tty — never a stored/inherited $ITERM_SESSION_ID GUID (AI-CLI-59 root
-        # cause).  The script passes "$tmux_session" so the pane is resolved live.
+        # tty — never a stored/inherited $ITERM_SESSION_ID GUID (the root
+        # cause of panes renamed in the wrong session).  The script passes "$tmux_session" so the pane is resolved live.
         script = get_engine_script("c", "session-1", "c-session-1", "c-session-", "session")
         assert 'ai internal set-iterm2-name "$tmux_session"' in script
         # No GUID plumbing left in the script.

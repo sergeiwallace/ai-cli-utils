@@ -1,4 +1,4 @@
-"""Ctrl+Z in an ``ai c`` session must not leave it frozen with no way back (AI-CLI-y6el).
+"""Ctrl+Z in an ``ai c`` session must not leave it frozen with no way back.
 
 Measured on a Linux host against a throwaway ``ai c`` session (see
 docs/bugs/ai-cli-y6el-ctrl-z-suspends-session-with-no-way-back.md): Claude Code
@@ -83,10 +83,11 @@ def _lines(path: Path) -> list[str]:
 
 
 @pytest.fixture
-def tmux_socket():
+def tmux_socket(monkeypatch):
     if not _TMUX_RUNNABLE:
         pytest.skip(_TMUX_SKIP_REASON)
     sock_dir = tempfile.mkdtemp(prefix="ai-cli-ctrlz-")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", sock_dir)
     sock = f"{sock_dir}/tmux.sock"
     with watch_tmux_directory(Path(sock_dir)):
         yield sock
@@ -279,7 +280,7 @@ def test_given_session_whose_pane_foreground_is_stopped_when_ai_c_reattaches_the
                 _release([agent_pid])
 
 
-# --- AC-3 reconciled with AI-CLI-2139: resume what is suspended, reclaim what is orphaned ---
+# --- AC-3 reconciled with the orphan reaper: resume what is suspended, reclaim what is orphaned ---
 
 
 def _leads_its_terminal_foreground(pid: int) -> bool:
@@ -350,7 +351,7 @@ def _proc_start(pid: int) -> int | str:
 def test_given_session_record_for_a_process_suspended_in_its_terminal_when_liveness_checked_then_resumed_not_ended(
     tmp_path, monkeypatch, suspended_in_terminal
 ):
-    """AI-CLI-2139 ends a stopped session process; a Ctrl+Z'd one must be resumed instead.
+    """The orphan reaper ends a stopped session process; a Ctrl+Z'd one must be resumed instead.
 
     2139's reclamation exists for a process stopped with nothing attached to it.
     The same state ``T`` also describes an agent the operator just suspended in its

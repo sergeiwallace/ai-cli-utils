@@ -186,7 +186,7 @@ def _make_repo(path: Path) -> Path:
     """A real repo cloned from a bare remote, so ``origin/main`` exists.
 
     ``create_worktree`` hard-fails when it cannot set a worktree branch's upstream to
-    ``origin/main`` (AI-CLI-128), so a plain ``git init`` fixture is not a repo the
+    ``origin/main``, so a plain ``git init`` fixture is not a repo the
     launcher will accept.
     """
     remote = path.parent / f"{path.name}-origin.git"
@@ -355,7 +355,7 @@ def test_given_git_stderr_with_preceding_cause_lines_when_formatted_then_preserv
 def test_given_failing_reference_transaction_hook_when_pull_fails_at_launch_then_launch_log_names_cause(
     tmp_path, monkeypatch, capsys
 ):
-    """Real-git regression for AI-CLI-qgttc: hook stderr before git's fatal line reaches warning and launch log."""
+    """Real-git regression: hook stderr before git's fatal line reaches warning and launch log."""
     remote = tmp_path / "remote.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
     seed = tmp_path / "seed"
@@ -486,7 +486,7 @@ def test_given_local_launch_on_named_host_when_named_then_session_has_no_remote_
     assert (repo / ".worktrees" / "app-tst-1").is_dir()
 
 
-# --- worktree isolation is announced, not silent (AI-CLI-195 AC-7) --------------
+# --- worktree isolation is announced, not silent --------------
 
 
 def _launch_in(monkeypatch, tmp_path, *, engine="c", no_worktree=False, expected_exception=SystemExit):

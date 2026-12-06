@@ -7,7 +7,7 @@ package source and fail on any way of reaching the terminal that bypasses
 ``input()``, a ``logging.StreamHandler``, or a child process left to inherit the
 terminal. The allowlists below are the only exceptions, each with its reason.
 
-Styling has the same shape (AI-CLI-yxt0): every element is styled by the one
+Styling has the same shape: every element is styled by the one
 renderer in ``ai_cli.output``, so ``click.style``, a Rich import or an ANSI escape
 literal anywhere else is a line that bypasses it. Rich live displays (``Live``,
 ``Progress``, ``Status``) are allowed, but only inside the one owner module that
@@ -423,7 +423,7 @@ def test_given_an_untagged_echo_when_the_session_script_is_scanned_then_it_is_re
     assert _untagged(_script_messages(script)) == ["Session ended."]
 
 
-# The one function allowed to exec (AI-CLI-8h3u): it closes any open line and
+# The one function allowed to exec: it closes any open line and
 # flushes both streams first, because an exec skips atexit and stdio buffers.
 EXEC_HELPER = ("main.py", "_exec_handoff")
 _OS_EXEC = re.compile(r"^(?:os\.)?exec(?:l|le|lp|lpe|v|ve|vp|vpe)$")
@@ -474,7 +474,7 @@ def test_given_an_exec_outside_the_helper_when_scanned_then_it_is_reported(snipp
     assert scan_execs(snippet, "main.py")
 
 
-# Every line names its operation (AI-CLI-rbuf): each producer passes one, as a literal
+# Every line names its operation: each producer passes one, as a literal
 # from the shipped vocabulary, so a line without an operation cannot be added.
 SHIPPED_VOCABULARY = frozenset(
     tomllib.loads((PACKAGE / "data" / "output.toml").read_text(encoding="utf-8"))["output"]["elements"]["operation"][

@@ -1,0 +1,1 @@
+- On Windows, `NATSClient` never starts the ssh tunnel to a remote NATS server; forward the port yourself and set `[messaging] backend = "nats"` to use one. The config template explains `backend` and this.

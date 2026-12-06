@@ -146,6 +146,7 @@ POSIX_AGENT_RUN = """      if [[ -t 0 && -r /dev/tty ]]; then
       # Record the agent's own pid and start time on the session's registry row, so the
       # session can be proved from the process table (`ai exit-session` from inside it).
       (ai internal record-agent-identity "$tmux_session" "$active_agent_pid" "${AI_CLI_RUN_GENERATION:-}" >/dev/null 2>&1 || true) &
+      _ai_identity_job=$!
     # END RUN STATE
     # BEGIN SHELL RETURN agent-wait
       # A trapped SIGINT interrupts wait even if the TUI kept running. Collect
@@ -181,6 +182,93 @@ WINDOWS_CHILD_INT = """    # BEGIN SHELL RETURN windows-interrupt
       return
     # END SHELL RETURN
 """
+
+
+SESSION_SCOPE_SLICE_PREFIX = "ai_cli"
+_UNIT_NAME_MAX = 255
+_SLICE_STOP_POLLS = 50
+_SLICE_STOP_POLL_SECONDS = 0.2
+_SCOPE_MARKER_WRITE = 'printf \'\' 2>/dev/null >"$0"; exec "$@"'
+
+
+def session_scope_slice(session: str) -> str | None:
+    """The per-session systemd slice for tmux session ``session``, or None when it has no valid name.
+
+    The name is escaped as ``systemd-escape`` escapes a string, except that ``/`` becomes
+    ``\\x2f`` rather than ``-``: an unescaped dash in a slice name means nesting, so every
+    session's slice sits directly under ``ai_cli.slice``.
+    """
+    escaped = "".join(
+        char
+        if char.isascii() and (char.isalnum() or char in ":_.") and not (index == 0 and char == ".")
+        else "".join(f"\\x{byte:02x}" for byte in char.encode("utf-8"))
+        for index, char in enumerate(session)
+    )
+    name = f"{SESSION_SCOPE_SLICE_PREFIX}-{escaped}.slice"
+    return name if session and len(name) <= _UNIT_NAME_MAX else None
+
+
+def session_scope_blocks(slice_name: str | None) -> tuple[str, str, str, str]:
+    """The lines that run the agent in its own scope under ``slice_name`` and stop that slice.
+
+    Returns the run_agent argument save, wrapper and fallback, and the supervisor cleanup
+    that stops the slice once no process is left in it, each bracketed so a program
+    rendered without them still certifies. All four are empty when ``slice_name`` is None.
+    """
+    if slice_name is None:
+        return "", "", "", ""
+    unit = shlex.quote(slice_name)
+    prefix = shlex.join(
+        ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={slice_name}", "--", "sh", "-c"]
+    )
+    save = '    # BEGIN SESSION SCOPE argv\n      _ai_scope_argv=("$@")\n    # END SESSION SCOPE\n'
+    wrap = (
+        "    # BEGIN SESSION SCOPE wrap\n"
+        '      _ai_scope_marker=""\n'
+        '      if ! ${_ai_scope_off:-false} && [[ -S "${XDG_RUNTIME_DIR:-}/systemd/private" && -w "$_ai_state_dir/sessions" ]] && command -v systemd-run >/dev/null 2>&1; then\n'
+        '        _ai_scope_marker="$_ai_state_dir/sessions/$tmux_session.scope-started"\n'
+        '        rm -f "$_ai_scope_marker"\n'
+        f'        set -- {prefix} {shlex.quote(_SCOPE_MARKER_WRITE)} "$_ai_scope_marker" "$@"\n'
+        "      fi\n"
+        "    # END SESSION SCOPE\n"
+    )
+    fallback = (
+        "    # BEGIN SESSION SCOPE fallback\n"
+        '      if [[ -n "$_ai_scope_marker" ]]; then\n'
+        '        if [[ -e "$_ai_scope_marker" ]]; then\n'
+        '          rm -f "$_ai_scope_marker"\n'
+        "        elif (( agent_exit_code != 0 )); then\n"
+        "          _ai_scope_off=true\n"
+        '          wait "$_ai_identity_job" 2>/dev/null\n'
+        '          active_agent_pid=""\n'
+        '          _ai_emit warning start "systemd-run could not start the session scope (status $agent_exit_code); starting the agent without one"\n'
+        '          run_agent "${_ai_scope_argv[@]}"\n'
+        "          return 0\n"
+        "        fi\n"
+        "      fi\n"
+        "    # END SESSION SCOPE\n"
+    )
+    shown = "systemctl --user show -p TasksCurrent --value -- {} 2>/dev/null"
+    stop_unit = "systemctl --user stop -- {} 2>/dev/null"
+    arg = '"$1"'
+    poll = (
+        f'i=0; while [ "$i" -lt {_SLICE_STOP_POLLS} ]; do sleep {_SLICE_STOP_POLL_SECONDS}; '
+        f't=$({shown.format(arg)}); case "$t" in 0) {stop_unit.format(arg)}; exit 0;; ""|*[!0-9]*) exit 0;; esac; '
+        "i=$((i + 1)); done"
+    )
+    stop = (
+        "    # BEGIN SESSION SCOPE slice-stop\n"
+        '        if [[ -S "${XDG_RUNTIME_DIR:-}/systemd/private" ]] && command -v systemctl >/dev/null 2>&1; then\n'
+        f"          _ai_scope_tasks=$({shown.format(unit)})\n"
+        '          if [[ "$_ai_scope_tasks" == 0 ]]; then\n'
+        f"            {stop_unit.format(unit)} || true\n"
+        '          elif [[ "$_ai_scope_tasks" =~ ^[0-9]+$ ]] && command -v systemd-run >/dev/null 2>&1; then\n'
+        f"            systemd-run --user --quiet --collect -- sh -c {shlex.quote(poll)} sh {unit} </dev/null >/dev/null 2>&1 || true\n"
+        "          fi\n"
+        "        fi\n"
+        "    # END SESSION SCOPE\n"
+    )
+    return save, wrap, fallback, stop
 
 
 def _native_windows_launcher() -> bool:
@@ -583,6 +671,11 @@ def get_engine_script(
         _supervisor_foreground=0"""
     _child_run = _windows_child_run if windows else _posix_child_run
     _agent_run = WINDOWS_AGENT_RUN if windows else POSIX_AGENT_RUN
+    _scope_save, _scope_wrap, _scope_fallback, _scope_stop = session_scope_blocks(
+        session_scope_slice(session)
+        if sys.platform.startswith("linux") and _config.per_session_scope_enabled(config_file_text())
+        else None
+    )
     _child_int_windows = WINDOWS_CHILD_INT if windows else ""
     _windows_prelude = ""
     _signal_model_windows = ""
@@ -867,7 +960,7 @@ def get_engine_script(
           "$_ai_state_dir/session-agent-exits-$tmux_session" "$_ai_reload_reason_file"
         ai internal release-color-slot "$ai_name" 2>/dev/null
         ai internal cleanup-session-files "$ai_name" 2>/dev/null
-    # BEGIN RUN STATE return-client
+{_scope_stop}    # BEGIN RUN STATE return-client
         # A client `ai c` switched in from another tmux session goes back there before this
         # session ends, rather than leaving tmux with it (tmux_ownership.return_switched_client).
         if $_supervisor_tmux_ownership_established; then
@@ -906,6 +999,15 @@ def get_engine_script(
         # it; a shell with nothing left says 127. The exec shim parks rather than
         # stopping itself, because a stop in the job table made zsh report that stop
         # here, and then a wrong code from this second `wait`, in place of the exit.
+    # BEGIN RUN STATE child-wait-signals
+        # INT and WINCH are ignored for the length of the wait, not merely recorded. A
+        # trapped signal that lands while bash is reaping the child can lose the child's
+        # status outright: bash 5.2 then returned 128+n from the first `wait` and 255
+        # from the second, for a child it had already reaped, so a terminal Ctrl+C's 130
+        # read as a crash and the agent was started again. The counts only matter while a
+        # child is being promoted, and that loop runs with the traps in place.
+        trap '' INT WINCH
+    # END RUN STATE
         _child_wait_status=0
         while :; do
           wait "$_child_pid"
@@ -917,6 +1019,10 @@ def get_engine_script(
             break
           fi
         done
+    # BEGIN RUN STATE child-wait-signals-restore
+        trap '_supervisor_record_int' INT
+        trap '_supervisor_record_winch' WINCH
+    # END RUN STATE
         return "$_child_wait_status"
       }}
     # BEGIN RUN STATE promotion-step-wait
@@ -931,19 +1037,22 @@ def get_engine_script(
         # A SIGINT during `wait` always runs the trap, in every shell. The step reads
         # the terminal from fd 9, the copy kept for the exec wrapper, because zsh gives
         # a background command /dev/null on fd 0. A trap ends `wait` early, so this
-        # waits again while the step lives and then collects a status still owed, the
-        # same pattern as _supervisor_wait_for_child.
+        # waits again while the step lives.
+        #
+        # It never waits on a step that is already gone. bash 5.2 can lose the status
+        # of a child that exits just as a trapped signal (a Ctrl+C, a pane resize)
+        # interrupts `wait`, and still count that child as running. A second `wait` on
+        # it then blocks for as long as any other child lives, and the session child
+        # and the heartbeat ticker live until this loop ends: the press was counted and
+        # never read, and the pane hung. So a step that ended inside an interrupted
+        # `wait` keeps that wait's 128+n status, a failed attempt, which the loop
+        # retries; promoting the same group again is harmless.
         "$@" <&9 &
         _promotion_step_pid=$!
         while :; do
           wait "$_promotion_step_pid"
           _promotion_step_status=$?
-          if ! kill -0 "$_promotion_step_pid" 2>/dev/null; then
-            wait "$_promotion_step_pid" 2>/dev/null
-            _promotion_step_reaped_status=$?
-            (( _promotion_step_reaped_status != 127 )) && _promotion_step_status=$_promotion_step_reaped_status
-            break
-          fi
+          kill -0 "$_promotion_step_pid" 2>/dev/null || break
         done
         return "$_promotion_step_status"
       }}
@@ -1351,7 +1460,7 @@ def get_engine_script(
     }}
     run_agent() {{
       agent_attempted=true
-      if ! $agent_direnv_initialized; then
+{_scope_save}      if ! $agent_direnv_initialized; then
         agent_direnv_initialized=true
         # `direnv export bash` is the same shell integration mechanism used by
         # direnv's hook.  Evaluating it here gives every restarted agent the
@@ -1423,7 +1532,7 @@ def get_engine_script(
       # forked without it, and it is exported again once the agent has exited (below).
       unset {LAUNCH_LOG_ENV}
     # END LAUNCH LOG
-      # Non-interactive shells redirect a background job's stdin from /dev/null.
+{_scope_wrap}      # Non-interactive shells redirect a background job's stdin from /dev/null.
       # Bash honors <&0, but zsh performs that redirect after the fd duplication;
       # reopening the controlling terminal works for both while preserving the
       # background PID used for signal forwarding. Prefer the resolved device:
@@ -1435,7 +1544,7 @@ def get_engine_script(
       # on a loaded host, so start the clock just before the agent forks.
       start_ts=$(date +%s)
     # END RUN STATE
-{_agent_run}      active_agent_pid=""
+{_agent_run}{_scope_fallback}      active_agent_pid=""
     # BEGIN LAUNCH LOG agent-exit
       # The agent is gone: this body's own `ai internal` calls after it (the version check,
       # the template refresh) record into the launch log again.

@@ -1,4 +1,4 @@
-"""Through the real `ai` entry point, every line goes through the one renderer (AI-CLI-yxt0).
+"""Through the real `ai` entry point, every line goes through the one renderer.
 
 The founding observation: `[transport]` and `[dolt_server]` lines printed plain while
 `[launch]` lines were coloured, because the old interface styled only what a caller
@@ -431,6 +431,7 @@ def test_given_version_and_statusline_paths_when_run_through_cli_then_rich_is_no
     home = tmp_path / "home"
     env = {key: value for key, value in os.environ.items() if key in {"PATH", "LANG", "LC_ALL", "SYSTEMROOT"}}
     env.update(
+        AI_HOST="test-host",
         HOME=str(home),
         USERPROFILE=str(home),
         XDG_STATE_HOME=str(home / "state"),

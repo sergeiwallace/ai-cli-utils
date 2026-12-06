@@ -42,6 +42,7 @@ from pathlib import Path
 
 from . import config as _config
 from . import tmux_binary
+from .atomic_file import replace_file
 
 try:
     import fcntl as _fcntl
@@ -332,6 +333,31 @@ def read_registration(home: Path) -> dict | None:
     return _read_json_object(registration_path(home), "chief registration")
 
 
+def verified_chief_environment(session_title: str) -> dict[str, str]:
+    """The chief's role and home for a relaunch of ``session_title``, empty unless it is the registered chief.
+
+    A recorded launch recipe replays without the ``ai cos`` environment, so a relaunched
+    chief would otherwise lose its role. The role is handed back only when this machine's
+    validated chief home registers a chief whose agent name or tmux target is this very
+    session; any other session, an unreadable registration or an unresolvable home gets
+    nothing.
+    """
+    try:
+        home = resolve_chief_home(None, None)
+        validate_chief_home(home)
+        registration = read_registration(home)
+    except ChiefOfStaffError:
+        return {}
+    record = registration or {}
+    agent = str(record.get("native_agent_name") or "")
+    if not agent:
+        return {}
+    target = str(record.get("tmux_target") or "")
+    if session_title not in {name for name in (agent, target, f"c-{agent}", f"c-r-{agent}") if name}:
+        return {}
+    return {FM_HOME_ENV: str(home), ROLE_ENV: ROLE}
+
+
 def tmux_has_session(target: str) -> bool:
     """Whether a tmux session named exactly ``target`` exists (False without tmux)."""
     if not target or tmux_binary.which() is None:
@@ -366,7 +392,7 @@ def _write_private_json(path: Path, data: dict) -> None:
         fh.write("\n")
         fh.flush()
         os.fsync(fh.fileno())
-    tmp.replace(path)
+    replace_file(tmp, path)
 
 
 def write_registration(

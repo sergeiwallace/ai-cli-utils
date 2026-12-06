@@ -15,7 +15,6 @@ import logging
 import os
 import re
 import shlex
-import socket
 import subprocess
 import sys
 import tempfile
@@ -32,6 +31,7 @@ from . import config as _config
 from . import iterm2 as _iterm2
 from . import session as _session
 from . import tmux_binary
+from .atomic_file import replace_file
 from .config import get_remote_machine, get_xdg_state_home
 
 LOGGER = logging.getLogger(__name__)
@@ -83,7 +83,7 @@ def _now() -> str:
 
 
 def _empty_registry() -> dict:
-    return {"schema": SCHEMA_VERSION, "machine": socket.gethostname(), "sessions": []}
+    return {"schema": SCHEMA_VERSION, "machine": _config.detect_machine_profile()["host_id"], "sessions": []}
 
 
 def load_registry() -> dict:
@@ -156,7 +156,7 @@ def _locked(timeout: float | None = None) -> Iterator[Path]:
 
 def _write(path: Path, doc: dict) -> None:
     """Replace the registry atomically; mkstemp creates the temp file owner-only (0600)."""
-    doc["machine"] = socket.gethostname()
+    doc["machine"] = _config.detect_machine_profile()["host_id"]
     fd, temp_name = tempfile.mkstemp(prefix=".iterm2-sessions-", suffix=".tmp", dir=path.parent)
     temp_path = Path(temp_name)
     try:
@@ -165,7 +165,7 @@ def _write(path: Path, doc: dict) -> None:
             fh.write("\n")
             fh.flush()
             os.fsync(fh.fileno())
-        temp_path.replace(path)
+        replace_file(temp_path, path)
         if os.name != "nt":
             directory = os.open(path.parent, os.O_RDONLY)
             try:

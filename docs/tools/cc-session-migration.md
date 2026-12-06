@@ -157,6 +157,56 @@ ai c <n>       # then check the conversation history is present
 Implementation: `src/ai_cli/cc_migrate.py` (library, stdlib-only) and the
 `migrate-transcript` command in `src/ai_cli/main.py`. Tests: `tests/test_cc_migrate.py`.
 
+## Migrating an unmanaged session
+
+Exit the unmanaged Claude Code session, then run from any directory. Pass
+its current conversation name or UUID, the target repository root, and a first
+name to reserve.
+
+```sh
+ai migrate-session session-1 -e claude -r ~/projects/myproject -t ada -n
+ai migrate-session session-1 -e claude -r ~/projects/myproject -t ada -y
+cd ~/projects/myproject
+ai c ada -r
+```
+
+Use `-C/--source PATH` to restrict the search to the original workspace. The
+preview lists the qualified worktree, first name, client records and Beads
+issues the plan will carry. See the equivalent
+[`ai adopt-session` command](cc-session-adoption.md#adopting-a-stopped-claude-code-conversation-from-any-directory)
+for the artifacts carried to the new slot.
+
+For a stopped Codex CLI, desktop, or `codex app-server --remote-control`
+conversation, use `-e cx` and its exact thread ID or unique name.
+
+```sh
+ai migrate-session "example thread" -e cx -r ~/projects/myrepo -t ada -n
+ai migrate-session "example thread" -e cx -r ~/projects/myrepo -t ada -y
+cd ~/projects/myrepo
+ai cx ada -r
+```
+
+Follow the same store and shutdown requirements as for
+[Codex adoption](cc-session-adoption.md#adopting-a-codex-conversation).
+
+For Antigravity, stop the conversation and close its tmux session on the host
+that owns it. Pass the conversation UUID as the selector.
+
+```sh
+ai migrate-session 11111111-2222-4333-8444-555555555555 -e agy -r ~/projects/myproject -t ada -n
+ai migrate-session 11111111-2222-4333-8444-555555555555 -e agy -r ~/projects/myproject -t ada
+ai g ada -r -p myproject
+```
+
+If the UUID matches multiple workspaces, add `-C/--source` with the original
+workspace. Approval binds the UUID to the new worktree and keeps the native
+conversation and its artifacts in the Antigravity store.
+
+If an adapter-backed transfer fails after reserving the name, repeat the same
+command. The local ownership receipt ties the reservation to the selected
+conversation. If the process stopped before writing that receipt, resolve the
+held name through the name registry before retrying.
+
 ## Repeating a session rename
 
 `migrate-transcript` above moves conversations between roots. To retry an entire

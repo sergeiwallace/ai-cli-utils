@@ -9,7 +9,6 @@ import json
 import math
 import os
 import re
-import socket
 import stat
 import sys
 import tempfile
@@ -19,7 +18,9 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import overload
 
+from . import fleet_registry as _fleet_registry
 from . import output as _out
+from .atomic_file import replace_file
 from .output import Tag
 
 _INSPECTION_ONLY = ContextVar("inspection_only", default=False)
@@ -120,8 +121,10 @@ def resolve_base_dir(env_var: str, fallback: Path | str) -> Path | str:
     return fallback
 
 
-#: ``host_id_source`` when nothing identified the machine and its hostname stood in.
-HOST_ID_SOURCE_HOSTNAME = "hostname"
+#: ``host_id`` of a machine nothing identified. Reported, never recorded in config.toml.
+UNKNOWN_HOST_ID = "unknown"
+#: ``host_id_source`` when nothing identified the machine.
+HOST_ID_SOURCE_UNIDENTIFIED = "unidentified"
 #: ``host_id_source`` when the id is the one recorded in config.toml's ``[machine]`` table.
 HOST_ID_SOURCE_CONFIG = "config.toml [machine] host_id"
 #: Set by a read-only load that filled a missing ``host_id`` by detection, naming the tier
@@ -152,43 +155,102 @@ def _read_machine_marker(marker_file: Path) -> str | None:
         return None
 
 
+_REPORTED_HOST_ID_PROBLEMS: set[str] = set()
+
+
+def _report_host_id_problem(message: str) -> None:
+    """Warn about the machine identity once per process; detection runs on every read."""
+    if message not in _REPORTED_HOST_ID_PROBLEMS:
+        _REPORTED_HOST_ID_PROBLEMS.add(message)
+        _out.warning(Tag.CONFIG, "resolve", message)
+
+
+def _fleet_fallback_module(config: dict) -> Path | None:
+    """The committed registry fallback in the ``[project] environment_repo`` checkout; None when unset."""
+    project = config.get("project")
+    repo = project.get("environment_repo") if isinstance(project, dict) else None
+    if not isinstance(repo, str) or not repo.strip():
+        return None
+    return projects_dir_from(config) / repo.strip() / _fleet_registry.FALLBACK_MODULE_RELPATH
+
+
+def _fleet_registry_for(config: dict | None) -> _fleet_registry.FleetRegistry | None:
+    """The fleet registry this machine publishes, artifact first; None when it publishes none."""
+
+    def fallback() -> Path | None:
+        return _fleet_fallback_module(load_config(read_only=True) if config is None else config)
+
+    config_base = resolve_base_dir("XDG_CONFIG_HOME", Path.home() / ".config")
+    registry, problems = _fleet_registry.load_registry(config_base, fallback)
+    for problem in problems:
+        _report_host_id_problem(problem)
+    return registry
+
+
+def fleet_former_host_ids(host_id: str) -> frozenset[str]:
+    """Every former id the fleet registry folds into ``host_id``; empty when no registry is published."""
+    registry = _fleet_registry_for(None)
+    return registry.former_ids(host_id) if registry is not None else frozenset()
+
+
+def _current_host_id(host_id: str, source: str, config: dict | None) -> str:
+    """``host_id`` under its current fleet registry name, reporting a recorded id that is not one."""
+    if host_id == UNKNOWN_HOST_ID:
+        return host_id
+    registry = _fleet_registry_for(config)
+    if registry is None:
+        return host_id
+    current = registry.canonical(host_id)
+    if source == HOST_ID_SOURCE_CONFIG and current != host_id:
+        if current is None:
+            _report_host_id_problem(
+                f"config.toml records host_id {host_id!r}, which the fleet registry {registry.source} does not "
+                f"name. Set [machine] host_id in {config_file_text()} to this machine's registry name."
+            )
+        else:
+            _report_host_id_problem(
+                f"config.toml records host_id {host_id!r}, a former id of {current!r} in the fleet registry "
+                f'{registry.source}; using {current!r}. Set host_id = "{current}" under [machine] in '
+                f"{config_file_text()} to stop this warning."
+            )
+    return current or host_id
+
+
 def detect_machine_profile(config: dict | None = None) -> dict[str, str]:
     """Return this machine's host_id, os_type, and which tier supplied the host_id.
 
     host_id: the ``AI_HOST`` environment variable, then the ``[machine] marker_file`` marker
     (:func:`machine_marker_file`; ``config`` is passed through to it), then the
-    ``[machine] host_id`` the machine's first launch recorded in config.toml, then
-    ``socket.gethostname()``. The recorded tier is what makes every shell on one machine agree:
-    a shell whose login profile does not export ``AI_HOST`` takes the recorded id rather than
-    its hostname.
+    ``[machine] host_id`` the machine's first launch recorded in config.toml. When none answers
+    the host_id is :data:`UNKNOWN_HOST_ID`. A hostname is never an identity: on a cloud host it
+    names a lease, which changes on every replacement, and the value it would stand in for keys
+    the per-machine profile and the chief-of-staff registration, both of which outlive the
+    lease. The recorded tier is what makes every shell on one machine agree: a shell whose login
+    profile does not export ``AI_HOST`` (PowerShell beside Git Bash) takes the recorded id.
     os_type: sys.platform mapped to 'windows' / 'macos' / 'linux'.
 
-    The marker tier is the point.  ``AI_HOST`` is exported by an interactive login profile, so
-    it is absent in precisely the contexts that tend to register a machine for the first time --
-    a git hook, ``ai update``, a cron job, an agent shell -- and the hostname that stood in for
-    it is not an identity on a cloud host.  Measured on one EC2 Linux box with ``AI_HOST``
-    unset: ``host_id`` resolved to ``ip-192-0-2-17``, the lease's DNS name, which changes on
-    every replacement, while the marker beside it named the machine.  That value is not
-    cosmetic -- it keys the per-machine profile persisted in config.toml (written once and never
-    revisited) and the machine_name of a chief-of-staff registration, both of which outlive the
-    lease.
+    The marker tier exists because ``AI_HOST`` is exported by an interactive login profile, so
+    it is absent in precisely the contexts that tend to register a machine for the first time:
+    a git hook, ``ai update``, a cron job, an agent shell.
+
+    Whatever tier answers, an id the fleet registry (:mod:`ai_cli.fleet_registry`) lists as a
+    former id is folded to the machine's current name. A recorded id that is a former id, or
+    that a published registry does not name at all, is reported once per process.
 
     ``host_id_source`` is returned rather than logged here, because this function is also called
     on read-only paths that only want to name the machine in a message.  The caller that
     *persists* the identity is the one that should say which tier answered.
     """
+    cfg = config
     host_id = os.environ.get("AI_HOST", "").strip()
     source = "AI_HOST"
     if not host_id:
-        cfg = load_config(read_only=True) if config is None else config
+        cfg = load_config(read_only=True) if cfg is None else cfg
         marker = machine_marker_file(cfg)
         if marker is not None:
             host_id = _read_machine_marker(marker) or ""
             source = str(marker)
         if not host_id:
-            # The id the machine's first launch recorded. A shell whose login profile does not
-            # export AI_HOST (PowerShell beside Git Bash on one Windows machine) takes it here,
-            # so it never names sessions or registers itself as a second machine.
             machine = cfg.get("machine")
             if not isinstance(machine, dict):
                 machine = {}
@@ -196,9 +258,11 @@ def detect_machine_profile(config: dict | None = None) -> dict[str, str]:
             if isinstance(recorded, str) and recorded.strip():
                 host_id = recorded.strip()
                 source = machine.get(_DETECTED_SOURCE_KEY) or HOST_ID_SOURCE_CONFIG
-    if not host_id:
-        host_id = socket.gethostname()
-        source = HOST_ID_SOURCE_HOSTNAME
+    if host_id:
+        host_id = _current_host_id(host_id, source, cfg)
+    else:
+        host_id = UNKNOWN_HOST_ID
+        source = HOST_ID_SOURCE_UNIDENTIFIED
     os_type = _OS_TYPE_MAP.get(sys.platform, sys.platform)
     return {"host_id": host_id, "os_type": os_type, "host_id_source": source}
 
@@ -208,9 +272,10 @@ def ensure_machine_profile_registered(config_path: Path, config: dict) -> bool:
 
     Returns True if the file was modified (caller should reload config).
     Prints a one-time status message when a new profile is written, naming the tier the
-    host_id came from.  This is the only write of it: the keys are skipped once present, so a
-    host_id guessed here is the machine's identity from then on, and a guess reported as a
-    detection is one nobody ever goes back to check.
+    host_id came from.  This is the only write of it: the keys are skipped once present, so the
+    recorded host_id is the machine's identity from then on.  An unidentified machine is
+    therefore never recorded: the file is left untouched and the reason reported, so the next
+    run that can identify the machine records it.
     """
     machine = config.get("machine", {})
     missing = [k for k in ("host_id", "os_type") if not machine.get(k)]
@@ -218,6 +283,16 @@ def ensure_machine_profile_registered(config_path: Path, config: dict) -> bool:
         return False
 
     profile = detect_machine_profile(config)
+    if "host_id" in missing and profile["host_id"] == UNKNOWN_HOST_ID:
+        marker = machine_marker_file(config)
+        marker_state = f"{marker} is absent or empty" if marker else "no [machine] marker_file is configured"
+        _report_host_id_problem(
+            f"nothing identifies this machine: AI_HOST is unset and {marker_state}. Its host_id is "
+            f"{UNKNOWN_HOST_ID!r} and is not recorded; set AI_HOST, the marker, or [machine] host_id in "
+            f"{config_path}."
+        )
+        return False
+
     text = config_path.read_text(encoding="utf-8")
     lines = text.splitlines(keepends=True)
 
@@ -242,18 +317,6 @@ def ensure_machine_profile_registered(config_path: Path, config: dict) -> bool:
         f"Machine profile registered: {profile['host_id']} ({profile['os_type']}) from {profile['host_id_source']}",
         err=True,
     )
-    if "host_id" in missing and profile["host_id_source"] == HOST_ID_SOURCE_HOSTNAME:
-        marker = machine_marker_file(config)
-        marker_state = f"{marker} is absent or empty" if marker else "no [machine] marker_file is configured"
-        _out.warning(
-            Tag.CONFIG,
-            "register",
-            f"nothing identified this machine, so its {HOST_ID_SOURCE_HOSTNAME} "
-            f"{profile['host_id']!r} was recorded as the durable host_id. AI_HOST is unset and "
-            f"{marker_state}. On a cloud host a hostname names a lease "
-            f"rather than a machine, and this value is not re-detected: set [machine] host_id in "
-            f"{config_path} if it is wrong.",
-        )
     return True
 
 
@@ -346,6 +409,21 @@ def auto_restart_enabled(path: str | Path) -> bool:
     except Exception:  # any read or parse failure keeps restarts on
         return True
     return not (isinstance(section, dict) and section.get("auto_restart") is False)
+
+
+def per_session_scope_enabled(path: str | Path) -> bool:
+    """``[session] per_session_scope`` in the config file at ``path``, read now; never raises.
+
+    On Linux with a reachable systemd user manager, a session's agent runs in its own
+    transient scope under a slice of its own. Missing, true or anything but ``false`` keeps
+    that on; an unreadable or malformed file keeps it on too. Read when the session script
+    is written, so an edit applies at the session's next launch or template refresh.
+    """
+    try:
+        section = tomllib.loads(Path(path).read_text(encoding="utf-8")).get("session", {})
+    except Exception:
+        return True
+    return not (isinstance(section, dict) and section.get("per_session_scope") is False)
 
 
 RESTART_STOP_WINDOW_DEFAULT_SECONDS = 3
@@ -469,7 +547,7 @@ def _write_secure_config(config_path: Path, content: str) -> None:
         Path(temp_name).chmod(0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(content)
-        Path(temp_name).replace(config_path)
+        replace_file(Path(temp_name), config_path)
     except Exception:
         with contextlib.suppress(FileNotFoundError):
             Path(temp_name).unlink()
@@ -541,7 +619,7 @@ def read_restart_config(config: dict) -> dict:
     section = config.get("restart_session", {})
     if not isinstance(section, dict):
         raise ValueError("restart_session must be a table")
-    result = RESTART_SESSION_DEFAULTS | section
+    result = RESTART_SESSION_DEFAULTS | {key: value for key, value in section.items() if key != "health"}
     for key, default in RESTART_SESSION_DEFAULTS.items():
         value = result[key]
         if isinstance(default, bool):
@@ -561,6 +639,76 @@ def read_restart_config(config: dict) -> dict:
                 valid = valid and value > 0
         if not valid:
             raise ValueError(f"invalid restart_session.{key}")
+    return result
+
+
+HEALTH_DEFAULTS = {
+    "mode": "observe",
+    "never_sessions": [],
+    "sample_window_seconds": 60,
+    "assert_samples": 3,
+    "clear_ratio": 0.8,
+    "age_hours": 48,
+    "idle_cpu_window_seconds": 1800,
+    "idle_baseline_samples": 6,
+    "idle_margin_pct": 5.0,
+    "rss_gib": 3.0,
+    "swap_gib": 0.5,
+    "connect_latency_ms": 2000,
+    "pressure_skip_avg10": 10.0,
+    "canary_sessions": [],
+    "health_cooldown_seconds": 21600,
+    "no_benefit_window_seconds": 7200,
+    "max_concurrent": 1,
+    "min_gap_seconds": 900,
+    "max_per_hour": 2,
+    "ledger_retention_days": 14,
+}
+
+_HEALTH_NAME_LISTS = ("never_sessions", "canary_sessions")
+_HEALTH_POSITIVE_INTS = (
+    "assert_samples",
+    "sample_window_seconds",
+    "idle_baseline_samples",
+    "max_concurrent",
+    "max_per_hour",
+    "ledger_retention_days",
+)
+
+
+def read_health_config(config: dict) -> dict:
+    """Validate a fresh ``[restart_session.health]`` table; any invalid value raises.
+
+    ``mode`` is ``off``, ``observe`` (sample and log, never act) or ``act`` (recycle a session
+    that passes every gate through the guarded restart path). ``canary_sessions`` is an optional
+    allowlist for ``act``: empty means every eligible session. ``read_restart_config`` ignores
+    this table; it has its own validator here.
+    """
+    section = config.get("restart_session", {})
+    if not isinstance(section, dict):
+        raise ValueError("restart_session must be a table")
+    health = section.get("health", {})
+    if not isinstance(health, dict):
+        raise ValueError("restart_session.health must be a table")
+    result = HEALTH_DEFAULTS | health
+    for key in HEALTH_DEFAULTS:
+        value = result[key]
+        if key == "mode":
+            valid = value in ("off", "observe", "act")
+        elif key in _HEALTH_NAME_LISTS:
+            valid = isinstance(value, list) and all(
+                isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in value
+            )
+        else:
+            valid = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+            if key in _HEALTH_POSITIVE_INTS:
+                valid = valid and isinstance(value, int) and value > 0
+            elif key == "clear_ratio":
+                valid = valid and 0 < value <= 1
+            else:
+                valid = valid and value >= 0
+        if not valid:
+            raise ValueError(f"invalid restart_session.health.{key}")
     return result
 
 
@@ -652,7 +800,7 @@ RELAUNCH_DEFAULTS = {
 }
 
 
-MESSAGING_DEFAULTS: dict = {"tunnel_hosts": []}
+MESSAGING_DEFAULTS: dict = {"backend": "auto", "tunnel_hosts": []}
 
 
 def read_messaging_config(config: dict) -> dict:
@@ -664,6 +812,24 @@ def read_messaging_config(config: dict) -> dict:
     hosts = result["tunnel_hosts"]
     if not isinstance(hosts, list) or not all(isinstance(host, str) and host.strip() for host in hosts):
         raise ValueError("invalid messaging.tunnel_hosts")
+    return result
+
+
+LOCAL_BUS_DEFAULTS: dict = {"retention_days": 7, "max_events": 100000, "poll_seconds": 2.0}
+
+
+def read_local_bus_config(config: dict) -> dict:
+    """Validate ``[messaging.local]``, the SQLite event bus settings, filling in the defaults."""
+    section = config.get("messaging", {}).get("local", {})
+    if not isinstance(section, dict):
+        raise ValueError("messaging.local must be a table")
+    result = LOCAL_BUS_DEFAULTS | section
+    for key in ("retention_days", "poll_seconds"):
+        value = result[key]
+        if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"invalid messaging.local.{key}: use a positive number")
+    if isinstance(result["max_events"], bool) or not isinstance(result["max_events"], int) or result["max_events"] < 1:
+        raise ValueError("invalid messaging.local.max_events: use a positive whole number")
     return result
 
 
@@ -936,6 +1102,13 @@ allow_elevated = false
 ## Enable system notifications on task completion
 notify_on_exit = true
 
+[notifications]
+os_fallback = true
+url_schemes = ["https", "http", "file", "vscode"]
+
+[notifications.windows]
+app_id = ""
+
 [quota]
 ## State file the statusline writes from Claude Code's rate_limits payload; `ai quota publish`
 ## reads it on every call. A window counts as current while its newest reading is at most
@@ -964,6 +1137,9 @@ published_branch_sync = "report"
 # venv = "private"
 ## Seconds that first `uv sync` may take before the launch stops and says so.
 # venv_sync_timeout_seconds = 900
+
+[copier]
+pr_push_timeout_seconds = 900
 
 [direnv]
 ## Preflight direnv on session launch: when a .envrc applies but direnv is not
@@ -1246,22 +1422,28 @@ stale_after_seconds = 600
 # flag_aliases = ["mychief"]
 
 [messaging]
-# NATS server URLs for fleet messaging (heartbeats, events)
+## auto: the local SQLite bus on Windows, NATS at nats_servers elsewhere; "nats" or "local"
+## picks one. Read on every call. A Windows machine with a NATS server sets "nats".
+backend = "auto"
 nats_servers = ["nats://localhost:4222"]
-## Machine ids (see [machine] host_id) that open an SSH tunnel to the configured remote
-## machine when the local NATS port is unreachable. Read on every connect. Empty (the
-## default) opens no tunnel on any machine.
+## Machine ids (see [machine] host_id) that open an SSH tunnel to the remote machine when the
+## local NATS port is unreachable; read on every connect, empty opens none. Never on Windows:
+## forward the port yourself (ssh -NL 4222:localhost:4222) and set backend = "nats".
 # tunnel_hosts = ["my-workstation"]
-## Local port of the NATS SSH tunnel, started on demand when this is set. Unset (the
-## default) starts no tunnel.
+## Local port of the NATS SSH tunnel, started on demand when set; unset starts none.
 # tunnel_port = 4223
 
+[messaging.local]
+retention_days = 7
+max_events = 100000
+poll_seconds = 2.0
+
 [machine]
-## Identifier for this machine.
-## Auto-detected from the AI_HOST env var, then the marker_file below, then the hostname;
-## set manually to override. Worth setting by hand on a cloud host, where the hostname names
-## a lease rather than a machine and this key is written once and never re-detected.
-## Example values: "laptop", "build-server", "work-laptop"
+## Identifier for this machine, written once and never re-detected: from AI_HOST, then the
+## marker_file below; set manually to override. Never the hostname: an unidentified machine
+## is "unknown" and nothing is written. A fleet registry, if published, folds a former id to
+## the current name (README "Machine identity").
+## Example values: "laptop", "build-server"
 # host_id = ""
 ## A file your provisioning writes holding this machine's host id, read when AI_HOST is
 ## unset (a git hook, a cron job or an agent shell often has no login profile). Unset: no
@@ -1394,6 +1576,10 @@ def load_config(*, read_only: bool = False):
                 cfg = tomllib.load(f)
         except Exception:
             pass
+    machine = cfg.get("machine")
+    if isinstance(machine, dict) and isinstance(machine.get("host_id"), str) and machine["host_id"].strip():
+        source = machine.get(_DETECTED_SOURCE_KEY) or HOST_ID_SOURCE_CONFIG
+        machine["host_id"] = _current_host_id(machine["host_id"].strip(), source, cfg)
 
     cfg["sidecar"] = get_sidecar_config(cfg)
     causes = cfg.get("session_relaunch", {}).get("causes", ["host_reboot", "terminal_quit_or_crash"])
@@ -2015,6 +2201,20 @@ def get_worktree_venv_sync_timeout() -> float:
         return DEFAULT_WORKTREE_VENV_SYNC_TIMEOUT
     if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
         return DEFAULT_WORKTREE_VENV_SYNC_TIMEOUT
+    return float(value)
+
+
+DEFAULT_COPIER_PR_PUSH_TIMEOUT = 900.0
+
+
+def get_copier_pr_push_timeout() -> float:
+    """``[copier] pr_push_timeout_seconds``, read at call time; positive, else the default."""
+    try:
+        value = load_config().get("copier", {}).get("pr_push_timeout_seconds")
+    except Exception:
+        return DEFAULT_COPIER_PR_PUSH_TIMEOUT
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
+        return DEFAULT_COPIER_PR_PUSH_TIMEOUT
     return float(value)
 
 

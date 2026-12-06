@@ -84,6 +84,7 @@ No requirement in the ask is narrowed by this plan.
   - [D-14: A uv.lock diff walked to its importers, and pyproject.toml planned per table](#d-14)
   - [D-15: Code only session-end hooks reach](#d-15)
   - [D-16: Lock packages nothing imports, declared with the tests that run them](#d-16)
+  - [D-17: A declared root-conftest guard, bounded to its own tests](#d-17)
 - [Open Questions](#open-questions)
 - [Task Breakdown](#task-breakdown)
 - [Verification](#verification)
@@ -228,6 +229,7 @@ unmapped paths are covered by the fixture rule in D-2; the rest are seeded as de
 | D-14 uv.lock and pyproject.toml | (a) each changed package walked to its importers; pyproject.toml per table | | | Most lock and pyproject changes move one package or one table |
 | D-15 session-end hook reach | (a) reach by session-end hooks alone selects the tests naming the code | | | Session-end hooks run after every test; the pull request's own run exercises them |
 | D-16 declared lock packages | (a) a `[[lock_packages]]` row maps a tool package to the tests that run it | | | A command-line tool is run, not imported |
+| D-17 declared conftest guards | (a) a `[[conftest_guards]]` row bounds named conftest units to the tests that drive them | | | A suite-wide guard fixture could never be edited |
 
 <a id="d-1"></a>
 
@@ -1249,6 +1251,15 @@ drive it through pytest with real plans, so a change that mis-selects or stops r
 plan fails there. This assumes the plugin keeps that role: a change that made it alter what a
 test does at run time would no longer be covered by its own tests.
 
+The memory guard (2026-12-05). `pytest_memory_guard.py` also leaves the global `pytest-plugins` row
+for a bounded `memory-guard` row. It is loaded by the `addopts` in `pyproject.toml`, so every pytest
+process runs it, and it sets address-space limits, a watchdog and a notice file. The row selects the
+guard's own tests, which cover the limit, watchdog and cleanup paths, plus four test files that start
+real pytest sessions through the root `addopts` (the selection plugin, the shard plugin, the terminal
+group plugin and the planner's run mode). This is a bounded selection, not full-suite coverage: a guard
+change that only misbehaves under a test no selected file exercises is not caught by the pull request.
+The other root pytest plugins stay global.
+
 Predecessors on a candidate. Both derivations are ordinary selection rules, and a candidate's
 verdict is the ordinary plan of its whole diff (D-11), so a path a pull request ahead changes
 selects them on the candidate behind it: its obligations are kept. A global or unknown impact
@@ -1607,6 +1618,78 @@ conftest or a root plugin imports).
 
 (a) keeps the unknown case failing closed and names the remedy. The Con is the same cost a
 `[[map]]` row carries, and the catch-all (D-6) names a missed test as a rule change.
+
+---
+
+<a id="d-17"></a>
+
+#### D-17: A declared root-conftest guard, bounded to its own tests: ✅ Resolved by Opus engineer
+
+**Context.** Under D-12 and D-13 an edit to an autouse fixture in `tests/conftest.py`, or to a
+name one reaches, fails the plan closed as global impact, and D-12 forbids the full suite on a
+pull request or a merge-queue candidate. Together they mean a suite-wide guard fixture can never
+be edited, and a split-off pull request fails the same way. Measured on a pull request that
+moves the desktop-escape toast guard from one notification library to another: the plan failed
+with `tests/conftest.py _refuse_real_plyer_toasts, an autouse fixture, changed (lines
+1974-1988)`. The change renames the fixture, replaces the stand-in class and changes the module
+name it shadows; no test body changes.
+
+##### (a) A declared row bounds named conftest units to the tests that drive them
+
+A `[[conftest_guards]]` row in `config/test-selection.toml` names the conftest `units` it covers
+(function, fixture, class or binding names; a renamed unit lists both names), the `tests` that
+exercise them (in the `[[scanners]]` glob form) and a non-empty `reason`. When the reach of a
+change, through D-12 or D-13, finds a hook or autouse fixture that a row declares, that unit is
+bounded: the change selects the row's tests with the rule `bounded-guard`, alongside whatever its
+other rules select. A changed autouse fixture or hook that a row declares is bounded the same way.
+Every undeclared hook, autouse fixture, import-time statement and unknown-impact construct still
+fails closed, so a binding that a declared guard and an undeclared autouse fixture both read stays
+global. A binding is bounded only when its assignment calls nothing; one that calls something is
+import-time code and stays global.
+
+A row with no units or no tests is a config error and the planner exits 2. When a row is
+consulted, a unit the conftest defines on neither side of the diff, or tests that match no test
+file, fail the plan and name the row. A rename therefore lists both names until it merges, and the
+next edit to the guard drops the old one.
+
+The first row is the desktop-escape toast guard: `_refuse_real_plyer_toasts`,
+`_refuse_real_windows_toasts`, `_RefusingPlyerNotification`, `_RefusingToast`,
+`_RefusingWindowsToaster` and `_DESKTOP_ESCAPE_IMPORT`, with
+`tests/test_desktop_escape_guard.py` and `tests/test_notifications.py`. Those are the only test
+files that name the guard, the shadowed module or the notifier branch it stands in for. The guard
+shadows one module in `sys.modules` so a test cannot raise a real toast; it changes no test body,
+and its own tests drive the refusal. The measured change plans `selected` with this row.
+
+**Pros:**
+
+- A guard fixture can change, on a bounded set named in a reviewed config row.
+- An undeclared autouse fixture or hook still fails closed.
+
+**Cons:**
+
+- The row's tests are declared by hand. A guard that changes behaviour some other test relies on
+  would not select that test.
+- A stale old name in a row blocks the next edit to that guard until it is dropped.
+
+##### (b) Keep every autouse edit global
+
+**Cons:**
+
+- A suite-wide guard can never change, since a split-off pull request fails the same way.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus engineer (2026-12-05): (a) a `[[conftest_guards]]` row bounds the hooks and autouse fixtures it names to the tests it declares; every undeclared one still fails closed
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=engineer -->
+<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-17; decision-topic=declared-conftest-guards; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a change whose hook or autouse reach in the root conftest runs only through units a conftest_guards row declares selects that row's tests and every undeclared hook autouse fixture or import-time statement still fails closed; applicability=scope:ci; outcome-id=declared-conftest-guard-rows; relation=amends; related-decision-id=AI-CLI-bzehj/D-13; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) keeps D-12's contract: nothing on a pull request runs the full suite, and an undeclared
+global unit still refuses. The first Con is bounded by the guard's job: it refuses an escape,
+and a test that relies on that refusal requests the opt-out fixture or names the stand-in, so it
+is among the row's tests; the catch-all (D-6) names a real miss as a row change. The second Con
+names its own remedy in the failure message. The entry-point tests in
+`tests/test_select_tests_conftest_guards.py` cover the bounded edit, both fail-closed cases and
+both config refusals.
 
 ---
 

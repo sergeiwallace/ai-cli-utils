@@ -1,10 +1,18 @@
-_commit: v1.18.0-273-g61948b8
+_commit: v1.18.0-298-g0f8e7a5
 _src_path: git@github.com:sergeiwallace/project-template.git
+ci_mergify_queue_skip: false
+ci_runs_on: ubuntu-latest
+ci_triggers: pr_and_schedule
 dev_branch: main
 github_org_features: false
 include_ci: true
 include_python_tests: true
 include_session_config: true
+mergify_batch_max: 3
+mergify_check_name: test
+mergify_checks_timeout: 60 minutes
+mergify_enabled: true
+mergify_max_parallel_checks: 2
 owns_ci_workflow: true
 owns_installer_hooks: false
 project_description: Unified AI session manager for Claude Code and Antigravity (agy)

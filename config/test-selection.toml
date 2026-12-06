@@ -61,6 +61,18 @@ tests = ["tests/test_pytest_select_plan.py"]
 reason = "loaded only by -p pytest_select_plan, it chooses which test files are collected and changes no test body; its own tests drive it through pytest with real plans (D-12)"
 
 [[full_triggers]]
+name = "memory-guard"
+paths = ["pytest_memory_guard.py"]
+tests = [
+    "tests/test_pytest_memory_guard.py",
+    "tests/test_pytest_select_plan.py",
+    "tests/test_pytest_ci_shard.py",
+    "tests/test_pytest_terminal_group.py",
+    "tests/test_select_tests_run.py",
+]
+reason = "loaded by pyproject addopts, it sets address-space limits and a watchdog for every pytest process but changes no test body; a bounded selection checks it: its own tests cover the limit, watchdog and notice-file cleanup paths, and the other selected files start real pytest sessions through the root addopts, so each lane's selected run loads the guard (D-12)"
+
+[[full_triggers]]
 name = "pytest-plugins"
 paths = ["pytest_*.py"]
 reason = "a root pytest plugin runs for every test"
@@ -86,6 +98,82 @@ name = "selector"
 paths = ["scripts/select_tests.py", "config/test-selection.toml", "config/test-durations-*.json"]
 tests = ["tests/test_select_tests*.py", "tests/test_ci_selection*.py", "tests/test_pytest_select_plan.py"]
 reason = "the planner's own tests, the CI selection contract and the whole-tree plan in the inventory test check a selector or config change"
+
+[[conftest_guards]]
+name = "desktop-escape-toast-guard"
+units = [
+    "_refuse_real_windows_toasts",
+    "_RefusingToast",
+    "_RefusingWindowsToaster",
+    "_RefusingInteractableWindowsToaster",
+    "_DESKTOP_ESCAPE_IMPORT",
+]
+tests = ["tests/test_desktop_escape_guard.py", "tests/test_notifications.py"]
+reason = "the root conftest's desktop-escape toast guard shadows one module in sys.modules so a test cannot raise a real toast; it changes no test body, and its own tests drive the refusal and the notifier branch it stands in for (D-17)"
+
+[[conftest_guards]]
+name = "real-process-spawn-guard"
+units = ["_reject_real_agent_processes", "_fail_on_desktop_escape"]
+tests = [
+    "tests/test_desktop_escape_guard.py",
+    "tests/test_spawn_guard_shell_payload.py",
+    "tests/test_tmux_launch_report.py",
+    "tests/test_tmux_loader_repair.py",
+]
+reason = "the root conftest refuses a spawn of a protected or desktop-reaching binary and fails the test that tried one; it changes no test body that does not spawn, and these tests drive the refusal, its messages and the end-of-test report directly"
+
+[[conftest_guards]]
+name = "canonical-registry-guard"
+units = ["_guard_real_canonical_worktree_registry"]
+tests = ["tests/test_canonical_registry_isolation.py"]
+reason = "the root conftest fails a test whose canonical-worktree registry could resolve to the operator's real one; it changes no test body, and these tests drive the breach check and the redirect it guards"
+
+[[conftest_guards]]
+name = "launch-handoff-environment-isolation"
+units = [
+    "_isolate_launch_reexec_marker",
+    "_isolate_launch_handoff_environment",
+    "_launch_handoff_environment",
+]
+tests = [
+    "tests/test_launch_environment_isolation.py",
+    "tests/test_launch_reexec_isolation.py",
+    "tests/test_launch_reporter.py",
+]
+reason = "the root conftest records each variable a launch rewrites in its own environment before its hand-off, so teardown restores it; a test body sees the environment it saw before, and these tests run each rewriting launch path and then a reader in one serial inner session (D-17)"
+
+[[conftest_guards]]
+name = "tmp-path-never-reused"
+units = ["_tmp_path_never_reused", "_make_numbered_dir_never_reused"]
+tests = [
+    "tests/test_migrate_to_name.py",
+    "tests/test_temproot_isolation.py",
+    "tests/test_tmp_path_isolation.py",
+]
+reason = "the root conftest numbers each tmp_path past every number its process already handed out, so a passed test's deleted dir is never given to a later test sharing its 30-character name prefix; it changes no test body, the isolation tests run real inner sessions that create and reuse tmp_path dirs, and the migrate-to-name tests are the eight same-prefix cases the reuse broke (D-17)"
+
+[[conftest_guards]]
+name = "nats-default-bus"
+units = ["_nats_is_the_default_bus"]
+tests = [
+    "tests/test_event_bus.py",
+    "tests/test_event_bus_callers.py",
+    "tests/test_cli.py",
+    "tests/test_sync.py",
+    "tests/test_telemetry.py",
+    "tests/test_quota.py",
+    "tests/test_quota_publish.py",
+    "tests/test_agy_quota.py",
+    "tests/test_memory.py",
+    "tests/test_transport.py",
+    "tests/test_transport_vpn_cache.py",
+    "tests/test_vpn_watch.py",
+    "tests/test_remote_refusal_visible.py",
+    "tests/test_remote_connection_durability.py",
+    "tests/test_session_exit_remote.py",
+    "tests/test_session_enrol_all.py",
+]
+reason = "the root conftest resolves an unset [messaging] backend to NATS on every OS; it changes no test body, and only a test that opens the event bus sees it: the bus's own tests and the tests of every caller that opens it"
 
 [[import_names]]
 package = "pyyaml"
@@ -139,8 +227,13 @@ package = "copier"
 tests = ["tests/test_copier_update.py", "tests/test_copier_update_parity_whitespace.py", "tests/test_copier_update_unchanged_conflicts.py"]
 reason = "these tests run the copier command that copier-update drives"
 
+[[lock_packages]]
+package = "plyer"
+tests = ["tests/test_notifications.py", "tests/test_desktop_escape_guard.py"]
+reason = "the Windows toast library this package used before windows-toasts; these tests drive the Windows notification branch and the guard that shadows its module"
+
 [[pyproject_tables]]
-tables = ["project.name", "project.version", "project.description", "project.readme", "project.authors", "project.keywords", "project.classifiers", "project.license", "project.requires-python", "tool.ai-cli"]
+tables = ["project.name", "project.version", "project.description", "project.readme", "project.authors", "project.keywords", "project.classifiers", "project.license", "project.license-files", "project.requires-python", "tool.ai-cli"]
 effect = "readers"
 reason = "package metadata only the tests that read pyproject.toml observe"
 
@@ -198,6 +291,11 @@ name = "untested-maintenance-files"
 paths = ["scripts/export_conversations.py", "scripts/generate_iterm2_icons.py", "scripts/session-broker.py", "config/audit_risk_tiers.yaml"]
 reason = "maintenance scripts and a config no test runs or reads directly; only the repository-wide scanners read them"
 
+[[no_test]]
+name = "licence-texts"
+paths = ["LICENSE-Apache-2.0", "NOTICE.upstream"]
+reason = "licence text and upstream notice that no test reads; only the packaging metadata names them"
+
 [[scanners]]
 name = "shell-suites"
 tests = ["tests/test_shell_suites.py"]
@@ -237,6 +335,12 @@ paths = ["src/**", "scripts/**", ".githooks/**", "config/**"]
 reason = "parses every ai invocation in the tracked files under these paths"
 
 [[scanners]]
+name = "state-file-replace"
+tests = ["tests/test_atomic_file.py"]
+paths = ["src/**/*.py"]
+reason = "finds every single-argument replace call in the package and checks it goes through replace_file"
+
+[[scanners]]
 name = "config-template"
 tests = ["tests/test_config_template.py"]
 paths = ["src/ai_cli/*.py"]
@@ -257,6 +361,7 @@ reason = "scans the test modules themselves"
 [[scanners]]
 name = "package-sources"
 tests = [
+    "tests/test_event_bus_boundary.py",
     "tests/test_no_syntax_warnings.py",
     "tests/test_output_enforcement.py",
     "tests/test_tmux_binary.py",

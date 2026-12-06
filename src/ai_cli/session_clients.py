@@ -23,20 +23,25 @@ mapping that cannot be made, is ``unknown``, which holds the name.
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import json
 import os
 import sqlite3
-from collections.abc import Iterable
+import tempfile
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TypeGuard
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 from uuid import UUID
 
+from .atomic_file import replace_file
 from .cc_migrate import RECORD_NAME_KEYS, cc_project_dir
 
 PRESENT, ABSENT, UNKNOWN = "present", "absent", "unknown"
+INDEX_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -85,7 +90,7 @@ def _read_first_json(path: Path) -> dict | None:
 def _write_atomic(path: Path, data: bytes) -> None:
     staged = path.with_name(f".{path.name}.ai-cli-rename")
     staged.write_bytes(data)
-    staged.replace(path)
+    replace_file(staged, path)
 
 
 def _rewrite_lines(path: Path, rewrite) -> bytes | None:
@@ -134,6 +139,20 @@ def rollback(changes: Iterable[Changed]) -> list[str]:
     return failed
 
 
+def _valid_entry(entry: object, width: int) -> TypeGuard[dict]:
+    if not isinstance(entry, dict):
+        return False
+    stamp, offset = entry.get("stamp"), entry.get("offset")
+    return (
+        isinstance(stamp, list)
+        and len(stamp) == 4
+        and all(isinstance(item, int) for item in stamp)
+        and isinstance(offset, int)
+        and 0 <= offset <= stamp[2]
+        and all(isinstance(entry.get(name), list) and len(entry[name]) == width for name in ("state", "final"))
+    )
+
+
 class Adapter:
     client = ""
     can_probe_absence = True
@@ -141,6 +160,98 @@ class Adapter:
     def __init__(self, home: Path | None = None) -> None:
         self.home = home if home is not None else Path.home()
         self._read: dict[Path, tuple[tuple[int, int, int, int], Record]] = {}
+        self._index: dict[str, dict] | None = None
+        self._index_dirty = False
+
+    def index_path(self) -> Path:
+        """Where this client's scan index persists between runs, in the per-user cache directory."""
+        from . import config
+
+        return config.get_xdg_cache_home() / "transcript-index" / f"{self.client}.json"
+
+    def _load_index(self) -> dict[str, dict]:
+        if self._index is None:
+            try:
+                data = json.loads(self.index_path().read_bytes())
+            except (OSError, ValueError):
+                data = None
+            files = data.get("files") if isinstance(data, dict) and data.get("version") == INDEX_VERSION else None
+            self._index = files if isinstance(files, dict) else {}
+        return self._index
+
+    def _save_index(self, listed: Iterable[Path] | None = None) -> None:
+        """Write the scan index atomically when it changed; ``listed`` is a full listing to prune it to.
+
+        The index only saves work, so a write that fails leaves the next run a full scan, not an error.
+        """
+        if listed is not None:
+            self._load_index()
+        if self._index is None:
+            return
+        if listed is not None:
+            keep = {str(path) for path in listed}
+            for key in [key for key in self._index if key not in keep]:
+                del self._index[key]
+                self._index_dirty = True
+        if not self._index_dirty:
+            return
+        target = self.index_path()
+        staged: str | None = None
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            handle, staged = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+            with os.fdopen(handle, "w", encoding="utf-8") as out:
+                json.dump({"version": INDEX_VERSION, "files": self._index}, out)
+            replace_file(staged, target)
+            staged = None
+        except OSError:
+            pass
+        finally:
+            if staged is not None:
+                with contextlib.suppress(OSError):
+                    Path(staged).unlink()
+        self._index_dirty = False
+
+    def _scan(self, path: Path, start: list, step: Callable[[bytes, list], list]) -> tuple[list, str | None]:
+        """Fold ``step`` over the lines of ``path`` from ``start``; return the state and any read problem.
+
+        A transcript is only ever appended to, so the index keeps, per file, its device, inode,
+        size and modification time, the state after the last complete line and that line's end.
+        An unchanged file is not read. A grown file with the same device and inode is read from
+        that offset. Any other change, or a missing or malformed entry, is a scan from the start.
+        The size kept is what this read reached, so lines written during the read are read next time.
+        """
+        try:
+            stat = path.stat()
+        except OSError as exc:
+            return list(start), str(exc)
+        if not os.access(path, os.R_OK):
+            return list(start), f"{path} is not readable"
+        key = str(path)
+        stamp = [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns]
+        index = self._load_index()
+        entry = index.get(key)
+        offset, state = 0, list(start)
+        if _valid_entry(entry, len(start)):
+            if entry["stamp"] == stamp:
+                return list(entry["final"]), None
+            if entry["stamp"][:2] == stamp[:2] and stamp[2] >= entry["stamp"][2]:
+                offset, state = entry["offset"], list(entry["state"])
+        final, seen = state, offset
+        try:
+            with path.open("rb") as handle:
+                handle.seek(offset)
+                for raw in handle:
+                    final = step(raw, final)
+                    seen += len(raw)
+                    if raw.endswith(b"\n"):
+                        offset, state = seen, final
+        except OSError as exc:
+            return final, str(exc)
+        stamp[2] = seen
+        index[key] = {"stamp": stamp, "offset": offset, "state": state, "final": final}
+        self._index_dirty = True
+        return final, None
 
     def _read_once(self, path: Path, read) -> Record:
         """``read()`` of ``path``, kept and handed back until the file changes.
@@ -215,6 +326,34 @@ class Adapter:
         raise NotImplementedError
 
 
+def _claude_step(raw: bytes, state: list) -> list:
+    cwd, title = state
+    if cwd and b"customTitle" not in raw:
+        return state
+    try:
+        entry = json.loads(raw)
+    except ValueError:
+        return state
+    if not isinstance(entry, dict):
+        return state
+    cwd = cwd or entry.get("cwd")
+    if entry.get("type") == "custom-title" or "customTitle" in entry:
+        title = entry.get("customTitle") or title
+    return [cwd, title]
+
+
+def _pi_step(raw: bytes, state: list) -> list:
+    if b"session_info" not in raw:
+        return state
+    try:
+        entry = json.loads(raw)
+    except ValueError:
+        return state
+    if isinstance(entry, dict) and entry.get("type") == "session_info":
+        return [entry.get("name", state[0])]
+    return state
+
+
 class ClaudeCode(Adapter):
     """Claude Code: one project directory per working directory, a transcript per session."""
 
@@ -231,38 +370,42 @@ class ClaudeCode(Adapter):
 
         Only a line read while no working directory is known yet, or one that contains
         ``customTitle``, can change either, so every other line is skipped unparsed. The
-        transcript is read a line at a time: one can be larger than a gigabyte.
+        transcript is read a line at a time, and only past what the index already holds:
+        one can be larger than a gigabyte.
         """
-        title, cwd = None, None
-        try:
-            with path.open("rb") as handle:
-                for raw in handle:
-                    if cwd and b"customTitle" not in raw:
-                        continue
-                    try:
-                        entry = json.loads(raw)
-                    except ValueError:
-                        continue
-                    if not isinstance(entry, dict):
-                        continue
-                    cwd = cwd or entry.get("cwd")
-                    if entry.get("type") == "custom-title" or "customTitle" in entry:
-                        title = entry.get("customTitle") or title
-        except OSError as exc:
-            return Record(self.client, path, cwd, path.stem, title, str(exc))
-        return Record(self.client, path, cwd, path.stem, title)
+        (cwd, title), problem = self._scan(path, [None, None], _claude_step)
+        return Record(self.client, path, cwd, path.stem, title, problem)
 
     def all_records(self) -> list[Record]:
-        return [self._record(path) for path in sorted(self.store_root().glob("*/*.jsonl"))]
+        paths = sorted(self.store_root().glob("*/*.jsonl"))
+        records = [self._record(path) for path in paths]
+        self._save_index(paths)
+        return records
 
     def records_for(self, worktree: Path) -> list[Record]:
         """The transcripts in ``worktree``'s own project directory, never the rest of the store."""
         project = cc_project_dir(worktree, self.home / ".claude")
         if not project.is_dir():
             return []
-        return [self._record(path) for path in sorted(project.glob("*.jsonl"))] or [
-            Record(self.client, project, str(worktree), None, None)
-        ]
+        records = [self._record(path) for path in sorted(project.glob("*.jsonl"))]
+        self._save_index()
+        return records or [Record(self.client, project, str(worktree), None, None)]
+
+    def _probe_records(self, worktree: Path) -> list[Record]:
+        """Presence needs no transcript body: each file in the project directory is opened, never read."""
+        project = cc_project_dir(worktree, self.home / ".claude")
+        if not project.is_dir():
+            return []
+        records: list[Record] = []
+        for path in sorted(project.glob("*.jsonl")):
+            problem = None
+            try:
+                with path.open("rb"):
+                    pass
+            except OSError as exc:
+                problem = str(exc)
+            records.append(Record(self.client, path, None, path.stem, None, problem))
+        return records or [Record(self.client, project, str(worktree), None, None)]
 
     def rename(self, record: Record, old_title: str, new_title: str, new_worktree: Path | None) -> RenameResult:
         result = RenameResult()
@@ -384,28 +527,17 @@ class Pi(Adapter):
         return self._read_once(path, lambda: self._read_record(path, first))
 
     def _read_record(self, path: Path, first: dict) -> Record:
-        """The session under ``first``, named by its last ``session_info`` line, read a line at a time."""
-        title = None
-        try:
-            with path.open("rb") as handle:
-                for raw in handle:
-                    if b"session_info" not in raw:
-                        continue
-                    try:
-                        entry = json.loads(raw)
-                    except ValueError:
-                        continue
-                    if isinstance(entry, dict) and entry.get("type") == "session_info":
-                        title = entry.get("name", title)
-        except OSError as exc:
-            return Record(self.client, path, first.get("cwd"), first.get("id"), None, str(exc))
-        return Record(self.client, path, first.get("cwd"), first.get("id"), title)
+        """The session under ``first``, named by its last ``session_info`` line, read past what the index holds."""
+        (title,), problem = self._scan(path, [None], _pi_step)
+        return Record(self.client, path, first.get("cwd"), first.get("id"), title, problem)
 
     def all_records(self) -> list[Record]:
         records: list[Record] = []
-        for path in sorted(self.store_root().glob("*/*.jsonl")):
+        paths = sorted(self.store_root().glob("*/*.jsonl"))
+        for path in paths:
             header = self._header(path)
             records.append(header if isinstance(header, Record) else self._record(path, header))
+        self._save_index(paths)
         return records
 
     def records_for(self, worktree: Path) -> list[Record]:
@@ -424,6 +556,7 @@ class Pi(Adapter):
                     records.append(header)
             elif header.get("cwd") == target:
                 records.append(self._record(path, header))
+        self._save_index()
         return records
 
     def rename(self, record: Record, old_title: str, new_title: str, new_worktree: Path | None) -> RenameResult:

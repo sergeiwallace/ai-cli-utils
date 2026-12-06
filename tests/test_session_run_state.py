@@ -232,7 +232,7 @@ def test_given_running_row_from_an_earlier_boot_when_marked_exited_by_hand_then_
     registered, monkeypatch
 ):
     # The monotonic clock restarts at each boot, so the dead supervisor's last sequence
-    # is larger than any reading taken after the reboot (AI-CLI-facu).
+    # is larger than any reading taken after the reboot.
     from click.testing import CliRunner
 
     from ai_cli import main

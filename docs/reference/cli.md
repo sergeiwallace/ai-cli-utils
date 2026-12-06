@@ -12,7 +12,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | Command | Summary |
 |---|---|
 | [`ai add-name`](#ai-add-name) | Session names: add a name to the name database without a prompt |
-| [`ai adopt-session`](#ai-adopt-session) | Register a Claude Code or Antigravity session started outside `ai` for managed resume. |
+| [`ai adopt-session`](#ai-adopt-session) | Register a session started outside `ai` for managed resume. |
 | [`ai attach`](#ai-attach) | Attach to a tmux session by name |
 | [`ai audit-sessions`](#ai-audit-sessions) | Survey titled Claude Code sessions fleet-wide and report which `ai c <n>` cannot resume |
 | [`ai backfill-trust`](#ai-backfill-trust) | Register Claude Code workspace trust for every repo under a root (fixes 'workspace has not been trusted' permission drops, GH #72896) |
@@ -52,11 +52,12 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai ls`](#ai-ls) | List tmux sessions (fzf picker when available) |
 | [`ai memory`](#ai-memory) | Memory-file watchers and helpers |
 | [`ai memory watch`](#ai-memory-watch) | Run the memory-file watcher daemon |
-| [`ai migrate-session`](#ai-migrate-session) | Rename a session already registered in an `ai` slot. |
+| [`ai migrate-session`](#ai-migrate-session) | Rename a managed session or adopt an unmanaged session into a named slot. |
 | [`ai migrate-transcript`](#ai-migrate-transcript) | Move a Claude Code session transcript from one project root to another, such as from a repo root to its worktree |
 | [`ai notifications`](#ai-notifications) | Notification delivery and history |
 | [`ai notifications list`](#ai-notifications-list) | List configured notification channels |
 | [`ai notifications log`](#ai-notifications-log) | Show notification history |
+| [`ai notifications send`](#ai-notifications-send) | Send a notification through the configured channels |
 | [`ai p`](#ai-p) | Launch a Pi session |
 | [`ai probe-transcripts`](#ai-probe-transcripts) | Session names: prove each installed client's transcript probe answers present, absent and unknown |
 | [`ai ps`](#ai-ps) | Process hygiene — show/kill stale ai-cli processes. |
@@ -177,9 +178,17 @@ Arguments:
 ai adopt-session [OPTIONS] [NAME]
 ```
 
-Register a Claude Code or Antigravity session started outside `ai` for managed resume.
+Register a session started outside `ai` for managed resume.
 
 Antigravity adoption is explicit and owner-approved. Select `-e agy` with a conversation UUID, an agy PID or a tmux session name, and stop the conversation before applying the plan.
+
+For clients with an unmanaged-session adapter, use `ai adopt-session SELECTOR -e CLIENT -r REPO -m FIRST_NAME -n` from any directory. Remove -n to apply the plan.
+
+For a stopped Claude Code session from any directory, use `ai adopt-session NAME_OR_UUID -e claude -r REPO -m FIRST_NAME -n`. Remove -n to apply, then run `ai c FIRST_NAME -r` in the target repo. Use -s to narrow the search to its original workspace.
+
+For Codex CLI, desktop or app-server sessions, quit Codex and use -e cx with the exact thread ID or a unique name. Resume in the target repo with `ai cx FIRST_NAME -r`.
+
+For a stopped Antigravity conversation, use its UUID as SELECTOR with -e agy, then resume with `ai g FIRST_NAME -r`.
 
 To rename a session already in an `ai` slot, use `ai migrate-session`.
 
@@ -189,8 +198,8 @@ Arguments:
 
 | Short | Long | Value | Description |
 |---|---|---|---|
-| `-s` | `--source` | `DIRECTORY` | Project root the session ran in (default: the repo root) |
-| `-r` | `--repo` | `DIRECTORY` | Repo root that owns .worktrees/ (default: detected from the current directory) |
+| `-s` | `--source` | `DIRECTORY` | Workspace the session ran in (legacy Claude Code default: the repo root) |
+| `-r` | `--repo` | `DIRECTORY` | Repo root that owns .worktrees/ (required with an unmanaged-session adapter) |
 | `-c` | `--on-collision` | `[gate\|retitle]` | Duplicate-title handling: gate (stop for a human) or retitle (apply a human-supplied title)  [default: gate] |
 | `-T` | `--new-title` | `TEXT` | With -c retitle: the confirmed new title  [default: ""] |
 | `-I` | `--new-index` | `INTEGER` | With -c retitle: the confirmed new index |
@@ -200,7 +209,7 @@ Arguments:
 | `-n` | `--dry-run` |  | Show what would happen without writing anything |
 | `-y` | `--yes` |  | Skip the confirmation prompt (never covers a title collision) |
 | `-m` | `--name` | `TEXT` | Adopt into a slot named with this first name, reserved first  [default: ""] |
-| `-e` | `--engine` | `[claude\|agy]` | Session client  [default: claude] |
+| `-e` | `--engine` | `TEXT` | Session client (claude, agy, or an installed adoption adapter)  [default: claude] |
 | `-u` | `--conversation` | `TEXT` | Exact Antigravity conversation UUID |
 | `-P` | `--pid` | `INTEGER RANGE` | Discover the Antigravity conversation from an agy PID  [x>=1] |
 | `-M` | `--tmux-session` | `TEXT` | Discover the Antigravity conversation from a tmux session |
@@ -906,7 +915,13 @@ Run the memory-file watcher daemon
 ai migrate-session [OPTIONS] [OLD] [NEW]
 ```
 
-Rename a session already registered in an `ai` slot.
+Rename a managed session or adopt an unmanaged session into a named slot.
+
+For clients with an unmanaged-session adapter, use `ai migrate-session SELECTOR -e CLIENT -r REPO -t FIRST_NAME -n` from any directory. Remove -n to apply the plan.
+
+For a stopped Claude Code session from any directory, use `ai migrate-session NAME_OR_UUID -e claude -r REPO -t FIRST_NAME -n`. Remove -n to apply, then run `ai c FIRST_NAME -r` in the target repo. Use -C to narrow the search to its original workspace.
+
+For Codex CLI, desktop or app-server sessions, quit Codex and use -e cx with the exact thread ID or a unique name. Resume in the target repo with `ai cx FIRST_NAME -r`.
 
 Afterwards it cleans up the old name in every other repo: a clean, landed `.worktrees/OLD` slot is retired (tips anchored, checkout removed) and an empty `OLD-agents` container removed; anything kept is named with its reason and the command exits 1. On a repo whose OLD slot is such a leftover, it does only that cleanup, even while NEW is live elsewhere.
 
@@ -926,7 +941,9 @@ A run that finishes then looks for references to OLD left behind. It runs the `[
 
 With -t/--to-name [NAME], reserve a first name (NAME, or the shortest free one) and migrate OLD to it; with -a/--all -T/--to-names, list every index-named session of the repo on this host, and with -y migrate each stopped one. -L/--max-length N picks names of at most N letters, within the configured limits; -O/--over-limit selects this host's sessions whose name is longer than max_name_length.
 
-For a session started outside `ai`, use `ai adopt-session`.
+From any directory, migrate a stopped Antigravity conversation with `ai migrate-session UUID -e agy -r REPO -t FIRST_NAME -n`. Remove -n and approve the plan, then resume with `ai g FIRST_NAME -r`.
+
+For legacy Claude Code and Antigravity adoption, see `ai adopt-session`.
 
 Arguments:
 
@@ -948,6 +965,8 @@ Arguments:
 | `-T` | `--to-names` |  | With -a/--all: migrate each one to a picked first name |
 | `-L` | `--max-length` | `INTEGER` | Pick names of at most this many letters |
 | `-O` | `--over-limit` |  | With -a -T: only names longer than max_name_length |
+| `-e` | `--engine` | `TEXT` | Adopt an unmanaged session using this client's adapter |
+| `-C` | `--source` | `DIRECTORY` | Unmanaged session workspace |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai migrate-transcript
@@ -1013,6 +1032,24 @@ Show notification history
 | `-t` | `--to` | `TEXT` | End of date range (inclusive) |
 | `-S` | `--source` | `TEXT` | Filter by source (e.g. quota-watch) |
 | `-F` | `--failed` |  | Show only notifications with at least one failed channel |
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai notifications send
+
+```text
+ai notifications send [OPTIONS]
+```
+
+Send a notification through the configured channels
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-t` | `--title` | `TEXT` | Notification title  [required] |
+| `-b` | `--body` | `TEXT` | Notification body  [required] |
+| `-u` | `--url` | `TEXT` | Link opened on click (Windows) or appended to the body |
+| `-p` | `--priority` | `[urgent\|high\|default\|low]` | Notification priority  [default: default] |
+| `-c` | `--channel` | `[discord\|os]` | Only attempt this channel (repeatable); the OS fallback still fires when every channel fails |
+| `-S` | `--source` | `TEXT` | Source recorded in the notification log (e.g. nightly-job) |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai p

@@ -54,6 +54,17 @@ def _open_no_redirect(request: urllib.request.Request, timeout: int):
     return urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout)
 
 
+DEFAULT_URL_SCHEMES = ("https", "http", "file", "vscode")
+
+
+def _refused_url_error(url: str, allowed: list[str] | tuple[str, ...]) -> str | None:
+    """Name the refused scheme when ``url``'s scheme is not allow-listed; None when it may be sent."""
+    scheme = urlsplit(url).scheme.lower()
+    if scheme in {s.lower() for s in allowed}:
+        return None
+    return f"link not sent: url scheme '{scheme}' is not in [notifications] url_schemes"
+
+
 class Notifier:
     """Unified notification delivery.
 
@@ -86,23 +97,36 @@ class Notifier:
         tags: list[str] | None = None,
         channels: list[str] | None = None,
         source: str = "",
+        url: str | None = None,
     ) -> list[NotificationResult]:
-        """Fire all enabled channels in parallel. Returns per-channel results. Never raises."""
+        """Fire all enabled channels in parallel. Returns per-channel results. Never raises.
+
+        ``url`` is opened on click on Windows and appended as the last body line elsewhere. A URL
+        whose scheme is not in ``[notifications] url_schemes`` is dropped, the notification still
+        goes out, and every result's ``error`` names the refused scheme.
+        """
         _tags = tags or []
         active = self._resolve_channels(channels)
+        refused = _refused_url_error(url, self._cfg.get("url_schemes", DEFAULT_URL_SCHEMES)) if url else None
+        link = None if refused else url
 
         results: list[NotificationResult] = []
 
         if active:
-            primary = self._fire_parallel(title, body, priority, active)
+            primary = self._fire_parallel(title, body, priority, active, link)
             results.extend(primary)
 
         primary_results = [r for r in results if r.channel != "os"]
         all_primaries_failed = not active or all(not r.success for r in primary_results)
         if all_primaries_failed and self._cfg.get("os_fallback", True):
-            results.append(_send_os_notification(title, body))
+            app_id = self._cfg.get("windows", {}).get("app_id", "")
+            results.append(_send_os_notification(title, body, url=link, app_id=app_id))
 
-        self._log(title, body, priority, _tags, results, source)
+        if refused:
+            for r in results:
+                r.error = f"{r.error}; {refused}" if r.error else refused
+
+        self._log(title, body, priority, _tags, results, source, link)
         return results
 
     def _resolve_channels(self, requested: list[str] | None) -> list[str]:
@@ -119,7 +143,9 @@ class Notifier:
             return [c for c in requested if c in available]
         return available
 
-    def _fire_parallel(self, title: str, body: str, priority: str, channels: list[str]) -> list[NotificationResult]:
+    def _fire_parallel(
+        self, title: str, body: str, priority: str, channels: list[str], url: str | None = None
+    ) -> list[NotificationResult]:
         discord_url = os.environ.get("DISCORD_AI_NOTIFICATIONS_BOT_WEB_HOOK_URL", "") or self._cfg.get(
             "discord", {}
         ).get("webhook_url", "")
@@ -129,7 +155,7 @@ class Notifier:
             futures: dict = {}
             for ch in channels:
                 if ch == "discord":
-                    futures[pool.submit(_send_discord, discord_url, title, body, priority)] = ch
+                    futures[pool.submit(_send_discord, discord_url, title, body, priority, url)] = ch
 
             for fut, ch_name in futures.items():
                 try:
@@ -147,6 +173,7 @@ class Notifier:
         tags: list[str],
         results: list[NotificationResult],
         source: str,
+        url: str | None = None,
     ) -> None:
         try:
             from .quota_db import log_notification
@@ -160,6 +187,7 @@ class Notifier:
                 channels_attempted=[r.channel for r in results],
                 channels_succeeded=[r.channel for r in results if r.success],
                 channels_failed=[r.channel for r in results if not r.success],
+                url=url,
             )
         except Exception:
             pass
@@ -184,7 +212,7 @@ class Notifier:
         ]
 
 
-def _send_discord(webhook_url: str, title: str, body: str, priority: str) -> NotificationResult:
+def _send_discord(webhook_url: str, title: str, body: str, priority: str, url: str | None = None) -> NotificationResult:
     """POST to a Discord or Slack incoming webhook."""
     try:
         _validate_https_endpoint(webhook_url)
@@ -196,6 +224,8 @@ def _send_discord(webhook_url: str, title: str, body: str, priority: str) -> Not
     is_discord = hostname in {"discord.com", "discordapp.com"} or hostname.endswith((".discord.com", ".discordapp.com"))
     emoji = "\U0001f6a8" if priority == "urgent" else "⚠️" if priority == "high" else "ℹ️"
     text = f"{emoji} **{title}**\n{body}"
+    if url:
+        text = f"{text}\n{url}"
     payload = json.dumps({"content": text} if is_discord else {"text": text}).encode()
     try:
         req = urllib.request.Request(
@@ -212,13 +242,20 @@ def _send_discord(webhook_url: str, title: str, body: str, priority: str) -> Not
         return NotificationResult(channel="discord", success=False, error=str(exc))
 
 
-def _send_os_notification(title: str, body: str) -> NotificationResult:
+def _send_os_notification(title: str, body: str, url: str | None = None, app_id: str = "") -> NotificationResult:
     """Fire an OS-native desktop notification.
 
     - macOS: osascript
-    - Windows: plyer (optional extra ``[notify-win]``); silently degrades if not installed
+    - Windows: a Windows-Toasts toast, raised in-process; a missing library or a refused
+      toast is reported as a failure. ``url`` becomes the toast's ``launch_action``, which
+      Windows opens on click after this process has exited. A non-empty ``app_id`` (a
+      registered AUMID) selects ``InteractableWindowsToaster``.
     - Linux/other: notify-send
+
+    On macOS and Linux ``url`` is appended to the body as its last line.
     """
+    if url and sys.platform != "win32":
+        body = f"{body}\n{url}"
     try:
         if sys.platform == "darwin":
             subprocess.run(
@@ -235,11 +272,12 @@ def _send_os_notification(title: str, body: str) -> NotificationResult:
             )
         elif sys.platform == "win32":
             try:
-                from plyer import notification as _plyer_notify
-
-                _plyer_notify.notify(title=title, message=body, app_name="ai-cli-utils")
-            except ImportError:
-                pass  # [notify-win] extra not installed — silently degrade
+                from windows_toasts import InteractableWindowsToaster, Toast, WindowsToaster
+            except ImportError as exc:
+                return NotificationResult(channel="os", success=False, error=f"windows-toasts is not installed: {exc}")
+            toaster = InteractableWindowsToaster("ai-cli-utils", app_id) if app_id else WindowsToaster("ai-cli-utils")
+            toast = Toast(text_fields=[title, body], launch_action=url) if url else Toast(text_fields=[title, body])
+            toaster.show_toast(toast)
         else:
             subprocess.run(["notify-send", title, body], capture_output=True, timeout=5, check=False)
         return NotificationResult(channel="os", success=True)

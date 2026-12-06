@@ -33,7 +33,7 @@ Run multiple AI coding sessions in parallel, each isolated in its own git worktr
 | **Git worktree isolation** | Each session gets its own worktree — parallel work without branch conflicts |
 | **Remote sessions** | `ai c -R -m <alias>` — run sessions on a configured remote server via mosh or SSH; `ai ssh [alias]` opens a matching shell |
 | **Cross-machine sync** | `ai sync push/pull` — sync Claude Code memory, conversations, and task lists between machines |
-| **Fleet messaging** | NATS-based heartbeats, events, and sync notifications |
+| **Fleet messaging** | Heartbeats, events, and sync notifications over NATS, or over a local SQLite event bus on Windows |
 | **Stale-session reaper** | `ai c` keeps an independent, heartbeat-corroborated watcher running in observe mode; set `mode = "reap"` explicitly to enable reaping |
 | **Session recovery** | `ai audit-sessions`, `ai adopt-session`, and `ai migrate-transcript` find, adopt, and move resumable Claude Code sessions safely |
 | **CC token tracking** | `ai cc-usage push/status` — scan CC session JSONL and push per-call token events to a usage-tracking backend |
@@ -92,6 +92,57 @@ in mind. Before installing:
 
 5. Restart Git Bash, then install the package: `uv tool install ai-cli-utils` (or `pipx install ai-cli-utils`)
 
+#### Notifications and the event bus on Windows
+
+Toast notifications need no extra install: the toast library, Windows-Toasts, is a
+Windows-only dependency of the base package. A notification sent with a link opens
+it when the toast is clicked, even after the command that sent it has exited:
+
+```bash
+ai notifications send -t "Build finished" -b "All tests passed" -u https://example.com/pr/1
+```
+
+A link's scheme must be listed in `[notifications] url_schemes` (`https`, `http`,
+`file` and `vscode` by default). A link with any other scheme is dropped, and the
+notification is sent without it.
+
+Windows attributes these toasts to Command Prompt unless they carry a registered
+app identity (an AUMID). To show your own name, register one with the
+`register_hkey_aumid` command that ships with Windows-Toasts. It writes under your
+own user's registry keys and needs no administrator rights. From PowerShell:
+
+```powershell
+uvx --from windows-toasts register_hkey_aumid --app_id ExampleCompany.AiCliUtils --name "ai-cli-utils"
+```
+
+Add `--icon C:\path\to\icon.ico` to show an icon, and run the same command with
+`--remove` in place of `--name` to undo it. Then set the AUMID in `config.toml`:
+
+```toml
+[notifications.windows]
+app_id = "ExampleCompany.AiCliUtils"
+```
+
+With `app_id` empty, the default, toasts use the library's default identity.
+
+On Windows the event bus defaults to the local SQLite backend, so heartbeats,
+session events and sync notifications work without a NATS server and open no
+port. `[messaging] backend = "auto"` resolves to `local` on Windows and to `nats`
+on Linux and macOS. The local bus keeps its events in
+`%LOCALAPPDATA%\ai-cli-utils\bus\events.db` and reaches only processes on the same
+machine; git sync still carries state between machines. To use a NATS server on
+Windows instead, set:
+
+```toml
+[messaging]
+backend = "nats"
+```
+
+The key is read each time a command opens the bus, so the next command uses the
+new value. For a NATS server on another host, forward its port yourself, for
+example with `ssh -NL 4222:localhost:4222 user@nats.example.com`, and keep
+`backend = "nats"`.
+
 ### Install from a local clone
 
 Install uv first using the instructions for your operating system above, then clone and install the repository.
@@ -114,12 +165,6 @@ git clone <repository-url>
 cd ai-cli-utils
 uv tool install .
 ai --version
-```
-
-For Windows toast notifications, install the optional extra:
-
-```bash
-uv tool install "ai-cli-utils[notify-win]"
 ```
 
 **Unavailable or unverified on Windows:**
@@ -191,7 +236,7 @@ after changing a command's help, never edit it by hand.
 | Command | Summary |
 |---|---|
 | [`ai add-name`](docs/reference/cli.md#ai-add-name) | Session names: add a name to the name database without a prompt |
-| [`ai adopt-session`](docs/reference/cli.md#ai-adopt-session) | Register a Claude Code or Antigravity session started outside `ai` for managed resume. |
+| [`ai adopt-session`](docs/reference/cli.md#ai-adopt-session) | Register a session started outside `ai` for managed resume. |
 | [`ai attach`](docs/reference/cli.md#ai-attach) | Attach to a tmux session by name |
 | [`ai audit-sessions`](docs/reference/cli.md#ai-audit-sessions) | Survey titled Claude Code sessions fleet-wide and report which `ai c <n>` cannot resume |
 | [`ai backfill-trust`](docs/reference/cli.md#ai-backfill-trust) | Register Claude Code workspace trust for every repo under a root (fixes 'workspace has not been trusted' permission drops, GH #72896) |
@@ -230,11 +275,12 @@ after changing a command's help, never edit it by hand.
 | [`ai ls`](docs/reference/cli.md#ai-ls) | List tmux sessions (fzf picker when available) |
 | [`ai memory`](docs/reference/cli.md#ai-memory) | Memory-file watchers and helpers |
 | [`ai memory watch`](docs/reference/cli.md#ai-memory-watch) | Run the memory-file watcher daemon |
-| [`ai migrate-session`](docs/reference/cli.md#ai-migrate-session) | Rename a session already registered in an `ai` slot. |
+| [`ai migrate-session`](docs/reference/cli.md#ai-migrate-session) | Rename a managed session or adopt an unmanaged session into a named slot. |
 | [`ai migrate-transcript`](docs/reference/cli.md#ai-migrate-transcript) | Move a Claude Code session transcript from one project root to another, such as from a repo root to its worktree |
 | [`ai notifications`](docs/reference/cli.md#ai-notifications) | Notification delivery and history |
 | [`ai notifications list`](docs/reference/cli.md#ai-notifications-list) | List configured notification channels |
 | [`ai notifications log`](docs/reference/cli.md#ai-notifications-log) | Show notification history |
+| [`ai notifications send`](docs/reference/cli.md#ai-notifications-send) | Send a notification through the configured channels |
 | [`ai p`](docs/reference/cli.md#ai-p) | Launch a Pi session |
 | [`ai probe-transcripts`](docs/reference/cli.md#ai-probe-transcripts) | Session names: prove each installed client's transcript probe answers present, absent and unknown |
 | [`ai ps`](docs/reference/cli.md#ai-ps) | Process hygiene — show/kill stale ai-cli processes. |
@@ -446,6 +492,37 @@ read at each exit, so an edit applies at the next one. A session whose relaunch 
 owner set to `never` (`ai sessions policy <slug> never`) is not restarted either, and the
 exit says so. The `never` a probe gets by default only keeps it from boot relaunch.
 
+#### One systemd scope per session (Linux)
+
+On Linux with a running systemd user manager, the wrapper starts each agent in a transient
+scope under a slice of its own session, `ai_cli-<session>.slice`, with the session name
+escaped as `systemd-escape` does (`session-1` becomes `ai_cli-session\x2d1.slice`). It runs
+`systemd-run --user --scope --quiet --collect --slice=<slice> -- <command>`, outermost, so the
+restart, environment and display wrappers still apply inside it.
+
+Claude Code puts the cgroup it runs every Bash tool command in, `claude-code-bash`, next to
+its own cgroup. Without a scope every session started from one service shares that cgroup
+and its memory limit, so one session's heavy command reclaims and swaps the memory of every
+other session's tools. In its own slice each session gets its own `claude-code-bash`. No
+memory limit changes; only where the agent runs.
+
+`systemd-run --scope` executes the command in its own process, so the pid the wrapper
+records and signals is still the agent's. The wrapper uses a scope only when `systemd-run`
+is on `PATH`, `$XDG_RUNTIME_DIR/systemd/private` is a socket (the user manager is running)
+and the session state directory is writable. When `systemd-run` fails before it starts the
+command (the user bus is unreachable, the scope cannot be created), the agent starts again
+at once without a scope, the session prints a warning, and the session stops trying scopes
+until its session shell is replaced. A marker file the command writes as it starts tells
+those two cases apart from the agent's own exit. When the session ends, it stops its
+slice if no process is left in it. If the agent is still exiting, for example after
+`tmux kill-session`, a transient user service started with `systemd-run --user` checks the
+slice every 0.2 s for up to 10 s and stops it once it is empty, so the user manager keeps no
+empty slice. A slice that still has processes, such as one a newer session of the same name
+now uses, is never stopped. macOS, Windows and Linux without a systemd
+user manager start the agent as before. Turn scopes off with
+`[session] per_session_scope = false`; it is read when the session script is written, so an
+edit applies at the session's next launch.
+
 #### Restarting an idle Claude Code session
 
 ```bash
@@ -619,6 +696,72 @@ Observer timeouts, failed commands and malformed, stale or truncated listings
 remain unknown. A mobile-only failure cannot be detected without independent
 observation. Each evaluation appends one JSON line containing the tmux session,
 trigger verdicts and outcome to `<state dir>/restart-session/auto.log`.
+
+Session health sampling is separate from `auto`. With the default
+`mode = "observe"`, each heartbeat interval also starts the same detached evaluator, which
+reads one session's process-tree numbers and logs what a recycle would have been. In
+`observe` it never signals, restarts or injects anything; `mode = "act"` is described below
+the settings block. Set `mode = "off"` to stop sampling. It reads only
+`VmRSS` and `VmSwap` from `/proc/<pid>/status`, CPU ticks from `/proc/<pid>/stat`, the
+session's age, and the time one passive connect to its messaging socket takes. It never
+opens an environment block, a command line or a transcript. The read-only restart check
+that runs beside it does read the session's transcript, so every host on the default now
+runs one evaluator per session each `auto_interval_seconds`.
+
+```toml
+[restart_session.health]
+mode = "observe"                 # "off", "observe" (log only) or "act" (recycle a gated session)
+never_sessions = []              # tmux session names never proposed
+sample_window_seconds = 60       # Shortest span a CPU rate is measured over
+assert_samples = 3               # Consecutive samples before RSS, swap or latency asserts
+clear_ratio = 0.8                # An asserted trigger clears at this fraction of its limit
+age_hours = 48                   # Age counts only together with sustained wasted CPU
+idle_cpu_window_seconds = 1800   # How long CPU must stay above baseline with no transcript growth
+idle_baseline_samples = 6        # Settled samples whose median is the session's own baseline
+idle_margin_pct = 5.0            # CPU points above that baseline that count as wasted
+rss_gib = 3.0                    # Tree RSS; 0 disables the trigger
+swap_gib = 0.5                   # Tree swap; 0 disables the trigger
+connect_latency_ms = 2000        # Messaging-socket connect time; 0 disables the trigger
+pressure_skip_avg10 = 10.0       # Host memory pressure (some avg10) at which the full check is skipped; 0 disables
+canary_sessions = []             # In act mode only these tmux sessions may be recycled; empty means every eligible session
+health_cooldown_seconds = 21600  # Per-session cooldown after any restart before a health recycle
+no_benefit_window_seconds = 7200 # A trigger that asserts again this soon after a health recycle blocks another
+max_concurrent = 1               # Host-wide health recycles in flight
+min_gap_seconds = 900            # Host-wide spacing between two health recycles
+max_per_hour = 2                 # Host-wide health recycles per hour
+ledger_retention_days = 14       # Days a per-transcript scan ledger is kept after its last write; a positive integer
+```
+
+With `mode = "act"` a session whose metric proposes a recycle and whose guarded check refuses
+nothing (not a chief, lander or merge coordinator named in `never_sessions`; idle; no background
+work; context gates pass) enters the same guarded restart path as `-X`, detached and automatic,
+under the session lock. Before it, the evaluator checks the canary list, the health cooldown, the
+no-benefit record, and the host-wide pacing ledger `<state dir>/restart-session/health-host.json`;
+and just before the signal it reads host memory pressure again and refuses at or above
+`pressure_skip_avg10`. A session the operator exited by hand is never relaunched. A refused
+recycle spends no pacing budget. Each attempt appends one `health.log` line with `session`, `at`,
+`action` (`recycle` or `skip`) and `reason`. Start with `canary_sessions` naming one idle
+non-chief session, then empty it to widen.
+
+Each evaluation writes the running streaks to `<state dir>/restart-session/<tmux session>.health.json`
+and appends one JSON line to `<state dir>/restart-session/health.log`: the metrics, each
+trigger's verdict, `would_recycle`, and the reasons the guarded check would refuse that
+session now. An unreadable metric is reported as unknown and never asserts a trigger; in
+`act` mode it vetoes only a recycle proposed by a trigger that reads it, so an unknown
+`cpu_baseline` blocks `wasted_cpu` and `age` but not `rss`, `swap` or `responsiveness`. An
+invalid `[restart_session.health]` table turns sampling off.
+
+Wasted CPU is CPU above the session's own settled baseline, not an absolute floor: the
+baseline is the median of its last `idle_baseline_samples` samples taken while its transcript
+did not grow (only the file's size is read), and a sample more than `idle_margin_pct` points
+above it never enters the baseline. CPU stays above that line for `idle_cpu_window_seconds`
+with no transcript growth before the session counts as wasting CPU; until a full baseline
+exists the session is unknown, never idle. The full guarded check runs only for a session a
+metric proposes to recycle, plus one other session per interval chosen round robin: that
+line carries `"sample": true`, is measurement only and is never acted on. The host memory
+pressure is read first on every evaluation; at or above `pressure_skip_avg10` the full check is
+skipped for every session, the cheap `/proc` metrics still run, and the line carries
+`"evaluated": false` with the refusal `host-pressure`. An unreadable pressure never skips.
 
 Automatic restarts use the same pre-step, idle/background/context gates, shared
 lock, conversation pin and cooldown as `-X`. Failed replacement verification
@@ -888,7 +1031,8 @@ resolving as before.
 `{host-alias}` is this machine's short alias (lowercase letters and digits
 starting with a letter, at most the file's `max_length`, 5 by default; prefer 3
 or fewer), resolved at launch from this machine's host id (`AI_HOST`, then
-the `[machine] marker_file` when one is configured, then the hostname) by the
+the `[machine] marker_file` when one is configured, then the `[machine] host_id`
+recorded in `config.toml`; never the hostname, see "Machine identity" below) by the
 first of these that names it:
 
 1. `<projects>/<environment repo>/config/machine-host-aliases.toml`, when
@@ -985,6 +1129,30 @@ Code project directory stay ([details](docs/tools/cc-session-adoption.md#retirin
 ai retire-session myrepo-3 -n   # what would be removed and preserved, nothing written
 ai retire-session myrepo-3      # prompts, then retires
 ```
+
+#### Machine identity
+
+The host id is `AI_HOST`, then the `[machine] marker_file`, then the
+`[machine] host_id` the first identified run recorded. It never comes from the
+hostname, which on a cloud host names a lease rather than a machine. When nothing
+identifies the machine its host id is `unknown`: `ai` says why, and records
+nothing in `config.toml`, so the first run that can identify the machine records
+it.
+
+An environment that manages several machines can publish a fleet registry that
+folds a former id to the machine's current name. `ai` reads
+`ai-fleet/machines.json` under the XDG config directory (`$XDG_CONFIG_HOME`, else
+`~/.config`) first, and otherwise the committed `scripts/_fleet_machines.py` in
+the `[project] environment_repo` checkout, parsed as data and never run:
+
+```json
+{"machines": {"my-host": {}}, "aliases": {"my-host-old": "my-host"}}
+```
+
+With that registry, a host id of `my-host-old` from any tier resolves to
+`my-host`. A recorded `host_id` that is a former id, or that the registry does not
+name at all, is reported once per command with the fix. Without a registry the
+host id is used as found.
 
 #### What a new worktree tracks
 
@@ -1977,3 +2145,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, testing, and contr
 ## License
 
 [MIT](LICENSE) -- AI CLI Utils Contributors
+
+The vendored Claude registration digest and its fixture are distributed under
+[Apache-2.0](LICENSE-Apache-2.0). See [the upstream notice](NOTICE.upstream).

@@ -8,10 +8,12 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import tomllib
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from . import config as _config
 from .git_repair import _git_env
 
 _RECOVERY_BODY_MAX_BYTES = 20 * 1024
@@ -145,8 +147,8 @@ def _save_unfiled_recovery_issue(root: Path, ref: str, title: str, body: bytes) 
     """Keep the body under the repository's Git directory, which is never committed.
 
     A repository whose work is tracked in another repository's store has no ``.beads/``, and
-    creating one there is exactly what such a routing forbids, so the filing step is left to the
-    user, who knows which store tracks this repository.
+    creating one there is exactly what such a routing forbids. With no registry entry naming that
+    store, or no checkout of it, the filing step is left to the user.
     """
     common = Path(_git(root, "rev-parse", "--git-common-dir"))
     if not common.is_absolute():
@@ -174,6 +176,58 @@ def _save_unfiled_recovery_issue(root: Path, ref: str, title: str, body: bytes) 
     return UnfiledRecoveryIssue(body_path, command)
 
 
+def _registry_issue_store(root: Path) -> tuple[Path, str | None] | None:
+    """The store repository and sub-store prefix the fleet registry names for ``root``.
+
+    ``beads_store`` names a sibling checkout under the projects directory and
+    ``beads_store_prefix`` selects a store inside it, which ``bd-new --store`` resolves.
+    No readable entry, or no checkout of the named repository, returns ``None``.
+    """
+    try:
+        path = _config.get_fleet_registry_path()
+        if path is None:
+            return None
+        with path.open("rb") as file:
+            projects = tomllib.load(file).get("projects", [])
+    except (OSError, ValueError):
+        return None
+    if not isinstance(projects, list):
+        return None
+    entry = next(
+        (
+            project
+            for project in projects
+            if isinstance(project, dict)
+            and isinstance(project.get("name"), str)
+            and project["name"].casefold() == root.name.casefold()
+        ),
+        None,
+    )
+    if entry is None:
+        return None
+    store_name = entry.get("beads_store")
+    if not isinstance(store_name, str) or not store_name.strip():
+        return None
+    store_repo = root.parent / store_name.strip()
+    if not store_repo.is_dir():
+        return None
+    prefix = entry.get("beads_store_prefix")
+    return store_repo, prefix.strip() if isinstance(prefix, str) and prefix.strip() else None
+
+
+def _create_with_bd_new(repo: Path, store_prefix: str | None, title: str, body_path: Path) -> str:
+    # The supported creator is user-installed; pathlib keeps its location portable.
+    command = [str(Path.home() / ".claude" / "bin" / "bd-new"), "--repo", str(repo)]
+    if store_prefix:
+        command += ["--store", store_prefix]
+    command += ["--title", title, "--body-file", str(body_path), "--type", "bug", "--priority", "1"]
+    env = {k: v for k, v in os.environ.items() if k not in ("BEADS_DIR", "BEADS_DB")}
+    created = subprocess.run(command, cwd=repo, capture_output=True, text=True, env=env, timeout=120, check=False)
+    if created.returncode != 0:
+        raise RuntimeError(_tracker_failure("could not create the repository recovery issue with bd-new", created))
+    return created.stdout.strip()
+
+
 def _tracker_failure(summary: str, proc: subprocess.CompletedProcess) -> str:
     """``summary`` plus the tracker's exit status and the head and tail of its stderr.
 
@@ -198,7 +252,8 @@ def _file_recovery_issue(
     """Create an issue or comment on the matching open issue using a body file.
 
     Cap the UTF-8 body at 20 KiB, retaining the diagnostic tail and reporting bytes cut.
-    A repository with no ``.beads/`` gets the body saved for manual filing instead.
+    A repository with no ``.beads/`` files into the store its fleet registry entry names, and
+    gets the body saved for manual filing when no entry or checkout names one.
     """
     # Reuse the existing local-store helper: it strips store overrides and uses
     # sandbox mode, leaving store publication to the caller.
@@ -236,7 +291,13 @@ def _file_recovery_issue(
         payload = notice.format(len(payload) - len(tail)).encode("utf-8") + tail
 
     if not (root / ".beads").exists():
-        return _save_unfiled_recovery_issue(root, ref, title, prefix + payload + suffix)
+        store = _registry_issue_store(root)
+        if store is None:
+            return _save_unfiled_recovery_issue(root, ref, title, prefix + payload + suffix)
+        with tempfile.TemporaryDirectory(prefix="ai-copier-recovery-") as directory:
+            body_path = Path(directory).absolute() / "body.txt"
+            body_path.write_bytes(prefix + payload + suffix)
+            return _create_with_bd_new(*store, title, body_path)
 
     listed = _bd(root, "list", "--all", "--json", "--limit", "0")
     if listed.returncode != 0:
@@ -261,30 +322,4 @@ def _file_recovery_issue(
                 if commented.returncode != 0:
                     raise RuntimeError(_tracker_failure("could not comment on the existing recovery issue", commented))
                 return issue
-        # The supported creator is user-installed; pathlib keeps its location portable.
-        command = Path.home() / ".claude" / "bin" / "bd-new"
-        env = {k: v for k, v in os.environ.items() if k not in ("BEADS_DIR", "BEADS_DB")}
-        created = subprocess.run(
-            [
-                str(command),
-                "--repo",
-                str(root),
-                "--title",
-                title,
-                "--body-file",
-                str(body_path),
-                "--type",
-                "bug",
-                "--priority",
-                "1",
-            ],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=120,
-            check=False,
-        )
-    if created.returncode != 0:
-        raise RuntimeError(_tracker_failure("could not create the repository recovery issue with bd-new", created))
-    return created.stdout.strip()
+        return _create_with_bd_new(root, None, title, body_path)

@@ -98,7 +98,9 @@ def _record_another_session(root, agent, supervisor, **fields):
     _wait_for(record.exists, supervisor)
     data = json.loads(record.read_text(encoding="utf-8"))
     data.update(name="myproject-box-old", **fields)
-    record.write_text(json.dumps(data), encoding="utf-8")
+    pending = record.with_suffix(".json.tmp")
+    pending.write_text(json.dumps(data), encoding="utf-8")
+    pending.replace(record)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX supervisor fixture")
