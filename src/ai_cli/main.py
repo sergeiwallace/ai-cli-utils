@@ -9221,13 +9221,13 @@ def _prepare_chief_launch(
             )
             options["resume"] = False
         else:
-            slot = _chief_of_staff.chief_slot(ai_name)
             _out.error(
                 Tag.COS,
                 "resume",
                 f"no resumable chief session for {ai_name} on {_config.detect_machine_profile()['host_id']}: "
                 "nothing running, and no saved session to resume; start one with "
-                f"`ai c {slot}` (from another machine: `ai c {slot} -R -p {_chief_project_alias(chief_project)}`).",
+                f"`ai c {chief_name}` (from another machine: "
+                f"`ai c {chief_name} -R -p {_chief_project_alias(chief_project)}`).",
             )
             sys.exit(1)
 
