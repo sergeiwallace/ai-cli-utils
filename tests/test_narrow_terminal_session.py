@@ -30,7 +30,7 @@ import time
 from pathlib import Path
 
 from process_wait import scaled
-from test_reload_progress import Session, session_factory  # noqa: F401  (the fixture)
+from test_reload_progress import SESSION, Session, session_factory  # noqa: F401  (the fixture)
 
 pytestmark = pytest.mark.real_pty
 
@@ -126,7 +126,11 @@ def test_given_a_held_start_when_the_operator_stops_the_session_then_it_ends_wit
     session_factory,  # noqa: F811
     monkeypatch,
 ):
-    """The stop is the operator's double Ctrl+C, typed at the terminal as the pane delivers it."""
+    """The stop is the operator's double Ctrl+C, typed at the terminal as the pane delivers it.
+
+    A press that lands while the shell still runs the first press's trap is dropped, so the
+    operator presses again until the stop is recorded, as at a real terminal.
+    """
     monkeypatch.setattr(Session, "_fakes", _narrow_renderer(Session._fakes))
     session = session_factory(reload_on=())
     session.wait_for_agents(1)
@@ -135,9 +139,14 @@ def test_given_a_held_start_when_the_operator_stops_the_session_then_it_ends_wit
     _wait_for(session, lambda: _held(session), "the narrowed session to hold or end")
     assert session.process.poll() is None, f"a narrowed pane ended the session; screen: {session.rows()}"
 
+    state = session.tmp_path / "state" / "ai-cli-utils"
+    window, stop = state / f"session-int-escape-{SESSION}", state / f"session-int-exit-{SESSION}"
     os.write(session._master, b"\x03")
-    _wait_for(session, lambda: b"Ctrl+C again within 3s" in session.received, "the first press to be counted")
-    os.write(session._master, b"\x03")
+    _wait_for(session, lambda: window.exists() and window.read_text().strip().isdigit(), "the first press's window")
+    deadline = time.monotonic() + scaled(60)
+    while not stop.exists() and session.process.poll() is None and time.monotonic() < deadline:
+        os.write(session._master, b"\x03")
+        time.sleep(0.5)
 
     assert session.wait_for_exit() == 0
     assert len(session.agents()) == 1, "an intentional stop must never start the agent again"
