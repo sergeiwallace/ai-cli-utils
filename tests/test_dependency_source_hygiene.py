@@ -3,7 +3,7 @@
 A dependency pinned to a VCS or direct URL is not merely a style question in a
 public package: it decides whether the project can be resolved at all by someone
 without access to that URL. This repository shipped one such pin, and the failure
-it produced was invisible until a dependency bump arrived (AI-CLI-f8la).
+it produced was invisible until a dependency bump arrived.
 
 Measured, because the shape of the failure is the reason this guard exists rather
 than a code review note. The pin was confined to an optional extra that the

@@ -1,4 +1,4 @@
-"""Regression coverage for the live-process test isolation guard (AI-CLI-117)."""
+"""Regression coverage for the live-process test isolation guard."""
 
 import os
 import re

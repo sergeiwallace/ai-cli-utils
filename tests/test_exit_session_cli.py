@@ -255,7 +255,7 @@ def test_slow_tmux_when_supervisor_binds_then_the_bind_retries_instead_of_failin
 def test_tmux_answering_slower_than_teardown_allows_when_supervisor_binds_then_the_bind_succeeds(
     exit_target, monkeypatch
 ):
-    """A loaded host can take seconds just to start the tmux client (AI-CLI-a0p4).
+    """A loaded host can take seconds just to start the tmux client.
 
     Every bind attempt used teardown's 2 s budget, so a tmux that answered in 3 s timed out on
     all four attempts and the supervisor ended its launch before its child ran.

@@ -5,7 +5,7 @@ Windows**: ``config.get_xdg_state_home``, ``get_xdg_cache_home`` and ``get_xdg_d
 branch on ``sys.platform == "win32"`` to ``resolve_base_dir("LOCALAPPDATA", ...)`` and never
 consult the XDG variable there (``src/ai_cli/config.py:191-213``). A real Windows host has
 ``LOCALAPPDATA`` set to the operator's profile, so those resolvers returned the real state,
-cache and data directories while the fixture reported success -- the same escape AI-CLI-u2ox
+cache and data directories while the fixture reported success -- the same escape already
 found for the canonical worktree registry, in different files.
 
 **What this file asserts, and why it is the fixture's contract rather than a resolver's output.**
@@ -61,7 +61,7 @@ def test_given_the_isolation_fixture_when_active_then_the_windows_vars_are_redir
     assert value, (
         f"{env_var} is not set, so on Windows every `get_xdg_*` resolver would "
         "fall back to the operator's real profile. The autouse XDG isolation fixture must set "
-        "it (AI-CLI-6al2)."
+        "it."
     )
     assert not _is_under(Path(value), _REAL_HOME), (
         f"{env_var} points at {value}, inside the operator's real home "

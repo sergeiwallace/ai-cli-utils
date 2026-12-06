@@ -3,7 +3,7 @@
 ``uv sync`` without ``--locked`` RE-RESOLVES silently whenever ``pyproject.toml``
 and ``uv.lock`` disagree. Nothing in the log says so, so a pull request goes green
 having installed versions that are not the ones it ships, and the lock it merges is
-stale (AI-CLI-qqnx). ``--locked`` refuses instead.
+stale. ``--locked`` refuses instead.
 
 Measured on one deliberately staled lock (a dependency floor raised in
 ``pyproject.toml`` only), same sandbox, same command but for the flag:

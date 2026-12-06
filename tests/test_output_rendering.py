@@ -1,4 +1,4 @@
-"""Through the real `ai` entry point, every line goes through the one renderer (AI-CLI-yxt0).
+"""Through the real `ai` entry point, every line goes through the one renderer.
 
 The founding observation: `[transport]` and `[dolt_server]` lines printed plain while
 `[launch]` lines were coloured, because the old interface styled only what a caller

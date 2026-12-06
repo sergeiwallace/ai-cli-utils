@@ -1,4 +1,4 @@
-"""Every launch names the machine it runs on and the machine the session will run on (AI-CLI-x5vn).
+"""Every launch names the machine it runs on and the machine the session will run on.
 
 A launch from one machine can start the session on another (`-R`), and the launcher's lines
 did not say which machine was which, so the only way to tell was to read the remote command.

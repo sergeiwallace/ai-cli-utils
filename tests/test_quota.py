@@ -406,7 +406,7 @@ class TestQuotaHistory:
 # No assertion needed — must not raise
 
 
-# --- _publish_quota_snapshot — machine-suffixed KV key (AI-CLI-57) ---
+# --- _publish_quota_snapshot — machine-suffixed KV key ---
 
 
 class TestPublishQuotaSnapshotKV:
@@ -527,7 +527,7 @@ class TestPublishQuotaSnapshotKV:
         assert not any("scrape.ack" in k for k in kv_written)
 
 
-# --- _try_read_kv_snapshot — machine-suffixed key (AI-CLI-57) ---
+# --- _try_read_kv_snapshot — machine-suffixed key ---
 
 
 class TestTryReadKvSnapshotMachineKey:
@@ -603,7 +603,7 @@ class TestTryReadKvSnapshotMachineKey:
 
 
 class TestConftestQuotaHermeticity:
-    """AI-CLI-97: the conftest _isolate_quota_state fixture must keep every test off
+    """The conftest _isolate_quota_state fixture must keep every test off
     real user quota state — the source of the fixed xdist-only flake (real ~/.local/
     state/ai-cli/quota.db carries live Fable data; _launch/_maybe_trigger spawn a real
     `ai quota scrape` subprocess that writes the real DB + NATS)."""
@@ -620,7 +620,7 @@ class TestConftestQuotaHermeticity:
 class TestQuotaStatuslinePart:
     """Statusline pace rendering, driven by an injected clock rather than the real one.
 
-    AI-CLI-180: every scenario here is "usage X% at Y hours into the quota week", which needs
+    Every scenario here is "usage X% at Y hours into the quota week", which needs
     a week_start and a `now` a fixed offset apart — nothing about it needs the real date. The
     tests used to *derive* week_start from `_get_current_week_start()` with no argument, i.e.
     from `datetime.now()`, and only then pin `now` to an offset from it. That made the fixture's
@@ -628,7 +628,7 @@ class TestQuotaStatuslinePart:
     real week boundary got a week_start from one week and rows recorded against another; the
     query matched nothing and the render emitted its `📊 -` placeholder instead of a
     percentage. Injecting a fixed reference instant removes the race at its source (same
-    approach as AI-CLI-158 for the adaptive-labels class).
+    approach as the adaptive-labels class takes).
     """
 
     # An arbitrary fixed instant, deliberately NOT the real clock. Any instant works: the
@@ -966,7 +966,7 @@ class TestQuotaStatuslinePart:
         finally:
             qdb.set_db_path(None)  # type: ignore[arg-type]
 
-    # AI-CLI-180 AC-3: the guard on the injection above. Every scenario in this class is
+    # The guard on the injection above. Every scenario in this class is
     # positioned relative to `frozen_week`, so if that fixture ever silently goes back to
     # reading the real clock, the whole class becomes non-hermetic again and the failure
     # resurfaces as a ~1-in-4 flake under xdist rather than as an honest red test. These two
@@ -1005,7 +1005,7 @@ class TestQuotaStatuslinePart:
 
 
 class TestQuotaStatuslinePartLegacyDb:
-    """AI-CLI-56 regression: quota_statusline_part must survive legacy DBs missing weekly_sonnet_pct."""
+    """Regression: quota_statusline_part must survive legacy DBs missing weekly_sonnet_pct."""
 
     def test_when_legacy_db_without_sonnet_col_then_produces_quota_output(self, tmp_path, capsys):
         """quota_statusline_part must not silently fail on a DB created before weekly_sonnet_pct.
@@ -1423,10 +1423,10 @@ class TestQuotaStatuslinePartSingleLine:
 
     CC's statusLine hook contract requires single-line output. Multi-line output causes
     CC to leave orphaned rows in the scrollback buffer on every re-render, producing the
-    duplicate-boxes symptom (AI-CLI-56). These tests enforce the contract at the Python level.
+    duplicate-boxes symptom. These tests enforce the contract at the Python level.
     """
 
-    # AI-CLI-180: a fixed reference instant, not the real clock — `hours_elapsed` below is only
+    # A fixed reference instant, not the real clock — `hours_elapsed` below is only
     # meaningful relative to a week_start that does not move between the two derivations.
     _FIXED_REFERENCE_NOW = datetime(2026, 1, 5, 12, 0, 0, tzinfo=UTC)  # Monday noon UTC
 
@@ -1483,7 +1483,7 @@ class TestStatuslineScript:
     """Integration tests for statusline-command.sh.
 
     CC's statusLine hook renders the script's stdout as the status bar. Two invariants
-    must hold to prevent duplicate-box artifacts in the scrollback buffer (AI-CLI-56):
+    must hold to prevent duplicate-box artifacts in the scrollback buffer:
 
     1. Output must be exactly one line — multi-line output spans multiple rows and CC
        only erases one row per re-render, leaving orphaned rows that accumulate.
@@ -1507,7 +1507,7 @@ class TestStatuslineScript:
         # writes $HOME/.claude/state and $TMPDIR caches. Without a sandbox every run
         # starts the developer's installed `ai` (Python startup, twice) and writes their
         # real home and /tmp, which is both a host-state leak and what pushed these runs
-        # past their deadline under load (AI-CLI-2z9x).
+        # past their deadline under load.
         self._home = tmp_path / "home"
         self._home.mkdir()
         self._tmpdir = tmp_path / "tmp"
@@ -1647,7 +1647,7 @@ class TestStatuslineScript:
 class TestQuotaStatuslinePartAdaptiveLabels:
     """Statusline labels and primary weekly pace output."""
 
-    # AI-CLI-158: a fixed reference instant, NOT real wall-clock time. _capture() must establish
+    # A fixed reference instant, NOT real wall-clock time. _capture() must establish
     # week_start_str from a deterministic "now" — passing no `now` makes _get_current_week_start()
     # fall back to datetime.now(timezone.utc), so the "fixed" hours_elapsed offset below was
     # silently computed relative to whatever real moment the suite happened to run, making the

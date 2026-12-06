@@ -1,11 +1,11 @@
 """A session worktree must be based on a remote-tracking ref, not on whatever HEAD holds.
 
-``create_worktree`` attaches every worktree branch an upstream (AI-CLI-128) but used to
+``create_worktree`` attaches every worktree branch an upstream but used to
 create the branch with no start-point, so git branched it from the main tree's current
 HEAD. Base and upstream could then disagree: the new branch inherited commits that were
 never pushed while claiming to track a remote branch.
 
-Which branch is resolved is AI-CLI-193's concern (the repository's integration branch,
+Which branch is resolved is a separate concern (the repository's integration branch,
 no longer always ``main``) and is covered in ``tests/test_worktree_upstream.py``. This
 file pins the orthogonal property: whichever branch resolves, the base is its
 *remote-tracking* ref, never the local tip.
@@ -91,7 +91,7 @@ def test_given_main_tree_on_workspace_branch_when_worktree_created_then_based_on
 ):
     """The new branch must start at a REMOTE-TRACKING ref, never at the local tip.
 
-    This is the property that survives AI-CLI-193, which changed *which* branch is
+    This is the property that survives the integration-branch change, which changed *which* branch is
     resolved (the repository's integration branch, no longer always ``main``) but not
     this: a base of local ``HEAD`` picks up commits that exist only on this machine,
     so promoting the worktree would open a review full of unrelated commits.
@@ -129,8 +129,8 @@ def test_given_main_tree_on_workspace_branch_when_worktree_created_then_based_on
     # And the checked-out worktree really is at that base, not merely the ref.
     assert _out("rev-parse", "HEAD", cwd=worktree) == _out("rev-parse", "origin/user/dev-workspace", cwd=repo)
 
-    # Upstream tracking (AI-CLI-128) still attaches, now to the integration branch
-    # rather than to main (AI-CLI-193).
+    # Upstream tracking still attaches, now to the integration branch
+    # rather than to main.
     upstream = _out("rev-parse", "--abbrev-ref", "--symbolic-full-name", "wt-myrepo-tst-1@{u}", cwd=repo)
     assert upstream == "origin/user/dev-workspace"
 
@@ -153,7 +153,7 @@ def test_given_main_tree_on_workspace_branch_when_worktree_created_then_that_bra
 def test_given_no_origin_remote_when_worktree_created_then_raises_instead_of_basing_on_head(tmp_path, monkeypatch):
     """No remote at all is a hard failure, never a silent fallback to HEAD.
 
-    Consistent with AI-CLI-128's upstream hard-fail: a worktree branch that cannot be
+    Consistent with the upstream hard-fail: a worktree branch that cannot be
     anchored to any remote branch is worse than no worktree, because the drift only
     shows up at push or review time.
     """

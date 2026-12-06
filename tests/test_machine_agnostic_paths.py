@@ -4,7 +4,7 @@ Every test here runs under a DIFFERENT home directory, a different machine ident
 different projects root than the machine running the suite, because that is the only way to
 tell a value that was resolved from one that happened to be right here. A hardcoded
 ``~/projects`` and a configured ``projects_dir`` that happens to be ``~/projects`` are
-indistinguishable on the author's machine and diverge on everybody else's (AI-CLI-987p is the
+indistinguishable on the author's machine and diverge on everybody else's (there is
 one sibling case deliberately left for a configuration decision).
 """
 

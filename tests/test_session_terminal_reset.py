@@ -1,8 +1,8 @@
 """The session script resets an agent's terminal with the transport's own sequence.
 
 Two hand-written copies of the reset drifted apart: the session script lost the
-autowrap and attribute resets and sent a different modifyOtherKeys form
-(AI-CLI-no36). The generated ``_reset_agent_terminal`` now renders the transport
+autowrap and attribute resets and sent a different modifyOtherKeys form.
+The generated ``_reset_agent_terminal`` now renders the transport
 constant, so this runs that function from a real rendered script on a real pty and
 compares what reaches the terminal with what the transport sends.
 """

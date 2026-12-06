@@ -1,4 +1,4 @@
-"""Tests for the iTerm2 Dynamic Profile isolation installed in conftest (AI-CLI-tevy).
+"""Tests for the iTerm2 Dynamic Profile isolation installed in conftest.
 
 Separable things are covered, because they fail independently:
 
@@ -249,7 +249,7 @@ class TestHomeRedirect:
     def test_given_an_unpatched_generate_call_when_it_writes_then_the_real_directory_is_untouched(self):
         """The exact shape that leaked: generate a profile with nothing mocked.
 
-        This is the regression test for AI-CLI-tevy. Before the redirect this call wrote
+        This is the regression test for the profile leak. Before the redirect this call wrote
         into the operator's live iTerm2 directory; it must now land under the redirected
         home instead.
 

@@ -1,4 +1,4 @@
-"""Tiered prefix resolution (AI-CLI-195).
+"""Tiered prefix resolution.
 
 Two prefix registries existed and did not know about each other: the
 repository-root keyed ``[project_registry]`` table in the user's ``config.toml``,
