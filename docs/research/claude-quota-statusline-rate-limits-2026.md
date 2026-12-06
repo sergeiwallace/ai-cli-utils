@@ -1,7 +1,7 @@
 ---
 title: "Claude Code subscription quota surfaces (2026) — statusline rate_limits vs /usage scraping"
 category: research
-tags: [research, claude-code, quota, statusline, rate_limits, AI-CLI-98, AI-CLI-94, historical-task]
+tags: [research, claude-code, quota, statusline, rate_limits, historical-task]
 status: complete
 source: "opus-manual-2026-07-13"
 template_version: "research-1.2.0"
@@ -16,7 +16,7 @@ related_docs:
 
 **Created:** 2026-07-13
 
-**Tasks:** AI-CLI-98 (capture all per-model weekly quotas), AI-CLI-94 (first-class Fable tracking), historical-task (secondary weekly line)
+**Tasks:** capture all per-model weekly quotas; first-class Fable tracking; historical-task (secondary weekly line)
 
 <!-- doc:region name="context" kind="immutable" -->
 
@@ -24,7 +24,7 @@ related_docs:
 
 Re-survey of what Anthropic exposes for **subscription-tier** (Pro/Max, OAuth) Claude Code
 quota data, prompted by two discoveries on **CC 2.1.207**: (1) `claude -p "/usage"` no longer
-emits the quota bars (serializes an insights-only view) — the AI-CLI-95 print-mode primary
+emits the quota bars (serializes an insights-only view) — the print-mode primary
 path returns `None`; (2) the per-model `Current week (<model>)` line the statusline secondary
 slot depends on is gone from the TUI, replaced by a dedicated, frequently rate-limited
 "Per-model breakdown" section. Question from the user: *has Anthropic shipped a better
@@ -100,7 +100,7 @@ unofficial and auth-token-bound [VERIFIABLE][^2].
 
 ### When to use <!-- 2 -->
 
-Only if first-class per-model (Fable) tracking is required (AI-CLI-94/98). Must be designed
+Only if first-class per-model (Fable) tracking is required (the per-model and Fable tracking tasks). Must be designed
 around the rate limit: cache last-good per-model %, mark it stale/aged, and back off on a
 progressive retry cadence rather than hammering (hammering worsens the rate limit). This is
 the genuinely hard, brittle part — the all-models path (Option 1) has no such constraint.
@@ -122,7 +122,7 @@ the genuinely hard, brittle part — the all-models path (Option 1) has no such 
    `claude -p "/usage"` (dead on 2.1.207) and demote the hidden-pane scrape to a fallback.
    This is the robust, official, no-hack fix — it eliminates the flakiness class entirely for
    the primary numbers.
-2. **AI-CLI-98 (per-model, separate plan):** treat per-model (Fable) tracking as the hard,
+2. **Per-model quota capture (separate plan):** treat per-model (Fable) tracking as the hard,
    optional layer. Design around the `/api/oauth/usage` rate limit with cache-last-good +
    staleness marker + progressive-backoff recheck. Do not block the regression fix on it.
 
@@ -136,10 +136,10 @@ the genuinely hard, brittle part — the all-models path (Option 1) has no such 
      There is **no** Opus/Sonnet/Haiku breakdown. `--model sonnet` was tested and the secondary
      line stayed `Current week (Fable)`, so **model-switching does not change it** — the second
      cap is a fixed Anthropic-defined premium-model cap, not per-active-model. Implication:
-     AI-CLI-98's "capture ALL per-model via model-switching" premise is invalid; the only per-model
+     The per-model task's "capture ALL per-model via model-switching" premise is invalid; the only per-model
      datum to capture is the single Fable cap (rate-limit-aware TUI scrape — historical-task D-4/T-06).
 2. Is `/api/oauth/usage` stable enough (auth, shape, rate-limit policy) to depend on for
-   per-model, or is TUI scraping the lesser evil? (Resolve in the AI-CLI-98 plan.)
+   per-model, or is TUI scraping the lesser evil? (Resolve in the per-model quota plan.)
 3. Cross-machine: with stdin `rate_limits` as primary, is the NATS KV + quota-subscriber
    daemon still needed, or does per-session stdin capture + publish suffice?
 

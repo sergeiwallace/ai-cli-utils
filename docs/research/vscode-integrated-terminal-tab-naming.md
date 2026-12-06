@@ -8,7 +8,6 @@ template_version: "research-1.2.0"
 delegation_provenance:
   version: 2
   contributors: []
-task: AI-CLI-5abz
 ---
 
 # VS Code integrated-terminal tab naming under tmux
@@ -47,8 +46,6 @@ The index below is non-authoritative; the ask above governs.
 **Status:** complete
 
 **Created:** 2026-09-16
-
-**Task:** AI-CLI-5abz
 
 <!-- doc:region name="context" kind="immutable" -->
 
@@ -606,7 +603,7 @@ evidence is absent, say so plainly and say what would settle it.
 
 ## Run History
 
-- 2026-09-16 — created (AI-CLI-5abz). Orchestrated ad-hoc research, `us.anthropic.claude-fable-5-1`
+- 2026-09-16 — created. Orchestrated ad-hoc research, `us.anthropic.claude-fable-5-1`
   synthesising two read-only `claude-sonnet-5` repository-sweep legs plus four live document fetches
   and eight host measurements. Result: the reported cause was corrected (tmux absorbs rather than
   overwrites; VS Code falls back to `${process}`), the working bare case was explained by
