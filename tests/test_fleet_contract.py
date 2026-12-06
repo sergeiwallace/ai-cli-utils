@@ -216,17 +216,74 @@ class TestFormerIdFold:
         assert config.detect_machine_profile()["host_id"] == "old-box"
         assert capsys.readouterr().err == ""
 
-    def test_given_a_recorded_id_the_registry_does_not_name_when_detecting_then_it_is_reported_as_stale(
+    def test_given_a_recorded_id_the_registry_does_not_name_when_detecting_then_it_is_unknown_with_one_diagnostic(
         self, home, capsys
     ):
         _write_config(home, 'host_id = "stray-box"\n')
+        artifact = _write_artifact(home, ["new-box"], {})
+
+        assert config.detect_machine_profile()["host_id"] == config.UNKNOWN_HOST_ID
+        assert config.detect_machine_profile()["host_id"] == config.UNKNOWN_HOST_ID
+        err = capsys.readouterr().err
+        assert err.count("'stray-box'") == 1
+        assert "does not name" in err
+        assert str(artifact) in err
+        assert str(_config_file(home)) in err
+
+    def test_given_a_recorded_id_the_registry_does_not_name_when_config_loads_then_readers_see_unknown(self, home):
+        _write_config(home, 'host_id = "stray-box"\n')
         _write_artifact(home, ["new-box"], {})
 
-        assert config.detect_machine_profile()["host_id"] == "stray-box"
+        assert config.load_config()["machine"]["host_id"] == config.UNKNOWN_HOST_ID
+        assert config.load_config(read_only=True)["machine"]["host_id"] == config.UNKNOWN_HOST_ID
+
+    def test_given_ai_host_the_registry_does_not_name_when_detecting_then_it_is_unknown_with_one_diagnostic(
+        self, home, monkeypatch, capsys
+    ):
+        artifact = _write_artifact(home, ["new-box"], {"old-box": "new-box"})
+        monkeypatch.setenv("AI_HOST", "stray-box")
+
+        assert config.detect_machine_profile()["host_id"] == config.UNKNOWN_HOST_ID
+        assert config.detect_machine_profile()["host_id"] == config.UNKNOWN_HOST_ID
+        err = capsys.readouterr().err
+        assert err.count("'stray-box'") == 1
+        assert "AI_HOST" in err
+        assert str(artifact) in err
+        assert "add the machine to the fleet registry or fix AI_HOST" in err
+
+    def test_given_a_marker_the_registry_does_not_name_when_detecting_then_it_is_unknown_naming_the_marker(
+        self, home, capsys
+    ):
+        marker = home / "machine"
+        marker.write_text("stray-box\n", encoding="utf-8")
+        _write_config(home, f"marker_file = {json.dumps(str(marker))}\n")
+        _write_fallback(home, ["new-box"], {})
+
+        assert config.detect_machine_profile()["host_id"] == config.UNKNOWN_HOST_ID
         err = capsys.readouterr().err
         assert "'stray-box'" in err
-        assert "does not name" in err
-        assert str(_config_file(home)) in err
+        assert str(marker) in err
+
+    def test_given_ai_host_the_registry_does_not_name_when_config_loads_then_no_host_id_is_persisted(
+        self, home, monkeypatch, capsys
+    ):
+        _write_artifact(home, ["new-box"], {})
+        monkeypatch.setenv("AI_HOST", "stray-box")
+
+        cfg = config.load_config()
+
+        assert cfg["machine"].get("host_id") in (None, config.UNKNOWN_HOST_ID)
+        recorded = config.tomllib.loads(_config_file(home).read_text(encoding="utf-8"))["machine"]
+        assert "host_id" not in recorded
+        err = capsys.readouterr().err
+        assert err.count("'stray-box'") == 1
+        assert "AI_HOST is unset" not in err
+
+    def test_given_no_registry_when_ai_host_is_any_name_then_it_stands_silently(self, home, monkeypatch, capsys):
+        monkeypatch.setenv("AI_HOST", "stray-box")
+
+        assert config.detect_machine_profile()["host_id"] == "stray-box"
+        assert capsys.readouterr().err == ""
 
     def test_given_a_recorded_current_name_when_detecting_then_nothing_is_reported(self, home, capsys):
         _write_config(home, 'host_id = "new-box"\n')
