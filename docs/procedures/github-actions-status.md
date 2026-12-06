@@ -64,6 +64,12 @@ no file for that operating system. A failed plan, a skipped shard with a non-emp
 any failed shard turns the check red. `lint` also collects the whole suite with
 `pytest --collect-only`, so every test module still imports on every pull request.
 
+Measured cost, 2026-12-06 00:00 to 12:00 UTC (`scripts/ci_minutes.py`): the median pull request
+commit took 107.1 job-minutes (Linux 14.5, macOS 22.0, Windows 86.2) over 51 complete commits,
+against 319.2 before selection. A push to `main` runs the full matrix at a median of 351.3.
+Run ids and selected-file counts are in the plan's
+[after-selection table](../plans/ai-cli-bzehj-selective-testing.md#after-selection-ac-92).
+
 ### Reading a plan summary
 
 The `plan` job's summary and each aggregator's summary show the same table: every selected
