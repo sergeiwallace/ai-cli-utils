@@ -6,7 +6,7 @@ POSIX-only, listed in ``launch_imports.POSIX_ONLY_MODULES``, and imported only o
 pty path, which ``main._runs_on_pty`` closes on any platform that gate rejects. Separately,
 ``compact_transport.resolve()`` never picks the pty on a platform without ``os.openpty``
 (Windows), so a bare launch there keeps replacing itself with the agent through ``execvp``. A Windows pseudo-console
-would need a dependency this package does not carry (``AI-CLI-ysht``).
+would need a dependency this package does not carry.
 
 A bare launch used to ``execvp`` the agent, which then owned the operator's terminal
 and could never be typed into by anyone else: ``TIOCSTI`` is privileged, and a running

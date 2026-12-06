@@ -235,7 +235,7 @@ def generate_dynamic_profile(
     # ``.itermkeymap`` export file wraps its bindings in — that export is a different
     # format, and its other top-level key is "Touch Bar Items", not a profile key
     # either. A profile filed under "Key Mappings" parses fine and is simply ignored,
-    # so the binding failed silently and nothing surfaced it (AI-CLI-gjtk). Measured
+    # so the binding failed silently and nothing surfaced it. Measured
     # on iTerm2 3.7.3: under "Key Mappings" four separate bindings across three
     # keystroke serializations all emitted the unbound byte, while iTerm2's own
     # Default profile carries a "Keyboard Map" dict and no "Key Mappings" at all.
@@ -289,7 +289,7 @@ def generate_dynamic_profile(
     # EVERY non-dotfile/non-tilde-suffixed entry in the watched DynamicProfiles dir on
     # ANY filesystem event, with no .json/.tmp extension filter (confirmed by reading
     # iTerm2's shipped sources/Settings/Profiles/iTermDynamicProfileManager.m). A temp
-    # file staged inside that directory — even briefly, even after AI-CLI-84's
+    # file staged inside that directory — even briefly, even after the move to a
     # Path.replace()-based atomic rename — is itself a candidate profile iTerm2 may try
     # (and fail) to parse, or successfully parse as a short-lived duplicate of the
     # Guid it's about to replace. Stage the temp file in the DynamicProfiles dir's

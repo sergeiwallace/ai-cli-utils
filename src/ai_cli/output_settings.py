@@ -1,4 +1,4 @@
-"""The ``[output]`` table of ``config.toml``: every log-line element's settings (AI-CLI-mu4d).
+"""The ``[output]`` table of ``config.toml``: every log-line element's settings.
 
 The shipped defaults (``data/output.toml``) hold every key. A user's ``[output]``
 table is layered over them key by key and validated as a whole by

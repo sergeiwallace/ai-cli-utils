@@ -1917,7 +1917,7 @@ def _projects_table_entries(path: Path) -> dict[str, dict[str, str]]:
         # ``name`` keeps the directory's own casing, which ``key`` has lowercased for
         # case-insensitive matching. ``get_project_aliases`` needs the original: its values
         # feed ``_find_project_dir``, and a lowercased name resolves to nothing on a
-        # case-sensitive filesystem such as the Linux remote hosts (AI-CLI-dosx).
+        # case-sensitive filesystem such as the Linux remote hosts.
         entries[key] = {"prefix": prefix, "type": str(project.get("type", "tool")), "name": name.strip()}
     return entries
 
@@ -2069,7 +2069,7 @@ def resolve_project_prefix(path: Path | None = None) -> str:
     interactive prompt that persists what it is told. An unresolvable prefix is
     still a loud failure naming the remedy -- no tier derives a prefix from the
     directory name, because a truncated guess mints task ids against the wrong
-    project (AI-CLI-88, AI-CLI-160).
+    project.
     """
     root = _project_root(path or Path.cwd())
     name = root.name
@@ -2112,7 +2112,7 @@ def resolve_project_prefix_by_name(project_name: str) -> str:
     ``register_project`` rejects for exactly the same reason. With a terminal
     attached it was worse than useless: the prompt tier accepted a prefix for the
     absent directory and persisted it, minting the stale registry entry
-    ``_require_existing_repository`` exists to reject (AI-CLI-ok04).
+    ``_require_existing_repository`` exists to reject.
     """
     for tier in (_fleet_registry_prefix, _local_registry_prefix):
         prefix = tier(project_name)
