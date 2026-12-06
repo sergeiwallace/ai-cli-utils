@@ -815,6 +815,24 @@ def read_messaging_config(config: dict) -> dict:
     return result
 
 
+LOCAL_BUS_DEFAULTS: dict = {"retention_days": 7, "max_events": 100000, "poll_seconds": 2.0}
+
+
+def read_local_bus_config(config: dict) -> dict:
+    """Validate ``[messaging.local]``, the SQLite event bus settings, filling in the defaults."""
+    section = config.get("messaging", {}).get("local", {})
+    if not isinstance(section, dict):
+        raise ValueError("messaging.local must be a table")
+    result = LOCAL_BUS_DEFAULTS | section
+    for key in ("retention_days", "poll_seconds"):
+        value = result[key]
+        if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"invalid messaging.local.{key}: use a positive number")
+    if isinstance(result["max_events"], bool) or not isinstance(result["max_events"], int) or result["max_events"] < 1:
+        raise ValueError("invalid messaging.local.max_events: use a positive whole number")
+    return result
+
+
 RESUME_RESTORE_PLACEHOLDER = "{session_id}"
 DEFAULT_RESUME_RESTORE_TIMEOUT = 300.0
 
@@ -1082,6 +1100,13 @@ DEFAULT_CONFIG = """## ai-cli-utils configuration
 [behavior]
 ## Enable system notifications on task completion
 notify_on_exit = true
+
+[notifications]
+os_fallback = true
+url_schemes = ["https", "http", "file", "vscode"]
+
+[notifications.windows]
+app_id = ""
 
 [quota]
 ## State file the statusline writes from Claude Code's rate_limits payload; `ai quota publish`
@@ -1396,16 +1421,21 @@ stale_after_seconds = 600
 # flag_aliases = ["mychief"]
 
 [messaging]
+## auto: the local SQLite bus on Windows, NATS at nats_servers elsewhere; "nats" or "local"
+## picks one. Read on every call. A Windows machine with a NATS server sets "nats".
 backend = "auto"
-# NATS server URLs for fleet messaging (heartbeats, events)
 nats_servers = ["nats://localhost:4222"]
-## Machine ids (see [machine] host_id) that open an SSH tunnel to the configured remote
-## machine when the local NATS port is unreachable. Read on every connect. Empty (the
-## default) opens no tunnel on any machine.
+## Machine ids (see [machine] host_id) that open an SSH tunnel to the remote machine when the
+## local NATS port is unreachable; read on every connect, empty opens none. Never on Windows:
+## forward the port yourself (ssh -NL 4222:localhost:4222) and set backend = "nats".
 # tunnel_hosts = ["my-workstation"]
-## Local port of the NATS SSH tunnel, started on demand when this is set. Unset (the
-## default) starts no tunnel.
+## Local port of the NATS SSH tunnel, started on demand when set; unset starts none.
 # tunnel_port = 4223
+
+[messaging.local]
+retention_days = 7
+max_events = 100000
+poll_seconds = 2.0
 
 [machine]
 ## Identifier for this machine, written once and never re-detected: from AI_HOST, then the

@@ -19,6 +19,8 @@ template_version: "design-1.0.0"
 
 > **Update 2026-11-17:** the ntfy channel was removed from the package. The spec sections below describe the two remaining channels, Discord (or Slack) webhooks and the OS fallback; a leftover `[notifications.ntfy]` config section is ignored silently. The decision record, feedback rounds and implementation plan keep their original wording as history.
 
+> **Update 2026-12-06:** Windows toasts now come from Windows-Toasts instead of plyer. It is a Windows-only dependency of the base package, so there is no extra to install, and a toast that cannot be shown is logged as a failed OS channel instead of a success. `Notifier.send` takes an optional `url`: a Windows toast opens it on click, the macOS, Linux and Discord messages end with it, and `notification_log` records it. `ai notifications send` sends a notification from a script. An optional `[notifications.windows] app_id` names a registered app identity for Windows toasts. The design and its decisions are in [the Windows notifications and local event bus plan](../plans/windows-notifications-and-local-event-bus-plan.md).
+
 <!-- FEEDBACK RULES (for AI agents):
   1. Never edit, rewrite, or remove user-written feedback. It is permanent record.
   2. When the user writes feedback: commit the doc immediately BEFORE responding or revising.
@@ -289,6 +291,7 @@ class Notifier:
         tags: list[str] | None = None,
         channels: list[str] | None = None,  # None = all enabled channels
         source: str = "",  # caller identifier, stored in notification_log
+        url: str | None = None,  # opened on click on Windows; last body line elsewhere
     ) -> list[NotificationResult]:
         """Fire all enabled channels in parallel. Returns per-channel results."""
 ```
@@ -370,7 +373,8 @@ CREATE TABLE notification_log (
     tags        TEXT,                   -- JSON array, nullable
     channels_attempted  TEXT NOT NULL,  -- JSON array: ["discord", "os"]
     channels_succeeded  TEXT NOT NULL,  -- JSON array: ["discord"]
-    channels_failed     TEXT NOT NULL   -- JSON array: ["os"]
+    channels_failed     TEXT NOT NULL,  -- JSON array: ["os"]
+    url                 TEXT            -- the link sent, nullable; added by migration
 );
 CREATE INDEX notification_log_fired_at ON notification_log (fired_at);
 CREATE INDEX notification_log_source   ON notification_log (source);

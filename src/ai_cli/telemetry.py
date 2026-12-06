@@ -163,18 +163,18 @@ def record_event(subject: str, data: dict) -> bool:
     except Exception:
         pass
 
-    # Publish to NATS (non-blocking, non-fatal)
+    # Publish to the event bus (non-blocking, non-fatal)
     try:
         import asyncio
 
-        from .messaging import NATSClient
+        from .event_bus import open_bus
 
         async def _publish_and_close(subject: str, payload: dict) -> None:
-            client = NATSClient()
+            bus = open_bus()
             try:
-                await client.publish(subject, payload)
+                await bus.publish(subject, payload)
             finally:
-                await client.close()
+                await bus.close()
 
         asyncio.run(_publish_and_close(full_subject, payload))
     except Exception:
@@ -191,7 +191,7 @@ def telemetry_writer() -> int:
     """
     import asyncio
 
-    from .messaging import NATSClient
+    from .event_bus import open_bus
     from .sync import _acquire_pid_file, _release_pid_file
 
     if not _acquire_pid_file("telemetry-writer"):
@@ -199,7 +199,13 @@ def telemetry_writer() -> int:
         return 2
 
     conn = init_db()
-    client = NATSClient()
+    try:
+        bus = open_bus()
+    except Exception as exc:
+        _out.emit(Tag.TELEMETRY, "watch", f"event bus not opened ({exc}) — cannot start telemetry writer.", err=True)
+        conn.close()
+        _release_pid_file("telemetry-writer")
+        return 1
 
     async def on_event(data: dict):
         try:
@@ -215,12 +221,11 @@ def telemetry_writer() -> int:
             _out.emit(Tag.TELEMETRY_WRITER, "watch", f"write error: {e}", err=True)
 
     async def run():
-        await client.connect()
-        if not client.nc:
-            _out.emit(Tag.TELEMETRY, "watch", "NATS unavailable — cannot start telemetry writer.", err=True)
+        if not await bus.connect():
+            _out.emit(Tag.TELEMETRY, "watch", f"{bus.name} unavailable — cannot start telemetry writer.", err=True)
             return False
         _out.emit(Tag.TELEMETRY_WRITER, "watch", "connected, consuming telemetry.action.>")
-        await client.subscribe_durable("telemetry.action.>", "telemetry-writer", on_event)
+        await bus.subscribe_durable("telemetry.action.>", "telemetry-writer", on_event)
         return True
 
     _out.emit(Tag.TELEMETRY, "watch", "ai telemetry writer — consuming events (Ctrl+C to stop)")
@@ -230,7 +235,7 @@ def telemetry_writer() -> int:
         ok = True
     finally:
         conn.close()
-        asyncio.run(client.close())
+        asyncio.run(bus.close())
         _release_pid_file("telemetry-writer")
 
     return 0 if ok else 1

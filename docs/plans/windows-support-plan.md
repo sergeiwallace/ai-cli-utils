@@ -9,6 +9,8 @@ status: complete
 
 Note: the Gemini CLI was deprecated; `ai g` now launches the Antigravity CLI (agy).
 
+> **Update 2026-12-06:** D2 is superseded. Windows toasts now use Windows-Toasts, a Windows-only dependency of the base package, and the plyer `notify-win` extra is gone. See D-1 and D-2 of [the Windows notifications and local event bus plan](windows-notifications-and-local-event-bus-plan.md).
+
 **Status:** COMPLETE (2026-04-25)
 
 **Created:** 2026-04-24
@@ -57,7 +59,7 @@ features (iTerm2 integration) degrade gracefully rather than crash.
 ### Out of scope
 
 - mosh / SSH transport — POSIX-specific; documented as macOS/Linux only
-- signal-watch NATS daemon — POSIX signal infrastructure; documented as unsupported on Windows
+- signal-watch NATS daemon — POSIX signal infrastructure; documented as unsupported on Windows. Event-driven features on Windows without NATS are covered by [the Windows notifications and local event bus plan](windows-notifications-and-local-event-bus-plan.md), which adds a local SQLite event bus as the Windows default
 - Full feature parity — goal is graceful degradation for macOS-only features, not a full port
 
 > **Feedback Round 1:**

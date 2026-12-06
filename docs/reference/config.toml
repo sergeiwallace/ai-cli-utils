@@ -144,6 +144,13 @@
 ## Enable system notifications on task completion
 notify_on_exit = true
 
+[notifications]
+os_fallback = true
+url_schemes = ["https", "http", "file", "vscode"]
+
+[notifications.windows]
+app_id = ""
+
 [quota]
 ## State file the statusline writes from Claude Code's rate_limits payload; `ai quota publish`
 ## reads it on every call. A window counts as current while its newest reading is at most
@@ -457,16 +464,21 @@ stale_after_seconds = 600
 # flag_aliases = ["mychief"]
 
 [messaging]
+## auto: the local SQLite bus on Windows, NATS at nats_servers elsewhere; "nats" or "local"
+## picks one. Read on every call. A Windows machine with a NATS server sets "nats".
 backend = "auto"
-# NATS server URLs for fleet messaging (heartbeats, events)
 nats_servers = ["nats://localhost:4222"]
-## Machine ids (see [machine] host_id) that open an SSH tunnel to the configured remote
-## machine when the local NATS port is unreachable. Read on every connect. Empty (the
-## default) opens no tunnel on any machine.
+## Machine ids (see [machine] host_id) that open an SSH tunnel to the remote machine when the
+## local NATS port is unreachable; read on every connect, empty opens none. Never on Windows:
+## forward the port yourself (ssh -NL 4222:localhost:4222) and set backend = "nats".
 # tunnel_hosts = ["my-workstation"]
-## Local port of the NATS SSH tunnel, started on demand when this is set. Unset (the
-## default) starts no tunnel.
+## Local port of the NATS SSH tunnel, started on demand when set; unset starts none.
 # tunnel_port = 4223
+
+[messaging.local]
+retention_days = 7
+max_events = 100000
+poll_seconds = 2.0
 
 [machine]
 ## Identifier for this machine, written once and never re-detected: from AI_HOST, then the

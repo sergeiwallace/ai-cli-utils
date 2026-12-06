@@ -1976,6 +1976,14 @@ class _RefusingWindowsToaster:
         )
 
 
+class _RefusingInteractableWindowsToaster(_RefusingWindowsToaster):
+    """Stands in for ``windows_toasts.InteractableWindowsToaster``, the toaster a configured AUMID selects."""
+
+    def __init__(self, application_text: str, notifier_aumid: str | None = None) -> None:
+        super().__init__(application_text)
+        self.notifier_aumid = notifier_aumid
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _refuse_real_windows_toasts():
     """Shadow ``windows_toasts`` for the whole run so the Windows toast branch cannot fire.
@@ -1992,6 +2000,7 @@ def _refuse_real_windows_toasts():
     stub = types.ModuleType(_DESKTOP_ESCAPE_IMPORT)
     stub.Toast = _RefusingToast  # type: ignore[attr-defined]
     stub.WindowsToaster = _RefusingWindowsToaster  # type: ignore[attr-defined]
+    stub.InteractableWindowsToaster = _RefusingInteractableWindowsToaster  # type: ignore[attr-defined]
     saved = sys.modules.get(_DESKTOP_ESCAPE_IMPORT, _MISSING)
     sys.modules[_DESKTOP_ESCAPE_IMPORT] = stub
     try:
@@ -2769,6 +2778,25 @@ def _no_real_nats_connections(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _nats_is_the_default_bus(request, monkeypatch):
+    """Resolve ``[messaging] backend = "auto"`` to NATS on every OS, Windows included.
+
+    The callers' tests fake the NATS client, and their parity is defined with the NATS
+    backend. The shipped config template sets ``auto`` itself, so the pin acts where
+    ``auto`` is resolved. A test of ``auto`` opts out with the ``auto_bus_backend`` marker;
+    a test of the local backend sets ``backend = "local"``.
+    """
+    if request.node.get_closest_marker("auto_bus_backend"):
+        return
+    from ai_cli import event_bus
+
+    resolve = event_bus._resolve_backend
+    monkeypatch.setattr(
+        event_bus, "_resolve_backend", lambda backend: "nats" if backend == "auto" else resolve(backend)
+    )
+
+
+@pytest.fixture(autouse=True)
 def _telemetry_ends_with_the_test():
     """Drop log records buffered for telemetry, and any attached launch log, when a test ends (AI-CLI-2gq3).
 
@@ -3174,6 +3202,46 @@ def _make_list_panes_output(*entries):
     mock.returncode = 0
     mock.stdout = lines
     return mock
+
+
+def _make_numbered_dir_never_reused(
+    root: Path, prefix: str, mode: int = 0o700, *, issued: dict[tuple[str, str], int]
+) -> Path:
+    """pytest's ``make_numbered_dir``, numbering past every number ``issued`` records for the prefix."""
+    key = (str(root), prefix.lower())
+    for _ in range(10):
+        on_disk = max(map(_pytest.pathlib.parse_num, _pytest.pathlib.find_suffixes(root, prefix)), default=-1)
+        number = max(on_disk, issued.get(key, -1)) + 1
+        issued[key] = number
+        path = root.joinpath(f"{prefix}{number}")
+        try:
+            path.mkdir(mode=mode)
+        except OSError:
+            continue
+        _pytest.pathlib._force_symlink(root, prefix + "current", path)
+        return path
+    raise OSError(f"could not create numbered dir with prefix {prefix} in {root} after 10 tries")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _tmp_path_never_reused():
+    """Never hand a test the ``tmp_path`` an earlier test in this process was given.
+
+    pytest names a test's dir after the first 30 characters of the test name and takes the
+    highest number on disk plus one. ``tmp_path_retention_policy = "failed"`` deletes each
+    passing test's dir, so every later test sharing those 30 characters (every case of a
+    parametrized test does) got the same path back. Whatever still wrote under the earlier
+    test's path then wrote into the later test's dir: on a macOS CI worker a fixture's
+    ``(tmp_path / "fleet").mkdir()`` raised ``FileExistsError`` on a dir it had just been
+    given. ``_pytest.tmpdir`` looks ``make_numbered_dir`` up on each ``mktemp``, so swapping
+    it for the session covers ``tmp_path`` and ``tmp_path_factory.mktemp``; the base dir's
+    ``pytest-N`` numbering goes through ``_pytest.pathlib`` and is unchanged.
+    """
+    tmpdir_namespace = cast("dict[str, object]", vars(_pytest.tmpdir))
+    original = tmpdir_namespace["make_numbered_dir"]
+    tmpdir_namespace["make_numbered_dir"] = functools.partial(_make_numbered_dir_never_reused, issued={})
+    yield
+    tmpdir_namespace["make_numbered_dir"] = original
 
 
 @pytest.fixture(autouse=True)

@@ -33,7 +33,7 @@ Run multiple AI coding sessions in parallel, each isolated in its own git worktr
 | **Git worktree isolation** | Each session gets its own worktree — parallel work without branch conflicts |
 | **Remote sessions** | `ai c -R -m <alias>` — run sessions on a configured remote server via mosh or SSH; `ai ssh [alias]` opens a matching shell |
 | **Cross-machine sync** | `ai sync push/pull` — sync Claude Code memory, conversations, and task lists between machines |
-| **Fleet messaging** | NATS-based heartbeats, events, and sync notifications |
+| **Fleet messaging** | Heartbeats, events, and sync notifications over NATS, or over a local SQLite event bus on Windows |
 | **Stale-session reaper** | `ai c` keeps an independent, heartbeat-corroborated watcher running in observe mode; set `mode = "reap"` explicitly to enable reaping |
 | **Session recovery** | `ai audit-sessions`, `ai adopt-session`, and `ai migrate-transcript` find, adopt, and move resumable Claude Code sessions safely |
 | **CC token tracking** | `ai cc-usage push/status` — scan CC session JSONL and push per-call token events to a usage-tracking backend |
@@ -92,6 +92,57 @@ in mind. Before installing:
 
 5. Restart Git Bash, then install the package: `uv tool install ai-cli-utils` (or `pipx install ai-cli-utils`)
 
+#### Notifications and the event bus on Windows
+
+Toast notifications need no extra install: the toast library, Windows-Toasts, is a
+Windows-only dependency of the base package. A notification sent with a link opens
+it when the toast is clicked, even after the command that sent it has exited:
+
+```bash
+ai notifications send -t "Build finished" -b "All tests passed" -u https://example.com/pr/1
+```
+
+A link's scheme must be listed in `[notifications] url_schemes` (`https`, `http`,
+`file` and `vscode` by default). A link with any other scheme is dropped, and the
+notification is sent without it.
+
+Windows attributes these toasts to Command Prompt unless they carry a registered
+app identity (an AUMID). To show your own name, register one with the
+`register_hkey_aumid` command that ships with Windows-Toasts. It writes under your
+own user's registry keys and needs no administrator rights. From PowerShell:
+
+```powershell
+uvx --from windows-toasts register_hkey_aumid --app_id ExampleCompany.AiCliUtils --name "ai-cli-utils"
+```
+
+Add `--icon C:\path\to\icon.ico` to show an icon, and run the same command with
+`--remove` in place of `--name` to undo it. Then set the AUMID in `config.toml`:
+
+```toml
+[notifications.windows]
+app_id = "ExampleCompany.AiCliUtils"
+```
+
+With `app_id` empty, the default, toasts use the library's default identity.
+
+On Windows the event bus defaults to the local SQLite backend, so heartbeats,
+session events and sync notifications work without a NATS server and open no
+port. `[messaging] backend = "auto"` resolves to `local` on Windows and to `nats`
+on Linux and macOS. The local bus keeps its events in
+`%LOCALAPPDATA%\ai-cli-utils\bus\events.db` and reaches only processes on the same
+machine; git sync still carries state between machines. To use a NATS server on
+Windows instead, set:
+
+```toml
+[messaging]
+backend = "nats"
+```
+
+The key is read each time a command opens the bus, so the next command uses the
+new value. For a NATS server on another host, forward its port yourself, for
+example with `ssh -NL 4222:localhost:4222 user@nats.example.com`, and keep
+`backend = "nats"`.
+
 ### Install from a local clone
 
 Install uv first using the instructions for your operating system above, then clone and install the repository.
@@ -115,9 +166,6 @@ cd ai-cli-utils
 uv tool install .
 ai --version
 ```
-
-Windows toast notifications need no extra install: the toast library is a
-Windows-only dependency of the base package.
 
 **Unavailable or unverified on Windows:**
 
@@ -232,6 +280,7 @@ after changing a command's help, never edit it by hand.
 | [`ai notifications`](docs/reference/cli.md#ai-notifications) | Notification delivery and history |
 | [`ai notifications list`](docs/reference/cli.md#ai-notifications-list) | List configured notification channels |
 | [`ai notifications log`](docs/reference/cli.md#ai-notifications-log) | Show notification history |
+| [`ai notifications send`](docs/reference/cli.md#ai-notifications-send) | Send a notification through the configured channels |
 | [`ai p`](docs/reference/cli.md#ai-p) | Launch a Pi session |
 | [`ai probe-transcripts`](docs/reference/cli.md#ai-probe-transcripts) | Session names: prove each installed client's transcript probe answers present, absent and unknown |
 | [`ai ps`](docs/reference/cli.md#ai-ps) | Process hygiene — show/kill stale ai-cli processes. |
@@ -2096,3 +2145,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, testing, and contr
 ## License
 
 [MIT](LICENSE) -- AI CLI Utils Contributors
+
+The vendored Claude registration digest and its fixture are distributed under
+[Apache-2.0](LICENSE-Apache-2.0). See [the upstream notice](NOTICE.upstream).

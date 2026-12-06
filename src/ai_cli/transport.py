@@ -856,35 +856,35 @@ async def _run_transport_loop(
     nonzero one (mosh carries none back, so the wrapper writes it, see
     :func:`_read_remote_diagnostic`); 1 when the loop gave up.
 
-    Subscribes to ``vpn.state.changed`` on NATS. When a message arrives the
+    Subscribes to ``vpn.state.changed`` on the event bus. When a message arrives the
     active transport child is terminated and the loop restarts with the correct
-    transport for the current VPN state. Falls back gracefully when NATS is
+    transport for the current VPN state. Falls back gracefully when the bus is
     unavailable — transport still works, just without live switching.
 
     *tailscale_host* — when set, the loop will attempt to start Tailscale
     automatically before falling back to SSH if mosh fails fast without VPN.
     """
     from .config import get_remote_machine
-    from .messaging import NATSClient
+    from .event_bus import open_bus
 
     _vpn_poll_interval = get_remote_machine(config).get("vpn_poll_interval", 3)
 
     state_dir = get_xdg_state_home()
     transport_file = state_dir / f"transport-{session_name}.json"
 
-    servers = config.get("messaging", {}).get("nats_servers", ["nats://localhost:4222"])
-    nc = NATSClient(servers)
-    await nc.connect()
-
     vpn_changed = asyncio.Event()
 
-    async def _on_vpn_change(msg):
+    async def _on_vpn_change(_data):
         vpn_changed.set()
 
-    if nc.nc:
-        # Not covered: requires NATS subscribe to raise after connect succeeds
-        with contextlib.suppress(Exception):
-            await nc.nc.subscribe("vpn.state.changed", cb=_on_vpn_change)
+    try:
+        bus = open_bus(config)
+    except Exception as exc:
+        _out.emit(Tag.TRANSPORT, "connect", f"event bus not opened, no live VPN switching: {exc}", err=True)
+        bus = None
+    listener = asyncio.create_task(bus.subscribe("vpn.state.changed", _on_vpn_change)) if bus else None
+    if listener is not None:
+        await asyncio.wait({listener}, timeout=0)
 
     force_ssh = False
     # Bounds the "Tailscale might just be starting up" retry below to a single
@@ -1146,8 +1146,13 @@ async def _run_transport_loop(
             # the remote never sent its own disable sequences. Restoring first also means the
             # messages below are printed to a sane terminal.
             restore_terminal()
-            # Not covered: requires NATS close to raise after connect succeeds
-            with contextlib.suppress(Exception):
-                await nc.close()
+            if listener is not None:
+                listener.cancel()
+                await asyncio.wait({listener})
+                if not listener.cancelled():
+                    listener.exception()
+            if bus is not None:
+                with contextlib.suppress(Exception):
+                    await bus.close()
             subprocess.run(cleanup_cmd, capture_output=True, check=False)
     return exit_code
