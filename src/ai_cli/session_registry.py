@@ -361,7 +361,7 @@ def record_exit(
 
     ``proved_dead`` (the restore sweep, which found the tmux session gone) also moves the run
     state to ``exited``: ``session_run_state.run_state`` reads ``run_state`` before ``exit``, so
-    a record the sweep proved dead kept reading running for every reader (AI-CLI-coiz). Without
+    a record the sweep proved dead kept reading running for every reader. Without
     it the exit is evidence only, as a hook's ``-x`` report is: a hook never overrides the
     supervisor's run state or its transition sequence.
     """
