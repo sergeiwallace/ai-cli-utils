@@ -13,7 +13,13 @@ from . import config as _config
 from .background_attach import DAEMON_IDENTITY_ENV
 from .direnv_setup import PROJECT_ENV_REFUSED_EXIT
 from .iterm2_restore import INHERITED_LAUNCH_REASON_VAR, LAUNCH_REASON_VAR
-from .launch_logging import AGENT_DIAGNOSTIC_ENV, LAUNCH_LOG_ENV, SESSION_LAUNCH_LOG_ENV
+from .launch_logging import (
+    AGENT_DIAGNOSTIC_ENV,
+    LAUNCH_LOG_ENV,
+    MIN_AGENT_COLUMNS,
+    MIN_AGENT_ROWS,
+    SESSION_LAUNCH_LOG_ENV,
+)
 from .session_lifecycle_script import session_state_functions
 
 # Interpreters that can run the generated session template, most preferred first.
@@ -150,6 +156,8 @@ POSIX_AGENT_RUN = """      if [[ -t 0 && -r /dev/tty ]]; then
       # Taken here, its start overlaps the agent's run, and its cost before the reading
       # matches that of the reading after the agent exits, so the two cancel.
       start_ts=$(date +%s)
+      # The shell's own clock as well, read only when a `date` read fails (below).
+      _agent_started_seconds=$SECONDS
     # END RUN STATE
     # BEGIN RUN STATE agent-identity
       # Record the agent's own pid and start time on the session's registry row, so the
@@ -178,6 +186,8 @@ WINDOWS_AGENT_RUN = """    # BEGIN RUN STATE agent-start-clock
       # The quick-exit and healthy-run checks measure the agent's own run time. The agent
       # runs in the foreground here, so the clock starts just before it, after the setup.
       start_ts=$(date +%s)
+      # The shell's own clock as well, read only when a `date` read fails (below).
+      _agent_started_seconds=$SECONDS
     # END RUN STATE
     # BEGIN SHELL RETURN agent-wait
       "$@"
@@ -1562,6 +1572,45 @@ def get_engine_script(
         set -- {shlex.quote(sys.executable)} -m ai_cli.main internal restart-exec "$tmux_session" "$@"
       fi
     # END PINNED RESTART
+    # BEGIN RUN STATE terminal-size-hold
+      # An agent whose renderer cannot draw in a very narrow pane exits, and a restart into
+      # that same pane exited again at once: three such exits, or one inside the quick-exit
+      # window, stopped the session and ended its tmux session under the attached client.
+      # So an agent starts only once the terminal is big enough. Only a measured size holds
+      # the start: no terminal, or one that reports 0x0, starts it as before. A double
+      # Ctrl+C stops the session here as it does anywhere in this body.
+      # A Ctrl+C that lands on `stty` fails it; that is a press, not a lost terminal, so a
+      # failed measurement on a terminal is retried. Only a failure with no press pending
+      # counts toward the three in a row that end the hold.
+      _agent_size_held=false
+      _agent_size_failures=0
+      while [[ ! -f "$_child_int_exit_file" ]]; do
+        if ! _agent_size=$(stty size 2>/dev/null); then
+          [[ -t 0 ]] && (( _agent_size_failures < 3 )) || break
+          [[ -f "$_child_int_escape_file" ]] || _agent_size_failures=$((_agent_size_failures + 1))
+          sleep 0.5 2>/dev/null || true
+          continue
+        fi
+        _agent_size_failures=0
+        read -r _agent_rows _agent_columns <<< "$_agent_size"
+        [[ "$_agent_rows" =~ ^[0-9]+$ && "$_agent_columns" =~ ^[0-9]+$ ]] || break
+        (( _agent_rows > 0 && _agent_columns > 0 )) || break
+        (( _agent_columns < {MIN_AGENT_COLUMNS} || _agent_rows < {MIN_AGENT_ROWS} )) || break
+        if ! $_agent_size_held; then
+          _agent_size_held=true
+          _ai_emit warning terminal "Waiting to start the agent: the terminal is $_agent_columns columns by $_agent_rows rows, and an agent needs at least {MIN_AGENT_COLUMNS} by {MIN_AGENT_ROWS}. Widen the pane, or press Ctrl+C twice to stop."
+        fi
+        sleep 0.5 2>/dev/null || true
+      done
+      # The second press can land on `stty` and end the loop through its failure.
+      if [[ -f "$_child_int_exit_file" ]]; then
+        _ai_final_manual_exit
+        exit 77
+      fi
+      if $_agent_size_held; then
+        _ai_emit info terminal "The terminal is $_agent_columns columns by $_agent_rows rows; starting the agent."
+      fi
+    # END RUN STATE
     # BEGIN LAUNCH LOG agent
       # The launch log variable is for this body's own `ai internal` calls; the agent and the
       # hooks it runs must not write into the session's launch log. Unset in the shell, not with
@@ -1594,6 +1643,15 @@ def get_engine_script(
       # Take the pane tail before the reset or a restart destroys its contents.
       # Measure the runtime before starting diagnostics so they cannot move the restart guard.
       agent_elapsed=$(( $(date +%s) - start_ts ))
+    # BEGIN RUN STATE agent-elapsed-fallback
+      # A `date` that prints nothing (a killed or failed fork) left the start empty or made the
+      # run minus the epoch, which the quick-exit check took for a failed start and stopped the
+      # session. Only a read that provably failed falls back to the shell's own SECONDS, so a
+      # `date` stand-in still sets the run time.
+      if [[ ! "$start_ts" =~ ^[0-9]+$ ]] || (( agent_elapsed < 0 )); then
+        agent_elapsed=$(( SECONDS - _agent_started_seconds ))
+      fi
+    # END RUN STATE
       if [[ -n "$_ai_launch_log" || -n "${{{AGENT_DIAGNOSTIC_ENV}:-}}" ]]; then
         {shlex.quote(sys.executable)} -c 'import sys; from ai_cli.launch_logging import record_shell_agent_exit; record_shell_agent_exit(*sys.argv[1:])' \
           "$_ai_launch_log" "$ai_name" "$engine" "$agent_exit_code" "$agent_elapsed" ||

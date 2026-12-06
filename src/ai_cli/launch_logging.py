@@ -330,6 +330,50 @@ def agent_program(command: list[str]) -> str:
     return Path(command[program_index(command)]).name
 
 
+MIN_AGENT_COLUMNS = 20
+MIN_AGENT_ROWS = 5
+
+AGENT_EXIT = "agent exit"
+RENDERER_LOSS = "renderer loss"
+TERMINAL_LOST = "terminal lost"
+
+
+def terminal_size() -> tuple[int, int] | None:
+    """This process's terminal as ``(columns, rows)``, or None with no terminal or no reported size."""
+    for fd in (0, 1, 2):
+        try:
+            size = os.get_terminal_size(fd)
+        except (OSError, ValueError):
+            continue
+        if size.columns > 0 and size.lines > 0:
+            return size.columns, size.lines
+    return None
+
+
+def exit_cause(status: int, size: tuple[int, int] | None, *, shell_status: bool = False) -> tuple[str, str]:
+    """Classify an agent's exit as terminal loss, renderer loss or the agent's own exit, with why.
+
+    A hangup is the terminal going away under the agent: a closed pane, a lost client pty. A
+    failure while the terminal is smaller than an agent can draw in is the renderer failing,
+    not the agent. Anything else, a clean exit at any size included, is the agent's own exit.
+
+    ``MIN_AGENT_COLUMNS`` by ``MIN_AGENT_ROWS`` is the smallest terminal an agent is started in:
+    below it a renderer cannot draw its prompt and exits as soon as it starts or redraws, so the
+    session script holds a start until the terminal is at least that big.
+    """
+    hangup = getattr(signal, "SIGHUP", None)
+    if hangup is not None and (status == -hangup or (shell_status and status == 128 + hangup)):
+        return TERMINAL_LOST, "the agent's terminal hung up"
+    if status != 0 and size is not None and (size[0] < MIN_AGENT_COLUMNS or size[1] < MIN_AGENT_ROWS):
+        columns, rows = size
+        return (
+            RENDERER_LOSS,
+            f"the terminal was {columns} columns by {rows} rows, smaller than the "
+            f"{MIN_AGENT_COLUMNS} by {MIN_AGENT_ROWS} an agent draws in",
+        )
+    return AGENT_EXIT, ""
+
+
 def record_agent_exit(
     path: str,
     name: str,
@@ -368,9 +412,14 @@ def record_agent_exit(
             # The shell also returns this value when the child explicitly exits with it.
             with contextlib.suppress(ValueError):
                 description += f" (possible {signal.Signals(status - 128).name})"
+    if failure is None:
+        cause, why = exit_cause(status, terminal_size(), shell_status=shell_status)
+        description += f" after {elapsed:.1f}s; cause: {cause}" + (f" ({why})" if why else "")
+    else:
+        description += f" after {elapsed:.1f}s"
     log = open_launch_log(path) if path else LaunchLog(None)
     remote = open_launch_log(diagnostic_path) if save_diagnostic and diagnostic_path else None
-    message = f"{name}: {description} after {elapsed:.1f}s"
+    message = f"{name}: {description}"
     previous = _out.attach_file_sink(log.write_line)
     try:
         level = _out.Level.INFO if status == 0 else _out.Level.WARNING
