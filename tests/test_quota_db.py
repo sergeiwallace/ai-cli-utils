@@ -529,7 +529,7 @@ class TestParseSinceDatetime:
         assert result is None
 
 
-# --- _migrate_snapshot_columns (AI-CLI-56 regression fix) ---
+# --- _migrate_added_columns ---
 
 
 class TestMigrateSnapshotColumns:
