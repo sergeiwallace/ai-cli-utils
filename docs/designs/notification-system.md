@@ -289,6 +289,7 @@ class Notifier:
         tags: list[str] | None = None,
         channels: list[str] | None = None,  # None = all enabled channels
         source: str = "",  # caller identifier, stored in notification_log
+        url: str | None = None,  # opened on click on Windows; last body line elsewhere
     ) -> list[NotificationResult]:
         """Fire all enabled channels in parallel. Returns per-channel results."""
 ```
@@ -370,7 +371,8 @@ CREATE TABLE notification_log (
     tags        TEXT,                   -- JSON array, nullable
     channels_attempted  TEXT NOT NULL,  -- JSON array: ["discord", "os"]
     channels_succeeded  TEXT NOT NULL,  -- JSON array: ["discord"]
-    channels_failed     TEXT NOT NULL   -- JSON array: ["os"]
+    channels_failed     TEXT NOT NULL,  -- JSON array: ["os"]
+    url                 TEXT            -- the link sent, nullable; added by migration
 );
 CREATE INDEX notification_log_fired_at ON notification_log (fired_at);
 CREATE INDEX notification_log_source   ON notification_log (source);
