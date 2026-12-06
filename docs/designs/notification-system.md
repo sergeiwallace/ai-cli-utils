@@ -4,7 +4,6 @@ category: design
 tags: [quota, notifications, circus, discord, process-management]
 status: approved
 source: session-2026-04-20
-task: AI-CLI-25
 template_version: "design-1.0.0"
 ---
 <!-- doc:region name="overview" kind="replaceable" -->
@@ -14,8 +13,6 @@ template_version: "design-1.0.0"
 **Status:** Approved
 
 **Created:** 2026-04-20
-
-**Task:** AI-CLI-25
 
 > **Update 2026-11-17:** the ntfy channel was removed from the package. The spec sections below describe the two remaining channels, Discord (or Slack) webhooks and the OS fallback; a leftover `[notifications.ntfy]` config section is ignored silently. The decision record, feedback rounds and implementation plan keep their original wording as history.
 
@@ -53,7 +50,7 @@ template_version: "design-1.0.0"
 - [Open Questions](#open-questions)
 - [Approval Log](#approval-log)
 
-> **Retired 2026-11-15 (AI-CLI-pyaz):** the `ai quota watch` daemon described here is gone. Its loop scraped `/usage`, which is retired; the quota figures now come from Claude Code's native statusline data, published by `ai quota publish`. The rest of this document is kept as history.
+> **Retired 2026-11-15:** the `ai quota watch` daemon described here is gone. Its loop scraped `/usage`, which is retired; the quota figures now come from Claude Code's native statusline data, published by `ai quota publish`. The rest of this document is kept as history.
 
 ## Problem Statement
 
@@ -244,12 +241,12 @@ template_version: "design-1.0.0"
 
 > **Feedback Round 1:** Your approval/feedback on each decision:
 > 1. Decision 1 (Circus): Recommendation approved.
-> 2. Decision 2 (Parallel channels): Keep both Discord and ntfy until evaluated in practice. Added AI-CLI-49 to roadmap to evaluate notification channels after using them for a while.
+> 2. Decision 2 (Parallel channels): Keep both Discord and ntfy until evaluated in practice. Added a roadmap task to evaluate notification channels after using them for a while.
 > 3. Decision 3 (Layered config): Missing options/pros/cons/recommendation — expand.
 >
 > **AI Response Round 1:**
 > - D1: Circus approved, no changes.
-> - D2: Parallel delivery confirmed. Roadmap task AI-CLI-49 added.
+> - D2: Parallel delivery confirmed. Roadmap task added to evaluate channels.
 > - D3: Expanded with three options (config file only, env vars only, layered), pros/cons for each, and recommendation for layered.
 
 ---
@@ -508,7 +505,7 @@ The `notification_log` table provides a persistent record so duplicates are visi
 
 | Date | Decision | Notes |
 |------|----------|-------|
-| 2026-04-20 | Round 1 | D1 (Circus) approved. D2 (parallel channels) approved — keep both Discord and ntfy; AI-CLI-49 added to evaluate long-term. D3 (layered config) approved after expanding with options/pros/cons/recommendation. |
+| 2026-04-20 | Round 1 | D1 (Circus) approved. D2 (parallel channels) approved — keep both Discord and ntfy; a roadmap task added to evaluate long-term. D3 (layered config) approved after expanding with options/pros/cons/recommendation. |
 | 2026-04-20 | Round 2 | OQ1 → OS fallback fires on failure too; Notifier API added; D4 added (config file + SQLite hybrid). OQ2 → phases removed, flat implementation plan. OQ3 → ai notifications log CLI designed. |
 | 2026-04-20 | Round 3 | D4 (Notifier API storage: config file + SQLite) approved. All decisions approved — doc ready for implementation. |
 

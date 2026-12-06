@@ -1,7 +1,5 @@
 # Relaunch hold parks on a blocked background copy and on stale job records
 
-Tracked as AI-CLI-h330.
-
 ## Symptom
 
 After Claude Code's exit dialog moved a session to the background ("Move to

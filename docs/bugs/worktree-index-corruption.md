@@ -1,21 +1,18 @@
 ---
-title: "[AI-CLI-70] Git worktree index corruption — hundreds of D/untracked changes after rebase"
+title: "Git worktree index corruption — hundreds of D/untracked changes after rebase"
 category: bugs
 tags: [bug, git, worktree, recurring]
 status: fix-deployed
 severity: P1
-task: AI-CLI-70
 ---
 
-# [AI-CLI-70] Git worktree index corruption
+# Git worktree index corruption
 
 **Status:** fix-deployed
 
 **Severity:** P1
 
 **Created:** 2026-04-27
-
-**Task:** `AI-CLI-70`
 
 ## Symptoms
 
@@ -78,7 +75,7 @@ bypasses the stash entirely.
 
 The worktree's rebase operations run via `git push origin HEAD:main` which triggers the pre-push
 test gate hook. The test gate runs in the same shell but the rebase conflict resolution happens
-mid-command. When I resolved a conflict in `docs/roadmap/master-roadmap.md` (AI-CLI-69 vs AI-CLI-66
+mid-command. When I resolved a conflict in `docs/roadmap/master-roadmap.md` (two tasks'
 concurrent pushes), the rebase left the index in an intermediate state that the subsequent
 `--continue` didn't fully reset.
 
@@ -149,7 +146,7 @@ Tests: `tests/test_cli.py::TestCliWorktreeGitPull` — 5 new tests covering:
 - Healing triggers both `read-tree` and `update-index --refresh`
 - Warning message printed to stderr
 
-## Root Cause Analysis — Round 3 (2026-07-23, AI-CLI-121)
+## Root Cause Analysis — Round 3 (2026-07-23)
 
 Recurred 3+ times in `.worktrees/aih346-uv-worktree-fix` and once more in a brand-new worktree
 (`.worktrees/aih346-fresh`, created via plain `git worktree add`, no autostash involved at all) —
@@ -172,7 +169,7 @@ worktree's `GIT_DIR`/`GIT_WORK_TREE` raw. Any test that shells out to `git` insi
 tmp fixture repo — this repo's own test suite does exactly that, being a git-tooling CLI — silently
 retargets at the real worktree instead of its throwaway fixture unless it explicitly clears those
 vars first, since explicit `GIT_*` env vars override cwd-based repo discovery. This is very plausibly
-why AI-CLI-70 is unique to this repo in the fleet: no other repo's own test suite shells real `git`
+why this corruption is unique to this repo in the fleet: no other repo's own test suite shells real `git`
 subprocess calls from inside a pre-commit/pre-push-hook-spawned process.
 
 This is additive to, not a replacement for, Round 1/2's fixes (rebase-conflict-resolution and the

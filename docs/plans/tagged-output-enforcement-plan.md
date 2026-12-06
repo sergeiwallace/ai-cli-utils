@@ -3,7 +3,6 @@ title: "Every output line carries a log type tag, enforced by design"
 category: plan
 tags: [output, logging, launch, cli-ux, enforcement]
 status: implemented
-task: AI-CLI-9brz
 source: session-2026-10-11
 ---
 
@@ -83,7 +82,7 @@ One module, `src/ai_cli/output.py`, is the only code that writes to the terminal
 - `warning(tag, text)` / `error(tag, text)` are `emit` on stderr with the `Warning` / `Error` label.
 - Styling: `[tag]` dim, `Warning` bold yellow, `Error` bold red, the launch phase label bold cyan,
   `Ready` bold green. Colour reaches a TTY only, and `NO_COLOR` / `TERM=dumb` turn it off. These are the
-  existing reporter rules (AI-CLI-1o9b D-1), moved here so every command gets them.
+  existing reporter rules (the launcher output standard's D-1), moved here so every command gets them.
 - `raw(reason, text)` writes untagged text, and `reason` must be a member of `Untagged`, a closed enum
   whose members are the named allowlist: machine-readable JSON, `ai internal` protocol replies, the Claude
   Code statusline segment, the `--version` string, Click help text, and terminal control sequences. Each

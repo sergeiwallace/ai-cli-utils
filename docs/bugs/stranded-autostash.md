@@ -1,21 +1,18 @@
 ---
-title: "[AI-CLI-132] git pull --rebase --autostash exits 0 when its stash pop conflicts"
+title: "git pull --rebase --autostash exits 0 when its stash pop conflicts"
 category: bugs
 tags: [bug, git, autostash, silent-failure, deployment]
 status: fix-deployed
 severity: P0
-task: AI-CLI-132
 ---
 
-# [AI-CLI-132] Stranded autostash — a lying exit code
+# Stranded autostash — a lying exit code
 
 **Status:** fix-deployed
 
 **Severity:** P0
 
 **Created:** 2026-07-27
-
-**Task:** `AI-CLI-132` (historical-task Shape B)
 
 ## Symptoms
 
@@ -94,7 +91,7 @@ stamp file keyed on the *current* HEAD **before** running the update, so with HE
 early-return at `main.py:253` matched forever and auto-update never retried. Verified on the live
 box: stamp file and HEAD were both `4711d4e`.
 
-That latch was tracked separately as `AI-CLI-6bg`, because moving the write is not a one-line fix:
+That latch was tracked separately, because moving the write is not a one-line fix:
 writing the stamp only on success means every later launch retries a failing update. Both halves are
 now closed, in `_auto_update_if_stale` and in the `ai update` success block:
 
@@ -208,5 +205,5 @@ conflicted checkout — the live incident, reproduced through the real caller.
 
 ## Related
 
-* `docs/bugs/worktree-index-corruption.md` — AI-CLI-70, the adjacent corruption class
+* `docs/bugs/worktree-index-corruption.md` — the adjacent corruption class
 * historical-task Shape A — silently dropped tracked symlinks, `detect_missing_tracked_symlinks()`

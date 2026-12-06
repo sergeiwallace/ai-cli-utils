@@ -1,7 +1,7 @@
 ---
 title: "Windows Out-of-Box Support — Implementation Plan"
 category: plan
-tags: [windows, portability, cross-platform, AI-CLI-29]
+tags: [windows, portability, cross-platform]
 status: complete
 ---
 
@@ -15,7 +15,7 @@ Note: the Gemini CLI was deprecated; `ai g` now launches the Antigravity CLI (ag
 
 **Created:** 2026-04-24
 
-**Task:** `[AI-CLI-29]` `[P0]`
+**Priority:** `[P0]`
 
 ## Table of Contents
 
@@ -635,7 +635,7 @@ helpful error if tmux is not found, rather than crashing with a cryptic subproce
 |------|-------|-----------------|
 | Plan approval | Before any code | Approve scope and approach — **DONE** |
 | ~~Batch 1 UAT~~ | ~~After Batch 1~~ | ~~Removed — pip install confirmed working via Gemini Flash research~~ |
-| CI green on `windows-latest` | After T-06 lands | Automated gate — CI must pass on `windows-latest` before closing AI-CLI-29 |
+| CI green on `windows-latest` | After T-06 lands | Automated gate — CI must pass on `windows-latest` before closing this task |
 
 ## Approval Log
 

@@ -1,21 +1,18 @@
 ---
-title: "[AI-CLI-36nc] A restarted session prints `3: bad file descriptor` when its supervisor predates the script's launch log"
+title: "A restarted session prints `3: bad file descriptor` when its supervisor predates the script's launch log"
 category: bugs
 tags: [bug, session-script, supervisor, tmux, stderr, launch-log]
 status: fix-in-review
 severity: P1
-task: AI-CLI-36nc
 ---
 
-# [AI-CLI-36nc] Child body restores stderr from a descriptor its supervisor never opened
+# Child body restores stderr from a descriptor its supervisor never opened
 
 **Status:** fix-in-review
 
 **Severity:** P1
 
 **Created:** 2026-11-02
-
-**Task:** `AI-CLI-36nc`
 
 ## Symptoms
 

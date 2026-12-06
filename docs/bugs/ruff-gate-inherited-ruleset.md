@@ -21,8 +21,6 @@ around with `SKIP=ruff-check`.
 
 **Created:** 2026-07-28
 
-**Task:** AI-CLI-141
-
 ## Symptoms
 
 Three symptoms, one cause.
@@ -137,7 +135,7 @@ no sync step and resolves through `PATH` — and that is the command people actu
 | # | Date | What was tried | Outcome |
 |---|------|----------------|---------|
 | 1 | 2026-07-27 | `df345b8` added the `ruff-version-sync` hook, comparing the pre-commit rev to the pyproject pin | Correct but insufficient. It compares two *declarations*; both were already `0.16.0`. The installed binary is a third, independent value it never read, so it passed throughout the defect. |
-| 2 | 2026-07-27 | Bulk `ruff check --fix`, run exploratorily | Reverted. Rewrote 60 files / 465 mechanical edits across production modules in one shot — unreviewable, and it would have "fixed" findings from rule families this repo never adopted. Ruled out on AI-CLI-141. |
+| 2 | 2026-07-27 | Bulk `ruff check --fix`, run exploratorily | Reverted. Rewrote 60 files / 465 mechanical edits across production modules in one shot — unreviewable, and it would have "fixed" findings from rule families this repo never adopted. Ruled out on the ruleset task. |
 | 3 | 2026-07-28 | First cut of the new guard resolved the running interpreter's `sysconfig` scripts dir *first* | Rejected by its own test. That measures whichever environment is running rather than the repo being checked — the same conflation as the original defect. Reordered so the repo's `.venv` is authoritative. |
 | 4 | 2026-07-28 | `stat` on `.venv/bin/ruff` used to date the install, and thereby to conclude the skew had never existed | Rejected: **`.venv/bin/ruff` is a hardlink into the uv cache** (`links=5`), so its mtime is the *cache download* time, not the install time. It reads identically whether the venv was provisioned an hour ago or a minute ago, so it cannot discriminate. The venv-local `ruff-0.16.0.dist-info/RECORD` (`links=1`) is the correct artifact. Recorded because this is a plausible-looking liar that will be reached for again. |
 
@@ -177,7 +175,7 @@ by construction in Verification — and it now fails for a reason the repo chose
 
 **Deliberately NOT done:** the rule families 0.16.0 added to its default were neither adopted
 nor auto-fixed. Adopting `SIM`/`BLE`/`PLW`/`UP`/`S`/`I` is a real decision about this
-codebase's style, tracked on AI-CLI-141. 417 of the 1075 are auto-fixable, and applying them
+codebase's style, tracked on its own task. 417 of the 1075 are auto-fixable, and applying them
 is explicitly not this change's call.
 
 **Open for the maintainer:** whether to adopt any of those families, in what order, and

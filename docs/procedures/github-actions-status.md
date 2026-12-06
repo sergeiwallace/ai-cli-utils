@@ -411,7 +411,7 @@ three test checks are the aggregator jobs described in
 [Selective testing on pull requests](#selective-testing-on-pull-requests); the shard jobs are not
 required, because a skipped required check passes. The checks were
 removed during the retirement, left out while the failures above were live, and restored together
-once those were fixed (AI-CLI-66mk).
+once those were fixed.
 
 Two things had to change alongside registering the names. `test-macos` lost its
 `continue-on-error: true`, because a job permitted to fail cannot gate anything — requiring one is

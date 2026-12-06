@@ -14,8 +14,6 @@ template_version: "design-1.0.0"
 
 **Created:** 2026-04-29
 
-**Task:** `[AI-CLI-65]`
-
 <!-- FEEDBACK RULES (for AI agents):
   1. Never edit, rewrite, or remove user-written feedback. It is permanent record.
   2. When the user writes feedback: commit the doc immediately BEFORE responding or revising.
@@ -254,7 +252,7 @@ The shell script is installed to `~/.claude/statusline-command.sh` by `ai setup`
 
 | Date | Decision | Notes |
 |------|----------|-------|
-| 2026-04-29 | Initial doc created | Documents current implementation as of AI-CLI-64 + AI-CLI-68 |
+| 2026-04-29 | Initial doc created | Documents current implementation as of the statusline format v2 and quota scrape format-detection changes |
 | 2026-07-29 | Retired the `ccF` Fable segment | Upstream `/usage` stopped exposing Fable data; after the rollover mislabeling fix and explicit unavailable state, the permanently unavailable segment was removed. Retained scraper, database, and backoff machinery awaits a separate removal decision. |
 | 2026-11-16 | Removed the scrape-format alert | The `/usage` scrape is retired, so no format-change counter or alert exists; the statusline renders only Claude Code's native `rate_limits`. |
 

@@ -690,11 +690,11 @@ audited-input-identical descendant of the Round 3 target `0f3ee3d9` per the drif
 The 3 failures:
 
 - `test_given_clean_child_exit_when_supervisor_finishes_then_tmux_session_is_removed` — times out
-  (>45s). This is the already-tracked, already-pre-existing `AI-CLI-wyit` hang (root cause not yet
+  (>45s). This is the already-tracked, already-pre-existing supervisor-cleanup hang (root cause not yet
   investigated; unrelated to this round's findings).
 - `test_given_agent_exits_on_first_ctrl_c_when_child_restarts_then_second_ctrl_c_exits_session[bash]`
   and `[zsh]` — **both fail** with `Failed: supervisor child did not become ready`, confirmed at
-  clean `origin/main` HEAD with no uncommitted source/test changes. Filed as **`AI-CLI-uyev`** (P1)
+  clean `origin/main` HEAD with no uncommitted source/test changes. Filed as a **P1 follow-up bug**
   with a hypothesis that this is the concrete, currently-failing manifestation of this round's **N-1**
   finding (a second direct supervisor `SIGINT` now invokes the child-terminating path instead of
   staying record-only) — not yet root-caused to that specific line, but the symptom (the double-Ctrl-C
@@ -702,7 +702,7 @@ The 3 failures:
 
 This addendum does not change any R3 backlog-item verdict above (DV-3/JA-1/F-1 remain PARTIAL, IC-1
 remains FAIL, F-2 remains PASS) — it supplies runtime evidence the verdicts were already reached
-without, and it adds one new piece of evidence (`AI-CLI-uyev`) supporting N-1's real-world impact.
+without, and it adds one new piece of evidence supporting N-1's real-world impact.
 The **live-tmux non-regression check for DV-1/DV-2** (Round 2's fixes) is now also runtime-confirmed:
 none of the 3 failures above are DV-1/DV-2-shaped (both remain closed).
 

@@ -19,8 +19,6 @@ work, and a `git add -A` would commit the flip back the other way.
 
 **Created:** 2026-08-14
 
-**Task:** `AI-CLI-mbci` (`AI-CLI-pyproject-toml-committed-gdrw`)
-
 ## Symptoms
 
 On a fresh checkout, with no edits made:

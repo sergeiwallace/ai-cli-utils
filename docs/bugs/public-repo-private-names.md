@@ -22,8 +22,6 @@ already published.
 
 **Created:** 2026-07-28
 
-**Task:** AI-CLI-143
-
 ## Symptoms
 
 Two distinct classes, both visible to anyone reading the published repository.
@@ -219,7 +217,7 @@ guard does not cover it.
   Its occurrences are attributions in closed task entries ("Filed 2026-07-22 (<name>)"),
   cross-repo task-migration provenance, and — one entry — a verbatim quote of the April audit
   command, all of which lose their meaning as records if anonymised. There is also a live
-  deferred issue (AI-CLI-119) asking whether this hygiene rule should apply to internal
+  deferred issue asking whether this hygiene rule should apply to internal
   planning docs at all; pre-empting that decision by rewriting 27 lines of retired history
   would be the wrong order. Flagged for the maintainer rather than decided here.
 

@@ -96,7 +96,7 @@ broken launch from looping.
 
 > **Decision:** — (a) Restart after a short window in which Ctrl+C stops
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=us.anthropic.claude-opus-5-5; ai-effort=high; ai-profile=interactive -->
-<!-- decision-lineage: decision-id=AI-CLI-nz40/D-1; decision-topic=clean-exit-restart; governs=src:ai_cli/session_script.py; normalized-proposition=a-clean-exit-after-a-healthy-run-restarts-after-a-stop-window; applicability=host:all; outcome-id=restart-with-stop-window; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-1; decision-topic=clean-exit-restart; governs=src:ai_cli/session_script.py; normalized-proposition=a-clean-exit-after-a-healthy-run-restarts-after-a-stop-window; applicability=host:all; outcome-id=restart-with-stop-window; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 > **Post-build review:** behaviour-change: stopping a session now takes one Ctrl+C inside the window after the agent exits, where before a clean exit stopped it.
 
 <a id="d-2"></a>
@@ -129,4 +129,4 @@ feel slow.
 
 > **Decision:** — (a) 3 seconds, configurable
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=us.anthropic.claude-opus-5-5; ai-effort=high; ai-profile=interactive -->
-<!-- decision-lineage: decision-id=AI-CLI-nz40/D-2; decision-topic=restart-stop-window-default; governs=config:session.restart_stop_window_seconds; normalized-proposition=the-stop-window-defaults-to-3-seconds; applicability=host:all; outcome-id=three-seconds; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-2; decision-topic=restart-stop-window-default; governs=config:session.restart_stop_window_seconds; normalized-proposition=the-stop-window-defaults-to-3-seconds; applicability=host:all; outcome-id=three-seconds; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->

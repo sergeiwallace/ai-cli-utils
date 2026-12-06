@@ -141,9 +141,9 @@ For primary/showcase diagrams, use the `archify` skill by default
 
 - [Pending / Ready](#pending--ready)
 - [Completed](#completed)
-  - [R-51: Rich live displays in tmux-wrapped and remote launcher sessions (AI-CLI-g013)](#r-51-rich-live-displays-in-tmux-wrapped-and-remote-launcher-sessions-ai-cli-g013)
-  - [R-1: Open-source Python CLI package best practices (historical-task)](#r-1-open-source-python-cli-package-best-practices--sw-672) <!-- public-hygiene: allow: anchor mirrors a heading whose dev-tracking id is handled by AI-CLI-wpdd -->
-  - [R-2: GitHub repo automation & ecosystem tooling (AI-CLI-3)](#r-2-github-repository-automation--ecosystem-tooling)
+  - [R-51: Rich live displays in tmux-wrapped and remote launcher sessions](#r-51-rich-live-displays-in-tmux-wrapped-and-remote-launcher-sessions)
+  - [R-1: Open-source Python CLI package best practices (historical-task)](#r-1-open-source-python-cli-package-best-practices--sw-672) <!-- public-hygiene: allow: anchor mirrors a heading whose dev-tracking id is handled by a later scrub -->
+  - [R-2: GitHub repo automation & ecosystem tooling](#r-2-github-repository-automation--ecosystem-tooling)
   - [R-50: Terminal tab/pane title, color, and icon customization for AI fleet management (AI-CLI)](#r-50-terminal-tabpane-title-color-and-icon-customization-for-ai-fleet-management--ai-cli) ✅
 - [Deprecated / Archived](#deprecated--archived)
 
@@ -166,9 +166,9 @@ For primary/showcase diagrams, use the `archify` skill by default
 | # | Type | Topic | Task | Model | Results Doc |
 |---|------|-------|------|-------|-------------|
 | R-1 | opus | Open-source Python CLI package best practices | historical-task | `opus researcher` | [`open-source-package-best-practices.md`](../open-source-package-best-practices.md) |
-| R-2 | opus | GitHub repo automation & ecosystem tooling | AI-CLI-3 | `opus researcher` | [`github-repo-automation.md`](../github-repo-automation.md) |
+| R-2 | opus | GitHub repo automation & ecosystem tooling | professionalization gaps | `opus researcher` | [`github-repo-automation.md`](../github-repo-automation.md) |
 | R-50 | deep-think | Terminal tab/pane title, color, and icon customization for AI fleet management | AI-CLI | `deep-think` | [`iterm2-terminal-customization-research.md`](../iterm2-terminal-customization-research.md) |
-| R-51 | opus | Rich live displays in tmux-wrapped and remote launcher sessions | AI-CLI-g013 | `claude-opus-5-5` | [`rich-live-displays-in-wrapped-sessions.md`](../rich-live-displays-in-wrapped-sessions.md) |
+| R-51 | opus | Rich live displays in tmux-wrapped and remote launcher sessions | safe Rich live displays | `claude-opus-5-5` | [`rich-live-displays-in-wrapped-sessions.md`](../rich-live-displays-in-wrapped-sessions.md) |
 
 ---
 
@@ -178,13 +178,13 @@ For primary/showcase diagrams, use the `archify` skill by default
 
 ## Completed
 
-### R-51: Rich Live Displays in tmux-Wrapped and Remote Launcher Sessions (AI-CLI-g013)
+### R-51: Rich Live Displays in tmux-Wrapped and Remote Launcher Sessions
 
 **Status:** ✅ Complete, 2026-10-13
 
 **Model:** `claude-opus-5-5`
 
-**Task:** AI-CLI-g013 (safe Rich live displays for the `ai` launcher)
+**Task:** safe Rich live displays for the `ai` launcher
 
 **Results:** [`docs/research/rich-live-displays-in-wrapped-sessions.md`](../rich-live-displays-in-wrapped-sessions.md)
 
@@ -241,7 +241,7 @@ Key findings informed the iTerm2 Tab Title and Color System design (now implemen
 
 **Status:** ✅ Complete
 
-**Task:** AI-CLI-3 (extended to cover full remaining professionalization gaps)
+**Task:** the professionalization task (extended to cover full remaining professionalization gaps)
 
 **Target doc:** `docs/research/github-repo-automation.md`
 

@@ -119,5 +119,5 @@ in one place, and it needs no new configuration.
 
 > **Decision:** — (a) A watcher stops once its PID file is gone or names another process
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=us.anthropic.claude-opus-5-5; ai-effort=high; ai-profile=interactive -->
-<!-- decision-lineage: decision-id=AI-CLI-54y8/D-1; decision-topic=watcher-orphan-stop-condition; governs=src:ai_cli/sync.py; normalized-proposition=a-watcher-stops-once-its-pid-file-is-gone-or-names-another-process; applicability=host:all; outcome-id=stop-on-lost-pid-file; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-1; decision-topic=watcher-orphan-stop-condition; governs=src:ai_cli/sync.py; normalized-proposition=a-watcher-stops-once-its-pid-file-is-gone-or-names-another-process; applicability=host:all; outcome-id=stop-on-lost-pid-file; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 > **Post-build review:** behaviour-change: deleting a watcher's PID file now stops that watcher within about a second.

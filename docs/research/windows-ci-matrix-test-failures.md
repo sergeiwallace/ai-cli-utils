@@ -13,7 +13,6 @@ delegation_provenance:
   persona: research
   worktree: /Users/user/projects/ai-cli-utils/.worktrees/sw6-win-ci-research
   session: session-6
-task: AI-CLI-6ibt
 ---
 
 # Windows CI matrix test failures -- root cause and fix scoping

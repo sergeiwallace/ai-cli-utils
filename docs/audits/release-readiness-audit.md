@@ -173,86 +173,86 @@ The evidence cell is the verification note. STALE/QUESTIONABLE means revalidate/
 
 | Issue | Classification | Verification note / rationale |
 |-------|----------------|-------------------------------|
-| AI-CLI-9s2k | RELEASE-BLOCKING | Known P0 in flight; launch/reaper integration is current at `session_script.py:516-529`. Require its separate audit; do not duplicate. |
-| AI-CLI-pyh | DEFER | Process/design audit, not package behavior; this audit covers the immediate gate. |
-| AI-CLI-zks | DEFER | Large new lifecycle feature, not stabilization. |
-| AI-CLI-9pb | STALE/QUESTIONABLE | Current iTerm code emits set operations, not terminal queries (`iterm2.py:391-451`); capture a reproducer before accepting the hypothesis. |
-| AI-CLI-2ul | RELEASE-BLOCKING | Audit records the physical directory (`session_audit.py:277-303`) but adoption re-slugifies cwd (`:348-378`; `session_adopt.py:723-763`). |
-| AI-CLI-1ku | DEFER | Environment migration depends on the general adoption fix. |
-| AI-CLI-70on | DEFER | Environment-specific live UAT, not a source quick fix. |
-| AI-CLI-2139 | STALE/QUESTIONABLE | Fixed by `6502c72`; current code handles stopped processes (`main.py:341-447`) with dedicated tests. |
-| AI-CLI-pcv | STALE/QUESTIONABLE | Current Windows-safe reuse checks emptiness and fails closed (`session.py:989-1006,1100-1114`); reproduce current code first. |
-| AI-CLI-y1s | RELEASE-BLOCKING | **PLAUSIBLE behavior, CONFIRMED support gap.** Bare path is `main.py:516-574`; Windows is advertised (`README.md:67-80`). Fix or narrow support. |
-| AI-CLI-gdkr | DEFER | External repository housekeeping. |
-| AI-CLI-2qu | RELEASE-BLOCKING | Confirmed traversal (`main.py:1453-1464,1505-1517`) is reachable from automatic hooks (`session_script.py:525-529,651-656`). |
-| AI-CLI-70q | STALE/QUESTIONABLE | Supersede after AD-1 and ingress deactivation; do not build queue v2 during retirement. |
-| AI-CLI-6bg | STALE/QUESTIONABLE | Fixed: stamp is written only after success (`main.py:835-880`). |
-| AI-CLI-9sy | DEFER | New cross-repository destructive-change policy. |
-| AI-CLI-995 | STALE/QUESTIONABLE | Loop has a bounded delay/regression guard (`session_script.py:765-785`; `test_runaway_loop_guards.py:1-84`); fixes `6cbaaef`/`7cca62a`. |
-| AI-CLI-8kd | STALE/QUESTIONABLE | Current launch resolves direnv and handles blocked state (`session_script.py:568-607,765-771`); fix `02fce5c`. |
-| AI-CLI-ieh | DEFER | Coverage percentage is lower priority than executable green tests. |
-| AI-CLI-3b3 | STALE/QUESTIONABLE | Supersede after AD-1; do not harden a retired architecture. |
-| AI-CLI-077 | DEFER | New registry UX. |
-| AI-CLI-66g | STALE/QUESTIONABLE | Notifications/optional Windows backend exist (`notifications.py:1-589`; `pyproject.toml:71-78`); restate remaining gap. |
-| AI-CLI-81mx | RELEASE-BLOCKING | Focused current run confirms `test_process_probe.py:373-389` fails: `end_process()` returns false. |
-| AI-CLI-nieb | RELEASE-BLOCKING | Test mocks old `direnv exec` (`test_session.py:1176-1203`); production uses `direnv export json` (`direnv_setup.py:150-171`). |
-| AI-CLI-7p76 | DEFER | Environment decommission coordination. |
-| AI-CLI-gqgy | STALE/QUESTIONABLE | Duplicate umbrella for 81mx/nieb. |
-| AI-CLI-t4aq | STALE/QUESTIONABLE | Duplicate platform expression of 81mx. |
-| AI-CLI-1nxv | STALE/QUESTIONABLE | Already aligned at ruff `0.16.4` (`pyproject.toml:76,85`; `.pre-commit-config.yaml:53-55`). |
-| AI-CLI-bsxa | DEFER | Browser profile hardening needs design/runtime work. |
-| AI-CLI-32um | STALE/QUESTIONABLE | Named behaviors already landed (`6502c72`, `a7d0a7d`); review unique diffs, do not merge by title. |
-| AI-CLI-jz2 | STALE/QUESTIONABLE | Environment-specific editor/Git state lacks current reproducer. |
-| AI-CLI-obd2 | DEFER | Broad documentation sweep. |
-| AI-CLI-1wi | DEFER | OS-agnostic umbrella; concrete Windows gate handled separately. |
-| AI-CLI-11c3 | STALE/QUESTIONABLE | Fixed by `0edbc94`; editable installs preserved (`main.py:1783-1813,2037-2047`). |
-| AI-CLI-mbci | STALE/QUESTIONABLE | Fixed by `3676b23`; current file has zero CRLF and `.gitattributes:1-13` pins LF. |
-| AI-CLI-ww8o | STALE/QUESTIONABLE | Fixed by `a7d0a7d`; fingerprint early-return at `main.py:792-815`. |
-| AI-CLI-8s1 | RELEASE-BLOCKING | Same confirmed root as 2ul (`session_adopt.py:712-724`). |
-| AI-CLI-srqy | DEFER | Local tmux repair is environment work; real-tmux skips document the gap (`test_session_launch_integration.py:55-85`). |
-| AI-CLI-yf8b | STALE/QUESTIONABLE | One-machine config migration; verify state before acting. |
-| AI-CLI-5g58 | STALE/QUESTIONABLE | External sessions cannot receive launcher namespace by construction; define supported integration first. |
-| AI-CLI-5m2o | DEFER | Repository bookkeeping; task-store commands intentionally not run. |
-| AI-CLI-m7uh | RELEASE-BLOCKING | Broader than title: `.[dev]` omits timeout and xdist while addopts requires xdist (`pyproject.toml:71-110`). |
-| AI-CLI-9r4c | DEFER | Legitimate larger recovery feature after adoption fix. |
-| AI-CLI-bg7 | STALE/QUESTIONABLE | No implementation in `src`/`tests`; route to owning tool after current reproduction. |
-| AI-CLI-lk8 | RELEASE-BLOCKING | Success checks exit status/conflict markers only (`copier_update.py:151-203`); cleanly dropped hunk is undetectable. |
-| AI-CLI-40d | STALE/QUESTIONABLE | Same fixed editable root as 11c3 (`main.py:2037-2047`). |
-| AI-CLI-5ga | DEFER | New destructive lifecycle policy. |
-| AI-CLI-qbq | DEFER | External worktree state; future check useful, not quick release fix. |
-| AI-CLI-lb9 | QUICK WIN | Unguarded cross-repo Git remains in `trust.py:73-81,158-177` and `workspace.py:17-24`; helper/pattern already exist. |
-| AI-CLI-73x | DEFER | Cross-repository ownership/design decision. |
-| AI-CLI-sgv | DEFER | New vendor-daemon lifecycle feature. |
-| AI-CLI-mqm | DEFER | Branch housekeeping needs human diff review. |
-| AI-CLI-13q | DEFER | Broad audit beyond concrete defects found here. |
-| AI-CLI-zq7 | DEFER | Hands-on recording polish, not code quick win. |
-| AI-CLI-dkx | DEFER | Live network UAT outside this environment. |
-| AI-CLI-0ay | STALE/QUESTIONABLE | Supersede after AD-1; do not expand retired NATS coverage. |
-| AI-CLI-bna | DEFER | New package work. |
-| AI-CLI-pm2 | DEFER | Feature-phase work without confirmed release-critical path. |
-| AI-CLI-5p8 | STALE/QUESTIONABLE | Product preference, not correctness defect. |
-| AI-CLI-jhq | STALE/QUESTIONABLE | Design doc exists at `docs/designs/cc-statusline.md`; reconcile/close. |
-| AI-CLI-gs0 | DEFER | New panel lifecycle feature. |
-| AI-CLI-d2z | RELEASE-BLOCKING | Both copier paths force `--defaults` (`copier_update.py:151-157,359-368`); stored answers are not protected. |
-| AI-CLI-l5t | DEFER | Large parity-gated refactor. |
-| AI-CLI-jml | RELEASE-BLOCKING | If Windows remains supported (`README.md:67-80`), E2E is required; otherwise narrow claim. |
-| AI-CLI-udl | DEFER | Broad reliability program; split concrete repros. |
-| AI-CLI-84h | QUICK WIN | Relative source accepted (`copier_update.py:30-40`) but isolated cwd changes (`:151-157,206-249`); resolve before isolation, add one test. |
-| AI-CLI-wn3 | DEFER | Coverage expansion without specific blocker. |
-| AI-CLI-xg5b | DEFER | Companion to separately audited P0. |
-| AI-CLI-d32u | DEFER | Hardening belongs with in-flight topology. |
-| AI-CLI-x9lo | RELEASE-BLOCKING | Hard-rule violation at `pyproject.toml:8-10` and exemptions at `test_public_repo_hygiene.py:110-125`. |
-| AI-CLI-660i | STALE/QUESTIONABLE | Duplicate/concurrency expression of nieb. |
-| AI-CLI-bjs7 | QUICK WIN | `Path.exists()` at `process_probe.py:252-254` authorizes unlink via `main.py:377-378,487-490`; use errno-aware tri-state. |
-| AI-CLI-x2ua | DEFER | Human-reviewed stash/branch housekeeping. |
-| AI-CLI-3tjq | DEFER | Dependency policy/branch cleanup. |
-| AI-CLI-uln5 | DEFER | Broad exception-style maintenance. |
-| AI-CLI-50l | STALE/QUESTIONABLE | External-repository-specific; create generic failing fixture first. |
-| AI-CLI-mda | STALE/QUESTIONABLE | Product option may be superseded by current diagnostics (`main.py:849-876`). |
-| AI-CLI-6tq | QUICK WIN | Two deterministic doc reference/status corrections; verify targets and validate docs. |
-| AI-CLI-49g | DEFER | New telemetry with product/privacy implications. |
-| AI-CLI-84l | STALE/QUESTIONABLE | Current pinned ruff reports “All checks passed” for the script. |
-| AI-CLI-8wg | DEFER | External stash disposition. |
+| Reaper heartbeat topology redesign and fix | RELEASE-BLOCKING | Known P0 in flight; launch/reaper integration is current at `session_script.py:516-529`. Require its separate audit; do not duplicate. |
+| Design/plan doc audit | DEFER | Process/design audit, not package behavior; this audit covers the immediate gate. |
+| Auto context-window management for CC sessions | DEFER | Large new lifecycle feature, not stabilization. |
+| Stray characters typed into the CC prompt at launch | STALE/QUESTIONABLE | Current iTerm code emits set operations, not terminal queries (`iterm2.py:391-451`); capture a reproducer before accepting the hypothesis. |
+| `ai session-adopt` cannot adopt what `ai session-audit` reports as adoptable | RELEASE-BLOCKING | Audit records the physical directory (`session_audit.py:277-303`) but adoption re-slugifies cwd (`:348-378`; `session_adopt.py:723-763`). |
+| Adopt externally started CC sessions into `ai c` slots | DEFER | Environment migration depends on the general adoption fix. |
+| Live-verify Remote Control auto-reconnect after the auto-update-race fix | DEFER | Environment-specific live UAT, not a source quick fix. |
+| Exiting a CC session can leave it stopped, not dead | STALE/QUESTIONABLE | Fixed by `6502c72`; current code handles stopped processes (`main.py:341-447`) with dedicated tests. |
+| Stale orphan worktree directory blocks `ai c 1` on Windows | STALE/QUESTIONABLE | Current Windows-safe reuse checks emptiness and fails closed (`session.py:989-1006,1100-1114`); reproduce current code first. |
+| Windows bare-mode TUI corruption and keyboard handling | RELEASE-BLOCKING | **PLAUSIBLE behavior, CONFIRMED support gap.** Bare path is `main.py:516-574`; Windows is advertised (`README.md:67-80`). Fix or narrow support. |
+| Sweep every repo's worktrees and sync them with the remote | DEFER | External repository housekeeping. |
+| NATS handoff payload writes an unvalidated filename and content | RELEASE-BLOCKING | Confirmed traversal (`main.py:1453-1464,1505-1517`) is reachable from automatic hooks (`session_script.py:525-529,651-656`). |
+| Handoff v2 Phase 1: queue integrity and observability | STALE/QUESTIONABLE | Supersede after AD-1 and ingress deactivation; do not build queue v2 during retirement. |
+| Auto-update stamp written before the update runs | STALE/QUESTIONABLE | Fixed: stamp is written only after success (`main.py:835-880`). |
+| Block commits that delete files still live on `origin/main` | DEFER | New cross-repository destructive-change policy. |
+| Runaway loop re-ran the live session-script refresh millions of times | STALE/QUESTIONABLE | Loop has a bounded delay/regression guard (`session_script.py:765-785`; `test_runaway_loop_guards.py:1-84`); fixes `6cbaaef`/`7cca62a`. |
+| Launcher does not activate direnv before starting the agent | STALE/QUESTIONABLE | Current launch resolves direnv and handles blocked state (`session_script.py:568-607,765-771`); fix `02fce5c`. |
+| Resolve the last 2% coverage gap in `main.py` | DEFER | Coverage percentage is lower priority than executable green tests. |
+| Handoff queue reliability testing and hardening | STALE/QUESTIONABLE | Supersede after AD-1; do not harden a retired architecture. |
+| Proactive project registry registration | DEFER | New registry UX. |
+| Windows notifications backend | STALE/QUESTIONABLE | Notifications/optional Windows backend exist (`notifications.py:1-589`; `pyproject.toml:71-78`); restate remaining gap. |
+| Process-probe SIGCONT/SIGKILL fallback test crashes in psutil | RELEASE-BLOCKING | Focused current run confirms `test_process_probe.py:373-389` fails: `end_process()` returns false. |
+| Worktree `.envrc` test: direnv allow call-order assertion fails | RELEASE-BLOCKING | Test mocks old `direnv exec` (`test_session.py:1176-1203`); production uses `direnv export json` (`direnv_setup.py:150-171`). |
+| Move the default remote host before a decommission | DEFER | Environment decommission coordination. |
+| Pre-existing SIGCONT/SIGKILL and direnv-ordering test failures | STALE/QUESTIONABLE | Duplicate umbrella for 81mx/nieb. |
+| Process-probe SIGCONT/SIGKILL test fails on macOS Python 3.14 | STALE/QUESTIONABLE | Duplicate platform expression of 81mx. |
+| ruff version drift between pre-commit, pyproject and the venv | STALE/QUESTIONABLE | Already aligned at ruff `0.16.4` (`pyproject.toml:76,85`; `.pre-commit-config.yaml:53-55`). |
+| Launcher must attest the Chrome profile for CDP-launched sessions | DEFER | Browser profile hardening needs design/runtime work. |
+| Land two stranded launcher branches | STALE/QUESTIONABLE | Named behaviors already landed (`6502c72`, `a7d0a7d`); review unique diffs, do not merge by title. |
+| VS Code shows false merge conflicts on one worktree pull | STALE/QUESTIONABLE | Environment-specific editor/Git state lacks current reproducer. |
+| Apply the canonical decision-record format across the docs | DEFER | Broad documentation sweep. |
+| Make the CLI fully OS-agnostic | DEFER | OS-agnostic umbrella; concrete Windows gate handled separately. |
+| `ai update` silently converts an editable install into a copy | STALE/QUESTIONABLE | Fixed by `0edbc94`; editable installs preserved (`main.py:1783-1813,2037-2047`). |
+| `pyproject.toml` committed as CRLF | STALE/QUESTIONABLE | Fixed by `3676b23`; current file has zero CRLF and `.gitattributes:1-13` pins LF. |
+| Quiet `ai c` launch: reinstall only when stale | STALE/QUESTIONABLE | Fixed by `a7d0a7d`; fingerprint early-return at `main.py:792-815`. |
+| `ai session-adopt` fails for a session that ran in a worktree | RELEASE-BLOCKING | Same confirmed root as 2ul (`session_adopt.py:712-724`). |
+| Repair the broken local tmux install so real-tmux tests run | DEFER | Local tmux repair is environment work; real-tmux skips document the gap (`test_session_launch_integration.py:55-85`). |
+| One-machine check for the renamed config section | STALE/QUESTIONABLE | One-machine config migration; verify state before acting. |
+| Sessions started outside `ai c` never get the stable task namespace | STALE/QUESTIONABLE | External sessions cannot receive launcher namespace by construction; define supported integration first. |
+| Tracked task export holds records absent from the local store | DEFER | Repository bookkeeping; task-store commands intentionally not run. |
+| `pytest-timeout` missing from the `dev` extra | RELEASE-BLOCKING | Broader than title: `.[dev]` omits timeout and xdist while addopts requires xdist (`pyproject.toml:71-110`). |
+| Stale worktree binding relocates a transcript on worktree exit | DEFER | Legitimate larger recovery feature after adoption fix. |
+| Task-creation wrapper resolves the id prefix from the wrong directory | STALE/QUESTIONABLE | No implementation in `src`/`tests`; route to owning tool after current reproduction. |
+| `ai copier-update` silently drops a patch hunk | RELEASE-BLOCKING | Success checks exit status/conflict markers only (`copier_update.py:151-203`); cleanly dropped hunk is undetectable. |
+| `ai update --force` converts an editable install into a copy | STALE/QUESTIONABLE | Same fixed editable root as 11c3 (`main.py:2037-2047`). |
+| Auto-clean stale worktrees and branches with no unique work | DEFER | New destructive lifecycle policy. |
+| Three canonical worktrees do not track `origin/main` | DEFER | External worktree state; future check useful, not quick release fix. |
+| Cross-repo git environment guard applied to only 3 of 7 files | QUICK WIN | Unguarded cross-repo Git remains in `trust.py:73-81,158-177` and `workspace.py:17-24`; helper/pattern already exist. |
+| Reconcile the `ai` CLI with a sibling platform CLI | DEFER | Cross-repository ownership/design decision. |
+| Background-daemon restart drops `Task*` tools | DEFER | New vendor-daemon lifecycle feature. |
+| Two stale branches carry unmerged work | DEFER | Branch housekeeping needs human diff review. |
+| CLI ergonomics and first-run UX audit | DEFER | Broad audit beyond concrete defects found here. |
+| Re-record the demo video | DEFER | Hands-on recording polish, not code quick win. |
+| UAT: VPN-aware transport switching | DEFER | Live network UAT outside this environment. |
+| NATS integration tests for handoff callbacks | STALE/QUESTIONABLE | Supersede after AD-1; do not expand retired NATS coverage. |
+| Shared citation-validator package | DEFER | New package work. |
+| Complete the Phase 3 alerting gaps | DEFER | Feature-phase work without confirmed release-critical path. |
+| Remove the session cost tracker from the statusline | STALE/QUESTIONABLE | Product preference, not correctness defect. |
+| Create the CC statusline design doc | STALE/QUESTIONABLE | Design doc exists at `docs/designs/cc-statusline.md`; reconcile/close. |
+| Auto-show the task panel on session start | DEFER | New panel lifecycle feature. |
+| `ai copier-update --defaults` drops non-default stored answers | RELEASE-BLOCKING | Both copier paths force `--defaults` (`copier_update.py:151-157,359-368`); stored answers are not protected. |
+| Migrate the `ai` CLI to Typer | DEFER | Large parity-gated refactor. |
+| Test-drive the CLI end to end on a Windows machine | RELEASE-BLOCKING | If Windows remains supported (`README.md:67-80`), E2E is required; otherwise narrow claim. |
+| `ai sync` reliability | DEFER | Broad reliability program; split concrete repros. |
+| `ai copier-update` must tolerate a relative `_src_path` | QUICK WIN | Relative source accepted (`copier_update.py:30-40`) but isolated cwd changes (`:151-157,206-249`); resolve before isolation, add one test. |
+| Expand `config.toml` coverage | DEFER | Coverage expansion without specific blocker. |
+| Heartbeat publish handler does not re-check the generation lease | DEFER | Companion to separately audited P0. |
+| Orphaned heartbeat subshell keeps publishing after the supervisor dies | DEFER | Hardening belongs with in-flight topology. |
+| Public-package hygiene: placeholder and personal-name literals | RELEASE-BLOCKING | Hard-rule violation at `pyproject.toml:8-10` and exemptions at `test_public_repo_hygiene.py:110-125`. |
+| Worktree `.envrc` test fails under xdist | STALE/QUESTIONABLE | Duplicate/concurrency expression of nieb. |
+| Prune authorises a delete from `Path.exists()` | QUICK WIN | `Path.exists()` at `process_probe.py:252-254` authorizes unlink via `main.py:377-378,487-490`; use errno-aware tri-state. |
+| Action four stash-migrate branches before deleting any | DEFER | Human-reviewed stash/branch housekeeping. |
+| Decide the Renovate policy | DEFER | Dependency policy/branch cleanup. |
+| Decide S110 (try-except-pass) per site | DEFER | Broad exception-style maintenance. |
+| `ai copier-update` fails entirely on two repositories | STALE/QUESTIONABLE | External-repository-specific; create generic failing fixture first. |
+| Fail-closed pre-launch clear for the auto-update-failed banner | STALE/QUESTIONABLE | Product option may be superseded by current diagnostics (`main.py:849-876`). |
+| Fix a mislinked task reference and a stale status | QUICK WIN | Two deterministic doc reference/status corrections; verify targets and validate docs. |
+| Implement Tier 1 of the user behavior telemetry design | DEFER | New telemetry with product/privacy implications. |
+| Fix ruff errors in the iTerm2 icon script | STALE/QUESTIONABLE | Current pinned ruff reports “All checks passed” for the script. |
+| Decide the disposition of four remote stashes | DEFER | External stash disposition. |
 
 ### Handoff usage and retirement assessment
 
@@ -280,7 +280,7 @@ Recommended sequence:
 5. After wrappers exist, move dormant implementation/history under `archive/`; remove recommendations from README/usage/NATS setup and test that no launch hook remains.
 6. Remove wrappers in the next breaking release.
 
-Close AI-CLI-70q, AI-CLI-3b3, and AI-CLI-0ay as superseded only after retirement/deactivation lands. AI-CLI-2qu is release-blocking today and becomes moot only if every vulnerable write path is unreachable. If any archived command/subscriber remains callable, fix it first.
+Close the handoff v2 Phase 1, handoff reliability and handoff NATS-test issues as superseded only after retirement/deactivation lands. The handoff payload-traversal bug is release-blocking today and becomes moot only if every vulnerable write path is unreachable. If any archived command/subscriber remains callable, fix it first.
 
 ### Feature-set spot-check
 
@@ -325,7 +325,7 @@ Line-count comparison found no obviously abandoned large module: `main`, `sync`,
 **Current status (2026-08-29): STILL OPEN — CONFIRMED.** The separate implementation audit remains
 `findings-pending-fix`, says reap mode is not safe to enable, and records two unfixed P0s
 (`docs/audits/stale-session-reaper-implementation-audit.md:5,56-58,104,181,219`). The requested live
-`bd show AI-CLI-tdm6.1` could not open the embedded database in this single-file sandbox; the tracked
+`bd show <reaper-follow-up-id>` could not open the embedded database in this single-file sandbox; the tracked
 JSONL does not contain that child, so the supplied live-state note that it remains open is not
 silently upgraded to repository-confirmed evidence.
 
@@ -508,8 +508,8 @@ F-10 remain open. AD-1 remains pending; shipped behavior matches option (b) in p
 The repository-local canonical `docs/audits/TEMPLATE.md` referenced by `docs/audits/README.md` is
 absent. The canonical harness copy was read before this round. The requested `bd show` commands
 could not open the embedded database because the write-target sandbox forbids its lock file; the
-tracked JSONL confirms AI-CLI-fae is in progress and AI-CLI-pt9n is closed, but does not contain
-AI-CLI-tdm6.1. Those limitations are not treated as proof of issue absence or closure.
+tracked JSONL confirms the v0.8.0 publish epic is in progress and this survey's task is closed, but does not contain
+the reaper fencing follow-up. Those limitations are not treated as proof of issue absence or closure.
 
 ### R2.1 Finding Status Verification
 
@@ -627,7 +627,7 @@ F-03/F-04 gate; F-05; F-06; F-07; F-09; F-10; and AD-1.
 | Item | Verdict | Current evidence and independent verification |
 |------|---------|-----------------------------------------------|
 | F-01 stale-session safety topology | **PARTIAL** | The stale audit now records a current-HEAD P0 re-verification: DV-1’s atomic `if-shell -F` fence and DV-2’s live-supervisor heartbeat authorization are resolved, with **2 passed / 2 skipped / 0 failed / 0 errors** in the targeted fence/lease run and **9 passed / 0 skipped / 0 failed / 0 errors** in the lifecycle run. It remains `findings-pending-fix` because the earlier P1/P2 findings have not received a full independent disposition; the requested audit worker could not start under the current macOS sandbox, and live isolated-tmux tests skip when socket creation is denied. |
-| F-03 authoritative local gate | **STILL PARTIAL** | Project-venv Ruff is green: `ruff check --no-cache src tests scripts` reports **0 findings** and `ruff format --no-cache --check src tests scripts` reports **115 files already formatted**. Pyright initially found **1 error** at `notifications.py:215`; the non-null hostname narrowing was fixed and a rerun reports **0 errors / 0 warnings / 0 informations**. Full configured pytest collected **2,580** tests and reported **2,525 passed / 19 skipped / 36 failed / 1 error** in the audit's own sandbox, dominated by denied localhost binds, tmux sockets, process enumeration, and isolated uv environments. **Independently rerun on unrestricted local hardware** (no sandbox denial) with the default `-n auto` gate: two consecutive full runs returned **25 failed / 2,542 passed / 14 skipped** and **9 failed / 2,558 passed / 14 skipped**, with mostly *different* specific tests failing each run — this matches the already-tracked cross-worker `-n auto` contamination pattern (`AI-CLI-pytest-n-auto-recurring-cross-6h4r`), not a regression from this round's changes. Two failures reproduced consistently in both runs and in isolation with the round's diff reverted (`git stash`): the already-tracked stale-session-reaper hang (`AI-CLI-test-given-clean-child-exit-wyit`) and a newly found, newly filed hang in `test_cli_dispatch.py::TestAutoUpdateLockfile::test_given_lockfile_exists_when_auto_update_then_returns_early` (`AI-CLI-8zpm`), both pre-existing and unrelated to F-09/F-05/F-10's fixes. No suppression was added for any of these; the gate remains genuinely PARTIAL until `AI-CLI-8zpm`, the xdist contamination, and the reaper hang are each resolved. |
+| F-03 authoritative local gate | **STILL PARTIAL** | Project-venv Ruff is green: `ruff check --no-cache src tests scripts` reports **0 findings** and `ruff format --no-cache --check src tests scripts` reports **115 files already formatted**. Pyright initially found **1 error** at `notifications.py:215`; the non-null hostname narrowing was fixed and a rerun reports **0 errors / 0 warnings / 0 informations**. Full configured pytest collected **2,580** tests and reported **2,525 passed / 19 skipped / 36 failed / 1 error** in the audit's own sandbox, dominated by denied localhost binds, tmux sockets, process enumeration, and isolated uv environments. **Independently rerun on unrestricted local hardware** (no sandbox denial) with the default `-n auto` gate: two consecutive full runs returned **25 failed / 2,542 passed / 14 skipped** and **9 failed / 2,558 passed / 14 skipped**, with mostly *different* specific tests failing each run — this matches the already-tracked cross-worker `-n auto` contamination pattern (tracked separately), not a regression from this round's changes. Two failures reproduced consistently in both runs and in isolation with the round's diff reverted (`git stash`): the already-tracked stale-session-reaper hang (tracked separately) and a newly found, newly filed hang in `test_cli_dispatch.py::TestAutoUpdateLockfile::test_given_lockfile_exists_when_auto_update_then_returns_early`, both pre-existing and unrelated to F-09/F-05/F-10's fixes. No suppression was added for any of these; the gate remains genuinely PARTIAL until the auto-update lockfile hang, the xdist contamination, and the reaper hang are each resolved. |
 | F-04 public dev dependencies | **PASS** | The tracked resolution cites `f101371f`. `pyproject.toml:71-90` contains both `pytest-xdist>=3` and `pytest-timeout>=2.4.0` in the public dev extra/dependency group while `addopts` remains `-n auto`. `tomllib` produced `pytest-xdist= pytest-xdist>=3`, `pytest-timeout= pytest-timeout>=2.4.0`, `addopts= -n auto`. |
 | F-05 audit/adopt source resolution | **RESOLVED** | The named root/worktree/physical-directory/legacy-slug E2E executed in the project venv: **1 passed / 0 skipped / 0 failed / 0 errors**. It exercises `source_project_dir=record.project_dir` through the real audit/adopt filesystem flow. |
 | F-06 Windows contract | **PASS** | The tracked resolution cites `38e75f7`. The public claim is now explicitly experimental and says the real tmux lifecycle is unverified and skipped after a CI hang (`README.md:65-71`; `docs/tools/ai-cli-usage.md:54`). Narrowing the claim was one of the row's two accepted exit paths. |
@@ -1202,10 +1202,10 @@ module, or archive; commits `86c41d0` and `83d2578` therefore implement immediat
 
 ### Nice to have before release
 
-1. Apply `_git_env()` consistently (AI-CLI-lb9).
-2. Resolve relative copier sources before isolation (AI-CLI-84h).
-3. Make procfs destructive pruning errno-aware (AI-CLI-bjs7).
-4. Correct deterministic stale doc references (AI-CLI-6tq).
+1. Apply `_git_env()` consistently.
+2. Resolve relative copier sources before isolation.
+3. Make procfs destructive pruning errno-aware.
+4. Correct deterministic stale doc references.
 5. Human RC smoke: local tmux, bare, reconnect, sync conflict, quota/statusline.
 
 ## Already-Correct Items
@@ -1279,7 +1279,7 @@ module, or archive; commits `86c41d0` and `83d2578` therefore implement immediat
 
 **Round 2 current-tree verification:** full current audit doc; canonical harness audit STUB/TEMPLATE;
 `docs/audits/README.md`; `docs/audits/stale-session-reaper-implementation-audit.md`; tracked
-AI-CLI-fae/AI-CLI-pt9n records and interactions; PR/commit diffs for `86c41d0`, `66c6456`,
+the v0.8.0 publish epic and survey-task records and interactions; PR/commit diffs for `86c41d0`, `66c6456`,
 `7bfa7a5`, `f3e181d`, `f41eb4d`, `8894668`, and `cdbcbf1`; current `main.py`,
 `session_script.py`, `process_manager.py`, `session_audit.py`, `session_adopt.py`,
 `copier_update.py`, `pyproject.toml`, `README.md`, `CHANGELOG.md`, architecture/usage/NATS/CI-retirement
@@ -1309,9 +1309,9 @@ PYTHONDONTWRITEBYTECODE=1 <existing-venv>/bin/python -c '<focused process-probe 
 python3 -c '<sanitized tomllib/module/CRLF/fence checks>'
 <existing-venv>/bin/ruff check --no-cache scripts/generate_iterm2_icons.py
 # Round 2
-bd show AI-CLI-fae
-bd show AI-CLI-pt9n
-bd show AI-CLI-tdm6.1
+bd show <publish-epic-id>
+bd show <survey-task-id>
+bd show <reaper-follow-up-id>
 git show --stat --oneline <relevant-commit>
 rg -n '<finding-specific symbols>' <cited current files>
 python3 -c '<sanitized TOML metadata/dev-extra checks>'

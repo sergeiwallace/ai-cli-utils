@@ -10,8 +10,6 @@ template_version: "bug-1.0.0"
 
 **Status:** open — reproduction confirmed, root cause identified, fix deferred to post-compaction /bug-fix
 
-**Task:** AI-CLI-8s1
-
 **Created:** 2026-08-12
 
 ## Table of Contents

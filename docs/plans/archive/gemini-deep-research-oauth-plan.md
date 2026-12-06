@@ -20,8 +20,6 @@ Note: the Gemini CLI was deprecated; `ai g` now launches the Antigravity CLI (ag
 
 ## Context
 
-**Task:** `[AI-CLI-45]`
-
 `ai gemini -m deep-research` on Hetzner was failing with "OAuth unavailable" because
 `_get_google_oauth_token()` only tried `google.auth.default()` (ADC) and ignored
 `~/.gemini/oauth_creds.json`. Fix shipped in `fb2496b` — token is now refreshed correctly.
@@ -35,7 +33,7 @@ authenticates to `cloudcode-pa.googleapis.com` (Code Assist backend), not
 - `GOOGLE_API_KEY_FREE_TIER` → no quota for Gemini 3.1 Pro, always skipped
 - `GOOGLE_API_KEY_TIER_1` → works, bills to GCP billing account `01AC33-5BE8AD-2F4E8A`
 - Google Developer Program Premium \$100/mo credit IS confirmed linked to that billing account
-- Every deep-research run since AI-CLI-36 has been using the paid key (no free OAuth path existed)
+- Every deep-research run since deep research shipped has been using the paid key (no free OAuth path existed)
 
 **Billing account:** `01AC33-5BE8AD-2F4E8A` — confirmed in GCP → Billing → Credits with
 Developer Program Premium credit applied. Cost per deep-research task is likely well under \$1

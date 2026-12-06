@@ -5,7 +5,6 @@ tags: [plan, migrate-session, worktrees, held-docs]
 status: draft
 source: "None"
 template_version: "plan-1.0.0"
-task: AI-CLI-6xyr
 stub: false
 ---
 
@@ -20,7 +19,7 @@ stub: false
 ## Founding Ask Coverage
 
 `canonical_root_json`: N/A (no ask-fidelity root was minted for this task). `founding_ask_ref_sha256`: N/A.
-The operator's verbatim ask is captured on the owning Beads issue `AI-CLI-6xyr` (its description quotes
+The operator's verbatim ask is captured on the owning Beads issue (its description quotes
 the prompt in full); this doc generalises the private session names in it to `session-1` / `session-2`.
 Coverage index (non-authoritative):
 
@@ -36,7 +35,7 @@ Coverage index (non-authoritative):
 
 **Created:** 2026-10-12
 
-**Task:** AI-CLI-6xyr (this repo); companion automation framework task for the held-store verb.
+**Task:** this repo's migrate-session task; companion automation framework task for the held-store verb.
 
 <!-- FEEDBACK RULES (for AI agents):
   1. Never edit, rewrite, or remove user-written feedback. It is permanent record.
@@ -75,7 +74,7 @@ Coverage index (non-authoritative):
 
 `ai migrate-session OLD NEW` (shipped in #253) moves a registered session's worktree, canonical
 branch, transcript project directory, task namespace, resume tree, launcher state and iTerm2 record.
-A live migration on 2026-10-12 measured six classes it left behind (the gap list on `AI-CLI-6xyr`):
+A live migration on 2026-10-12 measured six classes it left behind (the gap list on the owning issue):
 held-output replay files in the main tree's memory directory, the git-tracked held store and its
 landing-pad worktree (owned by automation framework), the parked canonical branch when the worktree's HEAD is a
 topic branch, session-named agent worktrees and `wt/<session>/*` branches across every repo, and the
@@ -445,7 +444,7 @@ public package that must not name them. The migration must still list and move t
 
 > **Decision:** ✅ Resolved — (a) drop-in hook directory
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=us.anthropic.claude-fable-5-1[1m]; ai-effort=high; ai-profile=architect/coordinator -->
-<!-- decision-lineage: decision-id=AI-CLI-6xyr/D-1; decision-topic=public-package-reaches-private-rekey-tooling; governs=module:src/ai_cli/session_migrate_hooks.py; normalized-proposition=migrate-session runs config-declared external hooks in dry-run before any write and live after the core moves; applicability=repo:ai-cli-utils; outcome-id=hooks-shipped; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-1; decision-topic=public-package-reaches-private-rekey-tooling; governs=module:src/ai_cli/session_migrate_hooks.py; normalized-proposition=migrate-session runs config-declared external hooks in dry-run before any write and live after the core moves; applicability=repo:ai-cli-utils; outcome-id=hooks-shipped; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 Chosen for the first two Pros. The rollback Con is mitigated by running every hook in dry-run before
 the first write (a hook that cannot do its part refuses the run), by making hooks idempotent by
@@ -503,7 +502,7 @@ is not.
 
 > **Decision:** ✅ Resolved — (a) anchor under `refs/preserved/migrate-session/` then `git branch -m`
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=us.anthropic.claude-fable-5-1[1m]; ai-effort=high; ai-profile=architect/coordinator -->
-<!-- decision-lineage: decision-id=AI-CLI-6xyr/D-2; decision-topic=guarded-branch-rename-path; governs=module:src/ai_cli/branch_rename.py; normalized-proposition=every branch rename the migration performs writes a refs/preserved/migrate-session anchor at the tip first; applicability=repo:ai-cli-utils,automation framework; outcome-id=anchored-rename; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-2; decision-topic=guarded-branch-rename-path; governs=module:src/ai_cli/branch_rename.py; normalized-proposition=every branch rename the migration performs writes a refs/preserved/migrate-session anchor at the tip first; applicability=repo:ai-cli-utils,automation framework; outcome-id=anchored-rename; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 The leftover-refs Con is accepted: a ref is forty bytes, the namespace is already the fleet's
 by-hand anchor, and the anchors are listed in the dry run so their count is visible before the run.
@@ -556,7 +555,7 @@ from `app-session-home` markers; after a rename the old name is a dead owner.
 
 > **Decision:** ✅ Resolved — (a) move and rename all, skipping live-held
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=us.anthropic.claude-fable-5-1[1m]; ai-effort=high; ai-profile=architect/coordinator -->
-<!-- decision-lineage: decision-id=AI-CLI-6xyr/D-3; decision-topic=gap5-agent-worktree-scope; governs=module:src/ai_cli/session_migrate_agents.py; normalized-proposition=migrate-session moves every agent worktree and renames every wt/<old>/* branch under the projects dir except those a live process holds; applicability=repo:ai-cli-utils; outcome-id=agents-migrated; relation=different-question; related-decision-id=AI-CLI-6xyr/D-2; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-3; decision-topic=gap5-agent-worktree-scope; governs=module:src/ai_cli/session_migrate_agents.py; normalized-proposition=migrate-session moves every agent worktree and renames every wt/<old>/* branch under the projects dir except those a live process holds; applicability=repo:ai-cli-utils; outcome-id=agents-migrated; relation=different-question; related-decision-id=D-2; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 The cross-repo Con is mitigated by per-entry independence (every refusal is reported with git's
 stderr and the run continues), by the dry run listing every write before it happens, and by the
@@ -597,7 +596,7 @@ CLI (absent on at least one fleet host).
 
 > **Decision:** ✅ Resolved — (a) commit in the pad, print the ship command
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=us.anthropic.claude-fable-5-1[1m]; ai-effort=high; ai-profile=architect/coordinator -->
-<!-- decision-lineage: decision-id=AI-CLI-6xyr/D-4; decision-topic=held-store-migration-landing; governs=script:automation framework/scripts/held_cli.py#migrate; normalized-proposition=held migrate commits in the new landing pad and prints the ship command instead of shipping; applicability=repo:automation framework; outcome-id=held-migrate-verb; relation=different-question; related-decision-id=AI-CLI-6xyr/D-1; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-4; decision-topic=held-store-migration-landing; governs=script:automation framework/scripts/held_cli.py#migrate; normalized-proposition=held migrate commits in the new landing pad and prints the ship command instead of shipping; applicability=repo:automation framework; outcome-id=held-migrate-verb; relation=different-question; related-decision-id=D-1; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 The stale-main-tree Con is mitigated by the printed command (relayed by the hook into the migration's
 own output) and by the pad being the authoritative read for the session's items.
@@ -642,7 +641,7 @@ changed by a separate owner.
 
 > **Decision:** ✅ Resolved — (b) defer through the hook; ledgers never rewritten
 <!-- decision-record: chosen-option=(b); ai-family=claude; ai-model=us.anthropic.claude-fable-5-1[1m]; ai-effort=high; ai-profile=architect/coordinator -->
-<!-- decision-lineage: decision-id=AI-CLI-6xyr/D-5; decision-topic=unmeasured-session-keyed-classes; governs=issue:automation framework-follow-up; normalized-proposition=Agent Mail, Buzz and tracker assignee rekeys land as a later automation framework hook; lifecycle ledgers are never rewritten; applicability=repo:automation framework; outcome-id=follow-up-filed; relation=different-question; related-decision-id=AI-CLI-6xyr/D-1; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-5; decision-topic=unmeasured-session-keyed-classes; governs=issue:automation framework-follow-up; normalized-proposition=Agent Mail, Buzz and tracker assignee rekeys land as a later automation framework hook; lifecycle ledgers are never rewritten; applicability=repo:automation framework; outcome-id=follow-up-filed; relation=different-question; related-decision-id=D-1; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 The Con is mitigated by filing the follow-up in automation framework before this run closes (its id is recorded
 in the Approval Log) and by the migration's output ending with the hook summary, so an operator sees

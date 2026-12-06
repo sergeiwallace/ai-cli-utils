@@ -10,8 +10,6 @@ template_version: "bug-1.0.0"
 
 **Status:** fixed — reproduced, root-caused, regression suite frozen red before the fix, hard gate green
 
-**Task:** AI-CLI-2139
-
 **Created:** 2026-08-14
 
 ## Table of Contents
@@ -117,7 +115,7 @@ Two smaller contributors sat behind the same missing distinction:
   provably dead pid, so an abandoned-but-present process left its record to be re-interpreted
   on every later launch.
 
-This is not the defect fixed by AI-CLI-cc-session-live-mvht. That one made the check verify pid
+This is not the defect fixed by the earlier session-liveness fix. That one made the check verify pid
 liveness plus `procStart`, which correctly handles an *abandoned record for a dead pid*. Here
 the pid is genuinely alive, so that predicate is right and its conclusion is still wrong.
 
@@ -186,7 +184,7 @@ feature a silent no-op on macOS and Windows: with no `/proc` to read, the state 
 questions had no answer, so nothing was ever classified `abandoned` and reclamation returned
 early every time. `SIGCONT`/`SIGKILL` do not exist on Windows either, so reaching the
 escalation there would have raised `AttributeError` — the missing procfs was the only thing
-hiding it. `AI-CLI-session-reclamation-linux-only-zusn` moved all four behind
+hiding it. The follow-up that made session reclamation cross-platform moved all four behind
 `ai_cli.process_probe.ProcessProbe`: `ProcfsProbe` keeps the exact `/proc` behaviour and signal
 escalation described above, `PsutilProbe` answers the same questions on macOS and Windows, and
 `probe_for()` picks one so no call site branches on the platform. The `/proc` semantics, the
