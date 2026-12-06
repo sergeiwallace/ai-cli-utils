@@ -199,6 +199,18 @@ def finish_command(old: str, new: str, repo: Path) -> str:
     return command_line(["ai", "migrate-session", old, new, "--finish", "-r", str(repo)])
 
 
+REKEY_PARTS = frozenset({"beads issue", "beads store"})
+
+
+def rekey_only(left: dict[str, str]) -> bool:
+    """Whether every part in ``left`` is the Beads re-key, and nothing else is left."""
+    return bool(left) and left.keys() <= REKEY_PARTS
+
+
+def rekey_command(old: str, new: str, repo: Path) -> str:
+    return command_line(["ai", "migrate-session", old, new, "--beads-only", "-r", str(repo)])
+
+
 def deferred_only(left: dict[str, str]) -> bool:
     """Whether every part in ``left`` was deferred because NEW was running, and nothing else is left."""
     return bool(left) and all("deferred:" in status for status in left.values())

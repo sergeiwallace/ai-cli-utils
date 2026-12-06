@@ -5005,7 +5005,9 @@ def _finish_recorded_migrations(
     and prints a progress line after that (:func:`_report_deferral`). When ``attaching_live()``
     says the launch attaches to an ``ai_name`` already running (asked once, and only for a pair
     not verified), any other part left is one warning naming the ``--finish`` command to run
-    once the session exits, never a refusal. A ledger row in a format newer
+    once the session exits, never a refusal. A pair whose only parts left are the Beads re-key
+    (an unreadable store, a failed publish) never refuses either: it warns with the
+    ``--beads-only`` command, which runs while the session is live. A ledger row in a format newer
     than this build reads refuses the launch, override or not. Every refusal raises
     :class:`PartialMigrationRefusal`. Each pair, and each slow step of its finish or
     re-plan, prints a line as it starts and ends.
@@ -5025,6 +5027,8 @@ def _finish_recorded_migrations(
         left_after,
         newest_format,
         recorded_pairs,
+        rekey_command,
+        rekey_only,
     )
 
     def progress(line: str) -> None:
@@ -5077,6 +5081,14 @@ def _finish_recorded_migrations(
                     left = {}
                 for straggler in result.references_left:
                     reporter.warning("migrate", f"migration {old} -> {ai_name}: reference left: {straggler}")
+        if rekey_only(left):
+            named = "; ".join(f"{part} ({status})" for part, status in left.items())
+            reporter.warning(
+                "migrate",
+                f"migration {old} -> {ai_name}: only the Beads re-key is left ({named}); launching anyway, "
+                f"since it runs while {ai_name} is live: `{rekey_command(old, ai_name, repo)}`",
+            )
+            left = {}
         if left:
             partial.append((old, repo, left))
     for old, repo, left in partial:
