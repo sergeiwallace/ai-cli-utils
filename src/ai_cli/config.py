@@ -1275,6 +1275,12 @@ stale_session_timeout = 15
 ## 300 on Windows.
 # registry_clone_timeout_seconds = 60
 
+## Scope restart checks to sessions that were running at the interruption by default.
+# [session_restart]
+# relaunch = "if_running"
+# reattach = "if_running"
+# if_running_after = ["machine_reboot", "terminal_quit_or_crash"]
+
 [session_relaunch]
 on_boot = false
 causes = ["host_reboot", "terminal_quit_or_crash"]
@@ -1546,7 +1552,7 @@ def get_sidecar_config(config: dict) -> dict[str, bool | str]:
     return {key: sidecar.get(key, value) for key, value in defaults.items()}
 
 
-def load_config(*, read_only: bool = False):
+def load_config(*, read_only: bool = False, validate_legacy_relaunch: bool = True):
     read_only = read_only or _INSPECTION_ONLY.get()
     # Inspection commands must not initialise a profile or change permissions.
     config_path = Path(config_file_text()) if read_only else get_xdg_config_home() / "config.toml"
@@ -1591,12 +1597,13 @@ def load_config(*, read_only: bool = False):
         machine["host_id"] = _current_host_id(machine["host_id"].strip(), source, cfg)
 
     cfg["sidecar"] = get_sidecar_config(cfg)
-    causes = cfg.get("session_relaunch", {}).get("causes", ["host_reboot", "terminal_quit_or_crash"])
-    relaunchable = {"host_reboot", "terminal_quit_or_crash", "maintenance_wind_down"}
-    if not isinstance(causes, list) or any(c not in relaunchable for c in causes):
-        raise ValueError(
-            "session_relaunch.causes permits only host_reboot, terminal_quit_or_crash and maintenance_wind_down"
-        )
+    if validate_legacy_relaunch:
+        causes = cfg.get("session_relaunch", {}).get("causes", ["host_reboot", "terminal_quit_or_crash"])
+        relaunchable = {"host_reboot", "terminal_quit_or_crash", "maintenance_wind_down"}
+        if not isinstance(causes, list) or any(c not in relaunchable for c in causes):
+            raise ValueError(
+                "session_relaunch.causes permits only host_reboot, terminal_quit_or_crash and maintenance_wind_down"
+            )
 
     return cfg
 

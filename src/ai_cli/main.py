@@ -141,7 +141,9 @@ from .session import (  # noqa: F401
     get_project_prefix,
     resolve_session,
 )
+from .session_commands import explain_restart as _explain_restart_command
 from .session_commands import sessions as _sessions_group
+from .session_commands import set_restart as _set_restart_command
 from .session_script import get_engine_script  # noqa: F401
 from .transport import (  # noqa: F401
     _ensure_tailscale_up,
@@ -8616,6 +8618,8 @@ class _ChiefAliasGroup(RootHelpGroup):
     command_class = _ChiefFlagCommand
 
     def resolve_command(self, ctx, args):
+        if args and args[0] in ("explain-restart", "set-restart"):
+            return super().resolve_command(ctx, args)
         if args and args[0] in _chief_command_aliases(self):
             return args[0], self.commands["cos"], args[1:]
         return super().resolve_command(ctx, args)
@@ -9631,6 +9635,8 @@ def cmd_doctor(dry_run):
 
 
 _cli_group.add_command(_sessions_group)
+_cli_group.add_command(_set_restart_command)
+_cli_group.add_command(_explain_restart_command)
 for _name_command in _NAME_COMMANDS:
     _cli_group.add_command(_name_command)
 
