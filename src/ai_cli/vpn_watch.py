@@ -68,7 +68,7 @@ async def _vpn_watch_loop(config: dict) -> None:
 
             _out.emit(Tag.VPN, "watch", f"VPN {state_str} at {ts}", err=True)
 
-            if connected:
+            if bus is not None and connected:
                 with contextlib.suppress(Exception):
                     await bus.publish("vpn.state.changed", payload)
     finally:
