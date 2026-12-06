@@ -23,21 +23,16 @@ from unittest.mock import patch
 
 import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
+from launch_naming import NAMED, human_names, titled  # noqa: F401
 
 from ai_cli import direnv_exec
 from ai_cli.git_repair import pull_rebase_autostash
-from ai_cli.main import _do_session_launch, _exec_with_direnv, _NamingRequest
+from ai_cli.main import _do_session_launch, _exec_with_direnv
 from ai_cli.session import _resolve_is_remote
 
-pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry", "human_names")
 
-TITLE = "app-tst-ada"
-NAMED = _NamingRequest(custom="ada")
-
-
-@pytest.fixture(autouse=True)
-def _human_names(monkeypatch):
-    monkeypatch.setenv("AI_CLI_SESSION_NAMES", "1")
+TITLE = titled("app-tst")
 
 
 # --- _resolve_is_remote --------------------------------------------------------
