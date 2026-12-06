@@ -53,6 +53,7 @@ from . import tmux_setup as _tmux_setup
 from . import transcript_restore as _transcript_restore
 from . import transport as _transport
 from . import tunnel as _tunnel
+from . import windows_ownership as _windows_ownership
 from . import zsh_setup as _zsh_setup
 from .cc_migrate import (
     # The single title resolver for the package. This module used to carry its
@@ -7472,6 +7473,10 @@ def _do_session_launch(
         # core.bare=true / carry a stale core.worktree, regardless of source
         # (leaked GIT_* env, a prior interrupted worktree op, CC's own
         # isolation:worktree tool, ...).
+        for _repaired in _windows_ownership.repair_refused_repository(Path.cwd()):
+            reporter.phase("worktree").outcome(
+                f"gave {_repaired} back to this user: git refused it as owned by Administrators"
+            )
         _repair_root = _session.detect_repo_root()
         if _repair_root:
             repair_bare_worktree_config(_repair_root)
@@ -7499,12 +7504,15 @@ def _do_session_launch(
                 # Compatibility for callers that replace create_worktree in-process.
                 worktree_path, worktree_created = worktree_result, False
             if not worktree_path:
+                git_said = _windows_ownership.git_refusal(Path.cwd())
                 reporter.error(
                     "worktree",
                     # Same reasoning as the RuntimeError branch above: -W/--no-worktree
                     # is not the escape hatch from a refusal to use the repository root.
                     "could not create or reuse the isolated session worktree; refusing to launch in the "
-                    "repository root. Re-run once the git worktree error above is resolved.",
+                    "repository root."
+                    + (f" git said: {git_said}" if git_said else "")
+                    + " Re-run once the git worktree error is resolved.",
                 )
                 sys.exit(1)
             # The opt-out is named on creation only: a directory appearing under
@@ -8333,6 +8341,10 @@ def _session_command(engine: str):
             )
             config = _config.load_config()
             reporter.detail("request", "configuration loaded")
+            elevated_refusal = _windows_ownership.elevated_launch_refusal(config)
+            if elevated_refusal:
+                reporter.error("start", elevated_refusal)
+                sys.exit(1)
             # A dry run must not reinstall this CLI or start a tunnel either. Both
             # sit above _do_session_launch, so its own dry-run exit cannot cover
             # them: measured, `ai c 98 --dry-run` re-installed the tool and re-exec'd
