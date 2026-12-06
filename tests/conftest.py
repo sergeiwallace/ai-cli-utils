@@ -2121,6 +2121,18 @@ def _reap_tmux_isolation_dirs_of_killed_runs():
 
 
 @pytest.fixture(autouse=True)
+def _launches_run_unelevated(request, monkeypatch):
+    """Hosted Windows runners are elevated, which a launch refuses; tests launch as a normal user.
+
+    tests/test_windows_ownership.py measures the real check, so it is left alone there.
+    """
+    if request.node.fspath.basename != "test_windows_ownership.py":
+        from ai_cli import windows_ownership
+
+        monkeypatch.setattr(windows_ownership, "is_elevated", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_tmux_default_server(request, monkeypatch):
     """Point tmux's default server at a private, per-test directory.
 

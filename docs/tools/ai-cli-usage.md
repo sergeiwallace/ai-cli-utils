@@ -368,6 +368,14 @@ Each command has a 10-second timeout. A failed command or timeout logs one warni
 and launch continues with the available installation. Missing `claude` skips the
 refresh silently. This also applies to bare and one-shot launches.
 
+On Windows, a launch from an elevated (Administrator) terminal is refused. Files created
+from an elevated terminal are owned by `BUILTIN\Administrators`, and git then refuses those
+repositories from a normal terminal ("detected dubious ownership"), so later launches cannot
+create their worktree. Set `allow_elevated = true` under `[launch]` to launch elevated anyway.
+When git does refuse a repository inside your profile for that reason, the launcher gives it
+back to the current user (`icacls /setowner /T`) before it creates the worktree, and a
+worktree it still cannot create is reported with git's own error.
+
 Before a remote launch, when this machine's `ai` is an editable install, the launcher
 fetches `origin/main` into that checkout (bounded by a 20 s timeout) and fast-forwards a
 checkout that is behind, then restarts itself on the new code. The remote host's copy
