@@ -362,6 +362,20 @@ def test_given_program_sending_the_single_pop_terminal_restore_when_compared_the
     assert session_restart._compatible(legacy, current)
 
 
+def test_given_program_launched_before_the_terminal_size_hold_when_compared_then_it_is_compatible(programs):
+    """A live session rendered before the size hold and the clock fallback still certifies."""
+    legacy, current = programs
+    before_feature = current
+    for name in ("terminal-size-hold", "agent-elapsed-fallback"):
+        before_feature = re.sub(rf"(?ms)^    # BEGIN RUN STATE {name}\n.*?^    # END RUN STATE\n", "", before_feature)
+    before_feature = re.sub(r"(?m)^.*_agent_started_seconds=\$SECONDS\n", "", before_feature)
+    assert "stty size" in current and "stty size" not in before_feature
+    assert "_agent_started_seconds" not in before_feature
+    assert session_restart._compatible(before_feature, current)
+    assert session_restart._compatible(current, before_feature)
+    assert session_restart._compatible(legacy, current)
+
+
 def test_given_program_whose_terminal_restore_was_otherwise_edited_when_compared_then_it_is_rejected(programs):
     _, current = programs
     edited = current.replace("\\033[>4;0m", "\\033[>4;2m")
