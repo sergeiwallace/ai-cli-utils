@@ -186,7 +186,7 @@ def test_given_a_colour_opt_out_when_the_stream_is_a_tty_then_no_escape_sequence
     LaunchReporter(stream=stream).phase("install").outcome("current")
 
     assert "\x1b" not in stream.getvalue()
-    # A terminal record ends in CR LF on POSIX (AI-CLI-8h3u); a Windows console keeps LF.
+    # A terminal record ends in CR LF on POSIX; a Windows console keeps LF.
     assert stream.getvalue() == "[launch] install: current" + ("\n" if os.name == "nt" else "\r\n")
 
 

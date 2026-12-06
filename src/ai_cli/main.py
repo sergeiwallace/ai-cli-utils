@@ -7,7 +7,6 @@ import re
 import secrets
 import shlex
 import shutil
-import socket
 import subprocess
 import sys
 import threading
@@ -6787,7 +6786,7 @@ def _do_session_launch(
                 "remote",
                 "[remote] host not set in ~/.config/ai-cli-utils/config.toml.\n"
                 f"  -R launches the session on the configured remote host, and this machine "
-                f"({socket.gethostname()}) has none.\n"
+                f"({_config.detect_machine_profile()['host_id']}) has none.\n"
                 "  To launch here, drop -R. To launch on the remote, run the command from the client machine.",
             )
             sys.exit(1)

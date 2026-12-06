@@ -1,4 +1,4 @@
-"""No test may reach the tmux server the run was started under (AI-CLI-9h1c).
+"""No test may reach the tmux server the run was started under.
 
 A test path that slips past its patches resolves tmux's DEFAULT socket, which is the
 operator's live server. The spawn guard lets read-only queries through by design, so it
@@ -139,7 +139,7 @@ def test_given_monkeypatched_process_boundary_when_next_test_runs_then_guard_all
 def test_given_a_run_started_under_a_live_tmux_server_when_a_test_makes_a_bare_tmux_call_then_it_does_not_reach_that_server(
     tmp_path: Path, stand_in_server: Path
 ):
-    """The AI-CLI-9h1c reproduction: the query that read the live server's version."""
+    """The reproduction: the query that read the live server's version."""
     reached = tmp_path / "reached"
     body = f"""
         import subprocess

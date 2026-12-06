@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import sys
@@ -11,6 +12,7 @@ import pytest
 
 from ai_cli import session_clients as sc
 from ai_cli.cc_migrate import cc_project_dir
+from ai_cli.name_registry import probe_absence
 
 TITLE = "myrepo-box-3"
 NEW_TITLE = "myrepo-box-ada"
@@ -221,7 +223,7 @@ def test_given_a_store_of_many_projects_when_a_claude_code_worktree_is_looked_up
     assert [record.path for record in records] == [own]
     assert records[0].title == TITLE
     assert probe.state == sc.PRESENT
-    assert {path.parent for _, path in reads} == {own.parent}
+    assert {path.parent for _, path in reads if path.is_relative_to(home)} == {own.parent}
 
 
 def test_given_a_store_of_many_projects_when_an_absent_claude_code_worktree_is_probed_then_it_is_absent_reading_nothing(
@@ -305,7 +307,7 @@ def test_given_many_pi_sessions_when_a_worktree_is_looked_up_then_only_its_sessi
 
     assert [(record.path, record.title) for record in records] == [(own, TITLE)]
     # Every session's header is opened once; only its own is opened again to be read in full.
-    opened = [path for _, path in reads]
+    opened = [path for _, path in reads if path.is_relative_to(home)]
     assert {path for path in opened if opened.count(path) > 1} == {own}
     assert opened.count(own) == 2
 
@@ -334,3 +336,175 @@ def test_given_many_gemini_projects_when_a_worktree_is_looked_up_then_only_its_p
 
     assert [record.path for record in records] == [own]
     assert {path for _, path in reads if path.suffix == ".jsonl"} == {own}
+
+
+@pytest.fixture
+def bytes_read(monkeypatch, home) -> dict[Path, int]:
+    """Bytes read from disk per file under ``home``, counted beneath the buffered reader."""
+    counted: dict[Path, int] = {}
+    real_open = Path.open
+
+    class Counting(io.FileIO):
+        def readinto(self, buffer):
+            size = super().readinto(buffer)
+            counted[Path(self.name)] = counted.get(Path(self.name), 0) + (size or 0)
+            return size
+
+    def open_(self, mode="r", *args, **kwargs):
+        if mode == "rb" and Path(self).is_relative_to(home):
+            return io.BufferedReader(Counting(str(self), "r"))
+        return real_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_)
+    return counted
+
+
+def _row(worktree: Path | None) -> dict:
+    row = {"client": "claude-code", "title": TITLE, "repo": "myrepo"}
+    if worktree is not None:
+        row["worktree"] = str(worktree.relative_to(worktree.parents[1]))
+    return row
+
+
+def _absence(row: dict, worktree: Path, home: Path):
+    return probe_absence(row, worktree.parents[2], {"claude-code": sc.adapter("claude-code", home)})
+
+
+def _big_transcript(home: Path, worktree: Path, title: str = TITLE) -> Path:
+    path = seed("claude-code", home, worktree)
+    with path.open("a") as handle:
+        for index in range(200):
+            handle.write(json.dumps({"type": "assistant", "message": {"content": f"{index}" + "x" * 500}}) + "\n")
+        handle.write(json.dumps({"type": "custom-title", "customTitle": title}) + "\n")
+    return path
+
+
+def test_given_a_large_transcript_when_its_worktree_is_probed_then_no_transcript_byte_is_read(
+    home, worktree, bytes_read
+):
+    path = _big_transcript(home, worktree)
+
+    absence = _absence(_row(worktree), worktree, home)
+
+    assert absence.transcript == sc.PRESENT
+    assert str(path) in absence.transcript_reason
+    assert sum(bytes_read.values()) == 0
+
+
+def test_given_an_unchanged_store_when_a_title_is_looked_up_twice_then_the_second_run_reads_nothing(
+    home, worktree, bytes_read
+):
+    path = _big_transcript(home, worktree)
+    first = _absence(_row(None), worktree, home)
+    first_bytes = bytes_read.get(path, 0)
+    bytes_read.clear()
+
+    second = _absence(_row(None), worktree, home)
+
+    assert (first.transcript, second.transcript) == (sc.PRESENT, sc.PRESENT)
+    assert first_bytes >= path.stat().st_size
+    assert sum(bytes_read.values()) == 0
+
+
+def test_given_an_appended_line_when_a_title_is_looked_up_again_then_only_that_line_is_read(home, worktree, bytes_read):
+    path = _big_transcript(home, worktree, title="old-title")
+    assert sc.adapter("claude-code", home).records_titled("old-title")
+    line = (json.dumps({"type": "custom-title", "customTitle": TITLE}) + "\n").encode()
+    with path.open("ab") as handle:
+        handle.write(line)
+    bytes_read.clear()
+
+    absence = _absence(_row(None), worktree, home)
+
+    assert absence.transcript == sc.PRESENT
+    assert bytes_read[path] == len(line)
+
+
+def test_given_a_partial_last_line_when_it_is_completed_then_the_title_on_it_is_found(home, worktree):
+    path = _big_transcript(home, worktree, title="old-title")
+    line = json.dumps({"type": "custom-title", "customTitle": TITLE}).encode()
+    with path.open("ab") as handle:
+        handle.write(line[:10])
+    assert sc.adapter("claude-code", home).records_titled("old-title")
+    with path.open("ab") as handle:
+        handle.write(line[10:] + b"\n")
+
+    assert [record.path for record in sc.adapter("claude-code", home).records_titled(TITLE)] == [path]
+
+
+@pytest.mark.parametrize("change", ["replaced", "shrunk"])
+def test_given_a_replaced_or_shrunk_transcript_when_looked_up_then_it_is_rescanned(home, worktree, bytes_read, change):
+    path = _big_transcript(home, worktree, title="old-title")
+    assert sc.adapter("claude-code", home).records_titled("old-title")
+    if change == "replaced":
+        staged = path.with_name("staged.tmp")
+        staged.write_bytes(path.read_bytes() + (json.dumps({"customTitle": TITLE}) + "\n").encode())
+        staged.replace(path)
+    else:
+        _jsonl(path, {"type": "user", "cwd": str(worktree)}, {"type": "custom-title", "customTitle": TITLE})
+    bytes_read.clear()
+
+    adapter = sc.adapter("claude-code", home)
+
+    assert [record.path for record in adapter.records_titled(TITLE)] == [path]
+    assert adapter.records_titled("old-title") == []
+    assert bytes_read[path] == path.stat().st_size
+
+
+@pytest.mark.parametrize("cache", [b"{not json", b"[]", b'{"version": 1, "files": {"x": 1}}'])
+def test_given_a_corrupt_index_when_a_title_is_looked_up_then_the_store_is_rescanned(home, worktree, bytes_read, cache):
+    path = _big_transcript(home, worktree)
+    adapter = sc.adapter("claude-code", home)
+    adapter.index_path().parent.mkdir(parents=True, exist_ok=True)
+    adapter.index_path().write_bytes(cache)
+
+    absence = _absence(_row(None), worktree, home)
+
+    assert absence.transcript == sc.PRESENT
+    assert bytes_read[path] >= path.stat().st_size
+    assert json.loads(adapter.index_path().read_text())["files"][str(path)]["final"] == [str(worktree), TITLE]
+
+
+def test_given_an_index_entry_with_a_bad_offset_when_looked_up_then_the_transcript_is_rescanned(home, worktree):
+    path = _big_transcript(home, worktree)
+    adapter = sc.adapter("claude-code", home)
+    assert adapter.records_titled(TITLE)
+    index = json.loads(adapter.index_path().read_text())
+    index["files"][str(path)]["offset"] = path.stat().st_size + 1
+    index["files"][str(path)]["final"] = [str(worktree), "stale-title"]
+    adapter.index_path().write_text(json.dumps(index))
+
+    assert [record.path for record in sc.adapter("claude-code", home).records_titled(TITLE)] == [path]
+
+
+def test_given_an_unwritable_index_when_a_title_is_looked_up_then_it_still_answers(home, worktree, monkeypatch):
+    path = _big_transcript(home, worktree)
+    blocker = home / "not-a-dir"
+    blocker.write_text("")
+    monkeypatch.setattr(sc.ClaudeCode, "index_path", lambda self: blocker / "claude-code.json")
+
+    assert [record.path for record in sc.adapter("claude-code", home).records_titled(TITLE)] == [path]
+
+
+def test_given_a_deleted_transcript_when_the_store_is_listed_then_its_index_entry_is_dropped(home, worktree):
+    path = _big_transcript(home, worktree)
+    adapter = sc.adapter("claude-code", home)
+    adapter.all_records()
+    path.unlink()
+
+    sc.adapter("claude-code", home).all_records()
+
+    assert json.loads(adapter.index_path().read_text())["files"] == {}
+
+
+def test_given_an_unchanged_pi_session_when_its_title_is_looked_up_again_then_only_its_header_is_read(
+    home, worktree, bytes_read
+):
+    path = seed("pi", home, worktree)
+    with path.open("a") as handle:
+        handle.write("".join(json.dumps({"type": "message", "text": "x" * 500}) + "\n" for _ in range(2000)))
+    assert sc.adapter("pi", home).records_titled(TITLE)
+    bytes_read.clear()
+
+    assert [record.path for record in sc.adapter("pi", home).records_titled(TITLE)] == [path]
+    assert bytes_read[path] < path.stat().st_size // 4

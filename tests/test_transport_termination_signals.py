@@ -1,4 +1,4 @@
-"""SIGTERM and SIGHUP to a remote session's launcher still clean up (AI-CLI-a1vv).
+"""SIGTERM and SIGHUP to a remote session's launcher still clean up.
 
 With no handler, either signal ended Python inside the ssh call: the runner's
 ``finally`` never ran, so the pane kept the remote's mouse modes, the session's

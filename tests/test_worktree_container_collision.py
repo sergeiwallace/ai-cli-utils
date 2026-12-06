@@ -301,8 +301,7 @@ def test_given_an_uppercase_repo_prefix_and_lowercase_registered_worktree_when_c
 
     The capability question is answered by the ``case_insensitive_filesystem``
     fixture, at setup. It used to be asked here, after ``create_worktree`` had
-    already run a full checkout that a case-sensitive host then threw away
-    (AI-CLI-bug-tests-skip-capability-probe-bfqy).
+    already run a full checkout that a case-sensitive host then threw away.
     """
     monkeypatch.chdir(repo)
     lower = create_worktree("app-tst-1")

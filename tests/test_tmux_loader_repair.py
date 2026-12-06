@@ -1,6 +1,6 @@
 """A tmux that resolves but cannot execute must not be treated as usable.
 
-THE BUG (AI-CLI-i2ih, AI-CLI-d89q). On a machine whose container filesystem is
+THE BUG. On a machine whose container filesystem is
 rebuilt on restart, a tmux living in the persistent per-user prefix lost the
 shared library it had been linked against::
 
@@ -229,7 +229,7 @@ class TestEnsureTmuxAssertsExecution:
 
 class TestInstallVerifiesByExecution:
     def test_given_a_manager_that_lands_an_unrunnable_tmux_when_installed_then_it_is_a_failure(self):
-        """AC-1, and the AI-CLI-d89q conflation at its source: ``which tmux``
+        """AC-1, and the presence-is-runnability conflation at its source: ``which tmux``
         succeeding is not evidence that a single session can start."""
         with (
             patch.object(sys, "platform", "linux"),

@@ -312,7 +312,7 @@ class TestEscapeHatches:
         """AC-5: the operator can always see the whole update, every line tagged.
 
         The transcript is relayed through ``ai_cli.output`` rather than inherited, so
-        uv's own lines arrive as ``[update] ...`` (AI-CLI-9brz).
+        uv's own lines arrive as ``[update] ...``.
         """
         launch = _Launch(project, state, installed_root=tmp_path / "installed")
 

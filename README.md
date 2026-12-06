@@ -1031,7 +1031,8 @@ resolving as before.
 `{host-alias}` is this machine's short alias (lowercase letters and digits
 starting with a letter, at most the file's `max_length`, 5 by default; prefer 3
 or fewer), resolved at launch from this machine's host id (`AI_HOST`, then
-the `[machine] marker_file` when one is configured, then the hostname) by the
+the `[machine] marker_file` when one is configured, then the `[machine] host_id`
+recorded in `config.toml`; never the hostname, see "Machine identity" below) by the
 first of these that names it:
 
 1. `<projects>/<environment repo>/config/machine-host-aliases.toml`, when
@@ -1128,6 +1129,30 @@ Code project directory stay ([details](docs/tools/cc-session-adoption.md#retirin
 ai retire-session myrepo-3 -n   # what would be removed and preserved, nothing written
 ai retire-session myrepo-3      # prompts, then retires
 ```
+
+#### Machine identity
+
+The host id is `AI_HOST`, then the `[machine] marker_file`, then the
+`[machine] host_id` the first identified run recorded. It never comes from the
+hostname, which on a cloud host names a lease rather than a machine. When nothing
+identifies the machine its host id is `unknown`: `ai` says why, and records
+nothing in `config.toml`, so the first run that can identify the machine records
+it.
+
+An environment that manages several machines can publish a fleet registry that
+folds a former id to the machine's current name. `ai` reads
+`ai-fleet/machines.json` under the XDG config directory (`$XDG_CONFIG_HOME`, else
+`~/.config`) first, and otherwise the committed `scripts/_fleet_machines.py` in
+the `[project] environment_repo` checkout, parsed as data and never run:
+
+```json
+{"machines": {"my-host": {}}, "aliases": {"my-host-old": "my-host"}}
+```
+
+With that registry, a host id of `my-host-old` from any tier resolves to
+`my-host`. A recorded `host_id` that is a former id, or that the registry does not
+name at all, is reported once per command with the fix. Without a registry the
+host id is used as found.
 
 #### What a new worktree tracks
 

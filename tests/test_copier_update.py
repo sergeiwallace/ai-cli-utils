@@ -877,7 +877,7 @@ def test_run_copier_update_when_projects_dir_none_then_uses_home_projects(tmp_pa
 
 
 # ---------------------------------------------------------------------------
-# Isolated worktree flow (AI-CLI-91)
+# Isolated worktree flow
 # ---------------------------------------------------------------------------
 
 
@@ -2841,7 +2841,7 @@ def test_run_copier_update_dry_run_shows_isolated_mode(tmp_path, capsys):
 
 
 # ---------------------------------------------------------------------------
-# Scoped conflict detection (false-positive regression, AI-CLI-91)
+# Scoped conflict detection (false-positive regression)
 # ---------------------------------------------------------------------------
 
 

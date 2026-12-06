@@ -6316,7 +6316,7 @@ def test_apply_pull_files_when_no_files_applied_then_updated_bare_names_empty(tm
 
 
 # ---------------------------------------------------------------------------
-# credential-prompt containment (AI-CLI-9qj6)
+# credential-prompt containment
 #
 # sync.py builds its own _GIT_ENV and passes it to every git subprocess it runs,
 # several of which talk to a remote. git writes its credential prompt to /dev/tty,

@@ -347,7 +347,7 @@ def test_given_promotion_interrupt_when_ac_i_3_breaks_then_final_exit_persists_f
 
 
 def test_given_program_sending_the_single_pop_terminal_restore_when_compared_then_it_is_compatible(programs):
-    """A live session rendered its restore with one `CSI < u` before AI-CLI-ftxh6.
+    """A live session rendered its restore with one `CSI < u` before the restore was doubled.
 
     The restore is printf data, so a changed byte string must not make every
     running supervisor uncertifiable for an in-place upgrade.
