@@ -1,4 +1,4 @@
-"""The acting health mode recycles one idle, gated session through the guarded restart path (AI-CLI-4jh5j).
+"""The acting health mode recycles one idle, gated session through the guarded restart path.
 
 The gates are the rails: the existing guarded check (chief, lander, busy, background work), the
 canary allowlist, cooldown, the no-benefit record, a fresh host-pressure read just before the

@@ -1,4 +1,4 @@
-"""Tests for scripts/check_python_version_sync.py (AI-CLI-6rwp single-version gate).
+"""Tests for scripts/check_python_version_sync.py (the single-version gate).
 
 Each mismatch branch is exercised against a synthetic tree in tmp_path, so the
 gate is proven to FAIL on a deliberately wrong value rather than merely proven to
@@ -136,8 +136,8 @@ def test_given_an_upper_bound_on_requires_python_when_checked_then_error():
 
     An upper bound makes an already-published release uninstallable the day the
     next Python ships -- for everyone, until a human cuts a new release -- and a
-    resolver cannot route around metadata baked into the published artifact
-    (AI-CLI-dgbd). The classifier check also fires, because a bounded range has no
+    resolver cannot route around metadata baked into the published artifact.
+    The classifier check also fires, because a bounded range has no
     floor to compute the advertised set from.
     """
     errors = check_pyproject(_pyproject(requires_python=">=3.14,<3.15"), (3, 14))
@@ -425,7 +425,7 @@ def test_given_this_repository_when_the_suite_runs_then_it_is_on_the_declared_in
     assert sys.version_info[:2] == declared
 
 
-# --- the requires-python floor exception (AI-CLI-dgbd) -------------------------
+# --- the requires-python floor exception -------------------------
 
 
 _FLOOR_WORKFLOW = """\

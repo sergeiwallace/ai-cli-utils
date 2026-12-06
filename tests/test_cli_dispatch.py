@@ -561,7 +561,7 @@ class TestAutoUpdateLockfile:
             updated = _auto_update_if_stale({"deploy": {"project_path": str(tmp_path)}})
 
         assert updated is True
-        # The recorded stamp is the packaged-source fingerprint, not HEAD (`AI-CLI-ww8o`):
+        # The recorded stamp is the packaged-source fingerprint, not HEAD:
         # a commit pointer moved for commits that ship nothing and stood still for
         # uncommitted edits under src/, so it was wrong in both directions.
         assert (state_dir / "last_install_fingerprint.txt").read_text() == _installed_source_fingerprint(tmp_path)

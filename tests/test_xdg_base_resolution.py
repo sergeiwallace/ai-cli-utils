@@ -31,7 +31,7 @@ SRC_DIR = Path(__file__).resolve().parents[1] / "src" / "ai_cli"
 # Every resolver whose output must be an absolute path, regardless of what the
 # corresponding environment variable holds.
 #
-# The variable is per-platform because the resolvers are (AI-CLI-ta1l). On Windows they
+# The variable is per-platform because the resolvers are. On Windows they
 # deliberately ignore the XDG names and read the native ones instead -- `APPDATA`
 # (Roaming) for config, `LOCALAPPDATA` for state/cache/data -- which is correct
 # behaviour for a Windows application, not a gap. Pairing every resolver with its XDG

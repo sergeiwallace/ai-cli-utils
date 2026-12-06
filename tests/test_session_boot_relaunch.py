@@ -804,7 +804,7 @@ def test_given_recipe_missing_a_field_when_boot_checked_then_veto_names_it(boot_
     assert missing in veto.removeprefix("unsupported or incomplete boot recipe: ")
 
 
-# A reboot is simulated by changing the boot id and the boot time; AI-CLI-facu.
+# A reboot is simulated by changing the boot id and the boot time.
 BOOTED_AT = 1_800_000_000.0
 
 

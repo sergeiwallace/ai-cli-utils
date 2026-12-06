@@ -1,4 +1,4 @@
-"""Contract tests for the public importable API surface (AI-CLI-46).
+"""Contract tests for the public importable API surface.
 
 Two layers:
 - Symbol/import checks: verify __all__ declarations and basic instantiation.

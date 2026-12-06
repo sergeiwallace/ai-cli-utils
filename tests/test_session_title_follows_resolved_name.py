@@ -1,4 +1,4 @@
-"""The iTerm2 pane names the session a launch resolved to, not the one it asked for (AI-CLI-6dft).
+"""The iTerm2 pane names the session a launch resolved to, not the one it asked for.
 
 The reported symptom: a remote session migrated from ``myproject-1`` to
 ``myproject-host-1`` showed its new name in Claude Code's custom title and in its

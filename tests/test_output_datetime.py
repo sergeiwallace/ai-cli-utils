@@ -1,4 +1,4 @@
-"""Through the real `ai` entry point, every log line carries a configurable datetime (AI-CLI-fx4b).
+"""Through the real `ai` entry point, every log line carries a configurable datetime.
 
 The ask: a datetime element on every line, visually distinct from the type tag, by
 default 24-hour `YYYY-MM-DD HH:MM:SS <TZ>` in US Eastern via datetime/zoneinfo. Its

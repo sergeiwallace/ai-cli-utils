@@ -1,4 +1,4 @@
-"""Tests for scripts/check_live_file_deletions.py (AI-CLI-9sy).
+"""Tests for scripts/check_live_file_deletions.py.
 
 Both directions are exercised against real git repositories, never mocks: a
 staged deletion of a file that is still live upstream must be REJECTED, and an

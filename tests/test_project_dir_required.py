@@ -1,4 +1,4 @@
-"""AI-CLI-ok04 — a project directory that is not there must stop the launch.
+"""A project directory that is not there must stop the launch.
 
 ``ai c`` chdirs into the resolved project directory before it creates the session
 worktree, and both chdir sites used to skip that silently when the directory did

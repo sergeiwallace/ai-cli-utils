@@ -1,6 +1,6 @@
 """A capability probe must run BEFORE the setup it decides the fate of.
 
-THE BUG (AI-CLI-bug-tests-skip-capability-probe-bfqy). Several tests and fixtures
+THE BUG. Several tests and fixtures
 here decide at run time whether the host can support them — is zsh installed, is
 this filesystem case-insensitive, can an isolated tmux server start — and they
 were making that decision *after* doing the expensive part. Two costs, one of
@@ -380,7 +380,7 @@ def test_shutil_which_is_the_cheap_probe_for_a_missing_binary():
 
 
 # ---------------------------------------------------------------------------
-# A skip that should not have happened (AI-CLI-qzf2)
+# A skip that should not have happened
 #
 # tmux is a hard requirement of this suite, so a tmux skip on a host that HAS a
 # working tmux means coverage silently shrank. That went unnoticed once already:

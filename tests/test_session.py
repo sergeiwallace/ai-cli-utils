@@ -813,7 +813,7 @@ def _stub_worktree_base(upstream="main"):
     resolution behaviour itself is covered against real git repositories in
     ``tests/test_worktree_base.py`` and ``tests/test_worktree_upstream.py``.
 
-    Pass ``upstream=None`` for the no-upstream case (AI-CLI-193 AC-3).
+    Pass ``upstream=None`` for the no-upstream case.
     """
     base = f"refs/remotes/origin/{upstream}" if upstream else "refs/heads/workspace"
     return patch("ai_cli.session._resolve_worktree_target", return_value=(base, upstream))
@@ -1257,7 +1257,7 @@ class TestCreateWorktreeSymlink:
 
     @pytest.mark.skipif(sys.platform != "win32", reason="Windows-specific WinError 1314 handling")
     def test_create_worktree_when_symlink_privilege_denied_then_falls_back_to_junction(self, tmp_path):
-        """AI-CLI-xg2o: On Windows without Developer Mode, symlink fails with WinError 1314.
+        """On Windows without Developer Mode, symlink fails with WinError 1314.
         The code must catch this and fall back to creating a directory junction instead."""
         repo_root = tmp_path / "repo"
         repo_root.mkdir()
@@ -1294,7 +1294,7 @@ class TestCreateWorktreeSymlink:
 
 @pytest.mark.usefixtures("registered_worktree_repo")
 class TestCreateWorktreeUpstreamGuard:
-    """AI-CLI-128: --set-upstream-to=origin/main must not fail silently."""
+    """--set-upstream-to=origin/main must not fail silently."""
 
     def test_create_worktree_when_set_upstream_fails_once_then_retries_and_succeeds(self, tmp_path):
         wt_dir = tmp_path / ".worktrees" / "myrepo-tst-1"

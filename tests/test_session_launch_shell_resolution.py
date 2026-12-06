@@ -284,8 +284,8 @@ def test_given_zsh_on_path_when_session_launched_then_zsh_is_still_the_interpret
     # real zsh installed there SHADOWS this fake one. On CI another test provisions one
     # into the real home, so whether this test could see its own fake depended on xdist
     # ordering: it failed on a different Python version every run, reporting "the pane
-    # was not started with it" while `which('zsh')` pointed at the provisioned binary
-    # (AI-CLI-gcbo). Redirecting the variable is also simply what makes this hermetic.
+    # was not started with it" while `which('zsh')` pointed at the provisioned binary.
+    # Redirecting the variable is also simply what makes this hermetic.
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
     assert shutil.which("zsh") == str(fake_zsh)
 
@@ -804,7 +804,7 @@ def _start_restarting_claude_session(
 def test_given_agent_dies_with_mouse_and_extended_keys_on_when_session_restarts_then_new_agent_gets_plain_keys(
     real_tmux_socket, tmp_path, shell_name
 ):
-    """A relaunched agent must not inherit the input state a dead agent left behind (AI-CLI-9la0).
+    """A relaunched agent must not inherit the input state a dead agent left behind.
 
     Claude Code turns on SGR mouse tracking and xterm modifyOtherKeys, and tmux keeps
     both as pane state until the application turns them off. An agent that dies
@@ -905,7 +905,7 @@ def _once_exec_diagnosis(file: str) -> str:
     """Explain a ``--once`` exec target that is not tmux, naming tmux when it is absent.
 
     The bare ``assert file == "tmux"`` below used to report ``'claude' == 'tmux'`` or
-    ``'direnv' == 'tmux'`` on a host without tmux (AI-CLI-qzf2), which sends the reader
+    ``'direnv' == 'tmux'`` on a host without tmux, which sends the reader
     straight to shell resolution -- the thing these tests are about -- when the real
     cause is provisioning. ``_clean_bin`` can only symlink what the host actually has,
     so an absent tmux quietly removes it from the hermetic PATH and the launch path
@@ -1033,7 +1033,7 @@ def test_given_direnv_available_when_once_launched_then_the_engine_runs_under_di
 
 
 # ---------------------------------------------------------------------------
-# Redirection portability across the supported interpreters (AI-CLI-ta1l)
+# Redirection portability across the supported interpreters
 #
 # A third unguarded dependency, of the same shape as the two above: the generated
 # supervisor opened its generation-lease descriptor with bash's auto-assigning

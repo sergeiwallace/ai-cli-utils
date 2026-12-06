@@ -1,4 +1,4 @@
-"""Through the real `ai c` entry point, the terminal, the launch log and telemetry agree (AI-CLI-2gq3).
+"""Through the real `ai c` entry point, the terminal, the launch log and telemetry agree.
 
 The ask: apply the same log-line model and config (type tag, datetime, operation,
 enforcement, colours where the sink supports them) to the per-launch log file and to
@@ -289,7 +289,7 @@ def test_given_an_unwritable_telemetry_store_when_ai_c_hands_off_then_the_launch
 def test_given_a_locked_store_and_a_slow_machine_lookup_when_ai_c_hands_off_then_the_lookup_is_never_paid(
     capsys, dolt_script, tmp_path
 ):
-    """A locked store loses its batch, so it must not pay for the rows it cannot write (AI-CLI-n0d7).
+    """A locked store loses its batch, so it must not pay for the rows it cannot write.
 
     The first machine-id lookup in a process costs tens of milliseconds warm and far more
     cold; paid before the lock attempt, it pushed a slow macOS runner past the 100 ms
