@@ -74,8 +74,8 @@ def _recorded(dump: Path, wait: float) -> list[str]:
 
 
 def test_given_an_identified_machine_when_the_statusline_records_quota_then_it_uses_ai_host(tmp_path: Path) -> None:
-    dump = _render(tmp_path, "fw-lnx")
-    assert _recorded(dump, wait=10) == ["fw-lnx"]
+    dump = _render(tmp_path, "example-machine")
+    assert _recorded(dump, wait=10) == ["example-machine"]
 
 
 def test_given_an_unidentified_machine_when_the_statusline_renders_then_no_quota_is_recorded(tmp_path: Path) -> None:
