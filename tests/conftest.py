@@ -193,9 +193,36 @@ import ai_cli.config as _config_module  # noqa: E402
 import ai_cli.session as _session_module  # noqa: E402
 import ai_cli.session_naming as _session_naming_module  # noqa: E402
 import ai_cli.trust as _trust_module  # noqa: E402
+from ai_cli import name_list as _name_list_module  # noqa: E402
+from ai_cli import name_registry as _name_registry_module  # noqa: E402
 from ai_cli.canonical_worktrees import REGISTRY_FILENAME, get_canonical_worktree_registry_path  # noqa: E402
 from ai_cli.git_repair import _GIT_TARGETING_VARS  # noqa: E402
 from ai_cli.main import _REMOTE_SHELL_PROBE_CMD  # noqa: E402
+
+SESSION_COMMON_WORDS = frozenset({"art", "bob", "ken", "max", "may", "sun"})
+_REAL_COMMON_WORDS = _name_registry_module.common_words
+
+
+def _refuse_word_list_download(url: str, timeout: float | None = None) -> bytes:
+    pytest.fail(
+        f"a test tried to download the word list from {url}: stub name_registry.common_words "
+        "or pass it an explicit fetch",
+        pytrace=False,
+    )
+
+
+def _session_common_words(policy: dict, *, fetch=None, read_only: bool = False) -> frozenset[str]:
+    if fetch is None:
+        return SESSION_COMMON_WORDS
+    return _REAL_COMMON_WORDS(policy, fetch=fetch, read_only=read_only)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _offline_word_list():
+    with pytest.MonkeyPatch.context() as patcher:
+        patcher.setattr(_name_list_module, "download", _refuse_word_list_download)
+        patcher.setattr(_name_registry_module, "common_words", _session_common_words)
+        yield
 
 
 @pytest.fixture(scope="session", autouse=True)
