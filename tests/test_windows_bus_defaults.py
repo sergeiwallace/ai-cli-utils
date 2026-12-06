@@ -29,7 +29,7 @@ from ai_cli.messaging import NATSClient
 
 CHILD_TIMEOUT = 120
 CLI = "from ai_cli.main import cli; cli()"
-NATS_PORT = 4222
+DEFAULT_NATS_PORT = 4222
 TIMED_HEARTBEAT = """\
 import json, sys, time
 from ai_cli.main import cli
@@ -45,7 +45,21 @@ print(json.dumps({"seconds": time.perf_counter() - start, "code": code}))
 
 
 @pytest.fixture
-def host(tmp_path, monkeypatch) -> dict:
+def nats_port() -> int:
+    """Where a NATS client in the child would connect.
+
+    Windows runs with no config file, so it is the default port. Elsewhere the config names a
+    free port, so a NATS client another process on the machine runs is not counted.
+    """
+    if sys.platform == "win32":
+        return DEFAULT_NATS_PORT
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch, nats_port) -> dict:
     """A fresh home, config and state under ``tmp_path``, and the environment a child ``ai`` gets."""
     home = tmp_path / "home"
     home.mkdir()
@@ -58,7 +72,10 @@ def host(tmp_path, monkeypatch) -> dict:
     if sys.platform != "win32":
         config = Path(config_file_text())
         config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text('[messaging]\nbackend = "local"\n', encoding="utf-8")
+        config.write_text(
+            f'[messaging]\nbackend = "local"\nnats_servers = ["nats://localhost:{nats_port}"]\n',
+            encoding="utf-8",
+        )
     return dict(os.environ, PYTHONUNBUFFERED="1")
 
 
@@ -66,19 +83,19 @@ def _bus_db() -> Path:
     return get_xdg_state_home() / "bus" / "events.db"
 
 
-def _nats_port_listeners() -> list[socket.socket]:
+def _nats_port_listeners(port: int) -> list[socket.socket]:
     """Listen where a NATS client would connect, so any attempt to reach the port is seen."""
     listeners = []
     for family, address in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
         listener = socket.socket(family, socket.SOCK_STREAM)
         try:
-            listener.bind((address, NATS_PORT))
+            listener.bind((address, port))
         except OSError as exc:
             listener.close()
             if family == socket.AF_INET:
                 for opened in listeners:
                     opened.close()
-                pytest.fail(f"port {NATS_PORT} on {address} is taken, so a connect to it cannot be observed: {exc}")
+                pytest.fail(f"port {port} on {address} is taken, so a connect to it cannot be observed: {exc}")
             continue
         listener.listen(16)
         listener.setblocking(False)
@@ -99,8 +116,8 @@ def _accepted(listeners: list[socket.socket]) -> list[str]:
     return peers
 
 
-def test_given_the_default_config_when_publish_heartbeat_runs_then_no_nats_connect_and_under_a_second(host):
-    listeners = _nats_port_listeners()
+def test_given_the_default_config_when_publish_heartbeat_runs_then_no_nats_connect_and_under_a_second(host, nats_port):
+    listeners = _nats_port_listeners(nats_port)
     try:
         child = subprocess.run(
             [sys.executable, "-c", TIMED_HEARTBEAT],
@@ -119,7 +136,7 @@ def test_given_the_default_config_when_publish_heartbeat_runs_then_no_nats_conne
     assert child.returncode == 0, child.stdout + child.stderr
     result = json.loads(child.stdout.strip().splitlines()[-1])
     assert result["code"] == 0, child.stderr
-    assert connects == [], f"publish-heartbeat connected to port {NATS_PORT}: {connects}"
+    assert connects == [], f"publish-heartbeat connected to port {nats_port}: {connects}"
     assert result["seconds"] < 1.0, f"publish-heartbeat took {result['seconds']:.2f} s"
     with contextlib.closing(sqlite3.connect(_bus_db())) as conn:
         rows = conn.execute("SELECT subject, payload FROM events").fetchall()
