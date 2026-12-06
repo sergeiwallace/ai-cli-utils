@@ -136,6 +136,29 @@ tests = [
 ]
 reason = "the root conftest numbers each tmp_path past every number its process already handed out, so a passed test's deleted dir is never given to a later test sharing its 30-character name prefix; it changes no test body, the isolation tests run real inner sessions that create and reuse tmp_path dirs, and the migrate-to-name tests are the eight same-prefix cases the reuse broke (D-17)"
 
+[[conftest_guards]]
+name = "nats-default-bus"
+units = ["_nats_is_the_default_bus"]
+tests = [
+    "tests/test_event_bus.py",
+    "tests/test_event_bus_callers.py",
+    "tests/test_cli.py",
+    "tests/test_sync.py",
+    "tests/test_telemetry.py",
+    "tests/test_quota.py",
+    "tests/test_quota_publish.py",
+    "tests/test_agy_quota.py",
+    "tests/test_memory.py",
+    "tests/test_transport.py",
+    "tests/test_transport_vpn_cache.py",
+    "tests/test_vpn_watch.py",
+    "tests/test_remote_refusal_visible.py",
+    "tests/test_remote_connection_durability.py",
+    "tests/test_session_exit_remote.py",
+    "tests/test_session_enrol_all.py",
+]
+reason = "the root conftest resolves an unset [messaging] backend to NATS on every OS; it changes no test body, and only a test that opens the event bus sees it: the bus's own tests and the tests of every caller that opens it"
+
 [[import_names]]
 package = "pyyaml"
 modules = ["yaml"]
