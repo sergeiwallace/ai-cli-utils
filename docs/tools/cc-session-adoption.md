@@ -829,6 +829,12 @@ step and the `--finish` command; the ledger row that finish records makes every 
 launch print only a progress line saying they are still deferred. A launch or
 restart once NEW has stopped finishes them.
 
+A pair whose only parts left are the Beads re-key (a `beads store` that bd cannot
+read or publish, a `beads issue` not re-keyed) never refuses the launch either. The
+re-key changes only issues, never a file the session reads, and `--beads-only` runs
+while NEW is live, so the launch prints one warning naming the parts and the
+`ai migrate-session OLD NEW --beads-only -r REPO` command, then starts.
+
 A launch that will attach to NEW's tmux session while it has a live pane finishes
 each pending pair that way. A pair whose `finished` row is not verified is re-planned
 read-only, and a pair still partial with anything other than deferred parts is one
