@@ -368,14 +368,6 @@ def test_given_an_all_digits_positional_that_a_live_session_holds_when_launched_
     assert fleet.tip() == before
 
 
-def test_given_an_all_digits_positional_and_the_no_session_names_flag_when_launched_then_the_index_is_still_honoured(
-    fleet,
-):
-    (session_id, title), _ = resolve("3", session_names=False)
-
-    assert (session_id, title) == (f"c-{STEM}-3", f"{STEM}-3")
-
-
 def test_given_a_drop_title_held_here_when_launched_again_then_it_reattaches(fleet):
     resolve("probe", no_name=True)
     before = fleet.tip()
@@ -466,14 +458,52 @@ def test_given_the_registry_unreachable_when_a_name_is_chosen_then_it_refuses_wi
     assert reg.read_spool() == {}
 
 
-def test_given_names_disabled_when_launched_then_index_names_are_allocated_as_before(fleet, monkeypatch):
+@pytest.mark.parametrize("positional", ["", "review", "3"], ids=["bare", "label", "unheld-index"])
+def test_given_names_off_in_the_environment_when_a_new_session_launches_then_it_refuses_naming_the_environment(
+    fleet, monkeypatch, positional
+):
     monkeypatch.setenv("AI_CLI_SESSION_NAMES", "0")
     LIVE_TMUX.append(f"c-{STEM}-review-1")
     before = fleet.tip()
 
-    (session_id, title), _ = resolve("review")
+    code, output = refused(positional)
 
-    assert (session_id, title) == (f"c-{STEM}-review-2", f"{STEM}-review-2")
+    assert code == 2
+    assert "environment AI_CLI_SESSION_NAMES" in output
+    assert "never an index" in output
+    assert "no-session-names" not in output
+    assert fleet.tip() == before
+
+
+def test_given_names_off_in_config_toml_when_a_new_session_launches_then_it_refuses_naming_config_toml(
+    fleet, monkeypatch
+):
+    from ai_cli import config as _config
+
+    monkeypatch.delenv("AI_CLI_SESSION_NAMES", raising=False)
+    path = _config.get_xdg_config_home() / "config.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[session_names]\nenabled = false\n", encoding="utf-8")
+    before = fleet.tip()
+
+    code, output = refused()
+
+    assert code == 2
+    assert f"{_config.config_file_text()} [session_names]" in output
+    assert fleet.tip() == before
+
+
+@pytest.mark.parametrize("held", [f"c-{STEM}-3", f"c-{STEM}-review-3"], ids=["index", "label-index"])
+def test_given_names_off_when_an_index_slot_a_live_session_holds_is_launched_then_it_reattaches(
+    fleet, monkeypatch, held
+):
+    monkeypatch.setenv("AI_CLI_SESSION_NAMES", "0")
+    LIVE_TMUX.append(held)
+    before = fleet.tip()
+
+    (session_id, title), _ = resolve(held.removeprefix(f"c-{STEM}-"))
+
+    assert (session_id, title) == (held, held.removeprefix("c-"))
     assert fleet.tip() == before
 
 

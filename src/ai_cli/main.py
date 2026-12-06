@@ -4804,8 +4804,6 @@ _NAMING_FLAGS = (
     "--no-name",
     "-S",
     "--session-names",
-    "-I",
-    "--no-session-names",
     "-a",
     "--allow-name",
 )
@@ -5409,7 +5407,11 @@ def _queue_migration_context(ai_name: str, session_id: str, reporter: LaunchRepo
 
 @dataclass(frozen=True)
 class _NamingRequest:
-    """The launch flags that decide how a new session is named."""
+    """The launch flags that decide how a new session is named.
+
+    ``session_names`` is True for ``-S/--session-names`` and False only for a probe,
+    the one launch that still takes an index title.
+    """
 
     custom: str | None = None
     with_name: bool = False
@@ -5425,15 +5427,11 @@ class _NamingRequest:
 
     @classmethod
     def from_options(cls, options: dict) -> "_NamingRequest":
-        enabled = options.pop("session_names", False)
-        disabled = options.pop("no_session_names", False)
-        if enabled and disabled:
-            raise click.UsageError("-S/--session-names and -I/--no-session-names cannot both be given")
         return cls(
             custom=(options.pop("human_name", None) or None),
             with_name=options.pop("with_name", False),
             no_name=options.pop("no_name", False),
-            session_names=True if enabled else False if disabled else None,
+            session_names=True if options.pop("session_names", False) else None,
             allow_name=options.pop("allow_name", False),
         )
 
@@ -5451,8 +5449,6 @@ def _naming_cli_args(naming: _NamingRequest) -> list[str]:
         args.append("--allow-name")
     if naming.session_names is True:
         args.append("--session-names")
-    if naming.session_names is False:
-        args.append("--no-session-names")
     return args
 
 
@@ -5460,14 +5456,12 @@ def _remote_launch_naming_args(naming: _NamingRequest) -> list[str]:
     """The naming flags of the launch the -R path runs on the remote host once it has allocated.
 
     The allocator has already reserved the title, so ``--name`` and the label flags are
-    spent and are not repeated. The on/off choice is not: without it a host that keeps
-    index names reads the reserved title as an index prefix and starts ``<title>-1``.
-    A ``--name`` launch is a named launch, so it carries ``--session-names`` there.
+    spent and are not repeated. ``--session-names`` is: without it a host with names off
+    would refuse the reserved title as a new session. A ``--name`` launch is a named
+    launch, so it carries ``--session-names`` there.
     """
     if naming.session_names is True or naming.custom:
         return ["--session-names"]
-    if naming.session_names is False:
-        return ["--no-session-names"]
     return []
 
 
@@ -5488,7 +5482,7 @@ def _naming_from_internal_args(args: list[str]) -> tuple[_NamingRequest, str]:
             custom=custom,
             with_name="--with-name" in flags,
             no_name="--no-name" in flags,
-            session_names=True if "--session-names" in flags else False if "--no-session-names" in flags else None,
+            session_names=True if "--session-names" in flags else None,
             allow_name="--allow-name" in flags,
         ),
         project or "",
@@ -5523,8 +5517,10 @@ def _resolve_session_identity(
 ) -> tuple[str, str]:
     """``(tmux session, ai_name)`` for this launch.
 
-    With human names resolved off (and no ``--name``), or for an explicit index slot,
-    use the index resolver and honor migration records for that repository. Otherwise the
+    A new session never takes an index title: with human names resolved off (and no
+    ``--name``), only an index slot that already exists is resolved, and a launch that
+    would create one refuses, naming the setting that turned names off. An existing
+    index slot uses the index resolver and honors migration records for that repository. Otherwise the
     title is composed by AC-DT-1 and its token is reserved in the name registry before
     anything else exists; a dry run plans the same title and reserves nothing.
     """
@@ -5643,6 +5639,18 @@ def _resolve_session_identity(
     except session_title.TitleError as exc:
         _naming_exit(reporter, str(exc), 2)
     if not settings["enabled"].value and not naming.custom:
+        clean = _session._slot_name(name, naming_prefix)
+        existing = (is_remote and name.startswith(f"{engine}-")) or (
+            _session._is_explicit_slot(clean) and (is_remote or slot_held(clean))
+        )
+        if not existing:
+            _naming_exit(
+                reporter,
+                f"{settings['enabled'].layer} turns human session names off, and a new session takes a "
+                f"first name, never an index. Turn them on there (enabled = true), or name this session "
+                f"with `ai {engine} --name NAME`. An existing index session still reattaches by its title.",
+                2,
+            )
         return index_names()
     if registry is None:
         if naming.custom:
@@ -5650,8 +5658,7 @@ def _resolve_session_identity(
         _naming_exit(
             reporter,
             f"{discovery.reason}. A new session takes a first name, never an index, and there is no name list "
-            "to pick from: update that repository's checkout, then retry. "
-            "-I/--no-session-names keeps an index for one launch.",
+            "to pick from: update that repository's checkout, then retry.",
             1,
         )
     if not dry_run:
@@ -5667,8 +5674,7 @@ def _resolve_session_identity(
             _naming_exit(
                 reporter,
                 f"no session holds index {clean}, and a new session takes a first name, never an index. "
-                f"Run `ai {engine}` for a picked first name or `ai {engine} --name NAME` for one you choose; "
-                f"-I/--no-session-names keeps an index for one launch.",
+                f"Run `ai {engine}` for a picked first name or `ai {engine} --name NAME` for one you choose.",
                 2,
             )
         return index_names()
@@ -8837,7 +8843,6 @@ def _session_options(func):
     func = click.option("-w", "--with-name", is_flag=True, help="With a label, keep a first name after it")(func)
     func = click.option("-u", "--no-name", is_flag=True, help="With a label, drop the first name")(func)
     func = click.option("-S", "--session-names", is_flag=True, help="Use a first name for this launch")(func)
-    func = click.option("-I", "--no-session-names", is_flag=True, help="Use an index for this launch")(func)
     func = click.option("-R", "--remote", is_flag=True, help="Run session on the default remote machine")(func)
     func = click.option(
         *SPLIT_OPTS,
@@ -9356,7 +9361,7 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
         "with the parts left and the --finish command to run once it exits.\n\n"
         "Resume an existing session by name with `ai c TITLE -r`, or `ai c TITLE -R -r` for one "
         "on the remote host. TITLE is the session's title, ending in a first name "
-        "(myrepo-box-ada) or a legacy index (myrepo-box-2); a first name alone also works. "
+        "(myrepo-box-ada), or the index of one started before first names (myrepo-box-2); a first name alone also works. "
         "Without -r, a NAME that is not an existing title labels a NEW session, and the "
         "launch says so before it creates anything. The chief of staff resumes with `ai cos -r`.\n\n"
         "For a throwaway probe or test session, use `ai c -t [NAME]`: nothing treats it as a "
