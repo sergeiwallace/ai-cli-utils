@@ -22,7 +22,7 @@ CONFIG = REPO / select_tests.DEFAULT_CONFIG
 PLAN_JOB_BOUND_SECONDS = 10.0
 OTHER_RUNNER_BOUND_SECONDS = 20.0
 RUNNER_BOUND_SECONDS = PLAN_JOB_BOUND_SECONDS if sys.platform.startswith("linux") else OTHER_RUNNER_BOUND_SECONDS
-PARSE_MULTIPLE = 6.0
+PARSE_MULTIPLE = 8.0
 ENUMERATING_METHODS = {"rglob", "glob", "iglob", "walk", "iterdir"}
 
 
@@ -55,7 +55,9 @@ def _time_bound(parse_seconds: float | None) -> float:
     A plan job runs on the CI runner, so the fixed bound is the contract there. A slower host
     plans the same tree in proportionally more CPU time, and its parse floor scales with it. The
     floor is the mean of a parse before and after the plan, so load that changes during the plan
-    moves both readings.
+    moves both readings. A healthy plan measures 4.6 to 6.2 times its floor, quiet or loaded, so the
+    multiple leaves headroom over that spread while a plan doing twice the work, 8.8 to 11 times
+    its floor, still fails.
     """
     if parse_seconds is None:
         return RUNNER_BOUND_SECONDS
