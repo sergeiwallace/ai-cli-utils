@@ -1,0 +1,1 @@
+- Start a session whose recorded migration has only the Beads re-key left, such as an unreadable Beads store, with one warning naming the `--beads-only` command, instead of refusing every launch.
