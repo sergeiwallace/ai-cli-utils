@@ -22,6 +22,8 @@ def register_launch(
     new_start: bool = False,
     probe: bool = False,
 ) -> None:
+    if probe:
+        return
     cfg = config.load_config()
     host = cfg.get("machine", {}).get("host_id") or state.registry.load_registry()["machine"]
     argv = ["ai", engine, name]
@@ -55,7 +57,6 @@ def register_launch(
         },
         host=host,
         new_start=new_start,
-        probe=probe,
     )
     # Unit installation is independent of on_boot and never delays a lifecycle write.
     if state.settings()["publish"]["repo"] and os.name != "nt":
@@ -92,13 +93,16 @@ def launched_with(name: str, option: str) -> bool:
     return bool(options.get(option)) if isinstance(options, dict) else False
 
 
-def single_run_command(name: str, command: list[str], launch_log: str | None = None) -> list[str]:
+def single_run_command(
+    name: str, command: list[str], launch_log: str | None = None, *, probe: bool = False
+) -> list[str]:
     log_args = ["--launch-log", launch_log] if launch_log else []
-    return [sys.executable, "-m", "ai_cli.main", "sessions", "_run", *log_args, name, "--", *command]
+    probe_args = ["--probe"] if probe else []
+    return [sys.executable, "-m", "ai_cli.main", "sessions", "_run", *log_args, *probe_args, name, "--", *command]
 
 
-def single_run_shell(name: str, command: list[str], launch_log: str | None = None) -> str:
-    return shlex.join(single_run_command(name, command, launch_log))
+def single_run_shell(name: str, command: list[str], launch_log: str | None = None, *, probe: bool = False) -> str:
+    return shlex.join(single_run_command(name, command, launch_log, probe=probe))
 
 
 def handoff(name: str, delegate):

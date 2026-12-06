@@ -12,6 +12,9 @@ from .session_lifecycle import persistence_settings, pinned_python
 SESSION_STATE_FUNCTIONS = r"""
     # BEGIN RUN STATE helpers
     _ai_lifecycle() {
+      if ${_ai_probe:-false}; then
+        return 0
+      fi
       local _ai_lifecycle_pid="" _ai_lifecycle_signal="" _ai_lifecycle_result=1
       local _ai_lifecycle_traps=""
       if [[ -n "${ZSH_VERSION:-}" ]]; then

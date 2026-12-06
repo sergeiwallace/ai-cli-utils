@@ -11,6 +11,7 @@ from test_session_registry import state_home as state_home
 
 from ai_cli import session_registry as registry
 from ai_cli import session_state_publish as publish
+from ai_cli.fleet_registry import artifact_path
 from ai_cli.main import _cli_group
 
 REPO = Path(__file__).resolve().parents[1]
@@ -361,6 +362,28 @@ def test_given_a_group_member_without_a_snapshot_when_listed_then_available_rows
     assert "host-d: published snapshot from" in out
     assert "host-e: no readable session snapshot was published. Run `ai sessions publish` on host-e" in out
     assert "server: no snapshot matches this remote alias. Set [remote.machines.<alias>] host_id" in out
+
+
+def test_given_three_members_with_a_former_id_when_listed_then_peer_rows_and_one_missing_note_appear(
+    published, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    artifact = artifact_path(tmp_path)
+    artifact.parent.mkdir()
+    artifact.write_text(
+        json.dumps({"machines": {host: {} for host in (LOCAL, "host-b", "host-e")}, "aliases": {"host-old": "host-b"}}),
+        encoding="utf-8",
+    )
+    published["machine"]["session_group_members"] = [LOCAL, "host-old", "host-e"]
+
+    out = _run("sessions", "list")
+
+    assert "c-myproject-bob" in out
+    assert "c-webapp-kim" in out
+    assert "c-myapp-max" not in out
+    assert "host-old:" not in out
+    assert out.count("host-e: no readable session snapshot was published.") == 1
 
 
 @pytest.mark.parametrize("profile_class", ["work", "client", ""])

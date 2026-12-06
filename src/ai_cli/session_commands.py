@@ -245,8 +245,8 @@ def sequence():
 
 @sessions.command(
     "publish",
-    help="Publish a snapshot of the session registry to the configured publication repo, when it "
-    "has unpublished changes and the debounce window has passed",
+    help="Publish a session snapshot to the configured repo. A missing snapshot or a changed "
+    "publication host ID publishes immediately. Other updates wait for the debounce window.",
 )
 @click.option("-n", "--now", is_flag=True, help="Ignore the debounce window")
 @click.option("-t", "--tick", is_flag=True, help="Run one publication timer tick")
@@ -281,6 +281,7 @@ def _group_hosts(cfg: dict, group_host: str, local: str, published_local: str) -
 
     remote = cfg.get("remote", {})
     machines = remote.get("machines", {}) if isinstance(remote, dict) else {}
+    fleet = config._fleet_registry_for(cfg)
     hosts = {}
     notes = []
     for index, member in enumerate(members, start=1):
@@ -298,8 +299,10 @@ def _group_hosts(cfg: dict, group_host: str, local: str, published_local: str) -
                 f"Group member {name}: its publication host ID could not be resolved. "
                 "Set the host ID in [machine] session_group_members or [remote.machines.<alias>] host_id."
             )
-        elif host not in (local, published_local):
-            hosts[host] = hosts.get(host, True) and alias and "host_id" not in machine
+        else:
+            host = (fleet.canonical(host) or host) if fleet else host
+            if host not in (local, published_local):
+                hosts[host] = hosts.get(host, True) and alias and "host_id" not in machine
     return hosts, notes
 
 
@@ -316,7 +319,7 @@ def _earlier_boot_gone(record: dict, boot: str | None) -> bool:
 def _snapshot_rows(host: str, doc: dict) -> list[session_list_view.Row]:
     rows = []
     for name, fields in doc["sessions"].items():
-        if not isinstance(fields, dict):
+        if not isinstance(fields, dict) or fields.get("probe"):
             continue
         rows.append(
             session_list_view.Row(
@@ -384,6 +387,7 @@ def list_sessions(as_json=False, show_all=None, scope=None, group_by=None, sort_
             "earlier_boot_gone": _earlier_boot_gone(r, boot),
         }
         for r in doc["sessions"]
+        if not r.get("probe")
     ]
     if as_json:
         output.raw(Untagged.JSON, json.dumps(records))
@@ -417,6 +421,9 @@ def list_sessions(as_json=False, show_all=None, scope=None, group_by=None, sort_
                 if host in (local, published_local):
                     continue
                 published = snapshots.hosts.get(host)
+                if published is None and wanted is not None:
+                    former = config.fleet_former_host_ids(host) - {local, published_local}
+                    published = next((snapshots.hosts[old] for old in sorted(former) if old in snapshots.hosts), None)
                 if published is None:
                     if snapshots.problem:
                         continue
@@ -1171,16 +1178,18 @@ def _run_on_this_terminal(command: list[str]) -> int:
 
 @sessions.command("_run", hidden=True, context_settings={"ignore_unknown_options": True})
 @click.option("-l", "--launch-log", default="", help="Launch log that records why the agent ended")
+@click.option("-p", "--probe", is_flag=True, hidden=True, help="Run a throwaway probe")
 @click.argument("name")
 @click.argument("command", nargs=-1, type=click.UNPROCESSED, required=True)
-def run_once(launch_log, name, command):
+def run_once(launch_log, name, command, probe):
     """Keep a local lifecycle owner around bare and once-only agent processes."""
     from .launch_logging import AGENT_DIAGNOSTIC_ENV, agent_program, record_agent_exit
 
-    generation = state.begin(name, command=list(command))
-    sequence = time.monotonic_ns()
-    if not state.mark_running(name, generation=generation, sequence=sequence):
-        raise click.ClickException("startup persistence failed; agent was not started")
+    generation = None
+    if not probe:
+        generation = state.begin(name, command=list(command))
+        if not state.mark_running(name, generation=generation, sequence=time.monotonic_ns()):
+            raise click.ClickException("startup persistence failed; agent was not started")
     cause = "manual_exit"
     failure: OSError | None = None
     diagnostic_path = os.environ.pop(AGENT_DIAGNOSTIC_ENV, "")
@@ -1199,7 +1208,7 @@ def run_once(launch_log, name, command):
         diagnostic_path=diagnostic_path,
         record_clean_exit=True,
     )
-    while not state.mark_exited(
+    while generation is not None and not state.mark_exited(
         name, cause, {"source": "single-run", "status": status}, generation=generation, sequence=time.monotonic_ns()
     ):
         output.error(output.Tag.SESSIONS, "exit", "session exit persistence failed; retrying local safety write")

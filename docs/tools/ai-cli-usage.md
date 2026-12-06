@@ -164,7 +164,7 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai sessions list`](../reference/cli.md#ai-sessions-list) | List sessions as a table grouped by host, active sessions first. |
 | [`ai sessions mark`](../reference/cli.md#ai-sessions-mark) | Record a session's run state in the registry: running, or exited with a cause (-c) and optional JSON evidence (-e) |
 | [`ai sessions policy`](../reference/cli.md#ai-sessions-policy) | Set a local session's boot relaunch policy as its owner's choice and queue publication. |
-| [`ai sessions publish`](../reference/cli.md#ai-sessions-publish) | Publish a snapshot of the session registry to the configured publication repo, when it has unpublished changes and the debounce window has passed |
+| [`ai sessions publish`](../reference/cli.md#ai-sessions-publish) | Publish a session snapshot to the configured repo. |
 | [`ai sessions publish-timer`](../reference/cli.md#ai-sessions-publish-timer) | Manage the background publication timer |
 | [`ai sessions publish-timer install`](../reference/cli.md#ai-sessions-publish-timer-install) | Install and enable the background timer that publishes session state; removes it instead when no publication repo is configured |
 | [`ai sessions publish-timer status`](../reference/cli.md#ai-sessions-publish-timer-status) | Report whether the publication timer is installed, current and active |
@@ -271,9 +271,9 @@ Launch (or resume) a Claude Code session in a tmux worktree. The primary command
   session home. It is titled `myrepo-box-probe-1` (`myrepo-box-probe-NAME-1` with a NAME)
   by index and reserves no first name. Its worktree is made under the per-user state
   directory (`probe-worktrees/<repo>-<digest>/<title>`), outside the repository, and is not
-  recorded as a canonical session worktree. Its run record is never relaunched at boot,
-  the iTerm2 restore skips it, and `ai iterm2 sessions --prune` drops it once the session
-  is gone. Refused with `-r`, `-N`, `-w`, `-u`, `-S`, `-F` and `-R`. Remove the worktree
+  recorded as a canonical session worktree. Probes stay out of the session registry, lists,
+  snapshots, boot relaunch, and iTerm2 restore. Older probe records are cleaned up once the
+  session ends. Refused with `-r`, `-N`, `-w`, `-u`, `-S`, `-F` and `-R`. Remove the worktree
   with `git worktree remove` once the probe has exited. Design:
   [probe-sessions.md](../designs/probe-sessions.md).
 - `-N`/`--name NAME` — name the new session with this first name. It is checked like a picked
@@ -621,7 +621,9 @@ policy (`auto`, `always` or `never`).
 - `-S/--scope` requests `host`, `group`, or `fleet`, within the profile's visibility limit.
   Local rows come from the live registry. Other hosts' rows come from snapshots, timestamped
   copies of their session records. Each host writes its snapshot with `ai sessions publish` to
-  `[session_relaunch.publish] repo`. The reader fetches with a 15-second bound and prints each
+  `[session_relaunch.publish] repo`. A missing snapshot or changed publication ID publishes on
+  the next call or timer tick, regardless of the dirty state and debounce window. The reader
+  fetches with a 15-second bound and prints each
   snapshot's time under the table. A missing group snapshot produces a hint to publish it.
 - `-g/--group-by` and `-s/--sort-by` choose the grouping column and a comma-separated list of sort
   keys (`status`, `name`, `changed` newest first, `host` this host first, `relaunch`).
@@ -645,7 +647,9 @@ group_host = ""  # fallback member ID or alias, otherwise the default remote mac
 Set `[machine] profile_class = "personal"` and set `session_group_members = ["host-a", "host-b"]`
 on both hosts to list the group in both directions. These are publication host IDs. If a group
 entry or the default remote machine uses an SSH alias, set its `[remote.machines.<alias>] host_id`
-to the ID used to publish its snapshot. Personal profiles default to `group` and can restrict the
+to the ID used to publish its snapshot. Former host IDs in the fleet registry resolve to the
+current host, and the list can show its former snapshot while it awaits a new one.
+Personal profiles default to `group` and can restrict the
 scope to `host` or explicitly permit `fleet` with `[machine] sessions_list_scope`. Work, client,
 and unclassified profiles always use `host`. When the profile narrows a scope set by `-S/--scope` or
 `[sessions_list] scope`, the list ends with one line naming the reason and the key to set. The
@@ -664,9 +668,8 @@ ai sessions repair-policy [-d]
 `ai sessions policy` sets a local session's boot relaunch policy as its owner's choice: it writes
 `relaunch`, `relaunch_set_by = "owner"` and `relaunch_changed_at`, and queues publication. It does
 not touch `changed_at`, so `ai sessions list` keeps showing the last run-state change under
-`CHANGED`. No launch, enrolment or recovery replaces an owner's policy. Without one, a session gets
-the default: `never` for a probe, `auto` for every other session, with
-`relaunch_set_by = "default"`. Exiting or stopping a session records its exit cause and never
+`CHANGED`. No launch, enrolment or recovery replaces an owner's policy. Without one, a registered
+session gets `auto` with `relaunch_set_by = "default"`. Exiting or stopping a session records its exit cause and never
 changes its policy; a `manual_exit` or `unknown` cause keeps it down at boot whatever the policy.
 
 `ai sessions repair-policy` is a one-time repair for records written by older releases, which gave

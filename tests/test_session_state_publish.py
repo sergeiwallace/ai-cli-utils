@@ -7,12 +7,14 @@ import subprocess
 import tomllib
 
 import pytest
+from click.testing import CliRunner
 from process_wait import scaled
 
 from ai_cli import session_publish_timer as timer
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
 from ai_cli import session_state_publish as publish
+from ai_cli.main import _cli_group
 
 
 def git(repo, *args):
@@ -56,6 +58,54 @@ def _debounce(cfg) -> float:
 
 def snapshot(remote):
     return tomllib.loads(git(remote, "show", "refs/heads/fleet-sessions/host-a:sessions/host-a.toml"))
+
+
+@pytest.mark.parametrize("previous", ["never", "other-host"])
+def test_given_clean_state_when_tick_lacks_a_host_snapshot_then_it_publishes(publishing, previous):
+    _, remote, cfg, clock = publishing
+    runner = CliRunner()
+    if previous == "other-host":
+        cfg["session_relaunch"]["publish"]["host"] = "host-b"
+        assert "session state published" in runner.invoke(_cli_group, ["sessions", "publish"]).output
+        cfg["session_relaunch"]["publish"]["host"] = "host-a"
+    else:
+
+        def mark_clean(doc):
+            doc.update(published_revision=doc["dirty_revision"], publish_attempt_at=clock[0], published_host="host-a")
+            return True
+
+        registry._mutate(mark_clean, dirty=False)
+
+    result = runner.invoke(_cli_group, ["sessions", "publish", "-t"])
+
+    assert result.exit_code == 0
+    assert "session state published" in result.output
+    assert "c-session-1" in snapshot(remote)["sessions"]
+    assert "no dirty session state" in runner.invoke(_cli_group, ["sessions", "publish", "-t"]).output
+
+
+def test_given_clean_state_when_publication_remote_is_unreachable_then_tick_reports_failure(publishing):
+    _, _, cfg, _ = publishing
+    runner = CliRunner()
+    assert "session state published" in runner.invoke(_cli_group, ["sessions", "publish"]).output
+    cfg["session_relaunch"]["publish"]["remote"] = "missing"
+
+    result = runner.invoke(_cli_group, ["sessions", "publish", "-t"])
+
+    assert "session publication failed (git ls-remote failed)" in result.output
+
+
+def test_given_a_marked_running_probe_when_listed_and_published_then_only_regular_sessions_appear(publishing):
+    _, remote, _, _ = publishing
+    state.register("c-probe-1", recipe={"argv": ["ai", "c", "1"], "cwd": "/work/myproject"}, host="host-a", probe=True)
+    assert state.mark_running("c-probe-1")
+    runner = CliRunner()
+
+    assert "session state published" in runner.invoke(_cli_group, ["sessions", "publish"]).output
+    assert set(snapshot(remote)["sessions"]) == {"c-session-1"}
+    listed = runner.invoke(_cli_group, ["sessions", "list", "-j"])
+    assert listed.exit_code == 0
+    assert "c-session-1" in listed.output and "c-probe-1" not in listed.output
 
 
 def test_started_session_when_ticks_run_then_state_published_within_two_intervals(publishing):
