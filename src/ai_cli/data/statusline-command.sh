@@ -464,9 +464,9 @@ else
     IFS= read -r _tts < "$_tcache" 2>/dev/null
     [[ "$_tts" =~ ^[0-9]+$ ]] && (( $(date +%s) - _tts < 60 )) && _do_record=0
   fi
-  if (( _do_record )) && [[ "${AI_HOST:-}" != "acn-windows" ]]; then
+  if (( _do_record )) && [[ -n "${AI_HOST:-}" && "${AI_HOST}" != "acn-windows" ]]; then
     printf '%d' "$(date +%s)" > "$_tcache" 2>/dev/null
-    ai quota record "${_telem_session}" "$(hostname)" "${model_id}" "${_telem_tokens}" >/dev/null 2>&1 &
+    ai quota record "${_telem_session}" "${AI_HOST}" "${model_id}" "${_telem_tokens}" >/dev/null 2>&1 &
   fi
 
   # Quota indicator (cached, stale-while-revalidate)
