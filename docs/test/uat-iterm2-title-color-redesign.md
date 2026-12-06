@@ -14,7 +14,6 @@ Note: the Gemini CLI was deprecated; `ai g` now launches the Antigravity CLI (ag
 
 > **Date:** TBD
 > **Status:** Pending
-> **Task:** `[AI-CLI-18]`
 
 ## Table of Contents
 

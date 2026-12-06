@@ -905,7 +905,7 @@ Polls `_is_vpn_active()` every `remote.vpn_poll_interval` seconds (default: 3). 
 
 Logs VPN transitions to `~/.local/state/ai-cli-utils/vpn-transitions.log` (JSONL).
 
-**Connection durability (AI-CLI-w679).** On the `transport = "ssh"` path a dropped link no
+**Connection durability.** On the `transport = "ssh"` path a dropped link no
 longer ends the session. The remote side runs under `tmux`, so a drop leaves it detached and
 intact — `ai c -R` reattaches, bounded by `[remote] reconnect_attempts` (default 10) with
 `reconnect_backoff` seconds before the first retry, doubling to a 30s cap. A clean exit (ssh
@@ -913,7 +913,7 @@ intact — `ai c -R` reattaches, bounded by `[remote] reconnect_attempts` (defau
 anything else, 255 above all, is a transport failure. mosh needs none of this: it survives a
 dropped link and a roaming address by design.
 
-The budget bounds **one outage**, not the session's lifetime (AI-CLI-qre8). A connection
+The budget bounds **one outage**, not the session's lifetime. A connection
 that stayed up for `[remote] reconnect_stable_seconds` (default 300) was working, so the drop
 that ends it starts a fresh budget and a fresh backoff. Before this, a session that had
 reattached cleanly nine times over several days gave up on its tenth brief blip, while its
@@ -939,7 +939,7 @@ launch, including an older reconnect ladder. When the installed commit has moved
 loaded one, the next drop warns once per update, naming both commits. Reattaching with the
 same command loads the new code and costs nothing, because the remote session keeps running.
 
-**A credential outage is not a dropped link (AI-CLI-yewj).** An expired SSO token behind a
+**A credential outage is not a dropped link.** An expired SSO token behind a
 `ProxyCommand` fails as fast as a dead host and with the same exit 255, so ten quick
 attempts used to run out in minutes while the token stayed expired. ssh's stderr is now
 relayed live and also read: an attempt whose stderr matches `[remote]
@@ -949,7 +949,7 @@ re-authenticate and retries on a 30s backoff doubling to 15 minutes, for up to `
 reconnect_auth_wait_seconds` (default 14400, four hours) of continuous credential failure,
 then reattaches by itself once a login succeeds.
 
-**A remote launch that refuses is not a dropped link (AI-CLI-a8h5).** When the remote `ai`
+**A remote launch that refuses is not a dropped link.** When the remote `ai`
 refuses to launch (a chief home it cannot find, a session that must be migrated first), it
 exits 78 rather than 1. ssh relays that status, and the ladder stops on it with one message
 under the remote's own reason, verdict `refused`, cause `remote_launch`, instead of
