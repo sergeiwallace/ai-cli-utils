@@ -19,7 +19,7 @@ def inventory(tmp_path, monkeypatch):
     for repo in repos.values():
         (repo / ".worktrees").mkdir(parents=True)
     settings = {"project_registry": {str(repo): {"prefix": alias} for alias, repo in repos.items()}}
-    monkeypatch.setattr(config, "load_config", lambda: settings)
+    monkeypatch.setattr(config, "load_config", lambda *_args, **_kwargs: settings)
     monkeypatch.setattr(config, "_get_projects_dir", lambda: projects)
     monkeypatch.setattr(session_naming, "host_id", lambda: "test-host")
     monkeypatch.setattr("ai_cli.session._tmux_session_names", list)
