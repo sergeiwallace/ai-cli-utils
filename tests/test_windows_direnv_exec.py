@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
+from launch_naming import stub_identity
 
 from ai_cli import compact_transport, direnv_exec, main, session_script
 from ai_cli.main import cli
@@ -127,6 +128,7 @@ def test_given_windows_when_a_bare_claude_launch_has_an_envrc_then_it_runs_throu
         patch("ai_cli.session.is_current_project_resolved", return_value=True),
         patch("ai_cli.session.create_worktree", return_value=(tmp_path, False)),
         patch("ai_cli.main.trigger_background_update"),
+        stub_identity("c", "session-1"),
         patch("ai_cli.main._direnv_env_usable", return_value=True),
         patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")),
         patch("os.execvp", side_effect=SystemExit(0)) as handoff,
@@ -202,6 +204,7 @@ def test_given_windows_when_a_bare_launch_hands_off_then_it_waits_for_the_agent_
         patch("ai_cli.session.is_current_project_resolved", return_value=True),
         patch("ai_cli.session.create_worktree", return_value=(tmp_path, False)),
         patch("ai_cli.main.trigger_background_update"),
+        stub_identity("c", "session-1"),
         patch("ai_cli.direnv_setup.is_bypassed", return_value=True),
         patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")),
         patch("os.execvp", side_effect=AssertionError("Windows has no exec")),
