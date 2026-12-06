@@ -1,21 +1,18 @@
 ---
-title: "[AI-CLI-2ntqu] A registry git failure said only 'failed:' when git died without stderr"
+title: "A registry git failure said only 'failed:' when git died without stderr"
 category: bugs
 tags: [bug, session, name-registry, git, diagnostics]
 status: fix-deployed
 severity: P2
-task: AI-CLI-2ntqu
 ---
 
-# [AI-CLI-2ntqu] A registry git failure said only "failed:" when git died without stderr
+# A registry git failure said only "failed:" when git died without stderr
 
 **Status:** fix-deployed
 
 **Severity:** P2
 
 **Created:** 2026-12-01
-
-**Task:** `AI-CLI-2ntqu`
 
 ## Symptoms
 

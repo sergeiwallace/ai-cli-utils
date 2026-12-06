@@ -59,7 +59,7 @@ during the reported exit/relaunch transition.
 
 | Hypothesis | Check | Result |
 |---|---|---|
-| Clean-exit tmux teardown targets a sibling | Traced the supervisor variable scopes | Rejected for the reported incident: at the time of this investigation the baked `tmux_session` name and this transcript's live session coincided, so this specific teardown did not cause the reported symptom. **This was never general safety evidence that a baked name is a safe teardown target** — the AI-CLI-1wzz audit (docs/audits/ai-cli-1wzz-crosssession-mosh-kill-fix-audit.md) subsequently found and fixed two real name-based ownership races in exactly this teardown/bootstrap mechanism: N-4 (raw name-only `kill-session` on supervisor clean exit, fixed PR #134) and N-6 (supervisor ownership bootstrap resolved by mutable name instead of live pane context, fixed PR #135) |
+| Clean-exit tmux teardown targets a sibling | Traced the supervisor variable scopes | Rejected for the reported incident: at the time of this investigation the baked `tmux_session` name and this transcript's live session coincided, so this specific teardown did not cause the reported symptom. **This was never general safety evidence that a baked name is a safe teardown target** — the cross-session kill-fix audit (docs/audits/ai-cli-1wzz-crosssession-mosh-kill-fix-audit.md) subsequently found and fixed two real name-based ownership races in exactly this teardown/bootstrap mechanism: N-4 (raw name-only `kill-session` on supervisor clean exit, fixed PR #134) and N-6 (supervisor ownership bootstrap resolved by mutable name instead of live pane context, fixed PR #135) |
 | The heartbeat reaper kills a live sibling | Read its lease, process-state, generation, and atomic tmux-fingerprint gates | Rejected for this path: every failed revalidation makes the kill unreachable |
 | Session-start process hygiene kills live sibling transports | Score reproduction plus a real subprocess regression through `cmd_ps cron` | Confirmed: sibling exited with status `-15` |
 
@@ -71,7 +71,7 @@ that trusted a score, tmux name, or PID without immutable ownership proof. The r
 covers every identified path: implicit cleanup is non-destructive, tmux kills are generation-fenced,
 and PID-based explicit commands revalidate captured process identity immediately before signalling.
 
-The initial 9-finding remediation (PR #129) was not sufficient either: the subsequent AI-CLI-1wzz
+The initial 9-finding remediation (PR #129) was not sufficient either: the subsequent cross-session kill-fix
 audit initiative (docs/audits/ai-cli-1wzz-crosssession-mosh-kill-fix-audit.md) ran seven more
 verification rounds and found six further distinct mechanisms of the same class, each fixed and
 independently RED/GREEN-verified in turn:
@@ -116,7 +116,7 @@ because the real sibling exited with status `-15`. It was GREEN after the
 guard, RED for the same reason when only the production guard was temporarily
 reversed, and GREEN again after restoration.
 
-**Full independent verification (2026-09-11):** the AI-CLI-1wzz audit initiative ran eight
+**Full independent verification (2026-09-11):** the cross-session kill-fix audit initiative ran eight
 verification rounds (docs/audits/ai-cli-1wzz-crosssession-mosh-kill-fix-audit.md), each finding and
 each fix independently RED/GREEN-verified by the orchestrating session -- not merely trusted from a
 worker's or auditor's self-report. The final commit (`552a883`) was run through the full repository
@@ -141,4 +141,4 @@ opposite side of a network connection.
 | Date | Change | Notes |
 |---|---|---|
 | 2026-09-10 | Regression and causal fix | Implemented with high effort because the recurring symptom had several independent historical mechanisms. |
-| 2026-09-10/11 | N-1 through N-7, JA-2 | Six further mechanisms of the same class found and fixed across the AI-CLI-1wzz audit initiative's Rounds 2-7 (PRs #132, #133, #134, #135, #136); full-suite verified against a diffed pre-existing baseline with zero new failures; status raised to `fix-verified`. |
+| 2026-09-10/11 | N-1 through N-7, JA-2 | Six further mechanisms of the same class found and fixed across the cross-session kill-fix audit initiative's Rounds 2-7 (PRs #132, #133, #134, #135, #136); full-suite verified against a diffed pre-existing baseline with zero new failures; status raised to `fix-verified`. |

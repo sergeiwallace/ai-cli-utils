@@ -1,21 +1,18 @@
 ---
-title: "[AI-CLI-200] .worktrees/<name> means two things, and one of them deletes work"
+title: ".worktrees/<name> means two things, and one of them deletes work"
 category: bugs
 tags: [bug, git, worktree, session-adopt, data-loss]
 status: fix-deployed
 severity: P0
-task: AI-CLI-200
 ---
 
-# [AI-CLI-200] Worktree path-namespace collision
+# Worktree path-namespace collision
 
 **Status:** fix-deployed
 
 **Severity:** P0 (data loss)
 
 **Created:** 2026-08-08
-
-**Task:** `AI-CLI-200`
 
 ## Symptoms
 

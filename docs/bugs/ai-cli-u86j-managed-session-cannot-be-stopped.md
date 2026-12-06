@@ -1,21 +1,18 @@
 ---
-title: "[AI-CLI-u86j] A managed session cannot be stopped, so a migration cannot finish"
+title: "A managed session cannot be stopped, so a migration cannot finish"
 category: bugs
 tags: [bug, session, supervisor, migrate-session]
 status: fix-deployed
 severity: P1
-task: AI-CLI-u86j
 ---
 
-# [AI-CLI-u86j] A managed session cannot be stopped, so a migration cannot finish
+# A managed session cannot be stopped, so a migration cannot finish
 
 **Status:** fix-deployed
 
 **Severity:** P1
 
 **Created:** 2026-11-11
-
-**Task:** `AI-CLI-u86j`
 
 ## Founding Ask Coverage
 

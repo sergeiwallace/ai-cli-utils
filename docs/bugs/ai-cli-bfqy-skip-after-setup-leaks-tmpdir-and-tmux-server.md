@@ -3,13 +3,12 @@ title: "Capability probes ran after the setup they gate, and one fixture leaked 
 category: bug
 tags: [bug, tests, fixtures, resource-leak, skip, capability-probe]
 status: fixed
-source: "AI-CLI-bug-tests-skip-capability-probe-bfqy"
 template_version: "bug-1.0.0"
 ---
 
 <!-- doc:region name="summary" kind="replaceable" -->
 
-# [AI-CLI-bfqy] Capability probes ran after the setup they gate
+# Capability probes ran after the setup they gate
 
 **Status:** fixed
 
@@ -18,15 +17,13 @@ affected host
 
 **Created:** 2026-09-09
 
-**Task:** `AI-CLI-bug-tests-skip-capability-probe-bfqy`
-
 ## Summary
 
 Several tests and fixtures decide at run time whether the host can support them — is `zsh`
 installed, is this filesystem case-insensitive, can an isolated `tmux` server start — and
 they were making that decision *after* doing the expensive part.
 
-Found while auditing the suite's 18 skips (`AI-CLI-i2ih` follow-up). An AST sweep found
+Found while auditing the suite's 18 skips (a follow-up to the tmux shared-library fix). An AST sweep found
 **four** sites. Three were fixable; one is legitimate and is now allowlisted explicitly.
 
 The one that matters is a real leak. `real_tmux_socket` called `mkdtemp`, started a probe

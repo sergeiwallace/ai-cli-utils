@@ -8,15 +8,13 @@ template_version: "bug-1.0.0"
 
 <!-- companion:region name="summary" kind="replaceable" -->
 
-# [AI-CLI-vs8] Windows: ai c hard-exits when tmux is absent instead of falling back to bare mode
+# Windows: ai c hard-exits when tmux is absent instead of falling back to bare mode
 
 **Status:** resolved
 
 **Severity:** P1
 
 **Created:** 2026-07-13
-
-**Task:** AI-CLI-vs8
 
 **Fixed by:** see commit in this PR
 
@@ -79,7 +77,7 @@ exiting.
 
 | # | Date | What was tried | Outcome |
 |---|------|----------------|---------|
-| 1 | 2026-04-27 | Windows support pass (`AI-CLI-29`, v0.6.0) added platform-specific hint | Only changed the error message, not the exit behavior |
+| 1 | 2026-04-27 | Windows support pass (v0.6.0) added platform-specific hint | Only changed the error message, not the exit behavior |
 
 ## Fix
 
@@ -113,7 +111,7 @@ Regression test frozen in
 - [x] Test is GREEN after fix
 - [x] All 5 `TestDoSessionLaunchTmuxGuard` tests pass (including macOS/Linux behavior unchanged)
 - [x] `ruff check src/ tests/` clean
-- [x] `tests/test_main.py tests/test_config.py tests/test_sync.py`: 391 passed, 7 skipped, 6 pre-existing failures (AI-CLI-99, POSIX path encoding — unrelated)
+- [x] `tests/test_main.py tests/test_config.py tests/test_sync.py`: 391 passed, 7 skipped, 6 pre-existing failures (POSIX path encoding — unrelated)
 - [x] Manual verification: `ai c 2` on acn-windows no longer errors; session launches in bare mode
 
 ## Lessons Learned

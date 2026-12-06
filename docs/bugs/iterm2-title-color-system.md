@@ -14,7 +14,7 @@ related_docs:
 
 Note: the Gemini CLI was deprecated; `ai g` now launches the Antigravity CLI (agy).
 
-**Status:** UAT in progress — Bugs 8/9 and UX feedback added 2026-04-03. Bugs 1–7 fix shipped; awaiting full UAT (`[AI-CLI-18]`, `docs/test/uat-iterm2-title-color-redesign.md`)
+**Status:** UAT in progress — Bugs 8/9 and UX feedback added 2026-04-03. Bugs 1–7 fix shipped; awaiting full UAT (`docs/test/uat-iterm2-title-color-redesign.md`)
 
 **Severity:** P1
 
@@ -275,7 +275,7 @@ The shell environment's `ITERM_SESSION_ID` is set once when the iTerm2 pane is f
 
 Meanwhile, `_emit_iterm2_profile_setup` already had the correct fix — it reads from the tmux session env via `tmux show-environment` when inside tmux. But this logic was not shared with the other two call sites.
 
-### Fix Round 1 (2026-04-25, AI-CLI-59) — INCOMPLETE
+### Fix Round 1 (2026-04-25) — INCOMPLETE
 
 Extracted the GUID resolution logic into `_get_current_iterm_session_id()` in `iterm2.py`:
 - Outside tmux: returns `os.environ.get("ITERM_SESSION_ID")` (unchanged)
@@ -330,7 +330,7 @@ c-hm-1:     tmux env ITERM_SESSION_ID=w0t0p15:C37C7927... (stale, holds the GUID
 - `src/ai_cli/iterm2.py` — `_evict_iterm2_guid`: added `tmux list-clients -t session` check; skip eviction if clients present
 - `tests/test_iterm2.py` — updated `_make_fake_run` to support `sessions_with_clients` parameter; new test `test_when_stale_session_has_active_clients_then_not_evicted`
 
-**Shipped:** 2026-04-29 (AI-CLI-59)
+**Shipped:** 2026-04-29
 
 ### Fix Round 5 — tty-based resolution (FINAL, 2026-07-02)
 
@@ -376,7 +376,7 @@ sessions stay distinguishable at a glance. (Corrected 2026-07-03 — an interim
 session tty; renaming `c-session-3`'s pane by resolved tty (`/dev/ttys000`) set and
 read back `session-3` via the real `ai internal set-iterm2-name` path.
 
-**Shipped:** 2026-07-02 (AI-CLI-59, final)
+**Shipped:** 2026-07-02 (title-fix task, final)
 
 ---
 
@@ -399,7 +399,7 @@ This is a race condition inherent to non-atomic file writes on macOS FSEvents-mo
 
 A secondary issue appears in the logs: hundreds of `[DynamicProfiles] Couldn't load /Users/user/Library/Application Support/iTerm2/DynamicProfiles/core-cli-profiles.json — no such file or directory` entries. This is a stale reference in iTerm2's preferences from before the core-cli→core-cli rename. It is a separate iTerm2 configuration issue (not a code bug) — remove the stale entry by deleting the `core-cli-profiles.json` path from iTerm2 preferences or by creating a redirect file.
 
-### Fix (2026-04-29, AI-CLI-84)
+### Fix (2026-04-29, atomic profile write)
 
 Replaced the direct `write_text()` call in `generate_dynamic_profile()` with an atomic write:
 
@@ -418,12 +418,12 @@ os.replace(tmp_path, out_path)
 
 **File changed:** `src/ai_cli/icon_generator.py` — `generate_dynamic_profile()`
 
-**Shipped:** 2026-04-29 (AI-CLI-84)
+**Shipped:** 2026-04-29
 
 ### Reopened (2026-07-27) — the same symptom class persisted for 3 months
 
 **Symptom:** the user's iTerm2 Script Console log (7/12–7/27) still showed all three
-error strings recurring, dozens of times, well after AI-CLI-84 shipped:
+error strings recurring, dozens of times, well after the atomic-write fix shipped:
 
 ```
 Could not read Dynamic Profile from file .../tmpXXXXXXXX.json.tmp: The file
@@ -445,7 +445,7 @@ backup files (`hasSuffix:@"~"`). **There is no `.json` extension filter and no
 That method's `guids` set is shared across every file processed in one reload pass;
 a duplicate is reported the instant two files in the same pass share a `Guid`.
 
-AI-CLI-84's fix wrote the atomic-write temp file with
+The atomic-write fix wrote the temp file with
 `tempfile.NamedTemporaryFile(dir=out_path.parent, suffix=".json.tmp")` — i.e.
 **inside the exact directory iTerm2 enumerates**. It correctly eliminated
 partial-content reads of the *final* filename, but the temp file itself is a new,
@@ -471,7 +471,7 @@ and attempt to parse:
 This is one causal mechanism explaining all three symptom strings — confirmed by
 matching each `reportError:` call site in the actual shipped source against the
 observed log lines character-for-character, not inferred from behavior alone.
-AI-CLI-84's underlying assumption — that atomicity requires the temp file to share
+The atomic-write fix's underlying assumption — that atomicity requires the temp file to share
 the target's directory — is the reopening cause: POSIX rename atomicity requires
 only the same filesystem (`st_dev`), not the same parent directory.
 

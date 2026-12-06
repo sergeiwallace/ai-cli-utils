@@ -1,21 +1,18 @@
 ---
-title: "[AI-CLI-s8c6f] An exited probe could not be retired: retire-session looked only in .worktrees/"
+title: "An exited probe could not be retired: retire-session looked only in .worktrees/"
 category: bugs
 tags: [bug, session, probe, retire-session, worktree]
 status: fix-deployed
 severity: P2
-task: AI-CLI-s8c6f
 ---
 
-# [AI-CLI-s8c6f] An exited `ai c -t` probe could not be retired
+# An exited `ai c -t` probe could not be retired
 
 **Status:** fix-deployed
 
 **Severity:** P2
 
 **Created:** 2026-11-22
-
-**Task:** `AI-CLI-s8c6f`
 
 ## Symptoms
 

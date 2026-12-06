@@ -3,7 +3,6 @@ title: "ai p -R launches pi with no --provider, so it silently fails against an 
 category: bug
 tags: [bug, pi, session-launch, provider, config]
 status: fixed
-source: "AI-CLI-1rk1"
 template_version: "bug-1.0.0"
 ---
 
@@ -28,7 +27,7 @@ configured there. Every `pi` launch spent several seconds doing nothing (mostly 
 time, consistent with a stalled provider/auth probe) and then exited with zero output.
 
 Separately (see `docs/bugs/ai-cli-1rk1-restart-loop-no-circuit-breaker.md` if/when filed — tracked
-as `AI-CLI-1rk1`'s second half), the session-launch supervisor's only restart-loop circuit breaker
+as this bug's second half), the session-launch supervisor's only restart-loop circuit breaker
 fires on an exit under 3 seconds; since each failed `pi` attempt took roughly 5.5 seconds, the
 breaker never tripped, and the supervisor kept relaunching `pi` forever. From the user's terminal
 this looked like a hang: the pane repeatedly reprinted `direnv`'s full environment-export banner
@@ -135,8 +134,8 @@ Users with a working provider other than `openai-codex` can override it via
 - Full suite: 2863 passed, 16 skipped, 16 warnings. 25 failures in
   `tests/test_stale_session_reaper.py` (real-tmux supervisor timing tests) and 1 in
   `tests/test_native_deps.py` confirmed pre-existing — reproduce identically with this fix's
-  changes stashed out. Filed `AI-CLI-test-given-binary-broken-missing-8k0z` for the native_deps
-  one; the stale-session-reaper flakiness matches already-tracked `AI-CLI-t3fs`/`AI-CLI-vaq9`.
+  changes stashed out. Filed a separate bug for the native_deps
+  one; the stale-session-reaper flakiness matches two already-tracked flaky-test bugs.
 - `ruff check` / `ruff format --check`: clean.
 
 <!-- /doc:region name="verification" -->
@@ -190,7 +189,7 @@ byte-identical approved-root trust boundary.
 
 - A silently-unready default provider plus an unbounded restart loop compounds into a UX that
   looks exactly like a hang. The provider fix here addresses why `pi` fails; a separate,
-  independent fix (tracked under the same `AI-CLI-1rk1` issue) hardens the restart loop itself so
+  independent fix (tracked under this same issue) hardens the restart loop itself so
   *any* persistently-failing agent — regardless of cause — gets a clear diagnostic instead of an
   infinite silent loop.
 - `pi auth check --provider <name>` is the fast, authoritative way to check readiness — it caught

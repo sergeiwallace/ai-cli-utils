@@ -1,18 +1,16 @@
 ---
-title: "AI-CLI-xg2o: Windows worktree symlink privilege error"
+title: "Windows worktree symlink privilege error"
 category: bug
-tags: [bug, windows, worktree, symlink, AI-CLI-xg2o]
+tags: [bug, windows, worktree, symlink]
 status: resolved
 template_version: "bug-1.0.0"
 ---
 
 <!-- doc:region name="summary" kind="replaceable" -->
 
-# [AI-CLI-xg2o] Windows worktree creation fails with WinError 1314 symlink privilege error
+# Windows worktree creation fails with WinError 1314 symlink privilege error
 
 ## Founding Ask Coverage
-
-**Issue ID:** AI-CLI-xg2o
 
 **Status:** resolved
 
@@ -21,8 +19,6 @@ template_version: "bug-1.0.0"
 **Created:** 2026-09-04
 
 **Fixed:** 2026-09-10
-
-**Task:** Beads issue AI-CLI-xg2o
 
 **Fixed by:** (commit to be created)
 
@@ -242,7 +238,7 @@ OSError: [WinError 1314] A required privilege is not held by the client
 
 ### Beads Issue Context
 
-From AI-CLI-xg2o:
+From the Beads issue:
 
 > Root cause is the machine fact behind the parallel install.sh failures: Windows Git Bash without
 > SeCreateSymbolicLinkPrivilege (no Developer Mode, no admin) cannot create symlinks at all.

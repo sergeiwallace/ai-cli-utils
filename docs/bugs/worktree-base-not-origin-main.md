@@ -129,7 +129,7 @@ left to coincidence.
    warning** — a surprising rewrite of nine commits in place of a message. Fix order matters.
 3. **The tests asserted the tracking half only.** Every existing `create_worktree` test
    either mocks `subprocess.run` wholesale (so no real branch is ever created) or asserts the
-   upstream. `AI-CLI-128`'s guard tests, added specifically to harden this function, check
+   upstream. The upstream hard-fail fix's guard tests, added specifically to harden this function, check
    that `--set-upstream-to=origin/main` succeeds — which it does. A test that checks only
    the upstream passes on the buggy code and proves nothing about the base.
 
@@ -166,7 +166,7 @@ the host's git configuration was changed by this fix — see Fix.
 |---|------|----------------|---------|
 | 1 | 2026-07-28 (`fa2e21b`) | Replaced the sync warning's hard-coded "(autostash pop conflict?)" guess with git's own error line | Correct and kept — it is what made the authentication failure visible at all. Did not look at the worktree's base. |
 | 2 | 2026-07-28 (`5a54a9e`) | `_pull_refspec()` — pull `origin <branch>` explicitly when a branch has no upstream | Correct and kept. Unrelated to this defect: these branches *do* have an upstream; it is the base that is wrong. |
-| 3 | 2026-07-28 (`a653fbd`, AI-CLI-128) | Made `create_worktree` hard-fail when `--set-upstream-to=origin/main` cannot be set | Correct and kept, but it hardened the tracking half only, leaving base and upstream free to disagree. |
+| 3 | 2026-07-28 (`a653fbd`) | Made `create_worktree` hard-fail when `--set-upstream-to=origin/main` cannot be set | Correct and kept, but it hardened the tracking half only, leaving base and upstream free to disagree. |
 | 4 | — | Considered: silence or rate-limit the sync warning | Rejected. The warning was reporting a genuine condition; suppressing it would have hidden both the credential fault and this defect. Attempt 1 exists precisely because a *guessed* cause displaced git's real message. |
 
 ## Fix
@@ -175,7 +175,7 @@ the host's git configuration was changed by this fix — see Fix.
 
 - New `_resolve_worktree_base(repo_root)` resolves `refs/remotes/origin/main` and returns it
   as the start-point. It **raises `RuntimeError` when that ref cannot be resolved** — no
-  fallback to HEAD, since the silent fallback is the defect. This mirrors AI-CLI-128's
+  fallback to HEAD, since the silent fallback is the defect. This mirrors the earlier
   upstream hard-fail: a worktree branch that is not anchored to `main` fails later and more
   confusingly, at push or PR time. A repo with no `origin/main` would be rejected by the
   upstream guard moments later anyway, so the new failure is earlier, not additional.
@@ -190,7 +190,7 @@ the host's git configuration was changed by this fix — see Fix.
   base resolution depend on the network would turn an unreachable remote into a refused
   launch rather than a slightly-behind worktree.
 
-`--set-upstream-to=origin/main` and its AI-CLI-128 hard-fail are unchanged.
+`--set-upstream-to=origin/main` and its hard-fail are unchanged.
 
 **Deliberately not changed:**
 
@@ -226,7 +226,7 @@ the host's git configuration was changed by this fix — see Fix.
       directory is recreated (guards against "force every add to origin/main")
 - [x] A test proves an unresolvable `origin/main` raises and leaves no worktree directory
       behind (guards against reintroducing a HEAD fallback)
-- [x] Upstream tracking still `origin/main` (AI-CLI-128 unregressed)
+- [x] Upstream tracking still `origin/main` (upstream hard-fail unregressed)
 - [x] `ruff check` + `ruff format --check` clean
 - [x] Full suite: **1965 passed, 7 skipped, 0 failed** (baseline before the change: 1961
       passed, 7 skipped — the 4 new tests account for the difference)

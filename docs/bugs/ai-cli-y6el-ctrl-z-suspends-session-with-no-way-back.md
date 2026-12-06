@@ -11,8 +11,6 @@ template_version: "bug-1.0.0"
 **Status:** fixed. Reproduced against a throwaway session on a Linux host, root-caused, regression
 suite frozen red before the fix.
 
-**Task:** AI-CLI-y6el
-
 **Created:** 2026-10-10
 
 ## Table of Contents
@@ -23,7 +21,7 @@ suite frozen red before the fix.
 - [Rejected Hypotheses](#rejected-hypotheses)
 - [Fix](#fix)
 - [Verification](#verification)
-- [Relationship to AI-CLI-2139](#relationship-to-ai-cli-2139)
+- [Relationship to the stopped-process exit fix](#relationship-to-the-stopped-process-exit-fix)
 - [Round 2: liveness races under load](#round-2-liveness-races-under-load)
 - [Fix Log](#fix-log)
 
@@ -142,7 +140,7 @@ no-op: the session flashes its suspend notice and comes back within about a seco
   picker and `ai attach` continue any pane foreground group of the session that is stopped,
   before attaching. This covers a session that is found already stopped: one started from an
   older template, or one whose watchdog died.
-- **Reconciled with AI-CLI-2139** (`main._settle_stopped_cc_session`). See below.
+- **Reconciled with the stopped-process exit fix** (`main._settle_stopped_cc_session`). See below.
 
 Cost: one Python process per session, waking once a second to read `/proc/<pgid>/stat` and make
 one `tcgetpgrp` call. On a host without `/proc` (macOS) the state read is one `ps` per second.
@@ -170,9 +168,9 @@ the throwaway tmux server left no watchdog behind.
 
 <!-- doc:region name="relationship_2139" kind="replaceable" -->
 
-## Relationship to AI-CLI-2139
+## Relationship to the stopped-process exit fix
 
-AI-CLI-2139 made the launcher treat a state-`T` session process as abandoned and end it
+The stopped-process exit fix (`docs/bugs/ai-cli-2139-session-exit-leaves-stopped-process.md`) made the launcher treat a state-`T` session process as abandoned and end it
 (SIGTERM, SIGCONT, bounded wait, SIGKILL). State `T` covers two different situations, and the
 terminal tells them apart:
 

@@ -22,8 +22,6 @@ was left pointing at a working directory that no longer existed.
 
 **Created:** 2026-09-15
 
-**Task:** `AI-CLI-9qdr`
-
 ## Symptoms
 
 Exiting a Claude Code session launched by `ai c` deleted that session's git worktree. The

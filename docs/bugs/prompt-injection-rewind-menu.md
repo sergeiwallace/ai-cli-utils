@@ -4,7 +4,6 @@ category: bugs
 tags: [bug, injection, tmux, signal-watch, watcher, cc-session]
 status: investigating
 severity: P0
-task: AI-CLI-35
 ---
 
 # [BUG-002] Automatic tmux injection triggers CC rewind conversation TUI
@@ -16,8 +15,6 @@ Note: the Gemini CLI was deprecated; `ai g` now launches the Antigravity CLI (ag
 **Severity:** P0
 
 **Created:** 2026-04-05
-
-**Task:** `[AI-CLI-35]`
 
 ## Table of Contents
 

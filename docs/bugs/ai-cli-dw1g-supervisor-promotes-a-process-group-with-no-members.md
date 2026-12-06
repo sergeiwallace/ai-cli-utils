@@ -10,8 +10,6 @@ template_version: "bug-1.0.0"
 
 **Status:** fixed -- reproduced on a live wedged pane, root-caused from `/proc`, regression suite frozen red before the fix, hard gate green
 
-**Task:** AI-CLI-dw1g
-
 **Created:** 2026-09-24
 
 ## Table of Contents
@@ -96,7 +94,7 @@ members, and every symptom follows:
    is delivered to the terminal's foreground group. There was no process in it to receive the signal,
    and the supervisor's own INT trap only increments a counter.
 
-The same root cause also silently defeated the earlier fix for `AI-CLI-jpnd`. That fix continues the
+The same root cause also silently defeated the earlier fix for a stopped child that never died. That fix continues the
 stopped child before waiting on it, via `kill -CONT -"$_child_pid"` -- which names the same empty
 group, so the wait still blocked forever on a child that could never die.
 
@@ -171,7 +169,7 @@ Where a value identifies something a later step must act on, have the step that 
 the operator's ability to interrupt. Restoring the foreground group before erroring out costs one
 line and is the difference between a pane that reports a failure and a pane that cannot be closed.
 
-**A fix that names the wrong group fails silently and looks like a different bug.** `AI-CLI-jpnd`'s
+**A fix that names the wrong group fails silently and looks like a different bug.** The earlier fix's
 SIGCONT was correct in intent and inert in practice for a year of edge cases, because it named
 `-$_child_pid`.
 
