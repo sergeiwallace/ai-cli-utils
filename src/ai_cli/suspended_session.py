@@ -1,4 +1,4 @@
-"""Resume a session that Ctrl+Z left stopped in its own terminal (AI-CLI-y6el).
+"""Resume a session that Ctrl+Z left stopped in its own terminal.
 
 Depends on: nothing (self-contained).
 
@@ -9,9 +9,9 @@ carries an in-pane watchdog for that (``session_script.SUSPEND_WATCHDOG_SNIPPET`
 this module is the launcher's half, for a session that is found already stopped.
 
 "Stopped AND still its terminal's foreground group" is what separates a session
-suspended in place from AI-CLI-2139's abandoned process. The suspended one is still
+suspended in place from an abandoned process. The suspended one is still
 what its pane shows, so it is resumed. A stopped process that does not own its
-terminal's foreground has nothing attached to it, and 2139 reclaims that one.
+terminal's foreground has nothing attached to it, and the abandoned-session reclaim takes that one.
 """
 
 from __future__ import annotations
