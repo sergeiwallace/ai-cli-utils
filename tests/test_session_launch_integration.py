@@ -1725,7 +1725,9 @@ def test_given_a_launch_reason_in_the_environment_when_ai_c_runs_then_only_one_s
     from ai_cli import main
 
     monkeypatch.setenv("AI_CLI_LAUNCH_REASON", "host_reboot")
-    if inherited is not None:
+    if inherited is None:
+        monkeypatch.delenv(main._INHERITED_LAUNCH_REASON_VAR, raising=False)
+    else:
         monkeypatch.setenv(main._INHERITED_LAUNCH_REASON_VAR, inherited)
 
     _run_ai_c()
