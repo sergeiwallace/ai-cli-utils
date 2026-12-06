@@ -1155,10 +1155,11 @@ the `[project] environment_repo` checkout, parsed as data and never run:
 ```
 
 With that registry, a host id of `my-host-old` from any tier resolves to
-`my-host`. A host id the registry does not name at all, from any tier, makes the
-host id `unknown`, reported once per command with the value, the registry it was
-checked against and the fix; nothing is recorded for it. A recorded former id is
-also reported once with the fix. Without a registry the host id is used as found.
+`my-host`. An unlisted id in `[machine] host_id` remains the machine's identity.
+An unlisted id from the environment or marker resolves to `unknown`. In both
+cases, the command reports the registry and how to fix the mismatch once.
+A recorded former id also produces a warning. Without a registry the host id
+is used as found.
 
 A machine whose registry entry says `"quota_record": false` is not recorded by
 the statusline's `ai quota record` call; any other machine is.
@@ -1232,7 +1233,7 @@ unrelated project-registry discovery prompts.
 
 ```bash
 ai sessions                       # Running sessions allowed by the machine profile
-ai sessions list -a/--all         # Add exited, stale and unknown sessions
+ai sessions list -a/--all         # Include inactive and canonical registry sessions in scope
 ai sessions list -S/--scope fleet # All publishing hosts when the machine profile permits it
 ai sessions list -g/--group-by status -s/--sort-by changed,name
 ai sessions list -j/--json        # This host's records with earlier_boot_gone, unchanged by the options above
@@ -1241,6 +1242,11 @@ ai sessions list -j/--json        # This host's records with earlier_boot_gone, 
 The table groups rows by host (this host first) and puts running sessions at the top of each
 group. Other hosts' rows come from timestamped copies of their session records that each host
 writes to Git with `ai sessions publish` (see [Session boot relaunch](#session-boot-relaunch)).
+The footer shows each peer snapshot's age and marks it stale after seven days.
+`--all` also lists registered sessions without runtime records. Local entries show
+`stopped` and peer entries show `remote`, including hosts without a published
+snapshot. Use `ai sessions list --all --scope fleet` to include every host when the
+machine profile permits fleet scope.
 Personal profiles include their configured machine host group by default. Work, client, and
 unclassified profiles show local records only. For group listing in both directions, configure
 the same `[machine] session_group_members` on each host. See the

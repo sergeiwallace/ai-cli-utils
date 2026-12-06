@@ -1627,13 +1627,13 @@ Arguments:
 ai sessions list [OPTIONS]
 ```
 
-List sessions as a table grouped by host, active sessions first. Personal profiles include their machine host group by default. Work, client and unclassified profiles show this host only. -a/--all adds exited, stale and unknown rows. -S/--scope requests host, group or fleet within the machine profile's limit. -g/--group-by and -s/--sort-by override the [sessions_list] defaults in config.toml. A running record from an earlier boot of this host that tmux and the process table prove gone shows as stale with cause host_reboot. -j/--json prints this host's records, each with earlier_boot_gone
+List sessions as a table grouped by host, active sessions first. Personal profiles include their machine host group by default. Work, client and unclassified profiles show this host only. -a/--all adds inactive and canonical registry sessions in scope. Peer snapshots older than seven days are marked stale. -S/--scope requests host, group or fleet within the machine profile's limit. -g/--group-by and -s/--sort-by override the [sessions_list] defaults in config.toml. A running record from an earlier boot of this host that tmux and the process table prove gone shows as stale with cause host_reboot. -j/--json prints this host's records, each with earlier_boot_gone
 
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-j` | `--json` |  | Print this host's registry records as JSON |
-| `-a` | `--all` |  | Include exited, stale and unknown sessions |
-| `-S` | `--scope` | `[host\|group\|fleet]` | Request this host, its machine host group, or all publishing hosts within the profile's limit |
+| `-a` | `--all` |  | Include inactive and canonical registry sessions |
+| `-S` | `--scope` | `[host\|group\|fleet]` | Request this host, its machine host group, or the fleet within the profile's limit |
 | `-g` | `--group-by` | `[host\|status\|relaunch\|none]` | Column to group rows by |
 | `-s` | `--sort-by` | `KEYS` | Comma-separated sort keys, first key first: status, name, changed, host, relaunch |
 | `-h` | `--help` |  | Show this message and exit. |
