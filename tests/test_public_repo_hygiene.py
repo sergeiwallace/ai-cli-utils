@@ -9,6 +9,7 @@ evidence may opt out with a documented per-line marker.
 
 from __future__ import annotations
 
+import ast
 import re
 import subprocess
 import sys
@@ -28,7 +29,7 @@ _SCANNED_PATHS = (
     "src",
     "tests",
     "docs",
-    # ``scripts`` was omitted until AI-CLI-2jwm, and the omission was invisible
+    # ``scripts`` was omitted at first, and the omission was invisible
     # rather than documented: ``_EXPECTED_TOP_LEVEL_DIRS`` below lists "scripts",
     # so a grep for the name in this file finds a hit and suggests it is covered.
     # It is a different guard. Every file here is tracked and published, so a
@@ -274,7 +275,7 @@ def test_given_the_shipped_package_and_its_tests_when_scanned_then_no_private_na
 # the repository's two-letter-plus session prefix (``<prefix>-1``, ``c-r-<prefix>-box-1``,
 # ``branch.<b>.<prefix>-session-home``). They sat in ``src/`` as load-bearing values -- the
 # project a chief launches into, its registry key, git-config marker keys -- so forbidding
-# them needed those values moved into configuration first, not a scrub (AI-CLI-nout).
+# them needed those values moved into configuration first, not a scrub.
 # Everything the name guard scans except ``docs``. Measured 2026-10-21 with `grep -rniE`:
 # ``docs`` holds about 150 lines naming the repository and about 200 carrying the prefix,
 # across design records, audits and the archived roadmap, where a name is often the only
@@ -607,9 +608,9 @@ class TestTheEnvironmentNameGuardCanActuallyFail:
 # open names work they cannot see, so these belong to the same rule as the names above --
 # but they are scanned over a NARROWER set of paths, on purpose.
 #
-# `AI-CLI-` is deliberately absent from the pattern: it is this repository's own prefix, its
-# issues ship in `.beads/issues.jsonl`, and the ids already appear in merged commit messages.
-# Forbidding them would delete references a reader can actually follow.
+# This repository's own tracker prefix is absent from the pattern on purpose: too many of its
+# private ids remain for a hard rule, so the count ratchet further down holds them instead.
+# For the other prefixes, the hard rule below scans
 # `src`, `scripts`, `tests` and `.github` (0 ids there by `grep -r`, 2026-12-02). Leaving out `docs` is a measured scope
 # decision rather than an oversight -- the mistake the `scripts` gap above taught.
 #
@@ -701,9 +702,136 @@ class TestTheTrackerIdGuardCanActuallyFail:
             assert _PRIVATE_TRACKER_ID.search(f"# fixed in {identifier}"), identifier
 
     def test_given_this_repositorys_own_id_when_matched_then_it_is_not_flagged(self):
-        """The whole point of the exclusion: these references are followable."""
-        assert not _PRIVATE_TRACKER_ID.search("# Robust primary path (AI-CLI-94).")
-        assert not _PRIVATE_TRACKER_ID.search("# see AI-CLI-2jwm for the scripts gap")
+        """This repository's own ids belong to the count ratchet below, not to this hard rule."""
+        assert not _PRIVATE_TRACKER_ID.search(f"# Robust primary path ({_REPO_TRACKER_PREFIX}-94).")
+        assert not _PRIVATE_TRACKER_ID.search(f"# see {_REPO_TRACKER_PREFIX}-2jwm for the scripts gap")
+
+
+_REPO_TRACKER_PREFIX = "-".join(("AI", "CLI"))
+_REPO_TRACKER_ID = re.compile(rf"{re.escape(_REPO_TRACKER_PREFIX)}-[0-9a-z]+")
+_REPO_TRACKER_ID_BASELINE = {"src": 140, "tests": 328, "docs": 1493}
+
+
+def count_repo_tracker_ids(root: Path, directories: tuple[str, ...]) -> dict[str, dict[str, int]]:
+    """Map each directory to ``{posix path: id count}`` for every tracked file holding an id."""
+    counts: dict[str, dict[str, int]] = {directory: {} for directory in directories}
+    for directory in directories:
+        for path, relative_path, text in _scanned_text_files(root, (directory,)):
+            del path
+            found = len(_REPO_TRACKER_ID.findall(text))
+            if found:
+                counts[directory][relative_path.as_posix()] = found
+    return counts
+
+
+def repo_tracker_id_ratchet_failures(root: Path, baseline: dict[str, int]) -> list[str]:
+    """One message per directory whose count of this repository's own tracker ids differs from ``baseline``.
+
+    The ids are private, and too many remain in ``src``, ``tests`` and ``docs`` to forbid
+    outright, so the guard pins how many each directory holds and fails when any directory
+    holds more. Removing ids means lowering that directory's number in the same change; the
+    check fails until it is lowered, so the baseline tracks the tree exactly and only moves down.
+
+    The baseline is keyed by directory and records numbers only. A per-file baseline would
+    have to name every file that holds an id, and some of those file names are themselves
+    ids, so the baseline would republish them.
+
+    The prefix is assembled at runtime so this file never matches its own pattern. The
+    pattern has no ``\\b``, so ``git grep -E`` measures the same thing this check does.
+    """
+    failures: list[str] = []
+    for directory, files in count_repo_tracker_ids(root, tuple(baseline)).items():
+        total, allowed = sum(files.values()), baseline[directory]
+        if total > allowed:
+            listing = "\n".join(f"  {path}: {count}" for path, count in sorted(files.items()))
+            failures.append(
+                f"{directory}: {total} tracker ids, above the baseline of {allowed}. A change added one."
+                f" Describe the behaviour in plain words instead of citing an id, and do not raise"
+                f" the baseline. Files holding ids in {directory}:\n{listing}"
+            )
+        elif total < allowed:
+            failures.append(
+                f"{directory}: {total} tracker ids, below the baseline of {allowed}. Lower"
+                f" _REPO_TRACKER_ID_BASELINE[{directory!r}] to {total} in {Path(__file__).name}."
+            )
+    return failures
+
+
+def _baseline_on_origin_main(root: Path) -> dict[str, int] | None:
+    """The ratchet baseline as committed on ``origin/main``, or None where it cannot be read."""
+    relative = Path(__file__).resolve().relative_to(root).as_posix()
+    source = _git_stdout(root, "show", f"origin/main:{relative}")
+    if source is None:
+        return None
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "_REPO_TRACKER_ID_BASELINE" for target in node.targets
+        ):
+            return ast.literal_eval(node.value)
+    return None
+
+
+def test_given_the_repository_when_tracker_ids_are_counted_then_each_directory_matches_its_baseline():
+    failures = repo_tracker_id_ratchet_failures(_repo_root(), _REPO_TRACKER_ID_BASELINE)
+
+    assert not failures, "\n\n".join(failures)
+
+
+def test_given_the_baseline_on_origin_main_when_compared_then_no_directory_was_raised():
+    """Local signal only: CI checks out one commit without ``origin/main``, as noted above."""
+    previous = _baseline_on_origin_main(_repo_root())
+    if previous is None:
+        pytest.skip("origin/main or its ratchet baseline is not available in this checkout")
+
+    raised = {
+        directory: (previous[directory], allowed)
+        for directory, allowed in _REPO_TRACKER_ID_BASELINE.items()
+        if directory in previous and allowed > previous[directory]
+    }
+
+    assert not raised, (
+        f"the tracker-id baseline was raised (origin/main, this branch): {raised}. Remove the new id instead."
+    )
+
+
+@pytest.fixture
+def tracker_id_tree(tmp_path):
+    """A tree with two ids in ``src``, one in ``tests`` and none in ``docs``."""
+    for directory in ("src", "tests", "docs"):
+        (tmp_path / directory).mkdir()
+    (tmp_path / "src" / "first.py").write_text(f"# see {_REPO_TRACKER_PREFIX}-ab12\n", encoding="utf-8")
+    (tmp_path / "src" / "second.py").write_text(f"# see {_REPO_TRACKER_PREFIX}-cd34\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_example.py").write_text(f"# see {_REPO_TRACKER_PREFIX}-ef56\n", encoding="utf-8")
+    (tmp_path / "docs" / "notes.md").write_text("No ids here.\n", encoding="utf-8")
+    return tmp_path
+
+
+def test_given_a_tree_at_its_baseline_when_ratcheted_then_it_passes(tracker_id_tree):
+    assert repo_tracker_id_ratchet_failures(tracker_id_tree, {"src": 2, "tests": 1, "docs": 0}) == []
+
+
+def test_given_a_tree_with_one_id_above_its_baseline_when_ratcheted_then_it_fails_naming_the_files(tracker_id_tree):
+    failures = repo_tracker_id_ratchet_failures(tracker_id_tree, {"src": 1, "tests": 1, "docs": 0})
+
+    assert len(failures) == 1
+    assert failures[0].startswith("src: 2 tracker ids, above the baseline of 1.")
+    assert "src/first.py: 1" in failures[0]
+    assert "src/second.py: 1" in failures[0]
+
+
+def test_given_a_tree_below_its_baseline_when_ratcheted_then_it_asks_for_the_baseline_to_be_lowered(
+    tracker_id_tree,
+):
+    failures = repo_tracker_id_ratchet_failures(tracker_id_tree, {"src": 2, "tests": 3, "docs": 0})
+
+    assert failures == [
+        "tests: 1 tracker ids, below the baseline of 3. Lower"
+        f" _REPO_TRACKER_ID_BASELINE['tests'] to 1 in {Path(__file__).name}."
+    ]
+
+
+def test_given_this_guard_file_when_scanned_then_it_holds_no_tracker_id_of_its_own():
+    assert not _REPO_TRACKER_ID.search(Path(__file__).read_text(encoding="utf-8"))
 
     def test_given_an_ordinary_word_when_matched_then_it_is_not_flagged(self):
         """Guards against the pattern being loose enough to fire on prose."""
