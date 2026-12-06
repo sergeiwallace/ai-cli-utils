@@ -8,7 +8,7 @@ a background command's exec wrapper, ``exit`` and trap-local state not surviving
 subshell, ``wait`` interruption semantics — because the two shells genuinely differ
 where this project needs them to agree.
 
-The consequence that motivated this module (AI-CLI-s2q2): on a host without zsh,
+The consequence that motivated this module: on a host without zsh,
 the 16 real-shell signal regressions in ``test_stale_session_reaper.py`` skip,
 which means the shell production prefers is the one nothing verifies. Provisioning
 zsh turns that coverage back on, and gives a session the interpreter it was
@@ -18,8 +18,8 @@ Two rules shape everything here, both learned the hard way:
 
 1. **Install where the host cannot take it away.** A conda base prefix is a fine
    place to put a tool until that prefix sits on an ephemeral filesystem, at which
-   point every restart silently removes it — the same failure that broke tmux in
-   AI-CLI-i2ih. So provisioning targets ``native_deps.native_prefix()``, under the
+   point every restart silently removes it — the same failure that once
+   broke tmux. So provisioning targets ``native_deps.native_prefix()``, under the
    user's own data directory, and never the manager's default prefix.
 2. **A launch adopts, it does not install.** Picking up an already-provisioned zsh
    is a stat plus a PATH edit. Running a package manager is minutes, and doing that
@@ -83,7 +83,7 @@ def zsh_runs(timeout: int = 10) -> bool:
     """True when ``zsh --version`` actually executes.
 
     Execution, not resolution. A provisioned shell can resolve and then die on a
-    missing shared library exactly as tmux did (AI-CLI-d89q), and a session whose
+    missing shared library exactly as tmux did, and a session whose
     pane interpreter fails to exec is torn down by tmux with nothing but a bare
     ``[exited]`` to act on — so "is it there" is not the question worth asking.
     """

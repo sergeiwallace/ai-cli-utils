@@ -128,7 +128,7 @@ class NATSClient:
         ``SIGCHLD=SIG_IGN`` because these watcher processes (signal/sync/memory
         watch) also run ``subprocess.run`` for git, which would then fail with
         ECHILD. Without this reap, every long-running watcher accumulates one
-        ``<defunct>`` ssh for its whole lifetime (AI-CLI-86). ``poll()`` reaps if
+        ``<defunct>`` ssh for its whole lifetime. ``poll()`` reaps if
         the parent already exited; otherwise wait briefly off the event loop so
         asyncio is never blocked.
         """

@@ -1,4 +1,4 @@
-"""Validation of a user's ``[output]`` table (AI-CLI-mu4d).
+"""Validation of a user's ``[output]`` table.
 
 Imported only when ``config.toml`` has an ``[output]`` table, so a record rendered
 with the shipped defaults never pays for pydantic. Checks on one key are pydantic
