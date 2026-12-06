@@ -1940,6 +1940,36 @@ Tests (`tests/test_ci_minutes.py`, on recorded API JSON):
 
 - `test_given_recorded_runs_and_jobs_when_summarised_then_minutes_per_os_and_event_match`
 - `test_given_a_rerun_attempt_when_summarised_then_every_attempts_minutes_count`
+- `test_given_a_live_repository_when_summarised_then_the_window_reaches_github_in_a_form_it_matches`
+
+#### After selection (AC-9.2)
+
+Measured with `python3 scripts/ci_minutes.py -R <owner>/<repo> -s 2026-12-06T00:00:00Z -u
+2026-12-06T12:00:00Z`, 12 hours with selection live on every pull request since 2026-11-30.
+Pull request runs include the merge queue's draft pull requests.
+
+| Measure | Linux | macOS | Windows | Total |
+|---|---|---|---|---|
+| Job-minutes, pull request runs (189) | 1,234.5 | 1,706.8 | 7,287.5 | 10,228.8 |
+| Job-minutes, push-to-main runs (66) | 898.9 | 1,271.5 | 5,575.1 | 7,745.4 |
+| Median per pull request commit (51 complete, successful first attempts) | 14.5 | 22.0 | 86.2 | 107.1 |
+| Median per main commit (15 complete, successful first attempts) | 42.6 | 60.0 | 253.3 | 351.3 |
+
+The median pull request commit costs 107.1 job-minutes against the baseline's 319.2, a third.
+A push to `main` still runs the full matrix, as D-6 decided, at 351.3 against 320.0.
+
+Sampled pull request commit triples (`CI`, `CI (macOS)`, `CI (Windows)` run ids), with the
+`select-plan` artifact's counts:
+
+| Commit | Run ids | Changed paths | Selected files | Longest Windows shard |
+|---|---|---|---|---|
+| `1ea0e454` | 47641571873, 47641571780, 47641571835 | 3 | 36 | 4 min of 2 |
+| `12ec6e19` (merge queue) | 47638452872, 47638452836, 47638453109 | 6 | 81 | 22.8 min of 5 |
+| `2d15c81b` | 47637102281, 47637102145, 47637102202 | 12 | 220 | 24.2 min of 12 |
+
+Shards past half their cap: Windows shards reach 24.2 min against a 40 min timeout, and a
+macOS shard 31.0 min against 45. The retune of `seconds_per_shard` and `max_shards` needs the
+per-shard times over the whole window, so it is tracked as its own follow-up.
 
 ## Verification
 
