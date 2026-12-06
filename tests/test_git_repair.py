@@ -27,6 +27,30 @@ from ai_cli.git_repair import (
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
+
+@pytest.fixture(autouse=True)
+def _no_inherited_askpass(monkeypatch):
+    """An askpass helper the caller's editor exported (VS Code's, say) would answer git's prompt.
+
+    These tests assert git's own no-prompt behaviour, so they run without one.
+    """
+    for name in ("GIT_ASKPASS", "SSH_ASKPASS"):
+        monkeypatch.delenv(name, raising=False)
+    for name in [n for n in os.environ if n.startswith("VSCODE_GIT_")]:
+        monkeypatch.delenv(name, raising=False)
+
+
+def _symlinks_available(tmp_path) -> bool:
+    """Whether this account may make symlinks (Windows may refuse without Developer Mode)."""
+    probe = tmp_path / "probe-link"
+    try:
+        probe.symlink_to(tmp_path, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        return False
+    probe.unlink()
+    return True
+
+
 # --- _git_env ---
 
 
@@ -833,6 +857,8 @@ def test_detect_missing_tracked_symlinks_when_symlink_missing_from_disk_then_rep
     lists is absent from disk (verified `os.path.lexists` failure), with no git
     error anywhere — the same shape a Claude Code `isolation: worktree` checkout
     produced for 21 real symlinks in one sub-agent worktree."""
+    if not _symlinks_available(tmp_path):
+        pytest.skip("this account cannot create symlinks")
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
@@ -963,6 +989,8 @@ def test_detect_phantom_deleted_files_when_file_modified_not_deleted_then_ignore
 def test_detect_phantom_deleted_files_when_missing_entry_is_symlink_then_ignored(tmp_path):
     """Shape A stays with its own detector: a missing tracked symlink has a different
     cause and a different fix, so reporting it here would double-warn."""
+    if not _symlinks_available(tmp_path):
+        pytest.skip("this account cannot create symlinks")
     repo = _init_repo(tmp_path)
     link = repo / "docs" / "link.md"
     link.symlink_to("plan.md")

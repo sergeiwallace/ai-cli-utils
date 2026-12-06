@@ -8,6 +8,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 
 from . import tmux_binary
 from .config import RELAUNCH_DEFAULTS, read_relaunch_config
@@ -40,19 +41,7 @@ def _run_login_probe(command: list[str], env: dict, timeout: float) -> tuple[int
     the session's process group as soon as the caller exits; on timeout the caller kills it.
     """
     if sys.platform == "win32":
-        # No process groups or POSIX signals; a login shell here is a plain bounded child.
-        completed = subprocess.run(
-            command,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            errors="replace",
-            timeout=timeout,
-            check=False,
-        )
-        return completed.returncode, completed.stdout
+        return _run_login_probe_windows(command, env, timeout)
     caller_gone, caller_alive = os.pipe()
     alive_open = True
     try:
@@ -91,6 +80,39 @@ def _run_login_probe(command: list[str], env: dict, timeout: float) -> tuple[int
     finally:
         if alive_open:
             os.close(caller_alive)
+
+
+def _run_login_probe_windows(command: list[str], env: dict, timeout: float) -> tuple[int, str]:
+    """The Windows probe: output goes to a file and the whole process tree dies on timeout.
+
+    A pipe is not safe here. A command the profile starts (a prompt's ``git``) inherits the
+    pipe, and ``subprocess.run`` reads it to EOF after the timeout kill, so one such process
+    held a launch for over 20 minutes. Reading a file never waits on another process.
+    """
+    with tempfile.TemporaryFile() as output:
+        process = subprocess.Popen(
+            command,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            returncode = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(process.pid)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=_MONITOR_GRACE_SECONDS + timeout,
+                check=False,
+            )
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=_MONITOR_GRACE_SECONDS)
+            raise
+        output.seek(0)
+        return returncode, output.read().decode("utf-8", errors="replace")
 
 
 def resolve_host_env(config: dict) -> tuple[str, str]:
