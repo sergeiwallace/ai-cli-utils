@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from ai_cli.messaging import NATSClient
 from ai_cli.session_script import get_engine_script
 from ai_cli.sync import (
     SyncConfig,
@@ -4311,7 +4312,7 @@ def test_wait_for_dream_completion_when_recent_write_and_completes_then_returns(
     mock_nc = MagicMock()
     mock_nc.subscribe = AsyncMock(return_value=mock_sub)
 
-    mock_client = MagicMock()
+    mock_client = NATSClient()
     mock_client.nc = mock_nc
 
     async def fake_connect():
@@ -4357,7 +4358,7 @@ def test_wait_for_dream_completion_when_recent_write_and_timeout_then_proceeds(t
     mock_nc = MagicMock()
     mock_nc.subscribe = AsyncMock(return_value=mock_sub)
 
-    mock_client = MagicMock()
+    mock_client = NATSClient()
     mock_client.nc = mock_nc
 
     async def fake_connect():
@@ -4462,7 +4463,7 @@ def test_wait_for_dream_completion_when_on_completed_fires_then_event_set(tmp_pa
     mock_nc = MagicMock()
     mock_nc.subscribe = fake_subscribe
 
-    mock_client = MagicMock()
+    mock_client = NATSClient()
     mock_client.nc = mock_nc
 
     async def fake_connect():

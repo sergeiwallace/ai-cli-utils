@@ -2275,17 +2275,16 @@ def _wait_for_dream_completion_legacy(verbose: bool) -> None:
     """
     import asyncio
 
-    from .messaging import NATSClient
+    from .event_bus import open_bus
 
     try:
         pid_path = _pid_file_path("memory-watch")
         if not pid_path.exists():
             return
-        client = NATSClient()
+        bus = open_bus()
 
         async def check() -> None:
-            await client.connect()
-            if not client.nc:
+            if not await bus.connect():
                 return
             cc_projects = Path.home() / ".claude" / "projects"
             recent_write = False
@@ -2299,7 +2298,7 @@ def _wait_for_dream_completion_legacy(verbose: bool) -> None:
                     except Exception:
                         pass
             if not recent_write:
-                await client.close()
+                await bus.close()
                 return
             if verbose:
                 _out.emit(Tag.SYNC, "push", "Dream write detected — waiting for completion (up to 30s)...")
@@ -2308,9 +2307,8 @@ def _wait_for_dream_completion_legacy(verbose: bool) -> None:
             async def on_completed(_data) -> None:
                 completed.set()
 
-            subscription = await client.nc.subscribe(
-                "memory.dream.completed", cb=lambda msg: asyncio.ensure_future(on_completed({}))
-            )
+            listener = asyncio.create_task(bus.subscribe("memory.dream.completed", on_completed))
+            await asyncio.wait({listener}, timeout=0)
             try:
                 await asyncio.wait_for(completed.wait(), timeout=_DREAM_GUARD_TIMEOUT_SECONDS)
                 if verbose:
@@ -2319,8 +2317,10 @@ def _wait_for_dream_completion_legacy(verbose: bool) -> None:
                 if verbose:
                     _out.emit(Tag.SYNC, "push", "Dream wait timed out after 30s — proceeding anyway.")
             finally:
-                await subscription.unsubscribe()
-                await client.close()
+                listener.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await listener
+                await bus.close()
 
         asyncio.run(check())
     except Exception:
@@ -2455,14 +2455,13 @@ def _sync_push(flags: list[str], cfg: SyncConfig) -> int:
     if not _push_to_remote(cfg.staging_dir, verbose):
         return 1
 
-    # Notify server to pull — fire-and-forget, non-fatal if NATS unavailable
+    # Notify server to pull — fire-and-forget, non-fatal if the bus is unavailable
     try:
         import asyncio as _asyncio
 
-        from .messaging import NATSClient as _NATSClient
+        from .event_bus import open_bus
 
-        _client = _NATSClient()
-        _asyncio.run(_client.publish("sync.pull.requested", {"machine": cfg.source_machine}))
+        _asyncio.run(open_bus().publish("sync.pull.requested", {"machine": cfg.source_machine}))
     except Exception:
         pass
 
@@ -2898,11 +2897,11 @@ def sync_watch(flags: list[str]) -> int:
 
     Intended to run as a long-lived background process (e.g. inside a tmux pane).
     Uses PID file guard to prevent duplicate instances.
-    Exit codes: 0 = clean stop, 1 = NATS unavailable, 2 = already running
+    Exit codes: 0 = clean stop, 1 = event bus unavailable, 2 = already running
     """
     import asyncio
 
-    from .messaging import NATSClient
+    from .event_bus import open_bus
 
     verbose = "--verbose" in flags
 
@@ -2916,8 +2915,6 @@ def sync_watch(flags: list[str]) -> int:
         _out.emit(Tag.SYNC, "watch", "ai sync watch is already running.", err=True)
         return 2
 
-    client = NATSClient()
-
     async def on_pull_requested(data: dict):
         machine = data.get("machine", "unknown")
         _out.emit(Tag.SYNC_WATCH, "pull", f"sync.pull.requested from {machine} — running ai sync pull --force")
@@ -2930,15 +2927,18 @@ def sync_watch(flags: list[str]) -> int:
             _out.emit(Tag.SYNC_WATCH, "pull", f"pull failed (exit {result})", err=True)
 
     async def run():
-        if not client.nc:
-            await client.connect()
-        if not client.nc:
-            _out.emit(Tag.SYNC, "watch", "NATS unavailable — cannot start sync watcher.", err=True)
+        try:
+            bus = open_bus()
+        except Exception as exc:
+            _out.emit(Tag.SYNC, "watch", f"event bus not opened ({exc}) — cannot start sync watcher.", err=True)
+            return False
+        if not await bus.connect():
+            _out.emit(Tag.SYNC, "watch", f"{bus.name} unavailable — cannot start sync watcher.", err=True)
             return False
         if verbose:
-            _out.emit(Tag.SYNC_WATCH, "watch", "connected to NATS, watching sync.pull.requested")
+            _out.emit(Tag.SYNC_WATCH, "watch", f"connected to {bus.name}, watching sync.pull.requested")
         await _run_while_pid_file_held(
-            "sync-watch", client.subscribe_durable("sync.pull.requested", "sync-watch", on_pull_requested)
+            "sync-watch", bus.subscribe_durable("sync.pull.requested", "sync-watch", on_pull_requested)
         )
         return True
 

@@ -3102,13 +3102,11 @@ def _dispatch_internal(argv: list[str]) -> None:
             sys.exit(1)
         import asyncio
 
-        from .messaging import NATSClient
+        from .event_bus import open_bus
 
-        nats_servers = config.get("messaging", {}).get("nats_servers", ["nats://localhost:4222"])
-        client = NATSClient(servers=nats_servers)
-        # NATS unavailable — non-fatal
+        # Bus unavailable or misconfigured: non-fatal
         with contextlib.suppress(Exception):
-            asyncio.run(client.publish_event(argv[1], argv[2]))
+            asyncio.run(open_bus(config).publish_event(argv[1], argv[2]))
         sys.exit(0)
     elif action == "acquire-generation-lease":
         if len(argv) != 2:
@@ -3140,7 +3138,7 @@ def _dispatch_internal(argv: list[str]) -> None:
             sys.exit(1)
         import asyncio
 
-        from .messaging import NATSClient
+        from .event_bus import open_bus
 
         try:
             data = json.loads(argv[2])
@@ -3196,11 +3194,9 @@ def _dispatch_internal(argv: list[str]) -> None:
                         )
             except Exception:
                 _out.emit(Tag.INTERNAL, "heartbeat", "heartbeat ledger not written: heartbeat_invalid", err=True)
-        nats_servers = config.get("messaging", {}).get("nats_servers", ["nats://localhost:4222"])
-        client = NATSClient(servers=nats_servers)
-        # NATS unavailable — non-fatal
+        # Bus unavailable or misconfigured: non-fatal
         with contextlib.suppress(Exception):
-            asyncio.run(client.publish_heartbeat(argv[1], data))
+            asyncio.run(open_bus(config).publish_heartbeat(argv[1], data))
         from .session_restart import schedule_auto
 
         schedule_auto(argv[1], config)
@@ -3231,16 +3227,16 @@ def _dispatch_internal(argv: list[str]) -> None:
             sys.exit(1)
         import asyncio
 
-        from .messaging import NATSClient
+        from .event_bus import open_bus
 
         session_id = argv[1]
         event_verb = argv[2]
         subject = f"session.{session_id}.{event_verb}"
-        nats_servers = config.get("messaging", {}).get("nats_servers", ["nats://localhost:4222"])
-        client = NATSClient(servers=nats_servers)
-        # NATS unavailable — non-fatal
+        # Bus unavailable or misconfigured: non-fatal
         with contextlib.suppress(Exception):
-            asyncio.run(client.publish(subject, {"session_id": session_id, "event": event_verb, "ts": time.time()}))
+            asyncio.run(
+                open_bus(config).publish(subject, {"session_id": session_id, "event": event_verb, "ts": time.time()})
+            )
         sys.exit(0)
     elif action == "publish":
         if len(argv) < 3:
@@ -3248,18 +3244,16 @@ def _dispatch_internal(argv: list[str]) -> None:
             sys.exit(1)
         import asyncio
 
-        from .messaging import NATSClient
+        from .event_bus import open_bus
 
         subject = argv[1]
         try:
             payload = json.loads(argv[2])
         except (json.JSONDecodeError, IndexError):
             payload = {}
-        nats_servers = config.get("messaging", {}).get("nats_servers", ["nats://localhost:4222"])
-        client = NATSClient(servers=nats_servers)
-        # NATS unavailable — non-fatal
+        # Bus unavailable or misconfigured: non-fatal
         with contextlib.suppress(Exception):
-            asyncio.run(client.publish(subject, payload))
+            asyncio.run(open_bus(config).publish(subject, payload))
         sys.exit(0)
     elif action == "quota-subscriber":
         _internal_quota_subscriber(config)
@@ -3326,21 +3320,18 @@ async def _on_quota_snapshot_handler(data: dict) -> None:
 
 
 def _internal_quota_subscriber(config: dict) -> None:
-    # Persistent daemon: subscribes to quota.snapshot via JetStream durable consumer.
+    # Persistent daemon: subscribes to quota.snapshot through a durable consumer on the bus.
     # Runs as a Circus-managed process on Mac, independent of CC session lifecycle.
-    # Missed messages during downtime are replayed on reconnect (JetStream durability).
+    # Missed messages during downtime are replayed on reconnect (durable consumer).
     import asyncio
 
-    from .messaging import NATSClient
-
-    qs_servers = config.get("messaging", {}).get("nats_servers", ["nats://localhost:4222"])
-    qs_client = NATSClient(servers=qs_servers)
+    from .event_bus import open_bus
 
     # Not covered: subscribe_durable blocks indefinitely on success; exception
-    # path requires a live NATS server to fail mid-subscription.
+    # path requires a live bus to fail mid-subscription.
     with contextlib.suppress(Exception):
         asyncio.run(
-            qs_client.subscribe_durable(
+            open_bus(config).subscribe_durable(
                 "quota.snapshot",
                 "quota-subscriber-mac",
                 _on_quota_snapshot_handler,
@@ -9742,6 +9733,46 @@ def cmd_notifications_list():
         )
         _out.emit(Tag.NOTIFY, "list", f"{ch['name']:<10} {enabled_str:<10} {creds_str}")
     sys.exit(0)
+
+
+@cmd_notifications_group.command("send", help="Send a notification through the configured channels")
+@click.option("-t", "--title", required=True, help="Notification title")
+@click.option("-b", "--body", required=True, help="Notification body")
+@click.option("-u", "--url", default=None, help="Link opened on click (Windows) or appended to the body")
+@click.option(
+    "-p",
+    "--priority",
+    type=click.Choice(["urgent", "high", "default", "low"]),
+    default="default",
+    show_default=True,
+    help="Notification priority",
+)
+@click.option(
+    "-c",
+    "--channel",
+    "channels",
+    type=click.Choice(["discord", "os"]),
+    multiple=True,
+    help="Only attempt this channel (repeatable); the OS fallback still fires when every channel fails",
+)
+@click.option("-S", "--source", default=None, help="Source recorded in the notification log (e.g. nightly-job)")
+def cmd_notifications_send(title, body, url, priority, channels, source):
+    from .notifications import Notifier
+
+    results = Notifier().send(
+        title, body, priority=priority, channels=list(channels) or None, source=source or "", url=url
+    )
+    if not results:
+        _out.error(Tag.NOTIFY, "notify", "no channel was attempted: none is configured and os_fallback is off")
+        sys.exit(1)
+    for r in results:
+        if not r.success:
+            _out.error(Tag.NOTIFY, "notify", f"{r.channel} failed: {r.error or 'unknown error'}")
+        elif r.error:
+            _out.warning(Tag.NOTIFY, "notify", f"{r.channel} sent: {r.error}")
+        else:
+            _out.emit(Tag.NOTIFY, "notify", f"{r.channel} sent")
+    sys.exit(0 if any(r.success for r in results) else 1)
 
 
 @cmd_notifications_group.command("log", help="Show notification history")

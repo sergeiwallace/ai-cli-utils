@@ -396,25 +396,24 @@ def quota_sync_from_remote() -> int:
 
 
 def _publish_quota_snapshot(snapshot: QuotaSnapshot) -> None:
-    """Publish a quota snapshot to NATS for cross-machine sync.
+    """Publish a quota snapshot to the event bus for cross-machine sync.
 
     Publishes to subject ``quota.snapshot`` so quota subscribers on other
     machines can receive and persist the latest usage data into their local
-    SQLite DB. Fire-and-forget — silently no-ops if NATS is unavailable.
+    SQLite DB. Fire-and-forget — silently no-ops if the bus is unavailable.
     """
     import asyncio
     import os
     import uuid as _uuid
 
-    from .messaging import NATSClient
+    from .event_bus import open_bus
 
     try:
         from .config import load_config
 
         cfg = load_config()
-        nats_servers = cfg.get("messaging", {}).get("nats_servers", ["nats://localhost:4222"])
     except Exception:
-        nats_servers = ["nats://localhost:4222"]
+        cfg = {}
 
     payload: dict = {
         "usage_percent": snapshot.weekly_all_models_pct,
@@ -429,11 +428,10 @@ def _publish_quota_snapshot(snapshot: QuotaSnapshot) -> None:
     machine = os.environ.get("AI_HOST", "")
 
     async def _do_publish() -> None:
-        client = NATSClient(servers=nats_servers)
+        bus = open_bus(cfg)
         try:
-            await client.connect()
-            if client.nc:
-                await client.publish("quota.snapshot", payload)
+            if await bus.connect():
+                await bus.publish("quota.snapshot", payload)
                 # Publish to the usage-events subject for UsageConsumer ingest
                 hw_payload = {
                     "id": str(_uuid.uuid4()),
@@ -445,19 +443,14 @@ def _publish_quota_snapshot(snapshot: QuotaSnapshot) -> None:
                     "scraped_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                     "raw": json.dumps(payload),
                 }
-                await client.publish("hw.events.usage.claude.snapshot", hw_payload)
-                # Write latest snapshot to NATS KV so downstream services can read
-                # current quota without SSHing to the local DB. Key is
+                await bus.publish("hw.events.usage.claude.snapshot", hw_payload)
+                # Write latest snapshot to the bus key-value store so downstream services can
+                # read current quota without SSHing to the local DB. Key is
                 # machine-suffixed (AI_HOST) for multi-machine disambiguation.
-                if client.js:
-                    try:
-                        kv = await client.js.key_value("hw_state")
-                        kv_key = f"quota.claude.current.{machine}" if machine else "quota.claude.current"
-                        await kv.put(kv_key, json.dumps(payload).encode())
-                    except Exception:
-                        pass
+                kv_key = f"quota.claude.current.{machine}" if machine else "quota.claude.current"
+                await bus.kv_put("hw_state", kv_key, payload)
         finally:
-            await client.close()
+            await bus.close()
 
     with contextlib.suppress(Exception):
         asyncio.run(_do_publish())
@@ -560,11 +553,12 @@ def quota_publish() -> int:
 
 
 def _try_read_kv_snapshot() -> dict | None:
-    """Read the latest quota snapshot from NATS KV (shared across machines).
+    """Read the latest quota snapshot from the event bus key-value store (shared across machines).
 
-    Returns the raw payload dict or None if NATS is unreachable or the key
+    Returns the raw payload dict or None if the bus is unreachable or the key
     doesn't exist. Capped at 300ms total via a daemon thread join — never
-    blocks the statusline for longer than that.
+    blocks the statusline for longer than that. A NATS bus is read only when
+    ``nats_servers`` is configured, so a render never probes a default server.
 
     Reads from ``quota.claude.current.{AI_HOST}`` when ``AI_HOST`` is
     set, falling back to the legacy ``quota.claude.current`` key otherwise.
@@ -577,32 +571,26 @@ def _try_read_kv_snapshot() -> dict | None:
     result: list[dict | None] = [None]
 
     def _read() -> None:
+        from .event_bus import NatsBus, open_bus
+
         try:
             from .config import load_config as _load_config
 
             cfg = _load_config()
-            nats_servers = cfg.get("messaging", {}).get("nats_servers")
+            bus = open_bus(cfg)
         except Exception:
             return
-        if not nats_servers:
+        if isinstance(bus, NatsBus) and not cfg.get("messaging", {}).get("nats_servers"):
             return
 
-        from .messaging import NATSClient
-
         async def _do() -> None:
-            client = NATSClient(servers=nats_servers)
             try:
-                await asyncio.wait_for(client.connect(), timeout=0.25)
-                if client.js:
-                    kv = await asyncio.wait_for(client.js.key_value("hw_state"), timeout=0.1)
-                    entry = await asyncio.wait_for(kv.get(kv_key), timeout=0.1)
-                    if entry.value is not None:
-                        result[0] = json.loads(entry.value)
+                result[0] = await asyncio.wait_for(bus.kv_get("hw_state", kv_key), timeout=0.45)
             except Exception:
                 pass
             finally:
                 with contextlib.suppress(Exception):
-                    await client.close()
+                    await bus.close()
 
         with contextlib.suppress(Exception):
             asyncio.run(_do())
@@ -809,6 +797,7 @@ def quota_statusline_part(*, provider: str = "claude") -> int:
                             extra_pct=kv.get("extra_pct"),
                             reset_at=kv.get("reset_at"),
                         )
+                        week_start_str = _get_current_week_start(now)
                         conn2 = sqlite3.connect(str(db_path))
                         conn2.row_factory = sqlite3.Row
                         _init_db(conn2)

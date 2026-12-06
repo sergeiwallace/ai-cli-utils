@@ -1,0 +1,1 @@
+- The quota statusline now shows a shared reading the first time it adopts one. When that reading carried a new reset time, the first render printed nothing and only the next render showed the percentage.

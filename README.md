@@ -232,6 +232,7 @@ after changing a command's help, never edit it by hand.
 | [`ai notifications`](docs/reference/cli.md#ai-notifications) | Notification delivery and history |
 | [`ai notifications list`](docs/reference/cli.md#ai-notifications-list) | List configured notification channels |
 | [`ai notifications log`](docs/reference/cli.md#ai-notifications-log) | Show notification history |
+| [`ai notifications send`](docs/reference/cli.md#ai-notifications-send) | Send a notification through the configured channels |
 | [`ai p`](docs/reference/cli.md#ai-p) | Launch a Pi session |
 | [`ai probe-transcripts`](docs/reference/cli.md#ai-probe-transcripts) | Session names: prove each installed client's transcript probe answers present, absent and unknown |
 | [`ai ps`](docs/reference/cli.md#ai-ps) | Process hygiene — show/kill stale ai-cli processes. |

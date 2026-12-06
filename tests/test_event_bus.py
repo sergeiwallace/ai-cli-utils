@@ -13,6 +13,8 @@ from ai_cli.config import config_file_text, get_xdg_state_home
 from ai_cli.event_bus import LocalBus, NatsBus, open_bus
 from ai_cli.messaging import NATSClient
 
+pytestmark = pytest.mark.auto_bus_backend
+
 
 class _RecordingKeyValue:
     def __init__(self, log: list, store: dict) -> None:

@@ -72,11 +72,11 @@ def memory_watch() -> int:
     """Run the memory watch daemon.
 
     Watches ~/.claude/projects/*/memory/MEMORY.md for writes.
-    Publishes memory.dream.started and memory.dream.completed to NATS JetStream.
+    Publishes memory.dream.started and memory.dream.completed to the event bus.
     PID file guard prevents duplicate instances.
     Exit codes: 0 = clean stop, 1 = error
     """
-    from .messaging import NATSClient
+    from .event_bus import open_bus
     from .sync import _acquire_pid_file, _dream_state_path, _holds_pid_file, _release_pid_file
 
     if not _acquire_pid_file("memory-watch"):
@@ -86,14 +86,17 @@ def memory_watch() -> int:
     dream_state_path = _dream_state_path()
     dream_state_path.unlink(missing_ok=True)
 
-    client = NATSClient()
+    try:
+        bus = open_bus()
+    except Exception as exc:
+        _out.emit(Tag.MEMORY, "watch", f"event bus not opened ({exc}) — cannot start memory watcher.", err=True)
+        _release_pid_file("memory-watch")
+        return 1
 
-    # Verify NATS is available at startup
+    # Verify the bus is available at startup
     loop = asyncio.new_event_loop()
-    loop.run_until_complete(client.connect())
-
-    if not client.nc:
-        _out.emit(Tag.MEMORY, "watch", "NATS unavailable — cannot start memory watcher.", err=True)
+    if not loop.run_until_complete(bus.connect()):
+        _out.emit(Tag.MEMORY, "watch", f"{bus.name} unavailable — cannot start memory watcher.", err=True)
         loop.close()
         _release_pid_file("memory-watch")
         return 1
@@ -103,7 +106,7 @@ def memory_watch() -> int:
         dream_state_path.write_text(str(os.getpid()), encoding="utf-8")
         _out.emit(Tag.MEMORY_WATCH, "watch", f"dream started: {path}")
         try:
-            loop.run_until_complete(client.publish("memory.dream.started", {"path": str(path), "ts": time.time()}))
+            loop.run_until_complete(bus.publish("memory.dream.started", {"path": str(path), "ts": time.time()}))
         except Exception as e:
             _out.emit(Tag.MEMORY_WATCH, "watch", f"failed to publish dream.started: {e}", err=True)
 
@@ -111,7 +114,7 @@ def memory_watch() -> int:
         dream_state_path.unlink(missing_ok=True)
         _out.emit(Tag.MEMORY_WATCH, "watch", "dream completed (2s debounce)")
         try:
-            loop.run_until_complete(client.publish("memory.dream.completed", {"ts": time.time()}))
+            loop.run_until_complete(bus.publish("memory.dream.completed", {"ts": time.time()}))
         except Exception as e:
             _out.emit(Tag.MEMORY_WATCH, "watch", f"failed to publish dream.completed: {e}", err=True)
 
@@ -122,7 +125,7 @@ def memory_watch() -> int:
     if not dirs:
         _out.emit(Tag.MEMORY_WATCH, "watch", "no memory directories found to watch", err=True)
         _release_pid_file("memory-watch")
-        loop.run_until_complete(client.close())
+        loop.run_until_complete(bus.close())
         loop.close()
         return 1
 
@@ -143,7 +146,7 @@ def memory_watch() -> int:
         observer.stop()
         observer.join()
         dream_state_path.unlink(missing_ok=True)
-        loop.run_until_complete(client.close())
+        loop.run_until_complete(bus.close())
         loop.close()
         _release_pid_file("memory-watch")
 
