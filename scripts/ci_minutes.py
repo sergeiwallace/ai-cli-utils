@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import statistics
 import subprocess
 import sys
@@ -79,7 +80,8 @@ def job_minutes(job: dict) -> float:
 
 
 def gh_lines(repository: str, endpoint: str, field: str) -> list[dict]:
-    command = ["gh", "api", "--paginate", "-X", "GET", f"repos/{repository}/{endpoint}", "--jq", f".{field}[]"]
+    gh = shutil.which("gh") or "gh"
+    command = [gh, "api", "--paginate", "-X", "GET", f"repos/{repository}/{endpoint}", "--jq", f".{field}[]"]
     result = subprocess.run(command, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         raise MinutesError(f"gh api {endpoint} failed: {result.stderr.strip()}")
