@@ -482,7 +482,7 @@ source/test files, and the verification commands below were run against the chec
 
 | ID | Verdict | Evidence |
 |----|---------|----------|
-| F-1 | FAIL (CONFIRMED) | `.beads/issues.jsonl:198-199` still contains `"status":"open"` for both issues. the worktree-matching issue now has resolution/status notes, but the announcement issue has neither, and the P1 follow-up named as the reason for leaving them open landed in `b2072ca`. See N-2. |
+| F-1 | FAIL (CONFIRMED) | `.beads/issues.jsonl:198-199` still contains `"status":"open"` for both issues. The worktree-matching issue now has resolution/status notes, but the announcement issue has neither, and the P1 follow-up named as the reason for leaving them open landed in `b2072ca`. See N-2. |
 | F-2 | PASS (CONFIRMED) | `.beads/issues.jsonl:198` now uses generic `APP`, `app-1`, “A project's project_prefix,” and “display-id”; the account-specific reproduction strings identified by Round 1 are absent. |
 
 ### R2.3 AD-N decisions verification
