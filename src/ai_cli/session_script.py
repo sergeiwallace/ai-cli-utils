@@ -1037,19 +1037,22 @@ def get_engine_script(
         # A SIGINT during `wait` always runs the trap, in every shell. The step reads
         # the terminal from fd 9, the copy kept for the exec wrapper, because zsh gives
         # a background command /dev/null on fd 0. A trap ends `wait` early, so this
-        # waits again while the step lives and then collects a status still owed, the
-        # same pattern as _supervisor_wait_for_child.
+        # waits again while the step lives.
+        #
+        # It never waits on a step that is already gone. bash 5.2 can lose the status
+        # of a child that exits just as a trapped signal (a Ctrl+C, a pane resize)
+        # interrupts `wait`, and still count that child as running. A second `wait` on
+        # it then blocks for as long as any other child lives, and the session child
+        # and the heartbeat ticker live until this loop ends: the press was counted and
+        # never read, and the pane hung. So a step that ended inside an interrupted
+        # `wait` keeps that wait's 128+n status, a failed attempt, which the loop
+        # retries; promoting the same group again is harmless.
         "$@" <&9 &
         _promotion_step_pid=$!
         while :; do
           wait "$_promotion_step_pid"
           _promotion_step_status=$?
-          if ! kill -0 "$_promotion_step_pid" 2>/dev/null; then
-            wait "$_promotion_step_pid" 2>/dev/null
-            _promotion_step_reaped_status=$?
-            (( _promotion_step_reaped_status != 127 )) && _promotion_step_status=$_promotion_step_reaped_status
-            break
-          fi
+          kill -0 "$_promotion_step_pid" 2>/dev/null || break
         done
         return "$_promotion_step_status"
       }}
