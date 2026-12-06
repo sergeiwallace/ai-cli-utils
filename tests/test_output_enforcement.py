@@ -59,6 +59,10 @@ INHERITED_TERMINAL_ALLOWLIST = {
         "launch on a child the extension detaches), and each line is then reported under its "
         "operation to the launch log"
     ),
+    ("host_env.py", "_run_login_probe_windows"): (
+        "not the terminal: the login-shell probe writes to a temporary file (a pipe would hold the "
+        "launch on a child the profile starts) and its stderr is discarded"
+    ),
     ("session_restart.py", "exec_replacement"): (
         "the pinned interactive engine owns the existing pane terminal; Windows needs a foreground "
         "child because exec cannot preserve its PID"
