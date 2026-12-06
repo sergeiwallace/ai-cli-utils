@@ -19,7 +19,7 @@ template_version: "design-1.0.0"
 
 **Created:** 2026-08-02
 
-**Task:** AI-CLI-153..156 (implementation phases), AI-CLI-157 (payload-validation bug); supersedes-in-part [📄 ai-cli-utils/docs/plans/cross-session-signaling-plan.md](../plans/cross-session-signaling-plan.md) (AI-CLI-14)
+**Task:** four implementation-phase tasks and a payload-validation bug; supersedes-in-part [📄 ai-cli-utils/docs/plans/cross-session-signaling-plan.md](../plans/cross-session-signaling-plan.md)
 
 **Research:** [📄 ai-cli-utils/docs/research/ai-session-cross-terminal-handoff.md](../research/ai-session-cross-terminal-handoff.md)
 
@@ -64,16 +64,16 @@ and the claim lifecycle has no lease, no completion logging, and no recovery for
 The decision is **build thin, adopt native**: complete the missing delivery layer using Claude
 Code's own hook events now, add lease/expiry/dead-letter semantics to the existing queue, move
 claiming to pickup time, validate the cross-machine payload path (which today permits path
-traversal — AI-CLI-157), and pilot Claude Code's new Channels mechanism as the real-time wake
+traversal — the payload-validation bug), and pilot Claude Code's new Channels mechanism as the real-time wake
 path once its research preview matures. No third-party package is adopted. Implementation is
-deferred to specced issues (AI-CLI-153..157); nothing in the currently-live mechanism is removed
+deferred to specced issues; nothing in the currently-live mechanism is removed
 by this design document itself.
 
 ## Problem Statement
 
 Cross-session/cross-terminal handoff (`ai handoff post|check|claim|complete` + NATS
 signal-watch) has been unreliable since its 2026-04 implementation, with open reliability issues
-AI-CLI-3b3 (P1) and AI-CLI-0ay (P2) and a history of post-hoc fixes. Sessions cannot dependably
+(a P1 delivery bug and a P2 complaint that no test exercises the real transport) and a history of post-hoc fixes. Sessions cannot dependably
 hand tasks to each other, so cross-session delegation falls back to manual terminal pasting and
 human relay, defeating the purpose of a multi-session setup.
 
@@ -93,7 +93,7 @@ End-to-end review of the existing implementation (`src/ai_cli/handoff.py`, `mess
   `src.rename(dst)` as the claim primitive is correct single-filesystem claim semantics at this
   queue's volume (research doc §1.1's "when a plain file queue is right" criteria all hold).
 - **NATS as best-effort, non-fatal push.** Every NATS path degrades silently to the file queue —
-  the Option B "dual-layer" choice from the AI-CLI-14 plan remains right.
+  the Option B "dual-layer" choice from the original handoff plan remains right.
 - **Pre-launch drain works.** `_internal_handoff_drain` (local scan first, bounded 6 s NATS pull
   second) has hundreds of logged runs; the while-loop restart pickup works.
 - **Plan bugs B-01/B-02 were fixed.** `subscribe_durable` now blocks; signal-watch subscribes on
@@ -105,7 +105,7 @@ Tiered. MUST-FIX = the system is broken without it.
 
 **MUST-FIX**
 
-1. **The turn-boundary delivery layers were never built.** The AI-CLI-14 plan's Layer 1 (Stop
+1. **The turn-boundary delivery layers were never built.** The original handoff plan's Layer 1 (Stop
    hook) and Layer 2 (UserPromptSubmit hook) — the only mechanisms that deliver into a *busy* or
    *user-attended* session at a safe turn boundary — have zero implementation
    (`grep -rn "hooks.Stop\|UserPromptSubmit" src/ai_cli/` is empty). The plan doc's status says
@@ -122,7 +122,7 @@ Tiered. MUST-FIX = the system is broken without it.
    `content` to `pending_dir / filename` with `filename` taken verbatim from the NATS message —
    a crafted filename escapes the queue directory (path traversal), and the untrusted content is
    later injected into a session prompt with no schema validation or sender authentication.
-   Filed as AI-CLI-157 (P1 bug, fixable independently of this design).
+   Filed as a P1 bug, fixable independently of this design.
 4. **No lease/expiry on claims, and incomplete lifecycle observability.** A claimed handoff
    whose target dies is stranded forever: 67 files sit in `claimed/` vs 21 in `completed/`, plus
    orphaned per-session pending-marker files months old. Signal/drain claim paths do log
@@ -143,7 +143,7 @@ Tiered. MUST-FIX = the system is broken without it.
    machine's work; pending items targeted at the other machine sit unclaimed with no alert.
 8. **All tests are mocked; no live NATS test exists** (130 tests, 100 % `AsyncMock`/`patch` on
    the transport). The suite cannot fail on the failure modes that actually occurred
-   (AI-CLI-0ay's exact open complaint). Repeated post-hoc fixes (`239b7ea`, `90d1d8c`,
+   (the exact open complaint of the P2 reliability issue). Repeated post-hoc fixes (`239b7ea`, `90d1d8c`,
    `1eff009`, `28c235e`) are the fingerprint of a system whose gates cannot catch its real bugs.
 9. **Exception-swallowing throughout** (`except Exception: pass` on publish, drain, watch) —
    correct for non-fatality, wrong for silence; failures should log to the event log.
@@ -277,7 +277,7 @@ identity and the deduplication key are the pair `(origin_machine, id)`. Replicat
 derived filename of `{origin}-{id:03d}-{slug}.md` so same-numbered posts from different origins
 never collide; locally-posted files keep the existing `{id:03d}-{slug}.md` form.
 
-Replicated-payload validation (AI-CLI-157): the local filename is **derived** from the payload's
+Replicated-payload validation: the local filename is **derived** from the payload's
 validated `origin_machine` + `id` + slugged `title`, never taken from the payload; payload
 fields are schema-validated (types, id integer, bounded sizes) and non-conforming messages are
 rejected with a `payload_rejected` event.
@@ -321,7 +321,7 @@ root remains the configured handoff-queue directory (derived from `[project] mai
 - Replacement/refactor tasks: inventory the existing behaviors, then a parity AC for each (preserved, or intentionally dropped + reason).
 <!-- doc:ac-rules:mirror:end -->
 
-### Phase 1: Queue integrity + observability (P1 — AI-CLI-153; includes AI-CLI-157)
+### Phase 1: Queue integrity + observability (P1; includes the payload-validation bug)
 
 - **Scope:** lifecycle events, leases, reconciler, dead-letter, ID serialization, machine
   targeting, replicated-payload validation. No delivery changes.
@@ -371,7 +371,7 @@ root remains the configured handoff-queue directory (derived from `[project] mai
       stale threshold as stale-unrouted, including its `for_machine`.
     - [ ] If the event log or queue directory is unreadable, then `ai handoff status` shall
       exit non-zero with a diagnostic (not print an empty healthy report).
-  - **T-1.5 Replicated-payload validation (AI-CLI-157)**
+  - **T-1.5 Replicated-payload validation**
     - [ ] When a NATS handoff payload is consumed, the system shall derive the local filename
       from validated `origin_machine` + `id` + slugged `title`, ignoring any payload-supplied
       filename.
@@ -395,7 +395,7 @@ root remains the configured handoff-queue directory (derived from `[project] mai
 - **Exit gate:** full suite green including new failure-path tests; `ruff check` +
   `ruff format --check` pass; fresh-context diff review against Phase-1 ACs.
 
-### Phase 2: Hook-based delivery (P1 — AI-CLI-154)
+### Phase 2: Hook-based delivery (P1)
 
 - **Scope:** the never-built turn-boundary layers, redesigned per current CC hook semantics;
   restart-based delivery and pre-claim retired.
@@ -443,9 +443,9 @@ root remains the configured handoff-queue directory (derived from `[project] mai
   two-session UAT (post → busy-session pickup at next turn boundary) demonstrated; suite + ruff
   gates green.
 
-### Phase 3: Real-transport tests + failure injection (P2 — AI-CLI-155)
+### Phase 3: Real-transport tests + failure injection (P2)
 
-- **Scope:** close AI-CLI-0ay-class gaps — live `nats-server` integration tests and a
+- **Scope:** close the real-transport test gaps — live `nats-server` integration tests and a
   failure-injection matrix.
 - **Deliverables:** `tests/integration/test_handoff_nats_live.py` (spawns local `nats-server`),
   failure-injection fixtures.
@@ -467,7 +467,7 @@ root remains the configured handoff-queue directory (derived from `[project] mai
 - **Exit gate:** integration suite green locally on both supported platforms; documented run
   instructions.
 
-### Phase 4: Channels bridge pilot (P2 — AI-CLI-156; gated on OQ-1)
+### Phase 4: Channels bridge pilot (P2; gated on OQ-1)
 
 - **Scope:** real-time delivery into a live conversation via a `claude/channel` MCP server;
   pilot on one session pair only.
@@ -773,7 +773,7 @@ orchestrators; §3 surveyed Agent Teams / Agent View.
 ##### (b) Live `nats-server` integration tests + real hook-subprocess fixtures + failure injection
 
 **Pros:**
-- Tests can fail for the reasons production fails; directly closes AI-CLI-0ay.
+- Tests can fail for the reasons production fails; directly closes the P2 real-transport test issue.
 
 **Cons:**
 - Slower; needs a local `nats-server` binary (self-hostable, no SaaS).
@@ -820,8 +820,8 @@ orchestrators; §3 surveyed Agent Teams / Agent View.
 | Date | Decision | Notes |
 |------|----------|-------|
 | 2026-08-02 | D-1..D-6 resolved by Fable | Coordinator run; technical scope per decision-authority framework; human ratification pending |
-| 2026-08-02 | Implementation deferred to AI-CLI-153..157 | Multi-machine + session-template blast radius → design-first; phases filed with dep edges |
-| 2026-08-02 | Cross-family review round 1 (Codex, flagship/high): FAIL → fixes applied | Accepted: NATS record-replication reality (D-4 reframed to (c)), payload validation (T-1.5 + AI-CLI-157), pre-claim/exit-restart parity inventory (T-2.4), lifecycle statuses + heartbeat + migration, AC splits, short+long CLI flags, public-repo sanitization. Declined: none. |
+| 2026-08-02 | Implementation deferred to the phase tasks | Multi-machine + session-template blast radius → design-first; phases filed with dep edges |
+| 2026-08-02 | Cross-family review round 1 (Codex, flagship/high): FAIL → fixes applied | Accepted: NATS record-replication reality (D-4 reframed to (c)), payload validation (T-1.5 + the payload-validation bug), pre-claim/exit-restart parity inventory (T-2.4), lifecycle statuses + heartbeat + migration, AC splits, short+long CLI flags, public-repo sanitization. Declined: none. |
 | 2026-08-02 | Cross-family review round 2: 4 resolved, 4 partial, 1 new → fixes applied | Accepted: `(origin_machine, id)` global identity + derived replicated filenames (new MUST-FIX), `started`/`failed` emitting commands (T-1.6), T-2.4/T-4.1 AC splits, trust-boundary guard AC, remaining wrapper-name sanitization. Declined with rationale: per-producer message signing (broker is localhost/tunnel-only = the trust boundary; guard AC + revisit trigger recorded); `source:` model identifier in frontmatter retained (public model names, matches repo doc conventions). |
 
 <!-- /doc:region name="overview" -->
