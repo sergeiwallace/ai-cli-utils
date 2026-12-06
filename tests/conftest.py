@@ -197,7 +197,7 @@ from ai_cli.canonical_worktrees import REGISTRY_FILENAME, get_canonical_worktree
 from ai_cli.git_repair import _GIT_TARGETING_VARS  # noqa: E402
 from ai_cli.main import _REMOTE_SHELL_PROBE_CMD  # noqa: E402
 
-SESSION_COMMON_WORDS = frozenset({"art", "bob", "ken", "max", "may", "sun"})
+SESSION_COMMON_WORDS = ("art", "bob", "ken", "max", "may", "sun")
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -215,7 +215,7 @@ def _offline_word_list():
 
     def session_common_words(policy: dict, *, fetch=None, read_only: bool = False) -> frozenset[str]:
         if fetch is None:
-            return SESSION_COMMON_WORDS
+            return frozenset(SESSION_COMMON_WORDS)
         return real_common_words(policy, fetch=fetch, read_only=read_only)
 
     with pytest.MonkeyPatch.context() as patcher:

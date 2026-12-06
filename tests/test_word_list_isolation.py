@@ -45,7 +45,7 @@ def test_given_no_fetch_when_common_words_are_read_then_the_session_word_set_ans
 ):
     policy = _policy(_archive("1\nsun\n"))
 
-    assert name_registry.common_words(policy) == SESSION_COMMON_WORDS
+    assert name_registry.common_words(policy) == frozenset(SESSION_COMMON_WORDS)
 
 
 def test_given_an_explicit_fetch_when_common_words_are_read_then_the_archive_is_verified_parsed_and_cached(
