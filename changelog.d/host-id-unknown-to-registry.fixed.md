@@ -1,0 +1,1 @@
+- With a fleet registry published, a host id it names neither as a machine nor as a former id (from `AI_HOST`, the marker or `config.toml`) now resolves to `unknown` with one diagnostic naming the value, the registry and the fix, instead of passing through as the machine's identity. Such an id is never recorded. Without a registry the host id still stands as found.

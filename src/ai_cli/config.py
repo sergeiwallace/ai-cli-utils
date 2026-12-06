@@ -194,26 +194,32 @@ def fleet_former_host_ids(host_id: str) -> frozenset[str]:
 
 
 def _current_host_id(host_id: str, source: str, config: dict | None) -> str:
-    """``host_id`` under its current fleet registry name, reporting a recorded id that is not one."""
+    """``host_id`` under its current fleet registry name; :data:`UNKNOWN_HOST_ID`, reported, when it names none."""
     if host_id == UNKNOWN_HOST_ID:
         return host_id
     registry = _fleet_registry_for(config)
     if registry is None:
         return host_id
     current = registry.canonical(host_id)
-    if source == HOST_ID_SOURCE_CONFIG and current != host_id:
-        if current is None:
-            _report_host_id_problem(
-                f"config.toml records host_id {host_id!r}, which the fleet registry {registry.source} does not "
-                f"name. Set [machine] host_id in {config_file_text()} to this machine's registry name."
-            )
+    if current is None:
+        if source == HOST_ID_SOURCE_CONFIG:
+            named_by, remedy = "config.toml records", f"set [machine] host_id in {config_file_text()} to its name"
+        elif source == "AI_HOST":
+            named_by, remedy = "AI_HOST names", "fix AI_HOST"
         else:
-            _report_host_id_problem(
-                f"config.toml records host_id {host_id!r}, a former id of {current!r} in the fleet registry "
-                f'{registry.source}; using {current!r}. Set host_id = "{current}" under [machine] in '
-                f"{config_file_text()} to stop this warning."
-            )
-    return current or host_id
+            named_by, remedy = f"the marker {source} names", f"fix {source}"
+        _report_host_id_problem(
+            f"{named_by} host_id {host_id!r}, which the fleet registry {registry.source} does not name; this "
+            f"machine is {UNKNOWN_HOST_ID!r}. Either add the machine to the fleet registry or {remedy}."
+        )
+        return UNKNOWN_HOST_ID
+    if source == HOST_ID_SOURCE_CONFIG and current != host_id:
+        _report_host_id_problem(
+            f"config.toml records host_id {host_id!r}, a former id of {current!r} in the fleet registry "
+            f'{registry.source}; using {current!r}. Set host_id = "{current}" under [machine] in '
+            f"{config_file_text()} to stop this warning."
+        )
+    return current
 
 
 def detect_machine_profile(config: dict | None = None) -> dict[str, str]:
@@ -234,8 +240,9 @@ def detect_machine_profile(config: dict | None = None) -> dict[str, str]:
     a git hook, ``ai update``, a cron job, an agent shell.
 
     Whatever tier answers, an id the fleet registry (:mod:`ai_cli.fleet_registry`) lists as a
-    former id is folded to the machine's current name. A recorded id that is a former id, or
-    that a published registry does not name at all, is reported once per process.
+    former id is folded to the machine's current name. When a registry is published, an id it
+    does not name at all is :data:`UNKNOWN_HOST_ID`; that, and a recorded former id, are
+    reported once per process. With no registry published the id stands as given.
 
     ``host_id_source`` is returned rather than logged here, because this function is also called
     on read-only paths that only want to name the machine in a message.  The caller that
@@ -284,6 +291,8 @@ def ensure_machine_profile_registered(config_path: Path, config: dict) -> bool:
 
     profile = detect_machine_profile(config)
     if "host_id" in missing and profile["host_id"] == UNKNOWN_HOST_ID:
+        if profile["host_id_source"] != HOST_ID_SOURCE_UNIDENTIFIED:
+            return False
         marker = machine_marker_file(config)
         marker_state = f"{marker} is absent or empty" if marker else "no [machine] marker_file is configured"
         _report_host_id_problem(
@@ -1908,7 +1917,7 @@ def _projects_table_entries(path: Path) -> dict[str, dict[str, str]]:
         # ``name`` keeps the directory's own casing, which ``key`` has lowercased for
         # case-insensitive matching. ``get_project_aliases`` needs the original: its values
         # feed ``_find_project_dir``, and a lowercased name resolves to nothing on a
-        # case-sensitive filesystem such as the Linux remote hosts (AI-CLI-dosx).
+        # case-sensitive filesystem such as the Linux remote hosts.
         entries[key] = {"prefix": prefix, "type": str(project.get("type", "tool")), "name": name.strip()}
     return entries
 
@@ -2060,7 +2069,7 @@ def resolve_project_prefix(path: Path | None = None) -> str:
     interactive prompt that persists what it is told. An unresolvable prefix is
     still a loud failure naming the remedy -- no tier derives a prefix from the
     directory name, because a truncated guess mints task ids against the wrong
-    project (AI-CLI-88, AI-CLI-160).
+    project.
     """
     root = _project_root(path or Path.cwd())
     name = root.name
@@ -2103,7 +2112,7 @@ def resolve_project_prefix_by_name(project_name: str) -> str:
     ``register_project`` rejects for exactly the same reason. With a terminal
     attached it was worse than useless: the prompt tier accepted a prefix for the
     absent directory and persisted it, minting the stale registry entry
-    ``_require_existing_repository`` exists to reject (AI-CLI-ok04).
+    ``_require_existing_repository`` exists to reject.
     """
     for tier in (_fleet_registry_prefix, _local_registry_prefix):
         prefix = tier(project_name)

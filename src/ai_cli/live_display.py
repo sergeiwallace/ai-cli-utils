@@ -1,6 +1,6 @@
 """The one owner of Rich live displays (``Live``, ``Progress``, ``Status``).
 
-Nothing here yet: the first live display (the reload line, AI-CLI-zss5) brings the
+Nothing here yet: the first live display (the reload line) brings the
 owner with it. The rule it will implement is set by
 docs/research/rich-live-displays-in-wrapped-sessions.md, section 5. A display
 starts only on a TTY this process holds in the foreground with ``OPOST`` on and no

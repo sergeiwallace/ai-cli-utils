@@ -1968,6 +1968,43 @@ Shards past half their cap: Windows shards reach 24.2 min against a 40 min timeo
 macOS shard 31.0 min against 45. The retune of `seconds_per_shard` and `max_shards` needs the
 per-shard times over the whole window, so it is tracked as its own follow-up.
 
+#### Shard retune (AC-9.2)
+
+Per-shard wall times, read from each run's jobs (`started_at` to `completed_at`) for every
+completed `CI (Windows)` and `CI (macOS)` run created 2026-12-06 04:30Z to 16:40Z:
+
+| Measure | macOS | Windows |
+|---|---|---|
+| Runs | 84 | 83 |
+| Runs at `max_shards` | 49 of 84 (2 shards) | 47 of 83 (12 shards) |
+| Longest shard | 37.8 min | 30.2 min |
+| Median longest shard, runs at `max_shards` | 31.0 min | 26.3 min |
+| Job timeout, and half of it | 45, 22.5 min | 40, 20 min |
+| Duration table, test-seconds | 11,519 | 25,247 |
+| Test-step minutes of a green full run, all shards | 45 to 65 | 230 to 248 |
+
+The longest shard runs about 1.3 times the mean on Windows and about 1.05 times on macOS, and the
+steps before the test step take about a minute a shard. The tables sum each test's own seconds,
+which a shard's parallel workers overlap, so they read higher than the test-step minutes.
+
+The retune sizes the full layout so its longest shard stays under half the timeout, and keeps
+`seconds_per_shard` as the full layout's mean and `files_per_shard` as the file count over
+`max_shards`, the rules the 2026-12-01 and 2026-12-02 amendments set:
+
+| Key | macOS before | macOS after | Windows before | Windows after |
+|---|---|---|---|---|
+| `max_shards` | 2 | 4 | 12 | 20 |
+| `seconds_per_shard` | 5760 | 2880 | 2100 | 1260 |
+| `files_per_shard` | 167 | 92 | 28 | 18 |
+| Expected longest shard | 31 to 38 min | about 18 min | 26 to 30 min | about 17 min |
+
+Each added shard costs about a minute of setup, so a full run adds about 2 job-minutes on macOS
+and 8 on Windows. The 2026-11-30 amendment held macOS at 2 because a third shard waited for a free
+macOS runner. Four shards will wait the same way, so a macOS run's wall time stays about where it
+is, while each shard ends well clear of the 45-minute cap, which is the risk this retune removes.
+Twenty Windows shards can also queue behind the account's concurrent-job limit on a busy hour.
+The measured effect over the next 12 hours is recorded here once that window has run.
+
 ## Verification
 
 - The repository gate: `ruff check src/ tests/ scripts/`, `ruff format --check src/ tests/ scripts/`,
