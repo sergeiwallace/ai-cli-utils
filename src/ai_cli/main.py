@@ -1368,7 +1368,7 @@ def _confirm_mismatched_title_resume(title: str, candidate: Path) -> bool:
         f"but its current title is '{current_title}', not '{title}'.",
         err=True,
     )
-    if not sys.stdin.isatty():
+    if not _out.stdin_is_tty():
         _out.emit(Tag.LAUNCH, "resume", "Non-interactive session — starting fresh instead of resuming it.", err=True)
         return False
     try:
@@ -6424,7 +6424,7 @@ def _do_session_launch(
         not project_prefix_override
         and not name
         and not project
-        and not _config.validate_registry_completeness(interactive=sys.stdin.isatty())
+        and not _config.validate_registry_completeness(interactive=_out.stdin_is_tty())
     ):
         sys.exit(1)
 
@@ -8383,7 +8383,7 @@ def _session_command(engine: str):
                 launch_log_path=str(launch_log.path) if launch_log.path is not None else None,
                 dry_run=dry_run,
                 remote_args=list(remote_args),
-                attach=sys.stdin.isatty() and not split,
+                attach=_out.stdin_is_tty() and not split,
                 naming=naming,
                 allow_partial_migration=allow_partial_migration,
                 probe=probe,

@@ -344,7 +344,7 @@ def validate_print_prompt_and_stdin(
     supplied. Plain-text stdin and multi-line NDJSON streams are refused.
     """
     input_fmt = _option_value(args, "--input-format", "text").strip().lower()
-    is_tty = sys.stdin.isatty() if stdin_is_tty is None else stdin_is_tty
+    is_tty = output.stdin_is_tty() if stdin_is_tty is None else stdin_is_tty
 
     if input_fmt == "stream-json":
         if stdin_text is None:
