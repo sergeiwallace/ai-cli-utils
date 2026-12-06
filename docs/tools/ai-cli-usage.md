@@ -516,7 +516,10 @@ Code's own double Ctrl+C, which all exit with status 0. After a clean exit the w
 `Agent exited; restarting in 3s. Press Ctrl+C to stop.`; one Ctrl+C in that window ends the
 session and returns to the shell you launched from. `ai exit-session` ends it from inside or
 from another terminal. A clean exit in the first three seconds of a run ends the session
-without a restart. Set the window with `[session] restart_stop_window_seconds` (default 3,
+without a restart. An agent starts only in a terminal of at least 20 columns by 5 rows. In a smaller pane, such
+as an editor split dragged very narrow, the wrapper prints `Waiting to start the agent: ...` and
+starts it once the pane is wider; Ctrl+C twice there stops the session instead. Set the window with
+`[session] restart_stop_window_seconds` (default 3,
 0 restarts at once) and turn restarts off with `[session] auto_restart = false`; both are
 read at each exit, so an edit applies at the next one. With restarts off, an exit ends the
 session and returns to the shell you launched from, the same as every other ending.

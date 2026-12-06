@@ -486,7 +486,10 @@ Code's own double Ctrl+C, which all exit with status 0. After a clean exit the w
 `Agent exited; restarting in 3s. Press Ctrl+C to stop.`; one Ctrl+C in that window ends the
 session and returns to the shell you launched from. `ai exit-session` ends it from inside or
 from another terminal. A clean exit in the first three seconds of a run ends the session
-without a restart. Set the window with `[session] restart_stop_window_seconds` (default 3,
+without a restart. An agent starts only in a terminal of at least 20 columns by 5 rows. In a smaller pane, such
+as an editor split dragged very narrow, the wrapper prints `Waiting to start the agent: ...` and
+starts it once the pane is wider; Ctrl+C twice there stops the session instead. Set the window with
+`[session] restart_stop_window_seconds` (default 3,
 0 restarts at once) and turn restarts off with `[session] auto_restart = false`; both are
 read at each exit, so an edit applies at the next one. A session whose relaunch policy its
 owner set to `never` (`ai sessions policy <slug> never`) is not restarted either, and the
@@ -1709,6 +1712,10 @@ Each phase is the line's operation (see
   status and up to 12 recent terminal lines. This applies to managed and one-shot
   tmux panes and bare sessions with a launcher-owned PTY. On a remote launch, SSH
   and mosh also report the saved startup diagnostic when the connection ends.
+  Each exit line the log records ends with its cause: `cause: terminal lost` when a
+  hangup ended the agent (its pane closed or the client's terminal went away),
+  `cause: renderer loss` when it failed in a terminal smaller than 20 by 5 (with the
+  size), and `cause: agent exit` otherwise.
   New launch logs are created with owner-only permissions on POSIX systems.
 - `--dry-run` prints its plan of resolved values on stdout instead of launching.
 - Every line starts at column 0 of its own row and the process exits on a fresh row,
@@ -2128,6 +2135,14 @@ shell      = "ShellUtility"
 ```
 
 The color palette (16 entries, configurable) is defined in `[iterm2.palette]`. Each session gets a collision-free slot via lease files. When a tab color is set, the session icon is automatically tinted with a contrasting color (180° HSL hue rotation). When no color is set, the Claude brand orange (`#da7756`) is used as fallback.
+
+## Python API
+
+`from ai_cli import live_codex_sessions` provides a read-only census of live interactive
+Codex sessions with a launcher pane binding and a matching local registry record. Each
+row has a `thread_id` and a `registry_record_id`, both strings. Dead or ambiguous sessions
+are omitted. An empty list means the census found no matches. `None` means a required
+source was unavailable.
 
 ## Requirements
 
