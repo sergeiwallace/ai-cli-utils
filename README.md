@@ -1109,7 +1109,9 @@ a naming example) is not counted ([contract](docs/reference/migrate-session-hook
 worktree or the session exists, it finishes any migration to NEW this host recorded
 unfinished and re-plans the ones recorded finished. If a part is still left, it starts
 nothing, prints the parts left and the `ai migrate-session OLD NEW --finish -r REPO`
-command, and exits 1. `-P/--allow-partial-migration` starts it anyway and writes the
+command, and exits 1. A pair whose only part left is the Beads re-key warns with the
+`--beads-only` command and starts, since that re-key runs while NEW is live.
+`-P/--allow-partial-migration` starts it anyway and writes the
 parts left into the launch log ([details](docs/tools/cc-session-adoption.md#migrating-a-session-that-already-has-a-slot-ai-migrate-session)).
 
 A session that is finished for good has its home slot retired by its owner with
