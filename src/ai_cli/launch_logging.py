@@ -1,7 +1,7 @@
 """Persistent, bounded log files for session-launch diagnostics.
 
 Every record a launch produces reaches its log through the output module's file
-sink (AI-CLI-2gq3), rendered from the record itself, so a line's level is the
+sink, rendered from the record itself, so a line's level is the
 record's own. The stderr mirror here only adds what is not a record: a traceback,
 or a line some library printed. A log that cannot be created or written is
 skipped: it never changes what the terminal shows.
@@ -213,7 +213,7 @@ def create_launch_log(session_name: str) -> LaunchLog:
         # outlives the directory entry), which is exactly why this was invisible there.
         # Windows raises `PermissionError: [WinError 32]`, which `missing_ok` does not
         # suppress, so `ai c` died inside log setup before launching anything as soon
-        # as a prune candidate belonged to a live session (AI-CLI-4tno).
+        # as a prune candidate belonged to a live session.
         with contextlib.suppress(OSError):
             stale.unlink(missing_ok=True)
 

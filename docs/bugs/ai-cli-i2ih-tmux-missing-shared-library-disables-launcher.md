@@ -3,13 +3,12 @@ title: "`ai c` dies at `tmux new-session` when tmux's shared library vanishes �
 category: bug
 tags: [bug, tmux, native-dependencies, dynamic-loader, self-healing, launcher]
 status: fixed
-source: "AI-CLI-i2ih"
 template_version: "bug-1.0.0"
 ---
 
 <!-- doc:region name="summary" kind="replaceable" -->
 
-# [AI-CLI-i2ih] `ai c` dies at `tmux new-session` when tmux's shared library vanishes
+# `ai c` dies at `tmux new-session` when tmux's shared library vanishes
 
 **Status:** fixed
 
@@ -17,7 +16,7 @@ template_version: "bug-1.0.0"
 
 **Created:** 2026-09-09
 
-**Tasks:** AI-CLI-i2ih (auto-provision tmux's runtime dependencies), AI-CLI-d89q (make the health check assert execution, not resolution)
+**Tasks:** auto-provision tmux's runtime dependencies; make the health check assert execution, not resolution
 
 **Related:**
 - `docs/bugs/historical-task-tmux-bare-call-windows-unsupported.md` — the other end of the same "tmux is optional" contract
@@ -136,14 +135,14 @@ operator paid for a worktree checkout before finding out.
 
 ## Fix Options and the recorded decision
 
-AI-CLI-i2ih's AC-7 required an explicit choice between four options.
+The provisioning task's AC-7 required an explicit choice between four options.
 
 > **Decision:** `(1)+(4)` — option 1 (vendor the libraries + a launch wrapper), adopted in
 > **discovery** form rather than by shipping copies, plus option 4 (detect and fail loudly) as an
 > unconditional floor. Option 3 is retained for an **absent** tmux only; option 2 is rejected.
 
 <!-- decision-record: chosen-option=(1)+(4); ai-family=claude; ai-model=us.anthropic.claude-opus-5[1m]; ai-effort=high; ai-profile=session-driver -->
-<!-- decision-lineage: decision-id=AI-CLI-i2ih/D-1; decision-topic=how-to-provision-tmux-native-runtime-dependencies; governs=src/ai_cli/native_deps.py:repair_loader_path; normalized-proposition=a-missing-shared-library-is-repaired-by-discovering-it-on-the-host-not-by-vendoring-or-installing; applicability=package:ai-cli-utils,platform:posix; outcome-id=tmux-launch-self-heals-after-a-host-rebuild; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-1; decision-topic=how-to-provision-tmux-native-runtime-dependencies; governs=src/ai_cli/native_deps.py:repair_loader_path; normalized-proposition=a-missing-shared-library-is-repaired-by-discovering-it-on-the-host-not-by-vendoring-or-installing; applicability=package:ai-cli-utils,platform:posix; outcome-id=tmux-launch-self-heals-after-a-host-rebuild; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 **Decided by Claude Opus 5 (`us.anthropic.claude-opus-5[1m]`), 2026-09-09**, under the
 Authority test: the choice is contained, reversible, and touches no interface outside this
@@ -252,7 +251,7 @@ into a shell outside `ai` stays broken, which is why `ai doctor` prints the exac
   `tmux_runs()` flips `False → True`, and a child process inheriting the repaired
   environment runs `tmux 3.7c`. `ai doctor` reports `OK tmux` with the `export` line, and
   `ai c 99 --dry-run` resolves `mode  local, tmux` where it previously died.
-- **AI-CLI-i2ih AC-5, the stated metric**: the real-tmux tests that had been skipping on
+- **The provisioning task's AC-5, the stated metric**: the real-tmux tests that had been skipping on
   this host now **run**, 0 skipped. `tests/conftest.py::tmux_runnable` applies the
   production repair before giving up, which is also the only way those tests observe the
   repair against a live tmux server rather than a fixture.

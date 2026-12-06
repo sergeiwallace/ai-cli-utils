@@ -25,10 +25,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import statistics
 import subprocess
 import sys
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 WORKFLOWS = ("CI", "CI (macOS)", "CI (Windows)")
@@ -46,6 +47,17 @@ def moment(value: str | None) -> datetime | None:
     if parsed.tzinfo is None:
         raise MinutesError(f"timestamp {value!r} has no time zone; give one, for example 2026-11-24T00:00:00Z")
     return parsed
+
+
+def query_time(value: datetime | None) -> str:
+    """A bound of the `created` qualifier, in UTC with a `Z`, the form GitHub documents.
+
+    An `isoformat()` offset carries a `+`, which GitHub reads as a space unless it is encoded,
+    and then matches no run at all and reports no error.
+    """
+    if value is None:
+        return "*"
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def system_of(labels: list[str]) -> str:
@@ -67,11 +79,18 @@ def job_minutes(job: dict) -> float:
     return (completed - started).total_seconds() / 60
 
 
-def gh_lines(repository: str, endpoint: str, field: str) -> list[dict]:
-    command = ["gh", "api", "--paginate", "-X", "GET", f"repos/{repository}/{endpoint}", "--jq", f".{field}[]"]
+def gh_lines(repository: str, path: str, query: dict[str, str], field: str) -> list[dict]:
+    """Rows of ``field`` from ``gh api``, with the query sent as fields so gh encodes each value.
+
+    A query written into the path would put a raw ``&`` in an argument, which ``cmd.exe`` splits
+    on when ``gh`` is a ``.cmd`` or ``.bat`` shim on Windows.
+    """
+    gh = shutil.which("gh") or "gh"
+    fields = [arg for key, value in query.items() for arg in ("-f", f"{key}={value}")]
+    command = [gh, "api", "--paginate", "-X", "GET", f"repos/{repository}/{path}", *fields, "--jq", f".{field}[]"]
     result = subprocess.run(command, capture_output=True, text=True, check=False)
     if result.returncode != 0:
-        raise MinutesError(f"gh api {endpoint} failed: {result.stderr.strip()}")
+        raise MinutesError(f"gh api {path} failed: {result.stderr.strip()}")
     return [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
 
 
@@ -87,13 +106,13 @@ class Source:
     def runs(self, since: datetime | None, until: datetime | None) -> list[dict]:
         if self.recorded is not None:
             return self._read("runs.json")["workflow_runs"]
-        window = f"{since.isoformat() if since else '*'}..{until.isoformat() if until else '*'}"
-        return gh_lines(self.repository, f"actions/runs?per_page=100&created={window}", "workflow_runs")
+        window = f"{query_time(since)}..{query_time(until)}"
+        return gh_lines(self.repository, "actions/runs", {"per_page": "100", "created": window}, "workflow_runs")
 
     def jobs(self, run_id: int) -> list[dict]:
         if self.recorded is not None:
             return self._read(f"jobs-{run_id}.json")["jobs"]
-        return gh_lines(self.repository, f"actions/runs/{run_id}/jobs?filter=all&per_page=100", "jobs")
+        return gh_lines(self.repository, f"actions/runs/{run_id}/jobs", {"filter": "all", "per_page": "100"}, "jobs")
 
     def _read(self, name: str) -> dict:
         path = (self.recorded or Path()) / name

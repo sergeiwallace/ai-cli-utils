@@ -104,7 +104,7 @@ def tmux_runs(timeout: int = 10) -> bool:
 
     This is THE predicate every tmux decision hangs on. Anything asking
     :func:`tmux_present` instead is asking whether a file exists, which the
-    launcher already learned is a different question (AI-CLI-d89q).
+    launcher already learned is a different question.
     """
     if not tmux_present():
         return False
@@ -132,7 +132,7 @@ def install_tmux(timeout: int = 300) -> InstallResult:
     Never raises. Verification re-probes by EXECUTING tmux rather than trusting
     the manager's exit status or the binary's mere presence: some managers exit 0
     having only staged an install, and a manager that lands a tmux which cannot
-    load its own libraries has not given us a working tmux either (AI-CLI-d89q).
+    load its own libraries has not given us a working tmux either.
     """
     return attempt_installs(_INSTALLERS.get(sys.platform, []), verify=tmux_runs, timeout=timeout)
 
@@ -178,8 +178,8 @@ def ensure_tmux(auto_install: bool = True, quiet: bool = False) -> InstallResult
     Which route runs depends on WHY tmux is unusable, and the two are not
     interchangeable:
 
-    * **Does tmux run?** Not "is it on PATH" — that conflation is the whole of
-      AI-CLI-d89q, and it is what let a tmux missing a shared library report
+    * **Does tmux run?** Not "is it on PATH" — that conflation is the whole
+      bug, and it is what let a tmux missing a shared library report
       itself healthy through an entire launch.
     * **Absent: attempt one unattended install.** Unchanged; a package manager is
       the only thing that can produce a tmux that is not there.
@@ -188,7 +188,7 @@ def ensure_tmux(auto_install: bool = True, quiet: bool = False) -> InstallResult
       process's environment, and is what actually fixes the measured failure.
 
     **A present-but-broken tmux is deliberately NOT sent to a package manager**
-    (decided while fixing AI-CLI-i2ih). A manager cannot be verified to have
+    (decided while fixing tmux lost on every restart). A manager cannot be verified to have
     fixed the tmux that will actually run: the broken binary keeps its place on
     PATH, so a freshly installed one elsewhere leaves ``tmux_runs()`` False and
     the launch has paid the manager's full timeout — up to five minutes, on every

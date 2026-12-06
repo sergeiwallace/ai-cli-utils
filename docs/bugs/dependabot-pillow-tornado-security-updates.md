@@ -4,7 +4,6 @@ category: bugs
 tags: [dependencies, security, dependabot, pillow, tornado, uv]
 status: fix-deployed
 severity: P1
-task: AI-CLI-166
 ---
 
 <!-- doc:region name="summary" kind="replaceable" -->
@@ -16,8 +15,6 @@ task: AI-CLI-166
 **Severity:** P1 — 17 open Dependabot alerts affected dependencies in the published lockfile.
 
 **Created:** 2026-08-01
-
-**Task:** AI-CLI-166
 
 ## Symptoms
 

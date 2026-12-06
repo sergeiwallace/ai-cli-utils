@@ -1,5 +1,5 @@
 ---
-title: "AI-CLI-203/AI-CLI-204 worktree launch fix — audit"
+title: "Worktree launch fix — audit"
 category: audit
 tags: [audit, ai-cli-203, ai-cli-204, worktree, session-launch]
 status: converged-with-follow-up
@@ -16,7 +16,7 @@ delegation_provenance:
   session: none
 ---
 
-# AI-CLI-203/AI-CLI-204 worktree launch fix — audit
+# Worktree launch fix — audit
 
 Note: the Gemini CLI was deprecated; `ai g` now launches the Antigravity CLI (agy).
 
@@ -68,13 +68,13 @@ low blast radius — findings incorporated by Claude
 
 ## Scope
 
-Target: the AI-CLI-203/AI-CLI-204 fix at commit `23e8796` — `src/ai_cli/session.py`'s
+Target: the worktree launch fix at commit `23e8796` — `src/ai_cli/session.py`'s
 `create_worktree()` (case-insensitive-filesystem-safe registered-worktree matching via
 `Path.samefile`, and removal of the automatic `shutil.rmtree` recycle path in favor of an
 unconditional refusal) and `src/ai_cli/main.py`'s `_announce_worktree_isolation()` (now reports
 the actual created-vs-reused outcome, for both `ai c` and `ai g`, both root and non-root
-launches). Scope: internal consistency, AC compliance against bd issues AI-CLI-b5c9 (external ref
-AI-CLI-203) and AI-CLI-y98c (external ref AI-CLI-204), domain validity of the filesystem-identity
+launches). Scope: internal consistency, AC compliance against bd issues for the
+worktree-matching bug and the announcement bug, domain validity of the filesystem-identity
 comparison and the refuse-only-never-delete safety property, and any independent findings —
 missed call sites, edge cases in the `samefile`/case-insensitivity handling, test coverage gaps,
 or regressions in adjacent worktree/session-launch logic.
@@ -101,12 +101,12 @@ sandbox exposes no writable temporary directory and permits writes only to this 
 | Severity | Count | Of which fixed | Of which deferred |
 |----------|-------|----------------|-------------------|
 | P0 | 0 | 0 | 0 |
-| P1 | 5 | 3 | 1 (AI-CLI-205, N-5) |
+| P1 | 5 | 3 | 1 (the concurrency follow-up, N-5) |
 | P2 | 8 | 6 | 1 (N-6, corrected not fixed) |
 | P3 | 1 | 1 | 0 |
 | **Total** | **14** | **10** | **2** |
 
-**Ship-readiness verdict for the ORIGINAL scope (AI-CLI-203/204 — the case-insensitive
+**Ship-readiness verdict for the ORIGINAL scope (the worktree launch fix — the case-insensitive
 collision/delete bug and the create-vs-reuse announcement accuracy):** **Ready, shipped, and
 independently verified.** JA-1 through JA-5, DV-3, DV-4 all PASS across every round; the
 `shutil.rmtree` recycle path is gone and every unregistered collision refuses. Both issues are
@@ -119,10 +119,10 @@ leaves a registered-but-incomplete worktree that a waiting launcher can reuse wi
 that initialization) had a fix attempt in this session that was reverted after independently
 finding it broke ordinary worktree reuse/adoption (27 test failures — the fix wrongly assumed
 every registered worktree's checked-out branch is named `wt-<ai_name>`). Filed as its own issue,
-**AI-CLI-205 (P1, open)**, for a more careful follow-up rather than iterating further under time
+**A P1 concurrency follow-up (open)**, for a more careful follow-up rather than iterating further under time
 pressure. This gap requires two specific, unlikely-to-coincide conditions (a genuine race between
 two launchers for the identical session slot, AND the first launcher failing mid-initialization) —
-narrow enough that it does not block the shipped AI-CLI-203/204 fix, which stands independently.
+narrow enough that it does not block the shipped worktree launch fix, which stands independently.
 
 <!-- /doc:region name="scope" -->
 
@@ -341,7 +341,7 @@ absent) and verify the original files/commit IDs survive.
 
 > `"status":"open"`
 
-The verification output was `AI-CLI-b5c9 open` and `AI-CLI-y98c open` while `23e8796` is already
+The verification output was `<matching-issue-id> open` and `<announce-issue-id> open` while `23e8796` is already
 `origin/main`.
 
 **Why it matters:** Tracking state now contradicts shipped repository state, so future planning
@@ -350,7 +350,7 @@ can duplicate work or treat the fix as incomplete for the wrong reason.
 **Verification command:**
 
 ```bash
-.venv/bin/python -c 'import json; [print(d["id"], d["status"]) for d in map(json.loads, open(".beads/issues.jsonl")) if d.get("id") in {"AI-CLI-b5c9", "AI-CLI-y98c"}]'
+.venv/bin/python -c 'import json; [print(d["id"], d["status"]) for d in map(json.loads, open(".beads/issues.jsonl")) if d.get("id") in {"<matching-issue-id>", "<announce-issue-id>"}]'
 ```
 
 **Recommendation:** After the P1 follow-up is linked, close both issues or explicitly reopen them
@@ -358,7 +358,7 @@ with the outstanding audit findings and follow-up commit as the remaining scope.
 
 #### F-2: The public issue artifact contains account-specific reproduction data — `P2`
 
-**Location:** `.beads/issues.jsonl:198` (`AI-CLI-b5c9` description, `REPRODUCTION` step 1)
+**Location:** `.beads/issues.jsonl:198` (the worktree-matching issue description, `REPRODUCTION` step 1)
 
 **Evidence:**
 
@@ -373,7 +373,7 @@ personal identifiers and account-specific examples in public source and docs.
 **Verification command:**
 
 ```bash
-.venv/bin/python -c 'import json,re; d=next(d for d in map(json.loads,open(".beads/issues.jsonl")) if d.get("id")=="AI-CLI-b5c9"); print("account_specific_identifier_present=", bool(re.search(r"\n  1\. [a-z]+(?:[^ ]*) project_prefix is registered", d["description"], re.I)))'
+.venv/bin/python -c 'import json,re; d=next(d for d in map(json.loads,open(".beads/issues.jsonl")) if d.get("id")=="<matching-issue-id>"); print("account_specific_identifier_present=", bool(re.search(r"\n  1\. [a-z]+(?:[^ ]*) project_prefix is registered", d["description"], re.I)))'
 ```
 
 **Recommendation:** Rewrite the reproduction with generic actors and paths (for example, “a
@@ -482,7 +482,7 @@ source/test files, and the verification commands below were run against the chec
 
 | ID | Verdict | Evidence |
 |----|---------|----------|
-| F-1 | FAIL (CONFIRMED) | `.beads/issues.jsonl:198-199` still contains `"status":"open"` for both issues. `AI-CLI-b5c9` now has resolution/status notes, but `AI-CLI-y98c` has neither, and the P1 follow-up named as the reason for leaving them open landed in `b2072ca`. See N-2. |
+| F-1 | FAIL (CONFIRMED) | `.beads/issues.jsonl:198-199` still contains `"status":"open"` for both issues. The worktree-matching issue now has resolution/status notes, but the announcement issue has neither, and the P1 follow-up named as the reason for leaving them open landed in `b2072ca`. See N-2. |
 | F-2 | PASS (CONFIRMED) | `.beads/issues.jsonl:198` now uses generic `APP`, `app-1`, “A project's project_prefix,” and “display-id”; the account-specific reproduction strings identified by Round 1 are absent. |
 
 ### R2.3 AD-N decisions verification
@@ -527,16 +527,16 @@ assert the specific error and diagnostic, while retaining the main-launch refusa
 
 > `Update issue state after follow-up scope is linked.`
 
-**Actual state:** Commit `9187629` added resolution notes only to `AI-CLI-b5c9` and deliberately left
+**Actual state:** Commit `9187629` added resolution notes only to the worktree-matching issue and deliberately left
 both records open pending the P1 follow-up. That follow-up subsequently landed as `b2072ca`, but
-both records remain `"status":"open"`; `AI-CLI-y98c` has no equivalent resolution/status note.
+both records remain `"status":"open"`; the announcement issue has no equivalent resolution/status note.
 
 **Why it matters:** The tracker still presents both shipped AC sets as open work and gives the two
 issues inconsistent completion evidence.
 
 **Verification note:** CONFIRMED by parsing the two JSONL records: output was
-`AI-CLI-b5c9 status=open resolved_note=True status_note=True` and
-`AI-CLI-y98c status=open resolved_note=False status_note=False`.
+`<matching-issue-id> status=open resolved_note=True status_note=True` and
+`<announce-issue-id> status=open resolved_note=False status_note=False`.
 
 **Recommended fix (Round 3):** Close both issues with the implementing commit references and track
 N-1/N-3 separately, or explicitly redefine both remaining scopes and add symmetric status notes.
@@ -785,7 +785,7 @@ upstream-mutation step on every single reuse — not only the narrow N-5 recover
 a second, independent problem with the same diff.
 
 **Disposition:** reverted (`git checkout -- src/ai_cli/session.py tests/test_session.py`); nothing
-from this attempt shipped. N-5 tracked as its own follow-up issue, **AI-CLI-205** (P1, open), with
+from this attempt shipped. N-5 tracked as its own follow-up issue, **a P1 concurrency follow-up** (open), with
 the failure mode and a safer design direction recorded on the issue (verify the actual checked-out
 branch rather than assuming the naming convention; only mutate upstream when a check shows it's
 genuinely missing/wrong, matching how the symlink/trust/envrc steps already behave). Not iterated
@@ -862,18 +862,18 @@ cross-process coordination contract for a session slot.
 
 ## Sign-Off Checklist
 
-**For the shipped AI-CLI-203/204 scope:**
+**For the shipped worktree launch scope:**
 
 - [x] All P0 findings have linked fixes (none)
 - [x] All P1 findings in the original scope (DV-1, DV-2) fixed and verified
-- [x] AI-CLI-203/204's own AC sets (JA-1 through JA-5) independently PASS-verified
+- [x] The two issues' own AC sets (JA-1 through JA-5) independently PASS-verified
 - [x] Both issues closed with accurate close reasons (N-6 correction applied)
 
 **For the concurrency-hardening extension (AD-1 and its findings):**
 
-- [ ] All P1 findings fixed or explicitly deferred with rationale — N-5 deferred to AI-CLI-205
+- [ ] All P1 findings fixed or explicitly deferred with rationale — N-5 deferred to the concurrency follow-up
       with rationale (see Round 4); N-1/N-3 fixed and verified
-- [x] All P2/P3 findings logged to a follow-up tracker (AI-CLI-205 for N-5; N-6 corrected inline)
+- [x] All P2/P3 findings logged to a follow-up tracker (the concurrency follow-up for N-5; N-6 corrected inline)
 - [ ] AD-1 approved or explicitly closed with rationale — still `[PENDING]`; the implemented
       lock+timeout is sound (Round 3 R3.1) but the owner-metadata portion was never built and the
       decision was never formally closed
@@ -896,8 +896,8 @@ cross-process coordination contract for a session slot.
 | 2026-08-10 | Round 1 | Independent audit complete: 8 findings (2 P1, 5 P2, 1 P3), 8/8 reproduced; no source edits; AD-1 pending. |
 | 2026-08-10 | Round 2 | Verification complete at `1bd495c`: 11 PASS, 1 PARTIAL, 1 FAIL; AD-1 PARTIAL; 4 new findings (2 P1, 2 P2); no target edits. |
 | 2026-08-10 | Round 3 | Resolution verification complete at `1ad2615`: N-1/N-4 PASS, N-2/N-3 PARTIAL, AD-1 PARTIAL; N-5 (P1) and N-6 (P2) added; no target edits; pytest blocked before collection by sandbox temporary-directory policy. |
-| 2026-08-10 | — | N-6 corrected: both issues' close reasons updated to stop claiming verification Round 2 explicitly withheld. N-5 filed as its own issue, AI-CLI-205. |
-| 2026-08-10 | Round 4 (attempted, reverted) | N-5 fix attempt broke ordinary worktree reuse (27 test failures, independently verified outside the audit sandbox) via a wrong branch-name assumption on the reuse path. Reverted before commit; nothing shipped. AI-CLI-205 left open with the failure mode and a safer design direction recorded. Converged: AI-CLI-203/204 shipped scope is fully verified and closed; the concurrency-hardening extension has one known, narrow, non-blocking gap tracked separately. |
+| 2026-08-10 | — | N-6 corrected: both issues' close reasons updated to stop claiming verification Round 2 explicitly withheld. N-5 filed as its own issue, the concurrency follow-up. |
+| 2026-08-10 | Round 4 (attempted, reverted) | N-5 fix attempt broke ordinary worktree reuse (27 test failures, independently verified outside the audit sandbox) via a wrong branch-name assumption on the reuse path. Reverted before commit; nothing shipped. The concurrency follow-up was left open with the failure mode and a safer design direction recorded. Converged: the shipped worktree launch scope is fully verified and closed; the concurrency-hardening extension has one known, narrow, non-blocking gap tracked separately. |
 
 <!-- /doc:region name="audit_log" -->
 
@@ -1048,13 +1048,13 @@ as `FAIL — fixed inline` with the commit hash of your fix.
 
 ## Your Task
 
-Audit the AI-CLI-203/AI-CLI-204 fix (src/ai_cli/session.py, src/ai_cli/main.py, and their tests)
+Audit the worktree launch fix (src/ai_cli/session.py, src/ai_cli/main.py, and their tests)
 at commit 23e8796 against the scope below, on the following validation dimensions:
 
   1. Internal Consistency (IC-N): does the fix contradict itself, or leave `create_worktree()`'s
      callers (e.g. `session_adopt.py`) or its docstring out of sync with the new behavior?
   2. Spec / AC Compliance (JA-N): does it satisfy every acceptance criterion in bd issues
-     AI-CLI-b5c9 (AI-CLI-203) and AI-CLI-y98c (AI-CLI-204), reproduced verbatim below?
+     the worktree-matching and announcement issues, reproduced verbatim below?
   3. Domain Validity (DV-N): is the `Path.samefile`-based filesystem-identity comparison correct
      and complete (race conditions between the check and use, symlink handling, the directory not
      existing yet, permission-denied cases)? Is "never auto-delete, always refuse" actually
@@ -1108,7 +1108,7 @@ You MUST run a Verification Matrix on at least 5 of your own findings (or all of
 than 5 exist): re-run the verification command and record the actual output. A finding without a
 reproduced verification command is a hypothesis, not a fact.
 
-## AI-CLI-b5c9 / AI-CLI-203 — acceptance criteria (verbatim)
+## Worktree-matching issue — acceptance criteria (verbatim)
 
 - Root cause reproduced with a minimal test (or documented why not reproducible in CI, e.g.
   case-insensitive-fs-only) before the fix lands.
@@ -1128,7 +1128,7 @@ reproduced verification command is a hypothesis, not a fact.
   directory has uncommitted changes, unpushed commits, or commits absent from the integration
   branch.
 
-## AI-CLI-y98c / AI-CLI-204 — acceptance criteria (verbatim)
+## Announcement issue — acceptance criteria (verbatim)
 
 - Launching into a brand-new worktree prints "Creating ... <path>"; launching into an
   already-registered existing worktree prints something like "Using existing worktree: <path>" --
@@ -1140,7 +1140,7 @@ reproduced verification command is a hypothesis, not a fact.
   session slot (existing), asserting on the exact message content re: created-vs-reused and the
   path.
 - No change to worktree creation/deletion behavior itself in this issue's scope (implemented
-  together with AI-CLI-203 as one coherent change, per the delegation brief).
+  together with the worktree-matching issue as one coherent change, per the delegation brief).
 
 ## Code-review scope (lean toward over-reading)
 
@@ -1168,7 +1168,7 @@ read list before producing findings.
 3. `tests/test_session.py` — `TestCreateWorktree`, `TestCreateWorktreeEdgeCases`,
    `TestCreateWorktreeEdgeCases2`.
 4. `tests/test_session_launch_locality.py` — the worktree-isolation-announcement tests
-   (search `AI-CLI-195`).
+  .
 5. `tests/test_worktree_container_collision.py` — the full file; this is where the new
    case-collision regression tests live.
 
@@ -1213,7 +1213,7 @@ found; faked findings are not. Cite file:line for every codebase claim.
 ```text
 You are a principal staff engineer specializing in developer-experience tooling, CLI session
 orchestration, and Git worktree management (same domain as Round 1, ideally a fresh agent/model
-for independent verification). You are reading the Round 1 audit of the AI-CLI-203/AI-CLI-204
+for independent verification). You are reading the Round 1 audit of the
 worktree launch fix — see the Round 1 Reviewer Prompt above in this same audit doc. This is the
 Round 2 verification pass.
 

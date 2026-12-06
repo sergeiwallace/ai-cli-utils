@@ -23,8 +23,6 @@ and the documented orphan-recovery procedure does not merely fail, it selects a
 
 **Created:** 2026-08-05
 
-**Task:** AI-CLI-150
-
 ## Symptoms
 
 Two symptoms were reported together and assumed to share a cause. They do not.

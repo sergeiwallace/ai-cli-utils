@@ -10,7 +10,7 @@ A native binary has a second failure mode a package manager cannot describe: it
 is *there* and cannot run, because the dynamic loader can no longer find a
 shared library it was linked against. That is not hypothetical — an ephemeral
 container filesystem rebuilt underneath a persistent per-user prefix produces it
-on every restart (AI-CLI-i2ih). The loader-repair half of this module handles it
+on every restart. The loader-repair half of this module handles it
 by *discovery*: the library is usually still on the box, in a directory the
 loader was never told to look in, and pointing it there costs nothing and
 installs nothing. Vendoring copies of system libraries was the alternative and
@@ -91,11 +91,7 @@ def can_prompt_for_root() -> bool:
         return False  # no sudo; elevation is a UAC prompt we must never trigger
     if shutil.which("sudo") is None:
         return False
-    try:
-        return sys.stdin.isatty()
-    except (AttributeError, ValueError, OSError):
-        # A detached or closed stdin raises rather than answering False.
-        return False
+    return _out.stdin_is_tty()
 
 
 def passwordless_sudo(timeout: int = 10) -> tuple[bool, str]:
@@ -145,7 +141,7 @@ def _authenticate_root(timeout: int = 120) -> bool:
 
 # --- Provisioning into a prefix the host cannot take away --------------------
 #
-# The lesson behind this section (AI-CLI-i2ih): a binary is only as durable as
+# The lesson behind this section: a binary is only as durable as
 # the least durable thing it depends on. A conda/micromamba base prefix is a
 # perfectly good place to install a tool, right up until that prefix lives on a
 # filesystem the platform rebuilds -- measured on a managed notebook host, where

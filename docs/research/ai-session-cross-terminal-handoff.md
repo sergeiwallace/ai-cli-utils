@@ -13,7 +13,7 @@ template_version: "research-1.2.0"
 
 **Created:** 2026-08-02
 
-**Task:** AI-CLI-153..157 (design + implementation issues derived from this research)
+**Task:** the design and implementation issues derived from this research
 
 ## Table of Contents
 

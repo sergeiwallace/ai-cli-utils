@@ -1,18 +1,17 @@
 ---
-title: "AI-CLI-5abz design run — Run Ledger"
+title: "VS Code terminal tab naming design run — Run Ledger"
 category: audit
 tags: [audit, run-ledger, orchestration]
 status: active
 source: "claude-fable-5-1-2026-09-16"
 template_version: "audit-1.0.0"
-task: AI-CLI-5abz
 ---
 
-# AI-CLI-5abz design run — Run Ledger
+# VS Code terminal tab naming design run — Run Ledger
 
 **Target artifact:** `docs/designs/vscode-terminal-tab-naming.md`
 
-This is the orchestration cursor and restart contract for the AI-CLI-5abz research + design run. It
+This is the orchestration cursor and restart contract for the tab-naming research + design run. It
 is not an audit of the design; no audit stage ran.
 
 ## Run Ledger

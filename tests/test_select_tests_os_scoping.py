@@ -295,7 +295,7 @@ def test_given_full_mode_event_when_planned_then_platform_scoping_does_not_reduc
 ) -> None:
     _commit(sample_repo, {"docs/guides/getting-started.md": "# Updated\n"}, "docs update")
 
-    expected_shards = {"linux": "1", "macos": "2", "windows": "12"}
+    expected_shards = {"linux": "1", "macos": "4", "windows": "20"}
     for os_name, count in expected_shards.items():
         code, _plan, outputs, text = _plan_for_os(sample_repo, tmp_path, os_name, event="push")
         assert code == 0, text
@@ -328,7 +328,8 @@ def test_given_heavy_macos_files_under_one_shards_file_count_when_planned_then_m
 
     assert code == 0, text
     assert set(heavy) <= {item["file"] for item in plan["selected"]}
-    assert outputs["shard_count"] == str(layout["max_shards"]) == "2"
+    assert outputs["shard_count"] == "2"
+    assert layout["max_shards"] > 2
 
 
 @pytest.mark.parametrize(

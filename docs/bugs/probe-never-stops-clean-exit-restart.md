@@ -1,21 +1,18 @@
 ---
-title: "[AI-CLI-4dil8] A probe's boot policy never also stopped its restart after /exit"
+title: "A probe's boot policy never also stopped its restart after /exit"
 category: bugs
 tags: [bug, session, probe, auto-restart, relaunch-policy]
 status: fix-deployed
 severity: P2
-task: AI-CLI-4dil8
 ---
 
-# [AI-CLI-4dil8] A probe never auto-restarted after a clean exit
+# A probe never auto-restarted after a clean exit
 
 **Status:** fix-deployed
 
 **Severity:** P2
 
 **Created:** 2026-11-22
-
-**Task:** `AI-CLI-4dil8`
 
 ## Symptoms
 

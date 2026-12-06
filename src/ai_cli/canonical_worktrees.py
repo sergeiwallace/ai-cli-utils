@@ -73,7 +73,7 @@ def get_canonical_worktree_registry_path() -> Path:
     administrators and tests that keep state on a separately managed persistent
     volume.
 
-    The mount check is the whole point, not a formality (AI-CLI-hgna).  This used
+    The mount check is the whole point, not a formality.  This used
     to accept the path whenever a DIRECTORY of that name existed, which is a claim
     about a name rather than about storage.  On one EC2 Linux host that directory exists --
     ``credo`` created it, and it holds only ``.credo`` -- while the host has no EFS
@@ -115,7 +115,7 @@ def prune_missing_worktrees(payload: dict) -> int:
     A registry entry only exists to answer "is this path a canonical session worktree",
     which a path that is gone cannot be. Without this the file only ever grows: a removed
     session worktree leaves a dead entry behind forever, and a run of the test suite used to
-    leave one per test (AI-CLI-u2ox measured 935 dead pytest temp paths out of 938 entries,
+    leave one per test (one measurement found 935 dead pytest temp paths out of 938 entries,
     which made the registry useless for the question deletion guards ask it).
 
     Applied on WRITE, under the exclusive lock the caller already holds, rather than on

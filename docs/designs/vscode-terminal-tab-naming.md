@@ -8,7 +8,6 @@ template_version: "design-1.0.0"
 delegation_provenance:
   version: 2
   contributors: []
-task: AI-CLI-5abz
 ---
 <!-- Full structure: see TEMPLATE.md in this directory -->
 
@@ -47,8 +46,6 @@ The index below is non-authoritative; the ask above governs.
 **Status:** DRAFT
 
 **Created:** 2026-09-16
-
-**Task:** AI-CLI-5abz
 
 **Research:** [📄 ai-cli-utils/docs/research/vscode-integrated-terminal-tab-naming.md](../research/vscode-integrated-terminal-tab-naming.md)
 
@@ -217,7 +214,7 @@ involved already exist:
 - **tmux configuration** — this design adds a third tmux option alongside the two
   `_configure_tmux_for_iterm2()` already sets unconditionally. It does not modify that function; see
   D-2 and Risk 3 for the naming debt that creates and how it is handled.
-- **`AI-CLI-4rg1`** (broader VS Code tab automation: icons, colours, context-driven changes) is
+- **The broader tab-automation task** (broader VS Code tab automation: icons, colours, context-driven changes) is
   related and deliberately not absorbed. This design ships the tab **name** only.
 
 ## Implementation Phases
@@ -277,7 +274,7 @@ involved already exist:
   in the VS Code integrated terminal and confirms the tab reads the session name. AC-6 is satisfied
   by this recorded live check together with T-1.2's argv assertions. **No unit test in this
   repository can observe the outer terminal's tab, so green tests are not sufficient to close
-  AI-CLI-5abz.**
+  this task.**
 
 ## Implementation Audit
 

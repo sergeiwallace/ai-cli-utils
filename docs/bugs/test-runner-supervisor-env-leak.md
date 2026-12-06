@@ -1,21 +1,18 @@
 ---
-title: "[AI-CLI-znml] A test run inside a managed session leaks its supervisor generation into fixture supervisors"
+title: "A test run inside a managed session leaks its supervisor generation into fixture supervisors"
 category: bugs
 tags: [bug, tests, session-supervisor, run-state, macos]
 status: fix-deployed
 severity: P1
-task: AI-CLI-znml
 ---
 
-# [AI-CLI-znml] Supervisor generation leaks from the test runner
+# Supervisor generation leaks from the test runner
 
 **Status:** fix-deployed
 
 **Severity:** P1 (three run-state tests fail for anyone running the suite from a managed session)
 
 **Created:** 2026-10-19
-
-**Task:** `AI-CLI-znml`
 
 ## Symptoms
 

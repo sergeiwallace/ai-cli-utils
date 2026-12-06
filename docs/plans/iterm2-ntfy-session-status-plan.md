@@ -4,7 +4,6 @@ category: plan
 tags: [iterm2, ntfy, notifications, session-status, ai-cli, nats]
 status: active
 source: internal
-task: AI-CLI-76
 related_task: historical-task
 ---
 

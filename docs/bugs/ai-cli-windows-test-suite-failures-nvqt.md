@@ -3,13 +3,12 @@ title: "Windows test suite unusable — pytest 0o700 protected DACL blocks git, 
 category: bug
 tags: [bug, windows, pytest, acl, dacl, max-path, test-infrastructure, portability, direnv]
 status: resolved
-source: "AI-CLI-windows-test-suite-failures-nvqt"
 template_version: "bug-1.0.0"
 ---
 
 <!-- doc:region name="summary" kind="replaceable" -->
 
-# [AI-CLI-windows-test-suite-failures-nvqt] Windows test suite unusable — pytest `0o700` protected DACL blocks git, and MAX_PATH overflows the slugified project dir
+# Windows test suite unusable — pytest `0o700` protected DACL blocks git, and MAX_PATH overflows the slugified project dir
 
 **Status:** resolved — both classes fixed with ordinary user privileges, verified on a Windows host
 
@@ -17,14 +16,12 @@ template_version: "bug-1.0.0"
 
 **Created:** 2026-08-20
 
-**Task:** AI-CLI-windows-test-suite-failures-nvqt (hash AI-CLI-rfp)
-
 **Fixed by:** `tests/conftest.py` (both classes) and `src/ai_cli/direnv_setup.py` (the PATH-staleness bug found alongside) — commit `51e56a62`
 
 **Related issues:**
-- `AI-CLI-ai-cli-utils-abvz` — the umbrella OS-agnostic task this came out of
-- `AI-CLI-session-reclamation-linux-only-zusn` — separate portability defects (F1/F2) found by the same audit, NOT fixed here
-- `AI-CLI-ai-c-direnv-jsqn` — the direnv warning bug whose investigation surfaced all of this (PR #26)
+- The umbrella OS-agnostic task this came out of
+- The session-reclamation portability task: separate portability defects (F1/F2) found by the same audit, NOT fixed here
+- The direnv warning bug whose investigation surfaced all of this (PR #26)
 
 ## Summary
 

@@ -64,6 +64,12 @@ no file for that operating system. A failed plan, a skipped shard with a non-emp
 any failed shard turns the check red. `lint` also collects the whole suite with
 `pytest --collect-only`, so every test module still imports on every pull request.
 
+Measured cost, 2026-12-06 00:00 to 12:00 UTC (`scripts/ci_minutes.py`): the median pull request
+commit took 107.1 job-minutes (Linux 14.5, macOS 22.0, Windows 86.2) over 51 complete commits,
+against 319.2 before selection. A push to `main` runs the full matrix at a median of 351.3.
+Run ids and selected-file counts are in the plan's
+[after-selection table](../plans/ai-cli-bzehj-selective-testing.md#after-selection-ac-92).
+
 ### Reading a plan summary
 
 The `plan` job's summary and each aggregator's summary show the same table: every selected
@@ -411,7 +417,7 @@ three test checks are the aggregator jobs described in
 [Selective testing on pull requests](#selective-testing-on-pull-requests); the shard jobs are not
 required, because a skipped required check passes. The checks were
 removed during the retirement, left out while the failures above were live, and restored together
-once those were fixed (AI-CLI-66mk).
+once those were fixed.
 
 Two things had to change alongside registering the names. `test-macos` lost its
 `continue-on-error: true`, because a job permitted to fail cannot gate anything — requiring one is
@@ -605,6 +611,11 @@ kill as a crashed worker. Real-Dolt cases now get a 900-second bound of their ow
 `(shard 1/12)` to `(12/12)`. At shard 5/8's pace, about 42 minutes for an eighth of the
 suite, a twelfth takes about 28 minutes.
 
+On 2026-12-06 the longest of twelve Windows shards still ran 24 minutes, past half the
+40-minute cap, so a full run now splits into up to twenty shards of about 1260 measured
+seconds each (`[shards.windows]` in `config/test-selection.toml`). The measurements are in
+the selective-testing plan's "Shard retune (AC-9.2)" section.
+
 ## macOS suite runtime: two shards
 
 `test-macos` had a 45-minute cap and one job. Healthy runs on `main` took 42 minutes by
@@ -615,8 +626,9 @@ runs the same way as Windows: `test-macos (shard 1/2)` and `(shard 2/2)` split t
 under `always()`. The 45-minute cap stays and applies to each shard. A full run passed that cap
 at 94% on two shards in 2026-11, before a fix stopped restart tests waiting out a relaunch
 timeout. After that fix a full run's tests take about 46 minutes in all, so the planner splits a
-full macOS run into up to two shards of 167 files (`[shards.macos]` in
-`config/test-selection.toml`).
+full macOS run into up to four shards (`[shards.macos]` in
+`config/test-selection.toml`): two shards left the longest at 31 minutes on 2026-12-06, past
+half the cap.
 
 ## bash 3.2 on Linux
 

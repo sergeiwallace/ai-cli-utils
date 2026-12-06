@@ -5,7 +5,6 @@ tags: [git, worktrees, workspace, sync]
 status: in_progress
 source: internal
 date: 2026-04-25
-linked_task: AI-CLI-64
 template_version: "plan-1.0.0"
 ---
 <!-- doc:region name="overview" kind="replaceable" -->
@@ -15,8 +14,6 @@ template_version: "plan-1.0.0"
 **Status:** IN PROGRESS
 
 **Created:** 2026-04-25
-
-**Task:** `AI-CLI-64`
 
 <!-- COMP-128 / D5 (c): list EVERY `## ` and EVERY `### ` heading in the real doc,
   with GitHub-style anchors (lowercase, spaces→hyphens, punctuation stripped) so

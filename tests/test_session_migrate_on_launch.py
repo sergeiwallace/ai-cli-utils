@@ -305,6 +305,41 @@ def test_given_the_launch_time_finish_raises_when_new_is_launched_then_the_launc
     assert f"`{FINISH} {migrated['repo']}`" in _refusal(err)
 
 
+def test_given_only_an_unreadable_beads_store_left_when_new_is_launched_then_it_starts_with_the_beads_only_command(
+    stores, migrated
+):
+    data = json.loads(stores["db"].read_text(encoding="utf-8"))
+    data["fail"][str(stores["workspace"])] = "error"
+    stores["db"].write_text(json.dumps(data), encoding="utf-8")
+
+    code, out, err, launched = _launch(migrated)
+
+    assert code == 0, out + err
+    assert len(launched) == 1 and launched[0]["ai_name"] == NEW
+    assert "refusing" not in err
+    warnings = [line for line in err.splitlines() if "only the Beads re-key is left" in line]
+    assert len(warnings) == 1, err
+    assert "beads store (failed:" in warnings[0]
+    assert f"`ai migrate-session {OLD} {NEW} --beads-only -r {migrated['repo']}`" in warnings[0]
+    assert not [r for r in _ledger(migrated) if r.get("finished")], "the pair stays partial on the ledger"
+
+
+def test_given_an_unreadable_beads_store_and_another_part_left_when_new_is_launched_then_it_is_refused(
+    stores, migrated, hooks
+):
+    data = json.loads(stores["db"].read_text(encoding="utf-8"))
+    data["fail"][str(stores["workspace"])] = "error"
+    stores["db"].write_text(json.dumps(data), encoding="utf-8")
+    hooks("10-notes", "notes", fail="live")
+
+    code, out, err, launched = _launch(migrated)
+
+    assert code == 1, out + err
+    assert launched == []
+    assert "only the Beads re-key is left" not in err
+    assert "hook notes (failed:" in _refusal(err)
+
+
 @pytest.mark.parametrize("flag", ["-P", "--allow-partial-migration"])
 def test_given_the_override_when_a_partial_new_is_launched_then_it_starts_with_one_warning_logged(
     migrated, hooks, flag

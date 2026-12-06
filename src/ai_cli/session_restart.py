@@ -1192,7 +1192,7 @@ _PREVIOUS_INTERRUPT_EXIT = (
 
 
 #: The terminal restore as programs rendered it before it emptied the kitty keyboard
-#: stack on both screens (AI-CLI-ftxh6): one pop, on the current screen only.
+#: stack on both screens: one pop, on the current screen only.
 _PREVIOUS_TERMINAL_RESET = (
     "'\\033[?1000l\\033[?1002l\\033[?1003l\\033[?1005l\\033[?1006l\\033[?1015l\\033[?1004l"
     "\\033[?2004l\\033[?1049l\\033[?7h\\033[?25h\\033[>4;0m\\033[<u\\033[0m'"

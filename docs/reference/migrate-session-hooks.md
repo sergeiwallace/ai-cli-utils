@@ -3,7 +3,6 @@ title: migrate-session external rekey hooks
 category: reference
 tags: [sessions, migrate-session, hooks, configuration]
 status: current
-source: AI-CLI-6xyr
 ---
 
 # `ai migrate-session` external rekey hooks

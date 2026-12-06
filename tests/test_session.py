@@ -1330,7 +1330,7 @@ class TestCreateWorktreeUpstreamGuard:
 
         with patch("ai_cli.session.detect_repo_root", return_value=tmp_path), _stub_worktree_base():
             with patch("subprocess.run", side_effect=mock_run):
-                with pytest.raises(RuntimeError, match="AI-CLI-128"):
+                with pytest.raises(RuntimeError, match="a worktree branch with no upstream is"):
                     create_worktree("myrepo-tst-2")
 
 

@@ -5,7 +5,6 @@ tags: [plan, ci, testing, github-actions, pytest, selection]
 status: draft
 source: "claude-opus-5-5"
 template_version: "plan-1.0.0"
-task: AI-CLI-bzehj
 related_docs:
   - docs/procedures/github-actions-status.md
   - docs/plans/main-py-refactor-plan.md
@@ -22,7 +21,7 @@ delegation_provenance:
 ## Founding Ask Coverage
 
 No verbatim founding record exists for this task. The maintainer's ask reached the planning
-session as a relayed paraphrase, recorded on AI-CLI-bzehj: "selective testing working as well as
+session as a relayed paraphrase, recorded on the owning issue: "selective testing working as well as
 it can for every PR and every test suite". The issue's done-when:
 
 1. PRs run a changed-file selection with a proved reason per selected file.
@@ -47,8 +46,6 @@ No requirement in the ask is narrowed by this plan.
 **Status:** DRAFT
 
 **Created:** 2026-11-28
-
-**Task:** AI-CLI-bzehj
 
 <!-- FEEDBACK RULES (for AI agents):
   1. Never edit, rewrite, or remove user-written feedback. It is permanent record.
@@ -288,7 +285,7 @@ unmapped paths are covered by the fixture rule in D-2; the rest are seeded as de
 
 > **Decision:** ✅ Resolved by Opus architect: (a) the selected set on Linux, macOS and Windows
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-1; decision-topic=pr-tier; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=every pull request runs the changed-file selection on linux macos and windows; applicability=scope:ci; outcome-id=selected-all-os; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-1; decision-topic=pr-tier; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=every pull request runs the changed-file selection on linux macos and windows; applicability=scope:ci; outcome-id=selected-all-os; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) is the only option that applies the selection to every suite and keeps every required
 check meaningful. Its Con, a miss outside the selection, is mitigated three ways: the rules in
@@ -383,7 +380,7 @@ drift from the suite.
 
 > **Decision:** ✅ Resolved by Opus architect: (a) direct-evidence rules with declared tables
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-2; decision-topic=selection-rules; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a changed path selects test files by one-hop static evidence rules plus declared full-trigger no-test and scanner tables; applicability=scope:ci; outcome-id=direct-evidence-rules; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-2; decision-topic=selection-rules; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a changed path selects test files by one-hop static evidence rules plus declared full-trigger no-test and scanner tables; applicability=scope:ci; outcome-id=direct-evidence-rules; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (b) saves nothing here, measured, and (c) costs a stored per-OS map and unreadable reasons.
 (a)'s Con, the two-hop miss, is mitigated by `nearest-importer` for modules with no direct
@@ -437,7 +434,7 @@ before CI.
 
 > **Decision:** ✅ Resolved by Opus architect: (a) fail the plan, naming the path and the declaration
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-3; decision-topic=unmapped-path; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=an unmapped changed path fails the plan and names the path and the declaration table; applicability=scope:ci; outcome-id=fail-and-name; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-3; decision-topic=unmapped-path; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=an unmapped changed path fails the plan and names the path and the declaration table; applicability=scope:ci; outcome-id=fail-and-name; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) is the done-when. Its Con is mitigated by T-03's tree-wide test, which plans every tracked
 path as if changed and fails if any is unmapped, so the shipped config has no gap. Only a path
@@ -517,7 +514,7 @@ an autouse fixture, a hook or the conftest's import-time code.
 
 > **Decision:** ✅ Resolved by Opus architect: (a) a declared symbol hub with per-symbol reasons
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-4; decision-topic=main-py-hub; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=main.py is a declared symbol hub selected by changed top-level definitions command names and bound names; applicability=scope:ci; outcome-id=symbol-hub; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-4; decision-topic=main-py-hub; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=main.py is a declared symbol hub selected by changed top-level definitions command names and bound names; applicability=scope:ci; outcome-id=symbol-hub; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) cuts `main.py` selections by three quarters, measured, and keeps a checkable reason. A
 full caller closure was measured and rejected: `_dispatch_internal` and `_do_session_launch`
@@ -709,7 +706,7 @@ left, as intended. The percentiles use the same method as the table above.
 
 > **Decision:** ✅ Resolved by Opus architect: (a) a standard-library planner, a thin pytest plugin, and a repo-owned pre-push hook
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-5; decision-topic=selector-location; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a stdlib script plans the selection and a pytest plugin consumes the plan in ci and in a repo-owned pre-push hook; applicability=scope:ci-and-local-gate; outcome-id=script-plus-plugin; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-5; decision-topic=selector-location; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a stdlib script plans the selection and a pytest plugin consumes the plan in ci and in a repo-owned pre-push hook; applicability=scope:ci-and-local-gate; outcome-id=script-plus-plugin; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) is the only option that can size the shard matrix before shards start. The schema Con is
 mitigated by a schema version field the plugin checks and by plugin tests that read plans the
@@ -797,7 +794,7 @@ does.
 
 > **Decision:** ✅ Resolved by Opus architect: (a) full matrix on every push to main and daily, with a miss report
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-6; decision-topic=catch-all; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=the full matrix runs on every push to main and daily and a red run classifies each failing test as selected or missed; applicability=scope:ci; outcome-id=push-and-daily-full; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-6; decision-topic=catch-all; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=the full matrix runs on every push to main and daily and a red run classifies each failing test as selected or missed; applicability=scope:ci; outcome-id=push-and-daily-full; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) is the done-when's catch-all with attribution per merge. The first Con is the cost of the
 catch-all the ask requires; it is not mitigated away, and T-09 reports PR and push minutes
@@ -857,7 +854,7 @@ plan itself broke.
 
 > **Decision:** ✅ Resolved by Opus architect: (a) always-running aggregators that judge plan and shards
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-7; decision-topic=required-checks; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=each required test check is an always-running aggregator that passes only on a successful plan and passing or zero-selected shards; applicability=scope:ci; outcome-id=aggregator-verdict; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-7; decision-topic=required-checks; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=each required test check is an always-running aggregator that passes only on a successful plan and passing or zero-selected shards; applicability=scope:ci; outcome-id=aggregator-verdict; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) keeps the checks meaningful when nothing is selected. Its cost, under a minute of Linux time
 per PR across the new jobs, is small against the saving. The plan and aggregator jobs follow the
@@ -897,7 +894,7 @@ suite, so its coverage would read as a large drop.
 
 > **Decision:** ✅ Resolved by Opus architect: (a) coverage from full runs only
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=medium; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-8; decision-topic=coverage-upload; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=coverage is collected and uploaded only from full-mode runs; applicability=scope:ci; outcome-id=full-runs-only; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-8; decision-topic=coverage-upload; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=coverage is collected and uploaded only from full-mode runs; applicability=scope:ci; outcome-id=full-runs-only; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 No required check reads coverage, so (a) changes no gate. Its Con is mitigated by the catch-all:
 every merge uploads a whole-suite figure on `main` within one run of the PR landing.
@@ -975,7 +972,7 @@ zero shards.
 
 > **Decision:** ✅ Resolved by Opus architect: (a) shards from the selected file count, capped at today's count
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=medium; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-9; decision-topic=shard-count; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=shard count per os is the selected file count divided by a configured files-per-shard capped at the current shard count; applicability=scope:ci; outcome-id=file-count-shards; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-9; decision-topic=shard-count; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=shard count per os is the selected file count divided by a configured files-per-shard capped at the current shard count; applicability=scope:ci; outcome-id=file-count-shards; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 The proxy Con is mitigated by the cap, which bounds the worst case to today's wall time, and by
 the existing `--durations=15` output, which T-09 reads to retune `files_per_shard` from
@@ -1069,7 +1066,7 @@ If `main` moves first, the trees differ and the plan waits for a new dispatch.
 
 > **Decision:** ✅ Resolved by Opus driver (2026-12-01): (b) bounded rows select their declared tests; a global-impact plan fails closed until green dispatched full runs of the same tree exist
 <!-- decision-record: chosen-option=(b); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=engineer -->
-<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-10; decision-topic=full-triggers-on-pull-requests; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a pull request plan never runs the full suite and a global-impact path fails it closed until green dispatched full runs of the same tree exist; applicability=scope:ci; outcome-id=dispatched-runs-of-same-tree; relation=amends; related-decision-id=AI-CLI-bzehj/D-2; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-10; decision-topic=full-triggers-on-pull-requests; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a pull request plan never runs the full suite and a global-impact path fails it closed until green dispatched full runs of the same tree exist; applicability=scope:ci; outcome-id=dispatched-runs-of-same-tree; relation=amends; related-decision-id=D-2; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (b) is the only option that meets the ruling and still lets a global-impact pull request reach
 the one publisher. Its first Con is bounded: the read uses the job's own read-only token, and
@@ -1172,7 +1169,7 @@ apart, and the batch's own global paths need dispatched runs of the batch head m
 
 > **Decision:** ✅ Resolved by Opus chief (2026-12-01, the contract shared with the companion planner): (c) the verdict is the ordinary plan of the candidate's whole diff; attribution of each refusal to its queued pull request is diagnostics only
 <!-- decision-record: chosen-option=(c); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
-<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-11; decision-topic=merge-queue-candidate-disposition; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a merge-queue candidate's verdict is the ordinary plan of its whole diff, and naming the queued pull request behind each refusal is diagnostics that never change the verdict; applicability=scope:ci; outcome-id=union-verdict-attribution-diagnostics; relation=amends; related-decision-id=AI-CLI-bzehj/D-10; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-11; decision-topic=merge-queue-candidate-disposition; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a merge-queue candidate's verdict is the ordinary plan of its whole diff, and naming the queued pull request behind each refusal is diagnostics that never change the verdict; applicability=scope:ci; outcome-id=union-verdict-attribution-diagnostics; relation=amends; related-decision-id=D-10; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 > **Post-build review:** the commits-API read this section once declared as a deviation from the shared contract ("Keep REST only for each queued PR's base and head shas") is gone: a refusal no listed pull request carries is now named from a plan of the `queue_base_sha`..`checking_base_sha` span, which is local git history. REST stays limited to each listed pull request's record.
 
@@ -1303,7 +1300,7 @@ The planner assumes:
 
 > **Decision:** ✅ Resolved by Opus chief (2026-12-01): (a) derive a selected set for root-conftest name reach and the selection plugin; global and unknown impact fail closed, and no dispatched run is accepted
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
-<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-12; decision-topic=derived-selection-for-global-rows; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a change to a name the root conftest uses selects the tests reaching it through non-autouse fixtures and helpers and a change to the selection plugin selects its own tests while global and unknown impact fail closed with no dispatched-run acceptance; applicability=scope:ci; outcome-id=derived-selection; relation=supersedes; related-decision-id=AI-CLI-bzehj/D-10; supersedes=AI-CLI-bzehj/D-10; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-12; decision-topic=derived-selection-for-global-rows; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a change to a name the root conftest uses selects the tests reaching it through non-autouse fixtures and helpers and a change to the selection plugin selects its own tests while global and unknown impact fail closed with no dispatched-run acceptance; applicability=scope:ci; outcome-id=derived-selection; relation=supersedes; related-decision-id=D-10; supersedes=D-10; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) follows the contract: nothing on a pull request or a candidate runs the full suite, and the
 cases the planner cannot bound refuse. The first Con is mitigated by failing closed on every
@@ -1390,7 +1387,7 @@ The planner assumes:
 
 > **Decision:** ✅ Resolved by Opus chief (2026-12-01): (a) a replace-only conftest reference reaches a change only when it removes the name, and an edit to the root conftest is planned from its changed statements, with hooks, autouse fixtures, import-time code and unresolvable references failing closed
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
-<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-13; decision-topic=patched-out-targets-and-conftest-edits; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a conftest reference that only patches a name out reaches a change only when the change removes that name, and an edit to the root conftest selects the tests naming its changed plain helpers and fixtures while hooks autouse fixtures import-time code and unresolvable references fail closed; applicability=scope:ci; outcome-id=replace-only-and-conftest-edits; relation=amends; related-decision-id=AI-CLI-bzehj/D-12; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-13; decision-topic=patched-out-targets-and-conftest-edits; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a conftest reference that only patches a name out reaches a change only when the change removes that name, and an edit to the root conftest selects the tests naming its changed plain helpers and fixtures while hooks autouse fixtures import-time code and unresolvable references fail closed; applicability=scope:ci; outcome-id=replace-only-and-conftest-edits; relation=amends; related-decision-id=D-12; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) keeps D-12's rule that nothing on a pull request runs the full suite, and every case it
 cannot bound still refuses. The first Con is the cost of reading `patch` as replacement. A test
@@ -1488,7 +1485,7 @@ The planner assumes:
 
 > **Decision:** ✅ Resolved by Opus chief (2026-12-01): (a) a modified uv.lock selects the tests reaching each changed package through its importers, and a modified pyproject.toml is planned per table; the runner closure, the conftest's imports, pytest's options, the build and unmapped packages or tables fail closed
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
-<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-14; decision-topic=lock-and-pyproject-derivation; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a modified uv.lock selects the tests importing each changed package or a package depending on it while the test-runner closure conftest imports and unmapped packages fail closed and a modified pyproject.toml is planned per table with pytest options and the build global; applicability=scope:ci; outcome-id=lock-and-pyproject-per-change; relation=amends; related-decision-id=AI-CLI-bzehj/D-10; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-14; decision-topic=lock-and-pyproject-derivation; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a modified uv.lock selects the tests importing each changed package or a package depending on it while the test-runner closure conftest imports and unmapped packages fail closed and a modified pyproject.toml is planned per table with pytest options and the build global; applicability=scope:ci; outcome-id=lock-and-pyproject-per-change; relation=amends; related-decision-id=D-10; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) keeps every unbounded case failing closed. The first Con is bounded by the unknown-impact
 failure, which names the row to add. The second is the same failure working as intended.
@@ -1547,7 +1544,7 @@ Give the module a bounded row, as D-12 does for the selection plugin.
 
 > **Decision:** ✅ Resolved by Opus driver (2026-12-01): (a) code that only the session-end hooks `pytest_sessionfinish`, `pytest_unconfigure` and `pytest_terminal_summary` reach selects the tests naming it, with the pull request's own selected run exercising the hooks; any other hook, an autouse fixture or import-time code stays global
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=driver -->
-<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-15; decision-topic=session-end-hook-reach; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a change only root-conftest session-end hooks reach selects the tests naming it with the pull request's own selected run as the exercise while reach by any other hook an autouse fixture or import-time code stays global; applicability=scope:ci; outcome-id=session-end-reach-selected; relation=amends; related-decision-id=AI-CLI-bzehj/D-12; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-15; decision-topic=session-end-hook-reach; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a change only root-conftest session-end hooks reach selects the tests naming it with the pull request's own selected run as the exercise while reach by any other hook an autouse fixture or import-time code stays global; applicability=scope:ci; outcome-id=session-end-reach-selected; relation=amends; related-decision-id=D-12; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) keeps every hook that can change a test's run failing closed. (b) cannot pass the planner
 it is meant to satisfy. The Cons are bounded. The shipped session-end hook reports leaked
@@ -1614,7 +1611,7 @@ conftest or a root plugin imports).
 
 > **Decision:** ✅ Resolved by Opus chief (2026-12-01): (a) a `[[lock_packages]]` row maps a lock package nothing imports to the tests that run it; an undeclared one stays unknown impact
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
-<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-16; decision-topic=declared-lock-packages; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a changed uv.lock package nothing imports selects the tests a lock_packages row declares for it and stays unknown impact when no row declares it; applicability=scope:ci; outcome-id=declared-lock-package-rows; relation=amends; related-decision-id=AI-CLI-bzehj/D-14; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-16; decision-topic=declared-lock-packages; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a changed uv.lock package nothing imports selects the tests a lock_packages row declares for it and stays unknown impact when no row declares it; applicability=scope:ci; outcome-id=declared-lock-package-rows; relation=amends; related-decision-id=D-14; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) keeps the unknown case failing closed and names the remedy. The Con is the same cost a
 `[[map]]` row carries, and the catch-all (D-6) names a missed test as a rule change.
@@ -1681,7 +1678,7 @@ and its own tests drive the refusal. The measured change plans `selected` with t
 
 > **Decision:** ✅ Resolved by Opus engineer (2026-12-05): (a) a `[[conftest_guards]]` row bounds the hooks and autouse fixtures it names to the tests it declares; every undeclared one still fails closed
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=engineer -->
-<!-- decision-lineage: decision-id=AI-CLI-bzehj/D-17; decision-topic=declared-conftest-guards; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a change whose hook or autouse reach in the root conftest runs only through units a conftest_guards row declares selects that row's tests and every undeclared hook autouse fixture or import-time statement still fails closed; applicability=scope:ci; outcome-id=declared-conftest-guard-rows; relation=amends; related-decision-id=AI-CLI-bzehj/D-13; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-17; decision-topic=declared-conftest-guards; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a change whose hook or autouse reach in the root conftest runs only through units a conftest_guards row declares selects that row's tests and every undeclared hook autouse fixture or import-time statement still fails closed; applicability=scope:ci; outcome-id=declared-conftest-guard-rows; relation=amends; related-decision-id=D-13; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) keeps D-12's contract: nothing on a pull request runs the full suite, and an undeclared
 global unit still refuses. The first Con is bounded by the guard's job: it refuses an escape,
@@ -1940,6 +1937,73 @@ Tests (`tests/test_ci_minutes.py`, on recorded API JSON):
 
 - `test_given_recorded_runs_and_jobs_when_summarised_then_minutes_per_os_and_event_match`
 - `test_given_a_rerun_attempt_when_summarised_then_every_attempts_minutes_count`
+- `test_given_a_live_repository_when_summarised_then_the_window_reaches_github_in_a_form_it_matches`
+
+#### After selection (AC-9.2)
+
+Measured with `python3 scripts/ci_minutes.py -R <owner>/<repo> -s 2026-12-06T00:00:00Z -u
+2026-12-06T12:00:00Z`, 12 hours with selection live on every pull request since 2026-11-30.
+Pull request runs include the merge queue's draft pull requests.
+
+| Measure | Linux | macOS | Windows | Total |
+|---|---|---|---|---|
+| Job-minutes, pull request runs (189) | 1,234.5 | 1,706.8 | 7,287.5 | 10,228.8 |
+| Job-minutes, push-to-main runs (66) | 898.9 | 1,271.5 | 5,575.1 | 7,745.4 |
+| Median per pull request commit (51 complete, successful first attempts) | 14.5 | 22.0 | 86.2 | 107.1 |
+| Median per main commit (15 complete, successful first attempts) | 42.6 | 60.0 | 253.3 | 351.3 |
+
+The median pull request commit costs 107.1 job-minutes against the baseline's 319.2, a third.
+A push to `main` still runs the full matrix, as D-6 decided, at 351.3 against 320.0.
+
+Sampled pull request commit triples (`CI`, `CI (macOS)`, `CI (Windows)` run ids), with the
+`select-plan` artifact's counts:
+
+| Commit | Run ids | Changed paths | Selected files | Longest Windows shard |
+|---|---|---|---|---|
+| `1ea0e454` | 47641571873, 47641571780, 47641571835 | 3 | 36 | 4 min of 2 |
+| `12ec6e19` (merge queue) | 47638452872, 47638452836, 47638453109 | 6 | 81 | 22.8 min of 5 |
+| `2d15c81b` | 47637102281, 47637102145, 47637102202 | 12 | 220 | 24.2 min of 12 |
+
+Shards past half their cap: Windows shards reach 24.2 min against a 40 min timeout, and a
+macOS shard 31.0 min against 45. The retune of `seconds_per_shard` and `max_shards` needs the
+per-shard times over the whole window, so it is tracked as its own follow-up.
+
+#### Shard retune (AC-9.2)
+
+Per-shard wall times, read from each run's jobs (`started_at` to `completed_at`) for every
+completed `CI (Windows)` and `CI (macOS)` run created 2026-12-06 04:30Z to 16:40Z:
+
+| Measure | macOS | Windows |
+|---|---|---|
+| Runs | 84 | 83 |
+| Runs at `max_shards` | 49 of 84 (2 shards) | 47 of 83 (12 shards) |
+| Longest shard | 37.8 min | 30.2 min |
+| Median longest shard, runs at `max_shards` | 31.0 min | 26.3 min |
+| Job timeout, and half of it | 45, 22.5 min | 40, 20 min |
+| Duration table, test-seconds | 11,519 | 25,247 |
+| Test-step minutes of a green full run, all shards | 45 to 65 | 230 to 248 |
+
+The longest shard runs about 1.3 times the mean on Windows and about 1.05 times on macOS, and the
+steps before the test step take about a minute a shard. The tables sum each test's own seconds,
+which a shard's parallel workers overlap, so they read higher than the test-step minutes.
+
+The retune sizes the full layout so its longest shard stays under half the timeout, and keeps
+`seconds_per_shard` as the full layout's mean and `files_per_shard` as the file count over
+`max_shards`, the rules the 2026-12-01 and 2026-12-02 amendments set:
+
+| Key | macOS before | macOS after | Windows before | Windows after |
+|---|---|---|---|---|
+| `max_shards` | 2 | 4 | 12 | 20 |
+| `seconds_per_shard` | 5760 | 2880 | 2100 | 1260 |
+| `files_per_shard` | 167 | 92 | 28 | 18 |
+| Expected longest shard | 31 to 38 min | about 18 min | 26 to 30 min | about 17 min |
+
+Each added shard costs about a minute of setup, so a full run adds about 2 job-minutes on macOS
+and 8 on Windows. The 2026-11-30 amendment held macOS at 2 because a third shard waited for a free
+macOS runner. Four shards will wait the same way, so a macOS run's wall time stays about where it
+is, while each shard ends well clear of the 45-minute cap, which is the risk this retune removes.
+Twenty Windows shards can also queue behind the account's concurrent-job limit on a busy hour.
+The measured effect over the next 12 hours is recorded here once that window has run.
 
 ## Verification
 

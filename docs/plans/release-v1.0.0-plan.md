@@ -38,17 +38,17 @@ All of the following must be true before tagging v1.0.0:
 
 | # | Criterion | Tracking |
 |---|-----------|---------|
-| C1 | Test coverage ≥95%, no lazily-added `# pragma: no cover` | `[AI-CLI-17]` |
-| C2 | Handoff queue: same-machine and cross-machine scenarios tested and reliable | `[AI-CLI-16]` (AI-CLI-21 folded in) |
-| C3 | Claude usage telemetry working end-to-end (quota scrape → DB → Slack alert) | `[AI-CLI-25]` |
-| C4 | Windows out-of-box: installs and runs without manual env var config | `[AI-CLI-29]` |
-| C5 | Privacy clean: zero proprietary/personal identifiers in src/ and tests/ | `[AI-CLI-30]` |
+| C1 | Test coverage ≥95%, no lazily-added `# pragma: no cover` | Test quality and coverage plan |
+| C2 | Handoff queue: same-machine and cross-machine scenarios tested and reliable | Handoff reliability testing (handoff pickup task folded in) |
+| C3 | Claude usage telemetry working end-to-end (quota scrape → DB → Slack alert) | Claude usage telemetry |
+| C4 | Windows out-of-box: installs and runs without manual env var config | Windows support plan |
+| C5 | Privacy clean: zero proprietary/personal identifiers in src/ and tests/ | Privacy audit |
 | C6 | CLI interface stable — no known planned breaking changes post-1.0 | — |
-| C7 | First-run UX: new user can install and use core commands from README alone | `[AI-CLI-32]` |
-| C8 | Demo GIF in README | `[AI-CLI-3]` |
+| C7 | First-run UX: new user can install and use core commands from README alone | First-run UX audit |
+| C8 | Demo GIF in README | Professionalization (demo GIF) |
 | C9 | No known P0/P1 bugs | — |
-| C11 | AI provider support is config-driven — adding a new provider requires no code changes | `[AI-CLI-33]` |
-| C10 | Security hardening complete | `[AI-CLI-13]` ✅ |
+| C11 | AI provider support is config-driven — adding a new provider requires no code changes | Config-driven providers |
+| C10 | Security hardening complete | Security hardening ✅ |
 
 ## Version Milestone Map
 
@@ -56,19 +56,19 @@ All of the following must be true before tagging v1.0.0:
 0.1.1 (current)
   ↓
 0.2.0  Test quality · Process hygiene · Privacy audit · CLAUDE/GEMINI alignment · Git squash
-         [AI-CLI-17] [AI-CLI-28] [AI-CLI-30] [AI-CLI-31]
+         (test quality, process hygiene, privacy audit, config alignment)
   ↓
 0.3.0  Handoff queue reliability + testing
-         [AI-CLI-16]  (AI-CLI-21 folded in)
+         (handoff reliability testing, handoff pickup folded in)
   ↓
 0.4.0  Usage telemetry complete
-         [AI-CLI-25] [AI-CLI-23]
+         (usage telemetry, native usage API investigation)
   ↓
 0.5.0  Windows + cross-platform
-         [AI-CLI-29]
+         (Windows support)
   ↓
 0.6.0  Polish + UX + provider extensibility
-         [AI-CLI-3] [AI-CLI-11] [AI-CLI-32] [AI-CLI-33]
+         (demo GIF, logo polish, first-run UX, config-driven providers)
   ↓
 1.0.0  Stability declaration — all criteria met
 ```
@@ -85,7 +85,7 @@ Test quality recovery (T-00–T-07), process hygiene (`ai ps`), privacy audit (s
 ---
 
 ### v0.3.0 — Handoff Queue Reliability
-**Tasks:** `[AI-CLI-16]` (AI-CLI-21 folded in)
+**Tasks:** handoff reliability testing (handoff pickup task folded in)
 
 End-to-end testing and hardening of the 5-layer handoff pickup system. Unit and integration tests for same-machine and cross-machine scenarios. All pickup layers verified with layer attribution in `handoff-events.jsonl`. Fix any gaps found during testing.
 
@@ -96,16 +96,15 @@ This is the most operationally critical milestone — the handoff queue is found
 ---
 
 ### v0.4.0 — Usage Telemetry
-**Tasks:** `[AI-CLI-25]`, `[AI-CLI-23]`
+**Tasks:** usage telemetry; native usage API investigation
 
-Complete the quota telemetry loop: live UAT of `ai quota scrape`, Slack webhook alert, `ai quota status/history` reading from local SQLite. Investigate native CC usage API (AI-CLI-23) — if a stable local cache or IPC exists, replace tmux scraping before v1.0.0. See advisory below.
+Complete the quota telemetry loop: live UAT of `ai quota scrape`, Slack webhook alert, `ai quota status/history` reading from local SQLite. Investigate native CC usage API — if a stable local cache or IPC exists, replace tmux scraping before v1.0.0. See advisory below.
 
 **Criteria unlocked:** C3
 
 ---
 
 ### v0.5.0 — Cross-Platform
-**Tasks:** `[AI-CLI-29]`
 
 Windows out-of-box support: OS-aware default paths, Windows-compatible subprocess calls, no hardcoded POSIX assumptions, CI matrix expanded to include Windows. `ai setup` should work on a fresh Windows machine with no manual env var config.
 
@@ -114,7 +113,7 @@ Windows out-of-box support: OS-aware default paths, Windows-compatible subproces
 ---
 
 ### v0.6.0 — Polish and UX
-**Tasks:** `[AI-CLI-3]`, `[AI-CLI-11]`, `[AI-CLI-32]`
+**Tasks:** demo GIF; logo polish; first-run UX audit
 
 - Demo GIF: update `demo/demo.tape` to show current feature set, human runs `vhs` and embeds in README
 - Logo polish: increase stroke weight so logo holds up at small sizes
@@ -133,32 +132,32 @@ All criteria C1–C10 verified. Explicit API stability commitment added to READM
 ## Honest Advisories
 
 **1. Quota scraping is fragile — resolve before v1.0.0.**
-The current implementation scrapes `/usage` output from a hidden tmux pane. This is inherently brittle: it depends on CC's output format, pane timing, and tmux availability. Before declaring v1.0.0, AI-CLI-23 (investigate native CC usage API) must be resolved. If a stable local cache or IPC exists, replace the scraper. If not, the tmux approach should at minimum have a timeout + retry strategy and clear failure modes documented. Shipping a fragile telemetry story as v1.0.0 is a credibility risk.
+The current implementation scrapes `/usage` output from a hidden tmux pane. This is inherently brittle: it depends on CC's output format, pane timing, and tmux availability. Before declaring v1.0.0, the investigation into a native CC usage API must be resolved. If a stable local cache or IPC exists, replace the scraper. If not, the tmux approach should at minimum have a timeout + retry strategy and clear failure modes documented. Shipping a fragile telemetry story as v1.0.0 is a credibility risk.
 
 **2. Handoff queue needs a real test suite, not just manual validation.**
-The current state is "it mostly works in happy-path testing." That's not v1.0.0 quality. AI-CLI-16 is the most important milestone between here and 1.0.0 — don't skip it or treat it as optional polish.
+The current state is "it mostly works in happy-path testing." That's not v1.0.0 quality. Handoff reliability testing is the most important milestone between here and 1.0.0 — don't skip it or treat it as optional polish.
 
 **3. First-run experience needs an audit before v1.0.0.**
 `ai setup` is a good start but I'd want to verify end-to-end: fresh macOS, Linux, and Windows installs from `pip install ai-cli-utils` → `ai setup` → working. Any manual steps that survive that flow are regressions against C4/C6. Add this as part of the v0.6.0 docs/polish milestone.
 
-**4. CLAUDE.md/GEMINI.md alignment (AI-CLI-31) belongs at v1.0.0, not post.**
+**4. CLAUDE.md/GEMINI.md alignment belongs at v1.0.0, not post.**
 This is a dev-workflow task, but it's also a signal of platform maturity. A project where the two agent config files drift silently is a maintenance liability. Put it at v1.0.0 as the final gate, not post.
 
-**5. Release Drafter (AI-CLI-7) is post-1.0.**
+**5. Release Drafter is post-1.0.**
 It's only useful when there are regular external PRs. Not a v1.0.0 blocker.
 
 ---
 
 ## Out of Scope for v1.0.0
 
-- `[AI-CLI-7]` Release Drafter — post-1.0, needs external contributor volume
+- Release Drafter — post-1.0, needs external contributor volume
 - Web dashboard — not part of this package's scope
 
 ---
 
 ## Open Questions
 
-1. **AI-CLI-23 resolution gate** — should confirming/ruling out a native CC usage API be a hard gate before shipping v0.4.0 telemetry? Or ship the tmux approach with documented limitations and revisit post-1.0?
+1. **Native usage API resolution gate** — should confirming/ruling out a native CC usage API be a hard gate before shipping v0.4.0 telemetry? Or ship the tmux approach with documented limitations and revisit post-1.0?
 
 > **Feedback Round 1:**
 > - <enter feedback here>

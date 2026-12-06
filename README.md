@@ -1112,8 +1112,10 @@ unfinished and re-plans the ones recorded finished. If a part is still left, it 
 nothing, prints the parts left, and exits 1. The refusal first names the way back into
 the session, `ai c NEW -P` (`-P/--allow-partial-migration`), which starts it anyway and
 writes the parts left into the launch log, then the
-`ai migrate-session OLD NEW --finish -r REPO` command. A relaunch names
-`ai sessions relaunch NAME -P`; the remote side of `-R` names `ai c NEW -R -P`
+`ai migrate-session OLD NEW --finish -r REPO` command. A pair whose only part left is the
+Beads re-key warns with the `--beads-only` command and starts, since that re-key runs while
+NEW is live. A relaunch names `ai sessions relaunch NAME -P`; the remote side of `-R` names
+`ai c NEW -R -P`
 ([guide](docs/tools/ai-cli-usage.md#ai-c),
 [details](docs/tools/cc-session-adoption.md#migrating-a-session-that-already-has-a-slot-ai-migrate-session)).
 
@@ -1155,9 +1157,13 @@ the `[project] environment_repo` checkout, parsed as data and never run:
 ```
 
 With that registry, a host id of `my-host-old` from any tier resolves to
-`my-host`. A recorded `host_id` that is a former id, or that the registry does not
-name at all, is reported once per command with the fix. Without a registry the
-host id is used as found.
+`my-host`. A host id the registry does not name at all, from any tier, makes the
+host id `unknown`, reported once per command with the value, the registry it was
+checked against and the fix; nothing is recorded for it. A recorded former id is
+also reported once with the fix. Without a registry the host id is used as found.
+
+A machine whose registry entry says `"quota_record": false` is not recorded by
+the statusline's `ai quota record` call; any other machine is.
 
 #### What a new worktree tracks
 

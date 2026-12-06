@@ -35,7 +35,7 @@ SESSION_SHELL_PREFERENCE = ("zsh", "bash")
 # the promotion loop burns its whole budget and fails, and Ctrl+C is delivered to a group containing
 # no processes, so the pane cannot even be interrupted.
 #
-# It PARKS in `sigwait` for the promotion's SIGCONT rather than stopping itself (AI-CLI-k6ce). A
+# It PARKS in `sigwait` for the promotion's SIGCONT rather than stopping itself. A
 # self-SIGSTOP leaves a stop in the supervisor shell's job table, and zsh then misreports the
 # child's exit: its first `wait` returns the stale stop (128 + SIGSTOP) and a second `wait` returned
 # 19 or 0 in place of a clean 77, so the supervisor read a final exit as "restart" and respawned the
@@ -71,7 +71,7 @@ PROMOTE_CHILD_SNIPPET = (
     "os.killpg(pgid, signal.SIGCONT)"
 )
 
-# The child body's Ctrl+Z watchdog, run as `python3 -c SUSPEND_WATCHDOG_SNIPPET <child-body-pid>` (AI-CLI-y6el).
+# The child body's Ctrl+Z watchdog, run as `python3 -c SUSPEND_WATCHDOG_SNIPPET <child-body-pid>`.
 #
 # Claude Code reads Ctrl+Z in raw mode, restores the terminal, prints "Run `fg` to bring Claude Code
 # back", and sends SIGTSTP to its own process group. Here that group is the pane's terminal foreground
@@ -328,7 +328,7 @@ def resolve_session_shell() -> str | None:
     ``(( ))``, POSIX builtins and explicitly-numbered file descriptors, and its own
     self-update branch already execs a refreshed template under ``bash``.
 
-    "Explicitly-numbered" is load-bearing and was not always true (AI-CLI-ta1l). The
+    "Explicitly-numbered" is load-bearing and was not always true. The
     template opened its generation-lease descriptor with bash's auto-assigning
     ``exec {var}>file`` form, which requires bash 4.1+ — while macOS ships bash
     3.2.57 as ``/bin/bash``, where it parses as a command name and fails rc 127.
@@ -345,7 +345,7 @@ def resolve_session_shell() -> str | None:
 
     A shell this package has already provisioned into its own prefix is adopted
     onto PATH first, so ``ai setup`` provisioning zsh is enough for every later
-    launch to prefer it (AI-CLI-s2q2). That step is a directory stat and a string
+    launch to prefer it. That step is a directory stat and a string
     join -- deliberately not an install, because this function is on the launch
     path and a package-manager solve there would stall every session.
     """
@@ -531,7 +531,7 @@ def get_engine_script(
         # are the spelling both it and Windows accept.
         _session_shell = _session_shell.replace("\\", "/")
     # The agent reset is the transport's restore sequence, rendered for printf, so the
-    # two cannot drift apart again (AI-CLI-no36). Imported here: transport imports
+    # two cannot drift apart again. Imported here: transport imports
     # this module at load time.
     from .config import config_file_text
     from .session_lifecycle import pinned_python
@@ -636,7 +636,7 @@ def get_engine_script(
           # The child wrapper parks waiting for this promotion to succeed. It
           # used to SIGSTOP itself, and a stopped process only records a SIGTERM
           # as pending, so a bare SIGTERM here left the wait below blocked
-          # forever on a child that could never die (AI-CLI-jpnd). Continuing
+          # forever on a child that could never die. Continuing
           # its whole process group after the TERM still wakes anything in that
           # group that is stopped, so it sees the pending signal and exits.
           #
@@ -660,7 +660,7 @@ def get_engine_script(
           # A Ctrl+C while a child is still starting (a reload, a restart) is a
           # deliberate stop, so it ends the session the way a final exit does. An
           # `exit 1` here skipped the fenced teardown below, and the window's
-          # remain-on-exit then kept a dead pane that took no input (AI-CLI-5t3j).
+          # remain-on-exit then kept a dead pane that took no input.
           # A real promotion failure still exits 1 and leaves its error on screen.
     # BEGIN RUN STATE promotion-interrupt
           (( _promotion_status == 2 )) && _ai_final_manual_exit
@@ -673,7 +673,7 @@ def get_engine_script(
         _supervisor_restore_terminal
         _supervisor_foreground=$?"""
     # Git Bash: the shell's process groups and terminal are emulated and the Python it
-    # calls is native, so there is no group to hand the terminal to (AI-CLI-4bhw). The
+    # calls is native, so there is no group to hand the terminal to. The
     # child body runs as the supervisor's foreground command on the pane's console.
     _windows_child_run = f"""        # Native Windows: the child body runs as this shell's foreground command,
         # on the pane's console, and its exit status drives the loop below. There
@@ -764,12 +764,12 @@ def get_engine_script(
       shift
     fi
     _ai_launch_log={shell["launch_log_path"]}
-    # Every message this script prints is one record from the `ai` renderer
-    # (AI-CLI-yxt0): `_ai_emit <info|warning|error> <operation> <text>`. The script prints the
+    # Every message this script prints is one record from the `ai` renderer:
+    # `_ai_emit <info|warning|error> <operation> <text>`. The script prints the
     # reply itself, so a renderer that cannot run (the entry point missing, or
     # mid-reinstall) or replies empty leaves the same grammar in plain text, and
     # the message is never lost. `ai internal emit` also sends the record to this
-    # launch's log and to telemetry under `[output.sinks.*]` (AI-CLI-cuwe), and the
+    # launch's log and to telemetry under `[output.sinks.*]`, and the
     # plain fallback is appended to the log here. In a supervisor that records its stderr in the launch log, fd 2 is that relay, so
     # the record goes to the terminal on fd 3.
     _ai_emit_terminal_fd=""
@@ -803,8 +803,8 @@ def get_engine_script(
         printf '%s\n' "$_ai_emit_line" >&2
       fi
     }}
-    # The one line ever left open on the pane is the supervisor's in-place reload row
-    # (AI-CLI-zss5). It is written by one process and must be ended by whichever writes
+    # The one line ever left open on the pane is the supervisor's in-place reload row.
+    # It is written by one process and must be ended by whichever writes
     # next, so a marker file records it: _ai_emit, the child before it starts the agent
     # and the supervisor's EXIT trap all close it, with a line ending and no Python start.
     _ai_progress_marker=""
@@ -1087,7 +1087,7 @@ def get_engine_script(
         trap '' TTOU
         _promotion_attempt=0
     # BEGIN RUN STATE promotion-deadline
-        # The budget is wall-clock time, not the attempt count below (AI-CLI-ozid). Each
+        # The budget is wall-clock time, not the attempt count below. Each
         # attempt after the child reports starts a Python interpreter, which measured
         # about 1.4 s apiece on one macOS host, so the 3000-attempt bound sold as "30 s"
         # would hold a pane blank for over an hour there before reporting the failure.
@@ -1143,7 +1143,7 @@ def get_engine_script(
         trap '' TTOU
         python3 -c 'import os, signal, sys; signal.signal(signal.SIGTTOU, signal.SIG_IGN); os.tcsetpgrp(0, int(sys.argv[1]))' "$_supervisor_pgid" 2>/dev/null
       }}
-      # Consecutive reloads share one in-place row (AI-CLI-zss5): the reason, the attempt
+      # Consecutive reloads share one in-place row: the reason, the attempt
       # and the time since the first, rendered by `ai internal progress`, which escalates
       # past the configured thresholds so a reload loop gets louder rather than looking
       # healthy. Only this shell spans reloads, so only it can count them, and it writes
@@ -1282,12 +1282,12 @@ def get_engine_script(
         _reload_reason=""
         # The group owns the redirect: a failed `<` on the read itself reports before
         # any `2>` on that command applies, and zsh reports it on the shell's own stderr,
-        # so the missing file printed an error on every exit (AI-CLI-kqc5).
+        # so the missing file printed an error on every exit.
         {{ read -r _reload_reason < "$_ai_reload_reason_file"; }} 2>/dev/null || true
         rm -f "$_ai_reload_reason_file"
         if [[ -n "$_reload_reason" ]]; then
           # A child that reached its agent start removed the run file, so this reload
-          # begins a new run even though that child then reloaded (AI-CLI-pfnh).
+          # begins a new run even though that child then reloaded.
           [[ -f "$_ai_reload_run_file" ]] || _reload_count=0
           (( _reload_count == 0 )) && _reload_started=$(date +%s)
           _reload_count=$((_reload_count + 1))
@@ -1452,8 +1452,8 @@ def get_engine_script(
     # way before it can ever register a deliberate exit, producing an
     # unbreakable crash-restart loop -- visible as the direnv "blocked"
     # warning repeating and Ctrl+C landing inside random Python subprocess
-    # startups (AI-CLI-s5cs). Mirrors the supervisor's own double-press window
-    # (AI-CLI-56br) so a second Ctrl+C within 3s reliably exits instead.
+    # startups. Mirrors the supervisor's own double-press window
+    # so a second Ctrl+C within 3s reliably exits instead.
     _child_record_int() {{
 {_child_int_windows}      _child_int_now=$(date +%s)
       _child_saved_int_deadline=$(cat "$_child_int_escape_file" 2>/dev/null || echo "")
@@ -1485,7 +1485,7 @@ def get_engine_script(
     # them, along with a raw-mode line discipline, hands the pane to its
     # replacement in that state: mouse motion arrives as `CSI < 35;x;y M` text and
     # Ctrl+C as `CSI 27;5;99 ~` bytes instead of SIGINT, so neither the new agent
-    # nor this wrapper's double Ctrl+C exit can be reached (AI-CLI-9la0). Reset on
+    # nor this wrapper's double Ctrl+C exit can be reached. Reset on
     # both sides of every agent, then drop the reports already queued.
     _reset_agent_terminal() {{
       [[ -t 0 ]] || return 0
@@ -1751,7 +1751,7 @@ def get_engine_script(
         # ("counter >= 10" == 10s, "counter % 30" == every 30s). This must actually
         # block: `read -t 1 < /dev/null` does not, because /dev/null returns EOF
         # immediately, which turned this into a busy loop firing tmux/ai/sha256sum
-        # subprocesses at ~140 Hz for the life of every session (AI-CLI-129).
+        # subprocesses at ~140 Hz for the life of every session.
         sleep 1
       done) &
       watcher_pid=$!
@@ -1782,7 +1782,7 @@ def get_engine_script(
     # Rename the pane iTerm2 shows this tmux session in.  `set-iterm2-name`
     # resolves the target pane from the session's live client tty, so it always
     # hits the pane the user is currently viewing and can never collide with
-    # another session (unlike the old shared-GUID scheme, AI-CLI-59).  Only fires
+    # another session (unlike the old shared-GUID scheme).  Only fires
     # when the session is attached — a detached session has no client tty and
     # must not touch any pane.  Falls back to OSC 1 when not attached, and when
     # `set-iterm2-name` renamed nothing: on the remote end of `ai c -R` there is
@@ -1890,7 +1890,7 @@ def get_engine_script(
     _suspend_watchdog_pid=""
     trap '[[ -n "$watcher_pid" ]] && kill "$watcher_pid" 2>/dev/null; [[ -n "$_suspend_watchdog_pid" ]] && kill "$_suspend_watchdog_pid" 2>/dev/null; rm -f "$lock_file"' EXIT
     # Ctrl+Z stops this whole foreground group and nothing in the pane can continue
-    # it (AI-CLI-y6el); see SUSPEND_WATCHDOG_SNIPPET. One per child body, so a hot
+    # it; see SUSPEND_WATCHDOG_SNIPPET. One per child body, so a hot
     # reload carries it into a running session at its next agent restart.
 {_suspend_watchdog_start}
     agent_exit_count_file="$_ai_state_dir/session-agent-exits-$tmux_session"
@@ -1927,7 +1927,7 @@ def get_engine_script(
         fi
       fi
       # Not reloading: end the supervisor's reload row before anything here writes, and
-      # its run, so a reload after this agent counts from 1 (AI-CLI-pfnh).
+      # its run, so a reload after this agent counts from 1.
       _ai_close_progress
       rm -f "$_ai_reload_run_file"
     # BEGIN HOST REFRESH launch
@@ -1962,7 +1962,7 @@ def get_engine_script(
       # On first launch, wait for the tmux client to attach — DCS passthrough sequences
       # are discarded when no client is connected, so firing before attach is a no-op.
       # The wait is bounded by elapsed time, not by its poll count: each poll forks
-      # tmux, and on a loaded host that fork alone outlasts the sleep (AI-CLI-b22m).
+      # tmux, and on a loaded host that fork alone outlasts the sleep.
       if $first_run && [[ -n "$TMUX" ]]; then
         _cli_wait_until=$((SECONDS + 2))
         while [[ $( tmux list-clients -t "$tmux_session" 2>/dev/null | wc -l ) -eq 0 ]] && (( SECONDS < _cli_wait_until )); do

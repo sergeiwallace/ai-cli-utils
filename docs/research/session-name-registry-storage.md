@@ -5,7 +5,6 @@ tags: [research, name-registry, dolt, sqlite, git, storage, concurrency]
 status: complete
 source: "claude-adhoc-2026-11-11"
 template_version: "research-1.2.0"
-task: AI-CLI-6xud
 delegation_provenance:
   version: 2
   contributors:
@@ -663,7 +662,7 @@ text the legs received.
 
 ```text
 ## FOUNDING ASK — fidelity tier 3
-[canonical root and verbatim excerpts of record docs/asks/AI-CLI-6xud.md, digest
+[canonical root and verbatim excerpts of the founding-ask record, digest
 6b5df6dc0d9aef7bd45832af903ad5d8f4439221b051da5e1969a4f4d92dd9fb; withheld from this public repository]
 
 ## STAGE FRAMING — non-authoritative

@@ -1,6 +1,6 @@
 # Test setup failed parsing libtmux's new-session record on macOS
 
-**Issue:** AI-CLI-5jcep. **Status:** fixed in the test helper; the macOS-side cause is narrowed, not proved.
+**Status:** fixed in the test helper; the macOS-side cause is narrowed, not proved.
 
 ## Symptom
 

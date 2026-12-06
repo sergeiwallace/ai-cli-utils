@@ -5,7 +5,6 @@ tags: [bug, tests, pytest, xdist, git]
 status: fixed
 source: "tracked bug report"
 template_version: "bug-1.0.0"
-task: AI-CLI-un13
 ---
 
 # Parallel tests misidentify shared temporary Git marker
