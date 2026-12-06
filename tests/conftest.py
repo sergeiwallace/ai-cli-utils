@@ -1921,7 +1921,7 @@ def _reject_real_agent_process(command, allowed_binaries=frozenset(), argv=None)
         raise RuntimeError(
             f"test attempted to reach the operator's desktop through a real `{program}` process. "
             "Patch subprocess.run (or the notifier itself), not only the paths it writes: "
-            "redirecting the log while leaving the spawn live is exactly how AI-CLI-jk7v put a "
+            "redirecting the log while leaving the spawn live is exactly how one test put a "
             "banner on the screen on every run for weeks. Asserting a notification WOULD be sent "
             "is fine -- do it against a mock."
         )
@@ -1936,7 +1936,7 @@ def _reject_real_agent_process(command, allowed_binaries=frozenset(), argv=None)
         raise RuntimeError(
             f"test attempted to run a real `{laundered}` through a `{program}` command string. "
             "A shell is allowed here; using one as a laundering route to a protected binary is "
-            "not. Measured (AI-CLI-013v): an os.execvp of a shell whose -c payload ran ssh "
+            "not. Measured: an os.execvp of a shell whose -c payload ran ssh "
             "REPLACED the pytest process, so the run ended mid-collection with exit 0, no "
             "summary and no results, and a real outbound connection was attempted. Mock "
             "subprocess.run, subprocess.Popen or os.execvp explicitly in this test."
@@ -2297,7 +2297,7 @@ def _fail_on_desktop_escape(request):
         f"this test tried to spawn {sorted(set(attempted))} and reach the operator's desktop. "
         "The spawn was refused, so nothing appeared on screen -- but patch the notifier or "
         "subprocess.run in the test rather than relying on this guard. Patching only the paths "
-        "the notifier writes is not enough: that is exactly AI-CLI-jk7v."
+        "the notifier writes is not enough: that is exactly how a banner reached the screen on every run."
     )
 
 
@@ -2560,7 +2560,7 @@ def _guard_real_canonical_worktree_registry(_redirect_canonical_worktree_registr
     assert not breach, (
         f"this test could write the operator's real canonical-worktree registry: {breach}. That "
         "registry is what deletion guards read to decide whether a path is a canonical session "
-        "worktree, and test entries make it unusable for that (AI-CLI-u2ox: 935 of 938 entries "
+        "worktree, and test entries make it unusable for that (once, 935 of 938 entries "
         "were pytest temp paths). Point AI_CLI_CANONICAL_WORKTREE_REGISTRY at a tmp_path of your "
         "own if this test needs its own registry; do not point it back at the real one."
     )
