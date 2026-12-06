@@ -216,26 +216,26 @@ class TestFormerIdFold:
         assert config.detect_machine_profile()["host_id"] == "old-box"
         assert capsys.readouterr().err == ""
 
-    def test_given_a_recorded_id_the_registry_does_not_name_when_detecting_then_it_is_unknown_with_one_diagnostic(
+    def test_given_a_recorded_id_the_registry_does_not_name_when_detecting_then_it_stands_with_one_diagnostic(
         self, home, capsys
     ):
         _write_config(home, 'host_id = "stray-box"\n')
         artifact = _write_artifact(home, ["new-box"], {})
 
-        assert config.detect_machine_profile()["host_id"] == config.UNKNOWN_HOST_ID
-        assert config.detect_machine_profile()["host_id"] == config.UNKNOWN_HOST_ID
+        assert config.detect_machine_profile()["host_id"] == "stray-box"
+        assert config.detect_machine_profile()["host_id"] == "stray-box"
         err = capsys.readouterr().err
-        assert err.count("'stray-box'") == 1
+        assert err.count("does not name") == 1
         assert "does not name" in err
         assert str(artifact) in err
         assert str(_config_file(home)) in err
 
-    def test_given_a_recorded_id_the_registry_does_not_name_when_config_loads_then_readers_see_unknown(self, home):
+    def test_given_a_recorded_id_the_registry_does_not_name_when_config_loads_then_readers_keep_it(self, home):
         _write_config(home, 'host_id = "stray-box"\n')
         _write_artifact(home, ["new-box"], {})
 
-        assert config.load_config()["machine"]["host_id"] == config.UNKNOWN_HOST_ID
-        assert config.load_config(read_only=True)["machine"]["host_id"] == config.UNKNOWN_HOST_ID
+        assert config.load_config()["machine"]["host_id"] == "stray-box"
+        assert config.load_config(read_only=True)["machine"]["host_id"] == "stray-box"
 
     def test_given_ai_host_the_registry_does_not_name_when_detecting_then_it_is_unknown_with_one_diagnostic(
         self, home, monkeypatch, capsys

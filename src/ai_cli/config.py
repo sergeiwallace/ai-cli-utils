@@ -194,7 +194,7 @@ def fleet_former_host_ids(host_id: str) -> frozenset[str]:
 
 
 def _current_host_id(host_id: str, source: str, config: dict | None) -> str:
-    """``host_id`` under its current fleet registry name; :data:`UNKNOWN_HOST_ID`, reported, when it names none."""
+    """Use the current fleet name, keeping an explicitly configured ID when the registry omits it."""
     if host_id == UNKNOWN_HOST_ID:
         return host_id
     registry = _fleet_registry_for(config)
@@ -202,17 +202,19 @@ def _current_host_id(host_id: str, source: str, config: dict | None) -> str:
         return host_id
     current = registry.canonical(host_id)
     if current is None:
+        resolved = UNKNOWN_HOST_ID
         if source == HOST_ID_SOURCE_CONFIG:
             named_by, remedy = "config.toml records", f"set [machine] host_id in {config_file_text()} to its name"
+            resolved = host_id
         elif source == "AI_HOST":
             named_by, remedy = "AI_HOST names", "fix AI_HOST"
         else:
             named_by, remedy = f"the marker {source} names", f"fix {source}"
         _report_host_id_problem(
             f"{named_by} host_id {host_id!r}, which the fleet registry {registry.source} does not name; this "
-            f"machine is {UNKNOWN_HOST_ID!r}. Either add the machine to the fleet registry or {remedy}."
+            f"machine is {resolved!r}. Either add the machine to the fleet registry or {remedy}."
         )
-        return UNKNOWN_HOST_ID
+        return resolved
     if source == HOST_ID_SOURCE_CONFIG and current != host_id:
         _report_host_id_problem(
             f"config.toml records host_id {host_id!r}, a former id of {current!r} in the fleet registry "
@@ -241,8 +243,9 @@ def detect_machine_profile(config: dict | None = None) -> dict[str, str]:
 
     Whatever tier answers, an id the fleet registry (:mod:`ai_cli.fleet_registry`) lists as a
     former id is folded to the machine's current name. When a registry is published, an id it
-    does not name at all is :data:`UNKNOWN_HOST_ID`; that, and a recorded former id, are
-    reported once per process. With no registry published the id stands as given.
+    does not name at all is reported once per process. A configured id stands as given;
+    an unlisted environment or marker id resolves to :data:`UNKNOWN_HOST_ID`. A recorded
+    former id is also reported. With no registry published the id stands as given.
 
     ``host_id_source`` is returned rather than logged here, because this function is also called
     on read-only paths that only want to name the machine in a message.  The caller that
