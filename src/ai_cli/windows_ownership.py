@@ -10,6 +10,7 @@ worktree is made. Everything here is a no-op off Windows.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -32,7 +33,12 @@ def is_elevated() -> bool:
 
 
 def allow_elevated(config: dict) -> bool:
-    """``[launch] allow_elevated``, read from the configuration loaded for this launch."""
+    """``[launch] allow_elevated``, read from the configuration loaded for this launch.
+
+    ``AI_CLI_ALLOW_ELEVATED=1`` also allows it, for hosted CI runners, which run elevated.
+    """
+    if os.environ.get("AI_CLI_ALLOW_ELEVATED") == "1":
+        return True
     section = config.get("launch", {})
     value = section.get("allow_elevated", False) if isinstance(section, dict) else False
     if not isinstance(value, bool):

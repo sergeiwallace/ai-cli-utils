@@ -371,7 +371,8 @@ refresh silently. This also applies to bare and one-shot launches.
 On Windows, a launch from an elevated (Administrator) terminal is refused. Files created
 from an elevated terminal are owned by `BUILTIN\Administrators`, and git then refuses those
 repositories from a normal terminal ("detected dubious ownership"), so later launches cannot
-create their worktree. Set `allow_elevated = true` under `[launch]` to launch elevated anyway.
+create their worktree. Set `allow_elevated = true` under `[launch]` to launch elevated anyway;
+`AI_CLI_ALLOW_ELEVATED=1` does the same for hosted CI runners, which run elevated.
 When git does refuse a repository inside your profile for that reason, the launcher gives it
 back to the current user (`icacls /setowner /T`) before it creates the worktree, and a
 worktree it still cannot create is reported with git's own error.

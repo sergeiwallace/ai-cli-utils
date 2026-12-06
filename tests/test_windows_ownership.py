@@ -28,6 +28,7 @@ def test_given_another_git_error_when_parsed_then_no_path_is_returned():
 
 
 def test_given_an_elevated_terminal_when_a_launch_checks_then_it_is_refused_with_the_way_out(monkeypatch):
+    monkeypatch.delenv("AI_CLI_ALLOW_ELEVATED", raising=False)
     monkeypatch.setattr(windows_ownership, "is_elevated", lambda: True)
     refusal = windows_ownership.elevated_launch_refusal({})
     assert refusal is not None
@@ -40,12 +41,19 @@ def test_given_allow_elevated_is_set_when_an_elevated_launch_checks_then_it_may_
     assert windows_ownership.elevated_launch_refusal({"launch": {"allow_elevated": True}}) is None
 
 
+def test_given_the_ci_override_is_set_when_an_elevated_launch_checks_then_it_may_go_ahead(monkeypatch):
+    monkeypatch.setenv("AI_CLI_ALLOW_ELEVATED", "1")
+    monkeypatch.setattr(windows_ownership, "is_elevated", lambda: True)
+    assert windows_ownership.elevated_launch_refusal({}) is None
+
+
 def test_given_a_normal_terminal_when_a_launch_checks_then_it_may_go_ahead(monkeypatch):
     monkeypatch.setattr(windows_ownership, "is_elevated", lambda: False)
     assert windows_ownership.elevated_launch_refusal({}) is None
 
 
-def test_given_allow_elevated_is_not_a_boolean_when_read_then_it_is_rejected():
+def test_given_allow_elevated_is_not_a_boolean_when_read_then_it_is_rejected(monkeypatch):
+    monkeypatch.delenv("AI_CLI_ALLOW_ELEVATED", raising=False)
     with pytest.raises(ValueError, match="allow_elevated"):
         windows_ownership.allow_elevated({"launch": {"allow_elevated": "yes"}})
 
