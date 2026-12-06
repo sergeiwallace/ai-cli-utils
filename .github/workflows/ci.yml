@@ -146,7 +146,7 @@ jobs:
         with:
           fetch-depth: 2
       - if: runner.environment == 'github-hosted'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           python-version: "3.14"
       - name: Install uv on a self-hosted runner
@@ -321,7 +321,7 @@ jobs:
         with:
           fetch-depth: 0
       - if: runner.environment == 'github-hosted'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           python-version: "3.14"
       - name: Install uv on a self-hosted runner
@@ -381,7 +381,7 @@ jobs:
           pattern: junit-linux-*
           path: junit
       - if: runner.environment == 'github-hosted'
-        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           python-version: "3.14"
           enable-cache: false
