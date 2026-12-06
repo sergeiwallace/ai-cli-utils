@@ -172,6 +172,14 @@ class TestFormerIdFold:
 
         assert config.detect_machine_profile()["host_id"] == "new-box"
 
+    def test_given_ai_host_is_a_declared_alias_and_only_the_fallback_when_detecting_then_the_machine_answers(
+        self, home, monkeypatch
+    ):
+        _write_fallback(home, ["long-name", "long-name-ec2"], {"short": "long-name"})
+        monkeypatch.setenv("AI_HOST", "short")
+
+        assert config.detect_machine_profile()["host_id"] == "long-name"
+
     def test_given_artifact_and_fallback_disagree_when_detecting_then_the_artifact_wins(self, home):
         _write_config(home, 'host_id = "old-box"\n')
         _write_artifact(home, ["new-box"], {"old-box": "new-box"})
