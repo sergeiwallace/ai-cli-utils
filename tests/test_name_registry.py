@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -226,19 +227,11 @@ def test_given_a_reserve_when_it_publishes_then_nothing_is_forced_and_the_checko
     status_before = git(fleet.repo, "status", "--porcelain")
     head_before = git(fleet.repo, "rev-parse", "HEAD")
     index_before = (fleet.repo / ".git" / "index").read_bytes()
-    commands: list[list[str]] = []
-    real_run = subprocess.run
-
-    def recording_run(command, *args, **kwargs):
-        if command[:1] == ["git"]:
-            commands.append(list(command))
-        return real_run(command, *args, **kwargs)
-
-    monkeypatch.setattr(reg.subprocess, "run", recording_run)
+    calls = _recorded_git_calls(monkeypatch)
 
     reg.reserve_picked(fleet.registry, _slot(), words=frozenset())
 
-    pushes = [command for command in commands if "push" in command]
+    pushes = [command for command, _ in calls if "push" in command]
     assert pushes
     for command in pushes:
         assert not {"-f", "--force", "--force-with-lease", "--mirror"} & set(command)
@@ -259,14 +252,14 @@ def _user_config(fleet, monkeypatch, text: str) -> None:
 
 def _recorded_git_calls(monkeypatch) -> list[tuple[list[str], float | None]]:
     calls: list[tuple[list[str], float | None]] = []
-    real_run = subprocess.run
+    real_run = reg.bounded_run.run
 
-    def recording_run(command, *args, **kwargs):
+    def recording_run(command, **kwargs):
         if command[:1] == ["git"]:
             calls.append((list(command), kwargs.get("timeout")))
-        return real_run(command, *args, **kwargs)
+        return real_run(command, **kwargs)
 
-    monkeypatch.setattr(reg.subprocess, "run", recording_run)
+    monkeypatch.setattr(reg.bounded_run, "run", recording_run)
     return calls
 
 
@@ -409,6 +402,49 @@ def test_given_a_fetch_slower_than_the_publish_timeout_when_reading_then_it_comp
 
     assert snapshot.fetched
     assert snapshot.tip == _tip(fleet)
+
+
+_HUNG_UPLOAD_PACK = """\
+import pathlib, sys, time
+deadline = time.monotonic() + 20
+with pathlib.Path(sys.argv[1]).open("a", encoding="utf-8") as beat:
+    while time.monotonic() < deadline:
+        beat.write(".")
+        beat.flush()
+        time.sleep(0.02)
+"""
+
+
+def _beats(path: Path) -> int:
+    return path.stat().st_size if path.exists() else 0
+
+
+def test_given_a_hung_upload_pack_when_the_fetch_times_out_then_no_process_git_started_outlives_the_call(
+    fleet, monkeypatch
+):
+    beat = fleet.tmp / "upload-pack-beat"
+    stub = fleet.tmp / "hung_upload_pack.py"
+    stub.write_text(_HUNG_UPLOAD_PACK, encoding="utf-8")
+    python = Path(sys.executable).as_posix()
+    git(fleet.repo, "config", "remote.origin.uploadpack", f'"{python}" "{stub.as_posix()}" "{beat.as_posix()}"')
+    _user_config(
+        fleet,
+        monkeypatch,
+        "[retry.registry_fetch]\nattempts = 1\ntimeout_seconds = 2\nmax_timeout_seconds = 2\n"
+        "growth = 1\ndelay_seconds = 0\n",
+    )
+    registry = reg.GitRegistry(
+        fleet.repo, ref=REF, remote="origin", policy_file=fleet.repo / reg.POLICY_MARKER, timeout_s=1, attempts=1
+    )
+
+    with pytest.raises(reg.RegistryUnreachableError):
+        registry.snapshot()
+    time.sleep(0.3)
+    returned = _beats(beat)
+    time.sleep(1.0)
+
+    assert returned > 0
+    assert _beats(beat) == returned, "the hung upload-pack kept running after the fetch returned"
 
 
 def test_given_a_successful_reserve_when_published_then_the_same_commit_tops_this_machines_spares_up(fleet):
