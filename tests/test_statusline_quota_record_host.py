@@ -115,3 +115,27 @@ def test_given_a_registry_marking_any_machine_recording_when_the_statusline_rend
     _write_registry(tmp_path, {"named-machine": {"quota_record": True}, "example-machine": {}})
     dump = _render(tmp_path, "named-machine")
     assert _recorded(dump, wait=10) == ["named-machine"]
+
+
+def test_given_an_unparseable_registry_when_the_statusline_renders_then_no_quota_is_recorded(tmp_path: Path) -> None:
+    artifact = tmp_path / "config" / "ai-fleet" / "machines.json"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_text("{not json", encoding="utf-8")
+    dump = _render(tmp_path, "example-machine")
+    assert _recorded(dump, wait=2) == []
+
+
+def test_given_a_registry_that_does_not_name_the_machine_when_the_statusline_renders_then_no_quota_is_recorded(
+    tmp_path: Path,
+) -> None:
+    _write_registry(tmp_path, {"named-machine": {"quota_record": True}})
+    dump = _render(tmp_path, "example-machine")
+    assert _recorded(dump, wait=2) == []
+
+
+def test_given_a_registry_machine_without_the_setting_when_the_statusline_renders_then_no_quota_is_recorded(
+    tmp_path: Path,
+) -> None:
+    _write_registry(tmp_path, {"example-machine": {}})
+    dump = _render(tmp_path, "example-machine")
+    assert _recorded(dump, wait=2) == []

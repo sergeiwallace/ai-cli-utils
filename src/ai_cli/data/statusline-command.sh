@@ -55,7 +55,7 @@ _sl_quota_record_enabled() {
   [[ -f "$artifact" ]] || return 0
   setting=$(jq -r --arg host "$1" \
     '(.aliases[$host] // $host) as $m | .machines[$m].quota_record' "$artifact" 2>/dev/null)
-  [[ "$setting" != false ]]
+  [[ "$setting" == true ]]
 }
 
 # Windows Git Bash (msys/cygwin): CC doesn't close the stdin pipe, so plain `cat`
