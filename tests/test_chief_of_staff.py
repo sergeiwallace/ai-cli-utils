@@ -24,6 +24,7 @@ import pytest
 from conftest import CHIEF_PROJECT, with_environment_config
 from conftest import run_cli as _run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
+from launch_naming import record_stopped_session
 
 from ai_cli import chief_of_staff as cos
 from ai_cli.transport import REMOTE_LAUNCH_REFUSED_EXIT
@@ -1151,6 +1152,21 @@ class TestResumeAndCreate:
         assert kwargs["resume"] is False
         assert json.loads(cos.registration_path(seeded_home).read_text())["tmux_target"] == "c-hub-fw-chief-1"
 
+    def test_given_a_registered_chief_stopped_without_a_worktree_when_resumed_then_it_relaunches_by_its_index(
+        self, seeded_home, chief_project, fw_alias
+    ):
+        _register(seeded_home)
+        record_stopped_session("c-hub-fw-chief-1")
+        with ExitStack() as stack:
+            launch = _launch_patches(stack, live=False, real_names=True)
+            code, _out, err = run_cli(["ai", "c", "chief-1", "-W"])
+            kwargs = launch.call_args.kwargs if launch.call_args else {}
+        assert code == 0, err
+        assert kwargs["name"] == "chief-1"
+        assert kwargs["no_worktree"] is True
+        assert not (chief_project / ".worktrees").exists()
+        assert json.loads(cos.registration_path(seeded_home).read_text())["native_agent_name"] == "hub-fw-chief-1"
+
     @pytest.mark.usefixtures("chief_names")
     def test_given_nothing_running_but_a_saved_transcript_when_resumed_then_relaunches_it(
         self, seeded_home, chief_project, fw_alias
@@ -1205,6 +1221,19 @@ class TestResumeAndCreate:
         assert kwargs["name"] == "hub-fw-chief-ada"
         assert kwargs["extra_args"] == []
         assert json.loads(cos.registration_path(seeded_home).read_text())["native_agent_name"] == "hub-fw-chief-ada"
+
+    def test_given_names_off_when_a_new_chief_is_launched_then_it_is_refused_naming_the_setting(
+        self, seeded_home, chief_project, fw_alias
+    ):
+        with ExitStack() as stack:
+            launch = _launch_patches(stack, live=False, real_names=True)
+            code, _out, err = run_cli(["ai", "c", "chief"])
+            launch.assert_not_called()
+        assert code == 2
+        assert "environment AI_CLI_SESSION_NAMES turns human session names off" in err
+        assert "never an index" in err
+        assert not cos.registration_path(seeded_home).exists()
+        assert not (chief_project / ".worktrees").exists()
 
     @pytest.mark.usefixtures("chief_names")
     def test_given_nothing_at_all_when_a_numbered_chief_is_launched_then_it_is_refused_and_nothing_is_registered(

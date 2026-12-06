@@ -10,6 +10,7 @@ from __future__ import annotations
 import itertools
 
 import pytest
+from launch_naming import record_stopped_session
 from name_fleet import HOST, HOST_ALIAS, OTHER_HOST, REPO, STEM, build_fleet, quiet_reporter
 
 from ai_cli import main, session_title
@@ -504,6 +505,34 @@ def test_given_names_off_when_an_index_slot_a_live_session_holds_is_launched_the
     (session_id, title), _ = resolve(held.removeprefix(f"c-{STEM}-"))
 
     assert (session_id, title) == (held, held.removeprefix("c-"))
+    assert fleet.tip() == before
+
+
+@pytest.mark.parametrize("names", ["0", "1"], ids=["names-off", "names-on"])
+def test_given_a_stopped_index_session_without_a_worktree_when_its_index_is_launched_then_it_reattaches(
+    fleet, monkeypatch, names
+):
+    monkeypatch.setenv("AI_CLI_SESSION_NAMES", names)
+    record_stopped_session(f"c-{STEM}-3")
+    before = fleet.tip()
+
+    (session_id, title), _ = resolve("3")
+
+    assert (session_id, title) == (f"c-{STEM}-3", f"{STEM}-3")
+    assert fleet.tip() == before
+
+
+def test_given_a_stopped_session_recorded_under_another_index_when_a_new_index_is_launched_then_it_refuses(
+    fleet, monkeypatch
+):
+    monkeypatch.setenv("AI_CLI_SESSION_NAMES", "0")
+    record_stopped_session(f"c-{STEM}-4")
+    before = fleet.tip()
+
+    code, output = refused("3")
+
+    assert code == 2
+    assert "never an index" in output
     assert fleet.tip() == before
 
 
