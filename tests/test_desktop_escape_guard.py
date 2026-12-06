@@ -102,6 +102,19 @@ class TestTheOriginalMistakeIsCaught:
         assert result.success is False, "the swallowed failure is the stub's refusal"
         assert expect_desktop_escape == ["windows_toasts"]
 
+    def test_given_a_configured_aumid_when_a_windows_toast_with_a_link_fires_then_the_import_guard_catches_it(
+        self, expect_desktop_escape
+    ):
+        """A configured ``app_id`` selects ``InteractableWindowsToaster``, a second in-process
+        route to the desktop that the stub has to shadow as well."""
+        with patch.object(notifications.sys, "platform", "win32"):
+            result = notifications._send_os_notification(
+                "title", "body", url="https://example.com", app_id="Example.App"
+            )
+
+        assert result.success is False, "the swallowed failure is the stub's refusal"
+        assert expect_desktop_escape == ["windows_toasts"]
+
     def test_given_the_toast_is_refused_when_reported_then_the_message_names_the_right_boundary(
         self, expect_desktop_escape
     ):

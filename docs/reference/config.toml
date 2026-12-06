@@ -144,6 +144,13 @@
 ## Enable system notifications on task completion
 notify_on_exit = true
 
+[notifications]
+os_fallback = true
+url_schemes = ["https", "http", "file", "vscode"]
+
+[notifications.windows]
+app_id = ""
+
 [quota]
 ## State file the statusline writes from Claude Code's rate_limits payload; `ai quota publish`
 ## reads it on every call. A window counts as current while its newest reading is at most
