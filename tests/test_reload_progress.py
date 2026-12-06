@@ -31,6 +31,7 @@ import fcntl
 import os
 import re
 import shlex
+import shutil
 import signal
 import struct
 import subprocess
@@ -414,19 +415,37 @@ def test_given_quick_agent_exit_when_session_ends_then_no_interactive_shell_star
     original = Session._fakes
 
     def fakes(bin_dir, *args):
-        """Stand-ins whose terminal reset outlasts the quick-exit window, as on a loaded host.
+        """Stand-ins on a clock that only the supervisor's own helpers move, as on a loaded host.
 
-        That reset is the supervisor's time before the agent forks, not the agent's run, so it
-        must not make a quick exit look like a healthy run.
+        The terminal reset and the terminal lookup are program starts the supervisor makes before
+        the agent forks, not the agent's run, so neither may make a quick exit look like a
+        healthy run. Each moves the clock past the quick-exit window; each clock read moves it
+        one second. The agent's own run moves it not at all, so how long a real program start
+        takes on the host cannot decide the result.
         """
         original(bin_dir, *args)
         agent = bin_dir / "claude"
         source = agent.read_text(encoding="utf-8")
         assert "sys.exit(1)" in source
         agent.write_text(source.replace("sys.exit(1)", f"sys.exit({exit_code})"), encoding="utf-8")
-        stty = bin_dir / "stty"
-        stty.write_text("#!/bin/sh\nsleep 4\n", encoding="utf-8")
-        stty.chmod(0o755)
+        real_tty, real_date = shutil.which("tty"), shutil.which("date")
+        assert real_tty and real_date
+        clock = shlex.quote(str(bin_dir.parent / "clock"))
+        (bin_dir.parent / "clock").write_text("1000000000\n", encoding="utf-8")
+        advance = f"read now < {clock}; echo $((now + {{}})) > {clock}\n"
+        stand_ins = {
+            "stty": "#!/bin/sh\n" + advance.format(10),
+            "tty": "#!/bin/sh\n" + advance.format(10) + f'exec {shlex.quote(real_tty)} "$@"\n',
+            "date": (
+                '#!/bin/sh\nif [ "$1" = +%s ]; then\n'
+                + advance.format(1)
+                + 'echo "$now"; exit 0\nfi\n'
+                + f'exec {shlex.quote(real_date)} "$@"\n'
+            ),
+        }
+        for name, body in stand_ins.items():
+            (bin_dir / name).write_text(body, encoding="utf-8")
+            (bin_dir / name).chmod(0o755)
 
     monkeypatch.setattr(Session, "_fakes", staticmethod(fakes))
     session = session_factory(reload_on=(), agent_runs=(0.0,), renderer=False)

@@ -142,6 +142,15 @@ POSIX_AGENT_RUN = """      if [[ -t 0 && -r /dev/tty ]]; then
         "$@" <&0 &
       fi
       active_agent_pid=$!
+    # BEGIN RUN STATE agent-start-clock
+      # The quick-exit and healthy-run checks measure the agent's own run time, so the
+      # clock starts once the agent has forked: the setup before it (direnv, plugin refresh,
+      # the terminal reset, the terminal lookup above) is a program start each, which can
+      # cost most of a second on a loaded host. Reading the clock is a program start too.
+      # Taken here, its start overlaps the agent's run, and its cost before the reading
+      # matches that of the reading after the agent exits, so the two cancel.
+      start_ts=$(date +%s)
+    # END RUN STATE
     # BEGIN RUN STATE agent-identity
       # Record the agent's own pid and start time on the session's registry row, so the
       # session can be proved from the process table (`ai exit-session` from inside it).
@@ -165,7 +174,12 @@ POSIX_AGENT_RUN = """      if [[ -t 0 && -r /dev/tty ]]; then
 # was never acted on and the pane could only be left by detaching. The console hands
 # Ctrl+C to the agent directly, so nothing needs a pid to forward it to, and a foreground
 # command defers the INT trap until the agent returns.
-WINDOWS_AGENT_RUN = """    # BEGIN SHELL RETURN agent-wait
+WINDOWS_AGENT_RUN = """    # BEGIN RUN STATE agent-start-clock
+      # The quick-exit and healthy-run checks measure the agent's own run time. The agent
+      # runs in the foreground here, so the clock starts just before it, after the setup.
+      start_ts=$(date +%s)
+    # END RUN STATE
+    # BEGIN SHELL RETURN agent-wait
       "$@"
       agent_exit_code=$?
     # END SHELL RETURN
@@ -1538,12 +1552,6 @@ def get_engine_script(
       # background PID used for signal forwarding. Prefer the resolved device:
       # macOS kqueue cannot poll an fd opened through the /dev/tty alias.
       _reset_agent_terminal
-    # BEGIN RUN STATE agent-start-clock
-      # The quick-exit and healthy-run checks measure the agent's own run time. The setup
-      # above (direnv, plugin refresh, the terminal reset's Python start) can take seconds
-      # on a loaded host, so start the clock just before the agent forks.
-      start_ts=$(date +%s)
-    # END RUN STATE
 {_agent_run}{_scope_fallback}      active_agent_pid=""
     # BEGIN LAUNCH LOG agent-exit
       # The agent is gone: this body's own `ai internal` calls after it (the version check,
