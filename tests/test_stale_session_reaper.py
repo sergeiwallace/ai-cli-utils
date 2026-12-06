@@ -2595,6 +2595,66 @@ def test_given_ctrl_c_after_the_child_reports_but_before_promotion_starts_when_s
 
 
 @pytest.mark.real_pty
+def test_given_ctrl_c_as_a_promotion_step_exits_when_supervised_then_the_supervisor_still_exits(
+    tmp_path: Path, supported_session_shell: str
+):
+    """A trapped signal that lands just as a promotion step exits must not wedge the supervisor.
+
+    The loop collected each step with `wait`, and when a trapped signal ended that `wait`
+    early and the step was already gone, it called `wait` on the step again for its
+    status. bash 5.2 can lose the status of a child that exits as a trapped signal
+    interrupts `wait`, and then still counts the child as running, so while any other
+    child lives (the session child, the heartbeat ticker) that second `wait` never
+    returns. The press was counted, but the loop never got back to read the count, and
+    the test above timed out on a loaded CI shard with its press landing as a 10 ms sleep
+    step ended. A pane resize (SIGWINCH) wedged it the same way, with no press to blame.
+
+    Each step here sends the signal itself and exits at once, so signal and exit land
+    together: a resize for each of the first steps, then the press. One coincidence is
+    enough to wedge the loop, and in a bare loop of this shape bash 5.2 wedged within the
+    first ten. Each promotion attempt fails at once, as it would on this terminal, so the
+    steps take a fraction of the budget however slow the host.
+    """
+    real_sleep = shutil.which("sleep")
+    assert real_sleep is not None
+    failing_promotion = (
+        f'#!/bin/sh\ncase "$*" in *"os.tcsetpgrp(0, pgid)"*) exit 1 ;; esac\nexec {shlex.quote(sys.executable)} "$@"\n'
+    )
+    steps = tmp_path / "steps"
+    pressed = tmp_path / "pressed"
+    signal_as_the_step_exits = (
+        "#!/bin/sh\n"
+        'if [ "$1" = 0.01 ]; then\n'
+        f"  printf x >> {shlex.quote(str(steps))}\n"
+        f"  if [ $(wc -c < {shlex.quote(str(steps))}) -le 100 ]; then\n"
+        '    kill -WINCH "$PPID"\n'
+        "    exit 0\n"
+        "  fi\n"
+        f"  if [ ! -e {shlex.quote(str(pressed))} ]; then\n"
+        f"    : > {shlex.quote(str(pressed))}\n"
+        '    kill -INT "$PPID"\n'
+        "    exit 0\n"
+        "  fi\n"
+        "fi\n"
+        f'exec {shlex.quote(real_sleep)} "$@"\n'
+    )
+    with _terminal_owned_elsewhere() as slave_name:
+        process = _start_supervisor_on(
+            slave_name,
+            tmp_path,
+            supported_session_shell,
+            promotion_budget_seconds=10,
+            extra_commands={"python3": failing_promotion, "sleep": signal_as_the_step_exits},
+        )
+        try:
+            _assert_interrupt_tore_down_the_session(tmp_path, process)
+            assert pressed.exists(), "fewer promotion steps ran than the test signals, so the press was never sent"
+        finally:
+            if process.poll() is None:
+                reap_tree(process)
+
+
+@pytest.mark.real_pty
 def test_given_ctrl_c_while_a_promotion_attempt_runs_when_the_attempt_ends_by_another_signal_then_it_is_an_interrupt(
     tmp_path: Path, supported_session_shell: str
 ):
