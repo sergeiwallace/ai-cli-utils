@@ -109,7 +109,8 @@ def live_codex_sessions() -> list[LiveCodexSession] | None:
             or not name
             or name != _session_slot_name("cx", session)
             or name_uses[name] != 1
-            or type(written_at) not in (int, float)
+            or isinstance(written_at, bool)
+            or not isinstance(written_at, (int, float))
             or not 0 < written_at < math.inf
         ):
             continue
