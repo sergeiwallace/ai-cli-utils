@@ -4,6 +4,7 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import time
 
 import nats
@@ -46,7 +47,14 @@ class NATSClient:
         self._tunnel_proc: subprocess.Popen | None = None
 
     async def _open_ssh_tunnel(self) -> None:
-        """Open an SSH tunnel to the remote NATS when this host is listed in [messaging] tunnel_hosts and port 4222 is unreachable."""
+        """Open an SSH tunnel to the remote NATS when this host is listed in [messaging] tunnel_hosts and port 4222 is unreachable.
+
+        Never on Windows, where a user who wants a remote server runs their own forward: how
+        Windows OpenSSH treats ``ssh -f`` is unverified, and nothing there supervises a
+        long-running ssh child.
+        """
+        if sys.platform == "win32":
+            return
         _host_id = os.environ.get("AI_HOST", "")
         if not _host_id or _host_id not in _tunnel_hosts():
             return
