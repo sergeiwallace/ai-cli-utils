@@ -112,6 +112,23 @@ tests = ["tests/test_desktop_escape_guard.py", "tests/test_notifications.py"]
 reason = "the root conftest's desktop-escape toast guard shadows one module in sys.modules so a test cannot raise a real toast; it changes no test body, and its own tests drive the refusal and the notifier branch it stands in for (D-17)"
 
 [[conftest_guards]]
+name = "real-process-spawn-guard"
+units = ["_reject_real_agent_processes", "_fail_on_desktop_escape"]
+tests = [
+    "tests/test_desktop_escape_guard.py",
+    "tests/test_spawn_guard_shell_payload.py",
+    "tests/test_tmux_launch_report.py",
+    "tests/test_tmux_loader_repair.py",
+]
+reason = "the root conftest refuses a spawn of a protected or desktop-reaching binary and fails the test that tried one; it changes no test body that does not spawn, and these tests drive the refusal, its messages and the end-of-test report directly"
+
+[[conftest_guards]]
+name = "canonical-registry-guard"
+units = ["_guard_real_canonical_worktree_registry"]
+tests = ["tests/test_canonical_registry_isolation.py"]
+reason = "the root conftest fails a test whose canonical-worktree registry could resolve to the operator's real one; it changes no test body, and these tests drive the breach check and the redirect it guards"
+
+[[conftest_guards]]
 name = "launch-handoff-environment-isolation"
 units = [
     "_isolate_launch_reexec_marker",
