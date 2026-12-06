@@ -373,10 +373,19 @@ def test_given_a_windows_login_profile_that_leaves_a_process_holding_output_when
     from ai_cli import tmux_binary
 
     holder = tmp_path / "holder.py"
-    holder.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    pids = tmp_path / "holder-pids"
+    holder.write_text(
+        "import os, sys, time\n"
+        "with open(sys.argv[1], 'a', encoding='utf-8') as out:\n"
+        "    out.write(f'{os.getpid()}\\n')\n"
+        "time.sleep(20)\n",
+        encoding="utf-8",
+    )
     python = sys.executable.replace("\\", "/")
     (tmp_path / ".bash_profile").write_text(
-        f'"{python}" "{holder.as_posix()}" &\n"{python}" "{holder.as_posix()}"\n', encoding="utf-8"
+        f'"{python}" "{holder.as_posix()}" "{pids.as_posix()}" &\n'
+        f'"{python}" "{holder.as_posix()}" "{pids.as_posix()}"\n',
+        encoding="utf-8",
     )
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("SHELL", shutil.which("bash"))
@@ -387,5 +396,10 @@ def test_given_a_windows_login_profile_that_leaves_a_process_holding_output_when
 
     monkeypatch.setattr(tmux_binary, "argv", no_multiplexer)
     started = time.monotonic()
-    assert _resolve(capsys, {"relaunch": {"host_refresh_timeout_seconds": 3}}) == "inherited stale-host\n"
-    assert time.monotonic() - started < 30, "the probe waited on a process its profile started"
+    try:
+        assert _resolve(capsys, {"relaunch": {"host_refresh_timeout_seconds": 3}}) == "inherited stale-host\n"
+        assert time.monotonic() - started < 30, "the probe waited on a process its profile started"
+    finally:
+        recorded = pids.read_text(encoding="utf-8").split() if pids.exists() else []
+        for pid in recorded:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", pid], capture_output=True, check=False)

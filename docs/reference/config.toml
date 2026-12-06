@@ -5,6 +5,7 @@
 ## Each command has a 10-second timeout; failures warn and never prevent launch.
 ## Example: ["example-plugin@example-marketplace"]. Empty refreshes nothing.
 # refresh_plugins = []
+allow_elevated = false
 
 [extensions]
 ## Commands run once by every `ai c` launch, before the session starts, on the machine
