@@ -323,13 +323,13 @@ tips=("/compact to free context" "Shift+Tab accepts edits" "#file adds files to 
   "Paste or drag images to context" "/vim for vim-mode" "--- adds a thinking pause"
   "\\ for multi-line input" "claude -p for non-interactive" "/hooks views automation"
   "? for all shortcuts")
-# Prompt-box shortcuts — word-nav modifier differs by OS
-_ai_host="${AI_HOST:-}"
-if [[ "$_ai_host" == "mac" ]] || [[ "$(uname -s 2>/dev/null)" == "Darwin" ]]; then
+# Prompt-box shortcuts — the word-nav modifier is an OS fact, so only the OS picks it
+_os_name="$(uname -s 2>/dev/null)"
+if [[ "$_os_name" == "Darwin" ]]; then
   tips+=("Ctrl+A/E: line start/end" "Opt+←/→: word back/fwd"
     "Ctrl+W: del prev word" "Ctrl+U/K: del to start/end"
     "Shift+Enter: new line" "/shortcuts for full list")
-elif [[ "$_ai_host" == *"windows"* ]]; then
+elif [[ "$OSTYPE" == msys* || "$OSTYPE" == cygwin* || "$_os_name" == MINGW* || "$_os_name" == MSYS* || "$_os_name" == CYGWIN* ]]; then
   tips+=("Ctrl+A/E: line start/end" "Alt+←/→: word back/fwd (Git Bash)"
     "Ctrl+W: del prev word" "Ctrl+U/K: del to start/end"
     "Shift+Enter: new line" "/shortcuts for full list")
