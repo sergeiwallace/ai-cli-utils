@@ -1,4 +1,4 @@
-"""AI-CLI-ok04 — a project directory that is not there must stop the launch.
+"""A project directory that is not there must stop the launch.
 
 ``ai c`` chdirs into the resolved project directory before it creates the session
 worktree, and both chdir sites used to skip that silently when the directory did
@@ -25,7 +25,7 @@ pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 _BARE_CONFIG = {"session": {"use_tmux": False}}
 #: Every key ``detect_machine_profile`` returns, including which tier supplied the host_id --
-#: ``ensure_machine_profile_registered`` reads that one to report a hostname it had to guess.
+#: ``ensure_machine_profile_registered`` reads that one to name the tier it records.
 _HOST = {"host_id": "test-host", "os_type": "linux", "host_id_source": "AI_HOST"}
 
 

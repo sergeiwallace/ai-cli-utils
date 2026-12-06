@@ -303,14 +303,15 @@ class MachineIdentity:
 def machine_identity(host: str | None = None) -> MachineIdentity:
     """The identity of ``host`` (default: this machine) with every spelling ``[former_host_ids]`` joins to it.
 
-    Compare a recorded machine with this one only through the result, never with
-    ``==``: a machine renamed after it wrote a row would otherwise disown that row. An
-    unreadable or malformed table folds nothing here; :func:`resolve_host_alias`
-    refuses it at launch, naming the file.
+    The fleet registry's former ids for ``host`` (:func:`ai_cli.config.fleet_former_host_ids`)
+    join it too, so both rename records agree. Compare a recorded machine with this one only
+    through the result, never with ``==``: a machine renamed after it wrote a row would
+    otherwise disown that row. An unreadable or malformed table folds nothing here;
+    :func:`resolve_host_alias` refuses it at launch, naming the file.
     """
     host = host_id() if host is None else host
     spellings = {host}
-    groups = []
+    groups = [{host, *_config.fleet_former_host_ids(host)}]
     for source in alias_sources():
         try:
             groups.extend(_former_ids_from(source, strict=False))

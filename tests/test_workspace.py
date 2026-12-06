@@ -340,7 +340,7 @@ class TestWsPull:
 
 
 # ---------------------------------------------------------------------------
-# _upstream_drift (AI-CLI-128)
+# _upstream_drift
 # ---------------------------------------------------------------------------
 
 
@@ -395,7 +395,7 @@ class TestUpstreamDrift:
         assert "origin/wt-session-1" in result
 
     def test_wt_branch_tracking_repo_integration_branch_returns_none(self, tmp_path):
-        """A worktree tracking a non-main integration branch is NOT drift (AI-CLI-193).
+        """A worktree tracking a non-main integration branch is NOT drift.
 
         Hardcoding ``origin/main`` as the expectation made this the reported-drift case
         in exactly the repositories the fix targets.
@@ -469,7 +469,7 @@ class TestUpstreamDrift:
 
 
 # ---------------------------------------------------------------------------
-# ws_pull drift reporting (AI-CLI-128)
+# ws_pull drift reporting
 # ---------------------------------------------------------------------------
 
 
@@ -539,7 +539,7 @@ class TestWsPullDriftReporting:
 
 
 # ---------------------------------------------------------------------------
-# credential-prompt containment (AI-CLI-9qj6)
+# credential-prompt containment
 #
 # git writes its credential prompt to /dev/tty, NOT to the subprocess's stdin or
 # stdout, so the capture_output=True in workspace._run does not contain it. `ai ws`

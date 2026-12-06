@@ -1706,7 +1706,7 @@ def test_given_bad_target_when_restart_then_no_signal(world, monkeypatch, kind):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="tmux panes are POSIX-only")
 def test_given_the_pane_holds_a_claude_attach_client_when_restart_then_the_refusal_names_it(world):
-    """AI-CLI-qe0c: a pane running `claude attach <id>` has no registry record, so the target
+    """A pane running `claude attach <id>` has no registry record, so the target
     was reported as "0 candidates". The refusal names the attach client and the remedy."""
     world.registry.unlink()
     fake_run = restart.subprocess.run

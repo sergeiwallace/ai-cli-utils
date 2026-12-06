@@ -1,4 +1,4 @@
-"""A background launch older than the live agent process is not live work (AI-CLI-4jh5j).
+"""A background launch older than the live agent process is not live work.
 
 Background tasks end with their agent process, so a launch stamped before the process started can
 never still be running. Every other launch, and every launch whose age cannot be read, still counts.

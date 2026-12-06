@@ -954,7 +954,7 @@ class TestChiefLaunchForms:
         assert not cos.registration_path(seeded_home).exists()
 
 
-# --- Attach / resume / create and the one naming convention (AI-CLI-au4q) ---
+# --- Attach / resume / create and the one naming convention ---
 #
 # Every chief form, with or without -r, -R and -p hub: running -> attach to the tmux
 # session the registration (or tmux) names, writing nothing; tmux alive but CC exited,
@@ -1255,7 +1255,7 @@ class TestProjectOptionWins:
 
 
 class TestRemoteRelaunchOfAChief:
-    """`ai c chief-1 -R` from another machine, as the remote `ai` receives it (AI-CLI-a8h5).
+    """`ai c chief-1 -R` from another machine, as the remote `ai` receives it.
 
     The dispatcher runs the remote side as ``<shell> -l -c 'ai c --is-remote ...'``. That
     shell is login but not interactive, so a machine key exported below an rc file's

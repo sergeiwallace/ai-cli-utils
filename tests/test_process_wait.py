@@ -1,4 +1,4 @@
-"""The real-process deadline a test gets scales with host load, within bounds (AI-CLI-4d7j)."""
+"""The real-process deadline a test gets scales with host load, within bounds."""
 
 from pathlib import Path
 from types import SimpleNamespace

@@ -1,4 +1,4 @@
-"""Host-wide pacing for acting health recycles (AI-CLI-4jh5j)."""
+"""Host-wide pacing for acting health recycles."""
 
 from __future__ import annotations
 

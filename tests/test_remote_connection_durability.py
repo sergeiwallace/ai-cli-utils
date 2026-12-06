@@ -1,6 +1,6 @@
 """A remote session must survive an idle network, and must hand the terminal back.
 
-Two defects with one report behind them (AI-CLI-w679). The operator's session died with
+Two defects with one report behind them. The operator's session died with
 
     Shared connection to <instance-id> closed.
 
@@ -90,7 +90,7 @@ def _capture_ssh_argv(config):
     # conftest spawn guard allowlists by program name, where the program is ``zsh`` rather
     # than ``ssh``. Unpatched, this test REPLACES the pytest process with a shell that runs
     # the real ssh invocation -- measured: the run ended mid-collection with exit 0 and no
-    # summary. Tracked as its own guard gap; see AI-CLI-013v.
+    # summary. The guard now also checks a shell's -c payload.
     def _refuse_exec(*_args, **_kwargs):
         raise SystemExit(0)
 
@@ -239,7 +239,7 @@ class TestTheTerminalIsHandedBack:
         The kitty protocol keeps separate stacks for the main and alternate screens, and
         every agent run that died without its own pop leaves another entry, so one pop
         can leave keys encoded. An oversized pop empties a stack and resets its flags; it
-        has to run on the alternate screen and again after leaving it (AI-CLI-ftxh6).
+        has to run on the alternate screen and again after leaving it.
         """
         emitted = self._drive_loop(tmp_path)
 
@@ -414,7 +414,7 @@ class TestADroppedLinkReattaches:
 class TestARemoteLaunchRefusalIsNotADroppedLink:
     """The remote `ai` refusing to launch exits with its own code, and the ladder stops on it.
 
-    Measured (AI-CLI-a8h5): the remote side refused every attempt with the same configuration
+    Measured: the remote side refused every attempt with the same configuration
     error, ssh relayed its exit 1, and the ladder printed "Connection lost" and retried ten
     times. A refusal is deterministic, so retrying only repeats it.
     """
@@ -487,7 +487,7 @@ class TestARemoteLaunchRefusalIsNotADroppedLink:
 class TestALongLivedSessionKeepsItsReconnectBudget:
     """The budget bounds ONE outage, not the life of the session.
 
-    Measured on a macOS laptop (AI-CLI-qre8): ``c-r-kg-1`` and ``c-r-hub-2`` on the remote host
+    Measured on a macOS laptop: ``c-r-kg-1`` and ``c-r-hub-2`` on the remote host
     reattached nine times over three days, each reattach succeeding and then holding for
     hours, and the tenth drop (a 2.5-minute network blip that every other session on the
     same host rode out) ended both with "10 reconnect attempts did not restore it -- giving

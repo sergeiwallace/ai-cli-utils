@@ -404,7 +404,7 @@ class TestSshTunnel:
         assert "sshd-session" in err
 
     def test_when_tunnel_up_then_ssh_f_parent_is_reaped(self, monkeypatch):
-        """AI-CLI-86: the `ssh -f` foreground parent exits after auth and must be
+        """The `ssh -f` foreground parent exits after auth and must be
         reaped, or it lingers as a zombie for the watcher's whole lifetime."""
         monkeypatch.setenv("AI_HOST", "example-host")
         client = NATSClient()

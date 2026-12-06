@@ -1,4 +1,4 @@
-"""Leaf commands are named {verb}-{noun}; the {noun}-{verb} names they replaced are gone (AI-CLI-bcu3)."""
+"""Leaf commands are named {verb}-{noun}; the {noun}-{verb} names they replaced are gone."""
 
 import re
 

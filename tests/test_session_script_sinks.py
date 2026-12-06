@@ -1,4 +1,4 @@
-"""Session-script warnings and errors reach the launch log and telemetry (AI-CLI-cuwe).
+"""Session-script warnings and errors reach the launch log and telemetry.
 
 The generated session script prints every message through `ai internal emit` and its reload row
 through `ai internal progress`. Those used to reach the terminal only. Now each record also goes

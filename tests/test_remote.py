@@ -213,7 +213,7 @@ def test_given_ssh_binary_missing_when_remote_flag_used_then_exits_naming_it(cap
 def test_remote_flag_when_host_configured_then_sshs_to_host():
     config = {"remote": {"host": "1.2.3.4", "user": "ubuntu", "port": 22, "identity_file": "", "transport": "ssh"}}
     # Asserted against the ssh argv list rather than a joined shell string: this
-    # path runs in-process now so a dropped link can be reattached (AI-CLI-w679).
+    # path runs in-process now so a dropped link can be reattached.
     runner = _run_cli_with_args(["ai", "c", "1", "--remote"], config, capture_ssh_runner=True)
     runner.assert_called_once()
     ssh_args = runner.call_args[0][0]
@@ -427,7 +427,7 @@ def test_remote_flag_with_resume_when_called_then_forwards_resume_to_server():
     assert any("--resume" in a for a in ssh_args)
 
 
-# --- remote shell resolution (AI-CLI-gg9s regression) ---
+# --- remote shell resolution (regression) ---
 #
 # Root cause: mosh/ssh remote commands hardcoded "zsh -l -c <cmd>" as the
 # interpreter run on the REMOTE host. A remote host without zsh (a minimal
@@ -475,7 +475,7 @@ class TestResolveRemoteShell:
         assert result == "bash"
 
 
-# --- remote host auto-update (AI-CLI-dw1g deployment-gap follow-up) ---
+# --- remote host auto-update (deployment-gap follow-up) ---
 #
 # A remote launch runs the generated supervisor entirely from the REMOTE
 # host's own installed ai-cli-utils. A fix merged to this repo's own main does
@@ -524,7 +524,7 @@ class TestUpdateRemoteAiCli:
 def test_given_dry_run_when_remote_launch_previewed_then_remote_update_is_not_attempted():
     """A dry run must not mutate the remote host any more than it may mutate this one.
 
-    Full network-call coverage for the remote dry-run path (AI-CLI-shpu) lives
+    Full network-call coverage for the remote dry-run path lives
     in ``test_session_dry_run.py`` alongside its local-path sibling; this test
     pins the cli()-level integration through ``_run_cli_with_args``.
     """
@@ -690,7 +690,7 @@ class TestRemoteSessionIterm2Emit:
                     cli()
             return mock_slot, mock_emit, None, call_order
         # The SSH branch's handoff is `transport.run_ssh_with_reconnect`, not an exec:
-        # it runs in-process so a dropped link can be reattached (AI-CLI-w679). The
+        # it runs in-process so a dropped link can be reattached. The
         # ordering under test is unchanged -- the profile must be emitted before the
         # session is handed off -- only the boundary that marks the handoff moved.
         mock_handoff = MagicMock()
@@ -715,7 +715,7 @@ class TestRemoteSessionIterm2Emit:
 
     def test_given_remote_host_lacks_zsh_when_mosh_launched_then_uses_probed_shell_not_hardcoded_zsh(self):
         """The mosh_args path is the one that actually broke against Framework
-        (AI-CLI-gg9s) -- mosh-server execvp'd the hardcoded "zsh" literal and
+        -- mosh-server execvp'd the hardcoded "zsh" literal and
         crashed with no visible diagnostic. ssh_args shares the same fix but
         is covered separately."""
         config = {"remote": {"host": "fw.example.com", "user": "dev", "transport": "mosh"}}
@@ -899,7 +899,7 @@ class TestRemoteSessionIterm2Emit:
         assert mock_emit.call_args.kwargs["vscode_authority"] == "framework"
 
 
-# --- remote attach to a session the remote host launched itself (AI-CLI-wyku) ---
+# --- remote attach to a session the remote host launched itself ---
 #
 # Root cause: the remote allocator answers with the existing live session for a
 # slot, and a session the remote host launched itself is named `c-<ai_name>`, not
@@ -1019,7 +1019,7 @@ def test_given_malformed_allocator_identity_when_remote_launched_then_errors_bef
     handoff.assert_not_called()
 
 
-# --- a remote allocation that ends with no output (AI-CLI-9zm2e) ---
+# --- a remote allocation that ends with no output ---
 #
 # Root cause: the allocator's ssh call exited non-zero with empty stdout and stderr,
 # and the error kept only the output, so "remote session-name allocation failed"

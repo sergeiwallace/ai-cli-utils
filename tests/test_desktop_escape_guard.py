@@ -1,8 +1,8 @@
-"""The suite-wide guard against a test reaching the operator's desktop (AI-CLI-8n4h).
+"""The suite-wide guard against a test reaching the operator's desktop.
 
 A guard never observed to fail enforces nothing, so every test here DRIVES the guard
 rather than merely benefiting from it: each reintroduces the mistake and asserts the
-guard catches it. The mistake is not hypothetical — AI-CLI-jk7v was one test of seven
+guard catches it. The mistake is not hypothetical — once, one test of seven
 siblings patching the conflict log while leaving the spawn live, which raised a real
 macOS notification on every pytest run in this repo for weeks.
 
@@ -37,7 +37,7 @@ class TestTheGuardFires:
         message = str(raised.value)
         assert "Patch subprocess.run" in message
         assert "not only the paths it writes" in message
-        assert "AI-CLI-jk7v" in message
+        assert "banner on the screen on every run for weeks" in message
         assert expect_desktop_escape == ["osascript"]
 
 
@@ -45,7 +45,7 @@ class TestTheOriginalMistakeIsCaught:
     def test_given_only_the_conflict_log_is_patched_when_notifying_then_the_guard_catches_it(
         self, tmp_path, expect_desktop_escape
     ):
-        """The exact shape of AI-CLI-jk7v, reintroduced.
+        """The exact shape of the original banner-on-every-run mistake, reintroduced.
 
         ``CONFLICT_LOG`` redirected, ``subprocess.run`` left alone. ``_is_mac`` is forced
         so the macOS branch is the one under test on every platform -- the guard
@@ -71,7 +71,7 @@ class TestTheOriginalMistakeIsCaught:
         test. Nothing is raised here -- deliberately -- and the attempt is still
         recorded, which is what the autouse teardown check turns into a failure.
 
-        Runs on every platform rather than skipping Windows: since AI-CLI-e9nm the toast
+        Runs on every platform rather than skipping Windows: since the Windows fix the toast
         branch is refused by a ``sys.modules`` stub, so all three branches now swallow a
         refusal and all three are recorded. The skip this used to carry was a real
         coverage loss on the one platform whose branch had no other guard.
@@ -86,7 +86,7 @@ class TestTheOriginalMistakeIsCaught:
     def test_given_the_windows_toast_branch_when_notifying_then_the_import_guard_catches_it(
         self, expect_desktop_escape
     ):
-        """The in-process branch the subprocess interception cannot see (AI-CLI-e9nm).
+        """The in-process branch the subprocess interception cannot see.
 
         Windows raises its toast by calling ``windows_toasts.WindowsToaster.show_toast``
         in-process, so there is no spawn to refuse and the binary guard is structurally
@@ -162,7 +162,7 @@ class TestTheGuardDoesNotBlockLegitimateTests:
         assert run.call_args.args[0][0] == "osascript"
 
     def test_given_no_conflicts_when_notifying_then_no_spawn_is_even_attempted(self, tmp_path):
-        """The AI-CLI-jk7v fix itself, still held: an empty list is a real no-op.
+        """The original fix itself, still held: an empty list is a real no-op.
 
         Also the negative control for the guard -- a test that touches the notifier and
         records nothing proves the recorder is not simply always non-empty.

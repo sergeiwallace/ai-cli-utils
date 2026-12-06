@@ -1,4 +1,4 @@
-"""One reload row that gets louder when it stalls (AI-CLI-zss5, design T-6).
+"""One reload row that gets louder when it stalls (design task T-6).
 
 A child body that finds its session script rewritten exits 78, and the supervisor starts a fresh
 one. Each reload used to print the same `[session] session script updated — reloading...` line,
@@ -598,7 +598,7 @@ def test_given_a_reload_then_an_agent_failure_when_reloading_again_then_the_coun
 def test_given_an_update_reload_after_each_agent_run_when_reloading_again_then_the_count_restarts_at_1(
     session_factory,
 ):
-    """An agent start ends a reload run, even when the same child then reloads (AI-CLI-pfnh).
+    """An agent start ends a reload run, even when the same child then reloads.
 
     The update check runs after an agent exits, inside the child that ran it, so the child
     exits with a reload reason and the supervisor never sees a reasonless exit to reset on.

@@ -234,7 +234,7 @@ class TestGenerateDynamicProfile:
         assert binding["Text"] == "[13;2u"
 
     def test_key_bindings_filed_under_keyboard_map_not_key_mappings(self, tmp_path):
-        # A profile's bindings live under "Keyboard Map" (AI-CLI-gjtk). "Key Mappings"
+        # A profile's bindings live under "Keyboard Map". "Key Mappings"
         # is the container of a standalone .itermkeymap EXPORT file, not a profile key:
         # iTerm2 parses such a profile happily and ignores the bindings, so Shift+Enter
         # silently did nothing in every generated session. Measured on iTerm2 3.7.3 —
@@ -296,7 +296,7 @@ class TestGenerateDynamicProfile:
         assert set(key_maps) == {"0xd-0x20000-0x24", "0x7f-0x100000-0x33"}
 
     def test_write_is_atomic_no_tmp_files_left(self, tmp_path):
-        # Atomic write must not leave .json.tmp files behind (AI-CLI-84).
+        # Atomic write must not leave .json.tmp files behind.
         with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
             generate_dynamic_profile("test-session", "#5e35b1", "cc")
         leftovers = list(tmp_path.glob("*.tmp"))
@@ -304,7 +304,7 @@ class TestGenerateDynamicProfile:
         assert (tmp_path / "ai-cli-session-test-session.json").exists()
 
     def test_write_produces_valid_json(self, tmp_path):
-        # File must be fully valid JSON when it arrives on disk (AI-CLI-84).
+        # File must be fully valid JSON when it arrives on disk.
         with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
             out = generate_dynamic_profile("test-session", "#5e35b1", "cc")
         content = out.read_text()
@@ -322,7 +322,7 @@ class TestGenerateDynamicProfile:
         """iTerm2's `reallyReloadDynamicProfiles` (sources/Settings/Profiles/
         iTermDynamicProfileManager.m) re-enumerates and re-parses EVERY non-dotfile,
         non-tilde-suffixed entry in the watched DynamicProfiles dir on ANY
-        filesystem event — there is no ``.json``/``.tmp`` extension filter. AI-CLI-84's
+        filesystem event — there is no ``.json``/``.tmp`` extension filter. An earlier
         "atomic write" fix wrote its temp file with ``dir=out_path.parent``, i.e.
         inside this exact watched directory, so iTerm2 can still observe and attempt
         to parse the ephemeral ``*.json.tmp`` artifact — producing "no such file"

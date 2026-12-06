@@ -15,6 +15,7 @@ Covers previously-uncovered lines in ``ai_cli.main``:
 """
 
 import json
+import os
 import stat
 import sys
 from pathlib import Path
@@ -561,7 +562,7 @@ class TestAutoUpdateLockfile:
             updated = _auto_update_if_stale({"deploy": {"project_path": str(tmp_path)}})
 
         assert updated is True
-        # The recorded stamp is the packaged-source fingerprint, not HEAD (`AI-CLI-ww8o`):
+        # The recorded stamp is the packaged-source fingerprint, not HEAD:
         # a commit pointer moved for commits that ship nothing and stood still for
         # uncommitted edits under src/, so it was wrong in both directions.
         assert (state_dir / "last_install_fingerprint.txt").read_text() == _installed_source_fingerprint(tmp_path)
@@ -674,7 +675,7 @@ class TestRemoteLaunchWithNoRemoteHost:
             patch("ai_cli.config.load_config", return_value={"remote": {}}),
             patch("ai_cli.session.get_project_prefix", return_value="test-project"),
             patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.main.socket.gethostname", return_value="build-host-a"),
+            patch.dict(os.environ, {"AI_HOST": "build-host-a"}),
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
