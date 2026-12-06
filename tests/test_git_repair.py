@@ -40,12 +40,15 @@ def _no_inherited_askpass(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
-def _symlink_or_skip(link, target: str) -> None:
-    """Create ``link`` -> ``target``, or skip where the account may not make symlinks (Windows)."""
+def _symlinks_available(tmp_path) -> bool:
+    """Whether this account may make symlinks (Windows may refuse without Developer Mode)."""
+    probe = tmp_path / "probe-link"
     try:
-        link.symlink_to(target)
-    except OSError as exc:
-        pytest.skip(f"this account cannot create symlinks: {exc}")
+        probe.symlink_to(tmp_path, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        return False
+    probe.unlink()
+    return True
 
 
 # --- _git_env ---
@@ -854,6 +857,8 @@ def test_detect_missing_tracked_symlinks_when_symlink_missing_from_disk_then_rep
     lists is absent from disk (verified `os.path.lexists` failure), with no git
     error anywhere — the same shape a Claude Code `isolation: worktree` checkout
     produced for 21 real symlinks in one sub-agent worktree."""
+    if not _symlinks_available(tmp_path):
+        pytest.skip("this account cannot create symlinks")
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
@@ -862,7 +867,7 @@ def test_detect_missing_tracked_symlinks_when_symlink_missing_from_disk_then_rep
     (repo / "docs").mkdir()
     (repo / "docs" / "real.md").write_text("real content\n")
     link = repo / "docs" / "link.md"
-    _symlink_or_skip(link, "real.md")
+    link.symlink_to("real.md")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "init with a tracked symlink")
 
@@ -984,9 +989,11 @@ def test_detect_phantom_deleted_files_when_file_modified_not_deleted_then_ignore
 def test_detect_phantom_deleted_files_when_missing_entry_is_symlink_then_ignored(tmp_path):
     """Shape A stays with its own detector: a missing tracked symlink has a different
     cause and a different fix, so reporting it here would double-warn."""
+    if not _symlinks_available(tmp_path):
+        pytest.skip("this account cannot create symlinks")
     repo = _init_repo(tmp_path)
     link = repo / "docs" / "link.md"
-    _symlink_or_skip(link, "plan.md")
+    link.symlink_to("plan.md")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "add tracked symlink")
 
