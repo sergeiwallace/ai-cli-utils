@@ -2980,7 +2980,11 @@ def _dispatch_internal(argv: list[str]) -> None:
         try:
             _session_naming.validate_session_text(name, partial=True)
             owner = (
-                _config._find_project_dir(_config.resolve_project_alias(project))
+                _config._find_project_dir(
+                    _config.resolve_project_alias(
+                        project, _config.get_project_aliases(project=project, prefix=project_prefix)
+                    )
+                )
                 if project
                 else _session.detect_repo_root()
             )
@@ -6418,7 +6422,8 @@ def _do_session_launch(
         _direnv_root = Path.cwd()
         if project and not remote:
             try:
-                _named_dir = _config._find_project_dir(_config.resolve_project_alias(project))
+                aliases = _config.get_project_aliases(project=project, prefix=project_prefix_override)
+                _named_dir = _config._find_project_dir(_config.resolve_project_alias(project, aliases))
             except _config.ProjectPrefixError as exc:
                 reporter.error("request", str(exc))
                 sys.exit(1)
@@ -6485,7 +6490,8 @@ def _do_session_launch(
             reporter.error("request", "--project name must not contain path separators")
             sys.exit(1)
         try:
-            _lp_name = _config.resolve_project_alias(project)
+            aliases = _config.get_project_aliases(project=project)
+            _lp_name = _config.resolve_project_alias(project, aliases)
             project_prefix = _config.resolve_project_prefix_by_name(_lp_name)
         except _config.ProjectPrefixError as exc:
             reporter.error("request", str(exc))
@@ -6807,12 +6813,12 @@ def _do_session_launch(
         port = str(remote_cfg.get("port", 22))
         id_file = remote_cfg.get("identity_file", "")
         transport = remote_cfg.get("transport", "mosh")
+        raw_project = project or _config.get_current_project_name()
         try:
-            aliases = _config.get_project_aliases()
+            aliases = _config.get_project_aliases(project=raw_project, prefix=project_prefix)
         except _config.ProjectPrefixError as exc:
             reporter.error("request", str(exc))
             sys.exit(1)
-        raw_project = project or _config.get_current_project_name()
         if project and ("/" in project or "\\" in project):
             reporter.error("request", "--project name must not contain path separators")
             sys.exit(1)
@@ -7179,10 +7185,14 @@ def _do_session_launch(
                 reporter.error("worktree", f"cannot enter existing session directory: {exc}")
                 sys.exit(1)
         if not remote_session_exists:
-            aliases = _config.get_project_aliases()
             raw_project, project_source = _resolve_remote_project(project, config)
             if raw_project:
-                project_name = _config.resolve_project_alias(raw_project, aliases)
+                try:
+                    aliases = _config.get_project_aliases(project=raw_project, prefix=project_prefix)
+                    project_name = _config.resolve_project_alias(raw_project, aliases)
+                except _config.ProjectPrefixError as exc:
+                    reporter.error("request", str(exc))
+                    sys.exit(1)
                 project_dir = _config._find_project_dir(project_name)
                 if not project_dir.is_dir():
                     _exit_missing_project_dir(project_name, project_dir, project_source, f"ai {engine} -R -p PROJECT")
@@ -7193,7 +7203,12 @@ def _do_session_launch(
         # Mirrors the is_remote path above, refusal included -- an absent directory
         # strands the session in the wrong root identically either way, and only the
         # remote half of that is reachable without passing -p.
-        _local_project = _config.resolve_project_alias(project)
+        try:
+            aliases = _config.get_project_aliases(project=project, prefix=project_prefix)
+            _local_project = _config.resolve_project_alias(project, aliases)
+        except _config.ProjectPrefixError as exc:
+            reporter.error("request", str(exc))
+            sys.exit(1)
         _local_project_dir = _config._find_project_dir(_local_project)
         if not _local_project_dir.is_dir():
             _exit_missing_project_dir(_local_project, _local_project_dir, "-p/--project", f"ai {engine} -p PROJECT")

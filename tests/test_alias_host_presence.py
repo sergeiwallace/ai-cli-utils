@@ -17,6 +17,8 @@ from __future__ import annotations
 import tomllib
 
 import pytest
+from conftest import run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import config
 from ai_cli.config import FLEET_REGISTRY_MARKER, ProjectPrefixError, registered_project_names
@@ -55,6 +57,7 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr("ai_cli.config._get_project_registry_path", lambda: local_registry)
     monkeypatch.setattr("ai_cli.config._registry_cache", None)
     monkeypatch.setattr("ai_cli.config._warned_absent_alias_conflicts", set(), raising=False)
+    monkeypatch.setattr("ai_cli.config._warned_unrelated_alias_conflicts", set(), raising=False)
     (projects_dir / "myconfig").mkdir(parents=True)
     return projects_dir, fleet_registry, local_registry
 
@@ -123,3 +126,26 @@ def test_given_absent_project_conflict_when_validating_launcher_pair_then_presen
     _present(projects_dir, "myapp")
 
     config.validate_remote_project("myapp", "ws")
+
+
+@pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
+@pytest.mark.parametrize(("project", "status"), [("myapp", 0), ("ap", 0), ("myworkspace", 1), ("ws", 1)])
+def test_given_checked_out_projects_clash_when_planning_remote_launch_then_only_affected_projects_are_refused(
+    host, project, status
+):
+    projects_dir, fleet_registry, local_registry = host
+    _write_registry(fleet_registry, {"myworkspace": "ws", "myapp": "ap"})
+    _write_registry(local_registry, {"mytool": "ws"})
+    _present(projects_dir, "myworkspace", "mytool", "myapp")
+
+    code, out, err = run_cli(
+        ["ai", "c", "7", "-p", project, "-R", "-D", "--dry-run"],
+        config={"remote": {"host": "host-a.example.com", "transport": "ssh"}},
+        env={"AI_HOST": "host-b"},
+    )
+
+    assert code == status, err
+    assert (out + err).count("Conflicting project aliases for prefix 'ws'") == 1
+    assert ("target host" in out) == (status == 0)
+    if status == 0:
+        assert "myapp" in out

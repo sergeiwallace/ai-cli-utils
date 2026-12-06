@@ -2505,9 +2505,10 @@ def _get_project_prefix_by_name(project_name: str) -> str:
     )
 
 
-def get_project_aliases() -> dict:
+def get_project_aliases(*, project: str | None = None, prefix: str = "") -> dict[str, str]:
     """Build the prefix-to-project map, refusing conflicting registrations."""
-    return {prefix: name for prefix, name in registered_project_names().items() if prefix != name.lower()}
+    names = registered_project_names() if project is None else registered_project_names(project=project, prefix=prefix)
+    return {key: name for key, name in names.items() if key != name.lower()}
 
 
 def resolve_project_alias(project: str, aliases: dict[str, str] | None = None) -> str:
@@ -2519,9 +2520,10 @@ def resolve_project_alias(project: str, aliases: dict[str, str] | None = None) -
 _warned_stale_project_aliases: set[tuple[str, str, str, str]] = set()
 # Prefix clashes already reported this process, so a launch warns once, not once per lookup.
 _warned_absent_alias_conflicts: set[tuple[str, str, str]] = set()
+_warned_unrelated_alias_conflicts: set[tuple[str, str, str]] = set()
 
 
-def registered_project_names() -> dict[str, str]:
+def registered_project_names(*, project: str | None = None, prefix: str = "") -> dict[str, str]:
     """Map every registered task prefix (lowercased) to the project name ``-p`` accepts for it.
 
     Unlike :func:`get_project_aliases` this keeps a project whose prefix equals its name
@@ -2532,9 +2534,17 @@ def registered_project_names() -> dict[str, str]:
     when both have a checkout on this host; a registry shared across machines may name a
     project that is not here, and that clash cannot mislead anything on this machine, so the
     present project owns the prefix and a warning names the absent one. Raises
-    :class:`ProjectPrefixError` when a registry cannot be read.
+    :class:`ProjectPrefixError` when a registry cannot be read. With a launch target
+    supplied, present-project conflicts elsewhere warn once and leave the launch usable.
     """
     names: dict[str, str] = {}
+    conflicts: set[tuple[str, str, str]] = set()
+
+    def conflict_message(alias: str, first: str, second: str) -> str:
+        return (
+            f"Conflicting project aliases for prefix {alias!r}: {first!r} and {second!r}. "
+            "Fix: assign unique task prefixes in the project registries on both machines."
+        )
 
     def present(name: str) -> bool:
         return _find_project_dir(name).is_dir()
@@ -2548,10 +2558,10 @@ def registered_project_names() -> dict[str, str]:
         if previous.casefold() == name.casefold():
             return
         if present(previous) and present(name):
-            raise ProjectPrefixError(
-                f"Conflicting project aliases for prefix {prefix!r}: {previous!r} and {name!r}. "
-                "Fix: assign unique task prefixes in the project registries on both machines."
-            )
+            if project is None:
+                raise ProjectPrefixError(conflict_message(prefix, previous, name))
+            conflicts.add((key, previous, name))
+            return
         winner, loser = (name, previous) if present(name) and not present(previous) else (previous, name)
         names[key] = winner
         warning_key = (key, winner.casefold(), loser.casefold())
@@ -2571,31 +2581,40 @@ def registered_project_names() -> dict[str, str]:
         add(entry["prefix"], entry["name"])
     for p in load_project_registry():
         if p.get("task_prefix") and p.get("name"):
-            prefix, name = str(p["task_prefix"]), str(p["name"])
+            local_prefix, name = str(p["task_prefix"]), str(p["name"])
             fleet_entry = fleet_entries.get(name.lower())
-            if fleet_entry is not None and fleet_entry["prefix"].lower() != prefix.lower():
+            if fleet_entry is not None and fleet_entry["prefix"].lower() != local_prefix.lower():
                 source = str(_get_project_registry_path())
-                warning_key = (source, name.lower(), prefix.lower(), fleet_entry["prefix"])
+                warning_key = (source, name.lower(), local_prefix.lower(), fleet_entry["prefix"])
                 if warning_key not in _warned_stale_project_aliases:
                     _out.warning(
                         Tag.CONFIG,
                         "load",
-                        f"Ignoring stale task_prefix {prefix!r} for project {name!r}; "
+                        f"Ignoring stale task_prefix {local_prefix!r} for project {name!r}; "
                         f"the fleet registry declares {fleet_entry['prefix']!r}. "
                         f"If {source} is in a repository checkout, pull it first: the fix may already "
                         "be upstream. Otherwise edit the project's task_prefix there to match the fleet registry.",
                     )
                     _warned_stale_project_aliases.add(warning_key)
                 continue
-            add(prefix, name)
+            add(local_prefix, name)
     for root, entry in _registry_entries().items():
         add(entry["prefix"], Path(root).name)
+    if project is not None:
+        selected = {project.casefold(), names.get(project.lower(), project).casefold()}
+        for conflict in sorted(conflicts):
+            key, previous, name = conflict
+            if key in (project.lower(), prefix.lower()) or selected & {previous.casefold(), name.casefold()}:
+                raise ProjectPrefixError(conflict_message(*conflict))
+            if conflict not in _warned_unrelated_alias_conflicts:
+                _warned_unrelated_alias_conflicts.add(conflict)
+                _out.warning(Tag.CONFIG, "load", conflict_message(*conflict))
     return names
 
 
 def validate_remote_project(project: str, prefix: str) -> None:
     """Refuse a launcher's project/prefix pair that disagrees with this host's registry."""
-    names = registered_project_names()
+    names = registered_project_names(project=project, prefix=prefix)
     expected = names.get(prefix.lower())
     selected = names.get(project.lower(), project)
     if expected is not None and expected.casefold() != selected.casefold():
