@@ -215,10 +215,12 @@ def test_given_a_failing_tier_one_test_when_the_hook_runs_then_the_push_is_refus
     assert "the push is refused" in result.stderr
 
 
-def test_given_the_shipped_hook_config_when_read_then_selected_tests_runs_only_at_the_manual_stage():
+def test_given_the_shipped_hook_config_when_read_then_selected_tests_is_the_pre_push_gate_and_test_gate_is_manual():
     config = yaml.safe_load((REPOSITORY_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
     hooks = [hook for repo in config["repos"] for hook in repo["hooks"] if hook["id"] == "selected-tests"]
 
     assert len(hooks) == 1
-    assert hooks[0]["stages"] == ["manual"]
+    assert hooks[0]["stages"] == ["pre-push"]
     assert "scripts/select_tests.py run" in hooks[0]["entry"]
+    gates = [hook for repo in config["repos"] for hook in repo["hooks"] if hook["id"] == "test-gate"]
+    assert [gate["stages"] for gate in gates] == [["manual"]]
