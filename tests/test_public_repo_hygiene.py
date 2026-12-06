@@ -628,47 +628,16 @@ class TestTheEnvironmentNameGuardCanActuallyFail:
 # the remaining work is already done.
 _TRACKER_ID_SCANNED_PATHS = ("src", "scripts", "tests", ".github")
 
-# One file inside a scanned path is held out, and it is named here rather than exempted
-# with an inline marker so the debt is visible in one place instead of hidden at the line.
-#
-# `tests/conftest.py` carries a single id in a comment. It is excluded only because a
-# delegated agent is editing that file right now, and editing another session's file is
-# what produced the one merge collision earlier in this batch. An inline
-# `public-hygiene: allow` marker would have been the wrong tool: it says "this line is
-# legitimate", and this line is not -- it is pending.
-#
-# Removing the entry is the whole remaining task for `tests`, and the test below asserts
-# the set's exact contents, so it cannot silently grow into a general escape hatch.
-_TRACKER_ID_PENDING_PATHS = frozenset({Path("tests") / "conftest.py"})
-
 
 def scan_for_private_tracker_ids(root: Path) -> list[str]:
     """Return ``path:lineno: line`` for every private tracker id under the scanned paths."""
     findings: list[str] = []
     for path, relative_path, text in _scanned_text_files(root, _TRACKER_ID_SCANNED_PATHS):
         del path
-        if relative_path in _TRACKER_ID_PENDING_PATHS:
-            continue
         for lineno, line in enumerate(text.splitlines(), start=1):
             if _PRIVATE_TRACKER_ID.search(line) and not _line_is_exempted(relative_path, line):
                 findings.append(f"{relative_path.as_posix()}:{lineno}: {line.strip()}")
     return findings
-
-
-def test_given_the_pending_holdout_set_when_read_then_it_is_exactly_the_known_debt():
-    """The held-out set is pinned so it cannot quietly become a general escape hatch.
-
-    A per-file exclusion is the kind of mechanism that starts as one pending file and ends
-    as the reason the guard enforces nothing. Pinning the exact contents means adding a
-    second file has to be deliberate and reviewed, and means deleting the last entry --
-    the actual goal -- shows up here as a required edit rather than being forgotten.
-    """
-    held_out = sorted(path.as_posix() for path in _TRACKER_ID_PENDING_PATHS)
-
-    assert held_out == ["tests/conftest.py"], (
-        f"the pending holdout set changed: {held_out}. Scrub the file and remove it from the set; "
-        "do not add new entries to work around the guard."
-    )
 
 
 def test_given_the_shipped_package_and_its_scripts_when_scanned_then_no_private_tracker_ids_remain():
