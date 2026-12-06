@@ -12,7 +12,6 @@ Every hang here is a real process that does not answer: a stub script, or a git 
 
 from __future__ import annotations
 
-import subprocess
 import sys
 import textwrap
 import time
@@ -142,14 +141,14 @@ def test_given_a_policy_fetch_that_times_out_once_when_syncing_names_then_it_is_
         "delay_seconds = 0\n",
     )
     policy_fetches: list[float | None] = []
-    real_run = subprocess.run
+    real_run = reg.bounded_run.run
 
-    def recording_run(command, *args, **kwargs):
+    def recording_run(command, **kwargs):
         if command[:1] == ["git"] and command[-4:] == ["fetch", "--no-tags", "--quiet", "origin"]:
             policy_fetches.append(kwargs.get("timeout"))
-        return real_run(command, *args, **kwargs)
+        return real_run(command, **kwargs)
 
-    monkeypatch.setattr(reg.subprocess, "run", recording_run)
+    monkeypatch.setattr(reg.bounded_run, "run", recording_run)
 
     reg.sync_names(fleet.registry, local_policy=policy_of(fleet.repo), dry_run=True)
 
