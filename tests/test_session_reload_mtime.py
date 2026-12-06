@@ -73,7 +73,7 @@ def _bash_actually_runs() -> bool:
             check=False,
             timeout=30,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError:
         return False
     return probe.returncode == 0 and probe.stdout.strip() == "ok"
 
