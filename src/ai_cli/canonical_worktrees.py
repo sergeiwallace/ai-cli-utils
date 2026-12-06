@@ -73,7 +73,7 @@ def get_canonical_worktree_registry_path() -> Path:
     administrators and tests that keep state on a separately managed persistent
     volume.
 
-    The mount check is the whole point, not a formality.  This used
+    The mount check is the whole point, not a formality (AI-CLI-hgna).  This used
     to accept the path whenever a DIRECTORY of that name existed, which is a claim
     about a name rather than about storage.  On one EC2 Linux host that directory exists --
     ``credo`` created it, and it holds only ``.credo`` -- while the host has no EFS
