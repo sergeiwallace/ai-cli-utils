@@ -502,8 +502,7 @@ class TestWsPullDriftReporting:
             result = ws_pull(ws)
 
         out = capsys.readouterr().out
-        assert "AI-CLI-128" in out
-        assert "not tracking origin/main" in out
+        assert "(not tracking origin/main)" in out
         assert result == 0  # report-only, never fails the pull
 
     def test_ws_pull_when_no_drift_then_no_warning(self, tmp_path, capsys):
@@ -534,7 +533,6 @@ class TestWsPullDriftReporting:
             ws_pull(ws)
 
         out = capsys.readouterr().out
-        assert "AI-CLI-128" not in out
         assert "not tracking origin/main" not in out
 
 
