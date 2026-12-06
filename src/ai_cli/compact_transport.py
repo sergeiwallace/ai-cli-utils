@@ -33,8 +33,8 @@ THREE OUTCOMES, NOT TWO, and the third is the one that matters for portability.
 
 Case 3 must not refuse, and the reason is not politeness. A guard whose condition no
 in-process action can satisfy is not a guard, it is a brick: refusing there would
-strand the launch route on every Windows host, which reintroduces the resolved P1
-``AI-CLI-vs8`` ("Windows: ai c hard-exits when tmux is absent instead of falling
+strand the launch route on every Windows host, which reintroduces a resolved
+bug ("Windows: ai c hard-exits when tmux is absent instead of falling
 back to bare mode"). It would also be a platform-parity regression -- the launcher's
 contract is that a missing *enhancement* degrades a launch and never blocks it.
 
@@ -46,7 +46,7 @@ auto-compact needs no pane, no keystroke and no terminal, and still applies. On
 Windows psmux is a native tmux, and tmux also runs under MSYS2/Cygwin/WSL, so the
 upgrade is real and reachable; a
 native Windows pseudo-console (ConPTY, Windows 10 1809+) would also serve but needs
-a dependency this package does not carry, tracked as ``AI-CLI-ysht``.
+a dependency this package does not carry.
 
 SCOPE, stated rather than implied. This module answers whether a transport CAN be
 established -- a necessary condition, resolved before anything is created. Hosting
