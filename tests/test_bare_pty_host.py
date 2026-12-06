@@ -556,6 +556,21 @@ def test_given_a_bare_pty_session_when_the_launcher_gets_a_termination_signal_th
     _assert_terminal_restored(session)
 
 
+@posix_pty
+@pytest.mark.parametrize(("signame", "cause"), [("SIGHUP", "terminal lost"), ("SIGTERM", "agent exit")])
+@pytest.mark.real_pty
+def test_given_a_bare_pty_session_when_the_agent_is_ended_then_the_launch_log_names_terminal_loss_apart_from_agent_exit(
+    session_factory, tmp_path, signame, cause
+):
+    """The operator's terminal hanging up reaches the agent as the SIGHUP the launcher forwards."""
+    session = session_factory(lambda s: os.kill(os.getpid(), getattr(signal, signame)))
+    session.run()
+
+    [log] = (tmp_path / "state" / "ai-cli-utils" / "launch-logs").glob("*.log")
+    [line] = [line for line in log.read_text(encoding="utf-8").splitlines() if f"claude was ended by {signame}" in line]
+    assert line.endswith(f"; cause: {cause}" + (" (the agent's terminal hung up)" if signame == "SIGHUP" else ""))
+
+
 # --- AC-7: a tmux launch is unchanged ------------------------------------------
 
 

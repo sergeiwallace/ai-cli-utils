@@ -37,7 +37,9 @@ def test_given_an_exit_after_startup_when_recorded_then_only_failures_are_logged
     lines = launch_log.read_text(encoding="utf-8").splitlines()
     if logged:
         [line] = lines
-        assert line.endswith(f"[session] exit: Warning: session-1: agent exited with status {status} after 15.0s")
+        assert line.endswith(
+            f"[session] exit: Warning: session-1: agent exited with status {status} after 15.0s; cause: agent exit"
+        )
     else:
         assert not lines
     assert remote_log.read_text(encoding="utf-8") == ""
