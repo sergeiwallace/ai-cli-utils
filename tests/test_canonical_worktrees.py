@@ -24,7 +24,7 @@ def registry_path(tmp_path, monkeypatch) -> Path:
 
 
 def test_given_local_user_default_efs_directory_when_resolving_then_xdg_is_used(tmp_path, monkeypatch):
-    """AI-CLI-hgna: a directory NAMED user-default-efs is not evidence of durable storage.
+    """A directory NAMED user-default-efs is not evidence of durable storage.
 
     The SageMaker rationale is real -- there `$HOME` is ephemeral and `$HOME/user-default-efs`
     is the EFS mount that survives a restart -- but the test was for the NAME, so any host

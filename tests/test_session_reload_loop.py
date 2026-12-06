@@ -1,4 +1,4 @@
-"""A live session must reach its agent, not loop on the hot-reload line (AI-CLI-z86u).
+"""A live session must reach its agent, not loop on the hot-reload line.
 
 The reported symptom: relaunching with ``ai c`` printed ``[session] session script
 updated — reloading...`` over and over and never started the agent. Its cause,
@@ -45,11 +45,11 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="the session supervis
 _OBSERVE_SECONDS = process_wait_seconds()
 # The agent starts only after the whole generated startup has run: ~20 s on a
 # lightly loaded 10-core host, and past 60 s with eight copies of this file running
-# at once (AI-CLI-h17u, measured 2026-10-14). So startup is waited on by its two real
+# at once (measured 2026-10-14). So startup is waited on by its two real
 # outcomes, the agent's own start record or the session ending, under a ceiling that
 # only a hung startup reaches.
 _STARTUP_CEILING_SECONDS = max(_OBSERVE_SECONDS, 300.0)
-# The supervisor's reload row (AI-CLI-zss5). Its plain fallback, which these stand-ins
+# The supervisor's reload row. Its plain fallback, which these stand-ins
 # produce, prints one counted line per reload.
 _RELOAD_LINE = "session script updated, reloading (attempt "
 
@@ -276,7 +276,7 @@ def test_given_gnu_stat_and_one_stable_script_rewrite_when_the_session_starts_th
 def test_given_no_attached_client_and_a_slow_tmux_when_the_session_starts_then_the_attach_wait_is_bounded_by_time(
     tmux_socket, tmp_path
 ):
-    """The first-run wait for a tmux client is about 1 s of wall time, not 20 polls (AI-CLI-b22m).
+    """The first-run wait for a tmux client is about 1 s of wall time, not 20 polls.
 
     Each poll forks ``tmux list-clients``. On a loaded host a fork costs far more than the
     0.05 s sleep between polls, so a wait bounded by its poll count measured 7 s on every

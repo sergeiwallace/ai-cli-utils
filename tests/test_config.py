@@ -71,7 +71,7 @@ def test_given_umask_022_when_config_created_then_owner_only(tmp_path, monkeypat
 
 @pytest.mark.skipif(
     sys.platform == "win32",
-    reason="the symlink refusal lives in the same POSIX-only block; AI-CLI-2frp tracks the Windows gap",
+    reason="the symlink refusal lives in the same POSIX-only block; the Windows gap is tracked separately",
 )
 def test_given_config_symlink_when_loading_then_refuses_target(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))

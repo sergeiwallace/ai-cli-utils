@@ -525,7 +525,7 @@ def test_adopt_ready_given_root_worktree_physical_and_legacy_sources_when_adopte
 
 
 def test_adopt_ready_given_the_audit_flags_a_slug_mismatch_when_adopted_then_it_adopts_with_no_source(fleet, audit):
-    """A session the audit reports as adoptable must adopt, mismatch flag and all (AI-CLI-2ul).
+    """A session the audit reports as adoptable must adopt, mismatch flag and all.
 
     The survey scans outward from ``~/.claude/projects``, so it finds transcripts
     whose recorded cwd re-slugifies to a *different* directory — the condition it
@@ -567,7 +567,7 @@ def test_adopt_ready_given_the_audit_flags_a_slug_mismatch_when_adopted_then_it_
 
 
 def test_adopt_ready_given_every_cleared_record_when_adopted_then_none_refuses_with_nothing_to_adopt(fleet, audit):
-    """Nothing ``triage`` clears may fail the adopter's "nothing to adopt" gate (AI-CLI-2ul AC-3).
+    """Nothing ``triage`` clears may fail the adopter's "nothing to adopt" gate.
 
     That refusal means the adopter looked in a directory holding no such
     transcript, which for a record the census built can only happen if the

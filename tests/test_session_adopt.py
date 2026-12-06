@@ -784,7 +784,7 @@ def test_adopt_given_a_retitle_whose_original_stops_resolving_when_adopted_then_
 
 
 def test_adopt_given_the_title_holder_is_a_bare_session_when_retitled_then_it_is_not_reported_as_lost(world, adopt):
-    """A holder that never had a worktree still counts as resolving (AI-CLI-37a7).
+    """A holder that never had a worktree still counts as resolving.
 
     The probe used to look only in ``.worktrees/<old title>``. A bare session — the
     population this command exists to migrate — never had a worktree, so that path
@@ -811,7 +811,7 @@ def test_adopt_given_the_title_holder_is_a_bare_session_when_retitled_then_it_is
 
 
 def test_adopt_given_a_retitle_with_no_collision_when_adopted_then_the_old_title_is_not_reported_as_lost(world, adopt):
-    """With no other claimant there is nothing for the old title to lose (AI-CLI-2ul).
+    """With no other claimant there is nothing for the old title to lose.
 
     ``-c retitle`` is also how an operator corrects a title ``ai c <n>`` can never
     address — a generated name carrying a leading dash or a doubled index. In that
@@ -1054,7 +1054,7 @@ def test_adopt_given_a_destination_of_mere_debris_when_adopted_then_the_slot_is_
     """A plain directory of debris is MOVED ASIDE and adoption proceeds.
 
     This asserted ``AdoptionError`` until 2026-09-06. That contract was superseded
-    deliberately by ``56ca234`` — *"feat(AI-CLI-self-healing-nypb): self-heal orphaned
+    deliberately by ``56ca234`` — *"feat: self-heal orphaned
     worktree slots instead of refusing"* — so the refusal it asserted is the behaviour
     the fleet chose to remove, not a guard that regressed. The earlier revision of this
     docstring records the same thing happening once before, at ``0165e25`` for the EMPTY
@@ -1781,7 +1781,7 @@ def test_neutralise_given_the_replace_failing_when_called_then_the_original_surv
     assert not list(world["src_dir"].glob("*.worktree-tmp"))
 
 
-# ---- the resume hand-off tree (AI-CLI-p6tw) ----------------------------------
+# ---- the resume hand-off tree ----------------------------------
 #
 # The resume tree is keyed by session *name*, so a retitle orphans it. Every tree
 # below is built under tmp_path: no test reads or writes the real ~/.claude/resume,

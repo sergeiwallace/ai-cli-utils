@@ -879,7 +879,7 @@ def test_given_the_registry_unreadable_when_checked_then_it_exits_three_and_prin
     assert "limits" not in result.output
 
 
-# --- AI-CLI-uvg5j: what one reconcile pass reads, and holds ----------------------------------------
+# --- what one reconcile pass reads, and holds ----------------------------------------
 
 
 @pytest.mark.registry_backends("sqlite")  # what is read from the client store does not depend on the backend

@@ -68,7 +68,7 @@ def _identified(pairs):
 
 
 def test_given_a_setuid_process_in_the_tree_when_the_watcher_reaps_then_the_rest_of_the_tree_is_still_killed():
-    """A process the watcher may not touch must not stop it reaping the rest (AI-CLI-57fp).
+    """A process the watcher may not touch must not stop it reaping the rest.
 
     macOS ``/bin/ps`` is setuid root, so a session helper that polls it puts a process in
     the tree whose cwd, suspend and kill all answer EPERM, psutil ``AccessDenied``. Measured:

@@ -1,4 +1,4 @@
-"""Through the real `ai` entry point, every line carries an `<operation>:` element (AI-CLI-rbuf).
+"""Through the real `ai` entry point, every line carries an `<operation>:` element.
 
 The ask: every log line names its operation, rich-formatted and coloured, enforced in
 the output library as the log-type tag is, with the vocabulary, whether it is required,

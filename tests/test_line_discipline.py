@@ -1,4 +1,4 @@
-"""Through the real `ai` entry point, every record lands on its own row (AI-CLI-8h3u).
+"""Through the real `ai` entry point, every record lands on its own row.
 
 The founding transcripts showed `ai c -R` reattach lines run together, remote text
 overwritten by local text, and the last line joined to the shell prompt. Those
@@ -85,7 +85,7 @@ def _preflight_answering(dolt_stdout: str):
         if isinstance(command, (list, tuple)) and command and command[-1] == _REMOTE_SHELL_PROBE_CMD:
             return subprocess.CompletedProcess(command, 0, stdout="zsh\n", stderr="")
         if isinstance(command, (list, tuple)) and command and "allocate-session-name" in str(command[-1]):
-            # The remote allocator's reply for the slot (AI-CLI-6dft). Computed here rather than
+            # The remote allocator's reply for the slot. Computed here rather than
             # through conftest: a subprocess driver imports this module as `tests.test_line_discipline`.
             tokens = shlex.split(shlex.split(command[-1])[-1])
             engine, prefix, name = tokens[tokens.index("allocate-session-name") + 1 :][:3]
