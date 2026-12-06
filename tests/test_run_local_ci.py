@@ -92,7 +92,7 @@ def test_given_a_sharded_check_when_dry_run_then_it_prints_the_sync_and_one_test
     lines = result.stdout.splitlines()
 
     assert matrix == "${{ fromJSON(needs.plan.outputs.shards) }}"
-    assert count == 12
+    assert count == 20
     assert result.returncode == 0, result.stderr
     assert lines[0].startswith("uv sync --locked")
     assert [line for line in lines if "pytest" in line] == [

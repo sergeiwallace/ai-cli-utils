@@ -697,7 +697,7 @@ def adopt_memory(
 # next window derives the new name, finds no artifact under it, and injects
 # nothing. Adoption renames, so adoption has to carry the tree with it.
 #
-# THIS IS A BRIDGE (AI-CLI-p6tw), not machinery to build on. The key should never
+# THIS IS A BRIDGE, not machinery to build on. The key should never
 # have been the name: a title is mutable, while the session UUID naming the
 # transcript is stable, and keying the tree by UUID would make a rename free and
 # delete this bug class outright. That change spans every producer of a key and is
@@ -732,7 +732,7 @@ _RESUME_SEPARATORS = ("__", "-")
 #: claim ``oldname-3.log`` from ``oldname-3``. Observed ids are 32 hex characters
 #: and observed timestamps 10 digits, in every file of a 14-subdirectory tree.
 #: The id may be followed by a dotted suffix or a hyphenated one: ``evidence/``
-#: files are ``<key>-<attempt id>-<reason>.txt`` (AI-CLI-2oes).
+#: files are ``<key>-<attempt id>-<reason>.txt``.
 _RESUME_ID_RE = re.compile(r"(?:[0-9a-f]{16,}|[0-9]{9,})(?:[.-].*)?$")
 
 

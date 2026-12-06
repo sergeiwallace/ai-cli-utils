@@ -678,7 +678,7 @@ class TestTheTrackerIdGuardCanActuallyFail:
 
 _REPO_TRACKER_PREFIX = "-".join(("AI", "CLI"))
 _REPO_TRACKER_ID = re.compile(rf"{re.escape(_REPO_TRACKER_PREFIX)}-[0-9a-z]+")
-_REPO_TRACKER_ID_BASELINE = {"src": 138, "tests": 19, "docs": 4}
+_REPO_TRACKER_ID_BASELINE = {"src": 0, "tests": 0, "docs": 4}
 
 
 def count_repo_tracker_ids(root: Path, directories: tuple[str, ...]) -> dict[str, dict[str, int]]:

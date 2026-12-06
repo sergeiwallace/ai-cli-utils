@@ -83,7 +83,7 @@ jobs:
           path: select-plan.json
           if-no-files-found: ignore
 
-  # The macOS suite runs as up to two shards in parallel, like Windows, and `test-macos`
+  # The macOS suite runs as up to four shards in parallel, like Windows, and `test-macos`
   # below is the one check that reports for both, so the required-check name did not
   # change. A pull request gets the shards its selected files need by count and by
   # their measured seconds in config/test-durations-macos.json: a heavy selection on one
