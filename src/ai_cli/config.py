@@ -1339,7 +1339,7 @@ stale_after_seconds = 600
 # vscode_authority = "server"
 ## VPN poll interval in seconds for the watch-vpn daemon (default: 3)
 # vpn_poll_interval = 3
-## SSH keepalive for the interactive session (AI-CLI-w679). An established session sends
+## SSH keepalive for the interactive session. An established session sends
 ## nothing while you read rather than type, and an idle flow is what gets reaped -- by a
 ## managed SSH channel's idle timeout (20 minutes by default), or by a NAT or corporate
 ## firewall on a shorter one, which shows up as `Shared connection to <host> closed.` The
@@ -1348,7 +1348,7 @@ stale_after_seconds = 600
 # server_alive_interval = 30
 ## How many unanswered probes before ssh gives up (default: 3, so 3 x interval).
 # server_alive_count_max = 3
-## Reattach after a dropped link (AI-CLI-w679). The remote session runs under tmux, so a
+## Reattach after a dropped link. The remote session runs under tmux, so a
 ## dropped connection leaves it detached and intact -- reattaching loses nothing. Bounded so
 ## a host that is genuinely gone produces a few attempts rather than an infinite loop.
 ## Applies to the `transport = "ssh"` path; mosh already survives a drop by design.
