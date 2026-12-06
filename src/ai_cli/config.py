@@ -1407,7 +1407,7 @@ stale_after_seconds = 600
 ## it unset refuses and names it; nothing here has a built-in default.
 ## The repository every chief launches into, whatever repository you run the command from.
 # project = "myenv"
-## The session-name segment that marks a chief: `ai c chief`, `ai c chief-2`.
+## The session-name segment that marks a chief: `ai c chief`, `ai c chief-ada`.
 # session_name = "chief"
 ## The registry records the chief as <instance_key_prefix>/<machine-key>.
 # instance_key_prefix = "example-chief"
