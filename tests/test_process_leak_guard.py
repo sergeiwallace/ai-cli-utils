@@ -56,6 +56,11 @@ def _pid_is_gone(pid: int, timeout: float = 10.0, *, create_time: float | None =
         sleep(0.05)
 
 
+def _read_published_json(path: Path, deadline: float) -> dict:
+    """Parse the JSON a child published at *path*, retrying while Windows briefly denies the fresh file."""
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def _has_string_constant(node: ast.AST, value: str) -> bool:
     return any(isinstance(child, ast.Constant) and child.value == value for child in ast.walk(node))
 
@@ -2304,6 +2309,29 @@ def test_given_no_leaked_pytest_processes_when_sessionfinish_runs_then_leaves_ex
 
     assert session.exitstatus == pytest.ExitCode.OK
     reporter.write_sep.assert_not_called()
+
+
+def test_given_a_published_ready_file_briefly_denied_when_read_then_the_read_retries_until_it_opens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fresh file Windows briefly denies (a scanner holding it) is read once it opens; a lasting denial still raises."""
+    ready_file = tmp_path / "ready.json"
+    ready_file.write_text(json.dumps({"pid": 1}), encoding="utf-8")
+    real_read_text = Path.read_text
+    denials = {"left": 2}
+
+    def briefly_denied(self: Path, *args, **kwargs) -> str:
+        if self == ready_file and denials["left"] > 0:
+            denials["left"] -= 1
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", briefly_denied)
+    assert _read_published_json(ready_file, monotonic() + 5.0) == {"pid": 1}
+
+    denials["left"] = 10**6
+    with pytest.raises(PermissionError):
+        _read_published_json(ready_file, monotonic() + 0.2)
 
 
 def test_given_late_forked_descendant_after_initial_snapshot_when_reaping_then_reaps_owned_and_spares_unowned(
