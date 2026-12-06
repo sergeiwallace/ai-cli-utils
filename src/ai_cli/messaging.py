@@ -257,7 +257,8 @@ class NATSClient:
     async def subscribe(self, subject: str, callback) -> None:
         """Subscribe to subject and invoke callback(data: dict) for each message.
 
-        Blocks until cancelled (KeyboardInterrupt or asyncio.CancelledError).
+        Blocks until cancelled (KeyboardInterrupt or asyncio.CancelledError), then
+        unsubscribes, so a cancelled subscriber on a connection still open gets nothing more.
         If NATS is unavailable the method returns immediately without error.
         """
         if not self.nc:
@@ -272,12 +273,15 @@ class NATSClient:
                 data = {}
             await callback(data)
 
-        await self.nc.subscribe(subject, cb=_handler)
+        subscription = await self.nc.subscribe(subject, cb=_handler)
         try:
             while True:
                 await asyncio.sleep(1)
         except (asyncio.CancelledError, KeyboardInterrupt):
             pass
+        finally:
+            with contextlib.suppress(Exception):
+                await subscription.unsubscribe()
 
     async def subscribe_durable(self, subject: str, consumer_name: str, callback) -> None:
         """Subscribe via JetStream durable consumer. Messages require ACK.
