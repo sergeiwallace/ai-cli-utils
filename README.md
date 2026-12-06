@@ -1157,6 +1157,9 @@ host id `unknown`, reported once per command with the value, the registry it was
 checked against and the fix; nothing is recorded for it. A recorded former id is
 also reported once with the fix. Without a registry the host id is used as found.
 
+A machine whose registry entry says `"quota_record": false` is not recorded by
+the statusline's `ai quota record` call; any other machine is.
+
 #### What a new worktree tracks
 
 A new session worktree is based on, and tracks, the branch its repository
