@@ -20,6 +20,8 @@ source: myproject
 
 **Approved:** 2026-03-25
 
+> **Update 2026-12-06:** publishers and subscribers no longer construct the NATS client themselves. Every one goes through `open_bus()` in `event_bus.py`, which reads `[messaging] backend` each time it is called: `nats` is the NATS client this document describes, and `local` is a SQLite event log in the state directory with the same subjects, durable consumers and a key-value table in place of the `hw_state` bucket. The default, `auto`, resolves to `local` on Windows and to `nats` on Linux and macOS, so the NATS design below still describes Linux and macOS. The local bus is host-local. The design and its decisions are in [the Windows notifications and local event bus plan](../plans/windows-notifications-and-local-event-bus-plan.md).
+
 <!-- FEEDBACK RULES (for AI agents):
   1. Never edit, rewrite, or remove user-written feedback. It is permanent record.
   2. When the user writes feedback: commit the doc immediately BEFORE responding or revising.

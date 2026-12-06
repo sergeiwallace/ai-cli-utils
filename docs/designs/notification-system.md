@@ -19,6 +19,8 @@ template_version: "design-1.0.0"
 
 > **Update 2026-11-17:** the ntfy channel was removed from the package. The spec sections below describe the two remaining channels, Discord (or Slack) webhooks and the OS fallback; a leftover `[notifications.ntfy]` config section is ignored silently. The decision record, feedback rounds and implementation plan keep their original wording as history.
 
+> **Update 2026-12-06:** Windows toasts now come from Windows-Toasts instead of plyer. It is a Windows-only dependency of the base package, so there is no extra to install, and a toast that cannot be shown is logged as a failed OS channel instead of a success. `Notifier.send` takes an optional `url`: a Windows toast opens it on click, the macOS, Linux and Discord messages end with it, and `notification_log` records it. `ai notifications send` sends a notification from a script. An optional `[notifications.windows] app_id` names a registered app identity for Windows toasts. The design and its decisions are in [the Windows notifications and local event bus plan](../plans/windows-notifications-and-local-event-bus-plan.md).
+
 <!-- FEEDBACK RULES (for AI agents):
   1. Never edit, rewrite, or remove user-written feedback. It is permanent record.
   2. When the user writes feedback: commit the doc immediately BEFORE responding or revising.
