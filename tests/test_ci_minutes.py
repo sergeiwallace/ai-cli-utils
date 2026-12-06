@@ -51,16 +51,19 @@ import json, os, sys
 from pathlib import Path
 
 recorded = Path(os.environ["FAKE_GH_RECORDED"])
-endpoint = next(arg for arg in sys.argv[1:] if arg.startswith("repos/"))
-Path(os.environ["FAKE_GH_LOG"]).open("a", encoding="utf-8").write(endpoint + "\\n")
-if "/jobs?" in endpoint:
-    run_id = endpoint.split("/runs/")[1].split("/")[0]
+argv = sys.argv[1:]
+path = next(arg for arg in argv if arg.startswith("repos/"))
+fields = dict(argv[i + 1].split("=", 1) for i, arg in enumerate(argv) if arg == "-f")
+Path(os.environ["FAKE_GH_LOG"]).open("a", encoding="utf-8").write(
+    path + "?" + "&".join(f"{key}={value}" for key, value in fields.items()) + "\\n"
+)
+if "?" in path:
+    sys.exit("fake gh: the query belongs in -f fields, not in the path")
+if path.endswith("/jobs"):
+    run_id = path.split("/runs/")[1].split("/")[0]
     rows = json.loads((recorded / f"jobs-{run_id}.json").read_text(encoding="utf-8"))["jobs"]
 else:
-    window = endpoint.split("created=")[1]
-    # GitHub reads an unencoded "+" in a query string as a space, so a "+00:00" offset makes
-    # the created qualifier match nothing, with no error.
-    rows = [] if "+" in window else json.loads((recorded / "runs.json").read_text(encoding="utf-8"))["workflow_runs"]
+    rows = json.loads((recorded / "runs.json").read_text(encoding="utf-8"))["workflow_runs"]
 for row in rows:
     print(json.dumps(row))
 """
