@@ -1,14 +1,13 @@
 ---
-title: "AI-CLI-lels single-source CLI docs run: Run Ledger"
+title: "Single-source CLI docs run: Run Ledger"
 category: audit
 tags: [audit, run-ledger, orchestration, cli-docs, wiki]
 status: active
 source: "claude-opus-5-5-2026-11-11"
 template_version: "audit-1.0.0"
-task: AI-CLI-lels
 ---
 
-# AI-CLI-lels single-source CLI docs run: Run Ledger
+# Single-source CLI docs run: Run Ledger
 
 **Target artifact:** the research doc first, then the design doc for single-source CLI help,
 CLI reference and wiki generation. Paths are recorded per stage below as each artifact is created.
@@ -64,11 +63,11 @@ ledger-version: 1
 
 | # | Child issue | Launch name | Role | Family / tier / effort | Isolation | Deliverable | Outcome |
 |---|---|---|---|---|---|---|---|
-| 1 | AI-CLI-lels.2 | `lels-research-tools` | `researcher`, read-only | claude / opus / n/a | none, writes only a scratch evidence file | cited survey of Click help and Markdown generators, drift checks and wiki publishing | returned 68 cited sources; child closed |
-| 2 | AI-CLI-lels.3 | `lels-research-agentic` | `researcher`, read-only | claude / opus / n/a | none, writes only a scratch evidence file | cited survey of agentic and LLM documentation generation | returned 51 cited sources; child closed |
+| 1 | first research child | `lels-research-tools` | `researcher`, read-only | claude / opus / n/a | none, writes only a scratch evidence file | cited survey of Click help and Markdown generators, drift checks and wiki publishing | returned 68 cited sources; child closed |
+| 2 | second research child | `lels-research-agentic` | `researcher`, read-only | claude / opus / n/a | none, writes only a scratch evidence file | cited survey of agentic and LLM documentation generation | returned 51 cited sources; child closed |
 | 3 | none | register and alignment reviews | `codex review`, read-only, non-author | codex / review (Sol) / medium | none | two register dimension challenges and three boundary alignment results | each folded in; see run history |
-| 4 | AI-CLI-lels.4 | `lels-implement` | `engineer` | claude / opus / n/a | `.worktrees/<session>-agents/lels-implement` | all three design phases | returned; commits through `2e4ebeac` merged into this branch; child closed |
-| 5 | AI-CLI-lels.5 | `lels-hygiene-guard` | `engineer` | claude / opus / n/a | `.worktrees/<session>-agents/lels-hygiene-guard` | docs-scoped public-hygiene guard | returned twice (`086656b0`, `def9b989`); merged; child closed |
+| 4 | implementation child | `lels-implement` | `engineer` | claude / opus / n/a | `.worktrees/<session>-agents/lels-implement` | all three design phases | returned; commits through `2e4ebeac` merged into this branch; child closed |
+| 5 | hygiene-guard child | `lels-hygiene-guard` | `engineer` | claude / opus / n/a | `.worktrees/<session>-agents/lels-hygiene-guard` | docs-scoped public-hygiene guard | returned twice (`086656b0`, `def9b989`); merged; child closed |
 
 <!-- doc:region name="run_history" kind="append_only" -->
 

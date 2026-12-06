@@ -1,5 +1,5 @@
 ---
-title: "AI-CLI-118 daemon-restart Task* tool self-healing plan — audit"
+title: "Daemon-restart Task* tool self-healing plan — audit"
 category: audit
 tags: [audit, ai-cli-118, daemon, task-tools]
 status: draft
@@ -8,7 +8,7 @@ source: "companion-stub"
 template_version: "audit-1.0.0"
 ---
 
-# AI-CLI-118 daemon-restart Task* tool self-healing plan — audit
+# Daemon-restart Task* tool self-healing plan — audit
 
 **Status:** draft
 
@@ -23,7 +23,7 @@ template_version: "audit-1.0.0"
 ## Scope
 
 Target: `docs/plans/ai-cli-118-daemon-task-tool-self-healing-plan.md` (plan doc, `plan-1.0.0`,
-task AI-CLI-118), authored in `--mode automated` by an Opus sub-agent. Scope: internal
+the daemon-restart self-healing task), authored in `--mode automated` by an Opus sub-agent. Scope: internal
 consistency, AC-writing-practices + plan-template compliance, domain validity of the detection
 heuristic (D-1..D-4) against the actual `ai-cli-utils` codebase it proposes to extend
 (`quota.py`'s poll loop, `Notifier`, session/task-namespace file layout), and any independent
@@ -134,7 +134,7 @@ Sixteen findings reproduced: 2 CRITICAL, 13 MAJOR, and 1 MINOR. No inline change
 | F-1 | FAIL — MAJOR | Dedup state has no atomic claim, pending/sent state, retry policy, or corrupt-state behavior. The cited marker precedent is a non-atomic shell `touch`, unsuitable for multiple daemon/CLI writers. |
 | F-2 | FAIL — MAJOR | Three clocks/formats are compared: daemon ISO-UTC, transcript ISO-UTC, and session epoch milliseconds. No AC defines normalization, equality boundaries, clock skew, or invalid/naive timestamp behavior. |
 | F-3 | FAIL — MAJOR | The research explicitly leaves non-macOS applicability unknown. Missing daemon artifacts currently degrade to "all clear," so unsupported hosts would silently report health rather than "unsupported/unobservable." |
-| F-4 | FAIL — MAJOR | The target doc contains internal roadmap/task-ID conventions and a `Chosen (Maintainer)` personal-name decision column, in a repo that publishes to PyPI (AI-CLI-100). Whether ai-cli-utils' own `docs/` are "outward-facing" in the sense the fleet's naming-hygiene rule means is itself unresolved — flagged as AD-4 rather than unilaterally scrubbed, since every other roadmap entry in this repo already uses the same convention. |
+| F-4 | FAIL — MAJOR | The target doc contains internal roadmap/task-ID conventions and a `Chosen (Maintainer)` personal-name decision column, in a repo that publishes to PyPI. Whether ai-cli-utils' own `docs/` are "outward-facing" in the sense the fleet's naming-hygiene rule means is itself unresolved — flagged as AD-4 rather than unilaterally scrubbed, since every other roadmap entry in this repo already uses the same convention. |
 
 #### DV-1: D-4 is an activity heuristic, not a disconnect detector — `CRITICAL` / `P0`
 
@@ -205,7 +205,7 @@ below; summarized in the tables above.)*
 | F-1 | FIXED (deferred-spec) | Atomic dedup (`O_CREAT|O_EXCL`/lock, pending→sent state, retry/backoff, stale-claim cleanup) specified in the deferred-sweep section; shell-`touch` TOCTOU precedent noted as unsuitable. |
 | F-2 | FIXED (plan revised) | Explicit UTC-normalization ACs covering the three clocks (daemon ISO, transcript ISO, session epoch-ms) + naive/invalid handling in T-01. |
 | F-3 | RESOLVED via AD-3 | macOS-only; `unobservable`/`unsupported` are distinct verdict states that never degrade to `healthy` (plan T-01/T-02 ACs). |
-| F-4 | RESOLVED via AD-4 | No doc-hygiene change (consistent with repo convention); a repo-wide scrub is a separate fleet decision, not an AI-CLI-118 blocker. |
+| F-4 | RESOLVED via AD-4 | No doc-hygiene change (consistent with repo convention); a repo-wide scrub is a separate fleet decision, not a blocker for this task. |
 
 No finding was marked "FAIL — fixed inline" during Round 1 (read-only sandbox); the "FIXED (plan
 revised)" / "RESOLVED via AD-N" statuses above reflect the **post-audit incorporation pass** (Claude,
@@ -350,8 +350,8 @@ deferred).
 **Context:** F-4 (added by Claude during incorporation — Codex's own read-only review flagged this
 as sensitive and declined to reproduce exact private values, correctly, but the underlying
 question needs an explicit decision, not a silent scrub). `ai-cli-utils` publishes to PyPI
-(`AI-CLI-100`), and this plan doc (like the rest of the repo's `docs/roadmap/master-roadmap.md`)
-uses internal task IDs (`AI-CLI-118`, `AIH-*`) and the decision-framework's own `Chosen (Maintainer)`
+, and this plan doc (like the rest of the repo's `docs/roadmap/master-roadmap.md`)
+uses internal task IDs and the decision-framework's own `Chosen (Maintainer)`
 personal-name column convention throughout.
 
 #### (a) No change — this is normal internal-repo documentation, not outward-facing content
@@ -383,7 +383,7 @@ framework). Every other doc in this repo uses `AI-CLI-N` IDs and the decision-fr
 (PRs, posts, emails), not a package's internal `docs/` planning tree. Changing one doc without a
 repo-wide policy would be inconsistent and would lose the historical-task divergence-tracking value the column
 exists for. No plan change required. (If the maintainer wants a repo-wide scrub policy, that is a separate
-fleet decision, not an AI-CLI-118 blocker.)
+fleet decision, not a blocker for this task.)
 
 ## Outstanding Issues to Fix
 
@@ -533,7 +533,7 @@ each cross-checked against the same source evidence Round 1/2 already establishe
   (this same convention runs throughout `docs/roadmap/master-roadmap.md` already), not something a
   single plan-doc edit can coherently resolve. Confirmed `docs/` is never shipped in the PyPI package
   (`pyproject.toml`: `packages = ["src/ai_cli"]` only) — low-stakes, repo-visibility-only. Filed as
-  its own follow-up: `AI-CLI-119` (reconsider/relax the rule's scope for internal planning docs).
+  its own follow-up task (reconsider/relax the rule's scope for internal planning docs).
 
 **Not re-verified by a fresh Round 3 audit agent** — these fixes are recorded here for the human
 reviewer's visibility; a Round 3 (or Round 4) Codex verification pass before implementation begins
@@ -544,7 +544,7 @@ regardless (implementation cannot start until then).
 
 - [x] All CRITICAL / P0 findings have linked fixes (DV-1, DV-4 — both PASS on Round 2 verification)
 - [x] All MAJOR / P1 findings are fixed or explicitly deferred (N-01/N-02 fixed directly; AD-4/F-4
-  deferred to AI-CLI-119, a separate repo-wide policy decision)
+  deferred to that follow-up, a separate repo-wide policy decision)
 - [x] AD-1 through AD-4 are approved or closed with rationale (AI recommendations recorded with
   confidence + decision-framework criterion; AD-4 explicitly deferred rather than resolved; all
   awaiting human ratification before implementation)

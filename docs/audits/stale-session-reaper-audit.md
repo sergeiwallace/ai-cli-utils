@@ -9,7 +9,6 @@ template_version: "audit-1.0.0"
 delegation_provenance:
   version: 2
   contributors: []
-task: AI-CLI-tdm6
 ---
 
 # Stale-Session Reaper Design Doc — Audit
@@ -94,7 +93,7 @@ re-verified through commit `15b5459dddb3ba7cabf8f77f556353cbc7ba5225` (Round 6)
 ## What Was Audited
 
 `docs/designs/stale-session-reaper.md` at commit `f60d4df` — a new design for an out-of-band,
-Circus-managed stale-tmux-session reaper. Triggered by AI-CLI-tdm6, a follow-up to AI-CLI-iy53 (the
+Circus-managed stale-tmux-session reaper. Triggered by the reaper task, a follow-up to an earlier incident (the
 4th occurrence of one session launch killing another session's live tmux pane), authored by Codex
 (`cx implement --effort medium`, model `gpt-5.6-terra`) via the fleet's `/auto-flow` pipeline.
 
@@ -109,10 +108,10 @@ Circus-managed stale-tmux-session reaper. Triggered by AI-CLI-tdm6, a follow-up 
   Decisions (D-1 through D-6) and their `decision-record` provenance comments, Open Questions.
 - Conformance against `~/projects/automation framework/docs/designs/TEMPLATE.md` (structure, region markers,
   decision-record fixed-key format, feedback-blockquote placeholders).
-- Conformance against the 5 hard design requirements recorded in AI-CLI-tdm6's bd description
+- Conformance against the 5 hard design requirements recorded in the reaper task's bd description
   (out-of-band, dual-signal corroboration, fail-closed, observe-first rollout, regression coverage).
 - Cross-consistency against the existing, already-shipped code it proposes to extend:
-  `src/ai_cli/session.py::cleanup_stale_sessions()` (post AI-CLI-iy53's `ed17415` fix),
+  `src/ai_cli/session.py::cleanup_stale_sessions()` (post the incident's `ed17415` fix),
   `src/ai_cli/session_script.py` (heartbeat publish call, wrapper lifecycle),
   `src/ai_cli/process_probe.py`, `src/ai_cli/process_manager.py`, `src/ai_cli/messaging.py`
   (`publish_heartbeat`), `src/ai_cli/main.py` (`internal publish-heartbeat` dispatch, `internal
@@ -125,7 +124,7 @@ Circus-managed stale-tmux-session reaper. Triggered by AI-CLI-tdm6, a follow-up 
 
 - Implementation itself (Phase 1/2 code) — not yet written; this is a pre-implementation design
   audit only. Implementation-time verification is `impl-audit`, a separate later stage.
-- Re-litigating the AI-CLI-iy53 fix already shipped (`ed17415`) — audit only whether this design
+- Re-litigating the incident fix already shipped (`ed17415`) — audit only whether this design
   correctly builds on top of it without regressing its invariant (D-6).
 - The unconfirmed root-cause candidate for the original false-positive (wrapper self-reload) —
   the design doc itself already frames this as an open, non-blocking question; audit only whether
@@ -134,7 +133,7 @@ Circus-managed stale-tmux-session reaper. Triggered by AI-CLI-tdm6, a follow-up 
 ## Methodology
 
 **Approach:** Round 1 Codex (`audit`, effort `high`) full validation pass across Internal
-Consistency (IC-N), Spec/AC Compliance against AI-CLI-tdm6's 5 hard requirements (JA-N), Domain
+Consistency (IC-N), Spec/AC Compliance against the reaper task's 5 hard requirements (JA-N), Domain
 Validity of the tmux/process-probe/Circus design choices (DV-N), and open-scope Independent
 Findings (F-N). Findings requiring team input become AD-N. `--resolve-decisions` was NOT granted
 for this run (no Run Ledger `authority` record) — every AD-N is surfaced, not resolved.
@@ -1919,7 +1918,7 @@ needs a portable rule for process restart and host reboot.
 
 **Issue and git-history evidence:**
 
-- `.beads/issues.jsonl:1`, `:23` — complete tracked AI-CLI-iy53/AI-CLI-tdm6 records including descriptions, notes, close reason, and `comment_count=0`.
+- `.beads/issues.jsonl:1`, `:23` — complete tracked incident and reaper-task records including descriptions, notes, close reason, and `comment_count=0`.
 - `.beads/interactions.jsonl:202-204` — all matching issue interactions; status/close events only, no comments.
 - Git commits `a223fe5`, `549abe9`, `1532f49`, `ed17415`, `f60d4df` — commit messages and relevant `session.py`/`test_session.py` diffs.
 
@@ -1977,10 +1976,10 @@ git status --short
 wc -l <all required and expanded files>
 sed -n '<full-file chunks>' <all files listed above>
 rg -n '<every named symbol and sibling watcher term>' src/ai_cli tests
-jq -r 'select(.id=="AI-CLI-tdm6" or .id=="AI-CLI-iy53") | ...' .beads/issues.jsonl
-rg -n 'AI-CLI-(tdm6|iy53)' .beads/interactions.jsonl
-bd show AI-CLI-tdm6
-bd show AI-CLI-iy53
+jq -r 'select(.id=="<reaper-task-id>" or .id=="<incident-id>") | ...' .beads/issues.jsonl
+rg -n '<reaper-task-id>|<incident-id>' .beads/interactions.jsonl
+bd show <reaper-task-id>
+bd show <incident-id>
 git show ed17415 -- src/ai_cli/session.py tests/test_session.py
 git show 549abe9 -- src/ai_cli/session.py tests/test_session.py
 git show a223fe5 -- src/ai_cli/session.py tests/test_session.py
@@ -2178,7 +2177,7 @@ following validation dimensions:
      against every other — e.g. does the Safety invariant in "Stale-Session Reaper" match what
      Phase 1/2's ACs actually test? Does the Data Model match what "Heartbeat recording" describes
      writing? Do the Design Decisions (D-1..D-6) match what the prose sections above them describe?
-  2. Spec / AC Compliance (JA-N): does the design satisfy every one of AI-CLI-tdm6's 5 hard design
+  2. Spec / AC Compliance (JA-N): does the design satisfy every one of the reaper task's 5 hard design
      requirements (quoted below), and does every Phase 1/2 AC follow the EARS format and the
      failure-path-AC-per-public-function rule from task-authoring-standards.md?
   3. Domain Validity (DV-N): are the tmux/session-ID revalidation protocol, the process-probe
@@ -2196,7 +2195,7 @@ following validation dimensions:
      contradictions with existing code, or anything a 5th occurrence of this bug class could exploit.
      Use your own senior judgment and follow any lead the audit turns up.
 
-AI-CLI-tdm6's 5 hard design requirements (JA-N source of truth — quote exactly):
+The reaper task's 5 hard design requirements (JA-N source of truth — quote exactly):
   1. Never synchronous with another session's launch — must run out-of-band (periodic Circus
      watcher), never as a side effect of cleanup_stale_sessions() or any ai c/ai p/ai g/ai cx launch.
   2. Corroborated, not single-signal — a session must fail BOTH (a) process-probe-confirmed pane
@@ -2291,10 +2290,10 @@ Record every file you read in `## Appendix: Files Read`, grouped by category.
 ### Prior incident context (why this design exists)
 
 4. `src/ai_cli/session.py` — read `cleanup_stale_sessions()` and its docstring in full: the
-   AI-CLI-iy53 fix that removed all `tmux kill-session` authority from launch-time cleanup. Verify
+   incident fix that removed all `tmux kill-session` authority from launch-time cleanup. Verify
    the new design's Integration section claim that it "remains unchanged in authority."
 5. `tests/test_session.py` — the `test_given_unrelated_session_with_a_false_ended_pane_result...`
-   regression test that pins the AI-CLI-iy53 invariant. Verify the new design cannot regress it.
+   regression test that pins the incident fix's invariant. Verify the new design cannot regress it.
 
 ### Existing code the design proposes to extend (lean toward over-listing)
 
@@ -2321,9 +2320,9 @@ Record every file you read in `## Appendix: Files Read`, grouped by category.
 
 ### Jira issues (read issue AND all comments)
 
-13. AI-CLI-tdm6 (`bd show AI-CLI-tdm6` in this repo) — the full original request, 5 hard design
+13. The reaper task (`bd show <reaper-task-id>` in this repo) — the full original request, 5 hard design
     requirements, and informal Run Ledger notes are the authoritative source for JA-N compliance.
-14. AI-CLI-iy53 (`bd show AI-CLI-iy53`) — the prior incident this design closes the gap on.
+14. The incident (`bd show <incident-id>`) — the prior incident this design closes the gap on.
 
 ## Output
 
