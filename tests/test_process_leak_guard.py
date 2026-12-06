@@ -58,7 +58,13 @@ def _pid_is_gone(pid: int, timeout: float = 10.0, *, create_time: float | None =
 
 def _read_published_json(path: Path, deadline: float) -> dict:
     """Parse the JSON a child published at *path*, retrying while Windows briefly denies the fresh file."""
-    return json.loads(path.read_text(encoding="utf-8"))
+    while True:
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except PermissionError:
+            if monotonic() >= deadline:
+                raise
+            sleep(0.05)
 
 
 def _has_string_constant(node: ast.AST, value: str) -> bool:
@@ -2383,7 +2389,7 @@ def test_given_late_forked_descendant_after_initial_snapshot_when_reaping_then_r
         while not ready_file.exists() and proc.poll() is None and monotonic() < deadline:
             sleep(0.05)
         assert ready_file.exists(), "parent helper did not report its children"
-        info = json.loads(ready_file.read_text(encoding="utf-8"))
+        info = _read_published_json(ready_file, deadline)
         parent_pid, parent_ct = int(info["parent_pid"]), float(info["parent_ct"])
         owned_pid, owned_ct = int(info["owned_pid"]), float(info["owned_ct"])
         unowned_pid, unowned_ct = int(info["unowned_pid"]), float(info["unowned_ct"])
