@@ -222,7 +222,7 @@ def _stream(err: bool, file: TextIO | None) -> TextIO:
 def _is_tty(stream: TextIO) -> bool:
     try:
         return bool(stream.isatty())
-    except (AttributeError, ValueError):
+    except (AttributeError, ValueError, OSError):
         return False
 
 
@@ -921,6 +921,11 @@ def click_failure(exc: click.ClickException) -> None:
 def stream_is_tty(*, err: bool = False, file: TextIO | None = None) -> bool:
     """True when the stream :func:`emit` would write to is a terminal."""
     return _is_tty(_stream(err, file))
+
+
+def stdin_is_tty() -> bool:
+    """True when stdin is a terminal; a missing stdin (a process started with no console) is not."""
+    return _is_tty(sys.stdin)
 
 
 def raw(reason: Untagged, text: str, *, err: bool = False, file: TextIO | None = None, nl: bool = True) -> None:

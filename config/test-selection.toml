@@ -310,6 +310,12 @@ platforms = ["linux"]
 reason = "scans every tracked file under these paths for private names and ids"
 
 [[scanners]]
+name = "launch-imports"
+tests = ["tests/test_launch_imports.py"]
+paths = ["src/ai_cli/*.py"]
+reason = "imports every ai_cli module and scans each one's source for unguarded POSIX-only imports"
+
+[[scanners]]
 name = "ci-workflows"
 tests = ["tests/test_ci_lock_assertion.py", "tests/test_ci_runner_fallback_contract.py"]
 paths = [".github/workflows/*.yml", ".github/workflows/*.yaml"]

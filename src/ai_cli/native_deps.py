@@ -91,11 +91,7 @@ def can_prompt_for_root() -> bool:
         return False  # no sudo; elevation is a UAC prompt we must never trigger
     if shutil.which("sudo") is None:
         return False
-    try:
-        return sys.stdin.isatty()
-    except (AttributeError, ValueError, OSError):
-        # A detached or closed stdin raises rather than answering False.
-        return False
+    return _out.stdin_is_tty()
 
 
 def passwordless_sudo(timeout: int = 10) -> tuple[bool, str]:
