@@ -1155,10 +1155,11 @@ the `[project] environment_repo` checkout, parsed as data and never run:
 ```
 
 With that registry, a host id of `my-host-old` from any tier resolves to
-`my-host`. A host id the registry does not name at all, from any tier, makes the
-host id `unknown`, reported once per command with the value, the registry it was
-checked against and the fix; nothing is recorded for it. A recorded former id is
-also reported once with the fix. Without a registry the host id is used as found.
+`my-host`. A session alias in `machine-host-aliases.toml` also resolves to the
+full machine name when it identifies one machine. First-time registration writes
+that name. An unlisted `[machine] host_id` remains usable and produces a warning
+when a fleet registry is published. The registry still rejects unlisted IDs from
+`AI_HOST` or the marker.
 
 A machine whose registry entry says `"quota_record": false` is not recorded by
 the statusline's `ai quota record` call; any other machine is.

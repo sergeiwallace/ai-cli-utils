@@ -194,17 +194,37 @@ def fleet_former_host_ids(host_id: str) -> frozenset[str]:
 
 
 def _current_host_id(host_id: str, source: str, config: dict | None) -> str:
-    """``host_id`` under its current fleet registry name; :data:`UNKNOWN_HOST_ID`, reported, when it names none."""
+    """Resolve fleet former ids and session aliases to their machine names."""
     if host_id == UNKNOWN_HOST_ID:
         return host_id
     registry = _fleet_registry_for(config)
-    if registry is None:
-        return host_id
-    current = registry.canonical(host_id)
+    current = registry.canonical(host_id) if registry is not None else None
+    reason = "a former id"
     if current is None:
-        if source == HOST_ID_SOURCE_CONFIG:
-            named_by, remedy = "config.toml records", f"set [machine] host_id in {config_file_text()} to its name"
-        elif source == "AI_HOST":
+        from .session_naming import _host_alias_targets
+
+        cfg = load_config(read_only=True) if config is None else config
+        targets = _host_alias_targets(host_id, cfg)
+        matches = {registry.canonical(target) for target in targets} - {None} if registry is not None else targets
+        if len(matches) == 1:
+            current = next(iter(matches))
+            reason = "a session alias"
+        elif targets:
+            _report_host_id_problem(
+                f"Session alias {host_id!r} from {source} does not identify one machine; use its full machine name."
+            )
+            return UNKNOWN_HOST_ID
+        elif registry is None:
+            return host_id
+        elif source == HOST_ID_SOURCE_CONFIG:
+            _report_host_id_problem(
+                f"config.toml records host_id {host_id!r}, which the fleet registry {registry.source} does not name; "
+                f"using the configured id. Register it or update [machine] host_id in {config_file_text()}."
+            )
+            return host_id
+    if current is None:
+        assert registry is not None
+        if source == "AI_HOST":
             named_by, remedy = "AI_HOST names", "fix AI_HOST"
         else:
             named_by, remedy = f"the marker {source} names", f"fix {source}"
@@ -215,9 +235,10 @@ def _current_host_id(host_id: str, source: str, config: dict | None) -> str:
         return UNKNOWN_HOST_ID
     if source == HOST_ID_SOURCE_CONFIG and current != host_id:
         _report_host_id_problem(
-            f"config.toml records host_id {host_id!r}, a former id of {current!r} in the fleet registry "
-            f'{registry.source}; using {current!r}. Set host_id = "{current}" under [machine] in '
+            f"config.toml records host_id {host_id!r}, {reason} of {current!r}; "
+            f'using {current!r}. Set host_id = "{current}" under [machine] in '
             f"{config_file_text()} to stop this warning."
+            + (f" Fleet registry: {registry.source}." if registry is not None else "")
         )
     return current
 
@@ -240,9 +261,9 @@ def detect_machine_profile(config: dict | None = None) -> dict[str, str]:
     a git hook, ``ai update``, a cron job, an agent shell.
 
     Whatever tier answers, an id the fleet registry (:mod:`ai_cli.fleet_registry`) lists as a
-    former id is folded to the machine's current name. When a registry is published, an id it
-    does not name at all is :data:`UNKNOWN_HOST_ID`; that, and a recorded former id, are
-    reported once per process. With no registry published the id stands as given.
+    former id or a session naming alias is folded to the machine's current name. A recorded
+    id that neither registry names remains usable. A published fleet registry still rejects
+    unknown identities from the environment or marker.
 
     ``host_id_source`` is returned rather than logged here, because this function is also called
     on read-only paths that only want to name the machine in a message.  The caller that
@@ -1450,8 +1471,8 @@ poll_seconds = 2.0
 [machine]
 ## Identifier for this machine, written once and never re-detected: from AI_HOST, then the
 ## marker_file below; set manually to override. Never the hostname: an unidentified machine
-## is "unknown" and nothing is written. A fleet registry, if published, folds a former id to
-## the current name (README "Machine identity").
+## is "unknown" and nothing is written. Former ids and session aliases resolve to the
+## full machine name (README "Machine identity").
 ## Example values: "laptop", "build-server"
 # host_id = ""
 ## A file your provisioning writes holding this machine's host id, read when AI_HOST is
@@ -2223,13 +2244,18 @@ def get_copier_pr_push_timeout() -> float:
     return float(value)
 
 
+def _environment_repo_from(config: dict) -> str:
+    section = config.get("project")
+    value = section.get("environment_repo") if isinstance(section, dict) else None
+    return value.strip() if isinstance(value, str) else ""
+
+
 def get_environment_repo() -> str:
     """``[project] environment_repo``, read at call time; "" when unset."""
     try:
-        value = load_config().get("project", {}).get("environment_repo")
+        return _environment_repo_from(load_config())
     except Exception:
         return ""
-    return value.strip() if isinstance(value, str) else ""
 
 
 def get_canonical_source_repo() -> str:
