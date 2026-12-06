@@ -26,7 +26,9 @@ as its own evidence. A path in a row without ``tests`` reaches every test, so th
 bounded. A change to a name the root conftest uses selects the tests that request the conftest
 fixtures or call the conftest helpers reaching it (``conftest-reach``, D-12); it is global impact
 only when a hook, an autouse fixture or the conftest's import-time code reaches it, or when it is
-a module-level statement in a module the conftest loads. A hook or autouse fixture that a
+a module-level statement in a module the conftest loads. A statement counts as changed for
+these conftest rules only when its syntax tree differs once docstrings are dropped, so a
+docstring, comment or blank-line edit is never global. A hook or autouse fixture that a
 ``[[conftest_guards]]`` row declares is bounded instead: the change selects that row's tests
 (``bounded-guard``, D-17), and every undeclared one still fails closed. A path no rule maps and no
 ``[[no_test]]`` row declares makes the plan ``failed`` too: unknown impact is never run as
@@ -76,6 +78,8 @@ from __future__ import annotations
 
 import argparse
 import ast
+import copy
+import difflib
 import json
 import math
 import os
@@ -841,6 +845,37 @@ def statements(module: ast.Module) -> list[Statement]:
         else:
             found.append(Statement("other", (), start, end))
     return found
+
+
+def docstring_free(node: ast.AST) -> str:
+    """``node`` dumped without line numbers or any docstring it holds; comments are never in the tree."""
+    node = copy.deepcopy(node)
+    for inner in list(ast.walk(node)):
+        if isinstance(inner, ast.Module | ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) and inner.body:
+            first = inner.body[0]
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
+                inner.body = inner.body[1:]
+    return ast.dump(node)
+
+
+def semantic_statements(base: ast.Module, head: ast.Module, changed: list[Touched]) -> list[Touched]:
+    """The touched statements whose syntax tree, docstrings dropped, differs between the two sides.
+
+    The two sides' top-level statements are aligned in order, so a statement that only moved still
+    counts as changed.
+    """
+    sides = (base, head)
+    dumps = [[docstring_free(node) for node in module.body] for module in sides]
+    differ = [set(range(len(found))) for found in dumps]
+    for block in difflib.SequenceMatcher(None, *dumps, autojunk=False).get_matching_blocks():
+        differ[0] -= set(range(block.a, block.a + block.size))
+        differ[1] -= set(range(block.b, block.b + block.size))
+    kept = {statements(module)[index] for module, indexes in zip(sides, differ, strict=True) for index in indexes}
+    return [item for item in changed if item[0] in kept]
 
 
 def changed_lines(repo: Path, base: str, head: str, path: str) -> tuple[set[int], set[int]]:
@@ -2000,6 +2035,9 @@ class Planner:
         if changed is None:
             self.fail_unknown(path, f"{path}: unknown impact: it does not parse on one side, and {conftest} uses it.")
             return None, []
+        base, head = (parse(tree.text(path) or "") for tree in (self.base_tree, self.head.tree))
+        if base is not None and head is not None:
+            changed = semantic_statements(base, head, changed)
         names: dict[str, str] = {}
         for stmt, low, high in changed:
             if stmt.kind == "other" and loaded:
@@ -2101,6 +2139,7 @@ class Planner:
         before = ConftestScanner(base, self.head.known, self.head.package_of(path), self.config.session_end_hooks).graph
         head = parse(self.head.tree.text(path) or "")
         sides = [module.body for module in (base, head) if module is not None]
+        changed = semantic_statements(base, head, changed) if head is not None else changed
         names: dict[str, str] = {}
         guarded: dict[str, tuple[GuardRow, str]] = {}
         for stmt, low, high in changed:
@@ -2134,7 +2173,7 @@ class Planner:
                 if unit is not None and unit.fixture and unit.fixture != name:
                     names.setdefault(unit.fixture, where)
         if not names:
-            return None, []
+            return None, [Reason("conftest-edit", path, path, "only comments, blank lines or docstrings changed")]
         found = graph.reach(set(), seeds={name: name for name in names})
         everyone = self.reaches_everyone(path, graph, found, names, guarded)
         if everyone is not None:

@@ -128,6 +128,12 @@ top-level statement fail closed as global. `exec` or `eval` in the conftest, or 
 `conftest.py` naming a reaching unit, fail closed as unknown impact. Adding or deleting the
 conftest still fails on the `root-conftest` row.
 
+A touched statement in the conftest, or in a module the conftest uses, counts as changed only
+when its syntax tree differs once docstrings are dropped. A change to docstrings, comments or
+blank lines alone is not global and selects nothing through the conftest, even inside a hook or
+an autouse fixture. Any other change to the tree, a non-docstring string such as an assertion
+message included, still fails closed, and so does a statement that only moved.
+
 A modified `uv.lock` is planned per package (D-14). A package that changed, was added or was
 removed selects the tests importing it or any package depending on it, directly or through the
 source modules that do (`locked-package`). It fails closed as global when it is in the test
