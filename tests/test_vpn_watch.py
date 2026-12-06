@@ -4,6 +4,7 @@ import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from ai_cli.messaging import NATSClient
 from ai_cli.vpn_watch import _vpn_watch_loop, run_vpn_watch
 
 # ---------------------------------------------------------------------------
@@ -19,7 +20,7 @@ def _make_config(poll_interval: int = 1) -> dict:
 
 
 def _mock_nc(publish_side_effect=None):
-    nc = MagicMock()
+    nc = NATSClient()
     nc.nc = MagicMock()
     nc.nc.publish = AsyncMock(side_effect=publish_side_effect)
     nc.connect = AsyncMock()
@@ -64,7 +65,7 @@ class TestVpnWatchLoop:
 
         async def run():
             with (
-                patch("ai_cli.vpn_watch.NATSClient", return_value=nc),
+                patch("ai_cli.messaging.NATSClient", return_value=nc),
                 patch("ai_cli.vpn_watch.asyncio.sleep", side_effect=fake_sleep),
                 patch("ai_cli.vpn_watch._is_vpn_active", side_effect=vpn_iter),
                 patch("ai_cli.vpn_watch.get_xdg_state_home", return_value=tmp_path),
@@ -95,7 +96,7 @@ class TestVpnWatchLoop:
 
         async def run():
             with (
-                patch("ai_cli.vpn_watch.NATSClient", return_value=nc),
+                patch("ai_cli.messaging.NATSClient", return_value=nc),
                 patch("ai_cli.vpn_watch.asyncio.sleep", side_effect=fake_sleep),
                 patch("ai_cli.vpn_watch._is_vpn_active", side_effect=vpn_iter),
                 patch("ai_cli.vpn_watch.get_xdg_state_home", return_value=tmp_path),
@@ -122,7 +123,7 @@ class TestVpnWatchLoop:
 
         async def run():
             with (
-                patch("ai_cli.vpn_watch.NATSClient", return_value=nc),
+                patch("ai_cli.messaging.NATSClient", return_value=nc),
                 patch("ai_cli.vpn_watch.asyncio.sleep", side_effect=fake_sleep),
                 patch("ai_cli.vpn_watch._is_vpn_active", side_effect=vpn_iter),
                 patch("ai_cli.vpn_watch.get_xdg_state_home", return_value=tmp_path),
@@ -154,7 +155,7 @@ class TestVpnWatchLoop:
 
         async def run():
             with (
-                patch("ai_cli.vpn_watch.NATSClient", return_value=nc),
+                patch("ai_cli.messaging.NATSClient", return_value=nc),
                 patch("ai_cli.vpn_watch.asyncio.sleep", side_effect=fake_sleep),
                 patch("ai_cli.vpn_watch._is_vpn_active", side_effect=vpn_iter),
                 patch("ai_cli.vpn_watch.get_xdg_state_home", return_value=tmp_path),
@@ -182,7 +183,7 @@ class TestVpnWatchLoop:
 
         async def run():
             with (
-                patch("ai_cli.vpn_watch.NATSClient", return_value=nc),
+                patch("ai_cli.messaging.NATSClient", return_value=nc),
                 patch("ai_cli.vpn_watch.asyncio.sleep", side_effect=fake_sleep),
                 patch("ai_cli.vpn_watch._is_vpn_active", side_effect=vpn_iter),
                 patch("ai_cli.vpn_watch.get_xdg_state_home", return_value=tmp_path),
@@ -209,7 +210,7 @@ class TestVpnWatchLoop:
 
         async def run():
             with (
-                patch("ai_cli.vpn_watch.NATSClient", return_value=nc),
+                patch("ai_cli.messaging.NATSClient", return_value=nc),
                 patch("ai_cli.vpn_watch.asyncio.sleep", side_effect=fake_sleep),
                 patch("ai_cli.vpn_watch._is_vpn_active", return_value=False),
                 patch("ai_cli.vpn_watch.get_xdg_state_home", return_value=tmp_path),
