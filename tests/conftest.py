@@ -2769,6 +2769,18 @@ def _no_real_nats_connections(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _nats_is_the_default_bus(monkeypatch):
+    """Resolve an unset ``[messaging] backend`` to NATS on every OS, Windows included.
+
+    The callers' tests fake the NATS client, and their parity is defined with the NATS
+    backend. A test of the local backend, or of ``auto``, sets ``backend`` itself.
+    """
+    from ai_cli import config
+
+    monkeypatch.setitem(config.MESSAGING_DEFAULTS, "backend", "nats")
+
+
+@pytest.fixture(autouse=True)
 def _telemetry_ends_with_the_test():
     """Drop log records buffered for telemetry, and any attached launch log, when a test ends (AI-CLI-2gq3).
 

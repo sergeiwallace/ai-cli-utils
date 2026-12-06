@@ -1,4 +1,4 @@
-"""VPN state watcher — Circus-managed process that publishes vpn.state.changed to NATS.
+"""VPN state watcher — Circus-managed process that publishes vpn.state.changed to the event bus.
 
 Started lazily by the first ``ai c -R`` session and torn down when the last session exits.
 All active transport loops subscribe to ``vpn.state.changed`` and switch transports on receipt.
@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 
 from . import output as _out
 from .config import get_xdg_state_home
-from .messaging import NATSClient
+from .event_bus import open_bus
 from .output import Tag
 from .transport import _is_vpn_active
 
@@ -30,9 +30,12 @@ async def _vpn_watch_loop(config: dict) -> None:
     state_dir.mkdir(parents=True, exist_ok=True)
     log_file = state_dir / "vpn-transitions.log"
 
-    servers = config.get("messaging", {}).get("nats_servers", ["nats://localhost:4222"])
-    nc = NATSClient(servers)
-    await nc.connect()
+    try:
+        bus = open_bus(config)
+    except Exception as exc:
+        _out.emit(Tag.VPN, "watch", f"event bus not opened, transitions are only logged: {exc}", err=True)
+        bus = None
+    connected = bus is not None and await bus.connect()
 
     last_vpn = _is_vpn_active()
     _out.emit(Tag.VPN, "watch", f"started (VPN {'active' if last_vpn else 'inactive'})", err=True)
@@ -65,12 +68,10 @@ async def _vpn_watch_loop(config: dict) -> None:
 
             _out.emit(Tag.VPN, "watch", f"VPN {state_str} at {ts}", err=True)
 
-            # Publish to NATS (core publish — ephemeral notification, no durability needed)
-            if nc.nc:
-                # Not covered: requires NATS publish to raise after subscribe
+            if connected:
                 with contextlib.suppress(Exception):
-                    await nc.nc.publish("vpn.state.changed", json.dumps(payload).encode())
+                    await bus.publish("vpn.state.changed", payload)
     finally:
-        # Not covered: requires NATS close to raise after connect
-        with contextlib.suppress(Exception):
-            await nc.close()
+        if bus is not None:
+            with contextlib.suppress(Exception):
+                await bus.close()
