@@ -703,7 +703,7 @@ class TestCaseInsensitiveProjectAliasLookup:
             patch("ai_cli.config._find_project_dir", side_effect=lambda name: projects_dir / name),
             patch("ai_cli.main._direnv_setup.ensure_direnv", return_value=MagicMock(installed=True, detail="")),
             patch("ai_cli.session._resolve_is_remote", return_value=False),
-            patch("ai_cli.session.build_session_name", return_value=("c-mp-1", "mp-1")),
+            patch("ai_cli.main._resolve_session_identity", return_value=("c-mp-1", "mp-1")),
             patch("ai_cli.session.detect_repo_root", return_value=None),
         ):
             _do_session_launch(

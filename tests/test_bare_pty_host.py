@@ -209,6 +209,7 @@ def _launch_patches(stack: ExitStack, config: dict, argv: list[str], stream) -> 
         ("ai_cli.config.get_current_project_name", {"return_value": "myproject"}),
         ("ai_cli.config.validate_registry_completeness", {"return_value": True}),
         ("ai_cli.session._resolve_is_remote", {"return_value": False}),
+        ("ai_cli.main._resolve_session_identity", {"return_value": ("c-myproject-1", "myproject-1")}),
         ("ai_cli.session.cleanup_stale_sessions", {}),
         ("ai_cli.trust.ensure_workspace_trusted", {}),
         ("ai_cli.main.trigger_background_update", {}),
