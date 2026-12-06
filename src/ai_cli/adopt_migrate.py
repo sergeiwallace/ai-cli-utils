@@ -16,6 +16,7 @@ from .canonical_worktrees import register_canonical_worktree
 from .cc_adopt import ClaudeAdapter
 from .codex_adopt import CodexAdapter
 from .name_sqlite import SqliteRegistry
+from .pi_adopt import PiAdoption
 from .session_adopt import AdoptionError
 
 
@@ -57,6 +58,7 @@ ADAPTERS: dict[str, Adapter] = {
     "claude": ClaudeAdapter(),
     "cx": CodexAdapter(),
     "agy": AgyAdapter(),
+    "pi": PiAdoption(),
 }
 
 
