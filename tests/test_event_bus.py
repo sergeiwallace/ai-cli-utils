@@ -9,9 +9,11 @@ import pytest
 from nats.errors import NoServersError
 from nats.js.errors import KeyNotFoundError
 
-from ai_cli.config import config_file_text
-from ai_cli.event_bus import NatsBus, open_bus
+from ai_cli.config import config_file_text, get_xdg_state_home
+from ai_cli.event_bus import LocalBus, NatsBus, open_bus
 from ai_cli.messaging import NATSClient
+
+pytestmark = pytest.mark.auto_bus_backend
 
 
 class _RecordingKeyValue:
@@ -137,19 +139,37 @@ class TestOpenBusBackendSelection:
 
         assert isinstance(open_bus({}), NatsBus)
 
-    @pytest.mark.xfail(raises=NotImplementedError, strict=True, reason="the local backend is built in a later task")
     def test_given_backend_auto_on_windows_when_open_bus_then_returns_local_bus(self, monkeypatch):
         monkeypatch.setattr("sys.platform", "win32")
 
         bus = open_bus({"messaging": {"backend": "auto"}})
 
-        assert type(bus).__name__ == "LocalBus"
+        assert isinstance(bus, LocalBus)
 
-    def test_given_backend_auto_on_windows_when_open_bus_then_never_returns_nats_bus(self, monkeypatch):
-        monkeypatch.setattr("sys.platform", "win32")
+    def test_given_backend_local_when_open_bus_then_returns_local_bus_in_the_state_directory_with_defaults(self):
+        bus = open_bus({"messaging": {"backend": "local"}})
 
-        with pytest.raises(NotImplementedError, match="local event bus"):
-            open_bus({"messaging": {"backend": "auto"}})
+        assert isinstance(bus, LocalBus)
+        assert bus.path == get_xdg_state_home() / "bus" / "events.db"
+        assert (bus.retention_days, bus.max_events, bus.poll_seconds) == (7, 100000, 2.0)
+
+    def test_given_local_settings_in_the_config_file_when_open_bus_then_the_bus_uses_them(self):
+        _write_config(
+            '[messaging]\nbackend = "local"\n\n[messaging.local]\n'
+            "retention_days = 2\nmax_events = 50\npoll_seconds = 0.5\n"
+        )
+
+        bus = open_bus()
+
+        assert (bus.retention_days, bus.max_events, bus.poll_seconds) == (2, 50, 0.5)
+
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [("retention_days", 0), ("max_events", -1), ("max_events", 1.5), ("poll_seconds", "2"), ("poll_seconds", True)],
+    )
+    def test_given_an_invalid_local_setting_when_open_bus_then_raises_value_error_naming_it(self, key, value):
+        with pytest.raises(ValueError, match=f"messaging.local.{key}"):
+            open_bus({"messaging": {"backend": "local", "local": {key: value}}})
 
     @pytest.mark.parametrize("value", ["redis", "", "NATS", 3, None])
     def test_given_unknown_backend_when_open_bus_then_raises_value_error_naming_allowed_values(self, value):

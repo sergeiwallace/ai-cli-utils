@@ -486,7 +486,7 @@ def test_given_names_disabled_when_a_name_is_chosen_then_it_is_still_honoured_th
     assert fleet.rows()["cleo"]["machine"] == HOST
 
 
-# --- AI-CLI-zqda6: one machine recorded under another of its spellings -----------------
+# --- one machine recorded under another of its spellings -----------------
 
 OLD_HOST = f"{HOST}-old"
 OLD_HOST_ALIAS = "boxo"

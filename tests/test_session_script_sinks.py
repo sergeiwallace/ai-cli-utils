@@ -1,4 +1,4 @@
-"""Session-script warnings and errors reach the launch log and telemetry (AI-CLI-cuwe).
+"""Session-script warnings and errors reach the launch log and telemetry.
 
 The generated session script prints every message through `ai internal emit` and its reload row
 through `ai internal progress`. Those used to reach the terminal only. Now each record also goes
@@ -20,6 +20,8 @@ if sys.platform == "win32":
 
 import json
 import re
+import shlex
+import shutil
 import sqlite3
 from pathlib import Path
 
@@ -102,14 +104,20 @@ def test_given_a_quick_agent_exit_when_the_pane_closes_then_the_launch_log_keeps
         )
         (bin_dir / "direnv").write_text("#!/bin/sh\nprintf 'export TMUX_PANE=%%21\\n'\n")
         (bin_dir / "tmux").write_text(
-            f'#!/bin/sh\nif [ "$1" = capture-pane ] && [ "$4" = %21 ]; then cat \'{pane}\'; fi\n'
+            f"#!{sys.executable} -IS\nimport sys\n"
+            f"if sys.argv[1:2] == ['capture-pane'] and sys.argv[4:5] == ['%21']:\n"
+            f"    sys.stdout.write(open({str(pane)!r}).read())\n"
         )
+        date = bin_dir / "date"
+        date.write_text(
+            f'#!/bin/sh\nif [ "$1" = +%s ]; then echo 1000000000; else exec {shlex.quote(shutil.which("date"))} "$@"; fi\n'
+        )
+        date.chmod(0o755)
 
     monkeypatch.setattr(Session, "_fakes", staticmethod(fakes))
     session = session_factory(reload_on=(), agent_runs=(0.0,), launch_log=launch_log)
 
-    assert session.process.wait(timeout=30) == 0
-    session._reader.join(timeout=5)
+    assert session.wait_for_exit() == 0
     assert b"Agent could not initialize the workspace" in session.received
     assert _containing(_log(launch_log), "Agent could not initialize the workspace")
     assert _containing(_log(launch_log), f"agent exited with status {status}")

@@ -2,7 +2,7 @@
 
 The contract these tests defend is that *nothing here may take a launch down*.
 tmux buys detach/reattach and a session that survives a dropped SSH connection;
-losing it is a degradation, and before AI-CLI-yrpa that degradation was
+losing it is a degradation, and before tmux became optional that degradation was
 an exit 1 on every non-Windows host without tmux.
 """
 

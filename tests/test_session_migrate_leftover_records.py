@@ -59,7 +59,7 @@ def _new_wt(slot) -> Path:
     return slot["repo"] / ".worktrees" / NEW
 
 
-# --- AI-CLI-ofp7.13: unregistered entries of the old agent container ----------------------
+# --- unregistered entries of the old agent container ----------------------
 
 
 def _pruned_entries(slot) -> Path:
@@ -184,7 +184,7 @@ def test_given_the_archive_on_another_filesystem_when_finished_then_entries_go_t
     assert not container.exists()
 
 
-# --- AI-CLI-ofp7.12: Agent-tool sub-agent records ------------------------------------------
+# --- Agent-tool sub-agent records ------------------------------------------
 
 
 def _subagents(slot) -> Path:
@@ -266,7 +266,7 @@ def test_given_sub_agent_records_left_by_an_earlier_migration_when_finished_then
     assert _parts(out)["sub-agent record"] == "done earlier"
 
 
-# --- AI-CLI-gqpm: Claude Code background-job records ---------------------------------------
+# --- Claude Code background-job records ---------------------------------------
 
 
 def _job(slot, short: str, **fields: object) -> Path:

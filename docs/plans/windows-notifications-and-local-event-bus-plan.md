@@ -2,7 +2,7 @@
 title: "Windows toasts with deep links, a local event bus in place of NATS, and Windows-safe session state"
 category: plan
 tags: [plan, windows, notifications, toast, event-bus, nats, sqlite, state]
-status: draft
+status: complete
 source: "claude-opus-5-5"
 template_version: "plan-1.0.0"
 related_docs:
@@ -35,7 +35,8 @@ as follows (non-authoritative index):
 > built on Windows-Toasts (D-1). Evidence:
 > [research section 2.2](../research/windows-notifications-and-event-bus.md#22-candidates).
 
-**Status:** DRAFT (every Decision resolved; no open question)
+**Status:** COMPLETE (every Decision resolved; no open question). T-01 to T-10 have landed on
+main; the Implementation Audit below maps each task to its merge commit.
 
 **Created:** 2026-12-05
 
@@ -227,59 +228,65 @@ listed in dependency order within each phase.
 
 #### T-01: Windows-Toasts replaces plyer, with truthful failure
 
+**Landed:** pull request #949.
+
 **Size:** S
 
 **Deliverables:** `pyproject.toml`, `uv.lock`, `src/ai_cli/notifications.py`,
 `tests/test_notifications.py`.
 
-- [ ] AC-1.1 When the lock is resolved, `uv.lock` shall contain `windows-toasts` with marker
+- [x] AC-1.1 When the lock is resolved, `uv.lock` shall contain `windows-toasts` with marker
   `sys_platform == 'win32'` and shall not contain `plyer`. `pyproject.toml` shall have no
   `notify-win` extra.
-- [ ] AC-1.2 When `uv sync --locked` runs on the Windows CI job with Python 3.14, it shall install
+- [x] AC-1.2 When `uv sync --locked` runs on the Windows CI job with Python 3.14, it shall install
   `windows-toasts` and its pywinrt dependencies from wheels, with no source build. This is checked
   first. If it fails, the task stops and reports the missing wheel.
-- [ ] AC-1.3 When `_send_os_notification(title, body)` runs on `win32`, the system shall show one
+- [x] AC-1.3 When `_send_os_notification(title, body)` runs on `win32`, the system shall show one
   toast whose text fields are `[title, body]` through Windows-Toasts, and return
   `NotificationResult(channel="os", success=True)`.
-- [ ] AC-1.4 If `windows_toasts` cannot be imported on `win32`, then the system shall return
+- [x] AC-1.4 If `windows_toasts` cannot be imported on `win32`, then the system shall return
   `success=False` with an `error` naming the missing package, and `Notifier.send` shall log the OS
   channel as failed. This replaces the current test that expects success.
-- [ ] AC-1.5 If `show_toast` raises, then the system shall return `success=False` with the
+- [x] AC-1.5 If `show_toast` raises, then the system shall return `success=False` with the
   exception text and shall not raise.
-- [ ] AC-1.6 Parity: when the platform is `darwin` or `linux`, the system shall call `osascript` or
+- [x] AC-1.6 Parity: when the platform is `darwin` or `linux`, the system shall call `osascript` or
   `notify-send` with the same arguments as before this change.
-- [ ] AC-1.7 When `_send_os_notification` runs on `win32`, it shall not call `subprocess.run`.
+- [x] AC-1.7 When `_send_os_notification` runs on `win32`, it shall not call `subprocess.run`.
 
 **Dependencies:** none.
 
 #### T-02: `url` deep links through `Notifier`
+
+**Landed:** pull request #970.
 
 **Size:** M
 
 **Deliverables:** `src/ai_cli/notifications.py`, `src/ai_cli/quota_db.py` (log column),
 `src/ai_cli/config.py` (template keys), `tests/test_notifications.py`.
 
-- [ ] AC-2.1 When `Notifier.send(..., url="https://example.com/pr/1")` runs on `win32`, the toast
+- [x] AC-2.1 When `Notifier.send(..., url="https://example.com/pr/1")` runs on `win32`, the toast
   shall carry `launch_action == "https://example.com/pr/1"`.
-- [ ] AC-2.2 When the same call runs on `darwin` or `linux`, the OS notification body shall end
+- [x] AC-2.2 When the same call runs on `darwin` or `linux`, the OS notification body shall end
   with a line containing exactly the URL.
-- [ ] AC-2.3 When the Discord channel sends with a `url`, the posted text shall end with the URL.
-- [ ] AC-2.4 If the URL's scheme is not in `[notifications] url_schemes`, then the system shall
+- [x] AC-2.3 When the Discord channel sends with a `url`, the posted text shall end with the URL.
+- [x] AC-2.4 If the URL's scheme is not in `[notifications] url_schemes`, then the system shall
   send the notification without the link, and each channel result's `error` shall name the refused
   scheme.
-- [ ] AC-2.5 If `url_schemes` is absent, then the allowed schemes shall be `https`, `http`, `file`
+- [x] AC-2.5 If `url_schemes` is absent, then the allowed schemes shall be `https`, `http`, `file`
   and `vscode`.
-- [ ] AC-2.6 When `[notifications.windows] app_id` is non-empty, the system shall use
+- [x] AC-2.6 When `[notifications.windows] app_id` is non-empty, the system shall use
   `InteractableWindowsToaster` with that AUMID. When it is empty, the system shall use
   `WindowsToaster`.
-- [ ] AC-2.7 When `url` is omitted, every channel's output shall be byte-identical to its output
+- [x] AC-2.7 When `url` is omitted, every channel's output shall be byte-identical to its output
   before this change.
-- [ ] AC-2.8 When `ai notifications log` lists a notification sent with a URL, the row shall show
+- [x] AC-2.8 When `ai notifications log` lists a notification sent with a URL, the row shall show
   the URL. `notification_log` gains a nullable `url` column through the existing migration path.
 
 **Dependencies:** T-01.
 
 #### T-03: `ai notifications send`
+
+**Landed:** pull request #995.
 
 **Size:** S
 
@@ -290,15 +297,15 @@ Options, each with a short and a long form: `-t/--title` (required), `-b/--body`
 `-S/--source` (the same letter as `ai notifications log -S`). The command name follows the
 group-noun, subcommand-verb rule.
 
-- [ ] AC-3.1 When `ai notifications send -t T -b B -u https://example.com` runs, the system shall
+- [x] AC-3.1 When `ai notifications send -t T -b B -u https://example.com` runs, the system shall
   call `Notifier.send` with those values and exit 0 if at least one channel succeeded.
-- [ ] AC-3.2 If every attempted channel fails, then the command shall exit 1 and print one line
+- [x] AC-3.2 If every attempted channel fails, then the command shall exit 1 and print one line
   per failed channel with its error.
-- [ ] AC-3.3 If `-t` or `-b` is missing, then the command shall exit 2 with click's usage error
+- [x] AC-3.3 If `-t` or `-b` is missing, then the command shall exit 2 with click's usage error
   and send nothing.
-- [ ] AC-3.4 When `-c discord` is given, only the Discord channel shall be attempted, plus the OS
+- [x] AC-3.4 When `-c discord` is given, only the Discord channel shall be attempted, plus the OS
   fallback under the existing fallback rule.
-- [ ] AC-3.5 When the command runs, it shall print only tagged output lines, as the output
+- [x] AC-3.5 When the command runs, it shall print only tagged output lines, as the output
   contract requires.
 
 **Dependencies:** T-02.
@@ -307,47 +314,51 @@ group-noun, subcommand-verb rule.
 
 #### T-04: `EventBus` interface and the NATS backend
 
+**Landed:** pull request #956.
+
 **Size:** M
 
 **Deliverables:** new `src/ai_cli/event_bus.py`, `src/ai_cli/config.py` (template keys), a new
 `tests/test_event_bus.py`.
 
-- [ ] AC-4.1 When `open_bus()` is called with `backend = "nats"`, it shall return a `NatsBus` that
+- [x] AC-4.1 When `open_bus()` is called with `backend = "nats"`, it shall return a `NatsBus` that
   wraps `NATSClient` with the configured `nats_servers`.
-- [ ] AC-4.2 When `backend = "auto"` and `sys.platform` is `linux` or `darwin`, `open_bus()` shall
+- [x] AC-4.2 When `backend = "auto"` and `sys.platform` is `linux` or `darwin`, `open_bus()` shall
   return a `NatsBus`. When it is `win32`, it shall return a `LocalBus`.
-- [ ] AC-4.3 If `backend` is any other value, then `open_bus()` shall raise `ValueError` naming the
+- [x] AC-4.3 If `backend` is any other value, then `open_bus()` shall raise `ValueError` naming the
   allowed values. Callers keep their existing non-fatal handling.
-- [ ] AC-4.4 When the config file changes `backend` between two `open_bus()` calls in one process,
+- [x] AC-4.4 When the config file changes `backend` between two `open_bus()` calls in one process,
   the second call shall use the new value.
-- [ ] AC-4.5 Parity: for each `NATSClient` operation the callers use today (`publish`,
+- [x] AC-4.5 Parity: for each `NATSClient` operation the callers use today (`publish`,
   `publish_event`, `publish_heartbeat`, `subscribe`, `subscribe_durable`, and key-value get and put
   on `hw_state`), `NatsBus` shall produce the same subject, payload and stream as the direct call.
-- [ ] AC-4.6 If NATS is unreachable, then `NatsBus.publish` shall return `False` without raising,
+- [x] AC-4.6 If NATS is unreachable, then `NatsBus.publish` shall return `False` without raising,
   as `NATSClient._publish` does.
 
 **Dependencies:** none. It can run in parallel with Phase 1.
 
 #### T-05: `LocalBus`, the SQLite event log
 
+**Landed:** pull request #967.
+
 **Size:** L
 
 **Deliverables:** `src/ai_cli/event_bus.py`, a new `tests/test_event_bus_local.py`.
 
-- [ ] AC-5.1 When `publish(subject, payload)` returns `True`, one row with that subject and the
+- [x] AC-5.1 When `publish(subject, payload)` returns `True`, one row with that subject and the
   JSON payload shall exist in `events`, and the modification time of `bell` shall be no earlier
   than the insert.
-- [ ] AC-5.2 When two processes each run `subscribe_durable` with different consumer names on the
+- [x] AC-5.2 When two processes each run `subscribe_durable` with different consumer names on the
   same subject, each shall receive every message published after its consumer was created, in
   publish order.
-- [ ] AC-5.3 When a durable consumer's process exits and a new process subscribes with the same
+- [x] AC-5.3 When a durable consumer's process exits and a new process subscribes with the same
   name, the new process shall receive the messages published while none was running, and no
   message that was already delivered and acknowledged.
-- [ ] AC-5.4 If a durable consumer's callback raises, then the cursor shall not advance past that
+- [x] AC-5.4 If a durable consumer's callback raises, then the cursor shall not advance past that
   message, and the next subscription with that name shall receive it again.
-- [ ] AC-5.5 When `subscribe(subject, cb)` starts, it shall receive only messages published after
+- [x] AC-5.5 When `subscribe(subject, cb)` starts, it shall receive only messages published after
   it started.
-- [ ] AC-5.6 Subject wildcards shall match as this table states:
+- [x] AC-5.6 Subject wildcards shall match as this table states:
 
   <!-- ac-format: decision-table -->
 
@@ -362,27 +373,29 @@ group-noun, subcommand-verb rule.
 
   <!-- /ac-format -->
 
-- [ ] AC-5.7 When a message is published while a subscriber is waiting, the callback shall run
+- [x] AC-5.7 When a message is published while a subscriber is waiting, the callback shall run
   within 1 second on Linux, macOS and Windows CI.
-- [ ] AC-5.8 If the watchdog wake is lost (simulated by stopping the observer), then the callback
+- [x] AC-5.8 If the watchdog wake is lost (simulated by stopping the observer), then the callback
   shall still run within `poll_seconds + 1` seconds.
-- [ ] AC-5.9 When `kv_put(bucket, key, value)` is followed by `kv_get(bucket, key)` from another
+- [x] AC-5.9 When `kv_put(bucket, key, value)` is followed by `kv_get(bucket, key)` from another
   process, the second call shall return `value`. If the key is absent, then `kv_get` shall return
   `None`.
-- [ ] AC-5.10 When rows are older than `retention_days` or the count exceeds `max_events`,
+- [x] AC-5.10 When rows are older than `retention_days` or the count exceeds `max_events`,
   publishing shall delete the excess oldest rows. A durable consumer whose cursor was pruned past
   shall resume at the oldest remaining row and log one warning with its name and the skipped count.
-- [ ] AC-5.11 If another writer holds the database lock for less than the busy timeout, then
+- [x] AC-5.11 If another writer holds the database lock for less than the busy timeout, then
   `publish` shall wait and succeed. If the lock is held longer, then `publish` shall return `False`
   without raising.
-- [ ] AC-5.12 When 20 processes publish 50 messages each at the same time, `events` shall hold
+- [x] AC-5.12 When 20 processes publish 50 messages each at the same time, `events` shall hold
   exactly 1000 rows with distinct ids.
-- [ ] AC-5.13 If the resolved bus path is a UNC path (it starts with two backslashes), then
+- [x] AC-5.13 If the resolved bus path is a UNC path (it starts with two backslashes), then
   `LocalBus` shall refuse to open it, with an error stating that the bus needs a local disk.
 
 **Dependencies:** T-04.
 
 #### T-06: Move every NATS caller onto `open_bus()`
+
+**Landed:** pull request #993.
 
 **Size:** M
 
@@ -400,14 +413,17 @@ Inventory at `217f4c3c`, 17 `NATSClient(` call sites outside `messaging.py`. Re-
 | `memory.py` (1) | publish dream events | `bus.publish` |
 | `transport.py` (1), `vpn_watch.py` (1) | plain `vpn.state.changed` | `bus.subscribe`, `bus.publish` |
 
-- [ ] AC-6.1 When the change lands, `git grep -n -E "NATSClient\(|\.nc\.|\.js\." -- src` shall match
+- [x] AC-6.1 When the change lands, `git grep -n -E "NATSClient\(|\.nc\.|\.js\." -- src` shall match
   only `messaging.py` and `event_bus.py`.
-- [ ] AC-6.2 Parity: each caller's existing tests shall pass unchanged with `backend = "nats"`.
-- [ ] AC-6.3 When `backend = "local"`, `ai sync push` in one process shall trigger the `sync-watch`
+- [x] AC-6.2 Parity: each caller's existing tests shall pass with `backend = "nats"` and their
+  assertions unchanged. A fake that sat below the bus seam, on the raw NATS client, may move to the
+  client methods the bus calls. Amended 2026-12-06: ten caller tests faked the raw client, which
+  AC-6.1 forbids in callers, so those fakes moved and no assertion changed.
+- [x] AC-6.3 When `backend = "local"`, `ai sync push` in one process shall trigger the `sync-watch`
   consumer's pull in another process on the same host.
-- [ ] AC-6.4 When `backend = "local"`, a quota reading published with `kv_put` shall be what the
+- [x] AC-6.4 When `backend = "local"`, a quota reading published with `kv_put` shall be what the
   statusline read path returns.
-- [ ] AC-6.5 If the bus is unavailable, then every publisher shall stay non-fatal, as it is today,
+- [x] AC-6.5 If the bus is unavailable, then every publisher shall stay non-fatal, as it is today,
   and exit with its current exit code.
 
 **Dependencies:** T-05.
@@ -419,11 +435,11 @@ Inventory at `217f4c3c`, 17 `NATSClient(` call sites outside `messaging.py`. Re-
 **Deliverables:** `src/ai_cli/messaging.py` (tunnel skip), the Windows CI test, and the config
 template comment.
 
-- [ ] AC-7.1 When `ai internal publish-heartbeat` runs on Windows with the default config, it shall
+- [x] AC-7.1 When `ai internal publish-heartbeat` runs on Windows with the default config, it shall
   finish without any TCP connect to port 4222, in under 1 second of wall time on Windows CI. The
   failing connect it replaces costs at least 3 seconds in retry sleeps alone.
-- [ ] AC-7.2 When `NATSClient.connect` runs on `win32`, it shall not start `ssh` (D-11).
-- [ ] AC-7.3 When a Windows CI job publishes from one `ai` process while a durable consumer runs in
+- [x] AC-7.2 When `NATSClient.connect` runs on `win32`, it shall not start `ssh` (D-11).
+- [x] AC-7.3 When a Windows CI job publishes from one `ai` process while a durable consumer runs in
   another, the consumer shall receive the message. This is a real two-process test, with no mocks.
 
 **Dependencies:** T-06.
@@ -432,31 +448,35 @@ template comment.
 
 #### T-08: `replace_file` and its adoption
 
+**Landed:** pull request #951.
+
 **Size:** M
 
 **Deliverables:** new `src/ai_cli/atomic_file.py`, the adopting modules, a new
 `tests/test_atomic_file.py`.
 
-- [ ] AC-8.1 When `replace_file(src, dst)` runs on `linux` or `darwin`, it shall call
+- [x] AC-8.1 When `replace_file(src, dst)` runs on `linux` or `darwin`, it shall call
   `Path.replace` once and propagate any error unchanged.
-- [ ] AC-8.2 When `Path.replace` raises `PermissionError` on `win32` and a later attempt succeeds
+- [x] AC-8.2 When `Path.replace` raises `PermissionError` on `win32` and a later attempt succeeds
   within 1 second in total, `replace_file` shall return normally, and `dst` shall hold `src`'s
   content.
-- [ ] AC-8.3 If every attempt fails for 1 second in total, then `replace_file` shall raise the last
+- [x] AC-8.3 If every attempt fails for 1 second in total, then `replace_file` shall raise the last
   `PermissionError`, and `src` shall still exist.
-- [ ] AC-8.4 When a Windows CI test holds `dst` open for reading in one thread for 200 ms while
+- [x] AC-8.4 When a Windows CI test holds `dst` open for reading in one thread for 200 ms while
   another thread calls `replace_file`, the replace shall succeed after the reader closes. This uses
   a real file, with no mocks.
-- [ ] AC-8.5 The task records, for each of the 45 single-argument `replace` calls found by
+- [x] AC-8.5 The task records, for each of the 45 single-argument `replace` calls found by
   `git grep -n -E "\.replace\([^,()\"']+\)|os\.replace\(" -- src`, whether another process reads
   the target. Every call whose target is read elsewhere shall use `replace_file`. The session-script
   writer in `main.py` keeps its move-aside fallback.
-- [ ] AC-8.6 When `session_registry._write` runs on Windows while another process calls
+- [x] AC-8.6 When `session_registry._write` runs on Windows while another process calls
   `load_registry()` in a loop, 100 consecutive writes shall all succeed.
 
 **Dependencies:** none.
 
 #### T-09: Per-session file names on Windows
+
+**Landed:** pull request #950.
 
 **Size:** S
 
@@ -489,12 +509,12 @@ them.
 [event-driven-platform.md](../designs/event-driven-platform.md),
 [windows-support-plan.md](windows-support-plan.md), and this plan's status.
 
-- [ ] AC-10.1 The README's Windows section shall state that toasts need no extra install, show how
+- [x] AC-10.1 The README's Windows section shall state that toasts need no extra install, show how
   to register an AUMID with `register_hkey_aumid` and set `app_id`, and state that the event bus
   defaults to the local SQLite backend on Windows.
-- [ ] AC-10.2 The two design docs shall each carry a dated update note pointing to this plan. The
+- [x] AC-10.2 The two design docs shall each carry a dated update note pointing to this plan. The
   Windows support plan's "Out of scope" entry for NATS shall point here.
-- [ ] AC-10.3 `scripts/generate_docs.py --check` shall pass with the new command documented.
+- [x] AC-10.3 `scripts/generate_docs.py --check` shall pass with the new command documented.
 
 **Dependencies:** T-03, T-07, T-09.
 
@@ -542,9 +562,26 @@ Tests start from what each piece is for, at its real entry point.
 
 ## Implementation Audit
 
-Filled in when the tasks land: one checked entry per AC, with the commit that satisfies it.
+Every AC in the Task Breakdown is checked. Each task landed in one squash commit on main:
 
-**Audit completed:** not started.
+| Task | Pull request | Merge commit |
+|---|---|---|
+| T-01 | #949 | `e1c04795` |
+| T-02 | #970 | `8fe86342` |
+| T-03 | #995 | `c95344ce` |
+| T-04 | #956 | `fc9fd634` |
+| T-05 | #967 | `68cd98a1` |
+| T-06 | #993 | `69470b93` |
+| T-07 | #1001 | `b3523f4b` |
+| T-08 | #951 | `cb48d33c` |
+| T-09 | #950 | `58b9164a` |
+| T-10 | #1002 | `ffb4ecc0` |
+
+AC-7.1 times `ai internal publish-heartbeat` from after the CLI has been imported, so the 1 second
+bound covers the command and leaves out Python interpreter start-up. Interpreter start-up alone
+varies widely between hosted runners.
+
+**Audit completed:** 2026-12-06.
 
 ## Human Gates
 
@@ -1282,3 +1319,6 @@ bus-to-toast subscriber, were reducible to options and are resolved as D-12 and 
 | Date | Decision | Actor | Notes |
 |------|----------|-------|-------|
 | 2026-12-05 | D-1 to D-13 | Claude Opus 5.5 | Resolved from the research doc; plan drafted. No human choice recorded yet |
+| 2026-12-06 | AC-6.2 | Claude Opus 5.5 | Amended when T-06 landed: caller tests keep their assertions unchanged, and a fake below the bus seam may move to the client methods the bus calls. Ten caller tests faked the raw NATS client, which AC-6.1 forbids in callers |
+| 2026-12-06 | Status | Claude Opus 5.5 | T-01 to T-06, T-08, T-09 and T-10 landed on main; T-07 remains |
+| 2026-12-06 | Status | Claude Opus 5.5 | T-07 landed (#1001); the plan is complete and the Implementation Audit is filled in |

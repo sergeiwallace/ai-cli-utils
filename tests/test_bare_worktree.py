@@ -116,7 +116,7 @@ def test_given_matching_title_when_searched_then_returns_that_transcript(tmp_pat
 
 
 def test_given_renamed_session_when_searched_then_latest_title_is_the_session_identity(tmp_path, monkeypatch):
-    """AI-CLI-p3fg: a rename must be honored, not just the session's original title.
+    """A rename must be honored, not just the session's original title.
 
     Claude Code appends a fresh ``custom-title`` record on rename rather than
     rewriting the first one, so the title in effect is whichever record was
@@ -157,7 +157,7 @@ def test_given_missing_project_dir_when_searched_then_returns_none(tmp_path, mon
 
 
 def test_given_bg_bridge_shares_title_when_searched_then_interactive_transcript_wins(tmp_path, monkeypatch):
-    """AI-CLI-p3fg root cause: a /remote-control bridge inherits its parent's
+    """Root cause of the rename regression: a /remote-control bridge inherits its parent's
     customTitle via --fork-session, and can out-mtime the real interactive
     session by staying alive and writing to its own transcript for days. A
     transcript registered with kind "bg" must never be picked as the target
@@ -197,7 +197,7 @@ def test_given_two_eligible_titled_transcripts_when_searched_then_candidates_lis
 def test_given_a_stopped_numbered_background_copy_when_searched_then_it_wins_over_the_stale_original(
     tmp_path, monkeypatch
 ):
-    """AI-CLI-qe0c: Claude Code titled a background copy "ai-cli-1 (2)" because the original
+    """Claude Code titled a background copy "ai-cli-1 (2)" because the original
     still held the bare name. After the copy was stopped, resolving by the bare name picked the
     stale original, and the hours of work in the copy's transcript were left behind."""
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
@@ -264,7 +264,7 @@ def test_given_only_different_named_transcript_when_bare_claude_launches_then_do
     assert "--resume" not in argv
 
 
-# --- AI-CLI-8xvd: lone mismatched-title session prompt --------------------------
+# --- lone mismatched-title session prompt --------------------------
 
 
 class _FakeStdin:
@@ -404,7 +404,7 @@ def test_given_two_mismatched_transcripts_when_bare_claude_launches_then_does_no
 def test_given_two_eligible_transcripts_when_bare_claude_resumes_then_warns_and_picks_newest(
     tmp_path, monkeypatch, capsys
 ):
-    """AI-CLI-p3fg AC1/AC5: flag the ambiguity, but still resolve deterministically
+    """Flag the ambiguity, but still resolve deterministically
     to the most recently active eligible transcript (not most-recent-PID)."""
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
     target = tmp_path / "wt"
@@ -499,7 +499,7 @@ def test_given_live_claude_when_matching_tmux_session_then_bare_launch_reattache
     assert execs == [("tmux", ["tmux", "attach-session", "-d", "-t", "c-kg-tst-1"])]
 
 
-# --- session-registry liveness (AI-CLI-cc-session-live-mvht) --------------------
+# --- session-registry liveness --------------------
 
 
 def test_given_registry_record_for_dead_pid_when_checked_then_not_live(tmp_path, monkeypatch):
@@ -829,7 +829,7 @@ def real_repo(tmp_path, register_repo):
     """A real git repo with one commit and a real ``origin``, cloned from a bare remote.
 
     The clone is what makes ``origin/main`` exist. ``create_worktree`` hard-fails when it
-    cannot set a worktree branch's upstream to ``origin/main`` (AI-CLI-128: a branch with
+    cannot set a worktree branch's upstream to ``origin/main`` (a branch with
     no upstream is one ``git push`` away from publishing a same-named remote branch), so a
     bare ``git init`` fixture no longer represents a repo the launcher will accept.
     """
@@ -1059,7 +1059,7 @@ def test_given_use_tmux_false_config_when_launched_then_still_creates_worktree(r
 
 
 def test_given_session_adopt_module_missing_when_liveness_checked_then_unproven(tmp_path, monkeypatch):
-    """A torn source tree must cost a liveness check, not every `ai` invocation (AI-CLI-205).
+    """A torn source tree must cost a liveness check, not every `ai` invocation.
 
     `ai` is installed editable against the main working tree, and `ai c` pulls that
     same tree, so git's file-at-a-time write order opens a window where `main.py`

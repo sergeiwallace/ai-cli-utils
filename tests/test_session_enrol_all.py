@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -496,7 +497,7 @@ def test_given_uninitialised_host_profile_when_enrolled_then_owner_matches_futur
     path = w.root / "config.toml"
     monkeypatch.setattr(config, "load_config", _LOAD_CONFIG)
     monkeypatch.setattr(config, "config_file_text", lambda: str(path))
-    monkeypatch.setattr(registry.socket, "gethostname", lambda: "host-b")
+    monkeypatch.setattr(socket, "gethostname", lambda: "host-b")
     monkeypatch.setenv("AI_HOST", "host-a")
     result = invoke("-a", "-j")
     assert result.exit_code == 0, result.output

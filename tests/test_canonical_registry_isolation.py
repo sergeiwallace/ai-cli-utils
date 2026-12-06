@@ -1,6 +1,6 @@
 """No test may write the operator's real canonical-worktree registry.
 
-AI-CLI-u2ox. Measured 2026-09-27: the real registry held 938 entries, 935 of them pytest
+Measured 2026-09-27: the real registry held 938 entries, 935 of them pytest
 temp paths, leaving 3 real ones. The registry is the authoritative answer to "is this path a
 canonical session worktree" -- the question a deletion guard asks before removing one -- so
 one that is 99.7% test noise cannot answer it.

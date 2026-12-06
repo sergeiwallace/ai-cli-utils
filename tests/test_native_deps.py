@@ -1,6 +1,6 @@
 """A native binary that resolves and then dies on a missing shared library.
 
-THE BUG (AI-CLI-i2ih / AI-CLI-d89q). A tmux built into a persistent per-user
+THE BUG. A tmux built into a persistent per-user
 prefix linked against a shared library that lived in the *container* image. When
 the machine restarted, the container filesystem was rebuilt and the library went
 with it, leaving the binary in place and unrunnable::
@@ -133,7 +133,7 @@ def _fake_binary(prefix: Path, name: str = "fake-probe") -> Path:
     so nothing about this test can pass on a repair that merely *claims* to have
     worked.
 
-    The interpreter is ``sys.executable``, NOT ``/bin/sh`` (AI-CLI-ta1l). macOS SIP
+    The interpreter is ``sys.executable``, NOT ``/bin/sh``. macOS SIP
     purges every ``DYLD_*`` variable from the environment of a protected binary, and
     ``/bin/sh`` is protected -- so the script could never observe the
     ``DYLD_LIBRARY_PATH`` the repair had just set, reported itself still broken, and

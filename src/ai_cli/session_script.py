@@ -142,6 +142,15 @@ POSIX_AGENT_RUN = """      if [[ -t 0 && -r /dev/tty ]]; then
         "$@" <&0 &
       fi
       active_agent_pid=$!
+    # BEGIN RUN STATE agent-start-clock
+      # The quick-exit and healthy-run checks measure the agent's own run time, so the
+      # clock starts once the agent has forked: the setup before it (direnv, plugin refresh,
+      # the terminal reset, the terminal lookup above) is a program start each, which can
+      # cost most of a second on a loaded host. Reading the clock is a program start too.
+      # Taken here, its start overlaps the agent's run, and its cost before the reading
+      # matches that of the reading after the agent exits, so the two cancel.
+      start_ts=$(date +%s)
+    # END RUN STATE
     # BEGIN RUN STATE agent-identity
       # Record the agent's own pid and start time on the session's registry row, so the
       # session can be proved from the process table (`ai exit-session` from inside it).
@@ -165,7 +174,12 @@ POSIX_AGENT_RUN = """      if [[ -t 0 && -r /dev/tty ]]; then
 # was never acted on and the pane could only be left by detaching. The console hands
 # Ctrl+C to the agent directly, so nothing needs a pid to forward it to, and a foreground
 # command defers the INT trap until the agent returns.
-WINDOWS_AGENT_RUN = """    # BEGIN SHELL RETURN agent-wait
+WINDOWS_AGENT_RUN = """    # BEGIN RUN STATE agent-start-clock
+      # The quick-exit and healthy-run checks measure the agent's own run time. The agent
+      # runs in the foreground here, so the clock starts just before it, after the setup.
+      start_ts=$(date +%s)
+    # END RUN STATE
+    # BEGIN SHELL RETURN agent-wait
       "$@"
       agent_exit_code=$?
     # END SHELL RETURN
@@ -999,6 +1013,15 @@ def get_engine_script(
         # it; a shell with nothing left says 127. The exec shim parks rather than
         # stopping itself, because a stop in the job table made zsh report that stop
         # here, and then a wrong code from this second `wait`, in place of the exit.
+    # BEGIN RUN STATE child-wait-signals
+        # INT and WINCH are ignored for the length of the wait, not merely recorded. A
+        # trapped signal that lands while bash is reaping the child can lose the child's
+        # status outright: bash 5.2 then returned 128+n from the first `wait` and 255
+        # from the second, for a child it had already reaped, so a terminal Ctrl+C's 130
+        # read as a crash and the agent was started again. The counts only matter while a
+        # child is being promoted, and that loop runs with the traps in place.
+        trap '' INT WINCH
+    # END RUN STATE
         _child_wait_status=0
         while :; do
           wait "$_child_pid"
@@ -1010,6 +1033,10 @@ def get_engine_script(
             break
           fi
         done
+    # BEGIN RUN STATE child-wait-signals-restore
+        trap '_supervisor_record_int' INT
+        trap '_supervisor_record_winch' WINCH
+    # END RUN STATE
         return "$_child_wait_status"
       }}
     # BEGIN RUN STATE promotion-step-wait
@@ -1024,19 +1051,22 @@ def get_engine_script(
         # A SIGINT during `wait` always runs the trap, in every shell. The step reads
         # the terminal from fd 9, the copy kept for the exec wrapper, because zsh gives
         # a background command /dev/null on fd 0. A trap ends `wait` early, so this
-        # waits again while the step lives and then collects a status still owed, the
-        # same pattern as _supervisor_wait_for_child.
+        # waits again while the step lives.
+        #
+        # It never waits on a step that is already gone. bash 5.2 can lose the status
+        # of a child that exits just as a trapped signal (a Ctrl+C, a pane resize)
+        # interrupts `wait`, and still count that child as running. A second `wait` on
+        # it then blocks for as long as any other child lives, and the session child
+        # and the heartbeat ticker live until this loop ends: the press was counted and
+        # never read, and the pane hung. So a step that ended inside an interrupted
+        # `wait` keeps that wait's 128+n status, a failed attempt, which the loop
+        # retries; promoting the same group again is harmless.
         "$@" <&9 &
         _promotion_step_pid=$!
         while :; do
           wait "$_promotion_step_pid"
           _promotion_step_status=$?
-          if ! kill -0 "$_promotion_step_pid" 2>/dev/null; then
-            wait "$_promotion_step_pid" 2>/dev/null
-            _promotion_step_reaped_status=$?
-            (( _promotion_step_reaped_status != 127 )) && _promotion_step_status=$_promotion_step_reaped_status
-            break
-          fi
+          kill -0 "$_promotion_step_pid" 2>/dev/null || break
         done
         return "$_promotion_step_status"
       }}
@@ -1552,12 +1582,6 @@ def get_engine_script(
       # background PID used for signal forwarding. Prefer the resolved device:
       # macOS kqueue cannot poll an fd opened through the /dev/tty alias.
       _reset_agent_terminal
-    # BEGIN RUN STATE agent-start-clock
-      # The quick-exit and healthy-run checks measure the agent's own run time. The setup
-      # above (direnv, plugin refresh, the terminal reset's Python start) can take seconds
-      # on a loaded host, so start the clock just before the agent forks.
-      start_ts=$(date +%s)
-    # END RUN STATE
 {_agent_run}{_scope_fallback}      active_agent_pid=""
     # BEGIN LAUNCH LOG agent-exit
       # The agent is gone: this body's own `ai internal` calls after it (the version check,

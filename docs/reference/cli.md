@@ -57,6 +57,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai notifications`](#ai-notifications) | Notification delivery and history |
 | [`ai notifications list`](#ai-notifications-list) | List configured notification channels |
 | [`ai notifications log`](#ai-notifications-log) | Show notification history |
+| [`ai notifications send`](#ai-notifications-send) | Send a notification through the configured channels |
 | [`ai p`](#ai-p) | Launch a Pi session |
 | [`ai probe-transcripts`](#ai-probe-transcripts) | Session names: prove each installed client's transcript probe answers present, absent and unknown |
 | [`ai ps`](#ai-ps) | Process hygiene — show/kill stale ai-cli processes. |
@@ -1034,6 +1035,24 @@ Show notification history
 | `-t` | `--to` | `TEXT` | End of date range (inclusive) |
 | `-S` | `--source` | `TEXT` | Filter by source (e.g. quota-watch) |
 | `-F` | `--failed` |  | Show only notifications with at least one failed channel |
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai notifications send
+
+```text
+ai notifications send [OPTIONS]
+```
+
+Send a notification through the configured channels
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-t` | `--title` | `TEXT` | Notification title  [required] |
+| `-b` | `--body` | `TEXT` | Notification body  [required] |
+| `-u` | `--url` | `TEXT` | Link opened on click (Windows) or appended to the body |
+| `-p` | `--priority` | `[urgent\|high\|default\|low]` | Notification priority  [default: default] |
+| `-c` | `--channel` | `[discord\|os]` | Only attempt this channel (repeatable); the OS fallback still fires when every channel fails |
+| `-S` | `--source` | `TEXT` | Source recorded in the notification log (e.g. nightly-job) |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai p

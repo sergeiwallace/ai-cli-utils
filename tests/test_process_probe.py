@@ -552,7 +552,7 @@ def test_given_the_recorded_pid_is_the_caller_when_ended_then_it_is_not_signalle
     working perfectly, both times reporting the sleeper as ``status='terminated'``
     -- so ``end_process`` honestly answered "it has ended" and the old
     ``is False`` assertion, which read the sleeper's liveness rather than this
-    code's behavior, failed for it (AI-CLI-l6hv).
+    code's behavior, failed for it.
     """
     proc, _ = sleeper()
     probe = PsutilProbe()
@@ -562,7 +562,7 @@ def test_given_the_recorded_pid_is_the_caller_when_ended_then_it_is_not_signalle
 
     # The property is that the CALLER was excluded, not that the tree is empty.
     #
-    # `== []` was the same environment-falsifiable oracle AI-CLI-l6hv removed from the
+    # `== []` was the same environment-falsifiable oracle an earlier fix removed from the
     # assertion below, left behind in the precondition: it also claims no unrelated
     # process on the host reports this pid as its parent. Windows cannot promise that.
     # It never reparents an orphan, so a process whose parent has exited keeps the dead

@@ -1,0 +1,1 @@
+- An agent that exits at once is treated as a quick exit on a host where every program start is slow. The run clock now starts after the agent forks, so the supervisor's terminal lookup and its own clock reads no longer count as the agent's run time. Before, such an exit was read as a normal run and restarted, and the session stopped only at the three-exit limit.

@@ -378,7 +378,7 @@ def test_given_a_registered_slot_when_migrated_then_every_artifact_follows_the_n
     assert json.loads((claude / "cc-sessions.json").read_text(encoding="utf-8")) == {NEW: UUID, "other-1": "x"}
     record = json.loads((state / "iterm2-sessions.json").read_text(encoding="utf-8"))["sessions"][0]
     assert (record["name"], record["relaunch_argv"]) == (f"c-{NEW}", ["ai", "c", NEW])
-    # the boot recipe follows the rename, so `ai sessions relaunch` accepts the record (AI-CLI-uzur)
+    # the boot recipe follows the rename, so `ai sessions relaunch` accepts the record
     recipe = record["boot_recipe"]
     assert (recipe["session_name"], recipe["cwd"], recipe["argv"][2]) == (f"c-{NEW}", str(new_wt), f"c-{NEW}")
     assert session_run_state.valid_boot_recipe(record)
@@ -717,7 +717,7 @@ def test_given_a_transcript_record_with_a_lone_surrogate_when_migrated_then_it_c
     assert not (slot["claude"] / "tasks" / OLD).exists()
 
 
-# --- leftovers named for the old session (AI-CLI-96ja) -------------------------------------
+# --- leftovers named for the old session -------------------------------------
 
 
 def _leftovers(slot) -> dict:
@@ -868,7 +868,7 @@ def test_given_a_slot_migrated_before_these_steps_when_finished_then_every_lefto
 
 
 def test_given_a_boot_recipe_left_naming_the_old_session_when_finished_then_it_relaunches_as_new(slot):
-    """A record renamed before AI-CLI-uzur kept a recipe booting OLD; --finish repoints it at NEW."""
+    """A record renamed before the recipe fix kept a recipe booting OLD; --finish repoints it at NEW."""
     code, out, err = _migrate(slot["repo"], "-y")
     assert code == 0, out + err
     registry = slot["state"] / "iterm2-sessions.json"
@@ -1344,7 +1344,7 @@ def test_given_no_ledger_row_when_re_keyed_beads_only_then_nothing_is_written(st
     assert f"beads issues on {OLD} were NOT re-keyed to {NEW}" in err
 
 
-# -- AI-CLI-2oes: the chief's registration, launch logs and resume evidence -----------------
+# -- the chief's registration, launch logs and resume evidence -----------------
 
 LAUNCH_SUFFIX = "20261012T192719.410821Z-4063408.log"
 EVIDENCE_ID = "6caa27dd582811e0"

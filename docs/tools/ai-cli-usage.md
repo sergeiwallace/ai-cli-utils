@@ -132,6 +132,7 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai notifications`](../reference/cli.md#ai-notifications) | Notification delivery and history |
 | [`ai notifications list`](../reference/cli.md#ai-notifications-list) | List configured notification channels |
 | [`ai notifications log`](../reference/cli.md#ai-notifications-log) | Show notification history |
+| [`ai notifications send`](../reference/cli.md#ai-notifications-send) | Send a notification through the configured channels |
 | [`ai p`](../reference/cli.md#ai-p) | Launch a Pi session |
 | [`ai probe-transcripts`](../reference/cli.md#ai-probe-transcripts) | Session names: prove each installed client's transcript probe answers present, absent and unknown |
 | [`ai ps`](../reference/cli.md#ai-ps) | Process hygiene — show/kill stale ai-cli processes. |

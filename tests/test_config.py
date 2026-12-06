@@ -71,7 +71,7 @@ def test_given_umask_022_when_config_created_then_owner_only(tmp_path, monkeypat
 
 @pytest.mark.skipif(
     sys.platform == "win32",
-    reason="the symlink refusal lives in the same POSIX-only block; AI-CLI-2frp tracks the Windows gap",
+    reason="the symlink refusal lives in the same POSIX-only block; the Windows gap is tracked separately",
 )
 def test_given_config_symlink_when_loading_then_refuses_target(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
@@ -343,11 +343,11 @@ class TestEnvironmentSettings:
 
 class TestDetectMachineProfile:
     def test_when_ai_host_set_then_uses_it_as_host_id(self):
-        with patch.dict(os.environ, {"AI_HOST": "work-laptop"}, clear=False):
+        with patch.dict(os.environ, {"AI_HOST": "my-laptop"}, clear=False):
             result = detect_machine_profile()
-        assert result["host_id"] == "work-laptop"
+        assert result["host_id"] == "my-laptop"
 
-    def test_when_ai_host_unset_and_no_marker_then_falls_back_to_hostname(self, tmp_path, monkeypatch):
+    def test_when_ai_host_unset_and_no_marker_then_host_id_is_unknown_not_the_hostname(self, tmp_path, monkeypatch):
         """The marker has to be absent too, or this asserts about the host running the suite.
 
         Clearing the environment alone left the on-disk marker in play, so the test passed on a
@@ -358,7 +358,7 @@ class TestDetectMachineProfile:
         monkeypatch.setattr("ai_cli.config.load_config", lambda *_args, **_kwargs: no_marker)
         with patch.dict(os.environ, env, clear=True), patch("socket.gethostname", return_value="my-box"):
             result = detect_machine_profile()
-        assert result["host_id"] == "my-box"
+        assert result["host_id"] == "unknown"
 
     @pytest.mark.parametrize(
         ("platform", "expected"),
@@ -406,13 +406,13 @@ class TestEnsureMachineProfileRegistered:
         cfg_file = tmp_path / "config.toml"
         cfg_file.write_text(_MINIMAL_CONFIG)
         with (
-            patch.dict(os.environ, {"AI_HOST": "work-laptop"}, clear=False),
+            patch.dict(os.environ, {"AI_HOST": "my-laptop"}, clear=False),
             patch("sys.platform", "win32"),
         ):
             result = ensure_machine_profile_registered(cfg_file, {})
         assert result is True
         text = cfg_file.read_text()
-        assert 'host_id = "work-laptop"' in text
+        assert 'host_id = "my-laptop"' in text
         assert 'os_type = "windows"' in text
 
     def test_when_both_already_set_then_returns_false_and_no_write(self, tmp_path):
@@ -465,12 +465,12 @@ class TestEnsureMachineProfileRegistered:
         cfg_file = tmp_path / "config.toml"
         cfg_file.write_text(_MINIMAL_CONFIG)
         with (
-            patch.dict(os.environ, {"AI_HOST": "work-laptop"}, clear=False),
+            patch.dict(os.environ, {"AI_HOST": "my-laptop"}, clear=False),
             patch("sys.platform", "win32"),
         ):
             ensure_machine_profile_registered(cfg_file, {})
         captured = capsys.readouterr()
-        assert "work-laptop" in captured.err
+        assert "my-laptop" in captured.err
         assert "windows" in captured.err
 
 

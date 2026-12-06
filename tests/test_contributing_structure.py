@@ -3,7 +3,7 @@
 That section is hand-maintained prose, so it drifts silently: nothing fails when a module
 is deleted and the doc keeps advertising it. Measured 2026-09-28, it still listed
 ``handoff.py`` as a module of this package four weeks after commit 86c41d0 deleted it
-(AI-CLI-2qu) -- so the first thing a new contributor read about the layout named a file
+ -- so the first thing a new contributor read about the layout named a file
 they could not open.
 
 This is the cheap half of "staleness is a bug". It does not check that every real module is
@@ -57,7 +57,7 @@ def test_given_the_project_structure_block_when_read_then_every_named_module_exi
     assert not missing, (
         "CONTRIBUTING.md's Project Structure names src/ai_cli modules that do not exist: "
         f"{missing}. Delete the stale entries — a contributor reading that section is being "
-        "pointed at files they cannot open (AI-CLI-2qu left `handoff.py` there for four weeks "
+        "pointed at files they cannot open (a past change left `handoff.py` there for four weeks "
         "after it was deleted)."
     )
 

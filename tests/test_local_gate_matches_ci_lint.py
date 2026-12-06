@@ -3,7 +3,7 @@
 CI's ``lint`` job is where this repo's static analysis actually runs. The local gate
 every session runs before merging was ``ruff check`` + ``ruff format`` + ``pytest``,
 which is a strict subset of it, so a **type error passed every local gate and landed
-on main** (AI-CLI-ckzk). Measured 2026-09-27 while reviewing a branch whose gate had
+on main**. Measured 2026-09-27 while reviewing a branch whose gate had
 been reported clean: ``uv run pyright src/`` reported
 ``main.py:3156 - error: Argument of type "Path | None" cannot be assigned to
 parameter "path" of type "Path"``, which nothing local would ever have shown.
@@ -149,7 +149,7 @@ def test_given_the_ci_lint_job_when_scanned_then_every_check_is_classified() -> 
     assert not unclassified, (
         "CI's lint job runs a check this repo has not decided about locally. Either add a "
         "pre-commit hook and map it in _LOCALLY_ENFORCED, or record why it is CI-only in "
-        "_CI_ONLY. Leaving it unmapped is how a type error reached main (AI-CLI-ckzk):\n"
+        "_CI_ONLY. Leaving it unmapped is how a type error reached main:\n"
         + "\n".join(f"  {command}" for command in unclassified)
     )
 
@@ -199,8 +199,8 @@ def test_given_the_pyright_hook_when_read_then_it_runs_before_code_leaves_the_ma
     """pyright must actually gate a push, not merely exist.
 
     A hook configured at no useful stage, or pointed at the wrong tree, would satisfy
-    the mapping above while enforcing nothing -- so the specific defect AI-CLI-ckzk
-    describes is pinned directly rather than only through the id.
+    the mapping above while enforcing nothing -- so the specific defect, a type error that
+    reached main, is pinned directly rather than only through the mapping.
     """
     config = yaml.safe_load((_repo_root() / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
     hook = next(h for repo in config["repos"] for h in repo["hooks"] if h["id"] == "pyright")

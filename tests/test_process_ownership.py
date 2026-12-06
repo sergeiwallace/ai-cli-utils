@@ -133,7 +133,7 @@ _LEADER_THAT_EXITS_BEFORE_A_STUBBORN_GRANDCHILD = (
 
 @pytest.mark.skipif(not hasattr(os, "getpgrp"), reason="process groups are POSIX-only")
 def test_given_a_leader_that_exited_before_a_sigterm_ignoring_grandchild_when_reaped_then_the_grandchild_is_gone():
-    """A reap must not end at the leader: the group outlives it (AI-CLI-h8r2).
+    """A reap must not end at the leader: the group outlives it.
 
     The leader exits first, so a loop that stops when the direct child is gone never
     signals the group, and a grandchild that ignores SIGTERM is never escalated to SIGKILL.
@@ -154,7 +154,7 @@ def test_given_a_leader_that_exited_before_a_sigterm_ignoring_grandchild_when_re
 
 @pytest.mark.skipif(not hasattr(os, "getpgrp"), reason="process groups are POSIX-only")
 def test_given_a_grandchild_in_a_group_of_its_own_when_the_tree_is_reaped_then_it_is_gone_too():
-    """A descendant that left its parent's group must not outlive the reap (AI-CLI-ozid).
+    """A descendant that left its parent's group must not outlive the reap.
 
     A generated session supervisor's child makes a process group of its own before it
     parks waiting for the terminal. A timed-out test killed only the supervisor, so
