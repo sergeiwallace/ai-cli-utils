@@ -25,7 +25,7 @@ from typing import Protocol
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
-from .messaging import NATSClient
+from . import messaging
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +37,12 @@ Callback = Callable[[dict], Awaitable[None]]
 
 class EventBus(Protocol):
     """What every caller may do with the bus. ``publish_*`` compose a subject and call ``publish``."""
+
+    name: str
+
+    async def connect(self) -> bool:
+        """Reach the backend now; ``False`` when it is unavailable. Never raises."""
+        ...
 
     async def publish(self, subject: str, payload: dict) -> bool: ...
 
@@ -61,11 +67,27 @@ class EventBus(Protocol):
 class NatsBus(EventBus):
     """The bus on a NATS server, through the existing ``NATSClient`` and its fallbacks."""
 
+    name = "NATS"
+
     def __init__(self, servers: list[str] | None = None) -> None:
-        self.client = NATSClient(servers=servers)
+        self.client = messaging.NATSClient(servers=servers)
+
+    async def connect(self) -> bool:
+        try:
+            if not self.client.nc:
+                await self.client.connect()
+        except Exception:
+            return False
+        return bool(self.client.nc)
 
     async def publish(self, subject: str, payload: dict) -> bool:
         return await self.client.publish(subject, payload)
+
+    async def publish_heartbeat(self, session_id: str, data: dict) -> bool:
+        return await self.client.publish_heartbeat(session_id, data)
+
+    async def publish_event(self, session_id: str, event_type: str, data: dict | None = None) -> bool:
+        return await self.client.publish_event(session_id, event_type, data)
 
     async def subscribe(self, subject: str, callback: Callback) -> None:
         await self.client.subscribe(subject, callback)
@@ -146,6 +168,8 @@ class LocalBus(EventBus):
     refused. Publishing deletes rows beyond ``max_events`` every time, and rows older than
     ``retention_days`` at most once a minute per database in a process.
     """
+
+    name = "the local event bus"
 
     def __init__(
         self,
@@ -247,6 +271,14 @@ class LocalBus(EventBus):
             os.utime(bell, ns=(stamp, stamp))
         except OSError as exc:
             logger.debug("event bus bell %s not touched: %s", bell, exc)
+
+    async def connect(self) -> bool:
+        try:
+            await asyncio.to_thread(self._latest)
+        except (OSError, sqlite3.Error) as exc:
+            logger.warning("event bus %s unavailable: %s", self.path, exc)
+            return False
+        return True
 
     async def publish(self, subject: str, payload: dict) -> bool:
         try:

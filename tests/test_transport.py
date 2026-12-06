@@ -173,11 +173,14 @@ def _mock_nats_client(subscribe_cb_store=None):
     nc.connect = AsyncMock()
     nc.close = AsyncMock()
 
-    async def fake_subscribe(subject, cb=None):
-        if subscribe_cb_store is not None and cb is not None:
-            subscribe_cb_store["cb"] = cb
+    async def fake_subscribe(subject, callback):
+        if not nc.nc:
+            return
+        if subscribe_cb_store is not None:
+            subscribe_cb_store["cb"] = callback
+        await asyncio.Event().wait()
 
-    nc.nc.subscribe = AsyncMock(side_effect=fake_subscribe)
+    nc.subscribe = fake_subscribe
     return nc
 
 
