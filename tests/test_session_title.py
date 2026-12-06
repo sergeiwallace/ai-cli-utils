@@ -556,3 +556,27 @@ def test_given_a_former_id_of_another_machine_when_named_positionally_then_it_st
 
     assert code == 2
     assert f"@{OLD_HOST}" in output
+
+
+def test_given_a_host_with_no_alias_when_a_name_is_chosen_then_the_title_has_no_empty_segment(fleet):
+    reporter, _stream = quiet_reporter()
+
+    _, title = main._resolve_session_identity(
+        "c",
+        REPO,
+        "",
+        {},
+        is_remote=False,
+        use_tmux=True,
+        legacy_prefix=None,
+        naming=main._NamingRequest(custom="cleo"),
+        repo=REPO,
+        repo_alias=REPO,
+        host_alias="",
+        worktree=True,
+        dry_run=False,
+        reporter=reporter,
+    )
+
+    assert title == f"{REPO}-cleo"
+    assert fleet.rows()["cleo"]["title"] == title

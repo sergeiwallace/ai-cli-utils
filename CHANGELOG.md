@@ -23,6 +23,8 @@ Note: the Gemini CLI was deprecated; `ai g` now launches the Antigravity CLI (ag
 
 ### Fixed
 
+- A host with no host alias (the old naming convention) names a session `myproject-cleo`,
+  no longer `myproject--cleo`.
 - A chief-of-staff session relaunched from its recorded launch recipe (a boot or `remote_request`
   relaunch) keeps `AI_SESSION_ROLE` and `FM_HOME`: the replay hands them over only when this
   machine's validated chief home registers that very session as its chief. Any other replayed
