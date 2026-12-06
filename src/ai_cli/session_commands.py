@@ -501,7 +501,7 @@ def set_restart(session, relaunch, reattach, after):
         registry._mutate(change, timeout=2)
     except (ValueError, OSError, registry.RegistryError) as exc:
         raise click.ClickException(str(exc)) from exc
-    click.echo(f"Updated restart settings for {session}")
+    output.emit(output.Tag.SESSIONS, "session", f"Updated restart settings for {session}")
 
 
 @click.command(
@@ -518,17 +518,17 @@ def explain_restart(session, trigger, as_json):
     except (ValueError, OSError, registry.RegistryError) as exc:
         raise click.ClickException(str(exc)) from exc
     if as_json:
-        click.echo(json.dumps(report, default=str))
+        output.raw(Untagged.JSON, json.dumps(report, default=str))
         return
     for decision in report["decisions"]:
-        click.echo(f"Session {decision['session']}")
+        output.emit(output.Tag.SESSIONS, "session", f"Session {decision['session']}")
         for key, value in decision.items():
             if key not in ("session", "stale_keys"):
-                click.echo(f"  {key}: {json.dumps(value, default=str)}")
+                output.emit(output.Tag.SESSIONS, "session", f"  {key}: {json.dumps(value, default=str)}")
         for entry in report["history"][decision["session"]]:
-            click.echo(f"  Logged decision: {json.dumps(entry)}")
+            output.emit(output.Tag.SESSIONS, "session", f"  Logged decision: {json.dumps(entry)}")
     for key, replacement in report["stale_keys"].items():
-        click.echo(f"  {key} -> {replacement}")
+        output.emit(output.Tag.SESSIONS, "session", f"  {key} -> {replacement}")
 
 
 def int_exit_marker(tmux_session: str) -> Path:

@@ -2,7 +2,6 @@
 
 import json
 import os
-import sys
 import uuid
 from collections import deque
 from itertools import pairwise
@@ -10,7 +9,7 @@ from pathlib import Path
 
 import portalocker
 
-from . import config, session_reconcile
+from . import atomic_file, config, output, session_reconcile
 from . import session_registry as registry
 from . import session_run_state as state
 
@@ -178,11 +177,11 @@ def _append_decision(decision: dict) -> None:
                 files = _log_files(path)
                 for source, target in reversed(list(pairwise(files))):
                     if source.exists():
-                        source.replace(target)
+                        atomic_file.replace_file(source, target)
             with os.fdopen(os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600), "ab") as handle:
                 handle.write(data)
     except (OSError, portalocker.exceptions.LockException) as exc:
-        print(f"Unable to write restart decision log: {exc}", file=sys.stderr)
+        output.warning(output.Tag.SESSIONS, "session", f"Unable to write restart decision log: {exc}")
 
 
 def _history(names: set[str]) -> dict[str, list[dict]]:
