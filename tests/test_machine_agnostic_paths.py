@@ -92,14 +92,14 @@ class TestMachineIdentity:
         marker = tmp_path / "machine"
         marker.write_text("build-host-1\n", encoding="utf-8")
         _configure_marker(monkeypatch, marker)
-        monkeypatch.setenv("AI_HOST", "work-laptop")
+        monkeypatch.setenv("AI_HOST", "my-laptop")
 
         profile = config.detect_machine_profile()
 
-        assert profile["host_id"] == "work-laptop"
+        assert profile["host_id"] == "my-laptop"
         assert profile["host_id_source"] == "AI_HOST"
 
-    def test_given_an_empty_marker_file_when_detecting_the_profile_then_the_hostname_answers(
+    def test_given_an_empty_marker_file_when_detecting_the_profile_then_the_machine_is_unknown(
         self, tmp_path, monkeypatch
     ):
         marker = tmp_path / "machine"
@@ -110,44 +110,45 @@ class TestMachineIdentity:
 
         profile = config.detect_machine_profile()
 
-        assert profile["host_id"] == "ip-192-0-2-17"
-        assert profile["host_id_source"] == config.HOST_ID_SOURCE_HOSTNAME
+        assert profile["host_id"] == config.UNKNOWN_HOST_ID
+        assert profile["host_id_source"] == config.HOST_ID_SOURCE_UNIDENTIFIED
 
-    def test_given_no_marker_when_registering_the_profile_then_the_hostname_fallback_is_reported(
+    def test_given_no_marker_when_registering_the_profile_then_nothing_is_recorded_and_the_reason_reported(
         self, tmp_path, monkeypatch, capsys
     ):
-        """The hostname tier is where a lease name becomes this machine's durable identity.
+        """A lease name must never become this machine's durable identity.
 
         ``host_id`` keys the per-machine config profile and the chief-of-staff registration, and
-        is written once and never revisited. Standing in the hostname for a missing marker is a
-        guess, so the registration says which tier answered rather than reporting the guess as a
-        detection.
+        is written once and never revisited. With nothing to identify the machine the
+        registration records nothing, so a later run that can identify it still records it.
         """
         absent_marker = tmp_path / "no-such-marker"
         _configure_marker(monkeypatch, absent_marker)
+        monkeypatch.setattr(config, "_REPORTED_HOST_ID_PROBLEMS", set())
         monkeypatch.delenv("AI_HOST", raising=False)
         monkeypatch.setattr(socket, "gethostname", lambda: "ip-192-0-2-17")
         config_file = tmp_path / "config.toml"
         config_file.write_text("[behavior]\nnotify_on_exit = true\n", encoding="utf-8")
 
-        assert config.ensure_machine_profile_registered(config_file, config.load_config()) is True
+        assert config.ensure_machine_profile_registered(config_file, config.load_config()) is False
 
         err = capsys.readouterr().err
-        assert "ip-192-0-2-17" in err
-        assert config.HOST_ID_SOURCE_HOSTNAME in err
+        assert "ip-192-0-2-17" not in err
         assert str(absent_marker) in err
+        assert config_file.read_text(encoding="utf-8") == "[behavior]\nnotify_on_exit = true\n"
 
     def test_given_no_marker_file_configured_when_detecting_the_profile_then_no_marker_is_read(
         self, tmp_path, monkeypatch, capsys
     ):
         monkeypatch.setattr(config, "load_config", lambda *_args, **_kwargs: {})
+        monkeypatch.setattr(config, "_REPORTED_HOST_ID_PROBLEMS", set())
         monkeypatch.delenv("AI_HOST", raising=False)
         monkeypatch.setattr(socket, "gethostname", lambda: "ip-192-0-2-17")
         config_file = tmp_path / "config.toml"
         config_file.write_text("[behavior]\nnotify_on_exit = true\n", encoding="utf-8")
 
-        assert config.detect_machine_profile()["host_id_source"] == config.HOST_ID_SOURCE_HOSTNAME
-        assert config.ensure_machine_profile_registered(config_file, {}) is True
+        assert config.detect_machine_profile()["host_id_source"] == config.HOST_ID_SOURCE_UNIDENTIFIED
+        assert config.ensure_machine_profile_registered(config_file, {}) is False
         assert "no [machine] marker_file is configured" in capsys.readouterr().err
 
     def test_given_a_marker_when_registering_the_profile_then_no_fallback_is_reported(
