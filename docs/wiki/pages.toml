@@ -136,6 +136,14 @@ pattern = "comment-skip.txt"
 reason = "Comment ratchet configuration listing installer-managed hooks"
 
 [[exclude]]
+pattern = "LICENSE-Apache-2.0"
+reason = "Licence text of the Apache-2.0 code adapted from upstream; the project licence is published as the License page"
+
+[[exclude]]
+pattern = "NOTICE.upstream"
+reason = "Upstream attribution notice that ships with the package metadata"
+
+[[exclude]]
 pattern = "py.typed"
 reason = "Typing marker file with no content"
 
