@@ -2769,15 +2769,22 @@ def _no_real_nats_connections(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _nats_is_the_default_bus(monkeypatch):
-    """Resolve an unset ``[messaging] backend`` to NATS on every OS, Windows included.
+def _nats_is_the_default_bus(request, monkeypatch):
+    """Resolve ``[messaging] backend = "auto"`` to NATS on every OS, Windows included.
 
     The callers' tests fake the NATS client, and their parity is defined with the NATS
-    backend. A test of the local backend, or of ``auto``, sets ``backend`` itself.
+    backend. The shipped config template sets ``auto`` itself, so the pin acts where
+    ``auto`` is resolved. A test of ``auto`` opts out with the ``auto_bus_backend`` marker;
+    a test of the local backend sets ``backend = "local"``.
     """
-    from ai_cli import config
+    if request.node.get_closest_marker("auto_bus_backend"):
+        return
+    from ai_cli import event_bus
 
-    monkeypatch.setitem(config.MESSAGING_DEFAULTS, "backend", "nats")
+    resolve = event_bus._resolve_backend
+    monkeypatch.setattr(
+        event_bus, "_resolve_backend", lambda backend: "nats" if backend == "auto" else resolve(backend)
+    )
 
 
 @pytest.fixture(autouse=True)
