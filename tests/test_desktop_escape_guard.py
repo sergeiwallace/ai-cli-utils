@@ -37,7 +37,7 @@ class TestTheGuardFires:
         message = str(raised.value)
         assert "Patch subprocess.run" in message
         assert "not only the paths it writes" in message
-        assert "AI-CLI-jk7v" in message
+        assert "banner on the screen on every run for weeks" in message
         assert expect_desktop_escape == ["osascript"]
 
 
