@@ -415,21 +415,33 @@ def test_given_quick_agent_exit_when_session_ends_then_no_interactive_shell_star
     original = Session._fakes
 
     def fakes(bin_dir, *args):
-        """Stand-ins whose supervisor helpers outlast the quick-exit window, as on a loaded host.
+        """Stand-ins on a clock that only the supervisor's own helpers move, as on a loaded host.
 
-        The terminal reset and the terminal lookup are the supervisor's own program starts before
+        The terminal reset and the terminal lookup are program starts the supervisor makes before
         the agent forks, not the agent's run, so neither may make a quick exit look like a
-        healthy run. On a loaded host each such start can cost most of a second. The agent is a
-        shell program, not an interpreter, so its own run stays well inside the window there.
+        healthy run. Each moves the clock past the quick-exit window; each clock read moves it
+        one second. The agent's own run moves it not at all, so how long a real program start
+        takes on the host cannot decide the result.
         """
         original(bin_dir, *args)
-        real_tty = shutil.which("tty")
-        assert real_tty
-        started = shlex.quote(str(bin_dir.parent / "agent-started"))
+        agent = bin_dir / "claude"
+        source = agent.read_text(encoding="utf-8")
+        assert "sys.exit(1)" in source
+        agent.write_text(source.replace("sys.exit(1)", f"sys.exit({exit_code})"), encoding="utf-8")
+        real_tty, real_date = shutil.which("tty"), shutil.which("date")
+        assert real_tty and real_date
+        clock = shlex.quote(str(bin_dir.parent / "clock"))
+        (bin_dir.parent / "clock").write_text("1000000000\n", encoding="utf-8")
+        advance = f"read now < {clock}; echo $((now + {{}})) > {clock}\n"
         stand_ins = {
-            "claude": f"#!/bin/sh\necho $$ >> {started}\nexit {exit_code}\n",
-            "stty": "#!/bin/sh\nsleep 4\n",
-            "tty": f'#!/bin/sh\nsleep 3\nexec {shlex.quote(real_tty)} "$@"\n',
+            "stty": "#!/bin/sh\n" + advance.format(10),
+            "tty": "#!/bin/sh\n" + advance.format(10) + f'exec {shlex.quote(real_tty)} "$@"\n',
+            "date": (
+                '#!/bin/sh\nif [ "$1" = +%s ]; then\n'
+                + advance.format(1)
+                + 'echo "$now"; exit 0\nfi\n'
+                + f'exec {shlex.quote(real_date)} "$@"\n'
+            ),
         }
         for name, body in stand_ins.items():
             (bin_dir / name).write_text(body, encoding="utf-8")

@@ -101,7 +101,9 @@ Rejected hypotheses:
 
 | Attempt | Result |
 |---|---|
-| Move the clock read after the fork, test agent left as the Python stand-in | The supervisor fix held (measured run time then equalled the agent's own, 3.07 s against 3.0 s logged), but the stand-in itself passed 3 s on this host, so the regression test stayed red for status 1. The regression test now uses a shell agent. |
+| Move the clock read after the fork, test agent left as the Python stand-in | The supervisor fix held (measured run time then equalled the agent's own, 3.07 s against 3.0 s logged), but the stand-in itself passed 3 s on this host, so the regression test stayed red for status 1. |
+| Regression test with a 3 s `tty` stand-in and a `/bin/sh` agent | Red on the unfixed code and green with the fix at load about 11. In the pre-push gate at load about 20, a `/bin/sh` start alone took up to 4.9 s, so the agent's own run passed 3 s and the test failed with `assert 2 == 1`, or ran past the 300 s test timeout. |
+| Regression test on a virtual clock | The stand-ins share a clock file. The terminal reset and the terminal lookup each move it 10 s, each `date +%s` read moves it 1 s, and nothing else moves it, so the result no longer depends on how long any real program start takes. |
 
 ## Fix
 
@@ -132,9 +134,10 @@ not a shell running `cat`.
 
 All on the affected host, one pytest process at a time:
 
-- `test_given_quick_agent_exit_when_session_ends_then_no_interactive_shell_starts`, with a
-  3 s `tty` stand-in and a shell agent: on the unfixed code both cases failed with
-  `assert 3 == 1`; with the fix both pass, together with the clock-position test (4 passed).
+- `test_given_quick_agent_exit_when_session_ends_then_no_interactive_shell_starts`, on the
+  virtual clock: on the unfixed code both cases failed with `assert 3 == 1` (run with
+  `--timeout=1200`, since three restarts outlast the 300 s default there); with the fix both
+  pass.
 - The sinks test: 3 of 3 cases pass. Before its changes, all three timed out at 30 s; with
   only the wait fixed, all three failed for the missing output line.
 
