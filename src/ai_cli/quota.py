@@ -809,6 +809,7 @@ def quota_statusline_part(*, provider: str = "claude") -> int:
                             extra_pct=kv.get("extra_pct"),
                             reset_at=kv.get("reset_at"),
                         )
+                        week_start_str = _get_current_week_start(now)
                         conn2 = sqlite3.connect(str(db_path))
                         conn2.row_factory = sqlite3.Row
                         _init_db(conn2)

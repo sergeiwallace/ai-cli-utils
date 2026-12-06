@@ -669,6 +669,23 @@ class TestQuotaStatuslinePart:
         finally:
             qdb.set_db_path(None)  # type: ignore[arg-type]
 
+    def test_given_only_a_shared_reading_with_a_new_reset_when_rendered_then_the_first_render_shows_it(
+        self, tmp_path, capsys
+    ):
+        """Adopting the shared reading moves the week anchor; the render must query the moved week."""
+        import ai_cli.quota_db as qdb
+
+        reset_at = (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        shared = {"usage_percent": 42.0, "reset_at": reset_at, "ts": datetime.now(UTC).timestamp()}
+        qdb.set_db_path(tmp_path / "quota.db")
+        try:
+            with patch("ai_cli.quota._try_read_kv_snapshot", return_value=shared):
+                result = quota_statusline_part()
+            assert result == 0
+            assert "42%" in capsys.readouterr().out
+        finally:
+            qdb.set_db_path(None)  # type: ignore[arg-type]
+
     def test_when_under_pace_then_shows_green_signed_delta_and_steady_arrow(self, tmp_path, capsys, frozen_week):
         """delta < -5 uses the green truecolor anchor and preserves its negative sign."""
         import ai_cli.quota_db as qdb
