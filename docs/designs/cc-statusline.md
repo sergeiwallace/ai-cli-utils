@@ -198,7 +198,7 @@ Lock file `$TMPDIR/.ai-sl-quota-lock-$UID` prevents concurrent background refres
 
 `ai quota record` has ~680ms startup overhead. Telemetry calls are rate-limited to once per 60s via `$TMPDIR/.ai-sl-telem-$UID`. Tokens = `total_input_tokens + total_output_tokens` from the JSON context window fields.
 
-Skipped when `AI_HOST=acn-windows` (Windows host, no tmux/Python env available).
+Skipped when `AI_HOST` is unset, or when the fleet registry (`ai-fleet/machines.json` under `$XDG_CONFIG_HOME`, else `~/.config`) gives the machine, or the machine a former id folds to, `"quota_record": false`. The registry is read only when the 60s window opens, with one `jq` call. Without a registry, or without the attribute, the machine records.
 
 ## Telemetry
 
