@@ -109,7 +109,7 @@ class TestGetMachineId:
         assert result == "some-machine"
         assert isinstance(result, str)
 
-    def test_get_machine_id_when_nothing_identifies_the_machine_then_falls_back_to_hostname(
+    def test_get_machine_id_when_nothing_identifies_the_machine_then_it_is_unknown_not_the_hostname(
         self, tmp_path, monkeypatch
     ):
         import socket
@@ -117,12 +117,11 @@ class TestGetMachineId:
         from ai_cli.telemetry import _get_machine_id
 
         monkeypatch.delenv("AI_HOST", raising=False)
+        monkeypatch.setattr(socket, "gethostname", lambda: "ip-192-0-2-17")
         no_marker = {"machine": {"marker_file": str(tmp_path / "no-such-marker")}}
         monkeypatch.setattr("ai_cli.config.load_config", lambda *_args, **_kwargs: no_marker)
 
-        result = _get_machine_id()
-        assert result == socket.gethostname()
-        assert len(result) > 0
+        assert _get_machine_id() == "unknown"
 
 
 class TestRecordEventExceptions:

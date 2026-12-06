@@ -15,7 +15,6 @@ import logging
 import os
 import re
 import shlex
-import socket
 import subprocess
 import sys
 import tempfile
@@ -84,7 +83,7 @@ def _now() -> str:
 
 
 def _empty_registry() -> dict:
-    return {"schema": SCHEMA_VERSION, "machine": socket.gethostname(), "sessions": []}
+    return {"schema": SCHEMA_VERSION, "machine": _config.detect_machine_profile()["host_id"], "sessions": []}
 
 
 def load_registry() -> dict:
@@ -157,7 +156,7 @@ def _locked(timeout: float | None = None) -> Iterator[Path]:
 
 def _write(path: Path, doc: dict) -> None:
     """Replace the registry atomically; mkstemp creates the temp file owner-only (0600)."""
-    doc["machine"] = socket.gethostname()
+    doc["machine"] = _config.detect_machine_profile()["host_id"]
     fd, temp_name = tempfile.mkstemp(prefix=".iterm2-sessions-", suffix=".tmp", dir=path.parent)
     temp_path = Path(temp_name)
     try:
