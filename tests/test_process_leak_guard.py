@@ -1628,6 +1628,21 @@ def test_given_tmux_teardown_failure_when_psmux_teardown_runs_then_still_reaps_s
             )
 
 
+def test_given_a_reaped_pid_reused_by_another_process_when_checked_by_identity_then_it_reads_as_gone() -> None:
+    """A reaped child's pid taken by a later process is gone; the pinned process itself, still running, is not.
+
+    Windows hands a freed pid to the next process quickly, and nothing holds a handle on a
+    grandchild a test only knows by number, so a bare-pid liveness check can see the new owner.
+    """
+    newcomer = spawn_owned([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        newcomer_ct = float(psutil.Process(newcomer.pid).create_time())
+        assert _pid_is_gone(newcomer.pid, timeout=0.5, create_time=newcomer_ct - 1.0)
+        assert not _pid_is_gone(newcomer.pid, timeout=0.5, create_time=newcomer_ct)
+    finally:
+        reap(newcomer)
+
+
 def test_given_reused_unowned_server_pid_when_psmux_teardown_runs_then_does_not_signal_unrelated_process(
     tmp_path: Path,
 ) -> None:
