@@ -1,8 +1,7 @@
-"""Every NATS caller goes through ``open_bus()``: the boundary, the local backend end to end, and failure."""
+"""Every NATS caller goes through ``open_bus()``: the local backend end to end, and an unavailable bus."""
 
 import os
 import queue
-import re
 import sqlite3
 import stat
 import subprocess
@@ -17,8 +16,6 @@ import pytest
 
 from ai_cli.config import config_file_text, get_xdg_state_home
 
-SOURCE = Path(__file__).resolve().parent.parent / "src" / "ai_cli"
-RAW_CLIENT_USE = re.compile(r"NATSClient\(|\.nc\.|\.js\.")
 CHILD_TIMEOUT = 120
 CLI = "from ai_cli.main import cli; cli()"
 
@@ -110,19 +107,6 @@ def _child_env(tmp_path: Path) -> dict:
         ssh.chmod(ssh.stat().st_mode | stat.S_IXUSR)
         env["PATH"] = f"{stub}{os.pathsep}{env['PATH']}"
     return env
-
-
-class TestBoundary:
-    def test_given_the_package_source_when_scanned_then_only_the_messaging_and_bus_modules_touch_the_raw_client(self):
-        offenders = sorted(
-            f"{path.relative_to(SOURCE)}:{number}"
-            for path in SOURCE.rglob("*.py")
-            if path.name not in {"messaging.py", "event_bus.py"}
-            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1)
-            if RAW_CLIENT_USE.search(line)
-        )
-
-        assert offenders == []
 
 
 class TestLocalBackendEndToEnd:

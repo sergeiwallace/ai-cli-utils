@@ -345,6 +345,7 @@ reason = "scans the test modules themselves"
 [[scanners]]
 name = "package-sources"
 tests = [
+    "tests/test_event_bus_boundary.py",
     "tests/test_no_syntax_warnings.py",
     "tests/test_output_enforcement.py",
     "tests/test_tmux_binary.py",
