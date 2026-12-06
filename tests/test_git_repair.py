@@ -27,6 +27,27 @@ from ai_cli.git_repair import (
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
+
+@pytest.fixture(autouse=True)
+def _no_inherited_askpass(monkeypatch):
+    """An askpass helper the caller's editor exported (VS Code's, say) would answer git's prompt.
+
+    These tests assert git's own no-prompt behaviour, so they run without one.
+    """
+    for name in ("GIT_ASKPASS", "SSH_ASKPASS"):
+        monkeypatch.delenv(name, raising=False)
+    for name in [n for n in os.environ if n.startswith("VSCODE_GIT_")]:
+        monkeypatch.delenv(name, raising=False)
+
+
+def _symlink_or_skip(link, target: str) -> None:
+    """Create ``link`` -> ``target``, or skip where the account may not make symlinks (Windows)."""
+    try:
+        link.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"this account cannot create symlinks: {exc}")
+
+
 # --- _git_env ---
 
 
@@ -841,7 +862,7 @@ def test_detect_missing_tracked_symlinks_when_symlink_missing_from_disk_then_rep
     (repo / "docs").mkdir()
     (repo / "docs" / "real.md").write_text("real content\n")
     link = repo / "docs" / "link.md"
-    link.symlink_to("real.md")
+    _symlink_or_skip(link, "real.md")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "init with a tracked symlink")
 
@@ -965,7 +986,7 @@ def test_detect_phantom_deleted_files_when_missing_entry_is_symlink_then_ignored
     cause and a different fix, so reporting it here would double-warn."""
     repo = _init_repo(tmp_path)
     link = repo / "docs" / "link.md"
-    link.symlink_to("plan.md")
+    _symlink_or_skip(link, "plan.md")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "add tracked symlink")
 
