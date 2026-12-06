@@ -31,7 +31,7 @@ import sys
 import tempfile
 import time
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -430,16 +430,31 @@ def _index_entries(home: Path) -> list[dict]:
     return _parse_index(text)
 
 
-def _parse_index(text: str) -> list[dict]:
+def _parse_index(text: str, *, strict: bool = False) -> list[dict]:
     entries = []
     for line in text.splitlines():
+        if not line.strip():
+            continue
         try:
             entry = json.loads(line)
         except ValueError:
+            if strict:
+                raise
             continue
         if isinstance(entry, dict) and isinstance(entry.get("id"), str) and isinstance(entry.get("thread_name"), str):
             entries.append(entry)
+        elif strict:
+            raise ValueError("invalid Codex session index entry")
     return entries
+
+
+def _current_thread_names(entries: list[dict]) -> Iterator[tuple[str, str]]:
+    seen: set[str] = set()
+    for entry in reversed(entries):
+        thread_id, thread_name = entry["id"], entry["thread_name"].strip()
+        if thread_name and thread_id not in seen:
+            seen.add(thread_id)
+            yield thread_id, thread_name
 
 
 def _has_rollout(home: Path, thread_id: str) -> bool:
@@ -462,12 +477,7 @@ def find_thread(name: str, home: Path | None = None, *, resumable: bool = True) 
     if not name:
         return None
     home = home or codex_home()
-    seen: set[str] = set()
-    for entry in reversed(_index_entries(home)):
-        thread_id, thread_name = entry["id"], entry["thread_name"].strip()
-        if not thread_name or thread_id in seen:
-            continue
-        seen.add(thread_id)
+    for thread_id, thread_name in _current_thread_names(_index_entries(home)):
         if thread_name == name and (not resumable or _has_rollout(home, thread_id)):
             return thread_id
     return None

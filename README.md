@@ -2137,6 +2137,14 @@ shell      = "ShellUtility"
 
 The color palette (16 entries, configurable) is defined in `[iterm2.palette]`. Each session gets a collision-free slot via lease files. When a tab color is set, the session icon is automatically tinted with a contrasting color (180° HSL hue rotation). When no color is set, the Claude brand orange (`#da7756`) is used as fallback.
 
+## Python API
+
+`from ai_cli import live_codex_sessions` provides a read-only census of live interactive
+Codex sessions with a launcher pane binding and a matching local registry record. Each
+row has a `thread_id` and a `registry_record_id`, both strings. Dead or ambiguous sessions
+are omitted. An empty list means the census found no matches. `None` means a required
+source was unavailable.
+
 ## Requirements
 
 - Python 3.11 or newer. `requires-python` is `>=3.11`, with no upper bound, so a new Python release
