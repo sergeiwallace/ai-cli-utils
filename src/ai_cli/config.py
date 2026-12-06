@@ -1339,7 +1339,7 @@ stale_after_seconds = 600
 # vscode_authority = "server"
 ## VPN poll interval in seconds for the watch-vpn daemon (default: 3)
 # vpn_poll_interval = 3
-## SSH keepalive for the interactive session (AI-CLI-w679). An established session sends
+## SSH keepalive for the interactive session. An established session sends
 ## nothing while you read rather than type, and an idle flow is what gets reaped -- by a
 ## managed SSH channel's idle timeout (20 minutes by default), or by a NAT or corporate
 ## firewall on a shorter one, which shows up as `Shared connection to <host> closed.` The
@@ -1348,7 +1348,7 @@ stale_after_seconds = 600
 # server_alive_interval = 30
 ## How many unanswered probes before ssh gives up (default: 3, so 3 x interval).
 # server_alive_count_max = 3
-## Reattach after a dropped link (AI-CLI-w679). The remote session runs under tmux, so a
+## Reattach after a dropped link. The remote session runs under tmux, so a
 ## dropped connection leaves it detached and intact -- reattaching loses nothing. Bounded so
 ## a host that is genuinely gone produces a few attempts rather than an infinite loop.
 ## Applies to the `transport = "ssh"` path; mosh already survives a drop by design.
@@ -1907,7 +1907,7 @@ def _projects_table_entries(path: Path) -> dict[str, dict[str, str]]:
         # ``name`` keeps the directory's own casing, which ``key`` has lowercased for
         # case-insensitive matching. ``get_project_aliases`` needs the original: its values
         # feed ``_find_project_dir``, and a lowercased name resolves to nothing on a
-        # case-sensitive filesystem such as the Linux remote hosts (AI-CLI-dosx).
+        # case-sensitive filesystem such as the Linux remote hosts.
         entries[key] = {"prefix": prefix, "type": str(project.get("type", "tool")), "name": name.strip()}
     return entries
 
@@ -2063,7 +2063,7 @@ def resolve_project_prefix(path: Path | None = None) -> str:
     interactive prompt that persists what it is told. An unresolvable prefix is
     still a loud failure naming the remedy -- no tier derives a prefix from the
     directory name, because a truncated guess mints task ids against the wrong
-    project (AI-CLI-88, AI-CLI-160).
+    project.
     """
     root = _project_root(path or Path.cwd())
     name = root.name
@@ -2106,7 +2106,7 @@ def resolve_project_prefix_by_name(project_name: str) -> str:
     ``register_project`` rejects for exactly the same reason. With a terminal
     attached it was worse than useless: the prompt tier accepted a prefix for the
     absent directory and persisted it, minting the stale registry entry
-    ``_require_existing_repository`` exists to reject (AI-CLI-ok04).
+    ``_require_existing_repository`` exists to reject.
     """
     for tier in (_fleet_registry_prefix, _local_registry_prefix):
         prefix = tier(project_name)

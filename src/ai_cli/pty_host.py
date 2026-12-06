@@ -5,7 +5,7 @@ Depends on: config.py, output.py, transport.py.
 POSIX-only, and imported only on the pty path. ``compact_transport.resolve()`` never
 picks the pty on a platform without ``os.openpty`` (Windows), so a bare launch there
 keeps replacing itself with the agent through ``execvp``. A Windows pseudo-console
-would need a dependency this package does not carry (``AI-CLI-ysht``).
+would need a dependency this package does not carry.
 
 A bare launch used to ``execvp`` the agent, which then owned the operator's terminal
 and could never be typed into by anyone else: ``TIOCSTI`` is privileged, and a running

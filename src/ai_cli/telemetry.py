@@ -1,7 +1,7 @@
 """Telemetry — event recording and SQLite persistence.
 
 Events flow: caller -> record_event() -> NATS JetStream -> background writer -> SQLite.
-Log records (AI-CLI-2gq3) skip the bus: :func:`store_log_records` writes the batch
+Log records skip the bus: :func:`store_log_records` writes the batch
 :mod:`ai_cli.output` buffered straight to the local store, before a handoff or exit.
 Opt-out via [telemetry] enabled = false in config.toml (default: enabled).
 """
@@ -21,7 +21,7 @@ _DB_PATH: Path | None = None
 # A log-record batch never waits for a store another writer holds: it is dropped at once,
 # so telemetry can never hold up a launch's handoff (the T-7 budget is 100 ms). Any busy
 # timeout above zero is spent in SQLite's busy handler as a run of short sleeps, which a
-# loaded macOS runner overshoots: a 30 ms timeout measured about 100 ms there (AI-CLI-n0d7).
+# loaded macOS runner overshoots: a 30 ms timeout measured about 100 ms there.
 # The launch log keeps every record, so only the telemetry copy of that batch is lost.
 _LOG_BATCH_TIMEOUT_S = 0.0
 

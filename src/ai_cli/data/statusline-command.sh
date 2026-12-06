@@ -618,8 +618,8 @@ if (( ! _cxwk_fresh )) && [ -x "$HOME/.claude/bin/codex-weekly-pct" ]; then
   _cxwk_json=$("$HOME/.claude/bin/codex-weekly-pct" --json 2>/dev/null)
   echo "$_cxwk_json" | jq -e '.used_percent' >/dev/null 2>&1 || _cxwk_json=""
   printf '%d\n%s' "$(date +%s)" "${_cxwk_json:-NONE}" > "$_cxwkcache" 2>/dev/null
-  # Snapshot history for the acceleration arrow (mirrors Fable's 3-snapshot mechanism,
-  # AI-CLI-96) — append ONLY on a genuine fresh fetch (every ~300s), never every render,
+  # Snapshot history for the acceleration arrow (mirrors Fable's 3-snapshot mechanism)
+  # — append ONLY on a genuine fresh fetch (every ~300s), never every render,
   # so the 3 points span real time instead of clustering in one render burst. Keep last 3.
   if [ -n "$_cxwk_json" ]; then
     _cxwk_snap_pct=$(echo "$_cxwk_json" | jq -r '.used_percent // empty' 2>/dev/null)
