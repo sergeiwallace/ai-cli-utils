@@ -258,6 +258,7 @@ def _new_record(
 
 
 DURABLE_FIELDS = (
+    "restart",
     "relaunch",
     "relaunch_set_by",
     "relaunch_changed_at",
