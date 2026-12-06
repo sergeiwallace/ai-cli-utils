@@ -124,7 +124,7 @@ class TestUnidentifiedMachine:
 
 class TestFormerIdFold:
     def test_given_a_recorded_former_id_when_detecting_then_the_current_name_answers_with_a_warning(self, home, capsys):
-        _write_config(home, 'host_id = "old-box"\nos_type = "linux"\n')
+        _write_config(home, 'host_id = "old-box"\n')
         artifact = _write_artifact(home, ["new-box"], {"old-box": "new-box"})
 
         profile = config.detect_machine_profile()
@@ -136,7 +136,7 @@ class TestFormerIdFold:
         assert str(artifact) in err
 
     def test_given_a_recorded_former_id_when_config_loads_then_every_reader_sees_the_current_name(self, home):
-        _write_config(home, 'host_id = "old-box"\nos_type = "linux"\n')
+        _write_config(home, 'host_id = "old-box"\n')
         _write_artifact(home, ["new-box"], {"old-box": "new-box"})
 
         assert config.load_config()["machine"]["host_id"] == "new-box"
