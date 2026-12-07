@@ -32,6 +32,7 @@ from . import (
 from . import session_registry as registry
 from . import session_run_state as state
 from .cli_help import HelpGroup
+from .live_sessions import live_codex_sessions
 from .output import Untagged
 from .process_probe import StartTimeMatch, normalize_proc_start, probe_for
 from .session_enrol import enrol, heal_live_sessions
@@ -253,6 +254,25 @@ def sequence():
 def publish(now, tick):
     result = session_state_publish.publish(now=now, tick=tick)
     output.emit(output.Tag.SESSIONS, "sync", result.reason)
+
+
+@sessions.command(
+    "census",
+    help="Print the live interactive Codex sessions this launcher manages as a JSON array of "
+    "{thread_id, registry_record_id} rows. An empty array is a successful census with no live session and "
+    "null means a required source could not be read. All three exit 0, so a caller reads the result from "
+    "stdout. Read-only",
+)
+@click.option(
+    "-j",
+    "--json",
+    "as_json",
+    is_flag=True,
+    expose_value=False,
+    help="Accepted for symmetry with `ai sessions list`; the output is always JSON",
+)
+def census():
+    click.echo(json.dumps(live_codex_sessions()))
 
 
 def _local_host(doc: dict, cfg: dict | None = None) -> str:
