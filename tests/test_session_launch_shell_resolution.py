@@ -37,6 +37,7 @@ from unittest.mock import patch
 import pytest
 from conftest import TMUX_REQUIRED_REMEDY, tmux_runnable
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
+from launch_naming import stub_identity
 from legacy_run_state import legacy_run_state_helpers  # noqa: F401  (autouse fixture)
 from process_ownership import watch_tmux_directory
 from process_wait import process_wait_seconds
@@ -180,6 +181,7 @@ def _drive_launch_against_real_tmux(sock: str, tmp_path: Path, name: str, script
         patch("ai_cli.iterm2._configure_tmux_for_iterm2"),
         patch("ai_cli.session_script.get_engine_script", return_value=script_body),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
+        stub_identity("c", f"myproject-tst-{name}"),
     ):
         with pytest.raises(SystemExit):
             _do_session_launch(**_launch_kwargs(name))
@@ -953,6 +955,7 @@ def _capture_once_argv(tmp_path: Path, engine: str = "c") -> list:
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
         patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
+        stub_identity(engine, "myproject-tst-1"),
     ):
         with pytest.raises(SystemExit):
             _do_session_launch(**kwargs)
