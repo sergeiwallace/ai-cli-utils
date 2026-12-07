@@ -163,6 +163,17 @@ tests = [
 reason = "each run records its own pid as its state root's owner, and a starting run stops the circusd daemons left under a root whose owner has exited, then removes that root; it changes no test body, and the killed-run tests drive both halves with real processes beside the leak-guard tests that share the run id and the circusd finder (D-17)"
 
 [[conftest_guards]]
+name = "session-leak-guards"
+units = ["_fail_on_leaked_circusd", "pytest_sessionfinish"]
+tests = [
+    "tests/test_leak_guard_process_snapshot.py",
+    "tests/test_circusd_leak_guard.py",
+    "tests/test_process_leak_guard.py",
+    "tests/test_killed_run_state_roots.py",
+]
+reason = "the root conftest scans the process table once at session end for circusd daemons and pytest-tree processes a run left behind, and fails the run on a leak; it changes no test body, and these tests drive both finders, the snapshot that skips a process exiting mid-read, and the killed-run sweep that shares them (D-17)"
+
+[[conftest_guards]]
 name = "tmp-path-never-reused"
 units = ["_tmp_path_never_reused", "_make_numbered_dir_never_reused"]
 tests = [

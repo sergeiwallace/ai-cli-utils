@@ -1302,6 +1302,16 @@ def _descendant_is_owned(proc: psutil.Process, expected_run_id: str, stop_pids: 
     return env.get(_PYTEST_RUN_MARKER_ENV) == expected_run_id
 
 
+def _process_snapshot(attrs: list[str]):
+    """Yield processes with ``info`` filled, skipping one whose read fails because it exited mid-read."""
+    for proc in psutil.process_iter():
+        try:
+            proc.info = proc.as_dict(attrs=attrs)
+        except (psutil.Error, OSError, SystemError):
+            continue
+        yield proc
+
+
 def find_surviving_pytest_processes(
     roots: tuple[str, ...],
     *,
@@ -1338,7 +1348,7 @@ def find_surviving_pytest_processes(
     own_ancestors = _ancestor_pids(own_pid)
     excluded = set(exclude_pids or ()) | own_ancestors
     matches: list[LeakedProcess] = []
-    iterator = processes if processes is not None else psutil.process_iter(["pid", "cmdline", "status", "create_time"])
+    iterator = processes if processes is not None else _process_snapshot(["pid", "cmdline", "status", "create_time"])
     for proc in iterator:
         try:
             if isinstance(proc, dict):
@@ -1646,7 +1656,7 @@ def find_surviving_pytest_circusd(
     own_ancestors = _ancestor_pids(own_pid)
     expected_run_id = _SESSION_RUN_ID if run_id is None else run_id
     matches: list[tuple[int, list[str]]] = []
-    iterator = processes if processes is not None else psutil.process_iter(["pid", "cmdline", "create_time"])
+    iterator = processes if processes is not None else _process_snapshot(["pid", "cmdline", "create_time"])
     for proc in iterator:
         try:
             if isinstance(proc, dict):
