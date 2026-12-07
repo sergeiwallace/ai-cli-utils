@@ -589,3 +589,15 @@ def test_given_a_title_held_under_a_former_host_id_when_resumed_by_name_then_tha
     register_repo(tmp_path / "repo", REPO)
 
     assert named(launch, "cleo", resume=True, bare=False) == title
+
+
+@pytest.mark.parametrize("option", ["-I", "--no-session-names"])
+def test_given_the_retired_index_names_option_when_a_session_is_launched_then_it_is_refused_before_naming(option):
+    """The option is gone: like any unknown word it is read as the session name and refused."""
+    from conftest import run_cli
+
+    with patch("ai_cli.main._resolve_session_identity", side_effect=_tripwire):
+        code, _out, err = run_cli(["ai", "c", option, "-D"])
+
+    assert code == 1
+    assert f"refused '{option}'" in err
