@@ -50,7 +50,7 @@ def _ai(slot, engine: str = "c", *, worktree=None, which=None) -> tuple[int, str
         for target, kwargs in (
             ("ai_cli.session.create_worktree", {"side_effect": worktree or SystemExit(0)}),
             ("ai_cli.session.build_session_name", {"return_value": (f"{engine}-{NEW}", NEW)}),
-            ("ai_cli.session.detect_repo_root", {"return_value": str(slot["repo"])}),
+            ("ai_cli.session.detect_repo_root", {"return_value": slot["repo"]}),
             ("ai_cli.session.is_current_project_resolved", {"return_value": True}),
             ("ai_cli.session._resolve_is_remote", {"return_value": False}),
             ("ai_cli.session._tmux_session_names", {"return_value": []}),
