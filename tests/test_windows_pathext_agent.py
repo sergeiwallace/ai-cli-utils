@@ -21,6 +21,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from conftest import run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
+from launch_naming import stub_identity
 
 from ai_cli import compact_transport, foreground, main
 
@@ -115,6 +116,7 @@ def test_given_windows_and_a_pathext_only_agent_when_a_bare_launch_hands_off_the
         patch("ai_cli.session.is_current_project_resolved", return_value=True),
         patch("ai_cli.session.create_worktree", return_value=(project, False)),
         patch("ai_cli.main.trigger_background_update"),
+        stub_identity("c", "session-1"),
         patch("ai_cli.direnv_setup.is_bypassed", return_value=True),
         patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")),
         patch("os.execvp", side_effect=AssertionError("Windows has no exec")),

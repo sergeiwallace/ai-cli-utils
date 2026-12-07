@@ -286,9 +286,9 @@ stale_session_timeout = 15
 ## set here overrides that policy on this machine.
 ## Name each new session with a short human first name in place of an index:
 ## {repo-alias}-{host-alias}-[{label}-]{name}, for example myproject-box-ada.
-## A name is unique on every machine that shares a name registry. Set false for
-## index names ({repo-alias}-{host-alias}-[{label}-]{N}). -S/--session-names and
-## -I/--no-session-names override this for one launch. Built-in default: false.
+## A name is unique on every machine that shares a name registry. Set false and a new
+## session is refused, never given an index; an existing index session still reattaches.
+## -S/--session-names overrides false for one launch. Built-in default: true.
 # enabled = true
 ## With a label (`ai c review`): "keep" names the session myproject-box-review-ada,
 ## "drop" names it myproject-box-review. -w/--with-name and -u/--no-name override it.
@@ -450,7 +450,7 @@ stale_after_seconds = 600
 ## it unset refuses and names it; nothing here has a built-in default.
 ## The repository every chief launches into, whatever repository you run the command from.
 # project = "myenv"
-## The session-name segment that marks a chief: `ai c chief`, `ai c chief-2`.
+## The session-name segment that marks a chief: `ai c chief`, `ai c chief-ada`.
 # session_name = "chief"
 ## The registry records the chief as <instance_key_prefix>/<machine-key>.
 # instance_key_prefix = "example-chief"

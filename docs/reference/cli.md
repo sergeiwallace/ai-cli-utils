@@ -272,7 +272,7 @@ ai c [OPTIONS] [NAME]
 
 Launch a Claude Code session. A migration to the session's name that this host recorded and never finished is finished first, as `ai migrate-session OLD NEW --finish -y` would, one recorded verified finished is trusted unless it has accepted kept holds (`ai migrate-session -s -a` re-checks it), and one recorded finished without verification is finished again when starting its existing slot. If any is still partial, the launch is refused: it starts nothing, prints the parts left and the --finish command, and exits 1. -P/--allow-partial-migration starts the session anyway. When the session is already running, nothing can be finished, so attaching to it warns with the parts left and the --finish command to run once it exits.
 
-Resume an existing session by name with `ai c TITLE -r`, or `ai c TITLE -R -r` for one on the remote host. TITLE is the session's title, ending in a first name (myrepo-box-ada) or a legacy index (myrepo-box-2); a first name alone also works. Without -r, a NAME that is not an existing title labels a NEW session, and the launch says so before it creates anything. The chief of staff resumes with `ai cos -r`.
+Resume an existing session by name with `ai c TITLE -r`, or `ai c TITLE -R -r` for one on the remote host. TITLE is the session's title, ending in a first name (myrepo-box-ada), or the index of one started before first names (myrepo-box-2); a first name alone also works. Without -r, a NAME that is not an existing title labels a NEW session, and the launch says so before it creates anything. The chief of staff resumes with `ai cos -r`.
 
 For a throwaway probe or test session, use `ai c -t [NAME]`: nothing treats it as a session home, and `ai retire-session TITLE` removes it once it exits.
 
@@ -288,7 +288,6 @@ Arguments:
 | `-m` | `--remote-machine` | `TEXT` | Remote-machine alias to use with -R/--remote  [default: ""] |
 | `-A` | `--split` |  | Start the session detached and attach it in a vertical iTerm2 split of this pane, keeping the focus here (macOS iTerm2; elsewhere the session is only started detached) |
 | `-R` | `--remote` |  | Run session on the default remote machine |
-| `-I` | `--no-session-names` |  | Use an index for this launch |
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
@@ -489,7 +488,6 @@ Arguments:
 | `-m` | `--remote-machine` | `TEXT` | Remote-machine alias to use with -R/--remote  [default: ""] |
 | `-A` | `--split` |  | Start the session detached and attach it in a vertical iTerm2 split of this pane, keeping the focus here (macOS iTerm2; elsewhere the session is only started detached) |
 | `-R` | `--remote` |  | Run session on the default remote machine |
-| `-I` | `--no-session-names` |  | Use an index for this launch |
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
@@ -534,7 +532,6 @@ Arguments:
 | `-m` | `--remote-machine` | `TEXT` | Remote-machine alias to use with -R/--remote  [default: ""] |
 | `-A` | `--split` |  | Start the session detached and attach it in a vertical iTerm2 split of this pane, keeping the focus here (macOS iTerm2; elsewhere the session is only started detached) |
 | `-R` | `--remote` |  | Run session on the default remote machine |
-| `-I` | `--no-session-names` |  | Use an index for this launch |
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
@@ -646,7 +643,6 @@ Arguments:
 | `-m` | `--remote-machine` | `TEXT` | Remote-machine alias to use with -R/--remote  [default: ""] |
 | `-A` | `--split` |  | Start the session detached and attach it in a vertical iTerm2 split of this pane, keeping the focus here (macOS iTerm2; elsewhere the session is only started detached) |
 | `-R` | `--remote` |  | Run session on the default remote machine |
-| `-I` | `--no-session-names` |  | Use an index for this launch |
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
@@ -1072,7 +1068,6 @@ Arguments:
 | `-m` | `--remote-machine` | `TEXT` | Remote-machine alias to use with -R/--remote  [default: ""] |
 | `-A` | `--split` |  | Start the session detached and attach it in a vertical iTerm2 split of this pane, keeping the focus here (macOS iTerm2; elsewhere the session is only started detached) |
 | `-R` | `--remote` |  | Run session on the default remote machine |
-| `-I` | `--no-session-names` |  | Use an index for this launch |
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
