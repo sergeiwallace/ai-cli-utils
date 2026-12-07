@@ -21,9 +21,7 @@ loads it.
   under `docs/prompts/held/`, the aggregate held review doc, answering, supersession, shipping and
   `/held-doc-review`. Read it there even when this repository carries its own copy, because the
   canonical copy may be newer.
-- Read the canonical held README, each kind's STUB.md and TEMPLATE.md, and any referenced held doc
-  under `~/projects/(internal ref)/docs/held/` or `~/projects/(internal ref)/docs/prompts/held/` first. <!-- public-hygiene: allow -->
-  Use repository-specific copies only for what they add or change.
+- Canonical first: read the (internal ref) version of the held README, of each kind's STUB.md and TEMPLATE.md and of every other held doc (~/projects/(internal ref)/docs/held/ and ~/projects/(internal ref)/docs/prompts/held/) before any repository-specific copy, and use a repository-specific version only for what it adds or changes. <!-- public-hygiene: allow -->
 - Links: write every file or doc a held body references as a Markdown link with display text, [📄 <repo>/<path>](<path relative to the item's directory>), and every URL (a Jira issue, a Confluence page, a pull request, anything else) as [<display text>](<URL>), never a bare path or URL; held_cli.py link prints the file form and held_cli.py add refuses a bare one (docs/held/README.md § Links).
 - Before `add`, `scripts/held_links_check.py check <staging file>` runs the same scan.
 - Every decision in a held doc has its own heading, linked from the doc's table of contents, and an approved one's heading ends ` ✅ Approved <date>`; `held_cli.py toc <file>` writes both before `add`, `answer` and `compile` add the marker, and `add` and `validate` refuse a body without them (docs/held/README.md § Decision headings and the approved marker).
