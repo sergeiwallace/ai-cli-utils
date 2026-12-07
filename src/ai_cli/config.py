@@ -1103,8 +1103,8 @@ allow_elevated = false
 [codex.publisher]
 
 [agy]
-## Native Antigravity command. The confined launcher runs this binary for interactive sessions.
 # command = "agy"
+# confined = false  (true, or `ai g -K`: run Linux interactive sessions through launcher, not agy directly)
 # launcher = "agy-run"
 
 [pi]
@@ -1903,10 +1903,8 @@ def _projects_table_entries(path: Path) -> dict[str, dict[str, str]]:
     """Return ``name`` → prefix/type for a ``[[projects]]`` registry file.
 
     Names are matched case-insensitively because they are directory names, which
-    are case-insensitive on Windows and macOS. A duplicate name or prefix is
-    reported: a registry that gives one repository two prefixes cannot say what
-    the answer is, and guessing is how a session gets minted against the wrong
-    project.
+    are case-insensitive on Windows and macOS. Duplicate names and prefixes
+    shared by distinct projects are reported.
     """
     try:
         with path.open("rb") as fh:
@@ -1928,10 +1926,11 @@ def _projects_table_entries(path: Path) -> dict[str, dict[str, str]]:
         if key in entries:
             raise ProjectPrefixError(f"Duplicate project name {name!r} in the project registry {path}.")
         prefix = validate_repo_alias(prefix, max_length, str(path))
-        if prefix.lower() in prefixes_seen:
+        previous = prefixes_seen.get(prefix.lower())
+        if previous is not None and _shared_project_directory(previous, name.strip()) is None:
             raise ProjectPrefixError(
                 f"Duplicate task_prefix {prefix!r} in the project registry {path}: already used by "
-                f"{prefixes_seen[prefix.lower()]!r}, also registered by {name.strip()!r}. "
+                f"{previous!r}, also registered by {name.strip()!r}. "
                 "Fix: assign unique task prefixes to these projects."
             )
         prefixes_seen[prefix.lower()] = name.strip()
@@ -2285,6 +2284,17 @@ def _find_project_dir(name: str, _home: Path | None = None) -> Path:
     return _get_projects_dir() / name
 
 
+def _shared_project_directory(first: str, second: str) -> Path | None:
+    """Return the checkout both names resolve to on this host, if any."""
+    try:
+        directory = _find_project_dir(first).resolve(strict=True)
+        if directory == _find_project_dir(second).resolve(strict=True) and directory.is_dir():
+            return directory
+    except (OSError, RuntimeError):
+        pass
+    return None
+
+
 def get_current_project_name() -> str:
     """Return the project directory name from cwd, handling git worktrees."""
     parts = Path.cwd().parts
@@ -2369,11 +2379,12 @@ def load_project_registry(*, _force: bool = False) -> list[dict]:
         fleet_entry = fleet_entries.get(name_lower)
         if fleet_entry is not None and fleet_entry["prefix"].lower() != prefix_lower:
             continue
-        if prefix_lower in prefixes_seen:
+        previous = prefixes_seen.get(prefix_lower)
+        if previous is not None and _shared_project_directory(previous, name) is None:
             _out.error(
                 Tag.CONFIG,
                 "load",
-                f"duplicate task_prefix {prefix!r} in registry: {prefixes_seen[prefix_lower]!r} and {name!r}. "
+                f"duplicate task_prefix {prefix!r} in registry: {previous!r} and {name!r}. "
                 "Fix: assign unique task prefixes to these projects.",
             )
             sys.exit(1)
@@ -2556,7 +2567,8 @@ def registered_project_names(*, project: str | None = None, prefix: str = "") ->
     and includes the root-keyed ``[project_registry]`` table (keyed by the root's
     directory name, which is what ``resolve_project_prefix_by_name`` matches there).
     Fleet entries supersede stale per-machine aliases for the same project, with
-    a warning once per process. Two other projects that share a prefix are refused only
+    a warning once per process. Names for the same checkout share one prefix entry, with
+    preference for the real directory name. Two distinct projects that share a prefix are refused only
     when both have a checkout on this host; a registry shared across machines may name a
     project that is not here, and that clash cannot mislead anything on this machine, so the
     present project owns the prefix and a warning names the absent one. Raises
@@ -2584,6 +2596,11 @@ def registered_project_names(*, project: str | None = None, prefix: str = "") ->
         if previous.casefold() == name.casefold():
             return
         if present(previous) and present(name):
+            directory = _shared_project_directory(previous, name)
+            if directory is not None:
+                if name.casefold() == directory.name.casefold():
+                    names[key] = name
+                return
             if project is None:
                 raise ProjectPrefixError(conflict_message(prefix, previous, name))
             conflicts.add((key, previous, name))
@@ -2643,7 +2660,11 @@ def validate_remote_project(project: str, prefix: str) -> None:
     names = registered_project_names(project=project, prefix=prefix)
     expected = names.get(prefix.lower())
     selected = names.get(project.lower(), project)
-    if expected is not None and expected.casefold() != selected.casefold():
+    if (
+        expected is not None
+        and expected.casefold() != selected.casefold()
+        and _shared_project_directory(expected, selected) is None
+    ):
         raise ProjectPrefixError(
             f"Conflicting project aliases for prefix {prefix!r}: launcher selected {project!r}, "
             f"this host registers {expected!r}. Fix: assign unique task prefixes in the project "

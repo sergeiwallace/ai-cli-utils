@@ -97,6 +97,8 @@ def agy_env(bridge_tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         f"    event = {{'hookEventName': 'SessionStart', 'conversationId': {CONVERSATION!r}, 'cwd': os.getcwd(), 'transcriptPath': None}}\n"
         "    if '--conversation' in sys.argv and action == 'confirm':\n"
         "        event.update(hookEventName='PreInvocation', invocationNum=0)\n"
+        "    elif '--conversation' in sys.argv and action == 'invalid':\n"
+        "        event.update(hookEventName='PreInvocation', invocationNum=0, conversationId='99999999-9999-4999-8999-999999999999')\n"
         "    result = confirm(json.dumps(event))\n"
         "    print('confirmed' if result.returncode == 0 else 'refused', flush=True)\n",
         encoding="utf-8",
@@ -169,6 +171,7 @@ def slot(agy_env, register_calls, monkeypatch):
             "local-tmux",
             "--command",
             "agy",
+            "--confined",
         ],
         cwd=workdir,
         stdin=subprocess.PIPE,
@@ -416,6 +419,7 @@ def test_given_adopted_agy_slot_when_resumed_then_registers_only_after_first_inv
             "local-tmux",
             "--command",
             "agy",
+            "--confined",
         ],
         cwd=workdir,
         stdin=subprocess.PIPE,

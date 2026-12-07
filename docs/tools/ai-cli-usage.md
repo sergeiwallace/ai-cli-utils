@@ -535,16 +535,18 @@ The result: the Session Name field in iTerm2's Edit Session → General tab is a
 ### ai g
 
 ```bash
-ai g [N] [-p PROJECT] [-R] [-d|--dry-run] [--verbose]
+ai g [N] [-p PROJECT] [-K|--confined] [-R] [-d|--dry-run] [--verbose]
 ```
 
-Launch (or resume) an Antigravity (`agy`) session in a tmux loop. Same flags as `ai c`.
+Launch (or resume) an Antigravity (`agy`) session in a tmux loop. Same flags as `ai c`, plus `-K`/`--confined`.
 
-Interactive sessions require Linux and an `agy-run` with interactive bridge support. Set `[agy] launcher` to override the `agy-run` executable found on PATH. `[agy] command` selects the native Antigravity executable and its default arguments. Quote paths containing spaces in `command`. Keep the session state outside `/tmp` and `/run` when setting `XDG_STATE_HOME`.
+By default, interactive `ai g` launches `agy` directly with the full host environment (matching `ai c` and `ai cx`). `[agy] command` selects the native Antigravity executable and its default arguments. Quote paths containing spaces in `command`.
 
-**Subscription-only billing guard:** before handing off to `agy`, `ai g` verifies that the Antigravity OAuth token exists at `~/.gemini/antigravity-cli/antigravity-oauth-token`, refuses custom `modelProvider` API-key overrides in `~/.gemini/antigravity-cli/settings.json`, and strips `GEMINI_API_KEY`, `GOOGLE_API_KEY`, and `GOOGLE_GENAI_USE_VERTEXAI` from the child environment so sessions cannot silently fall back to pay-per-token API billing.
+**Opt-in Linux confinement (`-K`/`--confined` or `[agy] confined = true`):** pass `-K`/`--confined` (or set `confined = true` under `[agy]` in `config.toml`) to wrap Linux interactive launches through `agy-run interactive` and the one-shot `/agy-bridge` socket. Confined mode requires Linux, an `agy-run` with interactive bridge support (override the executable with `[agy] launcher`), and persistent session state outside `/tmp` and `/run` when setting `XDG_STATE_HOME`.
 
-**Exact conversation binding and resume.** `ai g` installs a confirmation plugin at `~/.gemini/config/plugins/ai-cli-slot-confirm/`. Configure the launcher to mount that directory read-only. The plugin uses the one-shot socket under `/agy-bridge` to confirm the conversation and trigger host-side registration. Fresh sessions confirm at `SessionStart`. Resumed sessions attach immediately and confirm on their first `PreInvocation` turn. The host keeps the verified native conversation ID in the per-slot record and uses it for exact `--conversation <id>` resumes. Pass `--start-fresh` or `--adopt-conversation <id>` to recover explicitly.
+**Subscription-only billing guard:** before handing off to `agy`, `ai g` verifies that the Antigravity OAuth token exists at `~/.gemini/antigravity-cli/antigravity-oauth-token` (or probes `agy models` on OS credential stores), refuses custom `modelProvider` API-key overrides in `~/.gemini/antigravity-cli/settings.json`, and strips `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENAI_USE_VERTEXAI`, and `AGY_ADC_AUTH` from the child environment so sessions cannot silently fall back to pay-per-token API billing.
+
+**Exact conversation binding and resume.** `ai g` installs a confirmation plugin at `~/.gemini/config/plugins/ai-cli-slot-confirm/`. In direct (default) mode the hook runs `ai internal agy-session-confirm`; in confined mode (`-K`/`--confined` or `[agy] confined = true`), configure `agy-run` to mount the plugin directory read-only and the hook confirms through the one-shot `/agy-bridge` socket. Fresh sessions confirm at `SessionStart`. Resumed sessions attach immediately and confirm on their first `PreInvocation` turn (or `SessionStart`). The host keeps the verified native conversation ID in the per-slot record and uses it for exact `--conversation <id>` resumes. Pass `--start-fresh` or `--adopt-conversation <id>` to recover explicitly.
 
 **Headless print mode:** when `-p`/`--print` is passed through to `agy`, an explicit `--mode` flag is required so unattended runs never inherit the interactive default.
 

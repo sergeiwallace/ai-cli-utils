@@ -1444,6 +1444,7 @@ def _bare_engine_command(
     session_id: str | None = None,
     agy_cmd: str | None = None,
     sandbox: bool | None = None,
+    confined: bool = False,
 ) -> list[str]:
     """Build the argv for a bare (no-tmux) engine launch.
 
@@ -1511,6 +1512,7 @@ def _bare_engine_command(
         fresh=not resume,
         route="bare",
         sandbox=effective_sandbox,
+        confined=confined,
         extra_args=extra_args,
     )
 
@@ -2132,6 +2134,7 @@ def _engine_script_from_meta(meta: dict, *, expected_session: str | None = None)
         iterm2_cfg=meta.get("iterm2_cfg") or None,
         agy_cmd=agy_cmd,
         agy_args=meta.get("agy_args"),
+        agy_confined=bool(meta.get("agy_confined", False)),
         pi_provider=meta.get("pi_provider", "openai-codex"),
         launch_log_path=meta.get("launch_log_path") or None,
     )
@@ -4649,6 +4652,7 @@ def _print_launch_plan(
     extra_args: "list[str]",
     probe: bool = False,
     agy_command: str = "agy",
+    confined: bool = False,
 ) -> None:
     """Report what a launch would do, having done none of it.
 
@@ -4695,7 +4699,14 @@ def _print_launch_plan(
             conversation = None
         if conversation is not None:
             _print_agy_tmux_launch(
-                record, cwd, session_id, ai_name, agy_command, sandbox=sandbox, extra_args=extra_args
+                record,
+                cwd,
+                session_id,
+                ai_name,
+                agy_command,
+                sandbox=sandbox,
+                confined=confined,
+                extra_args=extra_args,
             )
 
 
@@ -4707,6 +4718,7 @@ def _print_agy_tmux_launch(
     command: str,
     *,
     sandbox: bool = False,
+    confined: bool = False,
     extra_args: Sequence[str] = (),
 ) -> None:
     argv = _agy_session.launch_command(
@@ -4718,6 +4730,7 @@ def _print_agy_tmux_launch(
         fresh=False,
         route="paired-host-tmux" if target.startswith("g-r-") else "local-tmux",
         sandbox=sandbox,
+        confined=confined,
         extra_args=extra_args,
     )
     _out.raw(Untagged.SHELL_COMMAND, _agy_session.tmux_launch_line(target, cwd, argv))
@@ -4769,6 +4782,7 @@ def _print_remote_launch_plan(
     resume: bool,
     bare: bool,
     remote_args: "list[str] | None" = None,
+    confined: bool = False,
 ) -> None:
     """Report what a remote launch would do, having probed or mutated nothing.
 
@@ -4787,6 +4801,8 @@ def _print_remote_launch_plan(
         remote_cmd += f" {shlex.quote(remote_arg)}"
     if resume:
         remote_cmd += " --resume"
+    if confined:
+        remote_cmd += " --confined"
     remote_cmd += f" {shlex.quote(name)}" if name else " <session name resolved via remote allocation at launch time>"
     lines = [
         "dry run -- nothing was created, started, or reaped.",
@@ -6410,6 +6426,7 @@ def _do_session_launch(
     probe: bool = False,
     launch_reason: str = "",
     split: bool = False,
+    confined: bool = False,
 ) -> None:
     agent_diagnostic_path = os.environ.pop(AGENT_DIAGNOSTIC_ENV, "")
     # One reporter for every line this launch prints. Defaulting to the active one
@@ -6919,6 +6936,7 @@ def _do_session_launch(
                 resume=resume,
                 bare=bare,
                 remote_args=remote_args or [],
+                confined=confined,
             )
             return
 
@@ -6983,6 +7001,8 @@ def _do_session_launch(
             remote_cmd += f" {shlex.quote(_remote_arg)}"
         if resume:
             remote_cmd += " --resume"
+        if confined:
+            remote_cmd += " --confined"
         if allow_partial_migration:
             remote_cmd += f" {ALLOW_PARTIAL_MIGRATION_OPTS[1]}"
         # The local wrapper owns transport state, an iTerm profile, and its
@@ -7429,6 +7449,7 @@ def _do_session_launch(
             extra_args=extra_args,
             probe=probe,
             agy_command=agy_cmd,
+            confined=confined,
         )
         return
 
@@ -7863,6 +7884,7 @@ def _do_session_launch(
                 session_id=session_id,
                 agy_cmd=agy_cmd,
                 sandbox=use_sandbox,
+                confined=confined,
             )
         except _transcript_restore.TranscriptRestoreError as exc:
             reporter.error("resume", str(exc))
@@ -7977,6 +7999,7 @@ def _do_session_launch(
                 session_id=session_id,
                 agy_cmd=agy_cmd,
                 sandbox=use_sandbox,
+                confined=confined,
             )
         elif engine == "c":
             command = ["claude"]
@@ -7993,6 +8016,7 @@ def _do_session_launch(
                 fresh=not resume,
                 route="paired-host-tmux" if is_remote else "local-tmux",
                 sandbox=use_sandbox,
+                confined=confined,
                 extra_args=extra_args,
             )
         else:
@@ -8127,6 +8151,7 @@ def _do_session_launch(
         iterm2_cfg=_iterm2_cfg,
         agy_cmd=agy_cmd if engine == "g" else None,
         agy_args=list(extra_args) if engine == "g" and extra_args else None,
+        agy_confined=confined if engine == "g" else False,
         resume=resume,
         pi_provider=pi_provider,
         launch_log_path=launch_log_path,
@@ -8411,6 +8436,7 @@ def _session_command(engine: str):
         allow_partial_migration=False,
         probe=False,
         split=False,
+        confined=False,
     ):
         if remote_machine and not remote:
             raise click.UsageError("--remote-machine requires -R/--remote")
@@ -8526,6 +8552,7 @@ def _session_command(engine: str):
                 probe=probe,
                 launch_reason=launch_reason,
                 split=split,
+                confined=confined,
             )
         finally:
             _launch_reporter.activate(previous_reporter)
@@ -9394,6 +9421,7 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
     chief = options.pop("chief", False)
     machine_key = options.pop("machine_key", "")
     fm_home = options.pop("fm_home", "")
+    confined = options.pop("confined", False)
     naming = _NamingRequest.from_options(options)
     chief_name = _chief_of_staff.setting("session_name").casefold()
     if chief_name and name.casefold() == chief_name and ctx.args and ctx.args[0].isdigit():
@@ -9427,7 +9455,7 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
             # role and home through the inherited environment.
             os.environ.pop(_chief_of_staff.ROLE_ENV, None)
             os.environ.pop(_chief_of_staff.FM_HOME_ENV, None)
-        _session_command(engine)(ctx, **options, remote_args=remote_args, naming=naming)
+        _session_command(engine)(ctx, **options, remote_args=remote_args, naming=naming, confined=confined)
     except SystemExit as exc:
         # As the remote side of -R, a launch that refused before handing off exits with a
         # code of its own, so the dispatcher's reconnect ladder can tell a refusal, which
@@ -9480,6 +9508,9 @@ def cmd_c(ctx, **options):
     context_settings=SESSION_CONTEXT,
     help=(
         "Launch an Antigravity (agy) session.\n\n"
+        "Interactive sessions run `agy` directly by default so they inherit the full host environment. "
+        "Pass -K/--confined (or set `[agy] confined = true` in config.toml) to wrap Linux interactive "
+        "launches through `agy-run interactive` and the one-shot `/agy-bridge` socket instead.\n\n"
         "Requires Google account sign-in (`~/.gemini/antigravity-cli/antigravity-oauth-token`) and refuses "
         "API-billed `modelProvider` settings so launches never fall back to API billing. "
         "Confirmed sessions bind to their native conversation ID and resume with `--conversation`. "
@@ -9490,6 +9521,12 @@ def cmd_c(ctx, **options):
     ),
 )
 @_session_options
+@click.option(
+    "-K",
+    "--confined",
+    is_flag=True,
+    help="Wrap Linux interactive agy launches through `agy-run interactive` and `/agy-bridge` (default: off; or set [agy] confined = true)",
+)
 def cmd_g(ctx, **options):
     # Pure delegation: every option is forwarded by name. Spelling the
     # parameter list out four times meant a new option had to be threaded
