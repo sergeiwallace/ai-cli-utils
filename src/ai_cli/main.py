@@ -8749,6 +8749,8 @@ class _ChiefAliasGroup(RootHelpGroup):
     command_class = _ChiefFlagCommand
 
     def resolve_command(self, ctx, args):
+        if args and args[0] in ("explain-restart", "set-restart"):
+            return super().resolve_command(ctx, args)
         if args and args[0] in _chief_command_aliases(self):
             return args[0], self.commands["cos"], args[1:]
         return super().resolve_command(ctx, args)
