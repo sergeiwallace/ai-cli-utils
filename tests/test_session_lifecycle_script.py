@@ -98,12 +98,21 @@ def test_given_persistence_failure_when_final_exit_retries_then_no_agent_is_star
         "ai_cli.session_lifecycle_script.lifecycle_command",
         lambda _path: [Path(sys.executable).as_posix(), fake.as_posix()],
     )
+    monkeypatch.setattr(
+        "ai_cli.session_lifecycle_script.persistence_settings",
+        lambda _cfg: {
+            "deadline_seconds": scaled(90),
+            "command_timeout_seconds": scaled(30),
+            "backoff_seconds": 0.25,
+            "max_backoff_seconds": 2.0,
+        },
+    )
     body = (
         session_state_functions(name)
         + f'\ntmux_session={name}\n_ai_state_dir={shlex.quote(str(registry.registry_path().parent))}\n_ai_emit() {{ printf "%s\\n" "$*"; }}\n_ai_persist_exit manual_exit \'{{}}\'\nprintf shell-returned\n'
     )
     completed = subprocess.run(
-        [shell, "-c", body], env=env, capture_output=True, text=True, check=False, timeout=scaled(20)
+        [shell, "-c", body], env=env, capture_output=True, text=True, check=False, timeout=scaled(120)
     )
     assert completed.returncode == 0, completed.stderr
     assert count.read_text() == "3"
