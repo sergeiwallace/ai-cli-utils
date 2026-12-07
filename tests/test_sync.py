@@ -5907,12 +5907,22 @@ def _make_git_repo(path: Path) -> None:
     """Create a minimal real git repo at path."""
     path.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", str(path)], capture_output=True, check=True)
-    subprocess.run(["git", "-C", str(path), "config", "user.email", "t@t.com"], capture_output=True, check=True)
-    subprocess.run(["git", "-C", str(path), "config", "user.name", "T"], capture_output=True, check=True)
     (path / "README.md").write_text("hi")
     subprocess.run(["git", "-C", str(path), "add", "."], capture_output=True, check=True)
     subprocess.run(
-        ["git", "-C", str(path), "commit", "-m", "init", "--allow-empty-message"],
+        [
+            "git",
+            "-C",
+            str(path),
+            "-c",
+            "user.name=Test User",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "init",
+            "--allow-empty-message",
+        ],
         capture_output=True,
         check=True,
     )
@@ -6440,3 +6450,16 @@ def test_given_the_session_script_when_it_starts_the_watcher_then_it_marks_the_l
     )
 
     assert "ai sync watch --auto" in script
+
+
+def test_make_git_repo_when_called_then_writes_no_identity_to_any_config(tmp_path):
+    repo = tmp_path / "repo"
+    _make_git_repo(repo)
+
+    local = subprocess.run(
+        ["git", "-C", str(repo), "config", "--local", "--get-regexp", r"^user\."],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert local.stdout == ""
