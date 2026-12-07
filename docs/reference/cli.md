@@ -642,7 +642,7 @@ Arguments:
 
 | Short | Long | Value | Description |
 |---|---|---|---|
-| `-t` | `--trigger` | `[machine_start\|terminal_start\|on_demand]` | [default: on_demand] |
+| `-t` | `--trigger` | `[machine_start\|terminal_start\|on_demand]` | Restart trigger to explain  [default: on_demand] |
 | `-j` | `--json` |  | Print JSON |
 | `-h` | `--help` |  | Show this message and exit. |
 

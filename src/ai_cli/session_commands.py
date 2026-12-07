@@ -589,7 +589,12 @@ def set_restart(session, relaunch, reattach, after):
 )
 @click.argument("session", required=False, callback=_session_slug)
 @click.option(
-    "-t", "--trigger", type=click.Choice(session_restart_policy.TRIGGERS), default="on_demand", show_default=True
+    "-t",
+    "--trigger",
+    type=click.Choice(session_restart_policy.TRIGGERS),
+    default="on_demand",
+    show_default=True,
+    help="Restart trigger to explain",
 )
 @click.option("-j", "--json", "as_json", is_flag=True, help="Print JSON")
 def explain_restart(session, trigger, as_json):
