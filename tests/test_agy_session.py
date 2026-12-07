@@ -541,6 +541,7 @@ def _launch_fresh_interactive(
     *,
     stat_before_launch: dict | None = None,
     fleet_root: Path | None = None,
+    confined: bool = False,
 ) -> tuple[Path, Path]:
     worktree = tmp_path / "wt"
     worktree.mkdir()
@@ -571,7 +572,10 @@ def _launch_fresh_interactive(
         patch.object(main, "_exec_handoff", side_effect=fake_exec),
         pytest.raises(SystemExit),
     ):
-        agy_session.main(["launch", str(record), str(worktree), SLOT, AI_NAME, "true", "local-tmux"])
+        agy_session.main(
+            ["launch", str(record), str(worktree), SLOT, AI_NAME, "true", "local-tmux"]
+            + (["--confined"] if confined else [])
+        )
     return worktree, home / agy_session.SETTINGS_FILE
 
 
