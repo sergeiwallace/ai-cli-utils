@@ -43,9 +43,12 @@ PUBLISHER_ENV = "AI_CLI_CODEX_PUBLISHER"
 ATTACHED_ENV = "AI_CLI_CODEX_ATTACHED"
 TUI_THREAD = "11111111-2222-4333-8444-555555555555"
 OTHER_THREAD = "66666666-7777-4888-8999-000000000000"
+PHASE_TIMEOUT_MS = 10_000
+"""Far above a cold start of the fake publisher on a loaded host, and below every sleep meant to outlast it."""
 
 FAKE_PUBLISHER = r"""
 import json, os, subprocess, sys, time
+import psutil
 
 scenario_path, phase = sys.argv[1], sys.argv[2]
 with open(scenario_path, encoding="utf-8") as handle:
@@ -68,7 +71,8 @@ def note(**fields):
         handle.write(json.dumps({"t": time.time(), **fields}) + "\n")
 
 
-note(phase=phase, request=json.loads(raw), size=len(raw), pid=os.getpid(), pgid=os.getpgrp())
+note(phase=phase, request=json.loads(raw), size=len(raw), pid=os.getpid(), pgid=os.getpgrp(),
+     spawned=psutil.Process().create_time())
 answers = scenario["phases"].get(phase, [{}])
 answer = answers[min(seen, len(answers) - 1)]
 if answer.get("grandchild"):
@@ -88,6 +92,7 @@ else:
         "recordId": answer.get("recordId"),
         "socketPath": answer.get("socketPath"),
     }))
+note(exited=phase)
 sys.exit(code)
 """
 
@@ -190,8 +195,9 @@ if "--remote" in args:
                     turns = [(second, second_id), (tui, tui_id)]
                     for connection, thread in reversed(turns) if scenario == "after" else turns:
                         rpc(connection, "turn/start", threadId=thread)
-        if scenario in {"two-refreshes", "three-refreshes"}:
-            wait_for_refresh(2 if scenario == "two-refreshes" else 3, seconds=90)
+        refreshes = {"two-refreshes": 2, "three-refreshes": 3, "nine-refreshes": 9}
+        if scenario in refreshes:
+            wait_for_refresh(refreshes[scenario], seconds=90)
         if scenario in {"exit-during-retry", "wrapper-exit-during-retry"}:
             wait_for_refresh(2)
             if scenario == "wrapper-exit-during-retry":
@@ -282,7 +288,7 @@ def _publisher_settings(world, phases: dict, **overrides) -> dict:
     scenario = _scenario(world, phases)
     return {
         "command": [sys.executable, str(world["publisher"]), str(scenario)],
-        "timeout_ms": 5000,
+        "timeout_ms": PHASE_TIMEOUT_MS,
         "refresh_seconds": 1,
         "enroll_window_seconds": 60,
     } | overrides
@@ -594,7 +600,7 @@ def test_given_an_enrolled_session_when_a_refresh_is_refused_then_refreshing_sto
 def test_given_a_refresh_failure_when_the_publisher_recovers_then_the_lease_keeps_refreshing(world, failure):
     _write_config(
         world,
-        _publisher_settings(world, {"begin": [_accepted_begin(world)], "refresh": [failure, {}]}, timeout_ms=1000),
+        _publisher_settings(world, {"begin": [_accepted_begin(world)], "refresh": [failure, {}]}),
     )
 
     launch = _launch(world, scenario="three-refreshes")
@@ -625,14 +631,15 @@ def test_given_repeated_refresh_failures_when_refresh_recovers_then_the_monitor_
         ),
     )
 
-    launch = _launch(world, tui_seconds=30)
+    launch = _launch(world, scenario="nine-refreshes")
 
     assert launch.returncode == 0, launch.stderr
     assert launch.phases[:12] == ["begin", "running", "enroll"] + ["refresh"] * 9, launch.phases
     assert launch.phases[-1] == "finish" and launch.phases.count("finish") == 1
-    refresh_times = [entry["t"] for entry in launch.publisher if entry.get("phase") == "refresh"]
-    for previous, later, delay in zip(refresh_times[:8], refresh_times[1:9], (1, 2, 4, 4, 4, 2, 2, 1), strict=True):
-        assert delay - 0.1 <= later - previous < delay + 0.9
+    spawned = [entry["spawned"] for entry in launch.publisher if entry.get("phase") == "refresh"]
+    exited = [entry["t"] for entry in launch.publisher if entry.get("exited") == "refresh"]
+    for previous_exit, next_spawn, delay in zip(exited[:8], spawned[1:9], (1, 2, 4, 4, 4, 2, 2, 1), strict=True):
+        assert delay - 0.1 <= next_spawn - previous_exit < delay + 0.9
     finish_at = next(entry["t"] for entry in launch.publisher if entry.get("phase") == "finish")
     tui_end_at = next(entry["t"] for entry in launch.codex if "tui_end" in entry)
     assert finish_at >= tui_end_at
@@ -723,7 +730,7 @@ def test_given_begin_times_out_when_launching_then_its_process_group_is_killed_r
 ):
     _write_config(
         world,
-        _publisher_settings(world, {"begin": [{"sleep": 30, "grandchild": True}]}, timeout_ms=1000),
+        _publisher_settings(world, {"begin": [{"sleep": 30, "grandchild": True}]}),
     )
 
     launch = _launch(world)
@@ -962,7 +969,7 @@ def test_given_a_request_just_under_the_stdin_bound_when_beginning_then_it_is_se
 
     _attach(capsys, {"codex": {"publisher": settings}}, ai_name="x" * 15000)
 
-    [entry] = _read_log(attach_env["tmp"] / "publisher.log")
+    [entry] = [entry for entry in _read_log(attach_env["tmp"] / "publisher.log") if "size" in entry]
     assert 15000 < entry["size"] <= 16384
 
 
