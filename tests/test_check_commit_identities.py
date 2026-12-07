@@ -68,6 +68,15 @@ def test_given_allowlisted_identities_when_range_checked_then_passes(repo: Path,
     assert capsys.readouterr().err == ""
 
 
+def test_given_merge_queue_draft_committer_when_range_checked_then_passes(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+):
+    _commit(repo, "a.txt", committer="commit-signer@mergify.com")
+
+    assert _run(repo, "-r", "origin/main..HEAD") == 0
+    assert capsys.readouterr().err == ""
+
+
 def test_given_internal_host_author_when_range_checked_then_refuses_naming_author(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ):
