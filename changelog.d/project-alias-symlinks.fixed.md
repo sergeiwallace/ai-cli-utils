@@ -1,0 +1,1 @@
+- Use the real checkout name when a project and its directory symlink or junction share a task prefix, and accept either name during launcher validation.
