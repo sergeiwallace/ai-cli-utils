@@ -144,7 +144,11 @@ def _register_confined(pin: dict, peer: dict) -> None:
     from . import config
 
     try:
-        from ai_harness.session_registry import PeerRegistrationProof, RecordRefused, register_peer  # type: ignore[reportMissingImports]
+        from ai_harness.session_registry import (  # type: ignore[reportMissingImports]
+            PeerRegistrationProof,
+            RecordRefused,
+            register_peer,
+        )
     except ImportError:
         raise ValueError("install a harness version with peer registration in the launcher environment") from None
 
