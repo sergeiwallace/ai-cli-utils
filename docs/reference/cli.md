@@ -28,7 +28,6 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai clear-restart-request`](#ai-clear-restart-request) | Clear a fenced restart request after its recorded target has exited |
 | [`ai color`](#ai-color) | Reassign iTerm2 color for the current ai session |
 | [`ai copier-update`](#ai-copier-update) | Propagate project-template changes to downstream projects |
-| [`ai cos`](#ai-cos) | Attach to, resume or launch this machine's chief-of-staff Claude Code session, here or with -R on a remote machine (`ai c --chief`). |
 | [`ai cx`](#ai-cx) | Launch a Codex session. |
 | [`ai delete-session`](#ai-delete-session) | Delete every artifact of a session and free its name: stop it, retire its worktree, delete its merged branches, archive then remove its transcript, and release its name. |
 | [`ai deploy`](#ai-deploy) | Alias for update (historical) |
@@ -278,7 +277,7 @@ ai c [OPTIONS] [NAME]
 
 Launch a Claude Code session. A migration to the session's name that this host recorded and never finished is finished first, as `ai migrate-session OLD NEW --finish -y` would, one recorded verified finished is trusted unless it has accepted kept holds (`ai migrate-session -s -a` re-checks it), and one recorded finished without verification is finished again when starting its existing slot. If any is still partial, the launch is refused: it starts nothing, prints the parts left and the --finish command, and exits 1. -P/--allow-partial-migration starts the session anyway. When the session is already running, nothing can be finished, so attaching to it warns with the parts left and the --finish command to run once it exits.
 
-Resume an existing session by name with `ai c TITLE -r`, or `ai c TITLE -R -r` for one on the remote host. TITLE is the session's title, ending in a first name (myrepo-box-ada), or the index of one started before first names (myrepo-box-2); a first name alone also works. Without -r, a NAME that is not an existing title labels a NEW session, and the launch says so before it creates anything. The chief of staff resumes with `ai cos -r`.
+Resume an existing session by name with `ai c TITLE -r`, or `ai c TITLE -R -r` for one on the remote host. TITLE is the session's title, ending in a first name (myrepo-box-ada), or the index of one started before first names (myrepo-box-2); a first name alone also works. Without -r, a NAME that is not an existing title labels a NEW session, and the launch says so before it creates anything. The firstmate resumes with `ai c -F -r`.
 
 For a throwaway probe or test session, use `ai c -t [NAME]`: nothing treats it as a session home, and `ai retire-session TITLE` removes it once it exits.
 
@@ -299,9 +298,9 @@ Arguments:
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
 | `-a` | `--allow-name` |  | With -N: add the name to the name database without asking, even when it is an English word |
 | `-N` | `--name` | `TEXT` | Use this first name for the new session |
-| `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[chief_of_staff] homes_dir>/&lt;machine-key>)  [default: ""] |
+| `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[firstmate] homes_dir>/&lt;machine-key>)  [default: ""] |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID)  [default: ""] |
-| `-F` | `--chief` |  | Launch as the chief-of-staff session (one per machine; with -R, on the remote machine) |
+| `-F` | `--firstmate` |  | Launch as the firstmate session (one per machine; with -R, on the remote machine) |
 | `-P` | `--allow-partial-migration` |  | Start the session even though a recorded migration to its name is partial; the parts left are written into the launch log |
 | `-d` | `--dry-run` |  | Print the resolved launch plan and exit; creates and starts nothing |
 | `-v` | `--verbose` |  | Show additional launch progress details |
@@ -474,48 +473,6 @@ Propagate project-template changes to downstream projects
 | `-N` | `--no-push` |  | Isolated mode: commit in the temp worktree but do not push HEAD:main |
 | `-h` | `--help` |  | Show this message and exit. |
 
-## ai cos
-
-```text
-ai cos [OPTIONS] [NAME]
-```
-
-Attach to, resume or launch this machine's chief-of-staff Claude Code session, here or with -R on a remote machine (`ai c --chief`). Needs the [chief_of_staff] settings in config.toml, whose command_aliases and flag_aliases add synonyms for `cos` and `--chief`
-
-Arguments:
-
-- `[NAME]`
-
-| Short | Long | Value | Description |
-|---|---|---|---|
-|  | `--project-prefix` | `TEXT` | Internal: the project prefix a recorded or forwarded launch already resolved  [default: ""] |
-|  | `--is-remote` |  | Internal: set by the local machine on the command it runs on the remote one |
-| `-p` | `--project` | `TEXT` | Project to open on remote server (directory name, e.g. 'myproject', 'webapp')  [default: ""] |
-| `-m` | `--remote-machine` | `TEXT` | Remote-machine alias to use with -R/--remote  [default: ""] |
-| `-A` | `--split` |  | Start the session detached and attach it in a vertical iTerm2 split of this pane, keeping the focus here (macOS iTerm2; elsewhere the session is only started detached) |
-| `-R` | `--remote` |  | Run session on the default remote machine |
-| `-S` | `--session-names` |  | Use a first name for this launch |
-| `-u` | `--no-name` |  | With a label, drop the first name |
-| `-w` | `--with-name` |  | With a label, keep a first name after it |
-| `-a` | `--allow-name` |  | With -N: add the name to the name database without asking, even when it is an English word |
-| `-N` | `--name` | `TEXT` | Use this first name for the new session |
-| `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[chief_of_staff] homes_dir>/&lt;machine-key>)  [default: ""] |
-| `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID)  [default: ""] |
-| `-F` | `--chief` |  | Launch as the chief-of-staff session (one per machine; with -R, on the remote machine) |
-| `-P` | `--allow-partial-migration` |  | Start the session even though a recorded migration to its name is partial; the parts left are written into the launch log |
-| `-d` | `--dry-run` |  | Print the resolved launch plan and exit; creates and starts nothing |
-| `-v` | `--verbose` |  | Show additional launch progress details |
-| `-q` | `--quiet` |  | Suppress launch progress output |
-| `-D` | `--no-direnv` |  | Skip the direnv preflight, auto-install and .envrc approval |
-| `-W` | `--no-worktree` |  | Disable git worktree isolation |
-| `-s` | `--sandbox` |  | Enable sandboxing (default: off) |
-| `-n` | `--notify` |  | Fire system notifications on task completion |
-| `-b` | `--bare` |  | Run bare tool without tmux at all |
-| `-t` | `--probe` |  | Launch a throwaway probe or test session (PREFIX-probe[-NAME]-N): no first name, a worktree outside the repository that is not a canonical session worktree, no boot relaunch |
-| `-o` | `--once` |  | Run once without tmux auto-resume loop |
-| `-r` | `--resume` |  | Resume the existing session NAME names (its title, first name or index; running or stopped). Refuses, creating nothing, when no session holds NAME |
-| `-h` | `--help` |  | Show this message and exit. |
-
 ## ai cx
 
 ```text
@@ -543,9 +500,9 @@ Arguments:
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
 | `-a` | `--allow-name` |  | With -N: add the name to the name database without asking, even when it is an English word |
 | `-N` | `--name` | `TEXT` | Use this first name for the new session |
-| `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[chief_of_staff] homes_dir>/&lt;machine-key>)  [default: ""] |
+| `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[firstmate] homes_dir>/&lt;machine-key>)  [default: ""] |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID)  [default: ""] |
-| `-F` | `--chief` |  | Launch as the chief-of-staff session (one per machine; with -R, on the remote machine) |
+| `-F` | `--firstmate` |  | Launch as the firstmate session (one per machine; with -R, on the remote machine) |
 | `-P` | `--allow-partial-migration` |  | Start the session even though a recorded migration to its name is partial; the parts left are written into the launch log |
 | `-d` | `--dry-run` |  | Print the resolved launch plan and exit; creates and starts nothing |
 | `-v` | `--verbose` |  | Show additional launch progress details |
@@ -697,9 +654,9 @@ Arguments:
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
 | `-a` | `--allow-name` |  | With -N: add the name to the name database without asking, even when it is an English word |
 | `-N` | `--name` | `TEXT` | Use this first name for the new session |
-| `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[chief_of_staff] homes_dir>/&lt;machine-key>)  [default: ""] |
+| `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[firstmate] homes_dir>/&lt;machine-key>)  [default: ""] |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID)  [default: ""] |
-| `-F` | `--chief` |  | Launch as the chief-of-staff session (one per machine; with -R, on the remote machine) |
+| `-F` | `--firstmate` |  | Launch as the firstmate session (one per machine; with -R, on the remote machine) |
 | `-P` | `--allow-partial-migration` |  | Start the session even though a recorded migration to its name is partial; the parts left are written into the launch log |
 | `-d` | `--dry-run` |  | Print the resolved launch plan and exit; creates and starts nothing |
 | `-v` | `--verbose` |  | Show additional launch progress details |
@@ -1125,9 +1082,9 @@ Arguments:
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
 | `-a` | `--allow-name` |  | With -N: add the name to the name database without asking, even when it is an English word |
 | `-N` | `--name` | `TEXT` | Use this first name for the new session |
-| `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[chief_of_staff] homes_dir>/&lt;machine-key>)  [default: ""] |
+| `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[firstmate] homes_dir>/&lt;machine-key>)  [default: ""] |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID)  [default: ""] |
-| `-F` | `--chief` |  | Launch as the chief-of-staff session (one per machine; with -R, on the remote machine) |
+| `-F` | `--firstmate` |  | Launch as the firstmate session (one per machine; with -R, on the remote machine) |
 | `-P` | `--allow-partial-migration` |  | Start the session even though a recorded migration to its name is partial; the parts left are written into the launch log |
 | `-d` | `--dry-run` |  | Print the resolved launch plan and exit; creates and starts nothing |
 | `-v` | `--verbose` |  | Show additional launch progress details |
@@ -2306,7 +2263,7 @@ Machine-to-machine actions the session scripts, hooks and remote launches run. T
 | `ai internal refresh-template <tmux_session>` | Write a fresh session script from the session's metadata and print its path |
 | `ai internal release-color-slot <ai_name>` | Release the iTerm2 color slot a session held |
 | `ai internal resolve-background-target <cwd> <ai_name> [<tmux_session>] [--resume-follows] [--prompted] [--defer-hold-warning] [--session-id=UUID] [--held-seconds=N] [--hold-attempt=N] [--relaunch-started-at=SECONDS]` | Print the background session a launch should attach to, or exit with the hold or stopped status |
-| `ai internal resolve-chief-session [--machine-key KEY] [--fm-home DIR] [--name NAME]` | Print the running chief-of-staff session as JSON, or exit 1 when none runs here |
+| `ai internal resolve-chief-session [--machine-key KEY] [--fm-home DIR] [--name NAME]` | Print the running firstmate session as JSON, or exit 1 when none runs here |
 | `ai internal resolve-codex-display` | Print the display variables a Codex session needs |
 | `ai internal resolve-codex-session <ai_name>` | Print the Codex thread a session resumes |
 | `ai internal resolve-continue-target <cwd> <ai_name> [--restart]` | Print the Claude Code transcript a resume or restart continues |

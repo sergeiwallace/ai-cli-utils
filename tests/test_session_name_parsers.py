@@ -19,7 +19,7 @@ from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from name_fleet import STEM
 from test_iterm2 import make_iterm2_config
 
-from ai_cli import chief_of_staff, session, session_adopt, session_naming, session_registry, session_title
+from ai_cli import firstmate, session, session_adopt, session_naming, session_registry, session_title
 from ai_cli import main as main_module
 from ai_cli.iterm2 import _assign_iterm2_color_slot, _iterm2_palette
 from ai_cli.session_script import get_engine_script
@@ -92,7 +92,7 @@ def test_given_a_session_under_a_differently_cased_prefix_when_resumed_by_slot_t
     assert session.resolve_session(f"c-{STEM}-", slot) == cased
 
 
-# --- adopt, the iTerm2 registry and the chief of staff -----------------------------------------------
+# --- adopt, the iTerm2 registry and the firstmate -----------------------------------------------
 
 
 def test_given_a_human_named_title_when_split_by_adopt_then_its_prefix_and_name_come_back():
@@ -110,7 +110,7 @@ def test_given_a_slot_when_the_iterm2_registry_checks_it_then_names_and_indexes_
 
 @pytest.fixture
 def chief(monkeypatch, names):
-    monkeypatch.setattr(chief_of_staff, "_session_name", lambda: "chief")
+    monkeypatch.setattr(firstmate, "_session_name", lambda: "chief")
 
 
 @pytest.mark.parametrize(
@@ -118,14 +118,14 @@ def chief(monkeypatch, names):
     [("chief", True), ("chief-1", True), ("chief-ada", True), (f"{STEM}-chief-ada", True), ("chief-review", False)],
 )
 def test_given_a_positional_when_checked_for_the_chief_then_a_name_tail_is_the_chief(chief, name, expected):
-    assert chief_of_staff.is_chief_positional(name) is expected
+    assert firstmate.is_chief_positional(name) is expected
 
 
 @pytest.mark.parametrize(
     ("slot", "expected"), [("chief-ada", True), ("chief-2", True), ("chief", False), ("chief-review", False)]
 )
 def test_given_a_chief_slot_when_checked_then_a_name_or_an_index_names_one_chief(chief, slot, expected):
-    assert chief_of_staff.is_numbered_slot(slot) is expected
+    assert firstmate.is_numbered_slot(slot) is expected
 
 
 @pytest.mark.parametrize(
@@ -140,7 +140,7 @@ def test_given_a_chief_slot_when_checked_then_a_name_or_an_index_names_one_chief
 def test_given_a_running_chief_when_a_request_is_compared_then_an_unnamed_request_reaches_it(
     chief, requested, running, expected
 ):
-    assert chief_of_staff.same_chief(requested, running) is expected
+    assert firstmate.same_chief(requested, running) is expected
 
 
 # --- the session number and the iTerm2 colour ----------------------------------------------------------

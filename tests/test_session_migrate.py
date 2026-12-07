@@ -1351,11 +1351,11 @@ EVIDENCE_ID = "6caa27dd582811e0"
 
 
 def _chief_home() -> Path:
-    return Path(os.environ["XDG_STATE_HOME"]) / "myhub" / "chief-of-staff" / "m-test"
+    return Path(os.environ["XDG_STATE_HOME"]) / "myhub" / "firstmate" / "m-test"
 
 
 def _seed_chief(name: str = OLD, tmux_target: str | None = None) -> dict[str, Path]:
-    """A chief registration naming ``name``, as `ai cos` writes it."""
+    """A chief registration naming ``name``, as `ai c -F` writes it."""
     home = _chief_home()
     (home / "state").mkdir(parents=True, exist_ok=True)
     registration = home / "state" / "chief-session.json"
@@ -1375,7 +1375,7 @@ def _seed_chief(name: str = OLD, tmux_target: str | None = None) -> dict[str, Pa
         json.dumps(
             {
                 "schema_version": 2,
-                "chief_of_staff_session": f"{name}@host",
+                "firstmate_session": f"{name}@host",
                 "chief_generation": 2,
                 "chief_routes": {"native_agent_name": name, "route_revision": 2},
                 "vp_sessions": [{"vp_id": "other-1@host"}],
@@ -1412,7 +1412,7 @@ def _assert_chief_names_new(chief: dict[str, Path]) -> None:
     )
     assert registration["chief_generation"] == 2
     registry = json.loads(chief["registry"].read_text(encoding="utf-8"))
-    assert registry["chief_of_staff_session"] == f"{NEW}@host"
+    assert registry["firstmate_session"] == f"{NEW}@host"
     assert registry["chief_routes"] == {"native_agent_name": NEW, "route_revision": 2}
     assert registry["vp_sessions"] == [{"vp_id": "other-1@host"}]
 

@@ -1,6 +1,6 @@
-"""`ai cos` launches one chief-of-staff session per machine and refuses to guess.
+"""`ai c -F` launches one firstmate session per machine and refuses to guess.
 
-The chief-of-staff home is a per-machine state directory the environment's installer
+The firstmate home is a per-machine state directory the environment's installer
 seeds. The launcher must resolve it from the machine key, refuse a missing or unseeded
 home, refuse a second chief while the first is running, write the registration other
 sessions read, and only then hand off to the ordinary Claude launch with FM_HOME and the
@@ -26,7 +26,7 @@ from conftest import run_cli as _run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from launch_naming import record_stopped_session
 
-from ai_cli import chief_of_staff as cos
+from ai_cli import firstmate as cos
 from ai_cli.transport import REMOTE_LAUNCH_REFUSED_EXIT
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
@@ -35,7 +35,7 @@ VALID_POLICY = '{"schema_version":1,"primary":"native","fallbacks":["agent-mail"
 
 
 def run_cli(argv, config=None, env=None):
-    """``conftest.run_cli`` with the ``[chief_of_staff]`` settings configured."""
+    """``conftest.run_cli`` with the ``[firstmate]`` settings configured."""
     return _run_cli(argv, config=with_environment_config(config), env=env)
 
 
@@ -86,7 +86,7 @@ def seeded_home(tmp_path, monkeypatch):
     state = tmp_path / "state"
     monkeypatch.setenv("XDG_STATE_HOME", str(state))
     monkeypatch.setenv(cos.MACHINE_KEY_ENV, "machine-key-1")
-    home = state / "myhub" / "chief-of-staff" / "machine-key-1"
+    home = state / "myhub" / "firstmate" / "machine-key-1"
     (home / "config").mkdir(parents=True)
     (home / "state").mkdir()
     (home / "config" / "message-transports.json").write_text(VALID_POLICY)
@@ -105,22 +105,22 @@ class TestResolveChiefHome:
 
     def test_given_no_key_anywhere_when_resolved_then_refuses_naming_the_remedy(self, monkeypatch):
         monkeypatch.delenv(cos.MACHINE_KEY_ENV, raising=False)
-        with pytest.raises(cos.ChiefOfStaffError, match="machine-key"):
+        with pytest.raises(cos.FirstmateError, match="machine-key"):
             cos.resolve_chief_home(None, None)
 
     def test_given_path_like_key_when_resolved_then_refuses(self):
-        with pytest.raises(cos.ChiefOfStaffError, match="plain token"):
+        with pytest.raises(cos.FirstmateError, match="plain token"):
             cos.resolve_chief_home(None, "../escape")
 
 
 class TestValidateChiefHome:
     def test_given_missing_home_when_validated_then_refuses_with_provisioning_remedy(self, tmp_path):
-        with pytest.raises(cos.ChiefOfStaffError, match="does not exist"):
+        with pytest.raises(cos.FirstmateError, match="does not exist"):
             cos.validate_chief_home(tmp_path / "absent")
 
     def test_given_home_without_policy_when_validated_then_refuses_naming_the_file(self, tmp_path):
         (tmp_path / "config").mkdir()
-        with pytest.raises(cos.ChiefOfStaffError, match=r"message-transports\.json"):
+        with pytest.raises(cos.FirstmateError, match=r"message-transports\.json"):
             cos.validate_chief_home(tmp_path)
 
     def test_given_seeded_home_when_validated_then_passes(self, seeded_home):
@@ -133,7 +133,7 @@ class TestRegistration:
 
     def test_given_malformed_registration_when_read_then_refuses(self, seeded_home):
         cos.registration_path(seeded_home).write_text("{not json")
-        with pytest.raises(cos.ChiefOfStaffError, match="not JSON"):
+        with pytest.raises(cos.FirstmateError, match="not JSON"):
             cos.read_registration(seeded_home)
 
     def test_given_first_launch_when_written_then_registry_and_registration_are_private_and_complete(self, seeded_home):
@@ -157,7 +157,7 @@ class TestRegistration:
         assert on_disk["chief_generation"] == 1
         registry = json.loads(cos.registry_path(seeded_home).read_text())
         assert registry["schema_version"] == 2
-        assert registry["chief_of_staff_session"] == "myproject-cos-1@workstation"
+        assert registry["firstmate_session"] == "myproject-cos-1@workstation"
         assert registry["chief_routes"]["native_agent_name"] == "myproject-cos-1"
         assert registry["chief_routes"]["route_revision"] == 1
         assert registry["chief_instance_key"] == "example-chief/machine-key-1"
@@ -222,13 +222,13 @@ def _launch_patches(stack: ExitStack, live: bool, real_names: bool = False):
     # The attach execs tmux and never returns; SystemExit(0) stands in for that.
     launch.attach = stack.enter_context(patch("ai_cli.main._do_attach", side_effect=SystemExit(0)))
     targets: list[tuple[str, dict]] = [
-        ("ai_cli.chief_of_staff.tmux_panes_all_dead", {"return_value": False}),
+        ("ai_cli.firstmate.tmux_panes_all_dead", {"return_value": False}),
         ("ai_cli.session._tmux_session_names", {"return_value": []}),
         ("ai_cli.main._ensure_dolt_server", {}),
         ("ai_cli.main._launch_install_origin", {}),
         ("ai_cli.main._tunnel._ensure_nats_tunnel", {}),
         ("ai_cli.session.get_project_prefix", {"return_value": "myproject"}),
-        ("ai_cli.chief_of_staff.tmux_has_session", {"return_value": live}),
+        ("ai_cli.firstmate.tmux_has_session", {"return_value": live}),
         ("ai_cli.config.detect_machine_profile", {"return_value": {"host_id": "workstation", "os_type": "linux"}}),
         ("ai_cli.tmux_setup.config_opts_out", {"return_value": False}),
     ]
@@ -261,14 +261,14 @@ class TestCosCommand:
                     "ai_cli.session_naming.resolve_host_alias", side_effect=HostAliasError("no host alias configured")
                 )
             )
-            code, _out, err = run_cli(["ai", "cos", *(["--dry-run"] if dry_run else [])])
+            code, _out, err = run_cli(["ai", "c", "-F", *(["--dry-run"] if dry_run else [])])
             launch.assert_not_called()
         assert code == 1
         assert "no host alias configured" in err
         assert not cos.registration_path(seeded_home).exists()
         assert not cos.registry_path(seeded_home).exists()
 
-    @pytest.mark.parametrize("command", [["cos"], ["c", "-F"], ["g", "-F"], ["p", "-F"], ["cx", "-F"]])
+    @pytest.mark.parametrize("command", [["c", "-F"], ["g", "-F"], ["p", "-F"], ["cx", "-F"]])
     @pytest.mark.parametrize("suffix", [[], ["review"]])
     @pytest.mark.usefixtures("chief_names")
     def test_given_host_alias_when_chief_registered_then_names_equal_the_launch_plan(
@@ -321,7 +321,7 @@ class TestCosCommand:
         monkeypatch.delenv(cos.ROLE_ENV, raising=False)
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False)
-            code, _out, err = run_cli(["ai", "cos"])
+            code, _out, err = run_cli(["ai", "c", "-F"])
             assert code == 0, err
             launch.assert_called_once()
             kwargs = launch.call_args.kwargs
@@ -329,25 +329,25 @@ class TestCosCommand:
         assert kwargs["name"] == "chief"
         assert kwargs["no_worktree"] is False
         assert launch.seen_env[cos.FM_HOME_ENV] == str(seeded_home)
-        assert launch.seen_env[cos.ROLE_ENV] == "chief-of-staff"
+        assert launch.seen_env[cos.ROLE_ENV] == "firstmate"
         registration = json.loads(cos.registration_path(seeded_home).read_text())
         assert registration["native_agent_name"] == "hub-chief-1"
         assert registration["tmux_target"] == "c-hub-chief-1"
         assert registration["machine_key"] == "machine-key-1"
         assert registration["machine_name"] == "workstation"
-        assert "chief-of-staff registered: agent hub-chief-1" in err
+        assert "firstmate registered: agent hub-chief-1" in err
 
     def test_given_no_worktree_requested_when_launched_then_isolation_is_off(self, seeded_home):
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False)
-            code, _out, err = run_cli(["ai", "cos", "-W"])
+            code, _out, err = run_cli(["ai", "c", "-F", "-W"])
             assert code == 0, err
             assert launch.call_args.kwargs["no_worktree"] is True
 
     def test_given_dry_run_when_launched_then_nothing_is_registered(self, seeded_home):
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False)
-            code, _out, _err = run_cli(["ai", "cos", "--dry-run"])
+            code, _out, _err = run_cli(["ai", "c", "-F", "--dry-run"])
             assert code == 0
             assert launch.call_args.kwargs["dry_run"] is True
         assert not cos.registration_path(seeded_home).exists()
@@ -357,7 +357,7 @@ class TestCosCommand:
         monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
         monkeypatch.setenv(cos.MACHINE_KEY_ENV, "machine-key-1")
         with patch("ai_cli.main._do_session_launch") as launch:
-            code, _out, err = run_cli(["ai", "cos"])
+            code, _out, err = run_cli(["ai", "c", "-F"])
         assert code == 1
         assert "does not exist" in err
         assert "machine-key-1" in err
@@ -367,7 +367,7 @@ class TestCosCommand:
         monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
         monkeypatch.delenv(cos.MACHINE_KEY_ENV, raising=False)
         with patch("ai_cli.main._do_session_launch") as launch:
-            code, _out, err = run_cli(["ai", "cos"])
+            code, _out, err = run_cli(["ai", "c", "-F"])
         assert code == 1
         assert cos.MACHINE_KEY_ENV in err
         launch.assert_not_called()
@@ -377,11 +377,11 @@ class TestCosCommand:
         cos.registration_path(seeded_home).write_text(json.dumps(registration))
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=True)
-            code, _out, err = run_cli(["ai", "cos"])
+            code, _out, err = run_cli(["ai", "c", "-F"])
             launch.assert_not_called()
             launch.attach.assert_called_once_with("c-hub-chief-1")
         assert code == 0, err
-        assert "attaching to the running chief-of-staff hub-chief-1" in err
+        assert "attaching to the running firstmate hub-chief-1" in err
 
     def test_given_live_chief_when_launched_with_split_then_it_is_split_instead_of_attached(
         self, seeded_home, monkeypatch
@@ -392,13 +392,13 @@ class TestCosCommand:
         monkeypatch.delenv("LC_TERMINAL", raising=False)
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=True)
-            code, _out, err = run_cli(["ai", "cos", "-A"])
+            code, _out, err = run_cli(["ai", "c", "-F", "-A"])
             launch.assert_not_called()
             launch.attach.assert_not_called()
         assert code == 0, err
         assert "split needs iTerm2 on macOS" in err
         assert "attach with `ai attach c-hub-chief-1`" in err
-        assert "attaching to the running chief-of-staff" not in err
+        assert "attaching to the running firstmate" not in err
         assert json.loads(cos.registration_path(seeded_home).read_text()) == registration
         assert not cos.registry_path(seeded_home).exists()
 
@@ -415,7 +415,7 @@ class TestCosCommand:
         cos.registry_path(seeded_home).write_text(json.dumps({"schema_version": 2, "chief_generation": 3}))
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False)
-            code, _out, _err = run_cli(["ai", "cos"])
+            code, _out, _err = run_cli(["ai", "c", "-F"])
             launch.assert_called_once()
         assert code == 0
         assert json.loads(cos.registry_path(seeded_home).read_text())["chief_generation"] == 4
@@ -424,7 +424,7 @@ class TestCosCommand:
     def test_given_positional_suffix_when_launched_then_it_names_the_session(self, seeded_home):
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False, real_names=True)
-            code, _out, err = run_cli(["ai", "cos", "review"])
+            code, _out, err = run_cli(["ai", "c", "-F", "review"])
             assert code == 0, err
             assert launch.call_args.kwargs["name"] == "hub-tst-chief-review-ada"
         registration = json.loads(cos.registration_path(seeded_home).read_text())
@@ -438,14 +438,14 @@ class TestCosCommand:
         (home / "config" / "message-transports.json").write_text(VALID_POLICY)
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False)
-            code, _out, _err = run_cli(["ai", "cos", "-H", str(home), "-k", "key-x"])
+            code, _out, _err = run_cli(["ai", "c", "-F", "-H", str(home), "-k", "key-x"])
             launch.assert_called_once()
         assert code == 0
         assert launch.seen_env[cos.FM_HOME_ENV] == str(home)
         assert json.loads(cos.registration_path(home).read_text())["machine_key"] == "key-x"
 
     def test_given_help_when_asked_then_cos_is_documented(self):
-        code, out, _err = run_cli(["ai", "cos", "--help"])
+        code, out, _err = run_cli(["ai", "c", "-F", "--help"])
         assert code == 0
         assert "--machine-key" in out
         assert "--fm-home" in out
@@ -453,7 +453,7 @@ class TestCosCommand:
 
 
 class TestChiefFlag:
-    """`--chief` turns any engine's session into this machine's chief session."""
+    """`--firstmate` turns any engine's session into this machine's chief session."""
 
     def test_given_claude_chief_when_launched_then_named_chief_with_a_worktree(
         self, seeded_home, monkeypatch, chief_names
@@ -462,14 +462,14 @@ class TestChiefFlag:
         monkeypatch.delenv(cos.ROLE_ENV, raising=False)
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False, real_names=True)
-            code, _out, err = run_cli(["ai", "c", "--chief"])
+            code, _out, err = run_cli(["ai", "c", "--firstmate"])
             assert code == 0, err
             kwargs = launch.call_args.kwargs
         assert kwargs["engine"] == "c"
         assert kwargs["name"] == "hub-tst-chief-ada"
         assert kwargs["no_worktree"] is False
         assert launch.seen_env[cos.FM_HOME_ENV] == str(seeded_home)
-        assert launch.seen_env[cos.ROLE_ENV] == "chief-of-staff"
+        assert launch.seen_env[cos.ROLE_ENV] == "firstmate"
         registration = json.loads(cos.registration_path(seeded_home).read_text())
         assert registration["native_agent_name"] == "hub-tst-chief-ada"
         assert registration["tmux_target"] == "c-hub-tst-chief-ada"
@@ -489,7 +489,7 @@ class TestChiefFlag:
         monkeypatch.setenv("AI_CLI_SESSION_NAMES", "1")
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False, real_names=True)
-            code, _out, err = run_cli(["ai", "c", "--chief"])
+            code, _out, err = run_cli(["ai", "c", "--firstmate"])
             assert code == 0, err
             title = launch.call_args.kwargs["name"]
         token = title.rsplit("-", 1)[-1]
@@ -500,7 +500,7 @@ class TestChiefFlag:
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=True, real_names=True)
             stack.enter_context(patch("ai_cli.session._tmux_session_names", return_value=[f"c-{title}"]))
-            code, _out, err = run_cli(["ai", "c", "--chief", "review"])
+            code, _out, err = run_cli(["ai", "c", "--firstmate", "review"])
         assert code == 1
         assert "one chief per machine" in err
         assert not launch.called
@@ -509,7 +509,7 @@ class TestChiefFlag:
     def test_given_a_positional_suffix_when_launched_then_it_sits_between_chief_and_the_first_name(self, seeded_home):
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False, real_names=True)
-            code, _out, err = run_cli(["ai", "c", "--chief", "review"])
+            code, _out, err = run_cli(["ai", "c", "--firstmate", "review"])
             assert code == 0, err
             assert launch.call_args.kwargs["name"] == "hub-tst-chief-review-ada"
         registration = json.loads(cos.registration_path(seeded_home).read_text())
@@ -520,7 +520,7 @@ class TestChiefFlag:
     def test_given_an_unsafe_suffix_when_launched_then_it_is_sanitized_like_any_session_name(self, seeded_home):
         with ExitStack() as stack:
             _launch_patches(stack, live=False, real_names=True)
-            code, _out, err = run_cli(["ai", "c", "--chief", "Review/Queue"])
+            code, _out, err = run_cli(["ai", "c", "--firstmate", "Review/Queue"])
             assert code == 0, err
         registration = json.loads(cos.registration_path(seeded_home).read_text())
         assert registration["native_agent_name"] == "hub-tst-chief-review-queue-ada"
@@ -542,7 +542,7 @@ class TestChiefFlag:
     def test_given_no_worktree_requested_when_chief_then_isolation_is_off(self, seeded_home):
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False, real_names=True)
-            code, _out, err = run_cli(["ai", "c", "--chief", "-W"])
+            code, _out, err = run_cli(["ai", "c", "--firstmate", "-W"])
             assert code == 0, err
             assert launch.call_args.kwargs["no_worktree"] is True
 
@@ -571,7 +571,7 @@ class TestChiefFlag:
         )
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=True, real_names=True)
-            code, _out, err = run_cli(["ai", "g", "--chief"])
+            code, _out, err = run_cli(["ai", "g", "--firstmate"])
             launch.assert_not_called()
             launch.attach.assert_called_once_with("c-hub-chief-1")
         assert code == 0, err
@@ -580,7 +580,7 @@ class TestChiefFlag:
         with patch("ai_cli.main._do_session_launch") as launch:
             code, _out, err = run_cli(["ai", "c", "-k", "machine-key-1"])
         assert code == 1
-        assert "--chief" in err
+        assert "--firstmate" in err
         launch.assert_not_called()
 
     def test_given_an_ordinary_session_when_launched_then_nothing_is_registered(self, seeded_home, monkeypatch):
@@ -596,7 +596,7 @@ class TestChiefFlag:
     def test_given_dry_run_when_chief_then_nothing_is_registered(self, seeded_home):
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False, real_names=True)
-            code, _out, err = run_cli(["ai", "c", "--chief", "--dry-run"])
+            code, _out, err = run_cli(["ai", "c", "--firstmate", "--dry-run"])
             assert code == 0, err
             assert launch.call_args.kwargs["dry_run"] is True
         assert not cos.registration_path(seeded_home).exists()
@@ -606,7 +606,7 @@ class TestChiefFlag:
     def test_given_help_when_asked_then_every_engine_documents_the_chief_options(self, engine):
         code, out, _err = run_cli(["ai", engine, "--help"])
         assert code == 0
-        assert "--chief" in out
+        assert "--firstmate" in out
         assert "--machine-key" in out
         assert "--fm-home" in out
 
@@ -614,9 +614,9 @@ class TestChiefFlag:
 def test_tmux_env_forwarding_carries_the_chief_home_and_role_only_when_set():
     from ai_cli.main import build_tmux_env_flags
 
-    flags = build_tmux_env_flags({"PATH": "/bin", "FM_HOME": "/state/chief", "AI_SESSION_ROLE": "chief-of-staff"})
+    flags = build_tmux_env_flags({"PATH": "/bin", "FM_HOME": "/state/chief", "AI_SESSION_ROLE": "firstmate"})
     assert "FM_HOME=/state/chief" in flags
-    assert "AI_SESSION_ROLE=chief-of-staff" in flags
+    assert "AI_SESSION_ROLE=firstmate" in flags
     plain = build_tmux_env_flags({"PATH": "/bin"})
     assert not any(flag.startswith(("FM_HOME=", "AI_SESSION_ROLE=")) for flag in plain)
     xdg = next(flag for flag in plain if flag.startswith("XDG_STATE_HOME="))
@@ -657,9 +657,9 @@ def _dispatcher_patches(stack: ExitStack) -> None:
     proved to resolve, check and write nothing about the chief: that is all the remote's.
     """
     for target in (
-        "ai_cli.chief_of_staff.resolve_chief_home",
-        "ai_cli.chief_of_staff.read_registration",
-        "ai_cli.chief_of_staff.write_registration",
+        "ai_cli.firstmate.resolve_chief_home",
+        "ai_cli.firstmate.read_registration",
+        "ai_cli.firstmate.write_registration",
         "ai_cli.main.subprocess.run",
         "os.execvp",
     ):
@@ -679,24 +679,24 @@ class TestRemoteChief:
     """A chief runs on whichever machine it is launched on; `-R` puts it on the remote one.
 
     Cross-machine messaging reaches it wherever it runs, so the dispatching machine only
-    plans the ssh hand-off and forwards ``--chief``; the remote ``ai`` owns the chief
+    plans the ssh hand-off and forwards ``--firstmate``; the remote ``ai`` owns the chief
     home, the one-chief check, the registration and the host-aliased session name.
     """
 
-    @pytest.mark.parametrize("command", [["cos"], ["c", "-F"], ["g", "-F"], ["p", "-F"], ["cx", "--chief"]])
+    @pytest.mark.parametrize("command", [["c", "-F"], ["g", "-F"], ["p", "-F"], ["cx", "--firstmate"]])
     def test_given_remote_machine_when_chief_dry_run_then_plan_hands_the_chief_to_that_host(
         self, command, monkeypatch, tmp_path
     ):
         monkeypatch.delenv(cos.MACHINE_KEY_ENV, raising=False)
         monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-        engine = "c" if command == ["cos"] else command[0]
+        engine = command[0]
         with ExitStack() as stack:
             _dispatcher_patches(stack)
             code, out, err = run_cli(["ai", *command, "-R", "-m", "fw", "--dry-run"], config=REMOTE_CONFIG)
         assert code == 0, err
         assert "target host  dev@fw.example.com:22 (ssh)" in out
-        assert f"remote cmd   ai {engine} --is-remote --project-prefix hub --project myhub --chief chief" in out
-        assert "role         chief-of-staff" in out
+        assert f"remote cmd   ai {engine} --is-remote --project-prefix hub --project myhub --firstmate chief" in out
+        assert "role         firstmate" in out
         assert not (tmp_path / "state" / "chief").exists()
 
     def test_given_home_options_when_remote_chief_dry_run_then_they_reach_the_remote_ai_unexpanded(
@@ -714,17 +714,16 @@ class TestRemoteChief:
         with ExitStack() as stack:
             _dispatcher_patches(stack)
             code, out, err = run_cli(
-                ["ai", "cos", "-R", "-m", "fw", "-k", "key-x", "-H", "~/chief home", "review", "--dry-run"],
+                ["ai", "c", "-F", "-R", "-m", "fw", "-k", "key-x", "-H", "~/chief home", "review", "--dry-run"],
                 config=REMOTE_CONFIG,
             )
         assert code == 0, err
-        assert "--chief --machine-key key-x --fm-home '~/chief home' chief-review" in out
+        assert "--firstmate --machine-key key-x --fm-home '~/chief home' chief-review" in out
         assert "dispatcher-home" not in out
 
     @pytest.mark.parametrize(
         ("argv", "expands"),
         [
-            (["cos", "-R"], False),
             (["c", "-F", "-H", "~/x"], False),
             (["-v", "cx"], False),
             (["migrate-transcript", "~/dest"], True),
@@ -759,7 +758,7 @@ class TestRemoteChief:
         monkeypatch.delenv(cos.MACHINE_KEY_ENV, raising=False)
         with ExitStack() as stack:
             _dispatcher_patches(stack)
-            code, _out, err = run_cli(["ai", "cos", "-R", "-m", "nope", "--dry-run"], config=REMOTE_CONFIG)
+            code, _out, err = run_cli(["ai", "c", "-F", "-R", "-m", "nope", "--dry-run"], config=REMOTE_CONFIG)
         assert code == 1
         assert "nope" in err
         assert "fw, hz" in err
@@ -774,13 +773,13 @@ class TestRemoteChief:
         with (
             patch("ai_cli.main.sys.platform", "linux"),
             patch("shutil.which", side_effect=_which_finding("ssh")),
-            patch("ai_cli.chief_of_staff.write_registration", side_effect=_explode),
+            patch("ai_cli.firstmate.write_registration", side_effect=_explode),
         ):
-            runner = _run_cli_with_args(["ai", "cos", "-R", "-m", "fw"], REMOTE_CONFIG, capture_ssh_runner=True)
+            runner = _run_cli_with_args(["ai", "c", "-F", "-R", "-m", "fw"], REMOTE_CONFIG, capture_ssh_runner=True)
         runner.assert_called_once()
         ssh_args = runner.call_args[0][0]
         assert "dev@fw.example.com" in ssh_args
-        assert ssh_args[-1].endswith("--chief chief'")
+        assert ssh_args[-1].endswith("--firstmate chief'")
 
     def test_given_allocated_remote_slot_when_remote_side_runs_then_it_registers_that_slot_with_its_alias(
         self, seeded_home, monkeypatch
@@ -792,7 +791,7 @@ class TestRemoteChief:
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False, real_names=True)
             code, _out, err = run_cli(
-                ["ai", "c", "--is-remote", "--project-prefix", "hub", "--chief", "c-r-hub-fw-chief-1"]
+                ["ai", "c", "--is-remote", "--project-prefix", "hub", "--firstmate", "c-r-hub-fw-chief-1"]
             )
             assert code == 0, err
             assert launch.call_args.kwargs["name"] == "c-r-hub-fw-chief-1"
@@ -800,7 +799,7 @@ class TestRemoteChief:
         assert registration["native_agent_name"] == "hub-fw-chief-1"
         assert registration["tmux_target"] == "c-r-hub-fw-chief-1"
         assert launch.seen_env[cos.FM_HOME_ENV] == str(seeded_home)
-        assert launch.seen_env[cos.ROLE_ENV] == "chief-of-staff"
+        assert launch.seen_env[cos.ROLE_ENV] == "firstmate"
 
     def test_given_live_chief_on_remote_when_remote_side_runs_then_refuses(self, seeded_home):
         cos.registration_path(seeded_home).write_text(
@@ -809,7 +808,7 @@ class TestRemoteChief:
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=True, real_names=True)
             code, _out, err = run_cli(
-                ["ai", "c", "--is-remote", "--project-prefix", "hub", "--chief", "c-r-hub-fw-chief-2"]
+                ["ai", "c", "--is-remote", "--project-prefix", "hub", "--firstmate", "c-r-hub-fw-chief-2"]
             )
             launch.assert_not_called()
         assert code == REMOTE_LAUNCH_REFUSED_EXIT
@@ -825,7 +824,7 @@ class TestRemoteChief:
                     "ai_cli.session_naming.resolve_host_alias", side_effect=HostAliasError("no host alias configured")
                 )
             )
-            code, _out, err = run_cli(["ai", "c", "--is-remote", "--project-prefix", "hub", "--chief"])
+            code, _out, err = run_cli(["ai", "c", "--is-remote", "--project-prefix", "hub", "--firstmate"])
             launch.assert_not_called()
         assert code == REMOTE_LAUNCH_REFUSED_EXIT
         assert "no host alias configured" in err
@@ -870,7 +869,7 @@ def _real_plan(stack: ExitStack, monkeypatch):
 
 
 class TestChiefLaunchForms:
-    """`ai c chief[-N]`, `ai c [N] --chief`, with or without -R and -p hub, are all the
+    """`ai c chief[-N]`, `ai c [N] --firstmate`, with or without -R and -p hub, are all the
     chief launch in myhub whatever the cwd: a new chief is `hub-<host-alias>-chief-<first
     name>`, and an index chief started before first names keeps `hub-<host-alias>-chief-<N>`."""
 
@@ -881,8 +880,8 @@ class TestChiefLaunchForms:
             (["chief-3"], "hub-fw-chief-3"),
             (["chief-3", "-p", "hub"], "hub-fw-chief-3"),
             (["chief", "-p", "myhub"], "hub-fw-chief-ada"),
-            (["--chief"], "hub-fw-chief-ada"),
-            (["2", "--chief"], "hub-fw-chief-2"),
+            (["--firstmate"], "hub-fw-chief-ada"),
+            (["2", "--firstmate"], "hub-fw-chief-2"),
             (["2", "-F", "-p", "hub"], "hub-fw-chief-2"),
         ],
     )
@@ -924,16 +923,16 @@ class TestChiefLaunchForms:
             kwargs = launch.call_args.kwargs
         assert kwargs["project"] == CHIEF_PROJECT
         assert launch.seen_env[cos.FM_HOME_ENV] == str(seeded_home)
-        assert launch.seen_env[cos.ROLE_ENV] == "chief-of-staff"
+        assert launch.seen_env[cos.ROLE_ENV] == "firstmate"
         registration = json.loads(cos.registration_path(seeded_home).read_text())
         assert registration["native_agent_name"] == ("hub-fw-chief-3" if name.endswith("3") else "hub-fw-chief-ada")
 
     @pytest.mark.parametrize(
         ("argv", "remote_tail"),
         [
-            (["chief-2", "-R"], "--chief chief-2"),
-            (["chief", "-R", "-p", "hub"], "--chief chief"),
-            (["2", "-R", "--chief"], "--chief chief-2"),
+            (["chief-2", "-R"], "--firstmate chief-2"),
+            (["chief", "-R", "-p", "hub"], "--firstmate chief"),
+            (["2", "-R", "--firstmate"], "--firstmate chief-2"),
         ],
     )
     def test_given_a_chief_form_with_remote_when_dry_run_then_remote_environment_repo_chief_is_planned(
@@ -957,7 +956,7 @@ class TestChiefLaunchForms:
         launch.assert_not_called()
         assert not cos.registration_path(seeded_home).exists()
 
-    @pytest.mark.parametrize("argv", [["chief", "-p", "other-repo"], ["--chief", "-p", "other-repo"]])
+    @pytest.mark.parametrize("argv", [["chief", "-p", "other-repo"], ["--firstmate", "-p", "other-repo"]])
     def test_given_another_project_when_chief_launched_then_refuses(self, argv, seeded_home):
         with patch("ai_cli.main._do_session_launch") as launch:
             code, _out, err = run_cli(["ai", "c", *argv])
@@ -998,7 +997,7 @@ class TestChiefLaunchForms:
 # Names are c-hub-fw-chief-N locally, c-r-hub-fw-chief-N when launched from
 # another machine, never prefixed twice.
 
-REMOTE_SIDE = ["c", "--is-remote", "--project-prefix", "hub", "--project", "myhub", "--chief"]
+REMOTE_SIDE = ["c", "--is-remote", "--project-prefix", "hub", "--project", "myhub", "--firstmate"]
 
 
 def _hold_index(chief_project: Path, title: str) -> None:
@@ -1028,12 +1027,9 @@ class TestAttach:
             ["c", "chief-1"],
             ["c", "chief", "1"],
             ["c", "chief-1", "-p", "hub"],
-            ["c", "--chief", "1"],
-            ["c", "--chief"],
-            ["cos"],
-            ["cos", "1", "-r"],
-            ["mychief", "1", "-r"],
-            ["c", "--mychief", "1"],
+            ["c", "--firstmate", "1"],
+            ["c", "--firstmate"],
+            ["c", "-F", "1", "-r"],
         ],
     )
     def test_given_a_running_chief_when_any_form_names_it_then_attaches_and_writes_nothing(
@@ -1128,8 +1124,8 @@ class TestResumeAndCreate:
         _hold_index(chief_project, "hub-fw-chief-1")
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=True, real_names=True)
-            stack.enter_context(patch("ai_cli.chief_of_staff.tmux_panes_all_dead", return_value=True))
-            code, _out, err = run_cli(["ai", "cos", "-r"])
+            stack.enter_context(patch("ai_cli.firstmate.tmux_panes_all_dead", return_value=True))
+            code, _out, err = run_cli(["ai", "c", "-F", "-r"])
             launch.attach.assert_not_called()
             kwargs = launch.call_args.kwargs
         assert code == 0, err
@@ -1145,7 +1141,7 @@ class TestResumeAndCreate:
         _hold_index(chief_project, "hub-fw-chief-1")
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False, real_names=True)
-            code, _out, err = run_cli(["ai", "mychief", "1", "-r"])
+            code, _out, err = run_cli(["ai", "c", "-F", "1", "-r"])
             kwargs = launch.call_args.kwargs
         assert code == 0, err
         assert kwargs["name"] == "chief-1"
@@ -1256,10 +1252,8 @@ class TestNaming:
             (["c", "chief-1"], "c-hub-fw-chief-1"),
             (["c", "chief", "2"], "c-hub-fw-chief-2"),
             (["c", "chief-2", "-p", "hub"], "c-hub-fw-chief-2"),
-            (["c", "--chief", "2"], "c-hub-fw-chief-2"),
-            (["cos", "2"], "c-hub-fw-chief-2"),
-            (["mychief", "1"], "c-hub-fw-chief-1"),
-            (["c", "--mychief", "1"], "c-hub-fw-chief-1"),
+            (["c", "--firstmate", "2"], "c-hub-fw-chief-2"),
+            (["c", "-F", "2"], "c-hub-fw-chief-2"),
             ([*REMOTE_SIDE, "c-r-hub-fw-chief-2"], "c-r-hub-fw-chief-2"),
             ([*REMOTE_SIDE, "chief-2"], "c-r-hub-fw-chief-2"),
             ([*REMOTE_SIDE, "chief"], "c-r-hub-fw-chief-ada"),
@@ -1307,13 +1301,11 @@ class TestRemoteForms:
     @pytest.mark.parametrize(
         ("argv", "tail"),
         [
-            (["cos", "1", "-r"], "--chief --resume chief-1"),
-            (["c", "chief", "1", "-r"], "--chief --resume chief-1"),
-            (["c", "chief-1", "-r"], "--chief --resume chief-1"),
-            (["mychief", "1", "-r"], "--chief --resume chief-1"),
-            (["c", "--mychief", "1", "-r"], "--chief --resume chief-1"),
-            (["c", "--chief", "1", "-r"], "--chief --resume chief-1"),
-            (["c", "chief-1", "-p", "hub"], "--chief chief-1"),
+            (["c", "-F", "1", "-r"], "--firstmate --resume chief-1"),
+            (["c", "chief", "1", "-r"], "--firstmate --resume chief-1"),
+            (["c", "chief-1", "-r"], "--firstmate --resume chief-1"),
+            (["c", "--firstmate", "1", "-r"], "--firstmate --resume chief-1"),
+            (["c", "chief-1", "-p", "hub"], "--firstmate chief-1"),
         ],
     )
     def test_given_every_chief_form_with_remote_when_dry_run_then_the_same_remote_command_is_planned(
@@ -1505,7 +1497,7 @@ class TestRelaunchFromBootRecipe:
 
 @pytest.mark.skipif(importlib.util.find_spec("fcntl") is None, reason="POSIX-only: fcntl advisory locks")
 class TestRegistryLock:
-    """``ai cos`` holds the registry lock across its whole load-change-save.
+    """``ai c -F`` holds the registry lock across its whole load-change-save.
 
     The other writer of ``registry.json`` takes ``fcntl.flock(LOCK_EX)`` on
     ``<home>/registry.json.lock`` around each load-change-save and replaces the file whole.
@@ -1558,8 +1550,8 @@ class TestRegistryLock:
         try:
             with ExitStack() as stack:
                 _launch_patches(stack, live=False)
-                stack.enter_context(patch("ai_cli.chief_of_staff._read_json_object", side_effect=observed_read))
-                code, _out, err = run_cli(["ai", "cos"])
+                stack.enter_context(patch("ai_cli.firstmate._read_json_object", side_effect=observed_read))
+                code, _out, err = run_cli(["ai", "c", "-F"])
         finally:
             writer.join(timeout=10.0)
         assert code == 0, err
@@ -1572,12 +1564,12 @@ class TestRegistryLock:
 
 def _config_without(key: str) -> dict:
     config = with_environment_config()
-    del config["chief_of_staff"][key]
+    del config["firstmate"][key]
     return config
 
 
 class TestChiefSettings:
-    """The names that tie a chief to one environment come from ``[chief_of_staff]``, never code."""
+    """The names that tie a chief to one environment come from ``[firstmate]``, never code."""
 
     @pytest.mark.parametrize("key", ["project", "session_name", "instance_key_prefix", "homes_dir"])
     def test_given_a_required_setting_unset_when_cos_launched_then_refuses_naming_it_and_writes_nothing(
@@ -1587,10 +1579,10 @@ class TestChiefSettings:
         monkeypatch.setattr("ai_cli.config.load_config", lambda *_args, **_kwargs: config)
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False)
-            code, _out, err = _run_cli(["ai", "cos"], config=config)
+            code, _out, err = _run_cli(["ai", "c", "-F"], config=config)
             launch.assert_not_called()
         assert code == 1
-        assert f"chief_of_staff.{key} is not set" in err
+        assert f"firstmate.{key} is not set" in err
         assert not cos.registration_path(seeded_home).exists()
         assert not cos.registry_path(seeded_home).exists()
 
@@ -1599,7 +1591,7 @@ class TestChiefSettings:
         monkeypatch.setattr("ai_cli.config.load_config", lambda *_args, **_kwargs: config)
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False)
-            code, _out, err = _run_cli(["ai", "cos", "-H", str(seeded_home)], config=config)
+            code, _out, err = _run_cli(["ai", "c", "-F", "-H", str(seeded_home)], config=config)
             launch.assert_called_once()
         assert code == 0, err
         assert cos.registration_path(seeded_home).exists()
@@ -1607,23 +1599,23 @@ class TestChiefSettings:
     def test_given_a_configured_instance_key_prefix_when_registered_then_the_registry_key_carries_it(
         self, seeded_home, monkeypatch
     ):
-        config = with_environment_config({"chief_of_staff": {"instance_key_prefix": "other-env-chief"}})
+        config = with_environment_config({"firstmate": {"instance_key_prefix": "other-env-chief"}})
         monkeypatch.setattr("ai_cli.config.load_config", lambda *_args, **_kwargs: config)
         with ExitStack() as stack:
             _launch_patches(stack, live=False)
-            code, _out, err = _run_cli(["ai", "cos"], config=config)
+            code, _out, err = _run_cli(["ai", "c", "-F"], config=config)
         assert code == 0, err
         registry = json.loads(cos.registry_path(seeded_home).read_text())
         assert registry["chief_instance_key"] == "other-env-chief/machine-key-1"
 
     def test_given_an_absolute_homes_dir_when_resolved_then_it_is_used_as_given(self, tmp_path, monkeypatch):
         homes = tmp_path / "chief-homes"
-        config = with_environment_config({"chief_of_staff": {"homes_dir": str(homes)}})
+        config = with_environment_config({"firstmate": {"homes_dir": str(homes)}})
         monkeypatch.setattr("ai_cli.config.load_config", lambda *_args, **_kwargs: config)
         assert cos.resolve_chief_home(None, "key-1") == homes / "key-1"
 
     def test_given_a_configured_session_name_when_named_positionally_then_it_is_the_chief_launch(self, monkeypatch):
-        config = with_environment_config({"chief_of_staff": {"session_name": "Lead"}})
+        config = with_environment_config({"firstmate": {"session_name": "Lead"}})
         monkeypatch.setattr("ai_cli.config.load_config", lambda *_args, **_kwargs: config)
         assert cos.is_chief_positional("lead-2")
         assert cos.chief_session_name("review") == "lead-review"
@@ -1634,80 +1626,6 @@ class TestChiefSettings:
         monkeypatch.setattr("ai_cli.config.load_config", lambda *_args, **_kwargs: config)
         assert not cos.is_chief_positional("chief-1")
         assert not cos.names_a_chief("myproject-box-chief-1")
-
-
-def _dispatched(argv, config):
-    """The ``(engine, options)`` an ``ai`` command line hands the session dispatcher."""
-    with patch("ai_cli.main._dispatch_session") as dispatch:
-        code, _out, err = _run_cli(["ai", *argv], config=config)
-    assert code == 0, err
-    engine, _ctx, options = dispatch.call_args.args
-    return engine, options
-
-
-class TestChiefAliases:
-    """``command_aliases`` and ``flag_aliases`` are synonyms for ``ai cos`` and ``--chief``, read from config."""
-
-    def test_given_a_configured_command_alias_when_invoked_then_it_dispatches_exactly_like_cos(self):
-        config = with_environment_config()
-
-        assert _dispatched(["mychief", "2", "-r"], config) == _dispatched(["cos", "2", "-r"], config)
-
-    @pytest.mark.parametrize("engine", ["c", "g", "p", "cx"])
-    def test_given_a_configured_flag_alias_when_passed_then_it_dispatches_exactly_like_chief(self, engine):
-        config = with_environment_config()
-
-        aliased = _dispatched([engine, "--mychief", "2"], config)
-
-        assert aliased == _dispatched([engine, "--chief", "2"], config)
-        assert aliased[1]["chief"] is True
-
-    def test_given_no_command_aliases_configured_when_the_alias_is_invoked_then_it_is_no_command(self):
-        config = _config_without("command_aliases")
-        with patch("ai_cli.main._dispatch_session") as dispatch:
-            code, _out, err = _run_cli(["ai", "mychief"], config=config)
-        assert code == 1
-        assert "No such command 'mychief'" in err
-        dispatch.assert_not_called()
-
-    def test_given_no_flag_aliases_configured_when_the_alias_is_passed_then_it_is_not_the_chief(self):
-        engine, options = _dispatched(["c", "--mychief", "2"], _config_without("flag_aliases"))
-
-        assert engine == "c"
-        assert options["chief"] is False
-
-    @pytest.mark.parametrize("argv", [["cos"], ["ls"]])
-    def test_given_a_command_alias_naming_a_built_in_when_any_command_runs_then_refuses_naming_it(self, argv):
-        config = with_environment_config({"chief_of_staff": {"command_aliases": ["ls"]}})
-        with patch("ai_cli.main._dispatch_session") as dispatch, patch("ai_cli.main._do_ls") as do_ls:
-            code, _out, err = _run_cli(["ai", *argv], config=config)
-        assert code == 1
-        assert "command_aliases names 'ls', which is already the `ai ls` command" in err
-        dispatch.assert_not_called()
-        do_ls.assert_not_called()
-
-    @pytest.mark.parametrize("alias", ["resume", "chief", "help"])
-    def test_given_a_flag_alias_naming_an_existing_option_when_launched_then_refuses_naming_it(self, alias):
-        config = with_environment_config({"chief_of_staff": {"flag_aliases": [alias]}})
-        with patch("ai_cli.main._dispatch_session") as dispatch:
-            code, _out, err = _run_cli(["ai", "c", "--chief"], config=config)
-        assert code == 1
-        assert f"flag_aliases names {alias!r}, but --{alias} is already an option of `ai c`" in err
-        dispatch.assert_not_called()
-
-    @pytest.mark.parametrize(
-        ("key", "value"),
-        [("command_aliases", "mychief"), ("flag_aliases", ["--mychief"]), ("command_aliases", [""])],
-    )
-    def test_given_an_alias_setting_that_is_not_a_list_of_bare_names_when_launched_then_refuses_naming_it(
-        self, key, value
-    ):
-        config = with_environment_config({"chief_of_staff": {key: value}})
-        with patch("ai_cli.main._dispatch_session") as dispatch:
-            code, _out, err = _run_cli(["ai", "c", "--chief"], config=config)
-        assert code == 1
-        assert f"chief_of_staff.{key} must be a list of bare names" in err
-        dispatch.assert_not_called()
 
 
 class TestRemoteChiefPaneName:
@@ -1731,7 +1649,7 @@ class TestRemoteChiefPaneName:
             patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None) as lease,
             patch("ai_cli.iterm2._emit_iterm2_profile_setup") as profile,
         ):
-            runner = _run_cli_with_args(["ai", "cos", "-R", "-m", "fw"], REMOTE_CONFIG, capture_ssh_runner=True)
+            runner = _run_cli_with_args(["ai", "c", "-F", "-R", "-m", "fw"], REMOTE_CONFIG, capture_ssh_runner=True)
         return runner, lease, profile
 
     def test_given_remote_runs_a_chief_when_unnumbered_dispatch_then_pane_lease_and_cleanup_use_its_name(
@@ -1748,7 +1666,7 @@ class TestRemoteChiefPaneName:
     ):
         runner, _lease, _profile = self._dispatch(monkeypatch, tmp_path, self.REMOTE_NAME)
 
-        assert runner.call_args[0][0][-1].endswith("--chief chief'")
+        assert runner.call_args[0][0][-1].endswith("--firstmate chief'")
         assert self.REMOTE_NAME not in runner.call_args[0][0][-1]
 
     def test_given_remote_cannot_name_a_chief_when_unnumbered_dispatch_then_a_placeholder_titles_the_pane(
@@ -1792,13 +1710,13 @@ class TestRemoteChiefPaneName:
             run.return_value.returncode = 0
             run.return_value.stdout = json.dumps({"session_id": self.REMOTE_NAME})
             answer = _request_remote_chief_session(
-                ["ssh", "host"], "zsh", ["--chief", "--machine-key", "key-x", "--fm-home", "~/chief home"]
+                ["ssh", "host"], "zsh", ["--firstmate", "--machine-key", "key-x", "--fm-home", "~/chief home"]
             )
 
         assert answer == self.REMOTE_NAME
         tokens = shlex.split(shlex.split(run.call_args[0][0][-1])[-1])
         assert tokens[tokens.index("resolve-chief-session") + 1 :] == [
-            "--chief",
+            "--firstmate",
             "--machine-key",
             "key-x",
             "--fm-home",
@@ -1810,8 +1728,8 @@ class TestRemoteChiefPaneName:
     ):
         registration = {"schema_version": 1, "native_agent_name": "hub-fw-chief-1", "tmux_target": self.REMOTE_NAME}
         cos.registration_path(seeded_home).write_text(json.dumps(registration))
-        with patch("ai_cli.chief_of_staff.tmux_has_session", return_value=True):
-            code, out, err = run_cli(["ai", "internal", "resolve-chief-session", "--chief"])
+        with patch("ai_cli.firstmate.tmux_has_session", return_value=True):
+            code, out, err = run_cli(["ai", "internal", "resolve-chief-session", "--firstmate"])
 
         assert code == 0, err
         assert json.loads(out) == {"session_id": self.REMOTE_NAME}
@@ -1847,7 +1765,7 @@ class TestExplicitChiefName:
         monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
         with (
             patch("ai_cli.main.sys.platform", "linux"),
-            patch("ai_cli.chief_of_staff.write_registration", side_effect=_explode),
+            patch("ai_cli.firstmate.write_registration", side_effect=_explode),
             patch("ai_cli.main._request_remote_chief_session", return_value="") as asked,
             patch("shutil.which", side_effect=_which_finding("codex", "ssh")),
         ):
@@ -1856,9 +1774,9 @@ class TestExplicitChiefName:
             )
         runner.assert_called_once()
         tokens = shlex.split(shlex.split(runner.call_args[0][0][-1])[-1])
-        assert tokens[tokens.index("--chief") :] == ["--chief", "--name", "alice", "chief"]
+        assert tokens[tokens.index("--firstmate") :] == ["--firstmate", "--name", "alice", "chief"]
         assert "allocate-session-name" not in tokens
-        assert asked.call_args[0][2] == ["--chief", "--name", "alice"]
+        assert asked.call_args[0][2] == ["--firstmate", "--name", "alice"]
 
     @pytest.mark.parametrize("remote_side", [True, False])
     def test_given_a_different_running_chief_when_an_explicit_name_is_launched_then_it_refuses_without_attaching(
@@ -1923,8 +1841,8 @@ class TestExplicitChiefName:
     ):
         """The dispatcher titles its pane and keys its cleanup after the answer, so another chief is no answer."""
         _register(seeded_home, agent="hub-fw-chief-bob", target="c-r-hub-fw-chief-bob")
-        with patch("ai_cli.chief_of_staff.tmux_has_session", return_value=True):
-            code, out, _err = run_cli(["ai", "internal", "resolve-chief-session", "--chief", "--name", name])
+        with patch("ai_cli.firstmate.tmux_has_session", return_value=True):
+            code, out, _err = run_cli(["ai", "internal", "resolve-chief-session", "--firstmate", "--name", name])
 
         assert code == (0 if answers else 1)
         if answers:
