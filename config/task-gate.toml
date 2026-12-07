@@ -1,0 +1,3 @@
+[task_gate]
+exempt_branches = ["wt/*--*/held-*"]
+exempt_reason = "held review publication; merged directly by the held ship, never through the lander"
