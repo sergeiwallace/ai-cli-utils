@@ -235,17 +235,17 @@ repos:
       # `python3`, not `uv run`: the checker is standard-library-and-git only so it
       # stays copyable into any repo (and so a commit never silently provisions a
       # venv). It does not import this package.
+      - id: live-file-deletion-guard
+        name: live-file deletion guard (no deleting files still on origin/main)
+        entry: python3 scripts/check_live_file_deletions.py
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: commit-identities
         name: commit identities (author, committer and co-author emails are allowlisted)
         entry: uv run --no-sync python scripts/check_commit_identities.py
         language: system
         stages: [pre-push]
-        pass_filenames: false
-        always_run: true
-      - id: live-file-deletion-guard
-        name: live-file deletion guard (no deleting files still on origin/main)
-        entry: python3 scripts/check_live_file_deletions.py
-        language: system
         pass_filenames: false
         always_run: true
       # doc-alignment (AI-CLI-ckzk): the other check CI's lint job ran and the local
