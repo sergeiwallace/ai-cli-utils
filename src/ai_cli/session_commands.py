@@ -29,6 +29,7 @@ from . import (
     session_naming,
     session_publish_timer,
     session_reconcile,
+    session_restart_policy,
     session_state_publish,
     tmux_binary,
 )
@@ -563,6 +564,83 @@ def _session_slug(_ctx, _param, value):
     if value is not None and not re.fullmatch(_SESSION_SLUG, value):
         raise click.BadParameter("invalid session name; use only letters, digits, underscores and hyphens")
     return value
+
+
+@click.command("set-restart", help="Set or clear a session's restart overrides.")
+@click.argument("session", callback=_session_slug)
+@click.option(
+    "-r", "--relaunch", type=click.Choice([*session_restart_policy.MODES, "default"]), help="Process restart policy"
+)
+@click.option(
+    "-a", "--reattach", type=click.Choice([*session_restart_policy.MODES, "default"]), help="Terminal reattach policy"
+)
+@click.option("-i", "--after", help="Comma-separated machine_reboot and terminal_quit_or_crash values, or default")
+def set_restart(session, relaunch, reattach, after):
+    updates = {"relaunch": relaunch, "reattach": reattach, "if_running_after": after}
+    if all(value is None for value in updates.values()):
+        raise click.UsageError("Specify at least one of --relaunch, --reattach or --after")
+    if after not in (None, "default"):
+        updates["if_running_after"] = [value.strip() for value in after.split(",")]
+        if not session_restart_policy._valid_setting("if_running_after", updates["if_running_after"]):
+            raise click.BadParameter(
+                "expected machine_reboot, terminal_quit_or_crash, or both separated by a comma",
+                param_hint="--after",
+            )
+
+    def change(doc):
+        record = session_restart_policy._find_session(doc, session)
+        previous = record.get("restart", {})
+        overrides = dict(previous) if isinstance(previous, dict) else {}
+        for key, value in updates.items():
+            if value == "default":
+                overrides.pop(key, None)
+            elif value is not None:
+                overrides[key] = value
+        if overrides == previous:
+            return False
+        if overrides:
+            record["restart"] = overrides
+        else:
+            record.pop("restart", None)
+        return True
+
+    try:
+        registry._mutate(change, timeout=2)
+    except (ValueError, OSError, registry.RegistryError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    output.emit(output.Tag.SESSIONS, "session", f"Updated restart settings for {session}")
+
+
+@click.command(
+    "explain-restart", help="Show current restart settings, facts and recent decisions without writing state."
+)
+@click.argument("session", required=False, callback=_session_slug)
+@click.option(
+    "-t",
+    "--trigger",
+    type=click.Choice(session_restart_policy.TRIGGERS),
+    default="on_demand",
+    show_default=True,
+    help="Restart trigger to explain",
+)
+@click.option("-j", "--json", "as_json", is_flag=True, help="Print JSON")
+def explain_restart(session, trigger, as_json):
+    try:
+        report = session_restart_policy._explain(session, trigger)
+    except (ValueError, OSError, registry.RegistryError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if as_json:
+        output.raw(Untagged.JSON, json.dumps(report, default=str))
+        return
+    for decision in report["decisions"]:
+        output.emit(output.Tag.SESSIONS, "session", f"Session {decision['session']}")
+        for key, value in decision.items():
+            if key not in ("session", "stale_keys"):
+                output.emit(output.Tag.SESSIONS, "session", f"  {key}: {json.dumps(value, default=str)}")
+        for entry in report["history"][decision["session"]]:
+            output.emit(output.Tag.SESSIONS, "session", f"  Logged decision: {json.dumps(entry)}")
+    for key, replacement in report["stale_keys"].items():
+        output.emit(output.Tag.SESSIONS, "session", f"  {key} -> {replacement}")
 
 
 def int_exit_marker(tmux_session: str) -> Path:
