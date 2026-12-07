@@ -1155,6 +1155,7 @@ def _is_current_confirmed_turn(record: Path, token: str, event: object) -> bool:
             doc["phase"] == "confirmed"
             and doc["in_flight"]["token"] == token
             and doc["in_flight"].get("confirmed") is True
+            and isinstance(conversation, str)
             and _is_uuid(conversation)
             and conversation.lower() == doc["conversation_id"].lower()
             and isinstance(cwd, str)
