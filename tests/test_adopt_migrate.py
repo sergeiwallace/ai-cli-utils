@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -507,6 +508,8 @@ def test_given_pi_outside_git_when_transferred_then_first_name_resumes_its_histo
     monkeypatch.chdir(repo)
     monkeypatch.setattr(session, "_get_projects_dir", lambda: repo.parent)
     monkeypatch.setenv("AI_CLI_SESSION_NAMES", "1")
+    real_which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: "pi" if name == "pi" else real_which(name, *a, **k))
     resume = runner.invoke(_cli_group, ["p", "ada", "-r", "-b", "-d"], catch_exceptions=False)
     assert resume.exit_code == 0, resume.output
     assert str(worktree) in resume.output
