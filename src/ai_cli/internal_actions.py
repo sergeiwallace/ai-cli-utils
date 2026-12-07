@@ -94,7 +94,7 @@ INTERNAL_ACTIONS: dict[str, InternalAction] = {
     ),
     "resolve-chief-session": InternalAction(
         "[--machine-key KEY] [--fm-home DIR] [--name NAME]",
-        "Print the running chief-of-staff session as JSON, or exit 1 when none runs here",
+        "Print the running firstmate session as JSON, or exit 1 when none runs here",
     ),
     "resolve-codex-display": InternalAction("", "Print the display variables a Codex session needs"),
     "resolve-codex-session": InternalAction("<ai_name>", "Print the Codex thread a session resumes"),

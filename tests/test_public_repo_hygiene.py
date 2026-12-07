@@ -570,8 +570,8 @@ class TestTheEnvironmentNameGuardCanActuallyFail:
         "line",
         [
             'CHIEF_PROJECT = "ai-harness"',  # public-hygiene: allow
-            '"--firstmate",',  # public-hygiene: allow
-            "def _prepare_firstmate_launch(engine):",  # public-hygiene: allow
+            'remote = "firstmate-fork"',  # public-hygiene: allow
+            'HOME_SEGMENT = "firstmate/chief-of-staff"',  # public-hygiene: allow
             'name = "c-r-aih-box-1"',  # public-hygiene: allow
             '_KEY = r"^branch\\..+\\.aih-session-home$"',  # public-hygiene: allow
             'aliases = {"aih": "myproject"}',  # public-hygiene: allow

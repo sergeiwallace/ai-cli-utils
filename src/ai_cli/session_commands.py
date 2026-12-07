@@ -20,8 +20,8 @@ import psutil
 
 from . import (
     canonical_worktrees,
-    chief_of_staff,
     config,
+    firstmate,
     name_registry,
     output,
     session_boot_unit,
@@ -956,11 +956,11 @@ def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migr
     # a partial migration it was told to start past, can be read after the fact.
     launch_log = create_launch_log(record["name"])
     previous_sink = output.attach_file_sink(launch_log.write_line)
-    role_names = (chief_of_staff.ROLE_ENV, chief_of_staff.FM_HOME_ENV)
+    role_names = (firstmate.ROLE_ENV, firstmate.FM_HOME_ENV)
     previous_role_env = {name: os.environ.get(name) for name in role_names}
     for name in role_names:
         os.environ.pop(name, None)
-    os.environ.update(chief_of_staff.verified_chief_environment(recipe["session_name"]))
+    os.environ.update(firstmate.verified_chief_environment(recipe["session_name"]))
     try:
         os.chdir(recipe["cwd"])
         _do_session_launch(

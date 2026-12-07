@@ -44,7 +44,7 @@ START_RESUME_ATTACH = (
         "left go into the launch log. To finish the migration instead, run the `ai migrate-session OLD NEW "
         "--finish` command the refusal prints",
     ),
-    ("ai cos -r", "Resume this machine's chief-of-staff session"),
+    ("ai c -F -r", "Resume this machine's firstmate session"),
     (
         "ai sessions",
         "List running sessions within the machine profile's visibility limit. "

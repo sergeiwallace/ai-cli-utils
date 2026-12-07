@@ -1,0 +1,1 @@
+- The firstmate launch is `ai c -F` or `--firstmate` only. The `ai cos` command, the `--chief` flag and the `[firstmate] command_aliases` and `flag_aliases` settings are removed. The config section is `[firstmate]` (it was `[chief_of_staff]`) and the role value is `firstmate`.

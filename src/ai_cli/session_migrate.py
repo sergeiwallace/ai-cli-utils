@@ -35,7 +35,7 @@ tasks, memory and resume hand-off:
   ``CLAUDE_CODE_TASK_LIST_ID`` and ``--name`` follow), the resume prompt, the
   session maps, the iTerm2 restore registry and the ``launch-logs/`` files of a launch
   named for the session;
-* the chief-of-staff registration ``ai cos`` wrote, when it names the old session
+* the firstmate registration ``ai c -F`` wrote, when it names the old session
   (``state/chief-session.json`` and ``registry.json``'s chief fields), unless its tmux
   target is live;
 * the session's agent worktrees under ``<repo>/.worktrees/<old>-agents/`` or
@@ -2931,12 +2931,12 @@ def _apply_launch_logs(moves: list[PlannedMove], result: MigrationResult) -> Non
 
 
 def _plan_chief(old: str, new: str, tmux: list[str], result: MigrationResult) -> list[PlannedMove]:
-    """The chief-of-staff registration ``ai cos`` wrote naming OLD, and its registry's chief fields.
+    """The firstmate registration ``ai c -F`` wrote naming OLD, and its registry's chief fields.
 
     Rewritten for NEW unless its tmux target is live, which leaves it named for ``--finish``
     and fails the run. A registration or registry that cannot be read refuses the migration.
     """
-    from . import chief_of_staff as _cos
+    from . import firstmate as _cos
 
     root = _cos.chief_homes_root()
     moves: list[PlannedMove] = []
@@ -2944,10 +2944,10 @@ def _plan_chief(old: str, new: str, tmux: list[str], result: MigrationResult) ->
         try:
             registration = _cos.read_registration(home)
             registry = _cos._read_json_object(_cos.registry_path(home), "chief registry") or {}
-        except _cos.ChiefOfStaffError as exc:
+        except _cos.FirstmateError as exc:
             raise MigrationError(f"{exc}; refusing before any write") from exc
         registry_old = (
-            str(registry.get("chief_of_staff_session", "")).startswith(f"{old}@")
+            str(registry.get("firstmate_session", "")).startswith(f"{old}@")
             or (registry.get("chief_routes") or {}).get("native_agent_name") == old
         )
         if (not registration or registration.get("native_agent_name") != old) and not registry_old:
@@ -2965,7 +2965,7 @@ def _plan_chief(old: str, new: str, tmux: list[str], result: MigrationResult) ->
 
 
 def _apply_chief(moves: list[PlannedMove], old: str, new: str) -> None:
-    from . import chief_of_staff as _cos
+    from . import firstmate as _cos
 
     tmux = dict(zip(_session_variants(old), _session_variants(new), strict=True))
 
@@ -2986,7 +2986,7 @@ def _apply_chief(moves: list[PlannedMove], old: str, new: str) -> None:
         registry = _cos._read_json_object(_cos.registry_path(home), "chief registry")
         if registry is None:
             continue
-        registry["chief_of_staff_session"] = renamed(registry.get("chief_of_staff_session"))
+        registry["firstmate_session"] = renamed(registry.get("firstmate_session"))
         routes = registry.get("chief_routes")
         if isinstance(routes, dict) and routes.get("native_agent_name") == old:
             routes["native_agent_name"] = new
