@@ -369,7 +369,7 @@ def test_given_bare_launch_when_interactive_handoff_runs_then_restores_and_flush
         patch("ai_cli.session.get_project_prefix", return_value="mp"),
         patch("ai_cli.session.cleanup_stale_sessions"),
         patch("ai_cli.session.create_worktree", return_value=(tmp_path, None)),
-        patch("ai_cli.session.build_session_name", return_value=("c-mp-1", "mp-1")),
+        patch("ai_cli.main._resolve_session_identity", return_value=("c-mp-1", "mp-1")),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
         patch("ai_cli.session_launch_state.register_launch"),
         patch("ai_cli.main._bare_engine_command", return_value=["claude", "--name", "mp-1"]),

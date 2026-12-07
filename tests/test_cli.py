@@ -527,6 +527,7 @@ class TestCliSessionSetupBranches:
             patch("sys.argv", ["ai", "c", "--bare"]),
             patch("ai_cli.config.load_config", return_value={}),
             patch("ai_cli.session.get_project_prefix", return_value="session"),
+            patch("ai_cli.main._resolve_session_identity", return_value=("c-session-tst-1", "session-tst-1")),
             patch("ai_cli.session.is_current_project_resolved", return_value=True),
             patch("ai_cli.session.create_worktree", return_value=(tmp_path, False)),
             patch("ai_cli.main.trigger_background_update"),
@@ -560,6 +561,7 @@ class TestCliSessionSetupBranches:
             patch("sys.argv", ["ai", "g", "--bare"]),
             patch("ai_cli.config.load_config", return_value={}),
             patch("ai_cli.session.get_project_prefix", return_value="session"),
+            patch("ai_cli.main._resolve_session_identity", return_value=("g-session-tst-1", "session-tst-1")),
             patch("ai_cli.session.is_current_project_resolved", return_value=True),
             patch("ai_cli.session.create_worktree", return_value=(tmp_path, False)),
             patch("ai_cli.main.trigger_background_update"),
@@ -586,6 +588,7 @@ class TestCliSessionSetupBranches:
             patch("sys.argv", ["ai", "g", "--bare"]),
             patch("ai_cli.config.load_config", return_value={}),
             patch("ai_cli.session.get_project_prefix", return_value="session"),
+            patch("ai_cli.main._resolve_session_identity", return_value=("g-session-tst-1", "session-tst-1")),
             patch("ai_cli.session.is_current_project_resolved", return_value=True),
             patch("ai_cli.session.create_worktree", return_value=_successful_worktree(tmp_path, "session-tst-1")),
             patch("ai_cli.main.trigger_background_update"),
@@ -606,6 +609,7 @@ class TestCliSessionSetupBranches:
             patch("sys.argv", ["ai", "g", "--sandbox", "--bare"]),
             patch("ai_cli.config.load_config", return_value={}),
             patch("ai_cli.session.get_project_prefix", return_value="session"),
+            patch("ai_cli.main._resolve_session_identity", return_value=("g-session-tst-1", "session-tst-1")),
             patch("ai_cli.session.is_current_project_resolved", return_value=True),
             patch("ai_cli.session.create_worktree", return_value=_successful_worktree(tmp_path, "session-tst-1")),
             patch("ai_cli.main.trigger_background_update"),
@@ -630,7 +634,10 @@ class TestCliSessionSetupBranches:
 
         with patch("sys.argv", ["ai", "g", "1", "--sandbox"]):
             with patch("ai_cli.config.load_config", return_value={}):
-                with patch("ai_cli.session.get_project_prefix", return_value="session"):
+                with (
+                    patch("ai_cli.session.get_project_prefix", return_value="session"),
+                    patch("ai_cli.main._resolve_session_identity", return_value=("g-session-tst-1", "session-tst-1")),
+                ):
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.iterm2._emit_iterm2_profile_setup"):
                             with patch(
@@ -671,6 +678,7 @@ class TestCliSessionSetupBranches:
             patch("sys.argv", ["ai", "g", "1", "--sandbox"]),
             patch("ai_cli.config.load_config", return_value={}),
             patch("ai_cli.session.get_project_prefix", return_value="session"),
+            patch("ai_cli.main._resolve_session_identity", return_value=("g-session-tst-1", "session-tst-1")),
             patch("ai_cli.main.trigger_background_update"),
             patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
             patch("ai_cli.session.create_worktree", return_value=_successful_worktree(tmp_path, "session-tst-1")),
@@ -738,7 +746,10 @@ class TestCliSessionSetupBranches:
 
         with patch("sys.argv", ["ai", "g", "1"]):
             with patch("ai_cli.config.load_config", return_value={}):
-                with patch("ai_cli.session.get_project_prefix", return_value="session"):
+                with (
+                    patch("ai_cli.session.get_project_prefix", return_value="session"),
+                    patch("ai_cli.main._resolve_session_identity", return_value=("g-session-tst-1", "session-tst-1")),
+                ):
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.iterm2._emit_iterm2_profile_setup"):
                             with patch(
@@ -833,6 +844,7 @@ class TestCliSessionSetupBranches:
             patch("sys.argv", ["ai", "g", "1"]),
             patch("ai_cli.config.load_config", return_value={}),
             patch("ai_cli.session.get_project_prefix", return_value="session"),
+            patch("ai_cli.main._resolve_session_identity", return_value=("g-session-tst-1", "session-tst-1")),
             patch("ai_cli.main.trigger_background_update"),
             patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
             patch("ai_cli.session.create_worktree", return_value=_successful_worktree(tmp_path, "session-tst-1")),
@@ -1073,7 +1085,8 @@ class TestCliOncePath:
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.session.cleanup_stale_sessions"):
                             with patch(
-                                "ai_cli.session.build_session_name", return_value=("c-session-tst-1", "session-tst-1")
+                                "ai_cli.main._resolve_session_identity",
+                                return_value=("c-session-tst-1", "session-tst-1"),
                             ):
                                 with patch(
                                     "ai_cli.session.create_worktree",
@@ -1100,7 +1113,8 @@ class TestCliOncePath:
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.session.cleanup_stale_sessions"):
                             with patch(
-                                "ai_cli.session.build_session_name", return_value=("c-session-tst-1", "session-tst-1")
+                                "ai_cli.main._resolve_session_identity",
+                                return_value=("c-session-tst-1", "session-tst-1"),
                             ):
                                 with patch(
                                     "ai_cli.session.create_worktree",
@@ -1142,7 +1156,7 @@ class TestCliOncePath:
             patch("ai_cli.session.get_project_prefix", return_value="session"),
             patch("ai_cli.main.trigger_background_update"),
             patch("ai_cli.session.cleanup_stale_sessions"),
-            patch("ai_cli.session.build_session_name", return_value=("g-session-research", "session-research")),
+            patch("ai_cli.main._resolve_session_identity", return_value=("g-session-research", "session-research")),
             patch("ai_cli.session.create_worktree", return_value=_worktree_with_envrc(tmp_path, "session-research")),
             patch("ai_cli.session.detect_repo_root", return_value=None),
             patch(
@@ -1188,7 +1202,7 @@ class TestCliOncePath:
             patch("ai_cli.session.get_project_prefix", return_value="session"),
             patch("ai_cli.main.trigger_background_update"),
             patch("ai_cli.session.cleanup_stale_sessions"),
-            patch("ai_cli.session.build_session_name", return_value=("g-session-research", "session-research")),
+            patch("ai_cli.main._resolve_session_identity", return_value=("g-session-research", "session-research")),
             patch("ai_cli.session.create_worktree", return_value=_worktree_with_envrc(tmp_path, "session-research")),
             patch("ai_cli.session.detect_repo_root", return_value=None),
             patch(
@@ -1264,7 +1278,8 @@ class TestCliSessionExecvp:
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.session.cleanup_stale_sessions"):
                             with patch(
-                                "ai_cli.session.build_session_name", return_value=("c-session-tst-1", "session-tst-1")
+                                "ai_cli.main._resolve_session_identity",
+                                return_value=("c-session-tst-1", "session-tst-1"),
                             ):
                                 with patch(
                                     "ai_cli.session.create_worktree",
@@ -1309,7 +1324,8 @@ class TestCliSessionExecvp:
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.session.cleanup_stale_sessions"):
                             with patch(
-                                "ai_cli.session.build_session_name", return_value=("c-session-tst-1", "session-tst-1")
+                                "ai_cli.main._resolve_session_identity",
+                                return_value=("c-session-tst-1", "session-tst-1"),
                             ):
                                 with patch(
                                     "ai_cli.session.create_worktree",
@@ -1349,7 +1365,8 @@ class TestCliSessionExecvp:
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.session.cleanup_stale_sessions"):
                             with patch(
-                                "ai_cli.session.build_session_name", return_value=("c-session-tst-1", "session-tst-1")
+                                "ai_cli.main._resolve_session_identity",
+                                return_value=("c-session-tst-1", "session-tst-1"),
                             ):
                                 with patch(
                                     "ai_cli.session.create_worktree",
@@ -1399,7 +1416,7 @@ class TestCliSessionExecvp:
                 with patch("ai_cli.session.get_project_prefix", return_value="myapp"):
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.session.cleanup_stale_sessions"):
-                            with patch("ai_cli.session.build_session_name", return_value=("p-myapp-1", "myapp-1")):
+                            with patch("ai_cli.main._resolve_session_identity", return_value=("p-myapp-1", "myapp-1")):
                                 with patch(
                                     "ai_cli.session.create_worktree",
                                     return_value=_successful_worktree(tmp_path, "myapp-1"),
@@ -1437,7 +1454,7 @@ class TestCliIsRemotePath:
                                 with patch("ai_cli.config.resolve_project_prefix_by_name", return_value="myproj"):
                                     with patch("ai_cli.session.cleanup_stale_sessions"):
                                         with patch(
-                                            "ai_cli.session.build_session_name",
+                                            "ai_cli.main._resolve_session_identity",
                                             return_value=("cr-session-tst-1", "session-tst-1"),
                                         ):
                                             with patch(
@@ -1476,7 +1493,8 @@ class TestCliWorktreeGitPull:
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.session.cleanup_stale_sessions"):
                             with patch(
-                                "ai_cli.session.build_session_name", return_value=("c-session-tst-1", "session-tst-1")
+                                "ai_cli.main._resolve_session_identity",
+                                return_value=("c-session-tst-1", "session-tst-1"),
                             ):
                                 with patch("ai_cli.session.create_worktree", return_value=worktree_path):
                                     with patch("ai_cli.session_script.get_engine_script", return_value="script"):
@@ -1498,7 +1516,8 @@ class TestCliWorktreeGitPull:
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.session.cleanup_stale_sessions"):
                             with patch(
-                                "ai_cli.session.build_session_name", return_value=("c-session-tst-1", "session-tst-1")
+                                "ai_cli.main._resolve_session_identity",
+                                return_value=("c-session-tst-1", "session-tst-1"),
                             ):
                                 with patch("ai_cli.session.create_worktree", return_value=worktree_path):
                                     with patch("ai_cli.session_script.get_engine_script", return_value="script"):
@@ -1570,7 +1589,7 @@ class TestCliWorktreeGitPull:
             patch("ai_cli.session.get_project_prefix", return_value="session"),
             patch("ai_cli.main.trigger_background_update"),
             patch("ai_cli.session.cleanup_stale_sessions"),
-            patch("ai_cli.session.build_session_name", return_value=("c-session-tst-1", "session-tst-1")),
+            patch("ai_cli.main._resolve_session_identity", return_value=("c-session-tst-1", "session-tst-1")),
             patch("ai_cli.session.create_worktree", return_value=worktree_path),
             patch("ai_cli.session_script.get_engine_script", return_value="script"),
             patch("ai_cli.session.detect_repo_root", return_value=None),
@@ -2258,7 +2277,8 @@ class TestCliSessionStablePath:
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.session.cleanup_stale_sessions"):
                             with patch(
-                                "ai_cli.session.build_session_name", return_value=("c-session-tst-1", "session-tst-1")
+                                "ai_cli.main._resolve_session_identity",
+                                return_value=("c-session-tst-1", "session-tst-1"),
                             ):
                                 with patch(
                                     "ai_cli.session.create_worktree",
@@ -3299,7 +3319,7 @@ class TestLocalProjectChdir:
             patch("ai_cli.session.cleanup_stale_sessions"),
             patch("ai_cli.config.get_current_project_name", return_value="myproject"),
             patch(
-                "ai_cli.session.build_session_name",
+                "ai_cli.main._resolve_session_identity",
                 return_value=("g-pytest-leak-guard-myproject-1", "pytest-leak-guard-myproject-1"),
             ),
             patch(
@@ -3327,7 +3347,7 @@ class TestLocalProjectChdir:
             patch("ai_cli.session.cleanup_stale_sessions"),
             patch("ai_cli.config.get_current_project_name", return_value="session"),
             patch(
-                "ai_cli.session.build_session_name",
+                "ai_cli.main._resolve_session_identity",
                 return_value=("g-pytest-leak-guard-session-tst-1", "pytest-leak-guard-session-tst-1"),
             ),
             patch(

@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 from conftest import run_cli, with_environment_config
+from launch_naming import NAME_ARGS
 from test_host_env import host_tools  # noqa: F401
 from test_session_audit import _make_repo, _write_transcript
 from test_session_auto_migrate import _launch as _migrate_launch
@@ -45,9 +46,9 @@ def test_given_stale_host_when_engine_launches_then_current_alias_names_session(
         patch("ai_cli.session.detect_repo_root", return_value="/tmp/myrepo"),
         patch("ai_cli.session.is_current_project_resolved", return_value=True),
     ):
-        code, out, err = run_cli(["ai", engine, "1", "--project-prefix", "myrepo", "--dry-run"])
+        code, out, err = run_cli(["ai", engine, *NAME_ARGS, "--project-prefix", "myrepo", "--dry-run"])
     assert code == 0, err
-    assert _planned_session(out) == "myrepo-box-1"
+    assert _planned_session(out) == "myrepo-box-ada"
 
 
 @pytest.fixture
@@ -66,22 +67,24 @@ def chief_home(fresh_host, tmp_path, monkeypatch):
 
 
 def _chief(home, config=None):
-    return run_cli(["ai", "cos", "1", "--fm-home", str(home), "--dry-run"], config=with_environment_config(config))
+    return run_cli(
+        ["ai", "cos", *NAME_ARGS, "--fm-home", str(home), "--dry-run"], config=with_environment_config(config)
+    )
 
 
 def test_given_stale_host_when_chief_launches_then_current_alias_names_session(chief_home):
     code, out, err = _chief(chief_home)
     assert code == 0, err
-    assert "myrepo-box-chief-1" in out
+    assert "myrepo-box-chief-ada" in out
     assert not chief_of_staff.registration_path(chief_home).exists()
 
 
 @pytest.mark.parametrize(
     ("alias", "legacy", "expected"),
     [
-        (True, "full", "myrepo-box-chief-1"),
-        (True, "off", "myrepo-box-chief-1"),
-        (False, "full", "myrepo-chief-1"),
+        (True, "full", "myrepo-box-chief-ada"),
+        (True, "off", "myrepo-box-chief-ada"),
+        (False, "full", "myrepo-chief-ada"),
         (False, "off", None),
     ],
 )
@@ -103,7 +106,7 @@ def test_given_unmapped_hosts_when_chief_launches_then_fallback_or_one_actionabl
     code, out, err = _chief(chief_home, {"naming": {"legacy_convention": legacy}})
     assert code == (0 if legacy == "full" else 1), err
     if legacy == "full":
-        assert "myrepo-chief-1" in out
+        assert "myrepo-chief-ada" in out
     else:
         assert "new-host" in err and "old-host" in err and "naming.legacy_convention" in err
         assert err.count("Error:") == 1
