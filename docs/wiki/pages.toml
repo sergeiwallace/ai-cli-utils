@@ -136,6 +136,10 @@ pattern = "comment-skip.txt"
 reason = "Comment ratchet configuration listing installer-managed hooks"
 
 [[exclude]]
+pattern = "comment-directives.txt"
+reason = "Comment ratchet configuration listing the directive comments the ratchet ignores"
+
+[[exclude]]
 pattern = "LICENSE-Apache-2.0"
 reason = "Licence text of the Apache-2.0 code adapted from upstream; the project licence is published as the License page"
 
