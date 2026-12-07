@@ -3112,6 +3112,17 @@ def _suppress_auto_update():
         yield
 
 
+@pytest.fixture(autouse=True)
+def _suppress_background_name_reconcile(monkeypatch):
+    """Keep each launch a test drives from starting a real ``ai reconcile-names`` process.
+
+    The trigger's own tests put the real spawn back and record the process it would start.
+    """
+    from ai_cli import name_reconcile_trigger
+
+    monkeypatch.setattr(name_reconcile_trigger, "_spawn", lambda argv, log: None)
+
+
 def _run_cli_with_args(argv, config_override=None, capture_ssh_runner=False):
     """Helper: invoke cli() with argv, capturing execvp calls.
 

@@ -466,8 +466,8 @@ def owning_receipt(name: str, generation: str | None = None, timeout: float = 5)
     }
 
 
-def _remote_receipt(row: dict, *, generation: str | None = None, timeout: float = 5) -> dict:
-    import json
+def owning_host_command(row: dict, command: list[str]) -> list[str]:
+    """The SSH command line that runs ``command`` on the owning host a remote mirror records."""
     import shlex
     from pathlib import Path
 
@@ -480,11 +480,18 @@ def _remote_receipt(row: dict, *, generation: str | None = None, timeout: float 
     if machine.get("identity_file"):
         args += ["-i", str(Path(machine["identity_file"]).expanduser())]
     args.append(f"{machine['user']}@{host}" if machine.get("user") else host)
-    command = ["ai", "sessions", "_exit-receipt", remote["session"]]
+    return [*args, 'export PATH="$HOME/.local/bin:$PATH"; ' + shlex.join(command)]
+
+
+def _remote_receipt(row: dict, *, generation: str | None = None, timeout: float = 5) -> dict:
+    import json
+
+    remote = row.get("remote") or {}
+    command = ["ai", "sessions", "_exit-receipt", remote.get("session") or ""]
     if generation:
         command += [generation, str(timeout)]
     done = subprocess.run(
-        [*args, 'export PATH="$HOME/.local/bin:$PATH"; ' + shlex.join(command)],
+        owning_host_command(row, command),
         capture_output=True,
         text=True,
         check=False,

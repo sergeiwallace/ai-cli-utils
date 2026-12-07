@@ -99,6 +99,7 @@ class Tag(StrEnum):
     COPIER = "copier"
     COS = "cos"
     DAEMON = "daemon"
+    DELETE = "delete"
     DOCTOR = "doctor"
     DOLT_SERVER = "dolt_server"
     GIT = "git"

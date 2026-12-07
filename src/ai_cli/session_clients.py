@@ -322,6 +322,20 @@ class Adapter:
             return Probe(PRESENT, f"{self.client} record {records[0].path}")
         return Probe(ABSENT, f"no {self.client} record for it under {self.store_root()}")
 
+    def transcript_paths(self, worktree: Path | None, title: str) -> list[Path]:
+        """The files whose removal leaves no record of the session in this store; ``ValueError`` when unsure.
+
+        A missing store root holds nothing. An unreadable record could be the session's, so it
+        refuses rather than leave a transcript behind or remove another session's.
+        """
+        if not self.store_root().is_dir():
+            return []
+        records = self.records_for(worktree) if worktree is not None else self.records_titled(title)
+        broken = [record for record in records if record.problem]
+        if broken:
+            raise ValueError(f"{self.client} record {broken[0].path} is not readable: {broken[0].problem}")
+        return list(dict.fromkeys(record.path for record in records))
+
     def rename(self, record: Record, old_title: str, new_title: str, new_worktree: Path | None) -> RenameResult:
         raise NotImplementedError
 
@@ -406,6 +420,13 @@ class ClaudeCode(Adapter):
                 problem = str(exc)
             records.append(Record(self.client, path, None, path.stem, None, problem))
         return records or [Record(self.client, project, str(worktree), None, None)]
+
+    def transcript_paths(self, worktree: Path | None, title: str) -> list[Path]:
+        """The session's whole project directory: its transcripts, their subagent logs and its memory."""
+        if worktree is None:
+            return super().transcript_paths(worktree, title)
+        project = cc_project_dir(worktree, self.home / ".claude")
+        return [project] if project.is_dir() else []
 
     def rename(self, record: Record, old_title: str, new_title: str, new_worktree: Path | None) -> RenameResult:
         result = RenameResult()
@@ -848,6 +869,12 @@ class Antigravity(Adapter):
         if probe.state == ABSENT:
             return Probe(UNKNOWN, "Antigravity store cannot prove conversation absence")
         return probe
+
+    def transcript_paths(self, worktree: Path | None, title: str) -> list[Path]:
+        """Nothing this tool can remove: Antigravity keeps a conversation as rows of its own database."""
+        if worktree is not None and self.store_root().is_dir() and self.records_for(worktree):
+            raise ValueError("remove the Antigravity conversation from Antigravity")
+        return []
 
     def rename(self, record: Record, old_title: str, new_title: str, new_worktree: Path | None) -> RenameResult:
         raise ValueError("rename the Antigravity conversation from Antigravity")

@@ -40,7 +40,7 @@ session by hand took seven steps across two hosts:
 | Names freed on their own, with no manual release | D-5; T-06 |
 | Regression tests on every machine profile and operating system | T-01 to T-06 |
 
-**Status:** APPROVED (every Decision resolved; no open question). Not built.
+**Status:** BUILT (every Decision resolved; no open question). T-01 to T-06 are implemented in `src/ai_cli/session_delete.py` and `src/ai_cli/name_reconcile_trigger.py`.
 
 ## Current state
 
@@ -55,9 +55,9 @@ Each step already exists as a guarded command, and each refuses on its own terms
   branches and leaves the client's project directory in place.
 - `ai release-name` releases a row only after two absence tests, the worktree and the client
   transcript (`probe_absence`). Only the row's machine may run them.
-- `ai reconcile-names` runs the same tests over every row. Nothing calls it automatically: the CLI
-  command is its only caller, so a name stays held until someone runs it by hand on the owning
-  host.
+- `ai reconcile-names` runs the same tests over every row. Before this plan nothing called it
+  automatically: the CLI command was its only caller, so a name stayed held until someone ran it
+  by hand on the owning host. D-5 adds the two triggers.
 
 ## Design Decisions
 

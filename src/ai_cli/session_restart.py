@@ -365,6 +365,7 @@ def _ledger_resume(path: Path, source, status: os.stat_result, since: float | No
 def _ledger_save(
     path: Path,
     status: os.stat_result,
+    size: int,
     last_line: bytes,
     tasks: sqlite3.Connection,
     tail: deque[tuple[dict, int]],
@@ -378,7 +379,7 @@ def _ledger_save(
         "path": str(path),
         "dev": status.st_dev,
         "ino": status.st_ino,
-        "size": status.st_size,
+        "size": size,
         "mtime_ns": status.st_mtime_ns,
         "last_line_length": len(last_line) + 1,
         "last_line_sha256": hashlib.sha256(last_line + b"\n").hexdigest(),
@@ -513,13 +514,21 @@ def transcript_tail(
                                     tail_size -= tail.popleft()[1]
                     after = os.fstat(source.fileno())
                     if (
+                        incremental
+                        and last_line is not None
+                        and seen
+                        and (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino)
+                        and after.st_size >= before.st_size
+                    ):
+                        _ledger_save(
+                            path, before, before.st_size - len(pending), last_line, tasks, tail, retention_days, since
+                        )
+                    if (
                         pending
                         or not seen
                         or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)
                     ):
                         raise ValueError("incomplete or changing transcript")
-                    if incremental and last_line is not None:
-                        _ledger_save(path, before, last_line, tasks, tail, retention_days, since)
                 if tasks.execute("SELECT 1 FROM tasks WHERE launched = 1 AND completed = 0 LIMIT 1").fetchone():
                     raise _UnfinishedBackgroundLaunch("background-work", "unfinished background launch")
         return _TranscriptTail(row for row, _ in tail)
