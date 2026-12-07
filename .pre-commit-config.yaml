@@ -248,6 +248,13 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: commit-identities
+        name: commit identities (author, committer and co-author emails are allowlisted)
+        entry: uv run --no-sync python scripts/check_commit_identities.py
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        always_run: true
       # doc-alignment (AI-CLI-ckzk): the other check CI's lint job ran and the local
       # gate did not. 0.26s measured, so unlike pyright it is cheap enough to run on
       # every commit rather than only before a push.
