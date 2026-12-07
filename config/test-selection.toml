@@ -409,3 +409,10 @@ tests = [
 ]
 paths = []
 reason = "enumerates only a temporary directory the test creates"
+
+[[map]]
+name = "main-root-group-imports"
+paths = ["src/ai_cli/main.py"]
+tests = ["tests/test_help_pager.py", "tests/test_launch_log_coverage.py"]
+symbols = ["PagedHelpCommand", "_LAUNCH_LOG_COMMANDS"]
+reason = "main.py imports these for the root group: test_help_pager walks every command under main._cli_group and checks each pages its help, and test_launch_log_coverage runs ai show-launch-logs through the root group"
