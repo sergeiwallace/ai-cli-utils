@@ -19,6 +19,7 @@ from . import name_list
 from . import name_registry as reg
 from . import output as _out
 from .output import Tag, Untagged
+from .session_commands import explain_restart, set_restart
 
 EXIT_REFUSED = 2
 EXIT_UNREADABLE = 3
@@ -1072,4 +1073,6 @@ COMMANDS = (
     list_name_candidates_command,
     locate_session_command,
     probe_transcripts_command,
+    set_restart,
+    explain_restart,
 )

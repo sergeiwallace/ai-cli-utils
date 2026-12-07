@@ -545,6 +545,8 @@ def mark(
             registry.record_exit(record["id"], cause=settled, evidence=details, at=now, _document=doc)
             record["supervisor_exit"] = dict(record["exit"])
             record["ended_at"] = now
+            if record.get("probe"):
+                doc["sessions"].remove(record)
         accepted.update(record)
         return True
 

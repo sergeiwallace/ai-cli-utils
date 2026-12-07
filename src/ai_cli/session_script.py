@@ -8,6 +8,7 @@ import re
 import shlex
 import shutil
 import sys
+from pathlib import Path
 
 from . import config as _config
 from .background_attach import DAEMON_IDENTITY_ENV
@@ -156,8 +157,10 @@ POSIX_AGENT_RUN = """      if [[ -t 0 && -r /dev/tty ]]; then
     # BEGIN RUN STATE agent-identity
       # Record the agent's own pid and start time on the session's registry row, so the
       # session can be proved from the process table (`ai exit-session` from inside it).
-      (ai internal record-agent-identity "$tmux_session" "$active_agent_pid" "${AI_CLI_RUN_GENERATION:-}" >/dev/null 2>&1 || true) &
-      _ai_identity_job=$!
+      if ! $_ai_probe; then
+        (ai internal record-agent-identity "$tmux_session" "$active_agent_pid" "${AI_CLI_RUN_GENERATION:-}" >/dev/null 2>&1 || true) &
+        _ai_identity_job=$!
+      fi
     # END RUN STATE
     # BEGIN SHELL RETURN agent-wait
       # A trapped SIGINT interrupts wait even if the TUI kept running. Collect
@@ -447,6 +450,8 @@ def get_engine_script(
     resume: bool = False,
     pi_provider: str = "openai-codex",
     launch_log_path: str | None = None,
+    probe: bool = False,
+    probe_repo: Path | None = None,
 ) -> str:
     from . import agy_session as _agy_session
 
@@ -550,18 +555,23 @@ def get_engine_script(
     # environment loading changes PATH or XDG_STATE_HOME. `[session] auto_restart` is read from
     # config.toml at the same moment (config.auto_restart_enabled), so an edit applies at the
     # next exit with no relaunch; a missing, unreadable or malformed file leaves restarts on.
-    _relaunch_policy_command = shlex.join(
-        pinned_python(
-            "import json; from pathlib import Path; "
-            "from ai_cli.config import auto_restart_enabled; "
-            "from ai_cli.session_run_state import stops_restart_after_exit; "
-            f"doc = json.loads(Path({registry_path().as_posix()!r}).read_text()); "
-            f"record = next((r for r in doc['sessions'] "
-            f"if r.get('kind') == 'local' and r.get('name') == {session!r}), {{}}); "
-            "print('never' if stops_restart_after_exit(record) "
-            f"else 'auto' if auto_restart_enabled({config_file_text()!r}) else 'auto_restart_off')"
+    _auto_restart_policy = f"'auto' if auto_restart_enabled({config_file_text()!r}) else 'auto_restart_off'"
+    if probe:
+        _relaunch_policy_command = shlex.join(
+            pinned_python(f"from ai_cli.config import auto_restart_enabled; print({_auto_restart_policy})")
         )
-    )
+    else:
+        _relaunch_policy_command = shlex.join(
+            pinned_python(
+                "import json; from pathlib import Path; "
+                "from ai_cli.config import auto_restart_enabled; "
+                "from ai_cli.session_run_state import stops_restart_after_exit; "
+                f"doc = json.loads(Path({registry_path().as_posix()!r}).read_text()); "
+                f"record = next((r for r in doc['sessions'] "
+                f"if r.get('kind') == 'local' and r.get('name') == {session!r}), {{}}); "
+                f"print('never' if stops_restart_after_exit(record) else {_auto_restart_policy})"
+            )
+        )
 
     # `[session] restart_stop_window_seconds`, read at each clean exit like auto_restart above.
     _restart_window_command = shlex.join(
@@ -595,6 +605,10 @@ def get_engine_script(
         "pi_provider": pi_provider,
         "launch_log_path": launch_log_path or "",
     }
+    if probe:
+        _meta_dict["probe"] = True
+        if probe_repo is not None:
+            _meta_dict["probe_repo"] = str(probe_repo)
     if engine == "g":
         _meta_dict["agy_cmd"] = resolved_agy_cmd
         if resolved_agy_args:
@@ -744,6 +758,7 @@ def get_engine_script(
     # children so a hot reload can never transfer the generation lease to a new
     # pane PID.
     _ai_cli_child_mode=false
+    _ai_probe={"true" if probe else "false"}
     if [[ "${{1:-}}" == "--ai-cli-heartbeat-ticker" ]]; then
       shift
       tmux_session="$1"
@@ -864,9 +879,11 @@ def get_engine_script(
         "$_ai_state_dir/session-agent-exits-$tmux_session" \
         "$_ai_progress_marker" "$_ai_reload_reason_file" "$_ai_reload_run_file"
     # BEGIN RUN STATE supervisor-generation
-      _ai_supervisor_pid=$(_ai_native_pid "$$") || exit 1
-      AI_CLI_RUN_GENERATION=$(ai sessions _begin "$tmux_session" --supervisor-pid "$_ai_supervisor_pid" --launch-metadata {shlex.quote(_generation_meta)}) || exit 1
-      export AI_CLI_RUN_GENERATION
+      if ! $_ai_probe; then
+        _ai_supervisor_pid=$(_ai_native_pid "$$") || exit 1
+        AI_CLI_RUN_GENERATION=$(ai sessions _begin "$tmux_session" --supervisor-pid "$_ai_supervisor_pid" --launch-metadata {shlex.quote(_generation_meta)}) || exit 1
+        export AI_CLI_RUN_GENERATION
+      fi
     # END RUN STATE
       generation_token=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))' 2>/dev/null || true)
     # BEGIN RUN STATE generation-token-option
@@ -927,7 +944,7 @@ def get_engine_script(
       if [[ "$_supervisor_tmux_session_id" =~ ^[$][0-9]+$ ]] && tmux set-option -t "$_supervisor_tmux_session_id" @ai_cli_session_generation "$generation_token" 2>/dev/null; then
         _supervisor_tmux_ownership_established=true
       fi
-      if $_supervisor_signal_model_verified && $_supervisor_tmux_ownership_established; then
+      if $_supervisor_signal_model_verified && $_supervisor_tmux_ownership_established && ! $_ai_probe; then
         _lease_session=$(printf '%s' "$tmux_session" | base64 | tr '/+' '_-' | tr -d '=\\n')
         _lease_generation=$(printf '%s' "$generation_token" | base64 | tr '/+' '_-' | tr -d '=\\n')
         _lease_path="$_ai_state_dir/session-leases/${{_lease_session}}-${{_lease_generation}}.lock"
@@ -1205,7 +1222,7 @@ def get_engine_script(
       trap '_supervisor_term' TERM
       trap '_supervisor_cleanup' EXIT
     # BEGIN RUN STATE exit-tmux-binding
-      if $_supervisor_tmux_ownership_established; then
+      if $_supervisor_tmux_ownership_established && ! $_ai_probe; then
         ai sessions _bind-exit-tmux "$tmux_session" "$AI_CLI_RUN_GENERATION" "$_supervisor_tmux_session_id" "$generation_token" || exit 1
       fi
     # END RUN STATE
@@ -1346,7 +1363,7 @@ def get_engine_script(
     # BEGIN RUN STATE legacy-child-generation
     # A supported pre-feature supervisor cannot pass a run-state generation.
     # Its refreshed child acquires one before any agent or final-exit path runs.
-    if [[ -z "${{AI_CLI_RUN_GENERATION:-}}" ]]; then
+    if ! $_ai_probe && [[ -z "${{AI_CLI_RUN_GENERATION:-}}" ]]; then
       # Old supervisors restart every status except 77/79. Install the clean-stop
       # traps before Python starts, including its imports and error reporting.
       trap 'exit 77' INT

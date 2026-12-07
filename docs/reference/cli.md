@@ -33,6 +33,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai deploy`](#ai-deploy) | Alias for update (historical) |
 | [`ai doctor`](#ai-doctor) | Check the native binaries ai-cli-utils needs, installing what it can |
 | [`ai exit-session`](#ai-exit-session) | Persist a final exit and stop the exact recorded session processes. |
+| [`ai explain-restart`](#ai-explain-restart) | Show current restart settings, facts and recent decisions without writing state. |
 | [`ai find-names`](#ai-find-names) | Session names: find pool names by status, verdict scope, holder and hold state, or show a name's history |
 | [`ai g`](#ai-g) | Launch an Antigravity (agy) session. |
 | [`ai import-names`](#ai-import-names) | Session names: copy the old git-tree registry (pool, manual names, held rows, renames) into the fleet's Dolt database in one commit; a second run finds nothing to import |
@@ -100,7 +101,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai sessions list`](#ai-sessions-list) | List sessions as a table grouped by host, active sessions first. |
 | [`ai sessions mark`](#ai-sessions-mark) | Record a session's run state in the registry: running, or exited with a cause (-c) and optional JSON evidence (-e) |
 | [`ai sessions policy`](#ai-sessions-policy) | Set a local session's boot relaunch policy as its owner's choice and queue publication. |
-| [`ai sessions publish`](#ai-sessions-publish) | Publish a snapshot of the session registry to the configured publication repo, when it has unpublished changes and the debounce window has passed |
+| [`ai sessions publish`](#ai-sessions-publish) | Publish a session snapshot to the configured repo. |
 | [`ai sessions publish-timer`](#ai-sessions-publish-timer) | Manage the background publication timer |
 | [`ai sessions publish-timer install`](#ai-sessions-publish-timer-install) | Install and enable the background timer that publishes session state; removes it instead when no publication repo is configured |
 | [`ai sessions publish-timer status`](#ai-sessions-publish-timer-status) | Report whether the publication timer is installed, current and active |
@@ -112,6 +113,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai sessions wind-down`](#ai-sessions-wind-down) | Stop a running session for a maintenance window, recording maintenance_wind_down so the boot relaunch or a named relaunch brings it back |
 | [`ai set-name-status`](#ai-set-name-status) | Session names: set the general status of one or more names in one commit; only approved names are picked, unreviewed is every name nobody has ruled on, rejected is never picked or taken by hand |
 | [`ai set-name-verdict`](#ai-set-name-verdict) | Session names: approve or reject names for one repository, host or session only; a scoped rejection keeps the name out of picks there, a session approval lets that session take it by hand |
+| [`ai set-restart`](#ai-set-restart) | Set or clear a session's restart overrides. |
 | [`ai setup`](#ai-setup) | Run interactive setup wizard |
 | [`ai show-name-config`](#ai-show-name-config) | Session names: print each naming setting, its value and the layer that set it |
 | [`ai ssh`](#ai-ssh) | Open an interactive SSH shell on ALIAS, or the configured default when omitted |
@@ -582,6 +584,24 @@ Arguments:
 | `-r` | `--remote` |  | Request an owning-host exit through the recorded remote mirror |
 | `-t` | `--timeout` | `FLOAT RANGE` | Seconds per teardown wait  [default: 5.0; x>=0] |
 | `-d` | `--dry-run` |  | Show the verified exit without writing or signalling |
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai explain-restart
+
+```text
+ai explain-restart [OPTIONS] [SESSION]
+```
+
+Show current restart settings, facts and recent decisions without writing state.
+
+Arguments:
+
+- `[SESSION]`
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-t` | `--trigger` | `[machine_start\|terminal_start\|on_demand]` | Restart trigger to explain  [default: on_demand] |
+| `-j` | `--json` |  | Print JSON |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai find-names
@@ -1518,6 +1538,7 @@ Arguments:
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-l` | `--launch-log` | `TEXT` | Launch log that records why the agent ended  [default: ""] |
+| `-p` | `--probe` |  | Run a throwaway probe |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai sessions _sequence
@@ -1677,7 +1698,7 @@ Arguments:
 ai sessions publish [OPTIONS]
 ```
 
-Publish a snapshot of the session registry to the configured publication repo, when it has unpublished changes and the debounce window has passed
+Publish a session snapshot to the configured repo. A missing snapshot or a changed publication host ID publishes immediately. Other updates wait for the debounce window.
 
 | Short | Long | Value | Description |
 |---|---|---|---|
@@ -1857,6 +1878,25 @@ Arguments:
 | `-a` | `--actor` | `TEXT` | Who decided  [required] |
 | `-r` | `--reason` | `TEXT` | Why, recorded with each verdict |
 | `-d` | `--delete` |  | Remove the verdict instead of setting it |
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai set-restart
+
+```text
+ai set-restart [OPTIONS] SESSION
+```
+
+Set or clear a session's restart overrides.
+
+Arguments:
+
+- `SESSION`
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-r` | `--relaunch` | `[never\|if_running\|always\|default]` | Process restart policy |
+| `-a` | `--reattach` | `[never\|if_running\|always\|default]` | Terminal reattach policy |
+| `-i` | `--after` | `TEXT` | Comma-separated machine_reboot and terminal_quit_or_crash values, or default |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai setup

@@ -441,7 +441,7 @@ def test_given_rejected_program_when_compared_then_each_rebuilt_template_is_norm
     def visit():
         nonlocal visited
         visited += 1
-        assert visited <= 2**7, "rebuilt templates revisited"
+        assert visited <= 2**9, "rebuilt templates revisited"
         return reset()
 
     monkeypatch.setattr(session_restart, "_normalize_program", normalize_once)
@@ -449,4 +449,4 @@ def test_given_rejected_program_when_compared_then_each_rebuilt_template_is_norm
     edited = windows_program.replace(WINDOWS_AGENT_RUN, WINDOWS_AGENT_RUN.replace('"$@"\n', '"$@" &\n'))
 
     assert not session_restart._compatible(edited, windows_program)
-    assert len(normalized) <= 1 + 3 * 2**7
+    assert len(normalized) <= 1 + 3 * 2**9

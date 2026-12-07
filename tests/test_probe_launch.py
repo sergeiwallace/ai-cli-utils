@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 from contextlib import ExitStack
 from pathlib import Path
@@ -58,6 +59,15 @@ class Env:
 
     def name_rows(self) -> dict:
         return {token: row for token, row in self.fleet.rows().items() if row["kind"] != "spare"}
+
+    def legacy_probe_row(self) -> None:
+        name = f"c-{STEM}-probe-1"
+        run_state.register(
+            name,
+            recipe={"argv": ["ai", "c", name], "cwd": str(self.repo), "options": {"bare": True}},
+            host="test-host",
+            probe=True,
+        )
 
 
 @pytest.fixture
@@ -107,7 +117,9 @@ def env(tmp_path, monkeypatch, interactive_terminal, tmux_available, register_re
         # The supervisor's first step, as the real handoff takes it: the engine command is
         # written into the boot recipe. The engine then "runs" until the host goes down, so
         # each row is left exactly as a reboot would find it.
-        run_state.begin(f"c-{command[command.index('--name') + 1]}", command=list(command))
+        name = f"c-{command[command.index('--name') + 1]}"
+        if any(row["name"] == name for row in state.session_rows()):
+            run_state.begin(name, command=list(command))
         state.started.append((Path(target_root), list(command)))
         raise SystemExit(0)
 
@@ -192,9 +204,7 @@ def test_given_a_probe_launch_when_it_starts_then_it_reserves_no_name_registers_
     assert command[command.index("--name") + 1] == f"{STEM}-probe-1"
     assert env.fleet.tip() == tip and env.name_rows() == {}
     assert env.canonical_paths() == []
-    rows = env.session_rows()
-    assert [row["name"] for row in rows] == [f"c-{STEM}-probe-1"]
-    assert _boot_relaunchable(rows) == []
+    assert env.session_rows() == []
 
 
 def test_given_a_probe_launch_with_a_label_when_it_starts_then_the_label_follows_probe(env):
@@ -205,6 +215,53 @@ def test_given_a_probe_launch_with_a_label_when_it_starts_then_the_label_follows
     assert env.name_rows() == {}
     assert f"probe session {STEM}-probe-smoke-1" in err
     assert "to resume an existing session" not in err
+
+
+@pytest.mark.parametrize("mode", [[], ["-b"], ["--once"]], ids=["tmux", "bare", "once"])
+def test_given_a_probe_launch_when_listed_and_published_then_no_probe_rows_exist(env, mode, monkeypatch):
+    code, _, err = run_cli([*TMUX_LAUNCH, *mode, "-t", "smoke"])
+    assert code == 0, err
+    cfg = run_state.config.load_config()
+    cfg["session_relaunch"] = {"publish": {"repo": str(env.repo), "host": "host-a"}}
+
+    code, listed, err = run_cli(["ai", "sessions", "list", "-a", "-j"])
+    assert code == 0, err
+    assert json.loads(listed) == []
+    if mode == ["--once"]:
+        pane_argv = shlex.split(env.attached[-1][-1])
+        commands = []
+
+        def run_agent(command):
+            commands.append(command)
+            return 0
+
+        monkeypatch.setattr("ai_cli.session_commands._run_on_this_terminal", run_agent)
+        code, _, err = run_cli(["ai", *pane_argv[pane_argv.index("sessions") :]])
+        assert code == 0, err
+        assert commands and commands[0][0] == "claude"
+    code, out, err = run_cli(["ai", "sessions", "publish"], config=cfg)
+    assert code == 0, err
+    assert "session state published" in out + err
+    snapshot = git(env.repo, "show", "refs/session-state/host-a:sessions/host-a.toml")
+    assert "[sessions." not in snapshot
+    assert env.session_rows() == env.canonical_paths() == []
+
+
+def test_given_a_legacy_probe_when_its_process_ends_then_listing_removes_its_row(env, monkeypatch):
+    name = f"c-{STEM}-probe-1"
+    run_state.register(name, recipe={"argv": ["ai", "c", name], "cwd": str(env.repo)}, host="test-host", probe=True)
+    assert run_state.mark_running(name)
+    monkeypatch.setattr("ai_cli.session_reconcile._process_alive", lambda _record: False)
+    env.live.append(name)
+    code, _listed, err = run_cli(["ai", "sessions", "list", "-j"])
+    assert code == 0, err
+    assert [row["name"] for row in env.session_rows()] == [name]
+
+    env.live.clear()
+    code, listed, err = run_cli(["ai", "sessions", "list", "-j"])
+    assert code == 0, err
+    assert env.session_rows() == []
+    assert json.loads(listed) == []
 
 
 # --- AC-2: a probe's leftovers live outside .worktrees/ and are reapable once it exits ---------
@@ -225,8 +282,7 @@ def test_given_a_probe_launch_when_it_starts_then_its_worktree_lives_outside_the
 
 
 def test_given_a_probe_that_exited_when_dead_records_are_pruned_then_its_row_is_removed(env):
-    code, _out, err = run_cli([*LAUNCH, "-t"])
-    assert code == 0, err
+    env.legacy_probe_row()
 
     removed = registry.prune()
 
@@ -236,8 +292,7 @@ def test_given_a_probe_that_exited_when_dead_records_are_pruned_then_its_row_is_
 
 def test_given_a_bare_probe_still_running_when_dead_records_are_pruned_then_its_row_is_kept(env):
     """A bare session has no tmux session, so "tmux has none" alone would prune a live probe."""
-    code, _out, err = run_cli([*LAUNCH, "-t"])
-    assert code == 0, err
+    env.legacy_probe_row()
     assert run_state.mark_running(f"c-{STEM}-probe-1")
 
     assert registry.prune() == []
@@ -253,8 +308,7 @@ def test_given_an_ordinary_session_that_exited_when_dead_records_are_pruned_then
 
 
 def test_given_a_probe_row_when_an_iterm2_restore_selects_sessions_then_the_probe_is_skipped(env):
-    code, _out, err = run_cli([*LAUNCH, "-t"])
-    assert code == 0, err
+    env.legacy_probe_row()
     settings = {"include_local": True, "include_remote": True, "include": [], "exclude": [], "remote_hosts": []}
 
     rule = iterm2_restore._skip_rule(env.session_rows()[0], settings, None)
@@ -327,6 +381,7 @@ def test_given_an_exited_probe_whose_record_was_pruned_when_retired_by_name_then
     worktree = env.started[0][0]
     branch = f"probe-{STEM}-probe-1"
     tip = git(env.repo, "rev-parse", f"refs/heads/{branch}").strip()
+    env.legacy_probe_row()
     assert [record["name"] for record, _reason in registry.prune()] == [f"c-{STEM}-probe-1"]
     os.chdir(env.repo)
 

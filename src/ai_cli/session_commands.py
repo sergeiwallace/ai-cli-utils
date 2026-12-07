@@ -29,6 +29,7 @@ from . import (
     session_naming,
     session_publish_timer,
     session_reconcile,
+    session_restart_policy,
     session_state_publish,
     tmux_binary,
 )
@@ -250,8 +251,8 @@ def sequence():
 
 @sessions.command(
     "publish",
-    help="Publish a snapshot of the session registry to the configured publication repo, when it "
-    "has unpublished changes and the debounce window has passed",
+    help="Publish a session snapshot to the configured repo. A missing snapshot or a changed "
+    "publication host ID publishes immediately. Other updates wait for the debounce window.",
 )
 @click.option("-n", "--now", is_flag=True, help="Ignore the debounce window")
 @click.option("-t", "--tick", is_flag=True, help="Run one publication timer tick")
@@ -305,6 +306,7 @@ def _group_hosts(cfg: dict, group_host: str, local: str, published_local: str) -
 
     remote = cfg.get("remote", {})
     machines = remote.get("machines", {}) if isinstance(remote, dict) else {}
+    fleet = config._fleet_registry_for(cfg)
     hosts = {}
     notes = []
     for index, member in enumerate(members, start=1):
@@ -322,8 +324,10 @@ def _group_hosts(cfg: dict, group_host: str, local: str, published_local: str) -
                 f"Group member {name}: its publication host ID could not be resolved. "
                 "Set the host ID in [machine] session_group_members or [remote.machines.<alias>] host_id."
             )
-        elif host not in (local, published_local):
-            hosts[host] = hosts.get(host, True) and alias and "host_id" not in machine
+        else:
+            host = (fleet.canonical(host) or host) if fleet else host
+            if host not in (local, published_local):
+                hosts[host] = hosts.get(host, True) and alias and "host_id" not in machine
     return hosts, notes
 
 
@@ -340,7 +344,7 @@ def _earlier_boot_gone(record: dict, boot: str | None) -> bool:
 def _snapshot_rows(host: str, doc: dict) -> list[session_list_view.Row]:
     rows = []
     for name, fields in doc["sessions"].items():
-        if not isinstance(fields, dict):
+        if not isinstance(fields, dict) or fields.get("probe"):
             continue
         rows.append(
             session_list_view.Row(
@@ -476,6 +480,7 @@ def list_sessions(as_json=False, show_all=None, scope=None, group_by=None, sort_
             "earlier_boot_gone": _earlier_boot_gone(r, boot),
         }
         for r in doc["sessions"]
+        if not r.get("probe")
     ]
     if as_json:
         output.raw(Untagged.JSON, json.dumps(records))
@@ -512,6 +517,9 @@ def list_sessions(as_json=False, show_all=None, scope=None, group_by=None, sort_
                 if here.matches(host) or host == published_local:
                     continue
                 published = snapshots.hosts.get(host)
+                if published is None and wanted is not None:
+                    former = config.fleet_former_host_ids(host) - {local, published_local}
+                    published = next((snapshots.hosts[old] for old in sorted(former) if old in snapshots.hosts), None)
                 if published is None:
                     if snapshots.problem:
                         continue
@@ -556,6 +564,83 @@ def _session_slug(_ctx, _param, value):
     if value is not None and not re.fullmatch(_SESSION_SLUG, value):
         raise click.BadParameter("invalid session name; use only letters, digits, underscores and hyphens")
     return value
+
+
+@click.command("set-restart", help="Set or clear a session's restart overrides.")
+@click.argument("session", callback=_session_slug)
+@click.option(
+    "-r", "--relaunch", type=click.Choice([*session_restart_policy.MODES, "default"]), help="Process restart policy"
+)
+@click.option(
+    "-a", "--reattach", type=click.Choice([*session_restart_policy.MODES, "default"]), help="Terminal reattach policy"
+)
+@click.option("-i", "--after", help="Comma-separated machine_reboot and terminal_quit_or_crash values, or default")
+def set_restart(session, relaunch, reattach, after):
+    updates = {"relaunch": relaunch, "reattach": reattach, "if_running_after": after}
+    if all(value is None for value in updates.values()):
+        raise click.UsageError("Specify at least one of --relaunch, --reattach or --after")
+    if after not in (None, "default"):
+        updates["if_running_after"] = [value.strip() for value in after.split(",")]
+        if not session_restart_policy._valid_setting("if_running_after", updates["if_running_after"]):
+            raise click.BadParameter(
+                "expected machine_reboot, terminal_quit_or_crash, or both separated by a comma",
+                param_hint="--after",
+            )
+
+    def change(doc):
+        record = session_restart_policy._find_session(doc, session)
+        previous = record.get("restart", {})
+        overrides = dict(previous) if isinstance(previous, dict) else {}
+        for key, value in updates.items():
+            if value == "default":
+                overrides.pop(key, None)
+            elif value is not None:
+                overrides[key] = value
+        if overrides == previous:
+            return False
+        if overrides:
+            record["restart"] = overrides
+        else:
+            record.pop("restart", None)
+        return True
+
+    try:
+        registry._mutate(change, timeout=2)
+    except (ValueError, OSError, registry.RegistryError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    output.emit(output.Tag.SESSIONS, "session", f"Updated restart settings for {session}")
+
+
+@click.command(
+    "explain-restart", help="Show current restart settings, facts and recent decisions without writing state."
+)
+@click.argument("session", required=False, callback=_session_slug)
+@click.option(
+    "-t",
+    "--trigger",
+    type=click.Choice(session_restart_policy.TRIGGERS),
+    default="on_demand",
+    show_default=True,
+    help="Restart trigger to explain",
+)
+@click.option("-j", "--json", "as_json", is_flag=True, help="Print JSON")
+def explain_restart(session, trigger, as_json):
+    try:
+        report = session_restart_policy._explain(session, trigger)
+    except (ValueError, OSError, registry.RegistryError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if as_json:
+        output.raw(Untagged.JSON, json.dumps(report, default=str))
+        return
+    for decision in report["decisions"]:
+        output.emit(output.Tag.SESSIONS, "session", f"Session {decision['session']}")
+        for key, value in decision.items():
+            if key not in ("session", "stale_keys"):
+                output.emit(output.Tag.SESSIONS, "session", f"  {key}: {json.dumps(value, default=str)}")
+        for entry in report["history"][decision["session"]]:
+            output.emit(output.Tag.SESSIONS, "session", f"  Logged decision: {json.dumps(entry)}")
+    for key, replacement in report["stale_keys"].items():
+        output.emit(output.Tag.SESSIONS, "session", f"  {key} -> {replacement}")
 
 
 def int_exit_marker(tmux_session: str) -> Path:
@@ -1271,16 +1356,18 @@ def _run_on_this_terminal(command: list[str]) -> int:
 
 @sessions.command("_run", hidden=True, context_settings={"ignore_unknown_options": True})
 @click.option("-l", "--launch-log", default="", help="Launch log that records why the agent ended")
+@click.option("-p", "--probe", is_flag=True, hidden=True, help="Run a throwaway probe")
 @click.argument("name")
 @click.argument("command", nargs=-1, type=click.UNPROCESSED, required=True)
-def run_once(launch_log, name, command):
+def run_once(launch_log, name, command, probe):
     """Keep a local lifecycle owner around bare and once-only agent processes."""
     from .launch_logging import AGENT_DIAGNOSTIC_ENV, agent_program, record_agent_exit
 
-    generation = state.begin(name, command=list(command))
-    sequence = time.monotonic_ns()
-    if not state.mark_running(name, generation=generation, sequence=sequence):
-        raise click.ClickException("startup persistence failed; agent was not started")
+    generation = None
+    if not probe:
+        generation = state.begin(name, command=list(command))
+        if not state.mark_running(name, generation=generation, sequence=time.monotonic_ns()):
+            raise click.ClickException("startup persistence failed; agent was not started")
     cause = "manual_exit"
     failure: OSError | None = None
     diagnostic_path = os.environ.pop(AGENT_DIAGNOSTIC_ENV, "")
@@ -1299,7 +1386,7 @@ def run_once(launch_log, name, command):
         diagnostic_path=diagnostic_path,
         record_clean_exit=True,
     )
-    while not state.mark_exited(
+    while generation is not None and not state.mark_exited(
         name, cause, {"source": "single-run", "status": status}, generation=generation, sequence=time.monotonic_ns()
     ):
         output.error(output.Tag.SESSIONS, "exit", "session exit persistence failed; retrying local safety write")
