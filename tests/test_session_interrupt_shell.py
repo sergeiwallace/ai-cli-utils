@@ -13,9 +13,11 @@ import tempfile
 import time
 from pathlib import Path
 
+import psutil
 import pytest
+import tmux_orphans
 from conftest import TEST_BOOT_ID, tmux_runnable
-from process_ownership import watch_tmux_directory
+from process_ownership import exited_pid, watch_tmux_directory
 from process_wait import scaled
 
 from ai_cli import config, session, session_commands, session_lifecycle_script, session_migrate
@@ -147,7 +149,8 @@ def pane_session(request, tmp_path, monkeypatch):
     prompt_stamp = f"printf '%s\\n' ready >> {shlex.quote(str(prompts))}"
     (home / ".zshrc").write_text(f"PS1='test-shell> '\nprecmd() {{ {prompt_stamp}; }}\n")
     (home / ".bashrc").write_text(f"PS1='test-shell> '\nPROMPT_COMMAND={shlex.quote(prompt_stamp)}\n")
-    sock_dir = Path(tempfile.mkdtemp(prefix="interrupt-"))
+    tmux_orphans.sweep_interrupt_tmux_directories(Path(tempfile.gettempdir()))
+    sock_dir = Path(tempfile.mkdtemp(prefix=tmux_orphans.INTERRUPT_TMUX_PREFIX))
     socket = str(sock_dir / "tmux.sock")
     extra_dirs = contextlib.ExitStack()
 
@@ -464,6 +467,7 @@ def pane_session(request, tmp_path, monkeypatch):
 
     Pane.socket = socket
     with watch_tmux_directory(sock_dir):
+        tmux_orphans.record_owner(sock_dir)
         try:
             yield Pane()
         finally:
@@ -475,6 +479,76 @@ def pane_session(request, tmp_path, monkeypatch):
                 timeout=10,
             )
             extra_dirs.close()
+
+
+@pytest.fixture
+def short_dir():
+    """A short private directory: a Unix socket path is capped near 107 bytes, which pytest's basetemp can exceed."""
+    path = Path(tempfile.mkdtemp(prefix="iot-"))
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _private_tmux(socket, *args):
+    return subprocess.run(
+        ["tmux", "-S", str(socket), "-f", os.devnull, *args], capture_output=True, text=True, check=True, timeout=10
+    )
+
+
+def _server_process(socket):
+    return psutil.Process(int(_private_tmux(socket, "display-message", "-p", "#{pid}").stdout))
+
+
+def _server_exited(process):
+    try:
+        return not process.is_running() or process.status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
+
+
+def test_given_old_and_young_socket_dirs_when_swept_then_only_the_dead_owners_old_dir_is_removed(short_dir):
+    stale = short_dir / "interrupt-stale"
+    stale.mkdir()
+    dead = exited_pid()
+    old = time.time() - 3601
+    with watch_tmux_directory(stale):
+        _private_tmux(stale / "tmux.sock", "new-session", "-d", "sleep", "120")
+        server = _server_process(stale / "tmux.sock")
+        (stale / tmux_orphans.OWNER_FILE).write_text(str(dead), encoding="ascii")
+        os.utime(stale, (old, old))
+
+        kept = []
+        for name, pid, timestamp in (
+            ("interrupt-live", os.getpid(), old),
+            ("interrupt-young", dead, time.time()),
+            ("interrupt-unowned", None, old),
+            ("unrelated", dead, old),
+        ):
+            directory = short_dir / name
+            directory.mkdir()
+            if pid is not None:
+                (directory / tmux_orphans.OWNER_FILE).write_text(str(pid), encoding="ascii")
+            os.utime(directory, (timestamp, timestamp))
+            kept.append(directory)
+        link = short_dir / "interrupt-link"
+        link.symlink_to(short_dir / "unrelated", target_is_directory=True)
+
+        tmux_orphans.sweep_interrupt_tmux_directories(short_dir)
+
+        assert not stale.exists()
+        assert _wait(lambda: _server_exited(server))
+        assert all(directory.is_dir() for directory in kept)
+        assert link.is_symlink()
+
+
+def test_given_a_watched_directory_when_the_owner_is_recorded_then_it_holds_this_pid(short_dir):
+    directory = short_dir / "interrupt-owned"
+    directory.mkdir()
+    with watch_tmux_directory(directory):
+        tmux_orphans.record_owner(directory)
+        assert (directory / tmux_orphans.OWNER_FILE).read_text(encoding="ascii") == str(os.getpid())
 
 
 @pytest.mark.parametrize("pane_session", ["bash"], indirect=True)
