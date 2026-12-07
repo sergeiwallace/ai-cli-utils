@@ -8651,6 +8651,11 @@ class _ChiefAliasGroup(RootHelpGroup):
 
     command_class = _ChiefFlagCommand
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for command in _LAUNCH_LOG_COMMANDS:
+            self.add_command(command)
+
     def resolve_command(self, ctx, args):
         if args and args[0] in _chief_command_aliases(self):
             return args[0], self.commands["cos"], args[1:]
@@ -9669,8 +9674,6 @@ def cmd_doctor(dry_run):
 _cli_group.add_command(_sessions_group)
 for _name_command in _NAME_COMMANDS:
     _cli_group.add_command(_name_command)
-for _launch_log_command in _LAUNCH_LOG_COMMANDS:
-    _cli_group.add_command(_launch_log_command)
 
 
 @_cli_group.group("memory", help="Memory-file watchers and helpers")
