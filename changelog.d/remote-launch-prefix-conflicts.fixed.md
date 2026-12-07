@@ -1,0 +1,1 @@
+- Session launches warn about prefix conflicts between unrelated projects and refuse conflicts that affect the selected project or prefix.

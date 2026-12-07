@@ -471,8 +471,7 @@ def test_given_unregistered_configured_host_when_listed_then_its_id_and_one_warn
 
     assert _table(out)[1][0]["HOST"] == "host-a"
     assert out.count("does not name") == 1
-    assert "add the machine to the fleet registry" in out
-    assert "set [machine] host_id" in out
+    assert "Register it or update [machine] host_id" in out
 
 
 def test_given_own_snapshot_when_listed_then_each_session_keeps_its_local_state(configured_fleet):

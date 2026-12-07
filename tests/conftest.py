@@ -197,6 +197,32 @@ from ai_cli.canonical_worktrees import REGISTRY_FILENAME, get_canonical_worktree
 from ai_cli.git_repair import _GIT_TARGETING_VARS  # noqa: E402
 from ai_cli.main import _REMOTE_SHELL_PROBE_CMD  # noqa: E402
 
+SESSION_COMMON_WORDS = ("art", "bob", "ken", "max", "may", "sun")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _offline_word_list():
+    from ai_cli import name_list, name_registry
+
+    real_common_words = name_registry.common_words
+
+    def refuse_download(url: str, timeout: float | None = None) -> bytes:
+        pytest.fail(
+            f"a test tried to download the word list from {url}: stub name_registry.common_words "
+            "or pass it an explicit fetch",
+            pytrace=False,
+        )
+
+    def session_common_words(policy: dict, *, fetch=None, read_only: bool = False) -> frozenset[str]:
+        if fetch is None:
+            return frozenset(SESSION_COMMON_WORDS)
+        return real_common_words(policy, fetch=fetch, read_only=read_only)
+
+    with pytest.MonkeyPatch.context() as patcher:
+        patcher.setattr(name_list, "download", refuse_download)
+        patcher.setattr(name_registry, "common_words", session_common_words)
+        yield
+
 
 @pytest.fixture(scope="session", autouse=True)
 def _verify_user_state_isolation():
@@ -1169,6 +1195,18 @@ def _configure_run_identity(config) -> None:
     _WORKER_ROOTS_DIR.mkdir(parents=True, exist_ok=True)
 
 
+_RUN_OWNER_RECORD = "pytest-owner.json"
+
+
+def _record_run_owner(root: Path, run_id: str) -> None:
+    """Write which process owns *root*, so a later run can tell when that process is gone."""
+    payload = json.dumps({"pid": os.getpid(), "create_time": _SESSION_START_TIME, "run_id": run_id}) + "\n"
+    tmp_record = root / f".{_RUN_OWNER_RECORD}.{os.getpid()}.tmp"
+    with contextlib.suppress(OSError):
+        tmp_record.write_text(payload, encoding="utf-8")
+        tmp_record.replace(root / _RUN_OWNER_RECORD)
+
+
 @pytest.hookimpl(optionalhook=True)
 def pytest_configure_node(node):
     """Pass this controller's run id and worker-root registry directory to each xdist worker."""
@@ -1703,6 +1741,68 @@ def circusd_leak_failure_message(
         "managed_circusd / stop_circusd_by_pidfile, or mock _ensure_circusd / subprocess.Popen:\n"
         f"{listed}"
     )
+
+
+def _dead_run_owner(root: Path) -> str | None:
+    """Return the run id of *root*'s owner when its record proves that process has exited."""
+    try:
+        payload = json.loads((root / _RUN_OWNER_RECORD).read_text(encoding="utf-8"))
+        pid = int(payload["pid"])
+        create_time = float(payload["create_time"])
+        run_id = payload["run_id"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(run_id, str) or not run_id or pid <= 0 or create_time <= 0.0:
+        return None
+    try:
+        if abs(psutil.Process(pid).create_time() - create_time) < 1.0:
+            return None
+    except psutil.NoSuchProcess:
+        return run_id
+    except (psutil.Error, OSError):
+        return None
+    return run_id
+
+
+def sweep_dead_run_roots(parent: Path, *, keep: tuple[str, ...] = ()) -> list[Path]:
+    """Stop the circusd daemons a killed run left under its state root, then remove the root.
+
+    A run that dies before session teardown never reaches its own leak guard, so the
+    next run does the cleanup for it. Only a root whose owner record names an exited
+    process is touched; a root with no readable record is left alone.
+    """
+    removed: list[Path] = []
+    try:
+        candidates = sorted(parent.glob("ai-state-*"))
+    except OSError:
+        return removed
+    for root in candidates:
+        if not root.is_dir() or _normalize_guard_path(root) in keep:
+            continue
+        run_id = _dead_run_owner(root)
+        if run_id is None:
+            continue
+        roots = (_normalize_guard_path(root),)
+        leaks = find_surviving_pytest_circusd(roots, run_id=run_id)
+        if leaks:
+            outcome = reap_surviving_pytest_circusd(leaks, run_id=run_id)
+            if outcome.survivors or outcome.unconfirmed:
+                continue
+        shutil.rmtree(root, ignore_errors=True)
+        if not root.exists():
+            removed.append(root)
+    return removed
+
+
+def pytest_sessionstart(session):
+    """Record this run as its state root's owner, then clean up after earlier runs that were killed."""
+    _record_run_owner(_SESSION_STATE_ROOT, _SESSION_RUN_ID)
+    if hasattr(session.config, "workerinput"):
+        return
+    removed = sweep_dead_run_roots(_SESSION_STATE_ROOT.parent, keep=_session_circusd_roots(session.config))
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if removed and reporter is not None:
+        reporter.write_line(f"removed {len(removed)} state root(s) left by earlier runs that were killed")
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -2611,13 +2711,14 @@ def _hermetic_host_alias(monkeypatch, tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def _index_session_names_by_default(monkeypatch):
-    """Every test names sessions by index unless it asks for human names.
+    """Every test runs with human names off unless it asks for them.
 
-    The config template ships ``[session_names] enabled = true``, and a test that loads
-    config with no file present gets the template written for it. Without this, every
-    launch test would pick and reserve a human name in a local registry, which is not
-    what it tests. The environment layer outranks the local config, so this one variable
-    keeps them on index names; a test of human names sets it itself or deletes it.
+    Names off keeps a test that only reattaches an existing index session off the name
+    registry; on a developer's main checkout that registry can be the real shared one a
+    sibling repository publishes. A new session never takes an index, so with names off a
+    launch that would start one refuses: a launch test names its session through
+    ``launch_naming`` instead, and a test of human names sets this variable itself or
+    deletes it.
     """
     monkeypatch.setenv("AI_CLI_SESSION_NAMES", "0")
 
@@ -3009,6 +3110,17 @@ def _suppress_auto_update():
     """
     with patch("ai_cli.main._auto_update_if_stale"):
         yield
+
+
+@pytest.fixture(autouse=True)
+def _suppress_background_name_reconcile(monkeypatch):
+    """Keep each launch a test drives from starting a real ``ai reconcile-names`` process.
+
+    The trigger's own tests put the real spawn back and record the process it would start.
+    """
+    from ai_cli import name_reconcile_trigger
+
+    monkeypatch.setattr(name_reconcile_trigger, "_spawn", lambda argv, log: None)
 
 
 def _run_cli_with_args(argv, config_override=None, capture_ssh_runner=False):

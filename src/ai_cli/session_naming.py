@@ -112,13 +112,13 @@ def host_id() -> str:
     return _config.detect_machine_profile()["host_id"]
 
 
-def _projects_roots() -> list[Path]:
+def _projects_roots(projects_dir: Path | None = None) -> list[Path]:
     """``$PROJECTS_DIR`` then the configured projects dir, once each even through a symlink."""
     candidates: list[Path] = []
     env_projects = os.environ.get("PROJECTS_DIR", "").strip()
     if env_projects:
         candidates.append(Path(env_projects).expanduser())
-    candidates.append(_config._get_projects_dir())
+    candidates.append(_config._get_projects_dir() if projects_dir is None else projects_dir)
     roots: list[Path] = []
     seen: set[Path] = set()
     for candidate in candidates:
@@ -129,15 +129,13 @@ def _projects_roots() -> list[Path]:
     return roots
 
 
-def _environment_registries(roots: list[Path]) -> list[Path]:
-    repo = _config.get_environment_repo()
+def _environment_registries(roots: list[Path], repo: str) -> list[Path]:
     if not repo:
         return []
     return [root / repo / ALIAS_REGISTRY_MARKER for root in roots if (root / repo).is_dir()]
 
 
-def _sibling_registries(roots: list[Path]) -> list[Path]:
-    environment_repo = _config.get_environment_repo()
+def _sibling_registries(roots: list[Path], environment_repo: str) -> list[Path]:
     found: list[Path] = []
     for root in roots:
         if not root.is_dir():
@@ -156,7 +154,8 @@ def _local_registry() -> Path:
 def alias_sources() -> list[Path]:
     """Alias files in resolution order: the environment repo's, every other sibling's, then the local one."""
     roots = _projects_roots()
-    return [*_environment_registries(roots), *_sibling_registries(roots), _local_registry()]
+    repo = _config.get_environment_repo()
+    return [*_environment_registries(roots, repo), *_sibling_registries(roots, repo), _local_registry()]
 
 
 def _read_registry(path: Path) -> dict | None:
@@ -167,6 +166,21 @@ def _read_registry(path: Path) -> dict | None:
         return None
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise HostAliasError(f"cannot read host alias file {path}: {exc}") from exc
+
+
+def _host_alias_targets(alias: str, config: dict) -> set[str]:
+    """Find matching machine names without reloading the config that is being resolved."""
+    roots = _projects_roots(_config.projects_dir_from(config))
+    repo = _config._environment_repo_from(config)
+    local = Path(_config.config_file_text()).with_name(ALIAS_FILENAME)
+    sources = [*_environment_registries(roots, repo), *_sibling_registries(roots, repo), local]
+    targets: set[str] = set()
+    for path in sources:
+        with contextlib.suppress(HostAliasError):
+            aliases = (_read_registry(path) or {}).get("aliases", {})
+            if isinstance(aliases, dict):
+                targets.update(host for host, value in aliases.items() if value == alias)
+    return targets
 
 
 def _max_length(data: dict | None, path: Path) -> int:
@@ -223,7 +237,7 @@ def _resolve_from(host: str, sources: list[Path]) -> str:
     gets named under the wrong alias.
     """
     roots = _projects_roots()
-    authoritative = {*_environment_registries(roots), _local_registry()}
+    authoritative = {*_environment_registries(roots, _config.get_environment_repo()), _local_registry()}
     for index, source in enumerate(sources):
         alias = _alias_from(source, host)
         if alias is None:
@@ -271,7 +285,7 @@ def _former_ids_from(path: Path, *, strict: bool) -> list[set[str]]:
 
 def _sources_read_for(host: str, sources: list[Path]) -> list[Path]:
     """The sources :func:`_resolve_from` reads for ``host``: up to an authoritative hit, else all of them."""
-    authoritative = {*_environment_registries(_projects_roots()), _local_registry()}
+    authoritative = {*_environment_registries(_projects_roots(), _config.get_environment_repo()), _local_registry()}
     for index, source in enumerate(sources):
         if source in authoritative and _alias_from(source, host) is not None:
             return sources[: index + 1]

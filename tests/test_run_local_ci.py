@@ -97,7 +97,8 @@ def test_given_a_sharded_check_when_dry_run_then_it_prints_the_sync_and_one_test
     assert lines[0].startswith("uv sync --locked")
     assert [line for line in lines if "pytest" in line] == [
         "uv run --python 3.14 pytest --tb=short ${SELECT_PLAN_ARGS:-} -p pytest_ci_shard "
-        f"--ci-shard={shard}/{count} --durations=15 --junitxml=junit.xml"
+        f"--ci-shard={shard}/{count} --ci-shard-durations=config/test-durations-windows-tests.json --durations=15 "
+        "--junitxml=junit.xml"
         for shard in range(1, count + 1)
     ]
 

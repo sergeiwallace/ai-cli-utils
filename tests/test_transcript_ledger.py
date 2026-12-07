@@ -244,6 +244,50 @@ def test_given_a_configured_retention_when_the_health_config_is_read_then_it_is_
     assert health["ledger_retention_days"] == 30
 
 
+def test_given_a_transcript_that_grows_during_the_first_scan_when_checked_again_then_only_the_growth_is_parsed(
+    state_home, parses, transcript, monkeypatch
+):
+    write(transcript, [turn(i) for i in range(50)])
+    real = restart._background_events
+    grown = []
+
+    def append_once(row):
+        if not grown:
+            grown.append(1)
+            write(transcript, [turn(i) for i in range(50, 53)], mode="a")
+        return real(row)
+
+    monkeypatch.setattr(restart, "_background_events", append_once)
+    with pytest.raises(restart.Refusal, match="background-work"):
+        restart.transcript_tail(transcript, incremental=True)
+    monkeypatch.setattr(restart, "_background_events", real)
+
+    parses.clear()
+    rows = restart.transcript_tail(transcript, incremental=True)
+
+    assert len(parses) == 3
+    assert rows == restart.transcript_tail(transcript)
+
+
+def test_given_a_partial_last_line_during_the_first_scan_when_it_completes_then_it_is_parsed_once(
+    state_home, parses, transcript
+):
+    write(transcript, [turn(i) for i in range(10)])
+    full = json.dumps(turn(10)) + "\n"
+    with transcript.open("a", encoding="utf-8") as output:
+        output.write(full[:20])
+    with pytest.raises(restart.Refusal, match="background-work"):
+        restart.transcript_tail(transcript, incremental=True)
+
+    with transcript.open("a", encoding="utf-8") as output:
+        output.write(full[20:])
+    parses.clear()
+    rows = restart.transcript_tail(transcript, incremental=True)
+
+    assert len(parses) == 1
+    assert rows[-1]["uuid"] == "u10"
+
+
 def test_given_a_full_scan_when_the_ledger_is_not_requested_then_no_state_is_written(state_home, transcript):
     write(transcript, [turn(0)])
 

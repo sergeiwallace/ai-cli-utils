@@ -190,8 +190,8 @@ if "--remote" in args:
                     turns = [(second, second_id), (tui, tui_id)]
                     for connection, thread in reversed(turns) if scenario == "after" else turns:
                         rpc(connection, "turn/start", threadId=thread)
-        if scenario == "three-refreshes":
-            wait_for_refresh(3, seconds=90)
+        if scenario in {"two-refreshes", "three-refreshes"}:
+            wait_for_refresh(2 if scenario == "two-refreshes" else 3, seconds=90)
         if scenario in {"exit-during-retry", "wrapper-exit-during-retry"}:
             wait_for_refresh(2)
             if scenario == "wrapper-exit-during-retry":
@@ -657,7 +657,7 @@ def test_given_a_pending_refresh_reply_when_decoded_then_only_the_listed_exit_an
 
     phases = {"refresh": [{"exit": exit_code, "status": "pending", "reason": reason}]}
     _write_config(world, _publisher_settings(world, {"begin": [_accepted_begin(world)], **phases}))
-    launch = _launch(world, tui_seconds=5)
+    launch = _launch(world, scenario="two-refreshes")
     assert launch.returncode == 0, launch.stderr
     assert launch.phases[:5] == ["begin", "running", "enroll", "refresh", "refresh"], launch.phases
     assert launch.phases[-1] == "finish" and launch.notices() == 0
