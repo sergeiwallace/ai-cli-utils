@@ -2637,13 +2637,14 @@ def _hermetic_host_alias(monkeypatch, tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def _index_session_names_by_default(monkeypatch):
-    """Every test names sessions by index unless it asks for human names.
+    """Every test runs with human names off unless it asks for them.
 
-    The config template ships ``[session_names] enabled = true``, and a test that loads
-    config with no file present gets the template written for it. Without this, every
-    launch test would pick and reserve a human name in a local registry, which is not
-    what it tests. The environment layer outranks the local config, so this one variable
-    keeps them on index names; a test of human names sets it itself or deletes it.
+    Names off keeps a test that only reattaches an existing index session off the name
+    registry; on a developer's main checkout that registry can be the real shared one a
+    sibling repository publishes. A new session never takes an index, so with names off a
+    launch that would start one refuses: a launch test names its session through
+    ``launch_naming`` instead, and a test of human names sets this variable itself or
+    deletes it.
     """
     monkeypatch.setenv("AI_CLI_SESSION_NAMES", "0")
 
