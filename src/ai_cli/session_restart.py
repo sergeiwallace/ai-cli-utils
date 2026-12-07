@@ -1332,6 +1332,16 @@ def _normalize_program(text: str) -> str:
     return "\n".join(line for line in text.splitlines() if line.strip())
 
 
+def _without_probe_guards(text: str) -> str:
+    text = text.replace("    _ai_probe=false\n", "", 1)
+    text = text.replace(" && ! $_ai_probe; then", "; then").replace("if ! $_ai_probe && [[", "if [[")
+    return re.sub(
+        r"(?m)^( *)if ! \$_ai_probe; then\n((?:\1  .*\n)+?)\1fi\n",
+        lambda found: re.sub(r"(?m)^  ", "", found.group(2)),
+        text,
+    )
+
+
 def _compatible(source: str, expected: str) -> bool:
     # Full program comparison, excluding package stamps. New restart insertions
     # are bracketed so the one supported pre-feature program can be certified too.
@@ -1411,6 +1421,9 @@ def _compatible(source: str, expected: str) -> bool:
             return True
         previous_session_id = expected.replace("${matched_file##*[/\\\\]}", "${matched_file##*/}")
         if previous_session_id != expected and matches(previous_session_id):
+            return True
+        previous_probe = _without_probe_guards(expected)
+        if previous_probe != expected and matches(previous_probe):
             return True
         # Reconstruct the previous resolver in our trusted template. Replacing this
         # block in the running source would hide changes to its transcript safeguards.
