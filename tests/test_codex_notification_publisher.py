@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import patch
 
+import posix_shell
 import pytest
 
 from ai_cli.codex_session import HOOK_DECLARATION, UPDATE_CHECK_OFF
@@ -402,7 +403,7 @@ wait
         encoding="utf-8",
     )
     done = subprocess.run(
-        ["bash", str(harness)],
+        [posix_shell.require_bash(), str(harness)],
         capture_output=True,
         text=True,
         timeout=120,

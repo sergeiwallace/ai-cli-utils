@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import posix_shell
 import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from launch_naming import stub_identity
@@ -145,7 +146,7 @@ def test_given_windows_when_a_bare_claude_launch_has_an_envrc_then_it_runs_throu
 def test_given_windows_session_script_when_direnv_exports_a_windows_path_then_the_shell_path_is_its_own(
     tmp_path, monkeypatch
 ):
-    bash = session_script.shutil.which("bash")
+    bash = posix_shell.bash()
     if bash is None:
         pytest.skip("the session script needs bash")
     monkeypatch.setattr(session_script, "_native_windows_launcher", lambda: True)

@@ -96,6 +96,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai sessions boot-unit install`](#ai-sessions-boot-unit-install) | Write the boot relaunch service and enable it, or disable and remove it, as session_relaunch.on_boot (or -b/--on-boot) asks |
 | [`ai sessions boot-unit status`](#ai-sessions-boot-unit-status) | Report whether the boot relaunch service is installed, current and enabled |
 | [`ai sessions boot-unit uninstall`](#ai-sessions-boot-unit-uninstall) | Disable and remove the boot relaunch service |
+| [`ai sessions census`](#ai-sessions-census) | Print the live interactive Codex sessions this launcher manages as a JSON array of {thread_id, registry_record_id} rows. |
 | [`ai sessions enrol`](#ai-sessions-enrol) | Give an existing live session a validated restart recipe. |
 | [`ai sessions list`](#ai-sessions-list) | List sessions as a table grouped by host, active sessions first. |
 | [`ai sessions mark`](#ai-sessions-mark) | Record a session's run state in the registry: running, or exited with a cause (-c) and optional JSON evidence (-e) |
@@ -1623,6 +1624,19 @@ Disable and remove the boot relaunch service
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-d` | `--dry-run` |  | Print the unit, path and actions without making changes |
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai sessions census
+
+```text
+ai sessions census [OPTIONS]
+```
+
+Print the live interactive Codex sessions this launcher manages as a JSON array of {thread_id, registry_record_id} rows. An empty array is a successful census with no live session and null means a required source could not be read. All three exit 0, so a caller reads the result from stdout. Read-only
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-j` | `--json` |  | Accepted for symmetry with `ai sessions list`; the output is always JSON |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai sessions enrol

@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import posix_shell
 import pytest
 from conftest import hold_file_lock, is_update_child, make_iterm2_config, run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
@@ -488,7 +489,9 @@ class TestGetEngineScript:
             ),
             encoding="utf-8",
         )
-        done = subprocess.run(["bash", str(harness)], capture_output=True, text=True, timeout=30, check=False)
+        done = subprocess.run(
+            [posix_shell.require_bash(), str(harness)], capture_output=True, text=True, timeout=30, check=False
+        )
         assert done.stdout.strip() == "target=aaaa1111 warnings=1"
         asked = (tmp_path / "ai.log").read_text(encoding="utf-8").splitlines()
         assert len(asked) == 3
@@ -514,7 +517,9 @@ class TestGetEngineScript:
             ),
             encoding="utf-8",
         )
-        done = subprocess.run(["bash", str(harness)], capture_output=True, text=True, timeout=30, check=False)
+        done = subprocess.run(
+            [posix_shell.require_bash(), str(harness)], capture_output=True, text=True, timeout=30, check=False
+        )
         assert done.returncode == 99
         assert "LAUNCH_REACHED" not in done.stdout
 
@@ -553,7 +558,9 @@ class TestGetEngineScript:
             ),
             encoding="utf-8",
         )
-        done = subprocess.run(["bash", str(harness)], capture_output=True, text=True, timeout=30, check=False)
+        done = subprocess.run(
+            [posix_shell.require_bash(), str(harness)], capture_output=True, text=True, timeout=30, check=False
+        )
         assert done.returncode == 0, done.stderr
         return done.stdout
 
@@ -676,7 +683,12 @@ class TestGetEngineScript:
         )
 
         done = subprocess.run(
-            ["bash", str(harness)], cwd=tmp_path, capture_output=True, text=True, timeout=30, check=False
+            [posix_shell.require_bash(), str(harness)],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
         )
 
         assert done.returncode == 0, done.stderr
@@ -699,7 +711,9 @@ class TestGetEngineScript:
     def test_given_a_generated_script_then_it_parses_in_bash(self, tmp_path):
         path = tmp_path / "session.sh"
         path.write_text(self._make_script(), encoding="utf-8")
-        done = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True, timeout=30, check=False)
+        done = subprocess.run(
+            [posix_shell.require_bash(), "-n", str(path)], capture_output=True, text=True, timeout=30, check=False
+        )
         assert done.returncode == 0, done.stderr
 
 

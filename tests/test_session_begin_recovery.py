@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 
+import posix_shell
 import pytest
 from click.testing import CliRunner
 from legacy_run_state import legacy_child_generation
@@ -260,7 +261,7 @@ def test_given_tmux_legacy_supervisor_when_begin_stops_then_pane_accepts_shell_i
 def test_given_generated_child_when_legacy_registry_is_missing_then_real_cli_recovers_before_agent_start(
     tmp_path, engine
 ):
-    shell = shutil.which("bash")
+    shell = posix_shell.bash()
     if shell is None or os.name != "posix":
         pytest.skip("POSIX shell required")
     name = f"{engine}-r-session-1"

@@ -294,8 +294,8 @@ _PROTECTED_TEST_BINARIES = (
 # ban is the kind of rule that gets switched off or worked around. So a shell stays
 # allowed and its command string is inspected instead.
 #
-# Both the bare and ``.exe`` spellings, because ``_command_program`` returns a basename and
-# Windows argv carries the suffix.
+# Matched lowercased and without a ``.exe`` suffix, because Windows argv carries the suffix in
+# either case: the resolved Git Bash arrives as ``...\usr\bin\bash.EXE``.
 _SHELL_PROGRAMS = frozenset(
     {
         "sh",
@@ -1994,7 +1994,7 @@ def shell_payload_protected_binary(program, argv, allowed_binaries=frozenset()) 
     ``allowed_binaries`` is honoured exactly as it is for a direct spawn -- a ``real_tmux``
     test may drive tmux through a shell for the same reason it may drive it directly.
     """
-    if program not in _SHELL_PROGRAMS:
+    if program is None or program.lower().removesuffix(".exe") not in _SHELL_PROGRAMS:
         return None
     protected = _PROTECTED_TEST_BINARIES - allowed_binaries
     for payload in shell_command_payloads(argv):

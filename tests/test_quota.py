@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import posix_shell
 import pytest
 
 from ai_cli.quota import (
@@ -1539,7 +1540,7 @@ class TestStatuslineScript:
             "CC_BILLING_MODE": "subscription",
         }
         return subprocess.run(
-            ["bash", str(self._SCRIPT)],
+            [posix_shell.require_bash(), str(self._SCRIPT)],
             input=stdin or self._SAMPLE_INPUT,
             capture_output=True,
             text=True,

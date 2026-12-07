@@ -38,6 +38,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+import posix_shell
 import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from launch_naming import stub_identity
@@ -684,7 +685,7 @@ def child_body(tmp_path, monkeypatch, stub_direnv):
     """Run one child body of a real session script, the way its supervisor runs it."""
     if sys.platform == "win32":
         pytest.skip("the session script runs under a POSIX shell")
-    shell = shutil.which("bash")
+    shell = posix_shell.bash()
     if shell is None:
         pytest.skip("bash is unavailable")
     from ai_cli import session_lifecycle_script
