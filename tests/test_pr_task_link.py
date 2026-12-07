@@ -205,7 +205,7 @@ def store(tmp_path: Path) -> FakeStore:
     return FakeStore(tmp_path)
 
 
-def test_repo_wires_task_gate_config_and_pre_push_hook() -> None:
+def test_given_the_repo_config_when_read_then_the_task_gate_and_pre_push_hook_are_wired() -> None:
     assert SCRIPT.is_file()
     if os.name != "nt":
         assert SCRIPT.stat().st_mode & stat.S_IXUSR
@@ -223,7 +223,7 @@ def test_repo_wires_task_gate_config_and_pre_push_hook() -> None:
     assert hooks[0]["pass_filenames"] is False
 
 
-def test_repo_beads_hyphenated_prefix_resolves_for_branch_and_link(tmp_path: Path) -> None:
+def test_given_a_hyphenated_task_prefix_when_branch_and_link_run_then_the_task_resolves(tmp_path: Path) -> None:
     live_prefix = pr_task_link._prefix_from_yaml(REPO_ROOT)
     assert live_prefix is not None
     assert "-" in live_prefix
@@ -251,7 +251,7 @@ def test_repo_beads_hyphenated_prefix_resolves_for_branch_and_link(tmp_path: Pat
     assert live_store.issues[0]["labels"] == ["pr:ai-cli-utils#1234"]
 
 
-def test_check_push_blocks_unlinked_and_closed_new_wt_branches(
+def test_given_a_new_wt_branch_without_an_open_task_when_pushed_then_it_is_blocked(
     store: FakeStore,
 ) -> None:
     store.issues = [task("MY-CLI-aaa111", status="closed")]
@@ -261,7 +261,7 @@ def test_check_push_blocks_unlinked_and_closed_new_wt_branches(
     assert "bd search" in done.stderr and "bd-new" in done.stderr
 
 
-def test_check_push_allows_linked_open_task_on_one_read(store: FakeStore) -> None:
+def test_given_a_new_wt_branch_naming_an_open_task_when_pushed_then_it_passes_on_one_read(store: FakeStore) -> None:
     store.issues = [task("MY-CLI-aaa111", status="in_progress")]
     done = store.push("wt/dev-box-1/my-cli-aaa111-fix")
     assert done.returncode == 0, done.stderr
@@ -269,7 +269,7 @@ def test_check_push_allows_linked_open_task_on_one_read(store: FakeStore) -> Non
     assert len(store.bd_calls()) == 1
 
 
-def test_check_push_refuses_branch_naming_multiple_open_tasks(store: FakeStore) -> None:
+def test_given_a_branch_naming_several_open_tasks_when_pushed_then_it_is_refused(store: FakeStore) -> None:
     store.issues = [
         task("MY-CLI-aaa111", status="open"),
         task("MY-CLI-bbb222", status="in_progress"),
@@ -288,7 +288,7 @@ def test_check_push_refuses_branch_naming_multiple_open_tasks(store: FakeStore) 
         "ssh://gh-alias/example/ai-cli-utils",
     ],
 )
-def test_check_push_gates_https_scp_and_ssh_alias_remotes(
+def test_given_https_scp_or_ssh_alias_remotes_when_pushed_then_each_is_gated(
     store: FakeStore,
     url: str,
 ) -> None:
@@ -297,7 +297,7 @@ def test_check_push_gates_https_scp_and_ssh_alias_remotes(
     assert "refused: new branch wt/dev-box-1/no-task-here" in done.stderr
 
 
-def test_check_push_exempts_held_branch_per_segment_without_store_read(
+def test_given_a_held_branch_when_pushed_then_it_is_exempt_per_segment_without_a_store_read(
     store: FakeStore,
 ) -> None:
     exempt = store.push("wt/cloud-host--dev-box-1/held-dev-box-1")
@@ -310,7 +310,7 @@ def test_check_push_exempts_held_branch_per_segment_without_store_read(
     assert "exempt" not in spoofed.stderr
 
 
-def test_check_push_skips_existing_or_non_wt_branches_and_fails_closed_on_store_error(
+def test_given_existing_or_non_wt_branches_or_a_store_error_when_pushed_then_skips_or_fails_closed(
     store: FakeStore,
 ) -> None:
     assert store.push("wt/dev-box-1/no-task", remote_sha="b" * 40).returncode == 0
@@ -323,7 +323,7 @@ def test_check_push_skips_existing_or_non_wt_branches_and_fails_closed_on_store_
     assert "task store unreadable" in failed.stderr
 
 
-def test_check_push_pre_commit_env_mode_gates_new_and_skips_tracked_branches(
+def test_given_pre_commit_env_mode_when_pushed_then_new_branches_are_gated_and_tracked_ones_skipped(
     store: FakeStore,
 ) -> None:
     _git(store.repo, "init", "-q", "-b", "main")
@@ -367,7 +367,7 @@ def test_check_push_pre_commit_env_mode_gates_new_and_skips_tracked_branches(
     assert store.bd_calls() == []
 
 
-def test_link_adds_pr_label_once_and_reads_it_back(store: FakeStore) -> None:
+def test_given_a_pr_and_task_when_linked_then_the_label_is_added_once_and_read_back(store: FakeStore) -> None:
     store.issues = [task("MY-CLI-aaa111", labels=("id:MY-CLI-fix-aaa111",))]
     args = (
         "link",

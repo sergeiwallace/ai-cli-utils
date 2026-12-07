@@ -567,15 +567,15 @@ def origin_slug(cfg: dict[str, Any]) -> str | None:
 def main(argv: list[str] | None = None) -> int:
     description = (__doc__ or "").splitlines()[0]
     parser = argparse.ArgumentParser(description=description)
-    parser.add_argument("--config", type=Path)
+    parser.add_argument("-c", "--config", type=Path)
     verbs = parser.add_subparsers(dest="verb", required=True)
     push = verbs.add_parser("check-push")
-    push.add_argument("--pre-push-stdin", action="store_true")
-    push.add_argument("--remote-url")
+    push.add_argument("-s", "--pre-push-stdin", action="store_true")
+    push.add_argument("-u", "--remote-url")
     tie = verbs.add_parser("link")
-    tie.add_argument("--pr", type=int, required=True)
-    tie.add_argument("--task", required=True)
-    tie.add_argument("--repo", help="owner/name; defaults to origin's")
+    tie.add_argument("-p", "--pr", type=int, required=True)
+    tie.add_argument("-t", "--task", required=True)
+    tie.add_argument("-r", "--repo", help="owner/name; defaults to origin's")
     args = parser.parse_args(argv)
     try:
         cfg = load_config(args.config)
