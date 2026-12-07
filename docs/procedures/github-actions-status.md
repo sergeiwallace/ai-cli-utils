@@ -44,7 +44,9 @@ The plan has one of three modes:
   plans enough shards for `seconds_per_shard` each, so a selection of slow files gets more shards
   than its file count gives. A file missing from the table weighs the table's mean. Refresh the
   table from a green full run's `junit-windows-*` artifacts with
-  `python3 scripts/select_tests.py record-durations -o windows -x <junit.xml files>`.
+  `python3 scripts/select_tests.py record-durations -o windows -x <junit.xml files>`, which also
+  rewrites `config/test-durations-windows-tests.json`, the per-test seconds the shards balance by
+  (macOS: `-o macos` and the `junit-macos-*` artifacts).
 - `full`: the event is a push to `main`, the schedule or a dispatch. Every shard runs the whole
   suite. A pull request plan is never `full`.
 - `failed`: a changed path maps to no test and no table declares it, or a changed path reaches
@@ -615,6 +617,12 @@ On 2026-12-06 the longest of twelve Windows shards still ran 24 minutes, past ha
 40-minute cap, so a full run now splits into up to twenty shards of about 1260 measured
 seconds each (`[shards.windows]` in `config/test-selection.toml`). The measurements are in
 the selective-testing plan's "Shard retune (AC-9.2)" section.
+
+Twenty shards still left a Windows shard at 26 minutes, because the node-id hash balanced test
+counts, not seconds, and a few real-Dolt cases of several minutes each drew the same shard. The
+Windows and macOS shard steps now pass `--ci-shard-durations` with their OS's per-test table, and
+`pytest_ci_shard` places the timed tests longest first on the least-loaded shard; a test the
+table does not name keeps its hash shard. The module docstring states the rule.
 
 ## macOS suite runtime: two shards
 

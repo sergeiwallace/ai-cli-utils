@@ -174,8 +174,8 @@ jobs:
           & $bin.FullName version
       - shell: msys2 {0}
         run: uv sync --locked --dev --python 3.14
-      # `pytest_ci_shard` picks this shard's tests by a hash of each node id, so the two
-      # jobs run disjoint halves that together cover the suite. No `-q`, so the log keeps
+      # `pytest_ci_shard` splits the tests into disjoint shards of about equal measured
+      # seconds that together cover the suite. No `-q`, so the log keeps
       # xdist's "created: N/N workers" line, and `--durations` names the slowest tests
       # the next time this job nears its cap.
       - if: needs.plan.outputs.mode == 'selected'
@@ -183,7 +183,7 @@ jobs:
         with:
           name: select-plan
       - shell: msys2 {0}
-        run: uv run --python 3.14 pytest --tb=short ${SELECT_PLAN_ARGS:-} -p pytest_ci_shard --ci-shard=${{ matrix.shard }} --durations=15 --junitxml=junit.xml
+        run: uv run --python 3.14 pytest --tb=short ${SELECT_PLAN_ARGS:-} -p pytest_ci_shard --ci-shard=${{ matrix.shard }} --ci-shard-durations=config/test-durations-windows-tests.json --durations=15 --junitxml=junit.xml
         env:
           SELECT_PLAN_ARGS: ${{ needs.plan.outputs.mode == 'selected' && '-p pytest_select_plan --select-plan=select-plan.json' || '' }}
           AI_CLI_ALLOW_ELEVATED: "1"

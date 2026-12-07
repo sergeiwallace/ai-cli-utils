@@ -1,4 +1,4 @@
-"""Resolve the bash a test should run, by absolute path.
+r"""Resolve the bash a test should run, by absolute path.
 
 On Windows ``subprocess.run(["bash", ...])`` does not search PATH first:
 ``CreateProcess`` looks in ``System32`` before PATH, so a bare ``bash`` starts the WSL
