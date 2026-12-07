@@ -51,7 +51,7 @@ def chief_project(tmp_path, monkeypatch):
     projects = tmp_path / "projects"
     (projects / CHIEF_PROJECT).mkdir(parents=True)
     monkeypatch.setattr("ai_cli.config._find_project_dir", lambda name, _home=None: projects / name)
-    monkeypatch.setattr("ai_cli.config.get_project_aliases", lambda: {"hub": CHIEF_PROJECT})
+    monkeypatch.setattr("ai_cli.config.get_project_aliases", lambda **_kwargs: {"hub": CHIEF_PROJECT})
 
     def prefix_for(name):
         from ai_cli.config import ProjectPrefixError
