@@ -37,7 +37,7 @@ def render(doc: dict, host: str) -> str:
         f"published_at = {quote(registry._now())}",
     ]
     for record in sorted(doc["sessions"], key=lambda r: r["name"]):
-        if record.get("kind") != "local":
+        if record.get("kind") != "local" or record.get("probe"):
             continue
         fields = {
             "launch": record.get("boot_recipe", {}).get("argv", record.get("relaunch_argv", [])),
@@ -131,7 +131,12 @@ class Publisher:
 
 
 def publish(*, now: bool = False, tick: bool = False) -> PublishResult:
-    """Snapshot and acknowledge only the revision pushed; writers never call this."""
+    """Snapshot and acknowledge only the revision pushed.
+
+    Refresh older acknowledgements that lack a host because their snapshots may
+    contain probe rows. A failed acknowledgement can cause the next tick to
+    republish the same revision.
+    """
     del tick  # Explicit entry point for installed timers; the same durable rules apply.
     try:
         session_reconcile.reconcile()
@@ -148,21 +153,28 @@ def publish(*, now: bool = False, tick: bool = False) -> PublishResult:
             state.reconcile_safety()
             doc = registry.load_registry()
             revision = doc.get("dirty_revision", 0)
-            if revision <= doc.get("published_revision", 0):
-                return _result(False, "no dirty session state")
             moment = time.time()
-            if not now and moment - doc.get("publish_attempt_at", 0) < float(cfg["debounce_seconds"]):
-                return _result(False, "publication debounced")
+            skip_reason = ""
+            if revision <= doc.get("published_revision", 0):
+                skip_reason = "no dirty session state"
+            elif not now and moment - doc.get("publish_attempt_at", 0) < float(cfg["debounce_seconds"]):
+                skip_reason = "publication debounced"
+            publisher = Publisher(cfg)
+            if skip_reason and doc.get("published_host") == cfg["host"]:
+                tip = publisher.tip()
+                if tip and publisher.git("ls-tree", tip, "--", f"sessions/{cfg['host']}.toml"):
+                    return _result(False, skip_reason)
 
             def reserve(current):
                 current["publish_attempt_at"] = moment
                 return True
 
             registry._mutate(reserve, dirty=False, timeout=2)
-            Publisher(cfg).push(render(doc, cfg["host"]))
+            publisher.push(render(doc, cfg["host"]))
 
             def acknowledge(current):
                 current["published_revision"] = max(current.get("published_revision", 0), revision)
+                current["published_host"] = cfg["host"]
                 return True
 
             registry._mutate(acknowledge, dirty=False, timeout=2)

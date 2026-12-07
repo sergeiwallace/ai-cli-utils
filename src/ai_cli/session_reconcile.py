@@ -171,14 +171,12 @@ def reconcile(*, names: set[str] | None = None) -> None:
 
     The existing reaper invokes this every minute, including in observe mode.
     Readers also use it so a stopped scheduler cannot make stale state authoritative.
-    Different or missing boot identities are never changed, even after power loss.
+    Canonical rows from a different or missing boot are left for boot replay.
     """
     if not registry.registry_path().exists():
         return
     try:
         boot = registry.current_boot_id()
-        if not boot:
-            return
         host = state.config.load_config().get("machine", {}).get("host_id") or registry.load_registry()["machine"]
         here = session_naming.machine_identity(host)
         settled = []
@@ -187,10 +185,14 @@ def reconcile(*, names: set[str] | None = None) -> None:
             if (
                 record.get("kind") != "local"
                 or not here.matches(record.get("owning_host", host))
-                or record.get("boot_id") != boot
                 or (names is not None and record.get("name") not in names)
-                or state.run_state(record) not in {"running", "unknown"}
             ):
+                continue
+            if record.get("probe"):
+                if registry._local_session_alive(record["name"]) is False and _process_alive(record) is False:
+                    candidates.append((record, None))
+                continue
+            if not boot or record.get("boot_id") != boot or state.run_state(record) not in {"running", "unknown"}:
                 continue
             safety = state.tombstone_path(record["name"], record.get("owning_host", ""))
             if safety.exists():
@@ -221,6 +223,10 @@ def reconcile(*, names: set[str] | None = None) -> None:
                 # Generation, sequence, recipe and launcher changes all veto a stale
                 # observation. Slow probes must never block an exit or new launch.
                 if record is None or record != snapshot:
+                    continue
+                if record.get("probe"):
+                    doc["sessions"].remove(record)
+                    changed = True
                     continue
                 if saved is not None:
                     record.update(saved)

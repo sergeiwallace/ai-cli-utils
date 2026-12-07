@@ -101,7 +101,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai sessions list`](#ai-sessions-list) | List sessions as a table grouped by host, active sessions first. |
 | [`ai sessions mark`](#ai-sessions-mark) | Record a session's run state in the registry: running, or exited with a cause (-c) and optional JSON evidence (-e) |
 | [`ai sessions policy`](#ai-sessions-policy) | Set a local session's boot relaunch policy as its owner's choice and queue publication. |
-| [`ai sessions publish`](#ai-sessions-publish) | Publish a snapshot of the session registry to the configured publication repo, when it has unpublished changes and the debounce window has passed |
+| [`ai sessions publish`](#ai-sessions-publish) | Publish a session snapshot to the configured repo. |
 | [`ai sessions publish-timer`](#ai-sessions-publish-timer) | Manage the background publication timer |
 | [`ai sessions publish-timer install`](#ai-sessions-publish-timer-install) | Install and enable the background timer that publishes session state; removes it instead when no publication repo is configured |
 | [`ai sessions publish-timer status`](#ai-sessions-publish-timer-status) | Report whether the publication timer is installed, current and active |
@@ -1561,6 +1561,7 @@ Arguments:
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-l` | `--launch-log` | `TEXT` | Launch log that records why the agent ended  [default: ""] |
+| `-p` | `--probe` |  | Run a throwaway probe |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai sessions _sequence
@@ -1720,7 +1721,7 @@ Arguments:
 ai sessions publish [OPTIONS]
 ```
 
-Publish a snapshot of the session registry to the configured publication repo, when it has unpublished changes and the debounce window has passed
+Publish a session snapshot to the configured repo. A missing snapshot or a changed publication host ID publishes immediately. Other updates wait for the debounce window.
 
 | Short | Long | Value | Description |
 |---|---|---|---|

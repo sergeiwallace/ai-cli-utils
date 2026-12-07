@@ -616,7 +616,7 @@ def _name_new_codex_session(
 
 
 def _bare_agent_handoff(
-    session_id: str, *, on_pty: bool, launch_log: str, diagnostic_path: str
+    session_id: str, *, on_pty: bool, launch_log: str, diagnostic_path: str, probe: bool = False
 ) -> Callable[[str, list[str]], NoReturn]:
     """The bare launch's handoff, recording the agent it starts on the session's row.
 
@@ -642,9 +642,12 @@ def _bare_agent_handoff(
 
     if on_pty:
         return _pty_handoff(
-            session_id, launch_log=launch_log, diagnostic_path=diagnostic_path, on_start=record_in_background
+            session_id,
+            launch_log=launch_log,
+            diagnostic_path=diagnostic_path,
+            on_start=None if probe else record_in_background,
         )
-    if sys.platform == "win32":
+    if probe or sys.platform == "win32":
         return _exec_handoff
 
     def record_then_exec(file: str, args: list[str]) -> NoReturn:
@@ -2112,7 +2115,8 @@ def _engine_script_from_meta(meta: dict, *, expected_session: str | None = None)
     every parameter ``get_engine_script`` needs, so regeneration is faithful — no
     fragile reconstruction. Shared by ``refresh-template`` and ``write-stable-script``.
     """
-    _session_naming.validate_script_metadata(meta, expected_session=expected_session)
+    probe_repo = Path(meta["probe_repo"]) if meta.get("probe_repo") else None
+    _session_naming.validate_script_metadata(meta, expected_session=expected_session, probe_repo=probe_repo)
     agy_cmd = meta.get("agy_cmd")
     if meta["engine"] == "g" and not agy_cmd:
         agy_cmd = _config.load_config().get("agy", {}).get("command", "agy")
@@ -2137,6 +2141,8 @@ def _engine_script_from_meta(meta: dict, *, expected_session: str | None = None)
         agy_confined=bool(meta.get("agy_confined", False)),
         pi_provider=meta.get("pi_provider", "openai-codex"),
         launch_log_path=meta.get("launch_log_path") or None,
+        probe=meta.get("probe", False),
+        probe_repo=probe_repo,
     )
 
 
@@ -7939,12 +7945,13 @@ def _do_session_launch(
                     on_pty=on_pty,
                     launch_log=launch_log_path or "",
                     diagnostic_path=agent_diagnostic_path,
+                    probe=probe,
                 )
             )
             _exec_with_direnv(
                 target_root,
                 command,
-                handoff=_session_launch_state.handoff(session_id, handoff),
+                handoff=handoff if probe else _session_launch_state.handoff(session_id, handoff),
             )
 
     # tmux panes inherit their session environment from the long-lived server,
@@ -8026,7 +8033,7 @@ def _do_session_launch(
             if engine == "cx":
                 _name_new_codex_session(command, ai_name, reporter, tmux_target=session_id, fifo=None)
         once_pane_cmd = cd_prefix + _session_launch_state.single_run_shell(
-            session_id, command if replay_bare else [*_direnv, *command], launch_log_path
+            session_id, command if replay_bare else [*_direnv, *command], launch_log_path, probe=probe
         )
         if engine == "g":
             if detached and _session_registry._local_session_alive(session_id) is not False:
@@ -8155,6 +8162,8 @@ def _do_session_launch(
         resume=resume,
         pi_provider=pi_provider,
         launch_log_path=launch_log_path,
+        probe=probe,
+        probe_repo=probe_repo,
     )
     # Emit iTerm2 profile/color/title now, before tmux takes over the pane.
     # This fires in the current shell (no DCS wrapping needed) so it works

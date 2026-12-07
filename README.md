@@ -318,7 +318,7 @@ after changing a command's help, never edit it by hand.
 | [`ai sessions list`](docs/reference/cli.md#ai-sessions-list) | List sessions as a table grouped by host, active sessions first. |
 | [`ai sessions mark`](docs/reference/cli.md#ai-sessions-mark) | Record a session's run state in the registry: running, or exited with a cause (-c) and optional JSON evidence (-e) |
 | [`ai sessions policy`](docs/reference/cli.md#ai-sessions-policy) | Set a local session's boot relaunch policy as its owner's choice and queue publication. |
-| [`ai sessions publish`](docs/reference/cli.md#ai-sessions-publish) | Publish a snapshot of the session registry to the configured publication repo, when it has unpublished changes and the debounce window has passed |
+| [`ai sessions publish`](docs/reference/cli.md#ai-sessions-publish) | Publish a session snapshot to the configured repo. |
 | [`ai sessions publish-timer`](docs/reference/cli.md#ai-sessions-publish-timer) | Manage the background publication timer |
 | [`ai sessions publish-timer install`](docs/reference/cli.md#ai-sessions-publish-timer-install) | Install and enable the background timer that publishes session state; removes it instead when no publication repo is configured |
 | [`ai sessions publish-timer status`](docs/reference/cli.md#ai-sessions-publish-timer-status) | Report whether the publication timer is installed, current and active |
@@ -468,8 +468,9 @@ session home. It is named by index under the `probe` label and reserves no first
 Its worktree is made outside the repository, under the per-user state directory
 (`probe-worktrees/<repo>-<digest>/<title>`), and is not recorded in the canonical-worktree
 registry, so deletion guards do not protect it and an editor scanning the repository does
-not find it. Its run record is never relaunched at boot, the iTerm2 restore skips it, and
-`ai iterm2 sessions --prune` drops it once the session is gone. `-t` refuses `-r`, `-N`,
+not find it. Probes have no run record and stay out of session lists, published snapshots,
+boot relaunch, and iTerm2 restore. Older probe records are cleaned up once the session
+ends. `-t` refuses `-r`, `-N`,
 `-w`, `-u`, `-S`, `-F` and `-R`, each of which would name, reach or host a canonical
 session; run `ai c -t` on the remote host itself for a remote probe.
 
@@ -495,7 +496,7 @@ starts it once the pane is wider; Ctrl+C twice there stops the session instead. 
 0 restarts at once) and turn restarts off with `[session] auto_restart = false`; both are
 read at each exit, so an edit applies at the next one. A session whose relaunch policy its
 owner set to `never` (`ai sessions policy <slug> never`) is not restarted either, and the
-exit says so. The `never` a probe gets by default only keeps it from boot relaunch.
+exit says so. A running probe follows `[session] auto_restart`.
 
 #### One systemd scope per session (Linux)
 

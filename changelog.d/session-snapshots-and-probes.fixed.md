@@ -1,0 +1,1 @@
+- Publish snapshots for new and renamed hosts immediately, resolve former host IDs in group listings, and keep throwaway probes out of the session registry, listings, and snapshots.

@@ -231,6 +231,8 @@ def _live_recipe(name: str, cwd: str, argv: list[str], host: str) -> tuple[dict,
         if tokens[:2] != ["printf", "%s"] or tokens[3:] != [">", "$_ai_state_dir/session-meta-$tmux_session.json"]:
             raise ValueError
         meta = json.loads(tokens[2])
+        if isinstance(meta, dict) and meta.get("probe"):
+            raise ValueError("probe sessions are not enrolled")
         engine, ai_name = meta["engine"], meta["ai_name"]
         remote = meta.get("is_remote", False)
         if meta["session"] != name or name != f"{engine}-{'r-' if remote else ''}{ai_name}":

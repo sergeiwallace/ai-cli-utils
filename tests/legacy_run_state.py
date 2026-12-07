@@ -22,7 +22,7 @@ def legacy_child_generation(script: str) -> str:
     def block(name: str) -> str:
         return script.split(f"# BEGIN RUN STATE {name}\n", 1)[1].split("# END RUN STATE", 1)[0]
 
-    return block("native-pid") + block("legacy-child-generation")
+    return "_ai_probe=false\n" + block("native-pid") + block("legacy-child-generation")
 
 
 LEGACY_SESSION_STATE_FUNCTIONS = r"""

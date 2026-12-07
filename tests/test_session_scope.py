@@ -100,6 +100,7 @@ def _run(
 tmux_session={session}
 _ai_state_dir={state}
 agent_attempted=false
+_ai_probe=false
 agent_direnv_initialized=true
 _child_int_exit_file={tmp_path}/no-int
 _child_int_escape_file={tmp_path}/no-escape
