@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import posix_shell
 import psutil
 import pytest
 from conftest import run_cli
@@ -173,7 +174,7 @@ os.fsync = fsync
             return guarded_run([sys.executable, str(binaries / "claude"), *argv[1:]], **kwargs)
         return guarded_run(argv, **kwargs)
 
-    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: shutil.which("bash"))
+    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: posix_shell.bash())
     (home / ".claude" / "settings.json").write_text('{"remoteControlAtStartup":true}', encoding="utf-8")
     transcript_dir = home / ".claude" / "projects" / "myproject"
     transcript_dir.mkdir(parents=True)

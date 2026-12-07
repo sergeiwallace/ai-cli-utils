@@ -23,6 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import posix_shell
 import pytest
 import yaml
 
@@ -483,7 +484,9 @@ def test_given_a_body_with_shell_metacharacters_when_the_plan_step_runs_then_it_
         "PR_BODY": body,
     }
 
-    result = subprocess.run(["bash", "-e", "-c", script], cwd=tmp_path, env=env, capture_output=True, check=False)
+    result = subprocess.run(
+        [posix_shell.require_bash(), "-e", "-c", script], cwd=tmp_path, env=env, capture_output=True, check=False
+    )
 
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "pr-body.md").read_bytes() == body.encode("utf-8")
