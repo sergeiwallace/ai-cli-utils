@@ -178,7 +178,7 @@ class TestProjectHelpers:
 
     def test_get_project_aliases_when_no_registry_then_empty(self):
         # Both sources must be absent. Patching only the legacy path is not enough since
-        # AI-CLI-dosx: ``get_fleet_registry_path`` DISCOVERS a registry from the projects
+        # ``get_fleet_registry_path`` DISCOVERS a registry from the projects
         # directory, so an unpatched call here reads the developer's real fleet registry and
         # this test would assert against live machine state.
         with (
@@ -194,7 +194,7 @@ class TestProjectHelpers:
         return path
 
     def test_get_project_aliases_when_fleet_registry_has_prefix_then_prefix_maps_to_name(self, tmp_path):
-        # AI-CLI-dosx AC1. The fleet registry is the source that is actually populated;
+        # The fleet registry is the source that is actually populated;
         # the alias map read a different registry (``<main_project>/<main_project>.toml``)
         # that is None unless [project] main_project is configured, so the map was empty and
         # ``-p <prefix>`` fell through as if the prefix were a directory name.
@@ -207,7 +207,7 @@ class TestProjectHelpers:
         assert result["mp"] == "myproject"
 
     def test_get_project_aliases_when_prefix_used_then_resolves_same_prefix_as_full_name(self, tmp_path):
-        # AI-CLI-dosx AC2 — the user-visible behaviour. `ai c -p mp` must land on the same
+        # The user-visible behaviour. `ai c -p mp` must land on the same
         # project as `ai c -p myproject`, so assert the pair the call sites actually compose:
         # alias lookup, then prefix resolution.
         fleet = self._write_fleet_registry(tmp_path, '[[projects]]\nname = "myproject"\ntask_prefix = "mp"\n')
@@ -222,7 +222,7 @@ class TestProjectHelpers:
         assert by_name == "mp"
 
     def test_get_project_aliases_when_legacy_registry_present_then_still_contributes(self, tmp_path):
-        # AI-CLI-dosx AC3 — adding the fleet source must not drop the existing one.
+        # Adding the fleet source must not drop the existing one.
         legacy = tmp_path / "legacy.toml"
         legacy.write_text('[[projects]]\nname = "webapp"\ntask_prefix = "WA"\n')
         with (
@@ -250,7 +250,7 @@ class TestProjectHelpers:
         assert "unique" in str(error.value)
 
     def test_get_project_aliases_when_prefix_equals_name_then_no_self_alias(self, tmp_path):
-        # AI-CLI-dosx AC5 — pre-existing behaviour, pinned so the new source cannot regress it.
+        # Pre-existing behaviour, pinned so the new source cannot regress it.
         fleet = self._write_fleet_registry(tmp_path, '[[projects]]\nname = "kg"\ntask_prefix = "kg"\n')
         with (
             patch("ai_cli.config._get_project_registry_path", return_value=None),
@@ -598,14 +598,14 @@ class TestProjectRegistryExceptionBranches:
     def test_get_project_prefix_when_repo_unregistered_then_raises_registration_remedy(self, tmp_path, monkeypatch):
         """An unregistered repository must name the remedy, never invent a prefix.
 
-        AI-CLI-192: this replaces a test that corrupted the *legacy* name-keyed
-        registry TOML and expected that to break prefix resolution. Since AI-CLI-160
+        This replaces a test that corrupted the *legacy* name-keyed
+        registry TOML and expected that to break prefix resolution. Since the registry move
         made the config-backed ``[project_registry]`` the single source of truth,
         that file no longer participates: ``resolve_project_prefix`` consults the
         config table and then ``pyproject.toml``, so the old test asserted a
         dependency the code deliberately no longer has.
 
-        The contract asserted here is the one AI-CLI-160 actually promises and is
+        The contract asserted here is the one that move actually promises and is
         the reason the original test existed -- an unresolvable prefix fails loudly
         with an actionable remedy rather than silently degrading to a truncated,
         default, or empty prefix. ``tmp_path`` is registered nowhere and carries no
@@ -625,7 +625,7 @@ class TestProjectRegistryExceptionBranches:
     def test_get_project_prefix_when_registry_table_is_corrupt_then_raises_remedy(self, tmp_path, monkeypatch):
         """A corrupt ``[project_registry]`` must raise, never yield a wrong prefix.
 
-        The failure mode that matters (AI-CLI-192 AC-2): if a malformed registry
+        The failure mode that matters: if a malformed registry
         silently degraded to a default, display ids could be minted against the
         wrong project. Each case below is a distinct way the table can be wrong.
         """
@@ -703,7 +703,7 @@ class TestCaseInsensitiveProjectAliasLookup:
             patch("ai_cli.config._find_project_dir", side_effect=lambda name: projects_dir / name),
             patch("ai_cli.main._direnv_setup.ensure_direnv", return_value=MagicMock(installed=True, detail="")),
             patch("ai_cli.session._resolve_is_remote", return_value=False),
-            patch("ai_cli.session.build_session_name", return_value=("c-mp-1", "mp-1")),
+            patch("ai_cli.main._resolve_session_identity", return_value=("c-mp-1", "mp-1")),
             patch("ai_cli.session.detect_repo_root", return_value=None),
         ):
             _do_session_launch(

@@ -173,11 +173,14 @@ def _mock_nats_client(subscribe_cb_store=None):
     nc.connect = AsyncMock()
     nc.close = AsyncMock()
 
-    async def fake_subscribe(subject, cb=None):
-        if subscribe_cb_store is not None and cb is not None:
-            subscribe_cb_store["cb"] = cb
+    async def fake_subscribe(subject, callback):
+        if not nc.nc:
+            return
+        if subscribe_cb_store is not None:
+            subscribe_cb_store["cb"] = callback
+        await asyncio.Event().wait()
 
-    nc.nc.subscribe = AsyncMock(side_effect=fake_subscribe)
+    nc.subscribe = fake_subscribe
     return nc
 
 
@@ -314,7 +317,7 @@ class TestRunTransportLoop:
         asyncio.run(run())  # Should return cleanly without looping
 
     def test_when_mosh_exits_with_success_code_quickly_then_surfaces_diagnostic(self, tmp_path, capsys):
-        """AI-CLI-jbyo: mosh returning 0 after a fast exit is ambiguous — it can be a
+        """Mosh returning 0 after a fast exit is ambiguous — it can be a
         real user detach or the remote side silently failing to start a session
         (e.g. a transient session-name collision). The mosh-fail branch only fires on
         a non-zero return code, so this case previously fell through to a bare, silent
@@ -581,7 +584,7 @@ class TestRunTransportLoop:
     def test_when_mosh_fails_twice_with_tailscale_reachable_then_ssh_fallback_not_infinite_retry(
         self, tmp_path, capsys
     ):
-        # Regression for AI-CLI-gg9s: mosh fails fast, Tailscale/SSH reports
+        # Regression: mosh fails fast, Tailscale/SSH reports
         # reachable (as it always will when only mosh's UDP data channel is
         # blocked, e.g. by a remote firewall), mosh is retried once and fails
         # fast again. Must fall back to SSH instead of retrying forever.
@@ -933,7 +936,7 @@ class TestEnsureTailscaleUp:
 # test makes (an open reader keeps the old record) exists only on POSIX.
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX replace semantics: an open reader keeps the old file")
 def test_given_an_existing_outcome_record_when_it_is_rewritten_then_the_old_record_is_replaced_whole(tmp_path):
-    """AI-CLI-2kko: a client killed mid-write left a 0-byte outcome record.
+    """A client killed mid-write left a 0-byte outcome record.
 
     Function-level because the run loop cannot be killed inside this write cheaply;
     this pins the frozen bug reproduction. A truncate-then-write rewrites the record

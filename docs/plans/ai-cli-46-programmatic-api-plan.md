@@ -1,5 +1,5 @@
 ---
-title: "AI-CLI-46: Stabilize Programmatic API for companion Integration"
+title: "Stabilize Programmatic API for companion Integration"
 category: plan
 tags: [api, programmatic, companion, versioning]
 status: complete
@@ -20,7 +20,7 @@ status: complete
 
 COMP-18 (companion's Gemini call routing through ai-cli-utils) requires a stable, versioned public API that companion can pin against in its `pyproject.toml`. Without an explicit API contract, any ai-cli-utils refactor risks silent breakage in companion's import paths.
 
-AI-CLI-46 defines that contract: specific functions are promoted to public API via `__all__`, their signatures are documented here, and a release is cut so companion can set `ai-cli-utils>=X.Y.0` with confidence.
+This plan defines that contract: specific functions are promoted to public API via `__all__`, their signatures are documented here, and a release is cut so companion can set `ai-cli-utils>=X.Y.0` with confidence.
 
 Most of the implementation was already completed (see Current State below). The remaining work is fixing a `__init__.__version__` mismatch and cutting the release.
 

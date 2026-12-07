@@ -166,7 +166,7 @@ _PROCESS_WAIT_SECONDS = process_wait_seconds()
 # loaded runner, so their bound is derived from the same load scale.
 pytestmark = pytest.mark.timeout(300 + 4 * _PROCESS_WAIT_SECONDS)
 
-# How a test child body idles until its test ends it (AI-CLI-72hf): a `read` from a FIFO
+# How a test child body idles until its test ends it: a `read` from a FIFO
 # nothing ever writes, opened read-write so it never sees EOF. That blocks in the shell
 # itself, with no process behind it. The `while true; do sleep 0.05; done` it replaces
 # started 20 `sleep` processes a second per child and fed the load that makes these tests
@@ -215,8 +215,7 @@ def isolated_tmux_socket() -> Iterator[str]:
     to be broken in a way no test could see: the ``try``/``finally`` began BELOW
     the "isolated tmux server unavailable" skip, so on the skip path the temp
     directory was never removed and the probe server was never killed — and the
-    skip path is by definition the one taken on hosts where tmux misbehaves
-    (AI-CLI-bug-tests-skip-capability-probe-bfqy).
+    skip path is by definition the one taken on hosts where tmux misbehaves.
 
     The ``which`` check stays above the ``mkdtemp`` on purpose: a PATH lookup
     builds nothing, so there is nothing to clean up if it decides to skip.
@@ -841,19 +840,22 @@ def test_given_clean_child_exit_when_supervisor_finishes_then_tmux_session_is_re
     _wait_for_missing_session(real_tmux_socket, session_id)
 
 
-@pytest.mark.real_tmux
-def test_given_real_tmux_child_when_terminal_and_direct_signals_arrive_then_delivery_follows_topology(
-    real_tmux_socket: str, tmp_path: Path, supported_session_shell: str
-):
-    """A terminal Ctrl+C targets the child, while direct supervisor signals do not."""
-    shell_name = Path(supported_session_shell).name
-    session_id = f"signal-topology-{shell_name}"
-    bin_dir = tmp_path / "bin"
+def _start_stub_agent_session(
+    socket: str, root: Path, shell: str, session_id: str, agent_body: str
+) -> tuple[Path, Path, Path]:
+    """Start the generated supervisor under ``shell`` in a real pane whose agent is a stub.
+
+    The session's child script execs ``claude``, a Python stub that runs ``agent_body``
+    after recording START in the launches file. Returns the launches, events and
+    first-interrupt marker paths, which the stub reads from its environment.
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    bin_dir = root / "bin"
     bin_dir.mkdir()
-    events = tmp_path / "events.log"
-    launches = tmp_path / "agent-launches.log"
-    interrupt_state = tmp_path / "first-interrupt"
-    state_home = tmp_path / "state"
+    events = root / "events.log"
+    launches = root / "agent-launches.log"
+    interrupt_state = root / "first-interrupt"
+    state_home = root / "state"
     exit_request = state_home / "ai-cli-utils" / f"session-int-exit-{session_id}"
     _write_isolated_tmux_wrapper(bin_dir / "tmux")
     _write_executable(
@@ -875,25 +877,7 @@ def test_given_real_tmux_child_when_terminal_and_direct_signals_arrive_then_deli
         "\n"
         "events = os.environ['AI_CLI_TEST_EVENTS']\n"
         "interrupt_state = os.environ['AI_CLI_TEST_INT_STATE']\n"
-        "exit_request = os.environ['AI_CLI_TEST_EXIT_REQUEST']\n"
-        "def on_int(*_):\n"
-        "    record(events, 'INT')\n"
-        "    if os.path.exists(interrupt_state):\n"
-        "        open(exit_request, 'w', encoding='utf-8').close()\n"
-        "        raise SystemExit(77)\n"
-        "    open(interrupt_state, 'w', encoding='utf-8').close()\n"
-        "    raise SystemExit(130)\n"
-        "def on_winch(*_):\n"
-        "    record(events, 'WINCH')\n"
-        "def on_term(*_):\n"
-        "    record(events, 'TERM')\n"
-        "    raise SystemExit(143)\n"
-        "signal.signal(signal.SIGINT, on_int)\n"
-        "signal.signal(signal.SIGWINCH, on_winch)\n"
-        "signal.signal(signal.SIGTERM, on_term)\n"
-        "record(os.environ['AI_CLI_TEST_LAUNCHES'], 'START')\n"
-        "while True:\n"
-        "    time.sleep(0.05)\n",
+        "exit_request = os.environ['AI_CLI_TEST_EXIT_REQUEST']\n" + agent_body,
     )
     sessions_dir = state_home / "ai-cli-utils" / "sessions"
     sessions_dir.mkdir(parents=True)
@@ -902,7 +886,7 @@ if [ "${1:-}" = "--ai-cli-child-body" ]; then
   exec claude
 fi
 """
-    with patch("ai_cli.session_script.resolve_session_shell", return_value=supported_session_shell):
+    with patch("ai_cli.session_script.resolve_session_shell", return_value=shell):
         supervisor_script = get_engine_script(
             "c",
             "test-session",
@@ -910,10 +894,10 @@ fi
             "test-",
             "myproject",
             is_remote=False,
-            worktree_dir=str(tmp_path),
+            worktree_dir=str(root),
         )
     (sessions_dir / f"{session_id}.sh").write_text(child_script, encoding="utf-8")
-    supervisor = tmp_path / "supervisor.sh"
+    supervisor = root / "supervisor.sh"
     supervisor.write_text(_with_promotion_budget(supervisor_script, 30), encoding="utf-8")
     environment = {
         **os.environ,
@@ -921,21 +905,21 @@ fi
         "AI_CLI_TEST_EXIT_REQUEST": str(exit_request),
         "AI_CLI_TEST_INT_STATE": str(interrupt_state),
         "AI_CLI_TEST_LAUNCHES": str(launches),
-        "AI_CLI_TEST_TMUX_SOCKET": real_tmux_socket,
+        "AI_CLI_TEST_TMUX_SOCKET": socket,
         "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
         "XDG_STATE_HOME": str(state_home),
-        # See _zsh_rc_free_home. This test builds its own environment rather than going
+        # See _zsh_rc_free_home. This helper builds its own environment rather than going
         # through _start_generated_supervisor, so it needs the same scrub: without it
         # ~/.zshenv re-prepends ~/.local/bin and the REAL `claude` shadows the stub, so
         # nothing is ever appended to agent-launches.log. That is why the [zsh] leg
         # failed while [bash] passed -- bash sources no rc file when non-interactive.
-        "ZDOTDIR": str(_zsh_rc_free_home(tmp_path)),
+        "ZDOTDIR": str(_zsh_rc_free_home(root)),
     }
 
     created = _tmux_new_session(
-        real_tmux_socket,
+        socket,
         session_id,
-        [supported_session_shell, str(supervisor)],
+        [shell, str(supervisor)],
         environment,
         (
             "PATH",
@@ -948,8 +932,42 @@ fi
             "AI_CLI_TEST_TMUX_SOCKET",
         ),
     )
-
     assert created.returncode == 0, created.stderr
+    return launches, events, interrupt_state
+
+
+_TOPOLOGY_AGENT = (
+    "def on_int(*_):\n"
+    "    record(events, 'INT')\n"
+    "    if os.path.exists(interrupt_state):\n"
+    "        open(exit_request, 'w', encoding='utf-8').close()\n"
+    "        raise SystemExit(77)\n"
+    "    open(interrupt_state, 'w', encoding='utf-8').close()\n"
+    "    raise SystemExit(130)\n"
+    "def on_winch(*_):\n"
+    "    record(events, 'WINCH')\n"
+    "def on_term(*_):\n"
+    "    record(events, 'TERM')\n"
+    "    raise SystemExit(143)\n"
+    "signal.signal(signal.SIGINT, on_int)\n"
+    "signal.signal(signal.SIGWINCH, on_winch)\n"
+    "signal.signal(signal.SIGTERM, on_term)\n"
+    "record(os.environ['AI_CLI_TEST_LAUNCHES'], 'START')\n"
+    "while True:\n"
+    "    time.sleep(0.05)\n"
+)
+
+
+@pytest.mark.real_tmux
+def test_given_real_tmux_child_when_terminal_and_direct_signals_arrive_then_delivery_follows_topology(
+    real_tmux_socket: str, tmp_path: Path, supported_session_shell: str
+):
+    """A terminal Ctrl+C targets the child, while direct supervisor signals do not."""
+    session_id = f"signal-topology-{Path(supported_session_shell).name}"
+    launches, events, _ = _start_stub_agent_session(
+        real_tmux_socket, tmp_path, supported_session_shell, session_id, _TOPOLOGY_AGENT
+    )
+
     _wait_for_lines(launches, 1)
     pane = _tmux_run(real_tmux_socket, "display-message", "-p", "-t", session_id, "#{pane_pid}")
     assert pane.returncode == 0, pane.stderr
@@ -972,6 +990,75 @@ fi
     _wait_for_missing_session(real_tmux_socket, session_id)
     assert launches.read_text().splitlines() == ["START"]
     assert events.read_text(encoding="utf-8").splitlines() == ["WINCH", "INT"]
+
+
+_SIGNAL_AT_EXIT_AGENT = (
+    "supervisor = os.getppid()\n"
+    "exit_seen, agent_alive = os.pipe()\n"
+    "if os.fork() == 0:\n"
+    "    signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+    "    os.close(agent_alive)\n"
+    "    os.read(exit_seen, 1)\n"
+    "    for _ in range(3):\n"
+    "        try:\n"
+    "            os.kill(supervisor, signal.SIGWINCH)\n"
+    "        except ProcessLookupError:\n"
+    "            break\n"
+    "    os._exit(0)\n"
+    "os.close(exit_seen)\n"
+    "def on_int(*_):\n"
+    "    record(events, 'INT')\n"
+    "    raise SystemExit(130)\n"
+    "signal.signal(signal.SIGINT, on_int)\n"
+    "record(os.environ['AI_CLI_TEST_LAUNCHES'], 'START')\n"
+    "while True:\n"
+    "    time.sleep(0.05)\n"
+)
+
+_SIGNAL_AT_EXIT_TRIALS = 6
+
+
+@pytest.mark.real_tmux
+def test_given_supervisor_signal_at_agent_exit_when_terminal_ctrl_c_stops_agent_then_session_ends_without_relaunch(
+    real_tmux_socket: str, tmp_path: Path, supported_session_shell: str
+):
+    """A record-only signal reaching the supervisor as the agent exits keeps the exit's status.
+
+    Each stub agent leaves a witness that waits for the agent's exit and then sends the
+    supervisor a burst of SIGWINCH, which the supervisor traps and only records. The witness
+    ignores SIGINT, because it shares the agent's process group and so also receives the
+    terminal's Ctrl+C. A trapped signal landing while bash reaped the child lost the child's
+    status: `wait` returned the signal's 128+n and the retry for a status still owed returned
+    255, so the supervisor saw neither 130 nor 77 and started a second agent. One session
+    loses that race only some of the time, so several run side by side and every one must end
+    with a single launch.
+    """
+    shell_name = Path(supported_session_shell).name
+    trials = []
+    for trial in range(_SIGNAL_AT_EXIT_TRIALS):
+        session_id = f"signal-at-exit-{shell_name}-{trial}"
+        launches, events, _ = _start_stub_agent_session(
+            real_tmux_socket, tmp_path / str(trial), supported_session_shell, session_id, _SIGNAL_AT_EXIT_AGENT
+        )
+        trials.append((session_id, launches, events))
+    for _, launches, _ in trials:
+        _wait_for_lines(launches, 1)
+
+    for session_id, _, _ in trials:
+        assert _tmux_run(real_tmux_socket, "send-keys", "-t", session_id, "C-c").returncode == 0
+
+    for session_id, launches, events in trials:
+        _wait_for_condition(
+            f"{session_id} to end or relaunch its agent",
+            lambda session_id=session_id, launches=launches: (
+                _tmux_run(real_tmux_socket, "has-session", "-t", session_id).returncode != 0
+                or len(launches.read_text(encoding="utf-8").splitlines()) > 1
+            ),
+        )
+        assert launches.read_text(encoding="utf-8").splitlines() == ["START"], session_id
+        assert events.read_text(encoding="utf-8").splitlines() == ["INT"], session_id
+    for session_id, _, _ in trials:
+        _wait_for_missing_session(real_tmux_socket, session_id)
 
 
 @pytest.mark.real_tmux
@@ -1720,7 +1807,7 @@ def _zsh_rc_free_home(tmp_path: Path) -> Path:
     """An empty directory to point ``ZDOTDIR`` at, so zsh loads no rc file.
 
     Scrubbing this at the process boundary is what makes the stub binaries in
-    ``bin_dir`` actually win (AI-CLI-ta1l). **zsh sources ``.zshenv`` on every
+    ``bin_dir`` actually win. **zsh sources ``.zshenv`` on every
     invocation, including a non-interactive script** — unlike bash, which sources
     nothing for a non-interactive shell. On a machine whose ``~/.zshenv`` re-exports
     ``PATH`` with ``~/.local/bin`` prepended, that silently moved the REAL ``ai``
@@ -1747,7 +1834,7 @@ def _zsh_rc_free_home(tmp_path: Path) -> Path:
 def _write_isolated_tmux_wrapper(path: Path) -> None:
     tmux_binary = shutil.which("tmux")
     # Deliberately an assertion and not a skip: the test below is one of the three that
-    # treat tmux as guaranteed (AI-CLI-qzf2). The message therefore has to name the
+    # treat tmux as guaranteed. The message therefore has to name the
     # missing binary AND what to do about it, because a reader who sees only a failure
     # here has no reason to suspect provisioning.
     assert tmux_binary is not None, f"tmux binary not available on PATH. {TMUX_REQUIRED_REMEDY}"
@@ -1896,8 +1983,8 @@ def _reap_leaked_supervisors() -> Iterator[None]:
 
     A test's own teardown is its last line, ``_finish_supervisor``, so a failed
     assertion or an expired wait anywhere before it skips that line. This finalizer
-    runs regardless (AI-CLI-1xg0). It also covers a supervisor that has ALREADY
-    exited by teardown, which the first version skipped (AI-CLI-72hf): its child, in
+    runs regardless. It also covers a supervisor that has ALREADY
+    exited by teardown, which the first version skipped: its child, in
     a group of its own, was left running under init, and 46 such processes from
     earlier runs were found still looping hours later. So the reap goes by the groups
     and sessions noted while the tree was alive, not through the root.
@@ -1941,7 +2028,7 @@ def _start_generated_supervisor(
     # Decide the host-capability question BEFORE building anything. This used to
     # sit ~60 lines down, after a bin directory, three log paths and several
     # generated executables had been written, so a host without `script` paid for
-    # all of it and then skipped (AI-CLI-bug-tests-skip-capability-probe-bfqy).
+    # all of it and then skipped.
     # `which` builds nothing, so hoisting it is free and cannot leak.
     script_bin = _require_script() if pseudo_terminal else None
 
@@ -1990,7 +2077,7 @@ def _start_generated_supervisor(
     sessions_dir.mkdir(parents=True)
     child_script = (
         child_body
-        # Traps FIRST, then the ready file (AI-CLI-51lw). The ready file is the only
+        # Traps FIRST, then the ready file. The ready file is the only
         # signal every caller here has that the child may be signalled, so it must not
         # be published until the child can actually observe a signal. Written the other
         # way round it leaves a window in which the child is "ready" but still carries
@@ -2133,7 +2220,7 @@ def _shell_literals() -> list[tuple[int, str]]:
 
 
 def test_given_a_child_body_that_traps_a_signal_when_inspected_then_the_trap_precedes_the_ready_file():
-    """No child body may publish readiness before it can observe a signal (AI-CLI-51lw).
+    """No child body may publish readiness before it can observe a signal.
 
     The ready file is the only evidence any caller here has that the child may be
     signalled, so publishing it while the child still carries the DEFAULT signal
@@ -2197,7 +2284,7 @@ def _fixed_deadlines() -> list[str]:
 
 
 def test_given_this_module_when_its_waits_are_inspected_then_none_is_bounded_by_a_fixed_number_of_seconds():
-    """A wait on a real process must scale with host load (AI-CLI-a0p4).
+    """A wait on a real process must scale with host load.
 
     Each fixed bound here once passed alone and failed under load, a different test in
     each whole-module run: a 45 s ready wait, a 5 s restart poll and 60 and 90 s process
@@ -2217,12 +2304,12 @@ def _run_supervisor_on_a_terminal_owned_elsewhere(
     """Run the generated supervisor on a pty another session controls, so promotion always fails.
 
     Returns the exit status, or None if the supervisor was still running after *timeout*, and
-    its output. A supervisor that times out is reaped with its whole tree (AI-CLI-ozid): its
+    its output. A supervisor that times out is reaped with its whole tree: its
     child is in a group of its own, parked for a promotion that never comes, and killing only
     the supervisor reparents that child to init, where one was found still running five days
     later.
     """
-    # Imported here, not at module scope (AI-CLI-ta1l). On Windows `import pty` pulls in
+    # Imported here, not at module scope. On Windows `import pty` pulls in
     # `tty`, which does `from termios import *`, and termios does not exist there -- so a
     # module-level import made this ENTIRE FILE fail to COLLECT on Windows with
     # `ModuleNotFoundError: No module named 'termios'`, taking all ~69 of its tests with
@@ -2279,7 +2366,7 @@ def _run_supervisor_on_a_terminal_owned_elsewhere(
 def test_given_noncontrolling_terminal_when_promotion_fails_then_supervisor_exits_and_child_dies(
     tmp_path: Path, supported_session_shell: str
 ):
-    """A foreground-promotion failure must not hang the supervisor forever (AI-CLI-jpnd).
+    """A foreground-promotion failure must not hang the supervisor forever.
 
     Two independent remote launches hung on a blank pane, ignored repeated
     Ctrl+C, and printed "could not promote child process group to terminal
@@ -2313,12 +2400,11 @@ def test_given_noncontrolling_terminal_when_promotion_fails_then_supervisor_exit
         tmp_path, supported_session_shell, timeout=_PROCESS_WAIT_SECONDS
     )
     assert returncode is not None, (
-        "supervisor never exited after a failed foreground promotion (AI-CLI-jpnd, AI-CLI-ozid); "
-        f"stdout={stdout!r} stderr={stderr!r}"
+        f"supervisor never exited after a failed foreground promotion; stdout={stdout!r} stderr={stderr!r}"
     )
 
     # The message names the group it could not promote, because the supervisor now learns that
-    # group from the child rather than assuming it is `$!` (AI-CLI-dw1g). Assert the stable half
+    # group from the child rather than assuming it is `$!`. Assert the stable half
     # of the wording; the trailing pgid is the useful part and varies per run.
     assert "could not promote the session shell's process group" in stderr, stderr
     assert "to the terminal foreground" in stderr, stderr
@@ -2336,7 +2422,7 @@ _SLOW_PROMOTION_ATTEMPT_SECONDS = 2
 def test_given_slow_promotion_attempts_when_promotion_keeps_failing_then_the_supervisor_gives_up_on_time(
     tmp_path: Path, supported_session_shell: str
 ):
-    """The promotion retry budget is a length of time, not a number of attempts (AI-CLI-ozid).
+    """The promotion retry budget is a length of time, not a number of attempts.
 
     Every attempt after the child reports its group starts a Python interpreter to call
     ``tcsetpgrp``. The loop bounded itself by counting attempts and assumed each costs its
@@ -2379,7 +2465,7 @@ def _terminal_owned_elsewhere() -> Iterator[str]:
 
     Yields the slave's name. The owner holds the terminal until the block ends.
     """
-    import pty  # not at module scope: see the promotion failure test above (AI-CLI-ta1l)
+    import pty  # not at module scope: see the promotion failure test above
 
     master_fd, initial_slave_fd = pty.openpty()
     slave_name = os.ttyname(initial_slave_fd)
@@ -2443,7 +2529,7 @@ def _assert_interrupt_tore_down_the_session(tmp_path: Path, process: subprocess.
 def test_given_a_child_still_starting_when_ctrl_c_reaches_the_supervisor_then_it_tears_down_its_tmux_session(
     tmp_path: Path, supported_session_shell: str
 ):
-    """A Ctrl+C while a child is still being started is a deliberate stop (AI-CLI-5t3j).
+    """A Ctrl+C while a child is still being started is a deliberate stop.
 
     Between children (an `ai` update reload, a restart after a normal exit) only the
     supervisor sees Ctrl+C, and a press before promotion returns 2. The supervisor used to
@@ -2469,7 +2555,7 @@ def test_given_a_child_still_starting_when_ctrl_c_reaches_the_supervisor_then_it
         finally:
             if process.poll() is None:
                 # The tree, not the supervisor's group: the child it is promoting is in a group of
-                # its own, which a group kill misses and orphans (AI-CLI-ozid).
+                # its own, which a group kill misses and orphans.
                 reap_tree(process)
 
 
@@ -2503,6 +2589,66 @@ def test_given_ctrl_c_after_the_child_reports_but_before_promotion_starts_when_s
             os.kill(process.pid, signal.SIGINT)
             pressed.touch()
             _assert_interrupt_tore_down_the_session(tmp_path, process)
+        finally:
+            if process.poll() is None:
+                reap_tree(process)
+
+
+@pytest.mark.real_pty
+def test_given_ctrl_c_as_a_promotion_step_exits_when_supervised_then_the_supervisor_still_exits(
+    tmp_path: Path, supported_session_shell: str
+):
+    """A trapped signal that lands just as a promotion step exits must not wedge the supervisor.
+
+    The loop collected each step with `wait`, and when a trapped signal ended that `wait`
+    early and the step was already gone, it called `wait` on the step again for its
+    status. bash 5.2 can lose the status of a child that exits as a trapped signal
+    interrupts `wait`, and then still counts the child as running, so while any other
+    child lives (the session child, the heartbeat ticker) that second `wait` never
+    returns. The press was counted, but the loop never got back to read the count, and
+    the test above timed out on a loaded CI shard with its press landing as a 10 ms sleep
+    step ended. A pane resize (SIGWINCH) wedged it the same way, with no press to blame.
+
+    Each step here sends the signal itself and exits at once, so signal and exit land
+    together: a resize for each of the first steps, then the press. One coincidence is
+    enough to wedge the loop, and in a bare loop of this shape bash 5.2 wedged within the
+    first ten. Each promotion attempt fails at once, as it would on this terminal, so the
+    steps take a fraction of the budget however slow the host.
+    """
+    real_sleep = shutil.which("sleep")
+    assert real_sleep is not None
+    failing_promotion = (
+        f'#!/bin/sh\ncase "$*" in *"os.tcsetpgrp(0, pgid)"*) exit 1 ;; esac\nexec {shlex.quote(sys.executable)} "$@"\n'
+    )
+    steps = tmp_path / "steps"
+    pressed = tmp_path / "pressed"
+    signal_as_the_step_exits = (
+        "#!/bin/sh\n"
+        'if [ "$1" = 0.01 ]; then\n'
+        f"  printf x >> {shlex.quote(str(steps))}\n"
+        f"  if [ $(wc -c < {shlex.quote(str(steps))}) -le 100 ]; then\n"
+        '    kill -WINCH "$PPID"\n'
+        "    exit 0\n"
+        "  fi\n"
+        f"  if [ ! -e {shlex.quote(str(pressed))} ]; then\n"
+        f"    : > {shlex.quote(str(pressed))}\n"
+        '    kill -INT "$PPID"\n'
+        "    exit 0\n"
+        "  fi\n"
+        "fi\n"
+        f'exec {shlex.quote(real_sleep)} "$@"\n'
+    )
+    with _terminal_owned_elsewhere() as slave_name:
+        process = _start_supervisor_on(
+            slave_name,
+            tmp_path,
+            supported_session_shell,
+            promotion_budget_seconds=10,
+            extra_commands={"python3": failing_promotion, "sleep": signal_as_the_step_exits},
+        )
+        try:
+            _assert_interrupt_tore_down_the_session(tmp_path, process)
+            assert pressed.exists(), "fewer promotion steps ran than the test signals, so the press was never sent"
         finally:
             if process.poll() is None:
                 reap_tree(process)
@@ -2602,7 +2748,7 @@ def _surviving_members(record: list[dict[str, float]]) -> list[str]:
 def test_given_a_supervisor_test_that_fails_when_its_teardown_runs_then_no_process_from_its_groups_survives(
     tmp_path: Path, supported_session_shell: str
 ):
-    """A failing supervisor test must not leak its process tree (AI-CLI-72hf).
+    """A failing supervisor test must not leak its process tree.
 
     The body fails on purpose, both with the supervisor alive and after the supervisor
     has already exited and left its child behind, in a separate pytest run so its
@@ -2705,7 +2851,7 @@ class _ExitedRoot:
 def test_given_a_recorded_group_id_reused_by_a_stranger_when_teardown_reaps_then_the_stranger_is_not_signalled(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """Teardown must not kill a group whose id was freed and reused (AI-CLI-72hf).
+    """Teardown must not kill a group whose id was freed and reused.
 
     Every recorded member of group and session 500 has exited, and a process the
     supervisor never started now holds that id as its pid, group and session. It
@@ -2761,7 +2907,7 @@ def test_given_inherited_supervisor_descriptors_when_new_supervisor_starts_then_
     that exported them. A new supervisor started inside an environment that
     still carries stale values from an earlier session used those invalid
     descriptors and crashed with "Bad file descriptor" before ever writing its
-    child-ready marker (AI-CLI-1xg0).
+    child-ready marker.
     """
     monkeypatch.setenv("AI_CLI_SUPERVISOR_LEASE_FD", "999999")
     monkeypatch.setenv("AI_CLI_SUPERVISOR_TERMINAL_FD", "999999")
@@ -2880,7 +3026,7 @@ fi
 def test_given_child_receives_ctrl_c_during_preflight_when_single_press_then_wrapper_survives_and_double_press_exits_cleanly(
     tmp_path: Path, supported_session_shell: str
 ):
-    """Regression for AI-CLI-s5cs.
+    """Regression: one Ctrl+C during preflight killed the child wrapper.
 
     Before this fix the child body trapped only TERM. A lone terminal Ctrl+C
     (delivered to the child's whole foreground process group, same as any
@@ -2908,8 +3054,8 @@ def test_given_child_receives_ctrl_c_during_preflight_when_single_press_then_wra
     # Announce readiness, then HOLD the preflight window open until the test releases
     # it. Announcing alone is not enough: under load the child ran to completion and the
     # supervisor exited 0 before the first Ctrl+C landed, so the assertion below saw a
-    # finished process and blamed the signal -- reporting AI-CLI-s5cs as regressed when
-    # the wrapper had simply finished its work (AI-CLI-gcbo). Same
+    # finished process and blamed the signal -- reporting that regression as back when
+    # the wrapper had simply finished its work. Same
     # wait-for-a-release-file shape already used in
     # tests/test_session_launch_shell_resolution.py.
     patched_script = real_script.replace(
@@ -2932,14 +3078,14 @@ def test_given_child_receives_ctrl_c_during_preflight_when_single_press_then_wra
     # evidence the trap ran; the wrapper exiting is the regression. Sleeping a fixed
     # interval raced the signal against the trap's installation under load and reported
     # "a single Ctrl+C during preflight killed the child wrapper" when the signal had
-    # merely arrived before the handler existed -- naming AI-CLI-s5cs as regressed on a
-    # loaded machine (AI-CLI-gcbo).
+    # merely arrived before the handler existed -- naming that regression as back on a
+    # loaded machine.
     escape_dir = tmp_path / "state" / "ai-cli-utils"
     _wait_for_condition(
         "the child's INT trap to record the first Ctrl+C, or the wrapper to exit",
         lambda: any(escape_dir.glob("session-int-escape-*")) or process.poll() is not None,
     )
-    assert process.poll() is None, "a single Ctrl+C during preflight killed the child wrapper (AI-CLI-s5cs)"
+    assert process.poll() is None, "a single Ctrl+C during preflight killed the child wrapper"
     assert process.stderr is not None
     stderr_fd = process.stderr.fileno()
     early_stderr = bytearray()
@@ -2974,8 +3120,8 @@ def _child_launch_loop_anchor(script: str) -> str:
     That trap sits immediately above the child launch loop, so splicing before it
     is how a test gets a statement to run once before any child starts.
 
-    Located by its two invariant substrings rather than matched as an exact literal
-    (AI-CLI-ta1l). The literal form drifted when the trap gained a
+    Located by its two invariant substrings rather than matched as an exact literal.
+    The literal form drifted when the trap gained a
     ``[[ -n "$watcher_pid" ]] &&`` guard, and every caller then failed with
     "expected the child launch loop" — a stale-anchor problem in the harness
     reported as if the template were broken. Uniqueness is asserted, so a future
@@ -3236,7 +3382,7 @@ def test_given_a_child_that_exits_77_at_once_when_supervised_on_a_pty_then_the_s
 
     The exec shim used to stop itself until promoted, so zsh's first `wait` reported that
     stop (128 + SIGSTOP) rather than an exit, and a clean 77 read as "restart" made the
-    supervisor respawn it. The shim now parks without stopping (AI-CLI-k6ce); the test
+    supervisor respawn it. The shim now parks without stopping; the test
     after this one pins the wait's reading of the status directly.
     """
     child_body = f"""#!{supported_session_shell}
@@ -3269,7 +3415,7 @@ fi
 def test_given_a_child_that_exits_without_a_reload_reason_when_supervised_then_no_missing_file_error_is_printed(
     tmp_path: Path, supported_session_shell: str
 ):
-    """A child exit with no reload pending reads an absent reason file silently (AI-CLI-kqc5).
+    """A child exit with no reload pending reads an absent reason file silently.
 
     `read -r x < "$file" 2>/dev/null` applies its redirections left to right, so the
     failed `<` reported "no such file or directory" before stderr was redirected. Seen
@@ -3314,7 +3460,7 @@ def _supervisor_function(script: str, name: str) -> str:
 def test_given_a_ctrl_c_during_the_last_promotion_attempt_when_the_budget_runs_out_then_it_reports_the_interrupt(
     tmp_path: Path, supported_session_shell: str
 ):
-    """A Ctrl+C pressed while the final promotion attempt runs is an interrupt (AI-CLI-a0p4).
+    """A Ctrl+C pressed while the final promotion attempt runs is an interrupt.
 
     The INT trap only counts the press, and the loop read that count at the top of the next
     attempt, after its deadline check. A press that landed during the attempt in which the
@@ -3382,7 +3528,7 @@ printf '%s\\n' "$?" > {shlex.quote(str(status))}
 def test_given_a_promoted_child_that_exits_77_when_the_supervisor_waits_on_a_pty_then_it_reads_77(
     tmp_path: Path, supported_session_shell: str
 ):
-    """The supervisor's wait reads a promoted child's clean 77 exactly (AI-CLI-k6ce).
+    """The supervisor's wait reads a promoted child's clean 77 exactly.
 
     The full-supervisor test above passes or fails on how fast the child shell starts, so it
     went red only on a slow CI runner. This one drives the shipped pieces directly: the exec
@@ -3463,11 +3609,11 @@ def test_given_generated_session_script_when_rendered_then_it_never_signals_any_
                 f"engine={engine} is_remote={is_remote}: generated script references "
                 "mosh-server at all -- if this is intentional (e.g. a safe, session-scoped "
                 "check), update this test's assertion; a bare 'kill'-adjacent mosh-server "
-                "reference is what caused AI-CLI-sdgi"
+                "reference is the defect this test was written to catch"
             )
 
 
-# ── The child EXIT trap under each supported shell (AI-CLI-vj64) ────────────────
+# ── The child EXIT trap under each supported shell ────────────────
 #
 # THE MEASURED DEFECT. In zsh, `kill ""` signals the CURRENT PROCESS GROUP instead
 # of erroring, and `2>/dev/null` hides the message without preventing the signal:
@@ -3483,7 +3629,7 @@ def test_given_generated_session_script_when_rendered_then_it_never_signals_any_
 #
 # These tests execute the shipped trap COMMAND rather than driving a whole
 # supervisor. That is deliberate: the full-supervisor route is exactly what
-# AI-CLI-d7e5 shows to be fragile, where an unrelated harness stub silently moved
+# a past failure showed to be fragile, where an unrelated harness stub silently moved
 # the run onto a different branch and the test stopped measuring its own subject.
 # Extracting the command keeps the shell and the signal real, which is where the
 # defect lives.

@@ -13,7 +13,7 @@ template_version: "bug-1.0.0"
 ## Founding Ask Coverage
 
 N/A: this public record covers one defect found while sweeping the remote-reattach
-bug class (AI-CLI-fkvp). The caller tracks the rest of that sweep.
+bug class. The caller tracks the rest of that sweep.
 This coverage index is non-authoritative.
 
 **Status:** resolved

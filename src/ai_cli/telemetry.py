@@ -1,14 +1,13 @@
 """Telemetry — event recording and SQLite persistence.
 
 Events flow: caller -> record_event() -> NATS JetStream -> background writer -> SQLite.
-Log records (AI-CLI-2gq3) skip the bus: :func:`store_log_records` writes the batch
+Log records skip the bus: :func:`store_log_records` writes the batch
 :mod:`ai_cli.output` buffered straight to the local store, before a handoff or exit.
 Opt-out via [telemetry] enabled = false in config.toml (default: enabled).
 """
 
 import json
 import os
-import socket
 import sqlite3
 import time
 from pathlib import Path
@@ -22,7 +21,7 @@ _DB_PATH: Path | None = None
 # A log-record batch never waits for a store another writer holds: it is dropped at once,
 # so telemetry can never hold up a launch's handoff (the T-7 budget is 100 ms). Any busy
 # timeout above zero is spent in SQLite's busy handler as a run of short sleeps, which a
-# loaded macOS runner overshoots: a 30 ms timeout measured about 100 ms there (AI-CLI-n0d7).
+# loaded macOS runner overshoots: a 30 ms timeout measured about 100 ms there.
 # The launch log keeps every record, so only the telemetry copy of that batch is lost.
 _LOG_BATCH_TIMEOUT_S = 0.0
 
@@ -52,7 +51,7 @@ def _get_machine_id() -> str:
 
         return detect_machine_profile()["host_id"]
     except Exception:
-        return socket.gethostname()
+        return "unknown"
 
 
 def _is_enabled() -> bool:
@@ -164,18 +163,18 @@ def record_event(subject: str, data: dict) -> bool:
     except Exception:
         pass
 
-    # Publish to NATS (non-blocking, non-fatal)
+    # Publish to the event bus (non-blocking, non-fatal)
     try:
         import asyncio
 
-        from .messaging import NATSClient
+        from .event_bus import open_bus
 
         async def _publish_and_close(subject: str, payload: dict) -> None:
-            client = NATSClient()
+            bus = open_bus()
             try:
-                await client.publish(subject, payload)
+                await bus.publish(subject, payload)
             finally:
-                await client.close()
+                await bus.close()
 
         asyncio.run(_publish_and_close(full_subject, payload))
     except Exception:
@@ -192,7 +191,7 @@ def telemetry_writer() -> int:
     """
     import asyncio
 
-    from .messaging import NATSClient
+    from .event_bus import open_bus
     from .sync import _acquire_pid_file, _release_pid_file
 
     if not _acquire_pid_file("telemetry-writer"):
@@ -200,7 +199,13 @@ def telemetry_writer() -> int:
         return 2
 
     conn = init_db()
-    client = NATSClient()
+    try:
+        bus = open_bus()
+    except Exception as exc:
+        _out.emit(Tag.TELEMETRY, "watch", f"event bus not opened ({exc}) — cannot start telemetry writer.", err=True)
+        conn.close()
+        _release_pid_file("telemetry-writer")
+        return 1
 
     async def on_event(data: dict):
         try:
@@ -216,12 +221,11 @@ def telemetry_writer() -> int:
             _out.emit(Tag.TELEMETRY_WRITER, "watch", f"write error: {e}", err=True)
 
     async def run():
-        await client.connect()
-        if not client.nc:
-            _out.emit(Tag.TELEMETRY, "watch", "NATS unavailable — cannot start telemetry writer.", err=True)
+        if not await bus.connect():
+            _out.emit(Tag.TELEMETRY, "watch", f"{bus.name} unavailable — cannot start telemetry writer.", err=True)
             return False
         _out.emit(Tag.TELEMETRY_WRITER, "watch", "connected, consuming telemetry.action.>")
-        await client.subscribe_durable("telemetry.action.>", "telemetry-writer", on_event)
+        await bus.subscribe_durable("telemetry.action.>", "telemetry-writer", on_event)
         return True
 
     _out.emit(Tag.TELEMETRY, "watch", "ai telemetry writer — consuming events (Ctrl+C to stop)")
@@ -231,7 +235,7 @@ def telemetry_writer() -> int:
         ok = True
     finally:
         conn.close()
-        asyncio.run(client.close())
+        asyncio.run(bus.close())
         _release_pid_file("telemetry-writer")
 
     return 0 if ok else 1

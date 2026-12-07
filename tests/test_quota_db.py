@@ -529,14 +529,14 @@ class TestParseSinceDatetime:
         assert result is None
 
 
-# --- _migrate_snapshot_columns (AI-CLI-56 regression fix) ---
+# --- _migrate_added_columns ---
 
 
 class TestMigrateSnapshotColumns:
     def test_when_weekly_sonnet_pct_absent_then_added_by_init_db(self, tmp_path):
-        """_init_db must add weekly_sonnet_pct to tables created before AI-CLI-55.
+        """_init_db must add weekly_sonnet_pct to tables created before that column existed.
 
-        Root cause of AI-CLI-56 regression: quota_statusline_part() opened sqlite3.connect()
+        Root cause of the legacy-DB regression: quota_statusline_part() opened sqlite3.connect()
         directly (bypassing _init_db), so existing DBs without weekly_sonnet_pct raised
         OperationalError on SELECT — the outer except swallowed it, producing empty output
         that then bypassed the 30-second bash cache and caused concurrent 1.4s blocking

@@ -46,7 +46,7 @@ from typing import TypeVar
 
 import portalocker
 
-from . import __version__, git_transport, name_list, session_naming
+from . import __version__, bounded_run, git_transport, name_list, session_naming
 from . import config as _config
 from . import output as _out
 from . import retry as _retry
@@ -632,9 +632,7 @@ class FleetRegistry(Registry):
     ) -> subprocess.CompletedProcess[bytes]:
         command = ["git", "-C", str(self.repo), "-c", "gc.auto=0", "-c", "maintenance.auto=false", *args]
         try:
-            result = subprocess.run(
-                command, input=input, capture_output=True, timeout=timeout, env=self._env(env), check=False
-            )
+            result = bounded_run.run(command, input=input, timeout=timeout, env=self._env(env))
         except subprocess.TimeoutExpired as exc:
             self._clear_own_lock()
             raise RegistryUnreachableError(
@@ -946,7 +944,7 @@ class Slot:
 
     @property
     def stem(self) -> str:
-        return f"{self.repo_alias}-{self.host_alias}"
+        return f"{self.repo_alias}-{self.host_alias}" if self.host_alias else self.repo_alias
 
     @property
     def title_prefix(self) -> str:

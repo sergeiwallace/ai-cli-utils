@@ -128,7 +128,7 @@ real Linux host (Fedora, kernel 7.2.5):
   `SIGCONT` afterward -> child exits with the queued `SIGTERM`) was also
   re-confirmed directly against this same Linux host before writing the fix.
 
-## Follow-up: the retry budget counted attempts, not time (AI-CLI-ozid, 2026-10-19)
+## Follow-up: the retry budget counted attempts, not time (2026-10-19)
 
 The regression above later timed out on loaded machines, sometimes with nothing on
 stderr. A timed-out run also left its child running: one was found under PID 1 five
@@ -158,7 +158,7 @@ Two causes, both reproduced on macOS:
   tree before anything dies. With a forced 8 s timeout, the old teardown left two parked
   child shims under PID 1. The new one left none.
 
-## Follow-up: bash 3.2 dropped a Ctrl+C during a promotion attempt (AI-CLI-oyb7s, 2026-12-01)
+## Follow-up: bash 3.2 dropped a Ctrl+C during a promotion attempt (2026-12-01)
 
 A macOS CI shard failed
 `test_given_ctrl_c_after_the_child_reports_but_before_promotion_starts_when_supervised_then_it_is_an_interrupt[bash]`
@@ -200,6 +200,47 @@ repro is deterministic on any OS with bash 3.2, and Linux CI has no bash 3.2, so
 case shows only on macOS CI. The existing gap-hold test now collects its sleep with
 `wait` too, so its harness cannot drop the press it sends.
 
+## Follow-up: a trapped signal as a step exited wedged bash 5.2's second `wait` (2026-12-06)
+
+A loaded Linux CI shard failed
+`test_given_a_child_still_starting_when_ctrl_c_reaches_the_supervisor_then_it_tears_down_its_tmux_session[bash]`
+on a 60 s `communicate` timeout, on a change that did not touch the session code, and the
+re-run passed. The spawn-time INT baseline was already in place, so this was not the
+baseline race the gap-hold test covers.
+
+Reproduced on a Linux dev host by pinning the test to one CPU beside six busy loops: 1 run
+in 5 hung, and the supervisor stayed up past the 240 s scaled wait. It was blocked in
+`wait4(-1, ..., 0)` with only two children left, the session child (parked in its exec
+wrapper, never signalled) and the heartbeat ticker; the promotion step it had been
+collecting was gone. A trace added to `_supervisor_run_promotion_step` showed the last
+events: the INT trap ran, `wait` on a `sleep 0.01` step returned 130, `kill -0` found the
+step gone, and the helper's second `wait` on that step never returned.
+
+The cause is in bash 5.2 (5.2.26 measured). When a child exits just as a trapped signal
+interrupts `wait`, bash can lose the child's status and still count it as running. A
+later `wait` on it then blocks for as long as any other child lives. With no other child,
+`waitpid` fails with `ECHILD` and bash gives up, which is why the earlier note in
+`_supervisor_wait_for_child` measured a 255 there rather than a hang. A twelve-line loop
+shows it: start a background step that sends a trapped signal to its parent and exits at
+once, `wait` on it, and `wait` again if `kill -0` finds it gone. With a long-lived
+`sleep 1000 &` sibling, bash 5.2 wedged on iteration 9 with SIGINT and on iteration 0
+with SIGWINCH; without the sibling, 3000 iterations ran clean. Load widens the window
+because the test's press arrives as a 10 ms sleep step ends. A pane resize can wedge a
+supervisor the same way with no press at all.
+
+The fix: `_supervisor_run_promotion_step` waits again only while `kill -0` finds the step
+alive, which covers an unreaped zombie. A step that ended inside an interrupted `wait`
+keeps that wait's 128+n status. The loop counts that as a failed attempt and retries, and
+promoting the same group twice is harmless. `_supervisor_wait_for_child` keeps its second
+`wait`, because INT and WINCH are ignored for its whole length and its one trapped
+signal, TERM, exits the shell from the trap.
+
+`test_given_ctrl_c_as_a_promotion_step_exits_when_supervised_then_the_supervisor_still_exits`
+replaces `sleep` with a stub that sends SIGWINCH to the supervisor and exits at once, for
+each of the first 100 sleep steps, and then the press. Promotion attempts fail at once,
+so the steps use a fraction of the budget on any host. Before the fix it hung on 6 of 6
+runs on an idle host; after it, it passed 6 of 6 in about a second each.
+
 ## Verification
 
 - Read the current generated supervisor and prior signal/terminal bug records.
@@ -227,6 +268,7 @@ trigger from the resulting cleanup deadlock.
 |---|---|---|
 | 2026-09-20 | Investigation recorded | Static causal chain and a real stopped-child signal experiment support the cleanup hypothesis; no production fix because Linux tmux RED evidence is unavailable. |
 | 2026-09-21 | Live Linux evidence and macOS pty attempt recorded | Live stopped children had pending `SIGTERM` and Linux supervisors waited in `sigsuspend`. The macOS pty reached the real promotion error but exited, so Iron Gate 5 prevents a production edit until a Linux RED regression is run. |
-| 2026-09-22 | Fixed and verified on real Linux (AI-CLI-jpnd) | Built a deterministic non-controlling-pty RED regression, confirmed it hangs on current source, applied a `kill -CONT -"$_child_pid"` fix after the existing `kill -TERM`, re-verified GREEN, reverted-and-reconfirmed RED, then restored the fix. Full test suite run on both Linux (Framework) and macOS shows zero new failures beyond the pre-existing set tracked under `AI-CLI-u3zc`. |
-| 2026-10-19 | Retry budget is wall-clock time; timed-out test reaps its tree (AI-CLI-ozid) | The attempt-counted loop cost one interpreter start per attempt. A slow-attempt regression went red before the fix and green after, and a forced timeout no longer leaves a child running. |
-| 2026-12-01 | Promotion steps run in the background and are collected with `wait` (AI-CLI-oyb7s) | bash 3.2 dropped a SIGINT that arrived while it waited on a foreground attempt or sleep. A regression whose attempt sends the press and ends by SIGTERM went red on bash 3.2 before the fix and green after. |
+| 2026-09-22 | Fixed and verified on real Linux | Built a deterministic non-controlling-pty RED regression, confirmed it hangs on current source, applied a `kill -CONT -"$_child_pid"` fix after the existing `kill -TERM`, re-verified GREEN, reverted-and-reconfirmed RED, then restored the fix. Full test suite run on both Linux (Framework) and macOS shows zero new failures beyond the pre-existing set tracked separately. |
+| 2026-10-19 | Retry budget is wall-clock time; timed-out test reaps its tree | The attempt-counted loop cost one interpreter start per attempt. A slow-attempt regression went red before the fix and green after, and a forced timeout no longer leaves a child running. |
+| 2026-12-01 | Promotion steps run in the background and are collected with `wait` | bash 3.2 dropped a SIGINT that arrived while it waited on a foreground attempt or sleep. A regression whose attempt sends the press and ends by SIGTERM went red on bash 3.2 before the fix and green after. |
+| 2026-12-06 | Promotion step never waits on a step that is already gone | bash 5.2 lost the status of a step that exited as a trapped signal interrupted `wait`, and the second `wait` blocked while the session child lived. A regression whose sleep steps send SIGWINCH and then SIGINT as they exit hung 6 of 6 before the fix and passed 6 of 6 after. |

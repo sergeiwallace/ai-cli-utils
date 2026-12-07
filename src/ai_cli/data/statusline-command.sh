@@ -50,6 +50,14 @@ _sl_claim_lock() {
   ( set -C; printf '%d' "$now" > "$lock" ) 2>/dev/null
 }
 
+_sl_quota_record_enabled() {
+  local artifact="${XDG_CONFIG_HOME:-$HOME/.config}/ai-fleet/machines.json" setting
+  [[ -f "$artifact" ]] || return 0
+  setting=$(jq -r --arg host "$1" \
+    '(.aliases[$host] // $host) as $m | .machines[$m].quota_record' "$artifact" 2>/dev/null)
+  [[ "$setting" == true ]]
+}
+
 # Windows Git Bash (msys/cygwin): CC doesn't close the stdin pipe, so plain `cat`
 # blocks forever → the script hangs → lock file persists with a live PID → every
 # subsequent render just replays _sl_last → statusline freezes. Add a 2-second
@@ -323,13 +331,13 @@ tips=("/compact to free context" "Shift+Tab accepts edits" "#file adds files to 
   "Paste or drag images to context" "/vim for vim-mode" "--- adds a thinking pause"
   "\\ for multi-line input" "claude -p for non-interactive" "/hooks views automation"
   "? for all shortcuts")
-# Prompt-box shortcuts — word-nav modifier differs by OS
-_ai_host="${AI_HOST:-}"
-if [[ "$_ai_host" == "mac" ]] || [[ "$(uname -s 2>/dev/null)" == "Darwin" ]]; then
+# Prompt-box shortcuts — the word-nav modifier is an OS fact, so only the OS picks it
+_os_name="$(uname -s 2>/dev/null)"
+if [[ "$_os_name" == "Darwin" ]]; then
   tips+=("Ctrl+A/E: line start/end" "Opt+←/→: word back/fwd"
     "Ctrl+W: del prev word" "Ctrl+U/K: del to start/end"
     "Shift+Enter: new line" "/shortcuts for full list")
-elif [[ "$_ai_host" == *"windows"* ]]; then
+elif [[ "$OSTYPE" == msys* || "$OSTYPE" == cygwin* || "$_os_name" == MINGW* || "$_os_name" == MSYS* || "$_os_name" == CYGWIN* ]]; then
   tips+=("Ctrl+A/E: line start/end" "Alt+←/→: word back/fwd (Git Bash)"
     "Ctrl+W: del prev word" "Ctrl+U/K: del to start/end"
     "Shift+Enter: new line" "/shortcuts for full list")
@@ -464,9 +472,11 @@ else
     IFS= read -r _tts < "$_tcache" 2>/dev/null
     [[ "$_tts" =~ ^[0-9]+$ ]] && (( $(date +%s) - _tts < 60 )) && _do_record=0
   fi
-  if (( _do_record )) && [[ "${AI_HOST:-}" != "acn-windows" ]]; then
+  if (( _do_record )) && [[ -n "${AI_HOST:-}" ]]; then
     printf '%d' "$(date +%s)" > "$_tcache" 2>/dev/null
-    ai quota record "${_telem_session}" "$(hostname)" "${model_id}" "${_telem_tokens}" >/dev/null 2>&1 &
+    if _sl_quota_record_enabled "$AI_HOST"; then
+      ai quota record "${_telem_session}" "${AI_HOST}" "${model_id}" "${_telem_tokens}" >/dev/null 2>&1 &
+    fi
   fi
 
   # Quota indicator (cached, stale-while-revalidate)
@@ -618,8 +628,8 @@ if (( ! _cxwk_fresh )) && [ -x "$HOME/.claude/bin/codex-weekly-pct" ]; then
   _cxwk_json=$("$HOME/.claude/bin/codex-weekly-pct" --json 2>/dev/null)
   echo "$_cxwk_json" | jq -e '.used_percent' >/dev/null 2>&1 || _cxwk_json=""
   printf '%d\n%s' "$(date +%s)" "${_cxwk_json:-NONE}" > "$_cxwkcache" 2>/dev/null
-  # Snapshot history for the acceleration arrow (mirrors Fable's 3-snapshot mechanism,
-  # AI-CLI-96) — append ONLY on a genuine fresh fetch (every ~300s), never every render,
+  # Snapshot history for the acceleration arrow (mirrors Fable's 3-snapshot mechanism)
+  # — append ONLY on a genuine fresh fetch (every ~300s), never every render,
   # so the 3 points span real time instead of clustering in one render burst. Keep last 3.
   if [ -n "$_cxwk_json" ]; then
     _cxwk_snap_pct=$(echo "$_cxwk_json" | jq -r '.used_percent // empty' 2>/dev/null)

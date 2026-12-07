@@ -131,6 +131,7 @@ def test_given_missing_boot_identity_when_checked_then_unknown_is_refused(boot_r
 
 @pytest.fixture
 def boot_cli(boot_record, monkeypatch):
+    monkeypatch.delenv("AI_HOST", raising=False)
     cfg = {"machine": {"host_id": "host-a"}, "session_relaunch": {"on_boot": True, "network_probe": ""}}
     monkeypatch.setattr(state.config, "load_config", lambda **_kwargs: cfg)
     monkeypatch.setattr(session_commands, "sys", SimpleNamespace(platform="linux"))
@@ -651,6 +652,7 @@ def test_given_default_host_identity_when_named_relaunch_then_registry_host_owns
     named_cli, monkeypatch
 ):
     named_cli.cfg["machine"] = {}
+    monkeypatch.setenv("AI_HOST", "host-a")
 
     def use_registry_host(doc):
         record = doc["sessions"][0]
@@ -804,7 +806,7 @@ def test_given_recipe_missing_a_field_when_boot_checked_then_veto_names_it(boot_
     assert missing in veto.removeprefix("unsupported or incomplete boot recipe: ")
 
 
-# A reboot is simulated by changing the boot id and the boot time; AI-CLI-facu.
+# A reboot is simulated by changing the boot id and the boot time.
 BOOTED_AT = 1_800_000_000.0
 
 

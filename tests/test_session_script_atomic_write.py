@@ -1,4 +1,4 @@
-"""A session script is replaced, never rewritten under the shell running it (AI-CLI-59g7).
+"""A session script is replaced, never rewritten under the shell running it.
 
 The supervisor executes its session's stable script, and bash and zsh read a running script
 incrementally. `ai update` refreshed that file with an in-place write (same inode, truncated

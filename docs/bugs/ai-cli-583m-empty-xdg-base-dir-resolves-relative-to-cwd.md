@@ -2,9 +2,6 @@
 title: "A set-but-empty base-directory variable resolves state paths relative to the cwd"
 status: fixed
 kind: bug
-issue: AI-CLI-583m
-related:
-  - AI-CLI-4y6p
 ---
 
 # A set-but-empty base-directory variable resolves state paths relative to the cwd
@@ -14,7 +11,7 @@ related:
 A tracked file `ai-cli-utils/remote-ps-cache.json` sat inside this repository's root, committed
 by `9579497` ("chore(sync-git): synchronize working tree"). It held a captured 13-process
 listing including full command lines and account-specific absolute home paths. This is a public
-package, so that content is a standards violation; `AI-CLI-4y6p` tracks the artifact itself.
+package, so that content is a standards violation; a separate task tracks the artifact itself.
 
 The artifact was the visible half. The question that mattered was why a cache configured to live
 at `$XDG_STATE_HOME/ai-cli-utils/` had been written into a repository working tree at all.

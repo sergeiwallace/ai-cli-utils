@@ -1,4 +1,4 @@
-"""AI-CLI-ok04 — a project directory that is not there must stop the launch.
+"""A project directory that is not there must stop the launch.
 
 ``ai c`` chdirs into the resolved project directory before it creates the session
 worktree, and both chdir sites used to skip that silently when the directory did
@@ -25,7 +25,7 @@ pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 _BARE_CONFIG = {"session": {"use_tmux": False}}
 #: Every key ``detect_machine_profile`` returns, including which tier supplied the host_id --
-#: ``ensure_machine_profile_registered`` reads that one to report a hostname it had to guess.
+#: ``ensure_machine_profile_registered`` reads that one to name the tier it records.
 _HOST = {"host_id": "test-host", "os_type": "linux", "host_id_source": "AI_HOST"}
 
 
@@ -89,7 +89,7 @@ def test_given_a_remote_launch_when_the_project_dir_exists_then_it_chdirs_into_i
         patch("ai_cli.config.load_config", return_value=_BARE_CONFIG),
         patch("ai_cli.config.get_project_aliases", return_value={}),
         patch("ai_cli.config._find_project_dir", return_value=present),
-        patch("ai_cli.session.build_session_name", return_value=("c-r-myproject-tst-1", "myproject-tst-1")),
+        patch("ai_cli.main._resolve_session_identity", return_value=("c-r-myproject-tst-1", "myproject-tst-1")),
         patch("os.chdir") as mock_chdir,
     ):
         with pytest.raises(SystemExit) as exc_info:

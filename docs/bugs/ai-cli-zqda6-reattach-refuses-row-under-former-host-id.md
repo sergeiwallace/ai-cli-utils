@@ -12,7 +12,7 @@ template_version: "bug-1.0.0"
 
 ## Founding Ask Coverage
 
-N/A: this public record covers one defect class (AI-CLI-zqda6). The issue tracks the
+N/A: this public record covers one defect class. The issue tracks the
 request it came from. This coverage index is non-authoritative.
 
 **Status:** resolved

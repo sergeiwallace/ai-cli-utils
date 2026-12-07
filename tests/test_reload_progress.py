@@ -1,4 +1,4 @@
-"""One reload row that gets louder when it stalls (AI-CLI-zss5, design T-6).
+"""One reload row that gets louder when it stalls (design task T-6).
 
 A child body that finds its session script rewritten exits 78, and the supervisor starts a fresh
 one. Each reload used to print the same `[session] session script updated — reloading...` line,
@@ -31,6 +31,7 @@ import fcntl
 import os
 import re
 import shlex
+import shutil
 import signal
 import struct
 import subprocess
@@ -414,19 +415,37 @@ def test_given_quick_agent_exit_when_session_ends_then_no_interactive_shell_star
     original = Session._fakes
 
     def fakes(bin_dir, *args):
-        """Stand-ins whose terminal reset outlasts the quick-exit window, as on a loaded host.
+        """Stand-ins on a clock that only the supervisor's own helpers move, as on a loaded host.
 
-        That reset is the supervisor's time before the agent forks, not the agent's run, so it
-        must not make a quick exit look like a healthy run.
+        The terminal reset and the terminal lookup are program starts the supervisor makes before
+        the agent forks, not the agent's run, so neither may make a quick exit look like a
+        healthy run. Each moves the clock past the quick-exit window; each clock read moves it
+        one second. The agent's own run moves it not at all, so how long a real program start
+        takes on the host cannot decide the result.
         """
         original(bin_dir, *args)
         agent = bin_dir / "claude"
         source = agent.read_text(encoding="utf-8")
         assert "sys.exit(1)" in source
         agent.write_text(source.replace("sys.exit(1)", f"sys.exit({exit_code})"), encoding="utf-8")
-        stty = bin_dir / "stty"
-        stty.write_text("#!/bin/sh\nsleep 4\n", encoding="utf-8")
-        stty.chmod(0o755)
+        real_tty, real_date = shutil.which("tty"), shutil.which("date")
+        assert real_tty and real_date
+        clock = shlex.quote(str(bin_dir.parent / "clock"))
+        (bin_dir.parent / "clock").write_text("1000000000\n", encoding="utf-8")
+        advance = f"read now < {clock}; echo $((now + {{}})) > {clock}\n"
+        stand_ins = {
+            "stty": "#!/bin/sh\n" + advance.format(10),
+            "tty": "#!/bin/sh\n" + advance.format(10) + f'exec {shlex.quote(real_tty)} "$@"\n',
+            "date": (
+                '#!/bin/sh\nif [ "$1" = +%s ]; then\n'
+                + advance.format(1)
+                + 'echo "$now"; exit 0\nfi\n'
+                + f'exec {shlex.quote(real_date)} "$@"\n'
+            ),
+        }
+        for name, body in stand_ins.items():
+            (bin_dir / name).write_text(body, encoding="utf-8")
+            (bin_dir / name).chmod(0o755)
 
     monkeypatch.setattr(Session, "_fakes", staticmethod(fakes))
     session = session_factory(reload_on=(), agent_runs=(0.0,), renderer=False)
@@ -579,7 +598,7 @@ def test_given_a_reload_then_an_agent_failure_when_reloading_again_then_the_coun
 def test_given_an_update_reload_after_each_agent_run_when_reloading_again_then_the_count_restarts_at_1(
     session_factory,
 ):
-    """An agent start ends a reload run, even when the same child then reloads (AI-CLI-pfnh).
+    """An agent start ends a reload run, even when the same child then reloads.
 
     The update check runs after an agent exits, inside the child that ran it, so the child
     exits with a reload reason and the supervisor never sees a reasonless exit to reset on.

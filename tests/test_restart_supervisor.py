@@ -257,7 +257,9 @@ record = {'pid': pid, 'procStart': probe_for().capture_identity(pid).marker, 'se
           'tmux': 'c-myproject-box-1:@1.%1', 'bridgeSessionId': 'bridge-1',
           'messagingSocketPath': sockpath, 'version': '2.1.1'}
 registry = sessions / f'{pid}.json'
-registry.write_text(json.dumps(record), encoding='utf-8')
+pending = registry.with_suffix('.json.tmp')
+pending.write_text(json.dumps(record), encoding='utf-8')
+os.replace(pending, registry)
 transcript = Path.home() / '.claude/projects/myproject' / f'{sid}.jsonl'
 with transcript.open('a', encoding='utf-8') as out:
     out.write(json.dumps({'type': 'assistant', 'message': {'model': 'claude-sonnet-4-6', 'usage': {

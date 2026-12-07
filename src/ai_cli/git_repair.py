@@ -1,4 +1,4 @@
-"""Shared git-subprocess safety helpers (AI-CLI-99).
+"""Shared git-subprocess safety helpers.
 
 Prevents the recurring ``core.bare=true`` / stale ``core.worktree`` corruption
 class on a repo's main working tree. Root cause: worktree tooling runs ``git``

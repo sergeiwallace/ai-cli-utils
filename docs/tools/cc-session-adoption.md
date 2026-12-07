@@ -3,7 +3,6 @@ title: Adopting a Claude Code session into a session slot
 category: tools
 tags: [claude-code, sessions, worktrees, migration]
 status: current
-source: AI-CLI-168
 ---
 
 # Adopting a Claude Code session into a session slot (`ai adopt-session`)
@@ -319,7 +318,7 @@ git -C <repo> branch --set-upstream-to=origin/main wt-myproject-2
 ```
 
 The destination must **be** a worktree of that repository, not merely a directory
-of the right name, and this is checked rather than assumed (`AI-CLI-200`).
+of the right name, and this is checked rather than assumed.
 `.worktrees/<name>` carries two incompatible meanings: `ai c <name>` wants that
 path to be the session's own checkout, while per-task agent worktrees are nested
 *inside* it as `<name>/<task>/<leaf>`. A session started from a repository root —
@@ -525,7 +524,7 @@ a hex id or a 10-digit stamp.
 the name: a title is mutable, while the session UUID naming the transcript is
 stable, so keying the tree by UUID would make a rename free and delete this bug
 class. That change spans every producer of a key, so this code is expected to be
-**deleted** rather than extended once it lands. Tracked as `AI-CLI-p6tw`.
+**deleted** rather than extended once it lands. Tracked as its own task.
 
 ### 4c. Carry the name-keyed state `ai migrate-session` carries
 
@@ -686,7 +685,7 @@ ai c myrepo-box-3                             # resume under the new name
 | Beads issues assigned to OLD, in the slot's repo and every directory under `[project] projects_dir` that has a `.beads/` store | each issue whose assignee is exactly OLD and whose status is not `closed` is re-keyed with `bd --sandbox --actor OLD update <id> --assignee NEW --if-assignee OLD`, then given a comment naming the migration (`beads issue: <id> [OLD] (<store>) -> NEW`). Acting as OLD hands OLD's own in-progress claim over without `--force`, which bd refuses beside `--if-assignee`; `--if-assignee` leaves an issue someone else picked up meanwhile. A similar name (`OLD3`) is never matched. `--sandbox` keeps bd from pushing. A host that configures a publish command (`migrate-session-publish.d/beads.toml`, see `docs/reference/migrate-session-hooks.md`) has it run once per changed store and the store re-read, and a failed publish or an issue still on OLD exits 1; without one, each store it changed is named `publish needed`. A store bd cannot read (an error or a timeout) is named, never counted as holding none, and the command exits 1. Each completed migration is recorded in `session-migrations.jsonl` in the state directory |
 | State of other tools | each hook in `migrate-session.d/` is planned with `--dry-run` (a refusal refuses the migration; under `--finish` it only skips that hook, reported as pending) and run after the core moves ([hook contract](../reference/migrate-session-hooks.md)) |
 
-### Per-session state found left under OLD (AI-CLI-2oes)
+### Per-session state found left under OLD
 
 Each class an earlier migration left keyed by the old name, where it lives, who owns it,
 and what a migration now does with it. The automation framework classes run as `migrate-session.d/` hooks
@@ -847,6 +846,12 @@ launch that defers them prints one warning naming the parts, the `ai sessions st
 step and the `--finish` command; the ledger row that finish records makes every later
 launch print only a progress line saying they are still deferred. A launch or
 restart once NEW has stopped finishes them.
+
+A pair whose only parts left are the Beads re-key (a `beads store` that bd cannot
+read or publish, a `beads issue` not re-keyed) never refuses the launch either. The
+re-key changes only issues, never a file the session reads, and `--beads-only` runs
+while NEW is live, so the launch prints one warning naming the parts and the
+`ai migrate-session OLD NEW --beads-only -r REPO` command, then starts.
 
 A launch that will attach to NEW's tmux session while it has a live pane finishes
 each pending pair that way. A pair whose `finished` row is not verified is re-planned
@@ -1031,6 +1036,11 @@ Left in place deliberately: the branches themselves (the anchor plus the branch
 is the recovery path: `git worktree add .worktrees/NAME wt-NAME`), and the Claude
 Code project directory with its transcripts and memory, whose path the command
 prints.
+
+A retirement that writes ends with this host's name reconcile for NAME's title
+(`ai reconcile-names -t NAME`), printing `name released: ...` or `name held: ...` with
+the reason; the name stays held while the transcript does. `ai delete-session NAME`
+runs this retirement as one step of removing everything, the transcript included.
 
 ## Idempotence
 

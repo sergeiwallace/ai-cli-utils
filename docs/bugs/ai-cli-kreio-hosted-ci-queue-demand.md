@@ -8,7 +8,7 @@ template_version: "bug-1.0.0"
 
 # Pull requests wait on hosted macOS and Windows jobs when the account's concurrency cap fills
 
-**Status:** fixed (AI-CLI-kreio, under AI-CLI-un01).
+**Status:** fixed, under the CI-capacity epic.
 
 ## Table of Contents
 
@@ -132,7 +132,7 @@ either, so (a) holds update branches to the same standard.
 
 > **Decision:** — (a) Rebase only on a conflict
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=us.anthropic.claude-opus-5-5; ai-effort=high; ai-profile=agent -->
-<!-- decision-lineage: decision-id=AI-CLI-kreio/D-1; decision-topic=renovate-rebase-policy; governs=config:renovate.json5; normalized-proposition=renovate-rebases-update-branches-only-on-conflict; applicability=host:all; outcome-id=rebase-when-conflicted; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-1; decision-topic=renovate-rebase-policy; governs=config:renovate.json5; normalized-proposition=renovate-rebases-update-branches-only-on-conflict; applicability=host:all; outcome-id=rebase-when-conflicted; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 <a id="d-2"></a>
 
@@ -164,7 +164,7 @@ off, so enabling that manager adds no new pull requests.
 
 > **Decision:** — (a) Update ruff's two pins together, and stop Renovate moving the interpreter
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=us.anthropic.claude-opus-5-5; ai-effort=high; ai-profile=agent -->
-<!-- decision-lineage: decision-id=AI-CLI-kreio/D-2; decision-topic=renovate-pin-groups; governs=config:renovate.json5; normalized-proposition=ruff-pins-update-together-and-the-interpreter-pin-is-not-auto-updated; applicability=host:all; outcome-id=group-ruff-disable-pyenv; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-2; decision-topic=renovate-pin-groups; governs=config:renovate.json5; normalized-proposition=ruff-pins-update-together-and-the-interpreter-pin-is-not-auto-updated; applicability=host:all; outcome-id=group-ruff-disable-pyenv; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 > **Post-build review:** behaviour-change: Renovate no longer opens pull requests for `.python-version`.
 
 <a id="d-3"></a>
@@ -201,7 +201,7 @@ without running them. Revisit if the next week of runs still shows waits.
 
 > **Decision:** — (a) Do not build either now
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=us.anthropic.claude-opus-5-5; ai-effort=high; ai-profile=agent -->
-<!-- decision-lineage: decision-id=AI-CLI-kreio/D-3; decision-topic=ci-scope-skips; governs=config:.github/workflows; normalized-proposition=no-docs-only-or-tested-tree-skip-for-the-os-workflows; applicability=host:all; outcome-id=no-scope-gate; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-3; decision-topic=ci-scope-skips; governs=config:.github/workflows; normalized-proposition=no-docs-only-or-tested-tree-skip-for-the-os-workflows; applicability=host:all; outcome-id=no-scope-gate; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 <a id="d-4"></a>
 
@@ -233,7 +233,7 @@ fewer shards brings back the timeouts that led to 12.
 
 > **Decision:** — (a) Keep 12 shards
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=us.anthropic.claude-opus-5-5; ai-effort=high; ai-profile=agent -->
-<!-- decision-lineage: decision-id=AI-CLI-kreio/D-4; decision-topic=windows-shard-count; governs=config:.github/workflows/ci-windows.yml; normalized-proposition=the-windows-suite-keeps-twelve-shards; applicability=host:all; outcome-id=twelve-shards; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-4; decision-topic=windows-shard-count; governs=config:.github/workflows/ci-windows.yml; normalized-proposition=the-windows-suite-keeps-twelve-shards; applicability=host:all; outcome-id=twelve-shards; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 <a id="d-5"></a>
 
@@ -267,5 +267,5 @@ refuses to report from a dirty tree or from the wrong operating system.
 
 > **Decision:** — (a) A script that runs one check's commands from the workflow and can report the result
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=us.anthropic.claude-opus-5-5; ai-effort=high; ai-profile=agent -->
-<!-- decision-lineage: decision-id=AI-CLI-kreio/D-5; decision-topic=local-ci-fallback; governs=src:scripts/run_local_ci.py; normalized-proposition=a-local-run-of-a-required-check-can-report-its-result-as-a-commit-status; applicability=host:all; outcome-id=local-ci-script; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-5; decision-topic=local-ci-fallback; governs=src:scripts/run_local_ci.py; normalized-proposition=a-local-run-of-a-required-check-can-report-its-result-as-a-commit-status; applicability=host:all; outcome-id=local-ci-script; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 > **Post-build review:** behaviour-change: a maintainer can now satisfy a required check from a local run; the status description says so.

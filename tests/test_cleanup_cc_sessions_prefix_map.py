@@ -1,4 +1,4 @@
-"""Session-prefix resolution in the CC session cleanup script (AI-CLI-2jwm).
+"""Session-prefix resolution in the CC session cleanup script.
 
 The script decides whether a named session transcript is sitting in the wrong project
 directory, and archives it if so. It used to answer that from a hardcoded table of

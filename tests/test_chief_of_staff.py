@@ -24,6 +24,7 @@ import pytest
 from conftest import CHIEF_PROJECT, with_environment_config
 from conftest import run_cli as _run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
+from launch_naming import record_stopped_session
 
 from ai_cli import chief_of_staff as cos
 from ai_cli.transport import REMOTE_LAUNCH_REFUSED_EXIT
@@ -51,7 +52,7 @@ def chief_project(tmp_path, monkeypatch):
     projects = tmp_path / "projects"
     (projects / CHIEF_PROJECT).mkdir(parents=True)
     monkeypatch.setattr("ai_cli.config._find_project_dir", lambda name, _home=None: projects / name)
-    monkeypatch.setattr("ai_cli.config.get_project_aliases", lambda: {"hub": CHIEF_PROJECT})
+    monkeypatch.setattr("ai_cli.config.get_project_aliases", lambda **_kwargs: {"hub": CHIEF_PROJECT})
 
     def prefix_for(name):
         from ai_cli.config import ProjectPrefixError
@@ -193,6 +194,21 @@ class TestRegistration:
         assert not cos.registration_is_live(None, has_session=lambda t: True)
 
 
+@pytest.fixture
+def chief_names(tmp_path, monkeypatch):
+    """Human names on, with a local fleet registry whose only free name is ``ada``."""
+    from name_fleet import build_fleet
+
+    from ai_cli import session_naming
+
+    own_host_id = session_naming.host_id
+    (tmp_path / "fleet").mkdir()
+    fleet = build_fleet(tmp_path / "fleet", monkeypatch, names=["ada"])
+    monkeypatch.setattr(session_naming, "host_id", own_host_id)
+    monkeypatch.setenv("AI_CLI_SESSION_NAMES", "1")
+    return fleet
+
+
 def _launch_patches(stack: ExitStack, live: bool, real_names: bool = False):
     """Patch the launch machinery so a chief launch resolves a plan without touching tmux or git.
 
@@ -219,7 +235,7 @@ def _launch_patches(stack: ExitStack, live: bool, real_names: bool = False):
     if not real_names:
         targets.append(
             (
-                "ai_cli.session.build_session_name",
+                "ai_cli.main._resolve_session_identity",
                 {"return_value": ("c-hub-chief-1", "hub-chief-1")},
             )
         )
@@ -254,6 +270,7 @@ class TestCosCommand:
 
     @pytest.mark.parametrize("command", [["cos"], ["c", "-F"], ["g", "-F"], ["p", "-F"], ["cx", "-F"]])
     @pytest.mark.parametrize("suffix", [[], ["review"]])
+    @pytest.mark.usefixtures("chief_names")
     def test_given_host_alias_when_chief_registered_then_names_equal_the_launch_plan(
         self, seeded_home, monkeypatch, command, suffix
     ):
@@ -289,7 +306,7 @@ class TestCosCommand:
             assert code == 0, err
             plan.assert_called_once()
         registration = json.loads(cos.registration_path(seeded_home).read_text())
-        expected_name = "hub-box-chief-" + ("review-" if suffix else "") + "1"
+        expected_name = "hub-box-chief-" + ("review-" if suffix else "") + "ada"
         assert plan.call_args.kwargs["ai_name"] == expected_name
         assert registration["native_agent_name"] == plan.call_args.kwargs["ai_name"]
         assert registration["tmux_target"] == plan.call_args.kwargs["session_id"]
@@ -403,15 +420,16 @@ class TestCosCommand:
         assert code == 0
         assert json.loads(cos.registry_path(seeded_home).read_text())["chief_generation"] == 4
 
+    @pytest.mark.usefixtures("chief_names")
     def test_given_positional_suffix_when_launched_then_it_names_the_session(self, seeded_home):
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False, real_names=True)
             code, _out, err = run_cli(["ai", "cos", "review"])
             assert code == 0, err
-            assert launch.call_args.kwargs["name"] == "chief-review"
+            assert launch.call_args.kwargs["name"] == "hub-tst-chief-review-ada"
         registration = json.loads(cos.registration_path(seeded_home).read_text())
-        assert registration["native_agent_name"] == "hub-tst-chief-review-1"
-        assert registration["tmux_target"] == "c-hub-tst-chief-review-1"
+        assert registration["native_agent_name"] == "hub-tst-chief-review-ada"
+        assert registration["tmux_target"] == "c-hub-tst-chief-review-ada"
 
     def test_given_explicit_home_option_when_launched_then_that_home_is_used(self, tmp_path, monkeypatch):
         monkeypatch.delenv(cos.MACHINE_KEY_ENV, raising=False)
@@ -437,7 +455,9 @@ class TestCosCommand:
 class TestChiefFlag:
     """`--chief` turns any engine's session into this machine's chief session."""
 
-    def test_given_claude_chief_when_launched_then_named_chief_with_a_worktree(self, seeded_home, monkeypatch):
+    def test_given_claude_chief_when_launched_then_named_chief_with_a_worktree(
+        self, seeded_home, monkeypatch, chief_names
+    ):
         monkeypatch.delenv(cos.FM_HOME_ENV, raising=False)
         monkeypatch.delenv(cos.ROLE_ENV, raising=False)
         with ExitStack() as stack:
@@ -446,13 +466,13 @@ class TestChiefFlag:
             assert code == 0, err
             kwargs = launch.call_args.kwargs
         assert kwargs["engine"] == "c"
-        assert kwargs["name"] == "chief"
+        assert kwargs["name"] == "hub-tst-chief-ada"
         assert kwargs["no_worktree"] is False
         assert launch.seen_env[cos.FM_HOME_ENV] == str(seeded_home)
         assert launch.seen_env[cos.ROLE_ENV] == "chief-of-staff"
         registration = json.loads(cos.registration_path(seeded_home).read_text())
-        assert registration["native_agent_name"] == "hub-tst-chief-1"
-        assert registration["tmux_target"] == "c-hub-tst-chief-1"
+        assert registration["native_agent_name"] == "hub-tst-chief-ada"
+        assert registration["tmux_target"] == "c-hub-tst-chief-ada"
 
     def test_given_human_names_when_the_chief_launches_then_a_picked_name_follows_and_a_second_chief_is_refused(
         self, seeded_home, tmp_path, monkeypatch
@@ -485,25 +505,28 @@ class TestChiefFlag:
         assert "one chief per machine" in err
         assert not launch.called
 
-    def test_given_a_positional_suffix_when_launched_then_it_sits_between_chief_and_the_index(self, seeded_home):
+    @pytest.mark.usefixtures("chief_names")
+    def test_given_a_positional_suffix_when_launched_then_it_sits_between_chief_and_the_first_name(self, seeded_home):
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False, real_names=True)
             code, _out, err = run_cli(["ai", "c", "--chief", "review"])
             assert code == 0, err
-            assert launch.call_args.kwargs["name"] == "chief-review"
+            assert launch.call_args.kwargs["name"] == "hub-tst-chief-review-ada"
         registration = json.loads(cos.registration_path(seeded_home).read_text())
-        assert registration["native_agent_name"] == "hub-tst-chief-review-1"
-        assert registration["tmux_target"] == "c-hub-tst-chief-review-1"
+        assert registration["native_agent_name"] == "hub-tst-chief-review-ada"
+        assert registration["tmux_target"] == "c-hub-tst-chief-review-ada"
 
+    @pytest.mark.usefixtures("chief_names")
     def test_given_an_unsafe_suffix_when_launched_then_it_is_sanitized_like_any_session_name(self, seeded_home):
         with ExitStack() as stack:
             _launch_patches(stack, live=False, real_names=True)
             code, _out, err = run_cli(["ai", "c", "--chief", "Review/Queue"])
             assert code == 0, err
         registration = json.loads(cos.registration_path(seeded_home).read_text())
-        assert registration["native_agent_name"] == "hub-tst-chief-review-queue-1"
+        assert registration["native_agent_name"] == "hub-tst-chief-review-queue-ada"
 
     @pytest.mark.parametrize("engine", ["c", "g", "p", "cx"])
+    @pytest.mark.usefixtures("chief_names")
     def test_given_any_engine_when_chief_then_that_engine_launches_as_the_chief(self, engine, seeded_home):
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False, real_names=True)
@@ -511,10 +534,11 @@ class TestChiefFlag:
             assert code == 0, err
             kwargs = launch.call_args.kwargs
         assert kwargs["engine"] == engine
-        assert kwargs["name"] == "chief"
+        assert kwargs["name"] == "hub-tst-chief-ada"
         registration = json.loads(cos.registration_path(seeded_home).read_text())
-        assert registration["tmux_target"] == f"{engine}-hub-tst-chief-1"
+        assert registration["tmux_target"] == f"{engine}-hub-tst-chief-ada"
 
+    @pytest.mark.usefixtures("chief_names")
     def test_given_no_worktree_requested_when_chief_then_isolation_is_off(self, seeded_home):
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False, real_names=True)
@@ -522,6 +546,7 @@ class TestChiefFlag:
             assert code == 0, err
             assert launch.call_args.kwargs["no_worktree"] is True
 
+    @pytest.mark.usefixtures("chief_names")
     def test_given_explicit_home_and_key_when_chief_then_that_home_is_used(self, tmp_path, monkeypatch):
         monkeypatch.delenv(cos.MACHINE_KEY_ENV, raising=False)
         home = tmp_path / "custom-home"
@@ -567,6 +592,7 @@ class TestChiefFlag:
             assert launch.seen_env[cos.ROLE_ENV] is None
         assert not cos.registration_path(seeded_home).exists()
 
+    @pytest.mark.usefixtures("chief_names")
     def test_given_dry_run_when_chief_then_nothing_is_registered(self, seeded_home):
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False, real_names=True)
@@ -712,6 +738,7 @@ class TestRemoteChief:
 
         assert _windows_expand_args(argv) is expands
 
+    @pytest.mark.usefixtures("chief_names")
     def test_given_tilde_home_when_local_chief_launched_then_it_still_expands_here(
         self, tmp_path, monkeypatch, click_expands_like_windows
     ):
@@ -844,23 +871,27 @@ def _real_plan(stack: ExitStack, monkeypatch):
 
 class TestChiefLaunchForms:
     """`ai c chief[-N]`, `ai c [N] --chief`, with or without -R and -p hub, are all the
-    chief launch, named `hub-<host-alias>-chief-<N>` in myhub whatever the cwd."""
+    chief launch in myhub whatever the cwd: a new chief is `hub-<host-alias>-chief-<first
+    name>`, and an index chief started before first names keeps `hub-<host-alias>-chief-<N>`."""
 
     @pytest.mark.parametrize(
         ("argv", "expected"),
         [
-            (["chief"], "hub-fw-chief-1"),
+            (["chief"], "hub-fw-chief-ada"),
             (["chief-3"], "hub-fw-chief-3"),
             (["chief-3", "-p", "hub"], "hub-fw-chief-3"),
-            (["chief", "-p", "myhub"], "hub-fw-chief-1"),
-            (["--chief"], "hub-fw-chief-1"),
+            (["chief", "-p", "myhub"], "hub-fw-chief-ada"),
+            (["--chief"], "hub-fw-chief-ada"),
             (["2", "--chief"], "hub-fw-chief-2"),
             (["2", "-F", "-p", "hub"], "hub-fw-chief-2"),
         ],
     )
+    @pytest.mark.usefixtures("chief_names")
     def test_given_a_chief_form_from_another_repo_when_dry_run_then_environment_repo_chief_slot_is_planned(
         self, argv, expected, seeded_home, chief_project, monkeypatch, tmp_path
     ):
+        if expected[-1].isdigit():
+            _hold_index(chief_project, expected)
         other_repo = tmp_path / "projects" / "other-repo"
         other_repo.mkdir(parents=True)
         monkeypatch.chdir(other_repo)
@@ -874,10 +905,14 @@ class TestChiefLaunchForms:
         assert plan.cwd == chief_project
 
     @pytest.mark.parametrize("name", ["chief", "chief-3"])
+    @pytest.mark.usefixtures("chief_names")
     def test_given_positional_chief_name_when_launched_then_it_registers_and_exports_like_the_flag(
-        self, name, seeded_home, monkeypatch
+        self, name, seeded_home, chief_project, monkeypatch
     ):
         from ai_cli import session_naming
+
+        if name == "chief-3":
+            _hold_index(chief_project, "hub-fw-chief-3")
 
         monkeypatch.setattr(session_naming, "resolve_host_alias", lambda: "fw")
         monkeypatch.delenv(cos.FM_HOME_ENV, raising=False)
@@ -891,7 +926,7 @@ class TestChiefLaunchForms:
         assert launch.seen_env[cos.FM_HOME_ENV] == str(seeded_home)
         assert launch.seen_env[cos.ROLE_ENV] == "chief-of-staff"
         registration = json.loads(cos.registration_path(seeded_home).read_text())
-        assert registration["native_agent_name"] == ("hub-fw-chief-3" if name.endswith("3") else "hub-fw-chief-1")
+        assert registration["native_agent_name"] == ("hub-fw-chief-3" if name.endswith("3") else "hub-fw-chief-ada")
 
     @pytest.mark.parametrize(
         ("argv", "remote_tail"),
@@ -954,7 +989,7 @@ class TestChiefLaunchForms:
         assert not cos.registration_path(seeded_home).exists()
 
 
-# --- Attach / resume / create and the one naming convention (AI-CLI-au4q) ---
+# --- Attach / resume / create and the one naming convention ---
 #
 # Every chief form, with or without -r, -R and -p hub: running -> attach to the tmux
 # session the registration (or tmux) names, writing nothing; tmux alive but CC exited,
@@ -964,6 +999,11 @@ class TestChiefLaunchForms:
 # another machine, never prefixed twice.
 
 REMOTE_SIDE = ["c", "--is-remote", "--project-prefix", "hub", "--project", "myhub", "--chief"]
+
+
+def _hold_index(chief_project: Path, title: str) -> None:
+    """Leave the worktree an index session started before first names still holds."""
+    (chief_project / ".worktrees" / title).mkdir(parents=True, exist_ok=True)
 
 
 def _register(home: Path, agent: str = "hub-fw-chief-1", target: str = "c-hub-fw-chief-1") -> dict:
@@ -1080,8 +1120,12 @@ class TestAttach:
 
 
 class TestResumeAndCreate:
-    def test_given_tmux_alive_but_cc_exited_when_launched_then_resumes_under_the_same_name(self, seeded_home, fw_alias):
+    @pytest.mark.usefixtures("chief_names")
+    def test_given_tmux_alive_but_cc_exited_when_launched_then_resumes_under_the_same_name(
+        self, seeded_home, chief_project, fw_alias
+    ):
         _register(seeded_home)
+        _hold_index(chief_project, "hub-fw-chief-1")
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=True, real_names=True)
             stack.enter_context(patch("ai_cli.chief_of_staff.tmux_panes_all_dead", return_value=True))
@@ -1093,8 +1137,12 @@ class TestResumeAndCreate:
         assert kwargs["resume"] is False
         assert "its process has exited; resuming it as chief-1" in err
 
-    def test_given_a_registered_chief_not_running_when_resumed_then_relaunches_it_by_name(self, seeded_home, fw_alias):
+    @pytest.mark.usefixtures("chief_names")
+    def test_given_a_registered_chief_not_running_when_resumed_then_relaunches_it_by_name(
+        self, seeded_home, chief_project, fw_alias
+    ):
         _register(seeded_home, target="c-r-hub-fw-chief-1")
+        _hold_index(chief_project, "hub-fw-chief-1")
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False, real_names=True)
             code, _out, err = run_cli(["ai", "mychief", "1", "-r"])
@@ -1104,7 +1152,26 @@ class TestResumeAndCreate:
         assert kwargs["resume"] is False
         assert json.loads(cos.registration_path(seeded_home).read_text())["tmux_target"] == "c-hub-fw-chief-1"
 
-    def test_given_nothing_running_but_a_saved_transcript_when_resumed_then_relaunches_it(self, seeded_home, fw_alias):
+    def test_given_a_registered_chief_stopped_without_a_worktree_when_resumed_then_it_relaunches_by_its_index(
+        self, seeded_home, chief_project, fw_alias
+    ):
+        _register(seeded_home)
+        record_stopped_session("c-hub-fw-chief-1")
+        with ExitStack() as stack:
+            launch = _launch_patches(stack, live=False, real_names=True)
+            code, _out, err = run_cli(["ai", "c", "chief-1", "-W"])
+            kwargs = launch.call_args.kwargs if launch.call_args else {}
+        assert code == 0, err
+        assert kwargs["name"] == "chief-1"
+        assert kwargs["no_worktree"] is True
+        assert not (chief_project / ".worktrees").exists()
+        assert json.loads(cos.registration_path(seeded_home).read_text())["native_agent_name"] == "hub-fw-chief-1"
+
+    @pytest.mark.usefixtures("chief_names")
+    def test_given_nothing_running_but_a_saved_transcript_when_resumed_then_relaunches_it(
+        self, seeded_home, chief_project, fw_alias
+    ):
+        _hold_index(chief_project, "hub-fw-chief-1")
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False, real_names=True)
             stack.enter_context(
@@ -1116,29 +1183,70 @@ class TestResumeAndCreate:
         assert kwargs["name"] == "chief-1"
         assert kwargs["resume"] is False
 
-    @pytest.mark.parametrize("argv", [["c", "chief-1", "-r"], [*REMOTE_SIDE, "--resume", "c-r-hub-fw-chief-1"]])
-    def test_given_nothing_at_all_when_resumed_then_says_so_last_and_writes_nothing(self, argv, seeded_home, fw_alias):
+    @pytest.mark.parametrize(
+        ("argv", "exit_code", "reasons"),
+        [
+            (["c", "chief-1", "-r"], 2, ["no session holds index chief-1", "a new session takes a first name"]),
+            (
+                [*REMOTE_SIDE, "--resume", "c-r-hub-fw-chief-1"],
+                REMOTE_LAUNCH_REFUSED_EXIT,
+                ["no resumable chief session for hub-fw-chief-1 on workstation", "start one with `ai c chief`"],
+            ),
+        ],
+    )
+    @pytest.mark.usefixtures("chief_names")
+    def test_given_nothing_at_all_when_resumed_then_says_so_last_and_writes_nothing(
+        self, argv, exit_code, reasons, seeded_home, fw_alias
+    ):
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False, real_names=True)
             stack.enter_context(patch("ai_cli.main._find_cc_session_candidates_by_title", return_value=[]))
             code, _out, err = run_cli(["ai", *argv])
             launch.assert_not_called()
-        assert code == (REMOTE_LAUNCH_REFUSED_EXIT if "--is-remote" in argv else 1)
+        assert code == exit_code
         last = err.strip().splitlines()[-1]
-        assert "no resumable chief session for hub-fw-chief-1 on workstation" in last
-        assert "start one with `ai c chief-1`" in last
+        for reason in reasons:
+            assert reason in last
+        assert "start one with `ai c chief-1`" not in err
         assert "c-r-hub-fw-c-r" not in err
         assert not cos.registration_path(seeded_home).exists()
 
+    @pytest.mark.usefixtures("chief_names")
     def test_given_nothing_at_all_when_launched_then_creates_and_registers(self, seeded_home, fw_alias):
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False, real_names=True)
-            code, _out, err = run_cli(["ai", "c", "chief", "2"])
+            code, _out, err = run_cli(["ai", "c", "chief"])
             kwargs = launch.call_args.kwargs
         assert code == 0, err
-        assert kwargs["name"] == "chief-2"
+        assert kwargs["name"] == "hub-fw-chief-ada"
         assert kwargs["extra_args"] == []
-        assert json.loads(cos.registration_path(seeded_home).read_text())["native_agent_name"] == "hub-fw-chief-2"
+        assert json.loads(cos.registration_path(seeded_home).read_text())["native_agent_name"] == "hub-fw-chief-ada"
+
+    def test_given_names_off_when_a_new_chief_is_launched_then_it_is_refused_naming_the_setting(
+        self, seeded_home, chief_project, fw_alias
+    ):
+        with ExitStack() as stack:
+            launch = _launch_patches(stack, live=False, real_names=True)
+            code, _out, err = run_cli(["ai", "c", "chief"])
+            launch.assert_not_called()
+        assert code == 2
+        assert "environment AI_CLI_SESSION_NAMES turns human session names off" in err
+        assert "never an index" in err
+        assert not cos.registration_path(seeded_home).exists()
+        assert not (chief_project / ".worktrees").exists()
+
+    @pytest.mark.usefixtures("chief_names")
+    def test_given_nothing_at_all_when_a_numbered_chief_is_launched_then_it_is_refused_and_nothing_is_registered(
+        self, seeded_home, chief_project, fw_alias
+    ):
+        with ExitStack() as stack:
+            launch = _launch_patches(stack, live=False, real_names=True)
+            code, _out, err = run_cli(["ai", "c", "chief", "2"])
+            launch.assert_not_called()
+        assert code == 2
+        assert "no session holds index chief-2" in err
+        assert not cos.registration_path(seeded_home).exists()
+        assert not (chief_project / ".worktrees" / "hub-fw-chief-2").exists()
 
 
 class TestNaming:
@@ -1154,13 +1262,16 @@ class TestNaming:
             (["c", "--mychief", "1"], "c-hub-fw-chief-1"),
             ([*REMOTE_SIDE, "c-r-hub-fw-chief-2"], "c-r-hub-fw-chief-2"),
             ([*REMOTE_SIDE, "chief-2"], "c-r-hub-fw-chief-2"),
-            ([*REMOTE_SIDE, "chief"], "c-r-hub-fw-chief-1"),
+            ([*REMOTE_SIDE, "chief"], "c-r-hub-fw-chief-ada"),
             ([*REMOTE_SIDE, "c-hub-fw-chief-1"], "c-r-hub-fw-chief-1"),
         ],
     )
-    def test_given_every_create_path_when_planned_then_the_session_name_is_prefixed_once(
-        self, argv, session_id, seeded_home, monkeypatch
+    @pytest.mark.usefixtures("chief_names")
+    def test_given_every_chief_launch_form_when_planned_then_the_session_name_is_prefixed_once(
+        self, argv, session_id, seeded_home, chief_project, monkeypatch
     ):
+        if "--is-remote" not in argv:
+            _hold_index(chief_project, session_id.removeprefix("c-"))
         with ExitStack() as stack:
             _launch, plan = _real_plan(stack, monkeypatch)
             if "--is-remote" in argv:
@@ -1218,9 +1329,11 @@ class TestRemoteForms:
 
 
 class TestProjectOptionWins:
+    @pytest.mark.usefixtures("chief_names")
     def test_given_another_repos_cwd_when_p_names_a_repo_then_that_repo_root_is_the_launch_root(
         self, seeded_home, chief_project, monkeypatch, tmp_path
     ):
+        _hold_index(chief_project, "hub-fw-7")
         other_repo = tmp_path / "projects" / "other-repo"
         other_repo.mkdir(parents=True)
         monkeypatch.chdir(other_repo)
@@ -1255,7 +1368,7 @@ class TestProjectOptionWins:
 
 
 class TestRemoteRelaunchOfAChief:
-    """`ai c chief-1 -R` from another machine, as the remote `ai` receives it (AI-CLI-a8h5).
+    """`ai c chief-1 -R` from another machine, as the remote `ai` receives it.
 
     The dispatcher runs the remote side as ``<shell> -l -c 'ai c --is-remote ...'``. That
     shell is login but not interactive, so a machine key exported below an rc file's

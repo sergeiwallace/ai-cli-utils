@@ -358,7 +358,7 @@ class TestGetEngineScript:
         assert '[[ "$engine" == "p" ]] && export CLAUDE_CODE_TASK_LIST_ID' not in script
 
     def test_given_pi_provider_configured_when_generating_script_then_uses_configured_provider(self):
-        # AI-CLI-1rk1: pi's own default provider (google) is silently unready on a
+        # pi's own default provider (google) is silently unready on a
         # typical setup, so every pi launch must carry an explicit --provider.
         script = get_engine_script(
             engine="p",
@@ -716,7 +716,7 @@ def test_given_pi_bare_launch_when_resuming_then_continues_named_session():
 
 
 def test_given_pi_bare_launch_when_provider_configured_then_uses_configured_provider():
-    # AI-CLI-1rk1: pi's own default provider (google) is silently unready almost
+    # pi's own default provider (google) is silently unready almost
     # everywhere -- ai-cli-utils must never launch pi without an explicit --provider.
     command = _bare_engine_command("p", "myproject-1", Path.cwd(), None, "--no-sandbox", [], pi_provider="anthropic")
 
@@ -756,7 +756,7 @@ def test_given_invalid_claude_transcript_id_when_bare_launching_then_fails_loudl
 
 
 def test_given_resolve_continue_target_with_lone_mismatch_confirmed_then_prints_it(capsys):
-    """AI-CLI-8xvd: `ai internal resolve-continue-target` must honor the same
+    """`ai internal resolve-continue-target` must honor the same
     lone-mismatched-title confirm path `_bare_engine_command` does, since the
     tmux session script resolves through this CLI action, not that function."""
     transcript = Path("/tmp/aaaaaaaa-0000-4000-8000-00000000000f.jsonl")
@@ -892,9 +892,9 @@ class TestAutoUpdateIfStaleFailure:
 class TestAutoUpdateIfStaleLockContention:
     """The lock LOSER must not keep running while a peer reinstalls it.
 
-    AI-CLI-ai-c-loser-auto-update-lock-bvzd. `ai update --force` runs `uv tool
+    The auto-update lock loser. `ai update --force` runs `uv tool
     install`, which tears down and rewrites this process's own installed tree. The
-    winner re-execs (AI-CLI-an5r / c5b33d04 added that), but the loser returned
+    winner re-execs (c5b33d04 added that), but the loser returned
     False -- "no restart needed" -- and carried on executing deferred imports
     against a directory being deleted. Measured 2026-08-17: five `ai c` launches
     within 34 seconds, and the two that had a prior transcript to resume died on
@@ -907,8 +907,8 @@ class TestAutoUpdateIfStaleLockContention:
     def _project(self, tmp_path):
         """Build the project and return the stamp value the launcher will look for.
 
-        The staleness signal is a content fingerprint of the packaged source
-        (`AI-CLI-ww8o`), not the repository's HEAD, so the stamp value is computed
+        The staleness signal is a content fingerprint of the packaged source,
+        not the repository's HEAD, so the stamp value is computed
         from the tree rather than mocked out of `git rev-parse`. Deriving it from
         the real function is deliberate: hard-coding a digest here would let the
         test pass against a fingerprint that no longer matches what the launcher
@@ -923,7 +923,7 @@ class TestAutoUpdateIfStaleLockContention:
     def test_given_lock_left_by_a_launcher_that_died_when_auto_update_runs_then_it_updates_without_waiting(
         self, tmp_path
     ):
-        """AI-CLI-2kko: a launcher killed mid-update leaves its lock file behind.
+        """A launcher killed mid-update leaves its lock file behind.
 
         Its owner is gone, so the update is nobody's. Treating the file's existence as
         "a peer holds it" made every later launch wait the full bound and skip the
@@ -1150,7 +1150,7 @@ class TestAutoUpdateIfStaleLockContention:
 class TestAutoUpdateRetryBackoff:
     """A failed update is neither remembered as done nor retried on every single launch.
 
-    AI-CLI-6bg. The stamp used to be written before the install ran, so a host whose
+    The stamp used to be written before the install ran, so a host whose
     update could not succeed was latched behind forever: the stamp read "current",
     the install had never worked, and nothing ever retried -- measured on one build
     host as five days without an auto-update. Writing the stamp only on success
@@ -1641,7 +1641,7 @@ class TestDoSessionLaunchTmuxGuard:
     Originally Windows-only (T-09). Broadened in 55ace53 because every non-Windows
     machine without tmux was crashing with a raw FileNotFoundError from deep inside
     cleanup_stale_sessions(). It still fires on all platforms with a
-    platform-appropriate hint, but since AI-CLI-yrpa the outcome is one
+    platform-appropriate hint, but since tmux became optional the outcome is one
     unattended install attempt and then bare mode — never an exit. tmux is an
     enhancement, so its absence degrades a launch instead of blocking it.
     """
@@ -1714,7 +1714,7 @@ class TestDoSessionLaunchTmuxGuard:
     def test_when_non_windows_and_tmux_unavailable_then_falls_back_to_bare_not_exit_1(self, capsys):
         """A missing tmux must degrade the launch to bare mode, never block it.
 
-        This asserted the opposite until AI-CLI-yrpa: the guard printed
+        This asserted the opposite until tmux became optional: the guard printed
         remediation and exited 1 on every non-Windows host without tmux, so an
         *enhancement* (detach/reattach, surviving a dropped SSH connection) was a
         launch precondition. The remediation text is still required — the operator
@@ -1910,7 +1910,7 @@ class TestDoSessionLaunchRegistryDiscovery:
             patch("ai_cli.session.is_current_project_resolved", return_value=True),
             patch("ai_cli.session.get_project_prefix", return_value="app"),
             patch("ai_cli.session.cleanup_stale_sessions"),
-            patch("ai_cli.session.build_session_name", return_value=("c-app-1", "app-1")),
+            patch("ai_cli.main._resolve_session_identity", return_value=("c-app-1", "app-1")),
             patch("ai_cli.session.create_worktree", return_value=Path("/tmp/project-worktree")),
             patch("subprocess.run", side_effect=SystemExit(0)),
         ):
@@ -1955,7 +1955,7 @@ class TestDoSessionLaunchRegistryDiscovery:
             patch("ai_cli.session._resolve_is_remote", return_value=False),
             patch("ai_cli.session.get_project_prefix", return_value="MYPROJECT"),
             patch("ai_cli.session.cleanup_stale_sessions"),
-            patch("ai_cli.session.build_session_name", return_value=("c-myproject-2", "myproject-2")),
+            patch("ai_cli.main._resolve_session_identity", return_value=("c-myproject-2", "myproject-2")),
             patch("ai_cli.trust.ensure_workspace_trusted"),
             patch("ai_cli.main.os.execvp", side_effect=SystemExit(0)),
             patch("ai_cli.main.subprocess.run", side_effect=fake_run),

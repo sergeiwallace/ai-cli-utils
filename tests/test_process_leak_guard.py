@@ -39,19 +39,32 @@ _PARENT_WITH_CHILD = (
 )
 
 
-def _pid_is_gone(pid: int, timeout: float = 10.0) -> bool:
-    """Return True once *pid* is no longer running (or is already a zombie)."""
+def _pid_is_gone(pid: int, timeout: float = 10.0, *, create_time: float | None = None) -> bool:
+    """Return True once *pid* is no longer running, is a zombie, or now names a process other than *create_time*'s."""
     deadline = monotonic() + timeout
     while True:
         try:
             proc = psutil.Process(pid)
             if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
                 return True
+            if create_time is not None and float(proc.create_time()) != create_time:
+                return True
         except psutil.NoSuchProcess:
             return True
         if monotonic() >= deadline:
             return False
         sleep(0.05)
+
+
+def _read_published_json(path: Path, deadline: float) -> dict:
+    """Parse the JSON a child published at *path*, retrying while Windows briefly denies the fresh file."""
+    while True:
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except PermissionError:
+            if monotonic() >= deadline:
+                raise
+            sleep(0.05)
 
 
 def _has_string_constant(node: ast.AST, value: str) -> bool:
@@ -870,12 +883,12 @@ def test_given_leaked_and_unrelated_processes_when_sessionfinish_runs_then_reaps
         assert unrelated.stdout is not None
         assert unrelated.stdout.readline().strip() == "ready"
         unrelated.stdout.close()
-        assert psutil.pid_exists(child_pid)
+        child_ct = float(psutil.Process(child_pid).create_time())
 
         suite_conftest._run_sessionfinish_guards(session)
         leaked.wait(timeout=10)
         assert _pid_is_gone(leaked.pid)
-        assert _pid_is_gone(child_pid)
+        assert _pid_is_gone(child_pid, create_time=child_ct)
         assert unrelated.poll() is None, "an unrelated process without this run's marker must survive"
         assert session.exitstatus == pytest.ExitCode.TESTS_FAILED
         reporter.write_sep.assert_called_once()
@@ -931,14 +944,14 @@ def test_given_spawned_parent_whose_environ_read_fails_when_sessionfinish_runs_t
         assert leaked.stdout is not None
         child_pid = int(leaked.stdout.readline().strip())
         leaked.stdout.close()
-        assert psutil.pid_exists(child_pid)
+        child_ct = float(psutil.Process(child_pid).create_time())
         monkeypatch.setattr(psutil.Process, "environ", environ_denied_for_spawned_parent)
 
         suite_conftest._run_sessionfinish_guards(session)
         monkeypatch.setattr(psutil.Process, "environ", real_environ)
 
         assert _pid_is_gone(leaked.pid)
-        assert _pid_is_gone(child_pid)
+        assert _pid_is_gone(child_pid, create_time=child_ct)
         leaked.wait(timeout=10)
         assert session.exitstatus == pytest.ExitCode.TESTS_FAILED
         message = reporter.write_line.call_args.args[0]
@@ -1161,7 +1174,7 @@ def test_given_leaked_parent_supervising_nested_pytest_controller_and_worker_whe
         suite_conftest.reap_surviving_pytest_processes(found, run_id=isolated_run_id)
         leaked.wait(timeout=10)
         assert _pid_is_gone(leaked.pid)
-        assert _pid_is_gone(actual_parent_pid)
+        assert _pid_is_gone(actual_parent_pid, create_time=actual_parent_ct)
         assert ctrl_handle.is_running() and ctrl_handle.status() != psutil.STATUS_ZOMBIE
         assert worker_handle.is_running() and worker_handle.status() != psutil.STATUS_ZOMBIE
         assert helper_handle.is_running() and helper_handle.status() != psutil.STATUS_ZOMBIE
@@ -1617,7 +1630,7 @@ def test_given_tmux_teardown_failure_when_psmux_teardown_runs_then_still_reaps_s
         server_proc.wait(timeout=10)
         straggler.wait(timeout=10)
         assert _pid_is_gone(server_proc.pid)
-        assert _pid_is_gone(server_child_pid)
+        assert _pid_is_gone(server_child_pid, create_time=server_child_ct)
         assert _pid_is_gone(straggler.pid)
     finally:
         reap(server_proc)
@@ -1626,6 +1639,21 @@ def test_given_tmux_teardown_failure_when_psmux_teardown_runs_then_still_reaps_s
             reap_verified_processes(
                 [server_child_handle], expected_create_times={server_child_handle.pid: server_child_ct}
             )
+
+
+def test_given_a_reaped_pid_reused_by_another_process_when_checked_by_identity_then_it_reads_as_gone() -> None:
+    """A reaped child's pid taken by a later process is gone; the pinned process itself, still running, is not.
+
+    Windows hands a freed pid to the next process quickly, and nothing holds a handle on a
+    grandchild a test only knows by number, so a bare-pid liveness check can see the new owner.
+    """
+    newcomer = spawn_owned([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        newcomer_ct = float(psutil.Process(newcomer.pid).create_time())
+        assert _pid_is_gone(newcomer.pid, timeout=0.5, create_time=newcomer_ct - 1.0)
+        assert not _pid_is_gone(newcomer.pid, timeout=0.5, create_time=newcomer_ct)
+    finally:
+        reap(newcomer)
 
 
 def test_given_reused_unowned_server_pid_when_psmux_teardown_runs_then_does_not_signal_unrelated_process(
@@ -2289,6 +2317,29 @@ def test_given_no_leaked_pytest_processes_when_sessionfinish_runs_then_leaves_ex
     reporter.write_sep.assert_not_called()
 
 
+def test_given_a_published_ready_file_briefly_denied_when_read_then_the_read_retries_until_it_opens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fresh file Windows briefly denies (a scanner holding it) is read once it opens; a lasting denial still raises."""
+    ready_file = tmp_path / "ready.json"
+    ready_file.write_text(json.dumps({"pid": 1}), encoding="utf-8")
+    real_read_text = Path.read_text
+    denials = {"left": 2}
+
+    def briefly_denied(self: Path, *args, **kwargs) -> str:
+        if self == ready_file and denials["left"] > 0:
+            denials["left"] -= 1
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", briefly_denied)
+    assert _read_published_json(ready_file, monotonic() + 5.0) == {"pid": 1}
+
+    denials["left"] = 10**6
+    with pytest.raises(PermissionError):
+        _read_published_json(ready_file, monotonic() + 0.2)
+
+
 def test_given_late_forked_descendant_after_initial_snapshot_when_reaping_then_reaps_owned_and_spares_unowned(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2338,7 +2389,7 @@ def test_given_late_forked_descendant_after_initial_snapshot_when_reaping_then_r
         while not ready_file.exists() and proc.poll() is None and monotonic() < deadline:
             sleep(0.05)
         assert ready_file.exists(), "parent helper did not report its children"
-        info = json.loads(ready_file.read_text(encoding="utf-8"))
+        info = _read_published_json(ready_file, deadline)
         parent_pid, parent_ct = int(info["parent_pid"]), float(info["parent_ct"])
         owned_pid, owned_ct = int(info["owned_pid"]), float(info["owned_ct"])
         unowned_pid, unowned_ct = int(info["unowned_pid"]), float(info["unowned_ct"])
@@ -2378,8 +2429,8 @@ def test_given_late_forked_descendant_after_initial_snapshot_when_reaping_then_r
         assert snapshot_calls >= 2
         assert outcome.survivors == []
         assert outcome.unconfirmed == []
-        assert _pid_is_gone(parent_pid, timeout=10.0)
-        assert _pid_is_gone(owned_pid, timeout=10.0)
+        assert _pid_is_gone(parent_pid, timeout=10.0, create_time=parent_ct)
+        assert _pid_is_gone(owned_pid, timeout=10.0, create_time=owned_ct)
         assert unowned_handle.is_running() and unowned_handle.status() != psutil.STATUS_ZOMBIE
     finally:
         cleanup_handles: list[psutil.Process] = []

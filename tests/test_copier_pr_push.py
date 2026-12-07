@@ -164,12 +164,14 @@ def test_given_a_project_without_a_lockfile_when_the_environment_is_synced_then_
     run.assert_not_called()
 
 
-def test_given_a_project_with_a_lockfile_when_the_environment_is_synced_then_uv_runs_frozen_in_the_worktree(tmp_path):
+def test_given_a_project_with_a_lockfile_when_the_environment_is_synced_then_uv_keeps_every_extra_and_the_dev_group(
+    tmp_path,
+):
     (tmp_path / "uv.lock").write_text("version = 1\n")
     done = subprocess.CompletedProcess([], 0, "", "")
     with patch("ai_cli.copier_pr.subprocess.run", return_value=done) as run:
         sync_locked_environment(tmp_path)
-    assert run.call_args.args[0] == ["uv", "sync", "--frozen"]
+    assert run.call_args.args[0] == ["uv", "sync", "--frozen", "--all-extras", "--dev"]
     assert run.call_args.kwargs["cwd"] == tmp_path
 
 

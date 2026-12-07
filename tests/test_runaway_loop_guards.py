@@ -1,4 +1,4 @@
-"""Runaway-loop regression coverage (AI-CLI-129).
+"""Runaway-loop regression coverage.
 
 Two independent unbounded paths are pinned here:
 
@@ -213,7 +213,7 @@ def test_given_changed_template_when_refresh_runs_then_script_is_rewritten(refre
 def test_given_refresh_called_in_a_storm_then_it_stops_and_reports_the_caller(refresh_env, capsys):
     """A caller re-entering the refresh in a loop must be cut off, loudly.
 
-    AI-CLI-129: the refresh runs a tmux subprocess plus a write and a chmod per
+    The refresh runs a tmux subprocess plus a write and a chmod per
     live session, so an unbounded caller turns it into a subprocess storm. The
     refresh must bound its own work and say why it stopped rather than spin.
     """

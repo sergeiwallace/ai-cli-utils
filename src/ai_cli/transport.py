@@ -38,7 +38,7 @@ _monotonic = time.monotonic
 #: chance, so the LOCAL terminal keeps them and starts reading ordinary input as protocol:
 #: mouse motion arrives as a typed ``CSI < 35 ; 66 ; 6 M``, a paste arrives wrapped in
 #: ``200~``/``201~``, and switching windows emits a stray ``I`` or ``O``. The operator's
-#: only recourse was killing the terminal (AI-CLI-w679).
+#: only recourse was killing the terminal.
 #:
 #: The whole set goes out unconditionally rather than being tracked, because the disable
 #: form is idempotent and harmless for a mode that was never set -- and tracking would
@@ -120,7 +120,7 @@ def restore_terminal(stream=None) -> None:
         if not _out.stream_is_tty(file=stream):
             return
         _out.raw(Untagged.TERMINAL_CONTROL, _TERMINAL_RESTORE, file=stream, nl=False)
-        # After autowrap is back on: restore OPOST/ONLCR and fence a fresh row (AI-CLI-8h3u).
+        # After autowrap is back on: restore OPOST/ONLCR and fence a fresh row.
         _out.reclaim_terminal(stream)
     except (OSError, ValueError):
         # A stream already closed or detached by the time we unwind is not worth raising
@@ -241,8 +241,8 @@ def _terminate_after_child():
     """Turn SIGTERM and SIGHUP into an unwind that lets the attached child exit first.
 
     With no handler, either signal ended Python inside the ssh call, so the runner's
-    ``finally`` never restored the terminal, ran the cleanup or recorded an outcome
-    (AI-CLI-a1vv). Raising from the handler is worse: ``subprocess.call`` SIGKILLs its
+    ``finally`` never restored the terminal, ran the cleanup or recorded an outcome.
+    Raising from the handler is worse: ``subprocess.call`` SIGKILLs its
     child on any exception, and a killed ssh never takes the terminal out of raw mode.
     So while a child runs, the handler only forwards the signal to it and returns; the
     wait then finishes on the child's own exit, and the yielded check raises
@@ -326,7 +326,7 @@ def run_ssh_with_reconnect(
     moment that connection died, even though **nothing on the remote side had ended**: the
     session runs under ``tmux`` there, so a dropped link leaves it detached and intact and
     reattaching costs nothing and loses nothing. The mosh path already loops; this path did
-    not, which is why a transport blip ended the operator's session outright (AI-CLI-w679).
+    not, which is why a transport blip ended the operator's session outright.
 
     Among transport faults this is deliberately indifferent to *why* the link dropped. The measured environment
     reaches its host through a ``ProxyCommand`` with ``ControlPersist`` in play, and an
@@ -344,7 +344,7 @@ def run_ssh_with_reconnect(
     The attempt budget bounds one outage, not the session's lifetime: an ssh run that stayed
     up for ``stable_seconds`` was a working connection, so the drop that ended it starts a
     fresh budget and a fresh backoff. Counting every drop since launch is what ended
-    sessions that had reattached cleanly for days on their tenth brief blip (AI-CLI-qre8).
+    sessions that had reattached cleanly for days on their tenth brief blip.
 
     ``outcome_path``, when given, receives a JSON record of how the runner ended (verdict,
     exit code, attempt and drop counts, the resolved cause and the last stderr ssh or its
@@ -404,7 +404,7 @@ def run_ssh_with_reconnect(
             while True:
                 started = _monotonic()
                 # ssh holds the terminal in raw mode for the attempt, so the tee's relayed
-                # lines must clear their row and end in CR LF themselves (AI-CLI-8h3u).
+                # lines must clear their row and end in CR LF themselves.
                 with _logged_transport_stderr() as tee:
                     returncode = subprocess.call(ssh_args, stderr=tee.sink if tee is not None else None)
                 stderr_tail = "\n".join(tee.lines) if tee is not None else ""
@@ -541,7 +541,7 @@ def _write_transport_outcome(path: Path, **fields) -> None:
     """Record the runner's terminal outcome. A write failure never masks the session's exit."""
     record = {"session": path.stem, **fields, "ended_at": datetime.now(UTC).isoformat()}
     # Replaced, never rewritten in place: a client killed mid-write left a 0-byte
-    # record when this truncated the file first (AI-CLI-2kko).
+    # record when this truncated the file first.
     with contextlib.suppress(OSError):
         _atomic_json(path, record)
 
@@ -856,35 +856,35 @@ async def _run_transport_loop(
     nonzero one (mosh carries none back, so the wrapper writes it, see
     :func:`_read_remote_diagnostic`); 1 when the loop gave up.
 
-    Subscribes to ``vpn.state.changed`` on NATS. When a message arrives the
+    Subscribes to ``vpn.state.changed`` on the event bus. When a message arrives the
     active transport child is terminated and the loop restarts with the correct
-    transport for the current VPN state. Falls back gracefully when NATS is
+    transport for the current VPN state. Falls back gracefully when the bus is
     unavailable — transport still works, just without live switching.
 
     *tailscale_host* — when set, the loop will attempt to start Tailscale
     automatically before falling back to SSH if mosh fails fast without VPN.
     """
     from .config import get_remote_machine
-    from .messaging import NATSClient
+    from .event_bus import open_bus
 
     _vpn_poll_interval = get_remote_machine(config).get("vpn_poll_interval", 3)
 
     state_dir = get_xdg_state_home()
     transport_file = state_dir / f"transport-{session_name}.json"
 
-    servers = config.get("messaging", {}).get("nats_servers", ["nats://localhost:4222"])
-    nc = NATSClient(servers)
-    await nc.connect()
-
     vpn_changed = asyncio.Event()
 
-    async def _on_vpn_change(msg):
+    async def _on_vpn_change(_data):
         vpn_changed.set()
 
-    if nc.nc:
-        # Not covered: requires NATS subscribe to raise after connect succeeds
-        with contextlib.suppress(Exception):
-            await nc.nc.subscribe("vpn.state.changed", cb=_on_vpn_change)
+    try:
+        bus = open_bus(config)
+    except Exception as exc:
+        _out.emit(Tag.TRANSPORT, "connect", f"event bus not opened, no live VPN switching: {exc}", err=True)
+        bus = None
+    listener = asyncio.create_task(bus.subscribe("vpn.state.changed", _on_vpn_change)) if bus else None
+    if listener is not None:
+        await asyncio.wait({listener}, timeout=0)
 
     force_ssh = False
     # Bounds the "Tailscale might just be starting up" retry below to a single
@@ -893,7 +893,7 @@ async def _run_transport_loop(
     # host where that channel is blocked (e.g. firewalld not opening
     # 60000-61000/udp for the tailscale0 interface) always reports "reachable"
     # and mosh always fails again immediately, which retried unboundedly here
-    # before this cap (AI-CLI-gg9s).
+    # before this cap.
     tailscale_retries = 0
     exit_code = 0
     with _terminate_after_child() as raise_if_terminated:
@@ -1109,7 +1109,7 @@ async def _run_transport_loop(
                 # condition (e.g. a stale session-name collision) and exiting 0 without
                 # ever actually starting a session. The mosh-fail branch above only
                 # catches a non-zero return code, so this case previously fell straight
-                # through to a bare, silent exit (AI-CLI-jbyo) — surface it instead.
+                # through to a bare, silent exit — surface it instead.
                 if transport_type == "mosh" and not diagnostic and elapsed < 15:
                     _out.emit(
                         Tag.TRANSPORT,
@@ -1146,8 +1146,13 @@ async def _run_transport_loop(
             # the remote never sent its own disable sequences. Restoring first also means the
             # messages below are printed to a sane terminal.
             restore_terminal()
-            # Not covered: requires NATS close to raise after connect succeeds
-            with contextlib.suppress(Exception):
-                await nc.close()
+            if listener is not None:
+                listener.cancel()
+                await asyncio.wait({listener})
+                if not listener.cancelled():
+                    listener.exception()
+            if bus is not None:
+                with contextlib.suppress(Exception):
+                    await bus.close()
             subprocess.run(cleanup_cmd, capture_output=True, check=False)
     return exit_code

@@ -731,7 +731,7 @@ def _cmdline_or_empty(pid: int) -> list[str]:
 def test_given_the_copy_runs_in_another_sessions_environment_when_resolving_then_it_is_stopped_not_attached(
     workdir, tmp_path, fake_tools, capsys
 ):
-    """AI-CLI-qe0c: a daemon spare forked from another session's environment carried that
+    """A daemon spare forked from another session's environment carried that
     session's task list, and attaching to it ran this session on the other's task list."""
     with _host(tmp_path, CLAUDE_CODE_TASK_LIST_ID="other-session-1") as host_id:
         fake_tools([_live(workdir, row_id=host_id)])
@@ -1103,7 +1103,7 @@ def _dead_pid() -> int:
 def test_given_a_prompt_waits_and_the_copy_is_blocked_waiting_on_the_user_when_resolving_then_it_attaches(
     workdir, fake_tools, capsys, monkeypatch, tmp_path
 ):
-    """AI-CLI-h330: Claude Code 2.1.311 reports a copy that finished its turn and waits on the
+    """Claude Code 2.1.311 reports a copy that finished its turn and waits on the
     user as `blocked`, so holding on it parked every update-restart relaunch."""
     _daemon(monkeypatch, tmp_path, supervisor=os.getpid(), workers={LIVE_ID: os.getpid()}, jobs=(LIVE_ID,))
     fake_tools([_live(workdir, status="idle", state="blocked")])
@@ -1116,7 +1116,7 @@ def test_given_a_prompt_waits_and_the_copy_is_blocked_waiting_on_the_user_when_r
 def test_given_a_blocked_record_no_daemon_worker_backs_when_resolving_then_the_relaunch_does_not_hold(
     workdir, fake_tools, capsys, monkeypatch, tmp_path
 ):
-    """AI-CLI-h330: the daemon's idle retire of a blocked job never writes a terminal state, so
+    """The daemon's idle retire of a blocked job never writes a terminal state, so
     `claude agents --json` keeps listing a copy no worker hosts; it must not hold the relaunch."""
     _daemon(monkeypatch, tmp_path, supervisor=os.getpid(), workers={}, jobs=(LIVE_ID,))
     fake_tools([_live(workdir, status="idle", state="blocked")])

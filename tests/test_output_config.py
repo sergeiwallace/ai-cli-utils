@@ -1,4 +1,4 @@
-"""Through the real `ai` entry point, one `[output]` table controls every log-line element (AI-CLI-mu4d).
+"""Through the real `ai` entry point, one `[output]` table controls every log-line element.
 
 The ask: config-file control of which elements are enabled, their order, delimiters,
 colours and format patterns, validated at load with the config path in any error, and
@@ -36,7 +36,7 @@ pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 REPO = Path(__file__).resolve().parents[1]
 # Present so the launch's own config load does not append a [machine] table mid-test.
 MACHINE = '[machine]\nhost_id = "test-host"\nos_type = "linux"\n\n'
-# The start line's operation is `start` (AI-CLI-rbuf); every line carries one.
+# The start line's operation is `start`; every line carries one.
 START = "Starting Claude Code session (local, tmux)"
 MODE = "launching inside tmux (tmux is the default session mode)"
 PLAN = "dry run -- nothing was created, started, or reaped."
@@ -73,7 +73,7 @@ def _dry_run(capsys) -> tuple[int, str, str]:
             ("ai_cli.config.validate_registry_completeness", {"return_value": True}),
             ("ai_cli.session.get_project_prefix", {"return_value": "myproject"}),
             ("ai_cli.session.is_current_project_resolved", {"return_value": True}),
-            ("ai_cli.session.build_session_name", {"return_value": ("c-myproject-7", "myproject-7")}),
+            ("ai_cli.main._resolve_session_identity", {"return_value": ("c-myproject-7", "myproject-7")}),
             ("ai_cli.tmux_setup.tmux_present", {"return_value": True}),
             ("ai_cli.main.os.execvp", {"side_effect": AssertionError("a dry run must not exec")}),
         ]:

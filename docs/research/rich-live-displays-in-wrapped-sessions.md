@@ -16,7 +16,7 @@ related_docs:
 
 `canonical_root_json`: N/A. `founding_ask_ref_sha256`: N/A. No canonical founding-ask root was
 supplied with this task. The maintainer's ask reached this research through the task brief for
-AI-CLI-g013 and is quoted verbatim below.
+safe Rich live displays and is quoted verbatim below.
 
 > also, i want live displays. why would that be an issue for claude code? can you /delegate opus
 > /research-doc and/or /delegate opus /bug-fix those issues and bugs to figure out how we can enable
@@ -47,8 +47,6 @@ replacement.
 **Status:** complete
 
 **Created:** 2026-10-13
-
-**Task:** AI-CLI-g013
 
 **Related docs:**
 
@@ -218,7 +216,7 @@ frame on one row (`live frame: exec testEXECED-CHILD`). A partial line written t
 
 Measured (S-2): a `Status` spinner, then exec into a nested tmux client. When that client exited,
 `cursor_flag` was back to 1, so tmux restored the cursor. The spinner frame stayed in scrollback with
-tmux's `[exited]` on the same row. This is the AI-CLI-8h3u run-together class, produced by a
+tmux's `[exited]` on the same row. This is the exec-handoff run-together class, produced by a
 renderer.
 
 ### H2. A crash outside the context manager
@@ -452,7 +450,7 @@ Per the brief, these are notes and are not fixed here.
   (`transport.py:353-356`). The launcher installs no handler for either signal, so the default
   action ends Python inside `subprocess.call` (`transport.py:270`). Measured on the real function
   with a stand-in ssh that arms SGR mouse tracking (S-22). After SIGTERM and after SIGHUP the pane
-  still had `mouse_any_flag=1` and `mouse_sgr_flag=1`, the AI-CLI-w679 symptom. The cleanup command
+  still had `mouse_any_flag=1` and `mouse_sgr_flag=1`, the dropped-link terminal symptom. The cleanup command
   (`ai internal cleanup-session-files` in production) never ran, and no outcome record was written.
   The SIGINT control restored everything and ran the cleanup. The mosh loop's `finally`
   (`transport.py:800-807`) has the same gap by inspection, since no handler exists anywhere; it was
@@ -644,7 +642,7 @@ The prompt is the task brief as received. The maintainer's name is replaced with
 and local filesystem paths are replaced with the file they name.
 
 ````text
-Objective: /research-doc AI-CLI-g013 in ai-cli-utils (PUBLIC repo). The maintainer's verbatim ask,
+Objective: /research-doc safe Rich live displays in ai-cli-utils (PUBLIC repo). The maintainer's verbatim ask,
 2026-10-13: "i want live displays. why would that be an issue for claude code? can you /delegate
 opus /research-doc and/or /delegate opus /bug-fix those issues and bugs to figure out how we can
 enable live displays for our tmux process-wrapped cc sessions? i want that." The maintainer also
@@ -654,10 +652,10 @@ rendering, and live displays wanted, which lifts the design's live-display ban.
 Question: how can the `ai` launcher use Rich live displays (Live, Progress, Status/spinners, an
 updating reload or status region) safely, in both the local tmux-wrapped path and the remote `-R`
 path over ssh? Investigate against the real code: the exec handoff to tmux/claude (main.py
-`_exec_handoff` once AI-CLI-8h3u lands, else `os.execvp` sites); the generated session-script
+`_exec_handoff` once the exec-handoff change lands, else `os.execvp` sites); the generated session-script
 supervisor (`src/ai_cli/session_script.py`) and its tcsetpgrp/foreground-group and SIGTTOU
 constraints; teardown on every exit path, including crash, signal, exec and SIGKILL (the
-AI-CLI-w679 terminal-left-broken bug, `git log --grep w679`); Rich's own behaviour (Live's refresh
+terminal-left-broken bug after a dropped link); Rich's own behaviour (Live's refresh
 thread, alternate screen, cursor hiding, `transient=True`, `redirect_stdout`); non-TTY and NO_COLOR
 degrade; interleaving with remote output. Measure, do not assume: build small throwaway spikes in
 your worktree (scratch dir, not committed) that exec while a Live is active, crash mid-Live, and run

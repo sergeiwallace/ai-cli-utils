@@ -102,6 +102,7 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai copier-update`](../reference/cli.md#ai-copier-update) | Propagate project-template changes to downstream projects |
 | [`ai cos`](../reference/cli.md#ai-cos) | Attach to, resume or launch this machine's chief-of-staff Claude Code session, here or with -R on a remote machine (`ai c --chief`). |
 | [`ai cx`](../reference/cli.md#ai-cx) | Launch a Codex session. |
+| [`ai delete-session`](../reference/cli.md#ai-delete-session) | Delete every artifact of a session and free its name: stop it, retire its worktree, delete its merged branches, archive then remove its transcript, and release its name. |
 | [`ai deploy`](../reference/cli.md#ai-deploy) | Alias for update (historical) |
 | [`ai doctor`](../reference/cli.md#ai-doctor) | Check the native binaries ai-cli-utils needs, installing what it can |
 | [`ai exit-session`](../reference/cli.md#ai-exit-session) | Persist a final exit and stop the exact recorded session processes. |
@@ -128,6 +129,7 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai notifications`](../reference/cli.md#ai-notifications) | Notification delivery and history |
 | [`ai notifications list`](../reference/cli.md#ai-notifications-list) | List configured notification channels |
 | [`ai notifications log`](../reference/cli.md#ai-notifications-log) | Show notification history |
+| [`ai notifications send`](../reference/cli.md#ai-notifications-send) | Send a notification through the configured channels |
 | [`ai p`](../reference/cli.md#ai-p) | Launch a Pi session |
 | [`ai probe-transcripts`](../reference/cli.md#ai-probe-transcripts) | Session names: prove each installed client's transcript probe answers present, absent and unknown |
 | [`ai ps`](../reference/cli.md#ai-ps) | Process hygiene — show/kill stale ai-cli processes. |
@@ -278,8 +280,9 @@ Launch (or resume) a Claude Code session in a tmux worktree. The primary command
 - `-N`/`--name NAME` — name the new session with this first name. It is checked like a picked
   one; a name not yet in the name database asks to be added. Never passed to the engine.
 - `-w`/`--with-name`, `-u`/`--no-name` — with a label, keep or drop the first name for this launch.
-- `-S`/`--session-names`, `-I`/`--no-session-names` — use human names or index names for this
-  launch, whatever the config says.
+- `-S`/`--session-names` — use human names for this launch, whatever the config says. With
+  names off, a new session is refused rather than given an index; an existing index session
+  still reattaches.
 - `-p PROJECT` — the project to launch in, given either as a registered task prefix or as the
   name of a repository directory under the projects directory. The launcher enters that
   directory before it creates the worktree, and refuses the launch when the directory is not
@@ -367,6 +370,15 @@ and another list to record the resulting version. The launch log contains
 Each command has a 10-second timeout. A failed command or timeout logs one warning
 and launch continues with the available installation. Missing `claude` skips the
 refresh silently. This also applies to bare and one-shot launches.
+
+On Windows, a launch from an elevated (Administrator) terminal is refused. Files created
+from an elevated terminal are owned by `BUILTIN\Administrators`, and git then refuses those
+repositories from a normal terminal ("detected dubious ownership"), so later launches cannot
+create their worktree. Set `allow_elevated = true` under `[launch]` to launch elevated anyway;
+`AI_CLI_ALLOW_ELEVATED=1` does the same for hosted CI runners, which run elevated.
+When git does refuse a repository inside your profile for that reason, the launcher gives it
+back to the current user (`icacls /setowner /T`) before it creates the worktree, and a
+worktree it still cannot create is reported with git's own error.
 
 Before a remote launch, when this machine's `ai` is an editable install, the launcher
 fetches `origin/main` into that checkout (bounded by a 20 s timeout) and fast-forwards a
@@ -505,7 +517,10 @@ Code's own double Ctrl+C, which all exit with status 0. After a clean exit the w
 `Agent exited; restarting in 3s. Press Ctrl+C to stop.`; one Ctrl+C in that window ends the
 session and returns to the shell you launched from. `ai exit-session` ends it from inside or
 from another terminal. A clean exit in the first three seconds of a run ends the session
-without a restart. Set the window with `[session] restart_stop_window_seconds` (default 3,
+without a restart. An agent starts only in a terminal of at least 20 columns by 5 rows. In a smaller pane, such
+as an editor split dragged very narrow, the wrapper prints `Waiting to start the agent: ...` and
+starts it once the pane is wider; Ctrl+C twice there stops the session instead. Set the window with
+`[session] restart_stop_window_seconds` (default 3,
 0 restarts at once) and turn restarts off with `[session] auto_restart = false`; both are
 read at each exit, so an edit applies at the next one. With restarts off, an exit ends the
 session and returns to the shell you launched from, the same as every other ending.
@@ -520,16 +535,18 @@ The result: the Session Name field in iTerm2's Edit Session → General tab is a
 ### ai g
 
 ```bash
-ai g [N] [-p PROJECT] [-R] [-d|--dry-run] [--verbose]
+ai g [N] [-p PROJECT] [-K|--confined] [-R] [-d|--dry-run] [--verbose]
 ```
 
-Launch (or resume) an Antigravity (`agy`) session in a tmux loop. Same flags as `ai c`.
+Launch (or resume) an Antigravity (`agy`) session in a tmux loop. Same flags as `ai c`, plus `-K`/`--confined`.
 
-Interactive sessions require Linux and an `agy-run` with interactive bridge support. Set `[agy] launcher` to override the `agy-run` executable found on PATH. `[agy] command` selects the native Antigravity executable and its default arguments. Quote paths containing spaces in `command`. Keep the session state outside `/tmp` and `/run` when setting `XDG_STATE_HOME`.
+By default, interactive `ai g` launches `agy` directly with the full host environment (matching `ai c` and `ai cx`). `[agy] command` selects the native Antigravity executable and its default arguments. Quote paths containing spaces in `command`.
 
-**Subscription-only billing guard:** before handing off to `agy`, `ai g` verifies that the Antigravity OAuth token exists at `~/.gemini/antigravity-cli/antigravity-oauth-token`, refuses custom `modelProvider` API-key overrides in `~/.gemini/antigravity-cli/settings.json`, and strips `GEMINI_API_KEY`, `GOOGLE_API_KEY`, and `GOOGLE_GENAI_USE_VERTEXAI` from the child environment so sessions cannot silently fall back to pay-per-token API billing.
+**Opt-in Linux confinement (`-K`/`--confined` or `[agy] confined = true`):** pass `-K`/`--confined` (or set `confined = true` under `[agy]` in `config.toml`) to wrap Linux interactive launches through `agy-run interactive` and the one-shot `/agy-bridge` socket. Confined mode requires Linux, an `agy-run` with interactive bridge support (override the executable with `[agy] launcher`), and persistent session state outside `/tmp` and `/run` when setting `XDG_STATE_HOME`.
 
-**Exact conversation binding and resume.** `ai g` installs a confirmation plugin at `~/.gemini/config/plugins/ai-cli-slot-confirm/`. Configure the launcher to mount that directory read-only. The plugin uses the one-shot socket under `/agy-bridge` to confirm the conversation and trigger host-side registration. Fresh sessions confirm at `SessionStart`. Resumed sessions attach immediately and confirm on their first `PreInvocation` turn. The host keeps the verified native conversation ID in the per-slot record and uses it for exact `--conversation <id>` resumes. Pass `--start-fresh` or `--adopt-conversation <id>` to recover explicitly.
+**Subscription-only billing guard:** before handing off to `agy`, `ai g` verifies that the Antigravity OAuth token exists at `~/.gemini/antigravity-cli/antigravity-oauth-token` (or probes `agy models` on OS credential stores), refuses custom `modelProvider` API-key overrides in `~/.gemini/antigravity-cli/settings.json`, and strips `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENAI_USE_VERTEXAI`, and `AGY_ADC_AUTH` from the child environment so sessions cannot silently fall back to pay-per-token API billing.
+
+**Exact conversation binding and resume.** `ai g` installs a confirmation plugin at `~/.gemini/config/plugins/ai-cli-slot-confirm/`. In direct (default) mode the hook runs `ai internal agy-session-confirm`; in confined mode (`-K`/`--confined` or `[agy] confined = true`), configure `agy-run` to mount the plugin directory read-only and the hook confirms through the one-shot `/agy-bridge` socket. Fresh sessions confirm at `SessionStart`. Resumed sessions attach immediately and confirm on their first `PreInvocation` turn (or `SessionStart`). The host keeps the verified native conversation ID in the per-slot record and uses it for exact `--conversation <id>` resumes. Pass `--start-fresh` or `--adopt-conversation <id>` to recover explicitly.
 
 **Headless print mode:** when `-p`/`--print` is passed through to `agy`, an explicit `--mode` flag is required so unattended runs never inherit the interactive default.
 
@@ -904,7 +921,7 @@ Polls `_is_vpn_active()` every `remote.vpn_poll_interval` seconds (default: 3). 
 
 Logs VPN transitions to `~/.local/state/ai-cli-utils/vpn-transitions.log` (JSONL).
 
-**Connection durability (AI-CLI-w679).** On the `transport = "ssh"` path a dropped link no
+**Connection durability.** On the `transport = "ssh"` path a dropped link no
 longer ends the session. The remote side runs under `tmux`, so a drop leaves it detached and
 intact — `ai c -R` reattaches, bounded by `[remote] reconnect_attempts` (default 10) with
 `reconnect_backoff` seconds before the first retry, doubling to a 30s cap. A clean exit (ssh
@@ -912,7 +929,7 @@ intact — `ai c -R` reattaches, bounded by `[remote] reconnect_attempts` (defau
 anything else, 255 above all, is a transport failure. mosh needs none of this: it survives a
 dropped link and a roaming address by design.
 
-The budget bounds **one outage**, not the session's lifetime (AI-CLI-qre8). A connection
+The budget bounds **one outage**, not the session's lifetime. A connection
 that stayed up for `[remote] reconnect_stable_seconds` (default 300) was working, so the drop
 that ends it starts a fresh budget and a fresh backoff. Before this, a session that had
 reattached cleanly nine times over several days gave up on its tenth brief blip, while its
@@ -938,7 +955,7 @@ launch, including an older reconnect ladder. When the installed commit has moved
 loaded one, the next drop warns once per update, naming both commits. Reattaching with the
 same command loads the new code and costs nothing, because the remote session keeps running.
 
-**A credential outage is not a dropped link (AI-CLI-yewj).** An expired SSO token behind a
+**A credential outage is not a dropped link.** An expired SSO token behind a
 `ProxyCommand` fails as fast as a dead host and with the same exit 255, so ten quick
 attempts used to run out in minutes while the token stayed expired. ssh's stderr is now
 relayed live and also read: an attempt whose stderr matches `[remote]
@@ -948,7 +965,7 @@ re-authenticate and retries on a 30s backoff doubling to 15 minutes, for up to `
 reconnect_auth_wait_seconds` (default 14400, four hours) of continuous credential failure,
 then reattaches by itself once a login succeeds.
 
-**A remote launch that refuses is not a dropped link (AI-CLI-a8h5).** When the remote `ai`
+**A remote launch that refuses is not a dropped link.** When the remote `ai`
 refuses to launch (a chief home it cannot find, a session that must be migrated first), it
 exits 78 rather than 1. ssh relays that status, and the ladder stops on it with one message
 under the remote's own reason, verdict `refused`, cause `remote_launch`, instead of

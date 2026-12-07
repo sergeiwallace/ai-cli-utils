@@ -4,14 +4,11 @@ category: plan
 tags: [ai-cli, ai-gemini, geo-restriction, ssh, socks-proxy, deep-research]
 status: archived
 source: claude-sonnet-4-6
-related_tasks: [AI-CLI-40]
 ---
 
 # Implementation Plan — Geo-Aware SSH Reverse SOCKS Proxy for `ai gemini`
 
 Note: the Gemini CLI was deprecated; `ai g` now launches the Antigravity CLI (agy).
-
-**Task:** AI-CLI-40
 
 ## Problem
 

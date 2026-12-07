@@ -4,7 +4,6 @@ category: design
 tags: [design, output, logging, cli-ux, launch, terminal]
 status: draft
 template_version: "design-1.0.0"
-task: AI-CLI-1o9b
 ---
 
 <!-- doc:region name="overview" kind="replaceable" -->
@@ -15,13 +14,13 @@ task: AI-CLI-1o9b
 
 **Created:** 2026-10-13
 
-**Task:** AI-CLI-1o9b (epic), children AI-CLI-yxt0, AI-CLI-8h3u, AI-CLI-fx4b, AI-CLI-rbuf, AI-CLI-mu4d,
-AI-CLI-2gq3, plus AI-CLI-zss5
+**Task:** the launcher output epic, its six children (Rich formatting, line discipline, datetime,
+operation element, output config, log file and telemetry), plus the reload progress task
 
 **Research:** [docs/research/launch-sequence-progress-logging-cli-ux.md](../research/launch-sequence-progress-logging-cli-ux.md)
 
 **Prior work:** [docs/plans/launch-output-contract-plan.md](../plans/launch-output-contract-plan.md) (PR #216),
-[docs/plans/tagged-output-enforcement-plan.md](../plans/tagged-output-enforcement-plan.md) (AI-CLI-9brz)
+[docs/plans/tagged-output-enforcement-plan.md](../plans/tagged-output-enforcement-plan.md)
 
 ## Table of Contents
 
@@ -72,24 +71,24 @@ AI-CLI-2gq3, plus AI-CLI-zss5
 ## Founding Ask Coverage
 
 `founding_ask_ref`: N/A. This design is the epic's own first step and no canonical founding-ask
-root was supplied. The maintainer's wording lives in the issue records of AI-CLI-1o9b, its six
-children and AI-CLI-zss5 (exported 2026-10-13). Their load-bearing parts are quoted verbatim below.
+root was supplied. The maintainer's wording lives in the issue records of the epic, its six
+children and the reload progress task (exported 2026-10-13). Their load-bearing parts are quoted verbatim below.
 This is a public repository, so private identifiers are redacted and each redaction is marked.
 
 Coverage index (non-authoritative; the issue records govern):
 
 | Issue | Ask in one line | Where this design answers it |
 |---|---|---|
-| AI-CLI-1o9b (2026-09-27) | One tag convention, a mainstream output library, colours and formatting, load bars | [D-1](#d-1), [Rendering](#rendering); tags already shipped in #216 and AI-CLI-9brz |
-| AI-CLI-1o9b comment (2026-10-12) | The epic now covers terminal lines, the per-launch log file and telemetry | [Sinks](#sinks-terminal-log-file-telemetry), [Conflicts](#conflicts-between-the-records) item 1 |
-| AI-CLI-yxt0 | Rich formatting enforced on every line; `[transport]` and `[dolt_server]` print plain | [Rendering](#rendering), [Enforcement](#enforcement), T-2 |
-| AI-CLI-8h3u | Every record ends in a newline; `\r` lines are closed; remote and local never interleave mid-line | [Line discipline](#line-discipline), T-1 |
-| AI-CLI-fx4b | A configurable datetime element on every line, 24-hour, US Eastern default | [Elements](#elements-and-the-default-line), [D-3](#d-3), T-4 |
-| AI-CLI-rbuf | A mandatory, configurable `<operation>:` element | [Producer interface](#producer-interface), [Initial operation vocabulary](#initial-operation-vocabulary), T-5 |
-| AI-CLI-mu4d | One config file for every element, validated at load, read at call time | [Configuration schema](#configuration-schema), [D-2](#d-2), [D-5](#d-5), T-3 |
-| AI-CLI-2gq3 | Log file and telemetry share the record and the config | [Sinks](#sinks-terminal-log-file-telemetry), [D-6](#d-6), T-7 |
-| AI-CLI-cuwe | Session-script lines reach the launch log, and their warnings and errors telemetry | [Sinks](#sinks-terminal-log-file-telemetry), [Session-script producers](#session-script-producers), T-7 as built |
-| AI-CLI-zss5 | Replace the endlessly repeated reload line with a progress display that makes a stall more visible | [Reload progress line](#reload-progress-line), [D-4](#d-4), T-6 |
+| Epic (2026-09-27) | One tag convention, a mainstream output library, colours and formatting, load bars | [D-1](#d-1), [Rendering](#rendering); tags already shipped in #216 and the tagged-output change |
+| Epic comment (2026-10-12) | The epic now covers terminal lines, the per-launch log file and telemetry | [Sinks](#sinks-terminal-log-file-telemetry), [Conflicts](#conflicts-between-the-records) item 1 |
+| Rich formatting child | Rich formatting enforced on every line; `[transport]` and `[dolt_server]` print plain | [Rendering](#rendering), [Enforcement](#enforcement), T-2 |
+| Line discipline child | Every record ends in a newline; `\r` lines are closed; remote and local never interleave mid-line | [Line discipline](#line-discipline), T-1 |
+| Datetime child | A configurable datetime element on every line, 24-hour, US Eastern default | [Elements](#elements-and-the-default-line), [D-3](#d-3), T-4 |
+| Operation element child | A mandatory, configurable `<operation>:` element | [Producer interface](#producer-interface), [Initial operation vocabulary](#initial-operation-vocabulary), T-5 |
+| Output config child | One config file for every element, validated at load, read at call time | [Configuration schema](#configuration-schema), [D-2](#d-2), [D-5](#d-5), T-3 |
+| Log file and telemetry child | Log file and telemetry share the record and the config | [Sinks](#sinks-terminal-log-file-telemetry), [D-6](#d-6), T-7 |
+| Session-script log task | Session-script lines reach the launch log, and their warnings and errors telemetry | [Sinks](#sinks-terminal-log-file-telemetry), [Session-script producers](#session-script-producers), T-7 as built |
+| Reload progress task | Replace the endlessly repeated reload line with a progress display that makes a stall more visible | [Reload progress line](#reload-progress-line), [D-4](#d-4), T-6 |
 
 How two ambiguous phrases are read (both recoverable from the records, neither adds a requirement):
 
@@ -98,13 +97,13 @@ How two ambiguous phrases are read (both recoverable from the records, neither a
   datetime). `format` is the datetime's strftime format, which fx4b calls "the configured pattern".
   Delimiters are separate `prefix`/`suffix` settings.
 - **"the `ai` launcher"** is read as the `ai` command as a whole, which is how the 2026-09-27 ask
-  names it ("the ai-cli-utils `ai` session launcher"). AI-CLI-9brz already put every `ai` command
+  names it ("the ai-cli-utils `ai` session launcher"). The tagged-output change already put every `ai` command
   behind one output interface, and yxt0 asks for this to be enforced "the same way". The record model
   therefore applies to every line any `ai` command prints, through that one interface.
 
 ### Provenance: the asks, verbatim
 
-AI-CLI-1o9b, the original ask (2026-09-27):
+The epic, the original ask (2026-09-27):
 
 > also, for the ai-cli-utils `ai` session launcher, can you standardize the output logging. i see
 > some have `[...]` tags before like `[Launch]` and some output lines don't. also, is there a better
@@ -114,23 +113,23 @@ AI-CLI-1o9b, the original ask (2026-09-27):
 > be standardized and have aesthetically pleasing and rich text formatting etc features. all the best
 > practices and industry standards.
 
-AI-CLI-1o9b, the re-scope comment (2026-10-12, relayed from the maintainer):
+The epic, the re-scope comment (2026-10-12, relayed from the maintainer):
 
 > this is promoted to the EPIC for ai-cli-utils launcher log-line output, the persistent log file,
 > and observability/telemetry.
 
-AI-CLI-yxt0 (2026-10-12):
+The Rich formatting child (2026-10-12):
 
 > the [transport] and [dolt_server] lines print plain, without the rich colour and formatting every
 > other tag gets [...]. Enforce rich formatting on EVERY output line, systematically, the same way
-> AI-CLI-9brz enforced a log-type tag on every line through one output interface: no line may reach
+> [the tagged-output change] enforced a log-type tag on every line through one output interface: no line may reach
 > the terminal as plain text, and a test fails any producer that bypasses the formatter.
 >
 > Done when: every line from every producer (transport, dolt_server, update, launch, plan, ...)
 > renders through the one formatter; an enforcement test proves no plain path remains; a live
 > `ai c -R` reattach shows coloured [transport] and [dolt_server] lines.
 
-AI-CLI-8h3u (2026-10-12). Session names, the project alias, the user name and the host name in the
+The line discipline child (2026-10-12). Session names, the project alias, the user name and the host name in the
 captured transcripts are replaced with placeholders:
 
 > log lines are concatenated on one line with no newline, e.g. `[transport] Connection lost (ssh exit
@@ -145,7 +144,7 @@ captured transcripts are replaced with placeholders:
 > Done when: an `ai c -R` reattach loop and a terminal exit leave every line on its own line and a
 > clean prompt; a test reproduces the `\r`-without-newline case and fails without the fix.
 
-AI-CLI-fx4b (2026-10-12):
+The datetime child (2026-10-12):
 
 > every log line carries a datetime element in addition to `[<log-type>] <operation>: <description>`,
 > visually distinct from the type tag (its own colour, or parentheses instead of brackets; choose per
@@ -154,14 +153,14 @@ AI-CLI-fx4b (2026-10-12):
 > timezone, delimiter and colour are configurable (see the config child); the configured pattern is
 > validated at load and an invalid one is refused with the file path.
 
-AI-CLI-rbuf (2026-10-12):
+The operation element child (2026-10-12):
 
 > every log line includes an `<operation>:` element, rich-formatted and coloured. Today some lines
 > (e.g. `[transport] Connection lost ...`, `[dolt_server] healthy ...`) have none. Enforce it in the
 > output library's design, as elegantly as the log-type tag. Configurable: the operation vocabulary
 > (allowed list), whether it is enforced or optional, the default, its colour and its pattern.
 
-AI-CLI-mu4d (2026-10-12):
+The output config child (2026-10-12):
 
 > fine-grained, config-file control of every log-line element for the `ai` launcher's terminal
 > output: which elements are enabled (type tag, datetime, operation, description), their order,
@@ -169,14 +168,14 @@ AI-CLI-mu4d (2026-10-12):
 > error), whether each is enforced or optional, the operation vocabulary, and the datetime
 > format/timezone. Read at call time, not frozen at launch.
 
-AI-CLI-2gq3 (2026-10-12):
+The log file and telemetry child (2026-10-12):
 
 > apply the same log-line model and config (type tag, datetime, operation, enforcement, colours where
-> the sink supports them) to the `ai` launcher's persistent per-launch log file (from AI-CLI-28nz) and
+> the sink supports them) to the `ai` launcher's persistent per-launch log file and
 > its observability/telemetry output, so the terminal, the file and telemetry share one structured
 > record.
 
-AI-CLI-zss5, the original request:
+The reload progress task, the original request:
 
 > also, i do not like how its logging output when ai-cli session script is updated and reloading. it
 > just prints the same line out endlessly. we should have like a reload bar or some better TUI
@@ -184,7 +183,7 @@ AI-CLI-zss5, the original request:
 > open source cli / tui tool to show a load bar or whatever is a better TUI experience for this
 > loading use case, then let us do that.
 
-AI-CLI-zss5, from its task details (the constraint that drives [D-4](#d-4)):
+The reload progress task, from its task details (the constraint that drives [D-4](#d-4)):
 
 > Making the output prettier must not HIDE a stuck reload. A spinner that spins forever is worse than
 > a repeated line because it looks healthy. Whatever replaces it must make a stall MORE visible: show
@@ -196,7 +195,7 @@ Each conflict is resolved in favour of the later or more specific instruction, a
 nobody has to rediscover it.
 
 1. **Scope.** The epic's original text puts "Log files, telemetry, or structured machine-readable
-   logging" out of scope. The 2026-10-12 comment and AI-CLI-2gq3 bring the log file and telemetry in.
+   logging" out of scope. The 2026-10-12 comment and the log file and telemetry child bring the log file and telemetry in.
    The later instruction governs, so both are in scope.
 2. **Python floor.** The epic says `requires-python` is `>=3.14,<3.15`. Measured on `06635ff`,
    `pyproject.toml` declares `requires-python = ">=3.11"`. Rich 15.0.0 declares `>=3.9.0`, so it
@@ -231,7 +230,7 @@ left open is a progress line, which is closed before anything else is written. T
 that escalates to a warning and then a persistent error, so a stuck reload becomes louder rather
 than hidden. The maintainer decided the rendering library ([D-1](#d-1)) on 2026-10-13: structlog
 builds the record and Rich renders it, option (c). Live displays are wanted rather than banned, and
-how to run them safely in tmux-wrapped sessions is researched in AI-CLI-g013, whose findings set the
+how to run them safely in tmux-wrapped sessions is researched in the Rich live-display research doc, whose findings set the
 live-display rules for T-2 and T-6. Where a section below says "if D-1 is (c)", that branch now
 applies.
 
@@ -239,7 +238,7 @@ applies.
 
 Measured at base `06635ff`:
 
-1. **Plain lines.** `ai_cli.output` (AI-CLI-9brz) guarantees a tag but styles only what a caller
+1. **Plain lines.** `ai_cli.output` guarantees a tag but styles only what a caller
    asks for: the tag is dim, and a label or body is styled only when the caller passes one. Under
    `src/ai_cli/` there are about 528 calls into the interface (437 `emit`, 13 `warning`, 62 `error`,
    4 `run_relayed`, 12 `cont`). Outside `output.py` and `launch_reporter.py`, one passes a `label`.
@@ -262,14 +261,14 @@ Measured at base `06635ff`:
 5. **The reload loop.** The generated session script's child prints `[session] session script
    updated — reloading...` with `echo` and exits 78. The supervisor restarts it, so a looping reload
    prints the identical line once per iteration, with no count and no elapsed time. The open
-   regression AI-CLI-z86u is the cause of the loop. This design does not fix z86u; it makes z86u
+   reload regression is the cause of the loop. This design does not fix z86u; it makes z86u
    visible.
 
 ## Design Overview
 
-**Status:** Phase 1 (T-1, AI-CLI-8h3u) implemented. Phase 2: T-2 (AI-CLI-yxt0) and T-3
-(AI-CLI-mu4d) implemented. Phase 3: T-4 (AI-CLI-fx4b) and T-5 (AI-CLI-rbuf) implemented. Phase 4:
-T-6 (AI-CLI-zss5) implemented; live reload check pending. Phase 5: T-7 (AI-CLI-2gq3) implemented;
+**Status:** Phase 1 (T-1, line discipline) implemented. Phase 2: T-2 and T-3
+ implemented. Phase 3: T-4 and T-5 implemented. Phase 4:
+T-6 implemented; live reload check pending. Phase 5: T-7 implemented;
 live launch check pending.
 
 Phase 1, as built under today's Click renderer:
@@ -392,7 +391,7 @@ Phase 2, T-3, as built:
   Decision: of (a) accept and ignore the two keys, (b) render them in T-3, and
   (c) refuse `true` until T-4/T-5, the driver chose (c) (Claude Opus 5.5, 2026-10-14):
   (a) leaves keys that silently do nothing, and (b) pulls T-4/T-5 rendering into T-3.
-  <!-- decision-record: chosen-option=(c); ai-family=claude; ai-model=claude-opus-5-5; ai-profile=driver; decision-id=AI-CLI-mu4d/datetime-required-before-t4-t5 --> The `[output.sinks.*]`
+  <!-- decision-record: chosen-option=(c); ai-family=claude; ai-model=claude-opus-5-5; ai-profile=driver; decision-id=datetime-required-before-t4-t5 --> The `[output.sinks.*]`
   and `[output.progress.reload]` tables were not in T-3's schema, so a user table that set
   them was refused as unknown keys. T-6 added `[output.progress.reload]` and T-7 added
   `[output.sinks.*]`, each with its behaviour.
@@ -561,7 +560,7 @@ Phase 4, T-6, as built:
   `_supervisor_wait_for_child` now waits once more for a child that is gone. That
   second `wait` still misread the exit on macOS (19, SIGCONT's number there, in place
   of 77), so the shim no longer stops at all: it parks in `sigwait` for the
-  promotion's SIGCONT, and zsh has only the real exit to report (AI-CLI-k6ce).
+  promotion's SIGCONT, and zsh has only the real exit to report.
 - **`ai internal progress <tag> <op> <terminal|plain> <attempt> <started> <reason>`**
   renders the row: `[session] reload: session script updated, reloading (attempt 3, 4s)`.
   `started` is the epoch second of the first reload in the run, and the elapsed time is
@@ -630,13 +629,13 @@ Phase 5, T-7, as built:
   `BEGIN IMMEDIATE` first with no busy timeout, so a store another writer holds fails at
   once and is never waited for. Only a batch that holds the lock looks up its rows'
   machine id. Any exception drops the batch silently; the launch log still has every
-  record (AI-CLI-n0d7). It runs at
+  record. It runs at
   `LaunchReporter.handoff()` (a remote session holds the terminal for hours without
   exec'ing), in the exec helper, before the pty handoff, and at exit.
 - **No `fields` yet.** No producer passes structured extras, so `Record` has no `fields`
   mapping and an event carries the five elements only. It arrives with its first
   producer.
-- **The session script's lines (AI-CLI-cuwe).** `ai internal emit` and
+- **The session script's lines.** `ai internal emit` and
   `ai internal progress` still reply through `raw()`, so the script prints the line,
   and `ai internal emit` then hands every record to `output.store()`, which is
   `_write_records(..., terminal=False)`: the same file and telemetry path as a launch's
@@ -687,7 +686,7 @@ Phase 5, T-7, as built:
   159 ms on a macOS CI runner. With `BEGIN IMMEDIATE` and 30 ms it took 37 ms (max 39 ms
   over 15) here, but still 102 to 110 ms on the macOS runner. SQLite spends any busy
   timeout as a run of short sleeps, and a loaded macOS runner overshoots each one, so no
-  timeout above zero bounds the wait there. AI-CLI-n0d7 removed the wait: the locked
+  timeout above zero bounds the wait there. A later fix removed the wait: the locked
   case now takes about 1 ms here, and the machine-id lookup (64 ms on its first call in
   a process) runs only once the lock is held. On this host
   `sqlite3.connect` itself stalled for about 165 ms in 2 of 60 samples in one run and
@@ -810,7 +809,7 @@ flush_sinks()                                               # before any exec or
    sequences in `transport.py` (`_TERMINAL_RESTORE`), and `quota.py`, whose statusline segments
    carry their own SGR because Claude Code renders them verbatim and the statusline must not
    import Rich. The session script's agent-terminal reset is no longer an exception: since
-   AI-CLI-no36 it renders `_TERMINAL_RESTORE` rather than carrying its own copy.
+   the terminal-restore cleanup it renders `_TERMINAL_RESTORE` rather than carrying its own copy.
 3. **Live displays have one owner** (D-1 (c) wants them; this replaces the ban option (a)
    carried). Every Rich `Live`, `Progress` or `Status` is entered through one owner module,
    `src/ai_cli/live_display.py`, which tears it down before anything else can own the terminal:
@@ -821,7 +820,7 @@ flush_sinks()                                               # before any exec or
    and finding B-4. T-2 ships the first test: an AST scan that fails any import of `rich.live`,
    `rich.progress` or `rich.status`, and any `Console.status` call, outside the owner. The owner
    itself, and the pty exit-path and non-TTY tests, come with the first live display
-   (AI-CLI-zss5); its signal handlers come with AI-CLI-a1vv.
+  ; its signal handlers come with a follow-up task.
 4. Every `os.exec*` call site, and the transport handoff, is preceded by `flush_sinks()` and by
    closing any open progress line. The test checks this by routing every exec through one helper
    that does both, and banning direct `os.exec*` elsewhere.
@@ -879,7 +878,7 @@ terminal sink:
 - **L2. Terminal records end in CR LF.** On a terminal sink the terminator is `\r\n`. It lands at
   column 0 of the next row whether or not the terminal's output post-processing is on. This is the
   property ssh's raw mode removes. Non-terminal sinks end in `\n` and carry no `\r` and no escape
-  bytes (parity with the AI-CLI-w679 negative control).
+  bytes (parity with the dropped-link terminal fix's negative control).
 - **L3. Text is inert.** Before rendering, C0 and C1 control characters in a record's text are
   removed or shown escaped: CR, ESC, backspace and the rest. That includes text relayed from a child.
   A child's `\r`-driven progress is reduced to its final segment. A record therefore cannot carry a
@@ -917,7 +916,7 @@ default, as a requested feature ships.
 - **Terminal:** the styled renderer plus line discipline, on the stream the producer chose (stderr
   for diagnostics, stdout where a command prints to stdout today). `-q/--quiet` and `-v/--verbose`
   filter as today.
-- **Log file** (the per-launch log, AI-CLI-28nz): the same elements in the same configured order,
+- **Log file** (the per-launch log): the same elements in the same configured order,
   rendered without colour, with the datetime always rendered. A log line without a time is not useful
   for diagnosis. The file receives every record including `detail`, whatever the terminal verbosity,
   which matches today's `logger.debug`. Its level comes from the record, so `_log_level`'s text
@@ -985,7 +984,7 @@ becomes a call to a single shell function, `_ai_emit <level> <op> <text>`. The f
 an open progress line, then runs `ai internal emit`, so the line gets the call-time config, colour,
 datetime and all three sinks. If that command fails, the function prints the same grammar as plain
 text: a `date`-formatted timestamp in the default format, `[session] <op>: <text>`. As built in
-AI-CLI-cuwe, `ai internal emit` sends every record to the file and telemetry sinks, and
+the session-script log task, `ai internal emit` sends every record to the file and telemetry sinks, and
 `[output.sinks.*]` decides what each keeps (see the T-7 as-built notes). As built in T-2
 (see the [Design Overview](#design-overview)), the call is
 `ai internal emit session <level> <op> <terminal|plain> <text>` and the script prints its reply. T-5
@@ -1055,7 +1054,7 @@ pattern = '^[^\x00-\x1f\x7f]*$'     # holds by construction after rule L3
 enabled = true
 [output.sinks.file]
 enabled = true
-min_level = "detail"                # AI-CLI-cuwe: the file takes every level by default
+min_level = "detail"                # the file takes every level by default
 [output.sinks.telemetry]
 enabled = true
 min_level = "warning"
@@ -1104,7 +1103,7 @@ session  worktree  terminal  tmux  direnv  mode  handoff  ensure  reload  config
 cleanup  exit  general
 ```
 
-`host` (AI-CLI-x5vn) came later: one line per launch, after the remote target resolves, naming the
+`host` came later: one line per launch, after the remote target resolves, naming the
 machine the launcher runs on and the one the session will run on, for example
 `[launch] host: launcher on host-a; session on box (box.example.com, remote)`.
 
@@ -1178,7 +1177,7 @@ while its INT trap is still running).
   the reason file.
 - **`src/ai_cli/main.py`**: new `ai internal emit` and `ai internal progress` actions, using the
   `ai internal` conventions already in place. All `os.exec*` calls go through one flushing helper.
-- **Ordering contract kept meaningful:** AI-CLI-fmzk AC-3 (the direnv authorization notice precedes
+- **Ordering contract kept meaningful:** the direnv-notice ordering task's AC-3 (the direnv authorization notice precedes
   any direnv blocked warning on a real launch) keeps asserting order on parsed records, not on raw
   prefixes.
 - **Docs:** the README "Launch output" and "Every output line carries a tag" sections are rewritten
@@ -1197,17 +1196,17 @@ degrade, not an off switch.
 
 | Order | Task | Issue | Scope in one line | Depends on | Waits for D-1? |
 |---|---|---|---|---|---|
-| 1 | T-1 | AI-CLI-8h3u | Line discipline L1–L7 under today's renderer | none | No |
-| 2 | T-2 | AI-CLI-yxt0 | structlog record model, one Rich renderer, every element styled, structured relay, `_ai_emit` | T-1 | No (decided: (c)) |
-| 3 | T-3 | AI-CLI-mu4d | `[output]` config: schema, validation, refusal, call-time reading, README | T-2 | No (style grammar follows D-1) |
-| 4 | T-4 | AI-CLI-fx4b | Datetime element | T-3 | No |
-| 5 | T-5 | AI-CLI-rbuf | Operation element, vocabulary, migration of every call site | T-3 | No |
-| 6 | T-6 | AI-CLI-zss5 | Supervisor-owned reload progress line with escalation | T-1, T-2, T-3 | No |
-| 7 | T-7 | AI-CLI-2gq3 | Log-file and telemetry sinks from the same record | T-4, T-5 | No |
+| 1 | T-1 | Line discipline | Line discipline L1–L7 under today's renderer | none | No |
+| 2 | T-2 | Rich formatting | structlog record model, one Rich renderer, every element styled, structured relay, `_ai_emit` | T-1 | No (decided: (c)) |
+| 3 | T-3 | Output config | `[output]` config: schema, validation, refusal, call-time reading, README | T-2 | No (style grammar follows D-1) |
+| 4 | T-4 | Datetime | Datetime element | T-3 | No |
+| 5 | T-5 | Operation element | Operation element, vocabulary, migration of every call site | T-3 | No |
+| 6 | T-6 | Reload progress | Supervisor-owned reload progress line with escalation | T-1, T-2, T-3 | No |
+| 7 | T-7 | Log file and telemetry | Log-file and telemetry sinks from the same record | T-4, T-5 | No |
 
 T-1 ships first and independently because it is a user-visible bug with no library dependency.
 T-4/T-5 and T-6 can run in parallel worktrees once T-3 lands, but they all edit `output.py`, so they
-merge in table order. AI-CLI-z86u (the reload regression itself) is independent of all of these. T-6
+merge in table order. The reload regression itself is independent of all of these. T-6
 makes it visible and does not fix it.
 
 ### Testing approach shared by every task
@@ -1237,7 +1236,7 @@ makes it visible and does not fix it.
   - Tests added: `tests/test_line_discipline.py` (pty, entry point), additions to
     `tests/test_output_enforcement.py`
 - **Tasks and acceptance criteria:**
-  - **T-1 (AI-CLI-8h3u): every record on its own line, and a clean prompt** (implemented; live
+  - **T-1: every record on its own line, and a clean prompt** (implemented; live
     reattach check pending)
     - [x] When a transport attempt is holding the terminal with output post-processing off and the
       stderr tee relays a line, the system shall put that line at column 0 of its own screen row.
@@ -1275,7 +1274,7 @@ makes it visible and does not fix it.
       flush every sink. An exec call outside the flushing helper shall fail the enforcement test.
       Proved by `test_given_the_package_source_when_scanned_then_every_exec_goes_through_the_flushing_helper`
       plus a mutation control.
-    - [x] Parity: AI-CLI-fmzk AC-3 ordering and every existing `tests/test_tagged_launch_output.py`
+    - [x] Parity: the direnv-notice ordering task's AC-3 ordering and every existing `tests/test_tagged_launch_output.py`
       case pass unchanged in meaning.
 - **Exit gate:** all T-1 ACs green, the full `pytest` and `ruff` gate green, CI green including
   `test-windows`, and a live `ai c -R` reattach on a real host whose dropped link leaves every line on
@@ -1294,7 +1293,7 @@ makes it visible and does not fix it.
   - Tests added: `tests/test_output_rendering.py`, `tests/test_output_config.py`, additions to
     `tests/test_output_enforcement.py` and `tests/test_tagged_launch_output.py`
 - **Tasks and acceptance criteria:**
-  - **T-2 (AI-CLI-yxt0): every line through the one renderer, every element styled** (implemented;
+  - **T-2: every line through the one renderer, every element styled** (implemented;
     live reattach check pending)
     - [x] When `ai c -R` reattaches on a terminal, every `[transport]` and `[dolt_server]` line shall
       carry the configured style on each enabled element: tag, operation, level where shown, and
@@ -1338,7 +1337,7 @@ makes it visible and does not fix it.
     - [x] If a long description exceeds the terminal width, then it shall be written as one record
       with no inserted line break (soft wrap). Proved by
       `test_given_a_narrow_pty_when_a_long_record_is_emitted_then_one_line_is_written`.
-  - **T-3 (AI-CLI-mu4d): one config file for every element** (implemented; all tests in
+  - **T-3: one config file for every element** (implemented; all tests in
     `tests/test_output_config.py`)
     - [x] When `[output]` sets enable, order, separator, prefix, suffix and style for each element,
       `ai c 7 --dry-run` shall render exactly that. Proved by the table-driven
@@ -1393,7 +1392,7 @@ makes it visible and does not fix it.
   - Tests added: `tests/test_output_datetime.py`, `tests/test_output_operation.py`, enforcement
     additions
 - **Tasks and acceptance criteria:**
-  - **T-4 (AI-CLI-fx4b): a configurable datetime on every line** (implemented; all tests in
+  - **T-4: a configurable datetime on every line** (implemented; all tests in
     `tests/test_output_datetime.py`)
     - [x] When a record renders with the default config, its first element shall be the record's time
       as `YYYY-MM-DD HH:MM:SS <TZ>`, 24-hour, in `America/New_York`. At a frozen `2026-07-01T18:30:00Z`
@@ -1419,7 +1418,7 @@ makes it visible and does not fix it.
       again. Proved by
       `test_given_no_ai_entry_point_when_the_session_script_emits_then_the_plain_line_leads_with_eastern_time`
       and `test_given_a_datetime_led_record_on_supervisor_stderr_when_relayed_then_it_is_not_tagged_again`.
-  - **T-5 (AI-CLI-rbuf): a mandatory, configurable operation on every line** (implemented; tests in
+  - **T-5: a mandatory, configurable operation on every line** (implemented; tests in
     `tests/test_output_operation.py` and `tests/test_output_enforcement.py`)
     - [x] When any producer in the package emits, it shall pass an operation from the shipped
       vocabulary. A call without one, or with a literal outside the vocabulary, shall fail the
@@ -1436,7 +1435,7 @@ makes it visible and does not fix it.
       connection attempt, not a reconnect notice. Decision: of (a) `connect:` for the relayed ssh
       stderr and (b) `reconnect:` on every tee line, the driver chose (a) (Claude Opus 5.5,
       2026-10-14): those lines are the connection attempt's own output.
-      <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-profile=driver; decision-id=AI-CLI-rbuf/tee-stderr-operation -->
+      <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-profile=driver; decision-id=tee-stderr-operation -->
     - [x] Where `operation.required = true` (the default), an op-less record from a named adapter (a
       stdlib logging record) shall render with the configured `default`. Where it is `false`, the
       record shall render without the operation element. Proved by
@@ -1483,7 +1482,7 @@ makes it visible and does not fix it.
     `src/ai_cli/output.py`
   - Tests added: `tests/test_reload_progress.py` (generated script on a pty)
 - **Tasks and acceptance criteria:**
-  - **T-6 (AI-CLI-zss5): one reload line that gets louder when it stalls** (implemented; all tests in
+  - **T-6: one reload line that gets louder when it stalls** (implemented; all tests in
     `tests/test_reload_progress.py`; live reload check pending)
     - [x] When the child exits 78 repeatedly on a terminal, the screen shall show one reload row that
       updates in place with the reason, the attempt count and the elapsed time since the first
@@ -1525,10 +1524,10 @@ makes it visible and does not fix it.
 - **Deliverables:**
   - Files modified: `src/ai_cli/output.py`, `src/ai_cli/launch_logging.py`, `src/ai_cli/telemetry.py`,
     `README.md`
-  - Tests added: `tests/test_output_sinks.py`; for the session script's lines (AI-CLI-cuwe),
+  - Tests added: `tests/test_output_sinks.py`; for the session script's lines,
     `tests/test_session_script_sinks.py`
 - **Tasks and acceptance criteria:**
-  - **T-7 (AI-CLI-2gq3): terminal, file and telemetry agree** (implemented; all tests in
+  - **T-7: terminal, file and telemetry agree** (implemented; all tests in
     `tests/test_output_sinks.py`; live launch check pending)
     - [x] When `ai c` launches and emits a record, the terminal line, the per-launch log file line and
       the telemetry event shall carry the same datetime, tag, operation, level and description.
@@ -1628,7 +1627,7 @@ makes it visible and does not fix it.
 
 | # | Decision | Options Considered | Recommended (AI) | Chosen | Diverged? | Rationale | Status |
 |---|----------|-------------------|------------------|--------|-----------|-----------|--------|
-| D-1 | Output rendering library | (a) Rich for static styled output, its live displays banned; (b) keep Click and build the renderer ourselves; (c) structlog plus Rich or Click | (a) | (c) structlog + Rich, live displays wanted | Yes | Config-driven styles and colour depth are what (b) would hand-roll; the live-renderer objection is met by an enforcement ban; +35–49 ms measured; maintainer: dependencies are not a cost, structlog's processors and JSON output are worth having, live displays wanted (AI-CLI-g013) | ✅ Approved |
+| D-1 | Output rendering library | (a) Rich for static styled output, its live displays banned; (b) keep Click and build the renderer ourselves; (c) structlog plus Rich or Click | (a) | (c) structlog + Rich, live displays wanted | Yes | Config-driven styles and colour depth are what (b) would hand-roll; the live-renderer objection is met by an enforcement ban; +35–49 ms measured; maintainer: dependencies are not a cost, structlog's processors and JSON output are worth having, live displays wanted | ✅ Approved |
 | D-2 | Where the output configuration lives | (a) `[output]` in `config.toml`; (b) a separate `output.toml` | (a) | (a) | No | One file users already edit; house pattern; a dedicated loader removes (b)'s isolation advantage | `✅ Resolved by architect (Claude)` |
 | D-3 | Datetime presentation | (a) bare, first, own colour; (b) parentheses; (c) brackets | (a) | (a) | No | Python logging and structlog put a bare timestamp first; parentheses and brackets already mean something in this grammar | `✅ Resolved by architect (Claude)` |
 | D-4 | Reload progress display shape | (a) supervisor-owned in-place line, no live renderer; (b) a bounded live region torn down on every exit; (c) one persistent counted line per reload | (a) | (a) | No | What was asked, with no renderer to tear down; (b) has no process to live in; (c) is the non-TTY degrade | `✅ Resolved by architect (Claude)` |
@@ -1677,7 +1676,7 @@ hand-off, still stands under every option.
 
 **Pros:**
 - No new dependency and no import cost. Click is already imported.
-- The shipped behaviour is the starting point (PR #216, AI-CLI-9brz), so the diff is smaller.
+- The shipped behaviour is the starting point (PR #216, the tagged-output change), so the diff is smaller.
 - There is no live-display API in the dependency graph to ban.
 
 **Cons:**
@@ -1708,9 +1707,9 @@ hand-off, still stands under every option.
 
 > **Decision:** ✅ Approved by the maintainer (2026-10-13): (c), structlog for the record model
 > with Rich rendering it. The live-display ban in (a) is dropped: live displays are wanted, and how
-> to run them safely in tmux-wrapped sessions is the subject of AI-CLI-g013's research doc.
+> to run them safely in tmux-wrapped sessions is the subject of the Rich live-display research doc.
 <!-- decision-record: chosen-option=(c); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
-<!-- decision-lineage: decision-id=AI-CLI-1o9b/D-1; decision-topic=launcher-output-rendering-library; governs=doc:docs/designs/launcher-output-standard.md; normalized-proposition=the ai CLI builds every log record with structlog and renders it with Rich, live displays allowed; applicability=repo:ai-cli-utils; outcome-id=; relation=partial-overlap; related-decision-id=launch-output-contract-plan/D-3; supersedes=; approval-log-decision-id=AI-CLI-1o9b/D-1; approval-actor=maintainer; approval-date=2026-10-13; approval-commit= -->
+<!-- decision-lineage: decision-id=D-1; decision-topic=launcher-output-rendering-library; governs=doc:docs/designs/launcher-output-standard.md; normalized-proposition=the ai CLI builds every log record with structlog and renders it with Rich, live displays allowed; applicability=repo:ai-cli-utils; outcome-id=; relation=partial-overlap; related-decision-id=launch-output-contract-plan/D-3; supersedes=; approval-log-decision-id=D-1; approval-actor=maintainer; approval-date=2026-10-13; approval-commit= -->
 
 The recommendation was (a). The maintainer chose (c) and diverged on two points. First, dependencies
 are not a cost here, so structlog's processor chain, context binding and JSON output are worth
@@ -1720,7 +1719,7 @@ default needs one custom `TimeStamper`-style processor and the line grammar need
 processor, both small. Tag and op enforcement stays static at the call signature (`Tag`, the op
 argument), and a processor only checks it, so the shipped guarantee is not weakened. structlog's
 global configuration is set once in `output.py`, the only entry point. T-2 is re-scoped to this
-choice. T-6 (zss5) and the live-display rules wait for the AI-CLI-g013 findings.
+choice. T-6 (zss5) and the live-display rules wait for the Rich live-display research findings.
 
 Recommend (a). The requirements that arrived on 2026-10-12 move the centre of gravity from "print a
 few phase lines" (where the research doc correctly preferred Click) to "every element's colour, order
@@ -1779,7 +1778,7 @@ How each Con of (a) is mitigated:
 
 > **Decision:** ✅ Resolved by architect (Claude Opus 5.5) — (a) An `[output]` table in the existing `config.toml`
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-1o9b/D-2; decision-topic=output-config-location; governs=doc:docs/designs/launcher-output-standard.md; normalized-proposition=output settings live in an [output] table of config.toml layered over shipped package defaults; applicability=repo:ai-cli-utils; outcome-id=; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=AI-CLI-1o9b/D-2; approval-actor=architect (Claude Opus 5.5); approval-date=2026-10-13; approval-commit= -->
+<!-- decision-lineage: decision-id=D-2; decision-topic=output-config-location; governs=doc:docs/designs/launcher-output-standard.md; normalized-proposition=output settings live in an [output] table of config.toml layered over shipped package defaults; applicability=repo:ai-cli-utils; outcome-id=; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=D-2; approval-actor=architect (Claude Opus 5.5); approval-date=2026-10-13; approval-commit= -->
 
 (a), by criterion 4 (consistency with the existing platform pattern) on a two-way door: moving the
 table to its own file later is a loader path change. Mitigations: a syntax error in `config.toml`
@@ -1830,7 +1829,7 @@ reasoning recorded here.
 
 > **Decision:** ✅ Resolved by architect (Claude Opus 5.5) — (a) Bare, as the first element, in its own colour
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-1o9b/D-3; decision-topic=log-line-datetime-presentation; governs=doc:docs/designs/launcher-output-standard.md; normalized-proposition=the datetime element is rendered bare as the first element in its own colour; applicability=repo:ai-cli-utils; outcome-id=; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=AI-CLI-1o9b/D-3; approval-actor=architect (Claude Opus 5.5); approval-date=2026-10-13; approval-commit= -->
+<!-- decision-lineage: decision-id=D-3; decision-topic=log-line-datetime-presentation; governs=doc:docs/designs/launcher-output-standard.md; normalized-proposition=the datetime element is rendered bare as the first element in its own colour; applicability=repo:ai-cli-utils; outcome-id=; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=D-3; approval-actor=architect (Claude Opus 5.5); approval-date=2026-10-13; approval-commit= -->
 
 (a), by criterion 4 (convention) on a two-way door that config keeps open: `prefix`, `suffix`, `style`
 and position are all configurable, so a user who wants `(...)` sets it. Mitigation for the Con: the
@@ -1872,7 +1871,7 @@ reloads must live in the persistent supervisor shell.
   live renderer would need a new long-lived Python process across the very hand-off it must not
   disturb.
 - A spinner is what zss5 calls "worse than a repeated line because it looks healthy".
-- Its teardown is the AI-CLI-w679 failure class: a skipped teardown leaves the terminal broken.
+- Its teardown is the dropped-link terminal failure class: a skipped teardown leaves the terminal broken.
 
 ##### (c) One persistent, counted line per reload
 
@@ -1886,7 +1885,7 @@ reloads must live in the persistent supervisor shell.
 
 > **Decision:** ✅ Resolved by architect (Claude Opus 5.5) — (a) A supervisor-owned in-place line, no live renderer
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-1o9b/D-4; decision-topic=reload-progress-display-shape; governs=doc:docs/designs/launcher-output-standard.md; normalized-proposition=the session supervisor renders one in-place reload line with attempt count and escalation and no live renderer; applicability=repo:ai-cli-utils; outcome-id=; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=AI-CLI-1o9b/D-4; approval-actor=architect (Claude Opus 5.5); approval-date=2026-10-13; approval-commit= -->
+<!-- decision-lineage: decision-id=D-4; decision-topic=reload-progress-display-shape; governs=doc:docs/designs/launcher-output-standard.md; normalized-proposition=the session supervisor renders one in-place reload line with attempt count and escalation and no live renderer; applicability=repo:ai-cli-utils; outcome-id=; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=D-4; approval-actor=architect (Claude Opus 5.5); approval-date=2026-10-13; approval-commit= -->
 
 (a). (b) is not a real alternative here: it has no process to live in, and it breaks zss5's own
 constraint. Between (a) and (c), criterion 5 decides: the in-place row is the feature asked for, and
@@ -1936,7 +1935,7 @@ offending key". That says what is reported, not what the command does next.
 
 > **Decision:** ✅ Resolved by architect (Claude Opus 5.5) — (a) Refuse the whole `[output]` table, render shipped defaults, print path and key, continue
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-1o9b/D-5; decision-topic=invalid-output-config-behaviour; governs=doc:docs/designs/launcher-output-standard.md; normalized-proposition=an invalid [output] table is ignored whole, defaults render, each error names the file and key, and the command continues; applicability=repo:ai-cli-utils; outcome-id=; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=AI-CLI-1o9b/D-5; approval-actor=architect (Claude Opus 5.5); approval-date=2026-10-13; approval-commit= -->
+<!-- decision-lineage: decision-id=D-5; decision-topic=invalid-output-config-behaviour; governs=doc:docs/designs/launcher-output-standard.md; normalized-proposition=an invalid [output] table is ignored whole, defaults render, each error names the file and key, and the command continues; applicability=repo:ai-cli-utils; outcome-id=; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=D-5; approval-actor=architect (Claude Opus 5.5); approval-date=2026-10-13; approval-commit= -->
 
 (a), by criterion 2: a launcher is foundation the user depends on to do anything else, so its failure
 mode must be the safe one, as telemetry's "never the reason a launch fails" already is. Mitigation for
@@ -1982,7 +1981,7 @@ never delay the `exec` hand-off.
 
 > **Decision:** ✅ Resolved by architect (Claude Opus 5.5) — (a) Level-gated records, batched to the local store at flush points
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-1o9b/D-6; decision-topic=telemetry-log-record-path; governs=doc:docs/designs/launcher-output-standard.md; normalized-proposition=log records at or above min_level are batched to the local telemetry store at flush points with no network publish on the launch path; applicability=repo:ai-cli-utils; outcome-id=; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=AI-CLI-1o9b/D-6; approval-actor=architect (Claude Opus 5.5); approval-date=2026-10-13; approval-commit= -->
+<!-- decision-lineage: decision-id=D-6; decision-topic=telemetry-log-record-path; governs=doc:docs/designs/launcher-output-standard.md; normalized-proposition=log records at or above min_level are batched to the local telemetry store at flush points with no network publish on the launch path; applicability=repo:ai-cli-utils; outcome-id=; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=D-6; approval-actor=architect (Claude Opus 5.5); approval-date=2026-10-13; approval-commit= -->
 
 (a), by criterion 2 (the exec hand-off is the launcher's most fragile boundary) on a two-way door:
 adding a bus publish later is additive. Mitigation for the Con: the local store is the one the
@@ -2013,9 +2012,9 @@ follow-up. Confidence: medium-high.
 >   structlog's console renderer uses Rich itself when it is installed. D-1 is recorded as (c),
 >   structlog plus Rich. Live displays were a concern for two reasons: a live region owns the
 >   terminal through a refresh thread, so it must be torn down before the launcher execs tmux or
->   Claude Code (a crash that skipped that teardown left the terminal broken, AI-CLI-w679), and the
+>   Claude Code (a crash that skipped that teardown left the terminal broken), and the
 >   session supervisor writes while it may not own the foreground process group, so it can be
->   stopped by SIGTTOU. Neither forbids live displays. AI-CLI-g013 researches how to run them
+>   stopped by SIGTTOU. Neither forbids live displays. The Rich live-display research doc researches how to run them
 >   safely, and its findings set the rules for T-2 and T-6.
 
 ---
@@ -2070,13 +2069,13 @@ follow-up. Confidence: medium-high.
 
 | Date | Decision | Actor | Notes |
 |------|----------|-------|-------|
-| 2026-10-13 | AI-CLI-1o9b/D-2 | architect (Claude Opus 5.5) | Resolved under the Authority test: contained, two-way, no requirement change |
-| 2026-10-13 | AI-CLI-1o9b/D-3 | architect (Claude Opus 5.5) | Resolved; fx4b delegated the choice and asked for the reasoning to be recorded |
-| 2026-10-13 | AI-CLI-1o9b/D-4 | architect (Claude Opus 5.5) | Resolved; option (b) is infeasible, (c) kept as the non-TTY degrade |
-| 2026-10-13 | AI-CLI-1o9b/D-5 | architect (Claude Opus 5.5) | Resolved; the safe failure mode for a launcher |
-| 2026-10-13 | AI-CLI-1o9b/D-6 | architect (Claude Opus 5.5) | Resolved; bus publish deferred behind Open Question 3 |
-| 2026-10-13 | AI-CLI-1o9b/D-1 | — | Left `[PENDING]` for the maintainer, recommendation (a) |
-| 2026-10-13 | AI-CLI-1o9b/D-1 | maintainer | Approved (c), structlog + Rich; live displays wanted, safe use researched in AI-CLI-g013 (Feedback Round 1) |
+| 2026-10-13 | D-2 | architect (Claude Opus 5.5) | Resolved under the Authority test: contained, two-way, no requirement change |
+| 2026-10-13 | D-3 | architect (Claude Opus 5.5) | Resolved; fx4b delegated the choice and asked for the reasoning to be recorded |
+| 2026-10-13 | D-4 | architect (Claude Opus 5.5) | Resolved; option (b) is infeasible, (c) kept as the non-TTY degrade |
+| 2026-10-13 | D-5 | architect (Claude Opus 5.5) | Resolved; the safe failure mode for a launcher |
+| 2026-10-13 | D-6 | architect (Claude Opus 5.5) | Resolved; bus publish deferred behind Open Question 3 |
+| 2026-10-13 | D-1 | — | Left `[PENDING]` for the maintainer, recommendation (a) |
+| 2026-10-13 | D-1 | maintainer | Approved (c), structlog + Rich; live displays wanted, safe use researched in the Rich live-display research doc (Feedback Round 1) |
 
 <!-- /doc:region name="overview" -->
 

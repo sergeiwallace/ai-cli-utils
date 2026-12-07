@@ -69,7 +69,7 @@ def test_given_local_launch_when_worktree_and_handoff_run_then_they_are_reported
         patch("ai_cli.main._direnv_setup.ensure_direnv"),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
         patch("ai_cli.trust.ensure_workspace_trusted"),
-        patch("ai_cli.session.build_session_name", return_value=("c-myproject-1", "myproject-1")),
+        patch("ai_cli.main._resolve_session_identity", return_value=("c-myproject-1", "myproject-1")),
         patch("ai_cli.session.detect_repo_root", return_value=None),
         patch("ai_cli.session.create_worktree", return_value=(worktree, False)),
         patch("ai_cli.main.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
@@ -186,7 +186,7 @@ def test_given_a_colour_opt_out_when_the_stream_is_a_tty_then_no_escape_sequence
     LaunchReporter(stream=stream).phase("install").outcome("current")
 
     assert "\x1b" not in stream.getvalue()
-    # A terminal record ends in CR LF on POSIX (AI-CLI-8h3u); a Windows console keeps LF.
+    # A terminal record ends in CR LF on POSIX; a Windows console keeps LF.
     assert stream.getvalue() == "[launch] install: current" + ("\n" if os.name == "nt" else "\r\n")
 
 
@@ -468,7 +468,7 @@ def test_given_no_reporter_when_launching_then_the_active_reporter_is_used(tmp_p
         patch("ai_cli.main._direnv_setup.ensure_direnv", return_value=MagicMock(installed=True, detail="")),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
         patch("ai_cli.trust.ensure_workspace_trusted"),
-        patch("ai_cli.session.build_session_name", return_value=("c-myproject-1", "myproject-1")),
+        patch("ai_cli.main._resolve_session_identity", return_value=("c-myproject-1", "myproject-1")),
         patch("ai_cli.session.detect_repo_root", return_value=None),
         patch("ai_cli.session.create_worktree", return_value=(worktree, True)),
         patch("ai_cli.main.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),

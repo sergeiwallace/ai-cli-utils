@@ -40,6 +40,12 @@ import portalocker
 import psutil
 
 from . import config, health_pacing, session_health, session_run_state, tmux_binary
+from ._claude_registration import (
+    CLAUDE_DIGEST_SCHEME,
+    RegistrationIdentities,
+    claude_registration_digest,
+    parse_identities,
+)
 from .atomic_file import replace_file
 from .background_attach import daemon_client_environment
 from .process_probe import ProcessIdentity, StartTimeMatch, normalize_proc_start, probe_for
@@ -359,6 +365,7 @@ def _ledger_resume(path: Path, source, status: os.stat_result, since: float | No
 def _ledger_save(
     path: Path,
     status: os.stat_result,
+    size: int,
     last_line: bytes,
     tasks: sqlite3.Connection,
     tail: deque[tuple[dict, int]],
@@ -372,7 +379,7 @@ def _ledger_save(
         "path": str(path),
         "dev": status.st_dev,
         "ino": status.st_ino,
-        "size": status.st_size,
+        "size": size,
         "mtime_ns": status.st_mtime_ns,
         "last_line_length": len(last_line) + 1,
         "last_line_sha256": hashlib.sha256(last_line + b"\n").hexdigest(),
@@ -507,13 +514,21 @@ def transcript_tail(
                                     tail_size -= tail.popleft()[1]
                     after = os.fstat(source.fileno())
                     if (
+                        incremental
+                        and last_line is not None
+                        and seen
+                        and (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino)
+                        and after.st_size >= before.st_size
+                    ):
+                        _ledger_save(
+                            path, before, before.st_size - len(pending), last_line, tasks, tail, retention_days, since
+                        )
+                    if (
                         pending
                         or not seen
                         or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)
                     ):
                         raise ValueError("incomplete or changing transcript")
-                    if incremental and last_line is not None:
-                        _ledger_save(path, before, last_line, tasks, tail, retention_days, since)
                 if tasks.execute("SELECT 1 FROM tasks WHERE launched = 1 AND completed = 0 LIMIT 1").fetchone():
                     raise _UnfinishedBackgroundLaunch("background-work", "unfinished background launch")
         return _TranscriptTail(row for row, _ in tail)
@@ -814,6 +829,29 @@ def _mcp_matches(argv: list[str], command: str, args: list[str], cwd: Path) -> b
     )
 
 
+def _validate_mcp_registration(entry: dict, paths: set[Path], identities: RegistrationIdentities | None) -> None:
+    if identities is None or entry["name"] != identities.server_name:
+        if "claude_registration" in entry:
+            raise ValueError("unexpected registration stamp")
+        return
+    registration = entry.get("claude_registration")
+    if (
+        not isinstance(registration, dict)
+        or registration.keys() != {"receipt", "scheme", "sha256"}
+        or registration["scheme"] != CLAUDE_DIGEST_SCHEME
+        or not isinstance(registration["receipt"], str)
+        or not isinstance(registration["sha256"], str)
+        or not re.fullmatch(r"[0-9a-f]{64}", registration["sha256"])
+    ):
+        raise ValueError("invalid registration stamp")
+    receipt = Path(registration["receipt"])
+    if receipt not in paths:
+        raise ValueError("receipt stamp missing")
+    directory = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    if claude_registration_digest(directory, receipt, identities) != registration["sha256"]:
+        raise ValueError("stale registration stamp")
+
+
 def _mcp_allowlist() -> list[dict]:
     """Consume installer-verified shapes; never derive trust from live children."""
     path = config.get_xdg_config_home() / "restart-session.d" / "mcp-servers.toml"
@@ -824,10 +862,15 @@ def _mcp_allowlist() -> list[dict]:
         return []
     except (OSError, ValueError) as exc:
         raise Refusal("background-work", "MCP allowlist unreadable; regenerate the allowlist") from exc
+    if type(data.get("version")) is int and data["version"] == 1:
+        raise Refusal(
+            "background-work", "MCP allowlist version 1; regenerate it with the harness restart-mcp apply step"
+        )
     name = "mcp-servers.toml"
     try:
-        if type(data.get("version")) is not int or data["version"] != 1 or not isinstance(data.get("servers"), list):
+        if type(data.get("version")) is not int or data["version"] != 2 or not isinstance(data.get("servers"), list):
             raise ValueError("invalid schema")
+        identities = parse_identities(data["registration_identities"]) if "registration_identities" in data else None
         names = set()
         for entry in data["servers"]:
             if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not entry["name"]:
@@ -879,6 +922,7 @@ def _mcp_allowlist() -> list[dict]:
                     raise ValueError("stale identity stamp")
             if Path(executable) not in paths:
                 raise ValueError("executable stamp missing")
+            _validate_mcp_registration(entry, paths, identities)
         return data["servers"]
     except (OSError, ValueError, TypeError) as exc:
         raise Refusal(
@@ -1157,7 +1201,7 @@ _PREVIOUS_INTERRUPT_EXIT = (
 
 
 #: The terminal restore as programs rendered it before it emptied the kitty keyboard
-#: stack on both screens (AI-CLI-ftxh6): one pop, on the current screen only.
+#: stack on both screens: one pop, on the current screen only.
 _PREVIOUS_TERMINAL_RESET = (
     "'\\033[?1000l\\033[?1002l\\033[?1003l\\033[?1005l\\033[?1006l\\033[?1015l\\033[?1004l"
     "\\033[?2004l\\033[?1049l\\033[?7h\\033[?25h\\033[>4;0m\\033[<u\\033[0m'"

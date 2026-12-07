@@ -23,13 +23,17 @@ from unittest.mock import patch
 
 import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
+from launch_naming import NAMED, human_names, titled  # noqa: F401
 
 from ai_cli import direnv_exec
 from ai_cli.git_repair import pull_rebase_autostash
 from ai_cli.main import _do_session_launch, _exec_with_direnv
 from ai_cli.session import _resolve_is_remote
 
-pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry", "human_names")
+
+TITLE = titled("app-tst")
+
 
 # --- _resolve_is_remote --------------------------------------------------------
 
@@ -186,7 +190,7 @@ def _make_repo(path: Path) -> Path:
     """A real repo cloned from a bare remote, so ``origin/main`` exists.
 
     ``create_worktree`` hard-fails when it cannot set a worktree branch's upstream to
-    ``origin/main`` (AI-CLI-128), so a plain ``git init`` fixture is not a repo the
+    ``origin/main``, so a plain ``git init`` fixture is not a repo the
     launcher will accept.
     """
     remote = path.parent / f"{path.name}-origin.git"
@@ -218,7 +222,7 @@ def test_given_named_ai_host_when_launched_in_repo_then_worktree_stays_in_that_r
     """The end-to-end regression: launching in repo A must not touch repo B.
 
     Reproduces the reported failure -- ``ai c`` inside the knowledge-graph repo
-    created ``app-tst-1`` under the *main* project's ``.worktrees/`` instead.
+    created ``app-tst-ada`` under the *main* project's ``.worktrees/`` instead.
     """
     projects = tmp_path / "projects"
     target = _make_repo(projects / "myproject")
@@ -240,7 +244,8 @@ def test_given_named_ai_host_when_launched_in_repo_then_worktree_stays_in_that_r
         with pytest.raises(SystemExit):
             _do_session_launch(
                 engine="c",
-                name="1",
+                name="",
+                naming=NAMED,
                 resume=False,
                 once=False,
                 bare=True,
@@ -259,7 +264,7 @@ def test_given_named_ai_host_when_launched_in_repo_then_worktree_stays_in_that_r
                 },
             )
 
-    assert (target / ".worktrees" / "app-tst-1").is_dir(), "worktree must be created in the launching repo"
+    assert (target / ".worktrees" / TITLE).is_dir(), "worktree must be created in the launching repo"
     assert not (other / ".worktrees").exists(), "worktree must NOT be created in the main project"
 
 
@@ -302,7 +307,8 @@ def test_given_unreachable_remote_when_pull_fails_then_session_still_starts_with
         with pytest.raises(SystemExit) as exc_info:
             _do_session_launch(
                 engine="c",
-                name="1",
+                name="",
+                naming=NAMED,
                 resume=False,
                 once=False,
                 bare=True,
@@ -319,7 +325,7 @@ def test_given_unreachable_remote_when_pull_fails_then_session_still_starts_with
 
     # The launch must proceed to the engine exec, not abort on the failed sync.
     assert exc_info.value.code == 0
-    assert (repo / ".worktrees" / "app-tst-1").is_dir()
+    assert (repo / ".worktrees" / TITLE).is_dir()
 
     err = capsys.readouterr().err
     assert "git pull --rebase failed" in err
@@ -355,7 +361,7 @@ def test_given_git_stderr_with_preceding_cause_lines_when_formatted_then_preserv
 def test_given_failing_reference_transaction_hook_when_pull_fails_at_launch_then_launch_log_names_cause(
     tmp_path, monkeypatch, capsys
 ):
-    """Real-git regression for AI-CLI-qgttc: hook stderr before git's fatal line reaches warning and launch log."""
+    """Real-git regression: hook stderr before git's fatal line reaches warning and launch log."""
     remote = tmp_path / "remote.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
     seed = tmp_path / "seed"
@@ -375,9 +381,9 @@ def test_given_failing_reference_transaction_hook_when_pull_fails_at_launch_then
     subprocess.run(["git", "config", "user.email", "t@t"], cwd=repo, check=True)
     subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True)
 
-    worktree = repo / ".worktrees" / "app-tst-1"
+    worktree = repo / ".worktrees" / TITLE
     subprocess.run(
-        ["git", "worktree", "add", "-q", "--track", "-b", "wt-app-tst-1", str(worktree), "origin/main"],
+        ["git", "worktree", "add", "-q", "--track", "-b", f"wt-{TITLE}", str(worktree), "origin/main"],
         cwd=repo,
         check=True,
     )
@@ -407,7 +413,7 @@ def test_given_failing_reference_transaction_hook_when_pull_fails_at_launch_then
         with (
             patch("ai_cli.main.os.execvp", side_effect=SystemExit(0)) as mock_exec,
             patch("ai_cli.main._pty_handoff", return_value=mock_exec),
-            patch("ai_cli.session.build_session_name", return_value=("c-app-1", "app-1")),
+            patch("ai_cli.main._resolve_session_identity", return_value=("c-app-1", "app-1")),
             patch("ai_cli.session.detect_repo_root", return_value=None),
             patch("ai_cli.session.create_worktree", return_value=(worktree, False)),
             patch("ai_cli.config.get_current_project_name", return_value="myproject"),
@@ -417,7 +423,8 @@ def test_given_failing_reference_transaction_hook_when_pull_fails_at_launch_then
             with pytest.raises(SystemExit) as exc_info:
                 _do_session_launch(
                     engine="c",
-                    name="1",
+                    name="",
+                    naming=NAMED,
                     resume=False,
                     once=False,
                     bare=True,
@@ -447,7 +454,7 @@ def test_given_failing_reference_transaction_hook_when_pull_fails_at_launch_then
 
 
 def test_given_local_launch_on_named_host_when_named_then_session_has_no_remote_segment(tmp_path, monkeypatch):
-    """A local session on a named host must be ``app-tst-1``, not ``c-r-app-tst-1``.
+    """A local session on a named host must be ``app-tst-ada``, not ``c-r-app-tst-ada``.
 
     The ``-r`` segment marks a session reached over SSH; applying it to a local
     launch mislabels it in the session map and in ``ai ls``.
@@ -468,6 +475,7 @@ def test_given_local_launch_on_named_host_when_named_then_session_has_no_remote_
             _do_session_launch(
                 engine="c",
                 name="",
+                naming=NAMED,
                 resume=False,
                 once=False,
                 bare=True,
@@ -482,15 +490,18 @@ def test_given_local_launch_on_named_host_when_named_then_session_has_no_remote_
                 config={"worktree": {"enabled": True}, "session": {"use_tmux": False}},
             )
 
-    assert os.environ.get("CLAUDE_CODE_TASK_LIST_ID") == "app-tst-1"
-    assert (repo / ".worktrees" / "app-tst-1").is_dir()
+    assert os.environ.get("CLAUDE_CODE_TASK_LIST_ID") == TITLE
+    assert (repo / ".worktrees" / TITLE).is_dir()
 
 
-# --- worktree isolation is announced, not silent (AI-CLI-195 AC-7) --------------
+# --- worktree isolation is announced, not silent --------------
 
 
-def _launch_in(monkeypatch, tmp_path, *, engine="c", no_worktree=False, expected_exception=SystemExit):
-    """Run one bare launch from the current directory, up to the engine exec."""
+def _launch_in(monkeypatch, tmp_path, *, engine="c", no_worktree=False, expected_exception=SystemExit, reattach=False):
+    """Run one bare launch from the current directory, up to the engine exec.
+
+    ``reattach`` launches the session the first call named by its title.
+    """
     home = tmp_path / "home"
     if engine == "g":
         token = home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
@@ -509,7 +520,8 @@ def _launch_in(monkeypatch, tmp_path, *, engine="c", no_worktree=False, expected
         with pytest.raises(expected_exception) as exc_info:
             _do_session_launch(
                 engine=engine,
-                name="1",
+                name=TITLE if reattach else "",
+                naming=None if reattach else NAMED,
                 resume=False,
                 once=False,
                 bare=True,
@@ -541,8 +553,8 @@ def test_given_a_new_worktree_when_launched_then_its_creation_is_announced(tmp_p
     err = capsys.readouterr().err
     assert "[launch] worktree: created" in err
     # The message must name WHERE, or it does not remove the surprise.
-    assert str(repo / ".worktrees" / "app-tst-1") in err
-    assert (repo / ".worktrees" / "app-tst-1").is_dir()
+    assert str(repo / ".worktrees" / TITLE) in err
+    assert (repo / ".worktrees" / TITLE).is_dir()
 
 
 def test_given_a_launch_from_a_repo_root_when_announced_then_the_opt_out_is_named(tmp_path, monkeypatch, capsys):
@@ -562,10 +574,12 @@ def test_given_an_existing_worktree_when_announced_then_no_opt_out_hint_is_repea
     _launch_in(monkeypatch, tmp_path)
     capsys.readouterr()
 
-    monkeypatch.chdir(repo / ".worktrees" / "app-tst-1")
-    _launch_in(monkeypatch, tmp_path)
+    monkeypatch.chdir(repo / ".worktrees" / TITLE)
+    _launch_in(monkeypatch, tmp_path, reattach=True)
 
-    assert "--no-worktree" not in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "worktree: reusing" in err
+    assert "--no-worktree" not in err
 
 
 def test_given_worktree_isolation_disabled_when_launched_then_nothing_is_announced(tmp_path, monkeypatch, capsys):
@@ -634,8 +648,8 @@ def test_given_an_existing_worktree_when_launched_then_its_reuse_is_announced(tm
     _launch_in(monkeypatch, tmp_path, engine=engine)
     capsys.readouterr()
 
-    monkeypatch.chdir(repo / ".worktrees" / "app-tst-1")
-    _launch_in(monkeypatch, tmp_path, engine=engine)
+    monkeypatch.chdir(repo / ".worktrees" / TITLE)
+    _launch_in(monkeypatch, tmp_path, engine=engine, reattach=True)
 
     err = capsys.readouterr().err
-    assert f"[launch] worktree: reusing {repo / '.worktrees' / 'app-tst-1'}" in err
+    assert f"[launch] worktree: reusing {repo / '.worktrees' / TITLE}" in err

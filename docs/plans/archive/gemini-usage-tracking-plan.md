@@ -15,7 +15,6 @@ Note: the Gemini CLI was deprecated; `ai g` now launches the Antigravity CLI (ag
 **Created:** 2026-04-10
 **Revised:** 2026-04-11 (round 3 / implementation)
 
-**Task:** `AI-CLI-41`
 **Related:** historical-task (myproject — track token usage per research run)
 
 <!-- FEEDBACK RULES (for AI agents):
@@ -45,7 +44,7 @@ Surface Gemini API usage and cost data automatically, with safety-first design a
 paid API spending. Core deliverables: (1) fix token count extraction so per-run data is
 actually logged; (2) a `paid_fallback_enabled` config toggle (default: `false`) that
 removes the `ai_studio_paid` tier from the fallback chain entirely until billing credit
-applicability is confirmed (AI-CLI-43); (3) a daily Deep Research OAuth run counter with
+applicability is confirmed; (3) a daily Deep Research OAuth run counter with
 real-time stderr feedback; (4) an `ai spend gemini` command pulling actual billed amounts
 from GCP BigQuery billing export for paid runs, with OAuth run counts from local logs.
 
@@ -61,7 +60,7 @@ from GCP BigQuery billing export for paid runs, with OAuth run counts from local
 ---
 
 > **Feedback Round 2:**
-> - Do not set up a Tier 1 paid API key / prepaid amount yet. Deep-research should use OAuth only for now; disable the `ai_studio_paid` fallback via a config toggle (`paid_fallback_enabled` or similar). Re-enable only after AI-CLI-43 is resolved and we're confident in the billing credit situation. Add the config toggle to the plan and implement accordingly. "Vertex-only" credit claim confirmed to have no reliable source — can drop that concern from the email.
+> - Do not set up a Tier 1 paid API key / prepaid amount yet. Deep-research should use OAuth only for now; disable the `ai_studio_paid` fallback via a config toggle (`paid_fallback_enabled` or similar). Re-enable only after the billing-credit question is resolved and we're confident in the billing credit situation. Add the config toggle to the plan and implement accordingly. "Vertex-only" credit claim confirmed to have no reliable source — can drop that concern from the email.
 
 ## Background and Context
 
@@ -155,12 +154,12 @@ export queried via `google-cloud-bigquery`. Granularity: daily per-model SKU (no
 per-request). Data is delayed 24–48h. Exact `sku.description` strings per model are
 confirmed empirically on first query.
 
-### AI-CLI-25 Status
+### Claude Usage Telemetry Status
 
-The ai-cli-utils code changes from AI-CLI-25 are complete: `quota_sync_from_remote()`
+The ai-cli-utils code changes from the Claude usage telemetry task are complete: `quota_sync_from_remote()`
 and Slack webhook sending are implemented. Remaining items are human actions (webhook URL
 creation, Doppler config) and a separate core-cli-project task — they do not block
-AI-CLI-41.
+Gemini usage tracking.
 
 ## Auth Tier Naming
 
@@ -171,7 +170,7 @@ Google's own billing terminology. Replacing throughout with Google-aligned names
 |----------|-----------|-----------|
 | `oauth` | "gemini-cli (OAuth)" / tier 1 | Gemini CLI OAuth via Google AI Ultra consumer subscription — free, daily DR cap |
 | `ai_studio_free` | "API free-tier" / tier 2 | Google AI Studio free-tier API key — free for Flash/Gemma only |
-| `ai_studio_paid` | "API paid" / tier 3 | Google AI Studio paid API key — **disabled by default** (`paid_fallback_enabled = false`) until AI-CLI-43 resolves billing credit applicability |
+| `ai_studio_paid` | "API paid" / tier 3 | Google AI Studio paid API key — **disabled by default** (`paid_fallback_enabled = false`) until the billing-credit question resolves billing credit applicability |
 
 These names are used in:
 - `TIER_NAMES` dict in `gemini.py`
@@ -288,7 +287,7 @@ Add a boolean config key to `config.toml` under `[gemini]`:
 
 ```toml
 [gemini]
-paid_fallback_enabled = false   # set true only after AI-CLI-43 confirms billing credit status
+paid_fallback_enabled = false   # set true only after billing credit status is confirmed
 ```
 
 When `false` (default): `ai_studio_paid` is removed from the fallback chain entirely for
@@ -299,7 +298,7 @@ all models. If OAuth and free-tier both fail or are unavailable, the run exits c
   OAuth: unavailable  |  AI Studio free tier: not eligible for this model
   AI Studio paid fallback is disabled (paid_fallback_enabled = false in config).
   To enable: set paid_fallback_enabled = true in ~/.config/ai-cli/config.toml
-  (Do this only after confirming billing credit status — see AI-CLI-43)
+  (Do this only after confirming billing credit status — see the billing-credit follow-up)
 ```
 
 When `true`: `ai_studio_paid` re-enters the fallback chain. For deep-research
@@ -308,7 +307,7 @@ runtime gate (conscious opt-in, even when paid is enabled in config):
 
 ```json
 [deep-research] OAuth unavailable. AI Studio paid key is enabled in config.
-  This run may incur charges — billing credit status: unconfirmed (see AI-CLI-43).
+  This run may incur charges — billing credit status: unconfirmed.
   To proceed: ai gemini "..." -m deep-research -P
   To check spend: ai spend gemini
 ```
@@ -499,7 +498,7 @@ billing export query (T-03) if token-count-based cost is unavailable.
 | BigQuery setup | Before T-03 | Enable GCP BigQuery billing export in Cloud Console; enable BigQuery API on `gen-lang-client-0651020461` |
 | Output format review | After T-03 draft | Approve `ai spend gemini` display and SKU→model mapping |
 | UAT | After Batch 2 | Confirm counter increments, paid gate config works, BigQuery spend data pulls |
-| Re-enable paid fallback | After AI-CLI-43 resolved | Set `paid_fallback_enabled = true` in config once billing credit status confirmed |
+| Re-enable paid fallback | After the billing-credit question is resolved | Set `paid_fallback_enabled = true` in config once billing credit status confirmed |
 
 ## Open Questions
 
@@ -523,8 +522,8 @@ billing export query (T-03) if token-count-based cost is unavailable.
      requirement regardless of whether it appears on the GCP invoice.
    - **Not blocking:** `paid_fallback_enabled = false` (default) means no paid runs fire
      until this is resolved. Email sent to `gdp-premium-support@google.com` 2026-04-11.
-     Follow-up via Google Cloud Support chat/phone in progress (AI-CLI-43, due 2026-04-12).
-   - **Resolution path:** once AI-CLI-43 is answered, update warning text in T-02,
+     Follow-up via Google Cloud Support chat/phone in progress (billing-credit follow-up, due 2026-04-12).
+   - **Resolution path:** once the billing-credit question is answered, update warning text in T-02,
      set `paid_fallback_enabled = true` in config, and optionally run one `--confirm-paid`
      run + check next-day BigQuery export to confirm empirically.
 
@@ -545,7 +544,7 @@ billing export query (T-03) if token-count-based cost is unavailable.
 ---
 
 > **AI Response Round 2 (open questions):**
-> - Q5: "Vertex-only" credit claim traced to a single unanswered forum post citing Reddit with no official source. Official Developer Program docs explicitly say credits apply to "AI Studio and Vertex AI or any Google Cloud product." Concern dropped from email. However, AI Studio still shows "Action Needed - No Available Credits" and requires Prepay for new projects — suggests a separate issue (credit not yet reflected, or Prepay is a separate requirement that coexists with credits). Email sent to `gdp-premium-support@google.com` 2026-04-11; AI-CLI-43 follow-up task added for 2026-04-12.
+> - Q5: "Vertex-only" credit claim traced to a single unanswered forum post citing Reddit with no official source. Official Developer Program docs explicitly say credits apply to "AI Studio and Vertex AI or any Google Cloud product." Concern dropped from email. However, AI Studio still shows "Action Needed - No Available Credits" and requires Prepay for new projects — suggests a separate issue (credit not yet reflected, or Prepay is a separate requirement that coexists with credits). Email sent to `gdp-premium-support@google.com` 2026-04-11; billing-credit follow-up task added for 2026-04-12.
 
 ---
 
@@ -556,8 +555,8 @@ billing export query (T-03) if token-count-based cost is unavailable.
 
 | Date | Decision | Notes |
 |------|----------|-------|
-| 2026-04-10 | Plan drafted | Initial sketch based on AI-CLI-41 task + R-4 billing research |
-| 2026-04-11 | Plan revised (round 1) | Full JSONL schema audit; BigQuery approach adopted; tier naming overhauled; T-01 reframed; T-04 out-of-scope; AI-CLI-25 confirmed not blocking |
+| 2026-04-10 | Plan drafted | Initial sketch based on the Gemini usage tracking task + R-4 billing research |
+| 2026-04-11 | Plan revised (round 1) | Full JSONL schema audit; BigQuery approach adopted; tier naming overhauled; T-01 reframed; T-04 out-of-scope; Claude usage telemetry confirmed not blocking |
 | 2026-04-11 | User feedback round 1 committed | Billing credit uncertainty (Q5) identified as P0 safety concern |
 | 2026-04-11 | Plan revised (round 2) | T-02 redesigned with unconditional paid-run gate (`--confirm-paid` / `-P`); billing uncertainty documented; T-03 updated to show credit status hint from BigQuery data; Q5 added as P0 open question |
 | 2026-04-11 | User feedback round 2 committed | Disable `ai_studio_paid` fallback by default via `paid_fallback_enabled` config toggle; OAuth-only for now; "Vertex-only" claim confirmed baseless; email sent to GDP premium support |

@@ -1,7 +1,7 @@
 ---
 title: "Windows Out-of-Box Support — Implementation Plan"
 category: plan
-tags: [windows, portability, cross-platform, AI-CLI-29]
+tags: [windows, portability, cross-platform]
 status: complete
 ---
 
@@ -9,11 +9,13 @@ status: complete
 
 Note: the Gemini CLI was deprecated; `ai g` now launches the Antigravity CLI (agy).
 
+> **Update 2026-12-06:** D2 is superseded. Windows toasts now use Windows-Toasts, a Windows-only dependency of the base package, and the plyer `notify-win` extra is gone. See D-1 and D-2 of [the Windows notifications and local event bus plan](windows-notifications-and-local-event-bus-plan.md).
+
 **Status:** COMPLETE (2026-04-25)
 
 **Created:** 2026-04-24
 
-**Task:** `[AI-CLI-29]` `[P0]`
+**Priority:** `[P0]`
 
 ## Table of Contents
 
@@ -57,7 +59,7 @@ features (iTerm2 integration) degrade gracefully rather than crash.
 ### Out of scope
 
 - mosh / SSH transport — POSIX-specific; documented as macOS/Linux only
-- signal-watch NATS daemon — POSIX signal infrastructure; documented as unsupported on Windows
+- signal-watch NATS daemon — POSIX signal infrastructure; documented as unsupported on Windows. Event-driven features on Windows without NATS are covered by [the Windows notifications and local event bus plan](windows-notifications-and-local-event-bus-plan.md), which adds a local SQLite event bus as the Windows default
 - Full feature parity — goal is graceful degradation for macOS-only features, not a full port
 
 > **Feedback Round 1:**
@@ -633,7 +635,7 @@ helpful error if tmux is not found, rather than crashing with a cryptic subproce
 |------|-------|-----------------|
 | Plan approval | Before any code | Approve scope and approach — **DONE** |
 | ~~Batch 1 UAT~~ | ~~After Batch 1~~ | ~~Removed — pip install confirmed working via Gemini Flash research~~ |
-| CI green on `windows-latest` | After T-06 lands | Automated gate — CI must pass on `windows-latest` before closing AI-CLI-29 |
+| CI green on `windows-latest` | After T-06 lands | Automated gate — CI must pass on `windows-latest` before closing this task |
 
 ## Approval Log
 

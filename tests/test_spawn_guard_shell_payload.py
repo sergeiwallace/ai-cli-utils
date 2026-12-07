@@ -1,6 +1,6 @@
 """The spawn guard must not be walkable past by running a protected binary in a shell.
 
-AI-CLI-013v. The guard refuses by program NAME, and a shell is a legitimate program that
+The guard refuses by program NAME, and a shell is a legitimate program that
 runs whatever string it is handed -- so ``os.execvp("zsh", ["zsh", "-c", "ssh ..."])`` named
 nothing protected and was allowed. Measured 2026-09-27: that exec replaced the pytest
 process, the run ended mid-collection with exit 0 and no summary, and a real outbound SSH

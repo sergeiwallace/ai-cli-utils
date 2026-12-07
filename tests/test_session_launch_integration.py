@@ -25,6 +25,7 @@ import libtmux
 import pytest
 from conftest import tmux_runnable
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
+from launch_naming import FIRST_NAME, NAMED, human_names, titled  # noqa: F401
 from process_ownership import watch_tmux_directory
 from process_wait import process_wait_seconds
 
@@ -48,7 +49,7 @@ _LIVE_CHILD_COMMAND = "sleep 600"
 _DEAD_PANE_WAIT_SECONDS = process_wait_seconds()
 
 pytestmark = [
-    pytest.mark.usefixtures("refuse_the_hosts_naming_registry"),
+    pytest.mark.usefixtures("refuse_the_hosts_naming_registry", "human_names"),
     pytest.mark.real_tmux,
     # This drives a REAL tmux server (libtmux.Server) against MSYS2's tmux, same
     # mechanism as test_session_launch_shell_resolution.py -- that file's skip
@@ -90,8 +91,8 @@ def _new_live_session(
 
     The session is created without `-P` and then read back by name. libtmux's own
     `new_session` parses the record `new-session -P` prints, and on the macOS runner
-    that parse twice failed in test setup with a record shorter than its format
-    (AI-CLI-5jcep). Reading the session back goes through the same list the
+    that parse twice failed in test setup with a record shorter than its format.
+    Reading the session back goes through the same list the
     assertions already use, on a server that is up by then.
     """
     directory = ("-c", start_directory) if start_directory else ()
@@ -175,13 +176,13 @@ def patched_subprocess(tmux_server, tmp_path):
                 # A version answer, because the launcher now DECIDES on it: a
                 # fake that returned empty stdout here made the launch conclude
                 # tmux could not run and degrade to bare, so every session
-                # assertion below failed on an empty session list (AI-CLI-i2ih).
+                # assertion below failed on an empty session list.
                 return type("TmuxVersion", (), {"returncode": 0, "stdout": "tmux 3.7c\n", "stderr": ""})()
 
             if sub == "has-session":
                 # Ask the real server: tmux's own target resolution IS the behavior
                 # under test (a bare name is a prefix match, `=NAME` is exact), so a
-                # name comparison here would hide exactly that (AI-CLI-gqb3).
+                # name comparison here would hide exactly that.
                 return real_subprocess_run(
                     ["tmux", "-S", str(server.socket_path), *cmd[1:]], capture_output=True, check=False
                 )
@@ -216,7 +217,15 @@ def patched_subprocess(tmux_server, tmp_path):
                     after_list_panes()
                 return result
 
-            if sub in {"display-message", "if-shell", "switch-client", "show-options", "list-clients", "set-hook"}:
+            if sub in {
+                "display-message",
+                "if-shell",
+                "switch-client",
+                "show-options",
+                "list-clients",
+                "list-sessions",
+                "set-hook",
+            }:
                 return real_subprocess_run(
                     ["tmux", "-S", str(server.socket_path), *cmd[1:]],
                     capture_output=True,
@@ -299,10 +308,13 @@ def patched_subprocess(tmux_server, tmp_path):
         yield server
 
 
-def _base_launch_kwargs(name: str = "1") -> dict:
+def _base_launch_kwargs(name: str = "") -> dict:
+    """A launch of the existing slot ``name``, or of a new session named ``FIRST_NAME``."""
+    new = not name.startswith("c-") and not name.rsplit("-", 1)[-1].isdigit()
     return {
         "engine": "c",
         "name": name,
+        "naming": NAMED if new else None,
         "resume": False,
         "once": False,
         "bare": False,
@@ -369,10 +381,10 @@ def test_given_new_session_when_launched_then_tmux_session_created(patched_subpr
         patch("ai_cli.session._resolve_is_remote", return_value=False),
     ):
         with pytest.raises(SystemExit):
-            _do_session_launch(**_base_launch_kwargs(name="1"))
+            _do_session_launch(**_base_launch_kwargs())
 
     session_names = [s.name for s in server.sessions]
-    assert "c-myproject-tst-1" in session_names, f"expected c-myproject-tst-1 in {session_names}"
+    assert "c-myproject-tst-ada" in session_names, f"expected c-myproject-tst-ada in {session_names}"
 
 
 def test_given_existing_session_when_relaunched_then_attaches_not_creates(patched_subprocess):
@@ -414,7 +426,7 @@ def test_given_existing_session_when_reattached_on_a_terminal_then_its_input_mod
     dropped under this launcher. A terminal that last ran a program which died without its own
     cleanup (a killed launcher, a hand-run ``ssh`` + ``tmux attach`` that dropped, a local agent
     that crashed) still had extended-key and mouse reporting on, and tmux never clears a kitty
-    keyboard flag, so keys reached the session as escape-sequence text (AI-CLI-ftxh6).
+    keyboard flag, so keys reached the session as escape-sequence text.
     """
     # Local: the pty module does not exist on Windows, where this module is skipped.
     import pty
@@ -463,7 +475,7 @@ def test_given_no_remote_session_when_relaunched_by_hand_on_a_terminal_then_its_
     The terminal is the one the user typed into, and it still holds whatever keyboard mode its
     last program left. tmux does not parse kitty "report all keys" sequences, so a terminal left
     in that mode turns every typed letter into an Alt+[ key and literal digits in the pane, and
-    the session cannot be typed into (AI-CLI-d6kjf). This create-then-attach path must clear the
+    the session cannot be typed into. This create-then-attach path must clear the
     modes as the reattach path does.
     """
     # Local: the pty module does not exist on Windows, where this module is skipped.
@@ -509,23 +521,24 @@ def test_given_no_remote_session_when_relaunched_by_hand_on_a_terminal_then_its_
 
 
 @pytest.mark.parametrize("sandbox", [False, True])
-def test_given_slot_10_live_when_free_slot_1_is_launched_then_slot_1_is_created_and_slot_10_untouched(
+def test_given_a_longer_name_live_when_a_prefix_of_it_is_launched_then_it_is_created_and_the_other_untouched(
     patched_subprocess, capsys, sandbox
 ):
-    """tmux resolves a bare `-t NAME` by exact name, then by unique PREFIX (AI-CLI-gqb3).
+    """tmux resolves a bare `-t NAME` by exact name, then by unique PREFIX.
 
-    So with only `c-myproject-tst-10` running, `has-session -t c-myproject-tst-1`
-    succeeds: the launch for free slot 1 decided the session already existed and
-    attached to slot 10 instead, and with --sandbox it captured slot 10's identity
-    through the same target and killed it as the session "to replace".
+    So with only `c-myproject-tst-adam` running, `has-session -t c-myproject-tst-ada`
+    succeeds: the launch for the new session ada decided it already existed and
+    attached to adam instead, and with --sandbox it captured adam's identity
+    through the same target and killed it as the session "to replace". (The bug was
+    found with index slots 1 and 10; a first name that prefixes another is the same case.)
     """
     server = patched_subprocess
-    neighbour = _new_live_session(server, "c-myproject-tst-10")
+    neighbour = _new_live_session(server, f"c-myproject-tst-{FIRST_NAME}m")
     neighbour_id = neighbour.id
     # Owned, as every session this launcher creates is, so --sandbox would accept it.
     marked = server.cmd("set-option", "-t", neighbour_id, "@ai_cli_session_generation", "test-generation")
     assert marked.returncode == 0, marked.stderr
-    kwargs = _base_launch_kwargs(name="1")
+    kwargs = _base_launch_kwargs()
     kwargs["sandbox"] = sandbox
 
     with (
@@ -544,10 +557,12 @@ def test_given_slot_10_live_when_free_slot_1_is_launched_then_slot_1_is_created_
 
     _assert_launch_reached_exec(server, capsys)
     after = {s.name: s.id for s in server.sessions}
-    assert after.get("c-myproject-tst-10") == neighbour_id, "the launch for slot 1 replaced slot 10"
-    assert "c-myproject-tst-1" in after, "slot 1 was never created"
+    assert after.get(f"c-myproject-tst-{FIRST_NAME}m") == neighbour_id, "the launch replaced the longer-named session"
+    assert f"c-{titled('myproject-tst')}" in after, "the new session was never created"
     attach_target = server._execvp_calls[-1][1][-1]
-    assert attach_target not in {"c-myproject-tst-10", neighbour_id}, f"attached to slot 10 via {attach_target!r}"
+    assert attach_target not in {f"c-myproject-tst-{FIRST_NAME}m", neighbour_id}, (
+        f"attached to the longer-named session via {attach_target!r}"
+    )
 
 
 @pytest.mark.parametrize("resume", [False, True])
@@ -557,7 +572,7 @@ def test_given_locally_launched_session_when_remote_client_relaunches_it_then_at
     """`ai c <n> -R` from another machine reaches this host as `--is-remote` with the
     full session name the allocator returned. A session this host launched itself
     (`c-hub-chief-1`) must be attached, never duplicated as `c-r-hub-chief-1`,
-    and its script must stay the local one it was launched with (AI-CLI-wyku)."""
+    and its script must stay the local one it was launched with."""
     server = patched_subprocess
     _new_live_session(server, "c-hub-chief-1")
     before_ids = {s.id for s in server.sessions}
@@ -719,7 +734,7 @@ def test_given_live_remote_worktree_when_launched_from_elsewhere_then_reuses_own
 def test_given_dead_remote_session_when_relaunched_from_elsewhere_then_reuses_its_worktree(
     patched_subprocess, tmp_path, monkeypatch, capsys, registered_by
 ):
-    """`ai c 1 -R` (with or without -p) against a session whose pane died (AI-CLI-fkvp).
+    """`ai c 1 -R` (with or without -p) against a session whose pane died.
 
     The canonical registry is keyed by path and every registration overwrites the
     entry's engine and name, so the launcher's own `(c, c-r-<ai_name>)` entry is
@@ -796,7 +811,7 @@ def test_given_dead_remote_session_when_relaunched_from_elsewhere_then_reuses_it
 def test_given_session_running_in_its_worktree_when_reattached_then_its_git_state_is_left_alone(
     patched_subprocess, tmp_path, monkeypatch, capsys, pane
 ):
-    """A reattach must not run git mutations under a running agent (AI-CLI-gnng).
+    """A reattach must not run git mutations under a running agent.
 
     The launch's worktree sync -- an index "auto-heal" that resets the index to HEAD
     once more than 50 deletions are staged, then `git pull --rebase --autostash`
@@ -874,7 +889,7 @@ def test_given_session_running_in_its_worktree_when_reattached_then_its_git_stat
 def _create_dead_session(server: "libtmux.Server", session_name: str) -> None:
     """Pre-create ``session_name`` with a pane that is already dead.
 
-    A supervisor crash (AI-CLI-t8h5) leaves the tmux session alive with a dead
+    A supervisor crash leaves the tmux session alive with a dead
     pane; tmux only keeps it around because ``remain-on-exit`` is set (as the
     real launch path does at creation). Mirrors
     ``test_stale_session_reaper.py``'s ``_create_dead_managed_session`` -- but
@@ -984,7 +999,7 @@ def test_given_existing_session_with_dead_pane_when_relaunched_then_recreates_no
     patched_subprocess,
     capsys,
 ):
-    """A session left behind by a supervisor crash (AI-CLI-t8h5 session-4 regression)
+    """A session left behind by a supervisor crash (a regression seen on a real session)
     has a dead pane but tmux keeps the session alive. A naive reattach shows
     the frozen final output forever; ``_do_session_launch`` must instead kill
     the dead session and create a genuinely fresh one."""
@@ -1285,7 +1300,7 @@ def test_given_uppercase_registered_prefix_when_new_session_launched_then_output
     """A new session uses lowercase names while retaining the registry's raw prefix."""
     server = patched_subprocess
     (tmp_path / "pyproject.toml").write_text('[tool.ai-cli]\ntask_prefix = "MYPROJECT"\n')
-    worktree = tmp_path / ".worktrees" / "myproject-tst-1"
+    worktree = tmp_path / ".worktrees" / "myproject-tst-ada"
 
     with (
         patch("ai_cli.session.cleanup_stale_sessions"),
@@ -1305,17 +1320,17 @@ def test_given_uppercase_registered_prefix_when_new_session_launched_then_output
         patch("ai_cli.main.detect_missing_tracked_symlinks", return_value=[]),
         patch("ai_cli.main.detect_phantom_deleted_files", return_value=[]),
     ):
-        kwargs = _base_launch_kwargs(name="1")
+        kwargs = _base_launch_kwargs()
         kwargs["project_prefix_override"] = ""
         kwargs["no_worktree"] = False
         kwargs["config"] = {"worktree": {"enabled": True}}
         with pytest.raises(SystemExit):
             _do_session_launch(**kwargs)
 
-    create_worktree.assert_called_once_with("myproject-tst-1", with_status=True)
-    assert emit_profile.call_args.args[:3] == ("myproject-tst-1", "c", "c-myproject-tst-1")
+    create_worktree.assert_called_once_with("myproject-tst-ada", with_status=True)
+    assert emit_profile.call_args.args[:3] == ("myproject-tst-ada", "c", "c-myproject-tst-ada")
     session_names = [s.name for s in server.sessions]
-    assert "c-myproject-tst-1" in session_names
+    assert "c-myproject-tst-ada" in session_names
 
 
 def test_given_uppercase_repo_prefix_when_bare_session_launches_then_real_artifacts_are_lowercase(
@@ -1357,7 +1372,7 @@ def test_given_uppercase_repo_prefix_when_bare_session_launches_then_real_artifa
         patch("ai_cli.session_script.get_engine_script", return_value=f"{_LIVE_CHILD_COMMAND}\n"),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
     ):
-        kwargs = _base_launch_kwargs(name="1")
+        kwargs = _base_launch_kwargs()
         kwargs.update(
             project_prefix_override="",
             no_worktree=False,
@@ -1367,12 +1382,12 @@ def test_given_uppercase_repo_prefix_when_bare_session_launches_then_real_artifa
         with pytest.raises(SystemExit):
             _do_session_launch(**kwargs)
 
-    assert (repo / ".worktrees" / "app-tst-1").is_dir()
+    assert (repo / ".worktrees" / "app-tst-ada").is_dir()
     registered = json.loads(canonical_registry.read_text(encoding="utf-8"))["worktrees"]
     assert len(registered) == 1
     assert registered[0]["engine"] == "c"
-    assert registered[0]["path"] == str((repo / ".worktrees" / "app-tst-1").resolve())
-    assert registered[0]["session_name"] == "c-app-tst-1"
+    assert registered[0]["path"] == str((repo / ".worktrees" / "app-tst-ada").resolve())
+    assert registered[0]["session_name"] == "c-app-tst-ada"
     assert registered[0]["first_registered_at"]
     assert registered[0]["last_validated_at"]
     emit_profile.assert_not_called()
@@ -1380,9 +1395,9 @@ def test_given_uppercase_repo_prefix_when_bare_session_launches_then_real_artifa
 
 def test_given_shell_metacharacter_prefix_when_remote_session_launches_then_rejected_before_any_side_effect():
     """A `--project-prefix` containing shell metacharacters must be rejected by
-    `validate_task_prefix()` (AI-CLI-fae.13 F-21) before the launch reaches remote
+    `validate_task_prefix()` (audit finding F-21) before the launch reaches remote
     preflight, the iTerm2 profile, or exec — reject-outright is the intended
-    behavior, not sanitize-and-proceed (superseded AI-CLI-209 expectation)."""
+    behavior, not sanitize-and-proceed (a superseded expectation)."""
     cfg = {"remote": {"host": "example.com", "transport": "ssh"}}
     preflight_calls = []
 
@@ -1434,7 +1449,7 @@ def test_given_existing_session_when_relaunched_then_no_iterm_session_id_propaga
     The pane is renamed by its live client tty (resolved at set-name time), so
     there is no stored GUID to reconcile on re-attach.  Propagating a GUID was
     the racy dual-tracking that caused cross-session pane-title clobbering
-    (AI-CLI-59) — this test guards that the propagation stays removed.
+    — this test guards that the propagation stays removed.
     """
 
     # Track tmux set-environment calls emitted during _do_session_launch.
@@ -1482,7 +1497,7 @@ def test_given_existing_session_when_relaunched_then_no_iterm_session_id_propaga
         patch("ai_cli.session._resolve_is_remote", return_value=False),
     ):
         with pytest.raises(SystemExit):
-            _do_session_launch(**_base_launch_kwargs(name="1"))
+            _do_session_launch(**_base_launch_kwargs())
 
     iterm_env_updates = [c for c in set_env_calls if "ITERM_SESSION_ID" in c]
     assert iterm_env_updates == [], (
@@ -1545,7 +1560,7 @@ def _reattach_launch_with_rename(spawn, tmp_path):
             patch("ai_cli.session._resolve_is_remote", return_value=False),
         ):
             with pytest.raises(SystemExit):
-                _do_session_launch(**_base_launch_kwargs(name="1"))
+                _do_session_launch(**_base_launch_kwargs())
     finally:
         launch_reporter.activate(previous)
 
@@ -1575,8 +1590,8 @@ def test_given_osascript_cannot_be_started_when_launching_then_it_hands_off_and_
     out = _reattach_launch_with_rename(spawn, tmp_path)
 
     assert _osascript_spawns(spawned), f"the rename was never attempted: {spawned!r}"
-    assert "handoff: ready, handing off to Claude Code (myproject-tst-1)" in out, out
-    assert "Warning: iTerm2 pane rename to 'c-myproject-tst-1' not started: osascript could not be run" in out, out
+    assert "handoff: ready, handing off to Claude Code (myproject-tst-ada)" in out, out
+    assert "Warning: iTerm2 pane rename to 'c-myproject-tst-ada' not started: osascript could not be run" in out, out
     assert "the tab keeps the name the terminal title sequence gave it" in out, out
 
 
@@ -1595,8 +1610,8 @@ def test_given_an_iterm2_pane_when_launching_then_the_rename_is_started_detached
     rename = _osascript_spawns(spawned)
     assert len(rename) == 1, f"expected exactly one detached osascript rename, got {rename!r}"
     assert "/dev/ttys000" in rename[0][2]
-    assert 'set name of s to "c-myproject-tst-1"' in rename[0][2]
-    assert "handoff: ready, handing off to Claude Code (myproject-tst-1)" in out, out
+    assert 'set name of s to "c-myproject-tst-ada"' in rename[0][2]
+    assert "handoff: ready, handing off to Claude Code (myproject-tst-ada)" in out, out
     # Only the rename's own warning is in scope: the launch may warn about the host
     # (no direnv on a CI runner), which says nothing about the rename.
     assert "Warning: iTerm2 pane rename" not in out, out
@@ -1632,7 +1647,7 @@ def test_given_stale_reason_in_the_callers_environment_when_launched_then_only_a
     that owns a reason (``ai iterm2 restore``, the reboot relaunch) still delivers it.
     """
     monkeypatch.setenv("AI_CLI_LAUNCH_REASON", "host_reboot")
-    kwargs = _base_launch_kwargs(name="1")
+    kwargs = _base_launch_kwargs()
     if launch_reason is not None:
         kwargs["launch_reason"] = launch_reason
     with contextlib.ExitStack() as stack:
@@ -1680,7 +1695,7 @@ def attached_caller(tmux_server):
 
 
 def _run_ai_c() -> object:
-    """Run ``ai c 1`` through its click command, past every step above the launch itself."""
+    """Run ``ai c -N ada`` through its click command, past every step above the launch itself."""
     from ai_cli import main
 
     with contextlib.ExitStack() as stack:
@@ -1700,7 +1715,7 @@ def _run_ai_c() -> object:
         stack.enter_context(patch("ai_cli.config.load_config", return_value={"worktree": {"enabled": False}}))
         # A launch with no terminal to attach reports the detached session and returns.
         try:
-            main.cmd_c.main(["1", "--project-prefix", "myproject"], standalone_mode=False)
+            main.cmd_c.main(["-N", "ada", "--project-prefix", "myproject"], standalone_mode=False)
         except SystemExit as exited:
             return exited.code
     return None
@@ -1725,7 +1740,9 @@ def test_given_a_launch_reason_in_the_environment_when_ai_c_runs_then_only_one_s
     from ai_cli import main
 
     monkeypatch.setenv("AI_CLI_LAUNCH_REASON", "host_reboot")
-    if inherited is not None:
+    if inherited is None:
+        monkeypatch.delenv(main._INHERITED_LAUNCH_REASON_VAR, raising=False)
+    else:
         monkeypatch.setenv(main._INHERITED_LAUNCH_REASON_VAR, inherited)
 
     _run_ai_c()
@@ -1758,7 +1775,7 @@ def test_given_reinstall_continuation_inside_tmux_when_it_hands_off_then_the_cli
     assert "Continuing Claude Code session" in err, err
     assert "already inside a tmux session" not in err, err
     assert patched_subprocess._execvp_calls == [], "the continuation tried to nest a tmux client"
-    (session,) = [s for s in patched_subprocess.sessions if s.name == "c-myproject-tst-1"]
+    (session,) = [s for s in patched_subprocess.sessions if s.name == "c-myproject-tst-ada"]
     assert tmux("list-clients", "-F", "#{session_id}").stdout.split() == [session.id]
     shown = tmux("show-options", "-qv", "-t", session.id, "@ai_cli_return_session").stdout.strip()
     assert shown == attached_caller["session_id"]
@@ -1802,7 +1819,7 @@ with ExitStack() as stack:
     for target, options in stubs:
         stack.enter_context(patch(target, **options))
     try:
-        main.cmd_c.main(["1", "--project-prefix", "myproject"], standalone_mode=False)
+        main.cmd_c.main(["-N", "ada", "--project-prefix", "myproject"], standalone_mode=False)
     except SystemExit as exited:
         sys.exit(exited.code)
 """
@@ -1901,7 +1918,7 @@ def test_given_ai_c_run_in_a_pane_no_client_shows_when_another_session_has_a_cli
 
     assert tmux("list-clients", "-F", "#{session_id}").stdout.split() == [caller], shown[-2000:]
     assert after.read_text() == "0", shown[-2000:]
-    assert [name for _, name in launched] == ["c-myproject-tst-1"], (listed, shown[-2000:])
+    assert [name for _, name in launched] == ["c-myproject-tst-ada"], (listed, shown[-2000:])
     (launched_id, launched_name), *_ = launched
     assert tmux("display-message", "-p", "-t", launched_id, "#{pane_dead}").stdout.strip() == "0"
     assert tmux("show-options", "-qv", "-t", launched_id, "@ai_cli_return_session").stdout.strip() == ""
@@ -1912,7 +1929,7 @@ def test_given_tmux_cuts_short_the_new_session_record_when_a_test_creates_a_sess
     tmux_server, monkeypatch
 ):
     """The macOS runner twice failed a test's setup inside libtmux's parse of the record
-    `new-session -P` prints: `zip() argument 2 is shorter than argument 1` (AI-CLI-5jcep).
+    `new-session -P` prints: `zip() argument 2 is shorter than argument 1`.
     A record cut short reproduces that parse failure on any host, so the setup helper is
     held to creating the session without depending on that record."""
     real_cmd = tmux_server.cmd

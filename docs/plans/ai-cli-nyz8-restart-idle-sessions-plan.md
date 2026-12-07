@@ -5,7 +5,6 @@ tags: [plan, session-restart, remote-control, tmux, supervisor]
 status: draft
 source: "claude-opus-5-5"
 template_version: "plan-1.0.0"
-task: AI-CLI-nyz8
 related_docs:
   - docs/research/claude-code-session-identity-and-reachability.md
 delegation_provenance:
@@ -48,7 +47,7 @@ Coverage index (non-authoritative; the raw record governs):
 
 **Created:** 2026-10-17
 
-**Task:** AI-CLI-nyz8 (epic); T-06 adds tracked feedback delivery under the launching session.
+**Task:** the restart-idle-sessions epic; T-06 adds tracked feedback delivery under the launching session.
 
 <!-- FEEDBACK RULES (for AI agents):
   1. Never edit, rewrite, or remove user-written feedback. It is permanent record.
@@ -66,7 +65,7 @@ Coverage index (non-authoritative; the raw record governs):
 - [Overview](#overview)
 - [Existing behaviour this builds on](#existing-behaviour-this-builds-on)
 - [Configuration](#configuration)
-- [Session health recycling (AI-CLI-slljz)](#session-health-recycling-ai-cli-slljz)
+- [Session health recycling](#session-health-recycling)
 - [Decisions](#decisions)
   - [D-1: Restart mechanism](#d-1)
   - [D-2: How a target is named](#d-2)
@@ -82,13 +81,13 @@ Coverage index (non-authoritative; the raw record governs):
   - [D-12: What decides a safe boundary for a health recycle](#d-12)
 - [Open Questions](#open-questions)
 - [Task Breakdown](#task-breakdown)
-  - [T-01: Research (AI-CLI-nyz8.1)](#t-01-research-ai-cli-nyz81)
-  - [T-02: The restart command (AI-CLI-nyz8.2)](#t-02-the-restart-command-ai-cli-nyz82)
-  - [T-03: The save-state pre-step (AI-CLI-nyz8.3)](#t-03-the-save-state-pre-step-ai-cli-nyz83)
-  - [T-04: Automatic triggers (AI-CLI-nyz8.4)](#t-04-automatic-triggers-ai-cli-nyz84)
-  - [T-05: Rollout (AI-CLI-nyz8.5)](#t-05-rollout-ai-cli-nyz85)
+  - [T-01: Research](#t-01-research)
+  - [T-02: The restart command](#t-02-the-restart-command)
+  - [T-03: The save-state pre-step](#t-03-the-save-state-pre-step)
+  - [T-04: Automatic triggers](#t-04-automatic-triggers)
+  - [T-05: Rollout](#t-05-rollout)
   - [T-06: Feedback delivery](#t-06-feedback-delivery)
-  - [T-07: Metric-triggered health recycling (AI-CLI-slljz)](#t-07-metric-triggered-health-recycling-ai-cli-slljz)
+  - [T-07: Metric-triggered health recycling](#t-07-metric-triggered-health-recycling)
 - [Verification](#verification)
 - [Risks](#risks)
 - [Feedback Rounds](#feedback-rounds)
@@ -196,7 +195,7 @@ even when a bridge id exists. A failed reconnection is recorded against the conv
 suppresses further automatic attempts until a passive probe passes or the operator retries by
 hand; cooldown alone never restarts a session whose last restart failed.
 
-## Session health recycling (AI-CLI-slljz)
+## Session health recycling
 
 Owner amendment (2026-12-05, relayed through the fw-lnx chief): recycle long-running sessions on
 measured health, not only on an update or a lost connection, with the same safety this plan already
@@ -418,7 +417,7 @@ prompt injection in play. The supervisor already relaunches on any exit but 77 a
 
 > **Decision:** ✅ Resolved by Opus orchestrator — (a) `SIGTERM` to the verified agent pid, `/exit` injection as the fallback
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=medium; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-nyz8/D-1; decision-topic=restart-mechanism; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=restart sends SIGTERM to the verified agent pid and falls back to injected /exit; applicability=scope:restart-session; outcome-id=kill-primary-exit-fallback; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-1; decision-topic=restart-mechanism; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=restart sends SIGTERM to the verified agent pid and falls back to injected /exit; applicability=scope:restart-session; outcome-id=kill-primary-exit-fallback; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 The ask names the kill as the better mechanism and keeps injection, so (a) keeps both. The first
 Con is mitigated by D-3: the idle gate is the background-work check, it fails closed on missing
@@ -469,7 +468,7 @@ no value "using the convention that launches the cc session", for example
 
 > **Decision:** ✅ Resolved by Opus orchestrator — (a) Three forms, each resolving to exactly one registry record
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=medium; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-nyz8/D-2; decision-topic=restart-target-forms; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=restart target is an explicit title or id, the ai c launch convention, or the current pane; applicability=scope:restart-session; outcome-id=three-target-forms; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-2; decision-topic=restart-target-forms; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=restart target is an explicit title or id, the ai c launch convention, or the current pane; applicability=scope:restart-session; outcome-id=three-target-forms; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (b) would drop a named form, so (a). The self-restart Con is mitigated by detaching: when the
 target is the caller's own session, the command starts a detached copy of itself, returns
@@ -531,7 +530,7 @@ background work.
 
 > **Decision:** ✅ Resolved by Opus orchestrator — (a) All of these, re-checked immediately before the signal; any unknown refuses
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=medium; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-nyz8/D-3; decision-topic=restart-idle-gate; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=a session is restartable only when live, idle with no turn, and showing no background work by any signal; applicability=scope:restart-session; outcome-id=strict-idle-gate; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-3; decision-topic=restart-idle-gate; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=a session is restartable only when live, idle with no turn, and showing no background work by any signal; applicability=scope:restart-session; outcome-id=strict-idle-gate; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 The ask makes idleness absolute, so the strict reading wins. The first Con is accepted, since a
 refused restart costs only a later retry and the triggers retry on their interval. The second
@@ -617,7 +616,7 @@ compaction.
 
 > **Decision:** ✅ Resolved by Opus orchestrator — (a) Pass when either holds; compute the percentage in the package
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=medium; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-nyz8/D-4; decision-topic=restart-context-gate; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=the context gate passes just after an auto-compaction or at or below a configurable percentage, default 20; applicability=scope:restart-session; outcome-id=compaction-or-threshold; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-4; decision-topic=restart-context-gate; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=the context gate passes just after an auto-compaction or at or below a configurable percentage, default 20; applicability=scope:restart-session; outcome-id=compaction-or-threshold; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) keeps both arms and the default. The Con is mitigated by failing the gate, not passing it,
 when the model is not in the table and `context_window_tokens` is not set in the restart
@@ -666,7 +665,7 @@ private, and this package is public, so it cannot import it by name.
 
 > **Decision:** ✅ Resolved by Opus orchestrator — (a) A configured injection command in `restart-session.d/inject.toml`, installed by the private harness
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=medium; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-nyz8/D-5; decision-topic=pre-step-injection-route; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=the save-state pre-step and the exit fallback inject through the shared library via a configured command; applicability=scope:restart-session; outcome-id=configured-injector; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-5; decision-topic=pre-step-injection-route; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=the save-state pre-step and the exit fallback inject through the shared library via a configured command; applicability=scope:restart-session; outcome-id=configured-injector; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (b) would drop the named library, so (a). The first Con is the documented behaviour on a host
 without the harness, and the refusal says why. The second is task T-03b, which lands through its
@@ -710,7 +709,7 @@ automatic evaluator is the hidden internal command `ai internal restart-auto <tm
 
 > **Decision:** ✅ Resolved by Opus orchestrator — (a) `-X/--restart-session [TARGET]` and `-Y/--restart-check [TARGET]`, on the top level and on `ai c`
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=medium; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-nyz8/D-6; decision-topic=restart-cli-shape; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=the command is the option -X/--restart-session with optional value, plus -Y/--restart-check; applicability=scope:restart-session; outcome-id=x-and-y-flags; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-6; decision-topic=restart-cli-shape; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=the command is the option -X/--restart-session with optional value, plus -Y/--restart-check; applicability=scope:restart-session; outcome-id=x-and-y-flags; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) is the option form the ask names. The Con is mitigated by the help text and the README entry.
 
@@ -758,7 +757,7 @@ including the pre-step.
 
 > **Decision:** ✅ Resolved by Opus orchestrator — (a) The pane's own supervisor, through the heartbeat it already runs
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=medium; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-nyz8/D-7; decision-topic=auto-trigger-runner; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=each supervisor evaluates its own session from its heartbeat on a configurable interval; applicability=scope:restart-session; outcome-id=supervisor-heartbeat; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-7; decision-topic=auto-trigger-runner; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=each supervisor evaluates its own session from its heartbeat on a configurable interval; applicability=scope:restart-session; outcome-id=supervisor-heartbeat; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (b) cannot catch the main failure. The lag Con is accepted at a 10-minute default and is
 configurable down to the heartbeat's 30 s.
@@ -814,7 +813,7 @@ mobile visibility.
 
 > **Decision:** ✅ Resolved by Opus orchestrator — (a) Version comparison for trigger 1; positive reachability failure for trigger 2
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=medium; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-nyz8/D-8; decision-topic=auto-trigger-definitions; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=trigger on positive update or reachability-failure evidence, and never on unknown or local-only verdicts; applicability=scope:restart-session; outcome-id=positive-evidence-triggers; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-8; decision-topic=auto-trigger-definitions; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=trigger on positive update or reachability-failure evidence, and never on unknown or local-only verdicts; applicability=scope:restart-session; outcome-id=positive-evidence-triggers; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 Round 1 of the doc audit found that the first version's age bound restarted a healthy session
 only because nobody had observed it, which the ask rules out: the automatic restart happens only
@@ -869,7 +868,7 @@ the caller's lock must not disappear while its helper acts.
 
 > **Decision:** ✅ Resolved by Opus orchestrator — (a) One per-session lock and cooldown inside this command, honoured by the harness pass
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=medium; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-nyz8/D-9; decision-topic=restarter-coexistence; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=the restart command holds a per-session lock and cooldown that the harness update-restart pass honours; applicability=scope:restart-session; outcome-id=shared-lock; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-9; decision-topic=restarter-coexistence; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=the restart command holds a per-session lock and cooldown that the harness update-restart pass honours; applicability=scope:restart-session; outcome-id=shared-lock; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) keeps both. The Con is task T-04b, landed through its own harness PR alongside T-03b.
 
@@ -934,7 +933,7 @@ operator recovery validates the target and clears the request. Cooldown expiry c
 
 > **Decision:** ✅ Resolved by Opus orchestrator — (a) Prepare the replacement child and pin the exact conversation through launch
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=medium; ai-profile=architect -->
-<!-- decision-lineage: decision-id=AI-CLI-nyz8/D-10; decision-topic=resume-target-safety; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=a requested restart pins the exact conversation id through the prepared child launch with no title or fresh fallback; applicability=scope:restart-session; outcome-id=pinned-child-launch; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-10; decision-topic=resume-target-safety; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=a requested restart pins the exact conversation id through the prepared child launch with no title or fresh fallback; applicability=scope:restart-session; outcome-id=pinned-child-launch; relation=different-question; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 Audit round 3 showed that the pre-check of the coordinator's earlier option, now (b), leaves a
 window in which a newer same-title transcript can run, and that the running supervisor already
@@ -998,7 +997,7 @@ Leaving that gap open would narrow an explicit trigger, so it goes to the operat
 
 > **Decision:** `PENDING` — recommendation (a) now, with (c) added once a cross-host listing exists
 <!-- decision-record: chosen-option=PENDING; ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
-<!-- decision-lineage: decision-id=AI-CLI-nyz8/D-11; decision-topic=undetectable-reachability-gap; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=how to handle a reachability failure that no probe on the host can observe; applicability=scope:restart-session; outcome-id=pending; relation=different-question; related-decision-id=AI-CLI-nyz8/D-8; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-11; decision-topic=undetectable-reachability-gap; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=how to handle a reachability failure that no probe on the host can observe; applicability=scope:restart-session; outcome-id=pending; relation=different-question; related-decision-id=D-8; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 D-11 blocks completion of the visibility requirement, plan sign-off and epic closure until
 evidence satisfies the requirement or the operator explicitly approves a re-scope in the Approval
@@ -1019,7 +1018,7 @@ wants a session-initiated clean exit at a safe boundary. Something has to say th
 at a boundary where a recycle loses nothing. Today D-3 and D-4 decide it from outside: registry
 status, the transcript, the descendant list and the context gate, re-checked immediately before the
 signal. The pane's own update banner is a separate, weaker signal. Serves the health work
-(AI-CLI-slljz): the choice decides whether a recycle can ever act on evidence the session itself
+: the choice decides whether a recycle can ever act on evidence the session itself
 could get wrong.
 
 ##### (a) The supervisor's outside recheck decides; the banner and the session's own request are trigger signals only
@@ -1064,7 +1063,7 @@ could get wrong.
 
 > **Decision:** ✅ Resolved by the fw-lnx chief (Opus), 2026-12-05T01:08Z — (a) The supervisor's outside recheck decides; the banner and the session's own request are trigger signals only
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=medium; ai-profile=interactive -->
-<!-- decision-lineage: decision-id=AI-CLI-nyz8/D-12; decision-topic=health-recycle-safe-boundary; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=the supervisor outside recheck is the only authority for a health recycle boundary, and a session or banner signal only triggers it; applicability=scope:restart-session; outcome-id=outside-recheck-only; relation=different-question; related-decision-id=AI-CLI-nyz8/D-3; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+<!-- decision-lineage: decision-id=D-12; decision-topic=health-recycle-safe-boundary; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=the supervisor outside recheck is the only authority for a health recycle boundary, and a session or banner signal only triggers it; applicability=scope:restart-session; outcome-id=outside-recheck-only; relation=different-question; related-decision-id=D-3; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) keeps the one authority the owner asked for and mitigates both Cons by design: a refusal costs
 only a later retry, and the same gates serve both entry points. Anything that acts, including a
@@ -1097,7 +1096,7 @@ Sonnet-driven session that drafted D-12 escalated it as the tier floor requires.
 
 ## Task Breakdown
 
-### T-01: Research (AI-CLI-nyz8.1)
+### T-01: Research
 
 Done in [the research doc](../research/claude-code-session-identity-and-reachability.md).
 
@@ -1106,7 +1105,7 @@ Done in [the research doc](../research/claude-code-session-identity-and-reachabi
 - [x] AC-1.2 The research doc names the probe that tells true reachability apart from the `/rc`
   status screen, and its limits.
 
-### T-02: The restart command (AI-CLI-nyz8.2)
+### T-02: The restart command
 
 Implements D-1, D-2, D-3, D-4, D-6, D-10 and the lock half of D-9. New module
 `src/ai_cli/session_restart.py`, options wired in `src/ai_cli/main.py`, the `[restart_session]`
@@ -1203,7 +1202,7 @@ section in `src/ai_cli/config.py`, the pinned-restart child path in
   unchanged activation gate with restored remote control. This criterion adds enrolment only;
   existing restart, save-state and launch behavior is preserved.
 
-### T-03: The save-state pre-step (AI-CLI-nyz8.3)
+### T-03: The save-state pre-step
 
 Implements D-5.
 
@@ -1242,7 +1241,7 @@ T-03b, private harness repository, its own PR:
 - [ ] AC-3.7 The injection library accepts `/save-state` and `/exit` for this use case, and its
   `/exit` route keeps the session when Claude Code reports background work.
 
-### T-04: Automatic triggers (AI-CLI-nyz8.4)
+### T-04: Automatic triggers
 
 Implements D-7, D-8 and the harness half of D-9.
 
@@ -1269,7 +1268,7 @@ T-04b, private harness repository, its own PR:
   integration test shall prove it cannot inject after the command acquires ownership. Automatic
   mode rollout is blocked until both actors use this protocol; a check-only adapter is insufficient.
 
-### T-05: Rollout (AI-CLI-nyz8.5)
+### T-05: Rollout
 
 - [ ] AC-5.1 After T-02 to T-04 merge, the package is reinstalled on `host-a` and the harness
   installed, so `ai -X --help` works and `restart-session.d/inject.toml` exists.
@@ -1346,9 +1345,9 @@ Any prompt-cutoff work is separate and cannot substitute for these delivery obli
   ACs only with matching report/submission/issue/comment receipts. Dropping a route requires an
   explicit operator re-scope in the Approval Log; no completion is inferred from another owner.
 
-### T-07: Metric-triggered health recycling (AI-CLI-slljz)
+### T-07: Metric-triggered health recycling
 
-Implements [Session health recycling](#session-health-recycling-ai-cli-slljz). T-07a is the
+Implements [Session health recycling](#session-health-recycling). T-07a is the
 observe phase and ships first. T-07b (canary) and T-07c (measured rollout) are separate PRs that
 each wait for the Approval Log entry the phase requires.
 

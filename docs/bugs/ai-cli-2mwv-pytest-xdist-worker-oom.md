@@ -3,7 +3,6 @@ title: "Unlimited pytest-xdist workers could exhaust a shared host"
 category: bug
 tags: [bug, tests, pytest, xdist, memory, resource-limit]
 status: fixed
-source: "AI-CLI-2mwv"
 template_version: "bug-1.0.0"
 ---
 

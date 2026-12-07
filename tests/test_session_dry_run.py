@@ -1,4 +1,4 @@
-"""`ai c --dry-run` must resolve a plan and create nothing (AI-CLI-wepi).
+"""`ai c --dry-run` must resolve a plan and create nothing.
 
 THE BUG. `--dry-run` was documented for `ai c`/`ai g` in
 docs/tools/ai-cli-usage.md and never implemented. The session commands set
@@ -87,7 +87,7 @@ def test_dry_run_reaches_no_mutating_call_and_prints_the_resolved_plan(capsys):
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session.get_project_prefix", return_value="test"),
         patch("ai_cli.session.is_current_project_resolved", return_value=True),
-        patch("ai_cli.session.build_session_name", return_value=("c-test-7", "test-7")),
+        patch("ai_cli.main._resolve_session_identity", return_value=("c-test-7", "test-7")),
         patch("ai_cli.tmux_setup.tmux_present", return_value=True),
     ):
         _do_session_launch(
@@ -127,7 +127,7 @@ def test_a_dry_run_in_bare_mode_does_not_sweep_sessions(capsys):
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session.get_project_prefix", return_value="test"),
         patch("ai_cli.session.is_current_project_resolved", return_value=True),
-        patch("ai_cli.session.build_session_name", return_value=("c-test-8", "test-8")),
+        patch("ai_cli.main._resolve_session_identity", return_value=("c-test-8", "test-8")),
     ):
         _do_session_launch(
             engine="c",
@@ -150,7 +150,7 @@ def test_a_dry_run_in_bare_mode_does_not_sweep_sessions(capsys):
 
 
 def test_dry_run_remote_reaches_no_network_call_and_prints_the_resolved_plan(capsys):
-    """The remote counterpart of the tripwire test above (AI-CLI-shpu).
+    """The remote counterpart of the tripwire test above.
 
     ``--remote --dry-run`` used to reach a real SSH shell probe, a real ``ai
     update`` on the remote host, real session allocation, and a real SSH/mosh
@@ -220,8 +220,8 @@ def test_without_dry_run_the_remote_launch_still_reaches_the_network():
             ),
         ) as mock_run,
         # The pure-SSH handoff is `transport.run_ssh_with_reconnect`, not an exec:
-        # that path runs in-process now so a dropped link can be reattached
-        # (AI-CLI-w679). What this control proves is unchanged -- without
+        # that path runs in-process now so a dropped link can be reattached.
+        # What this control proves is unchanged -- without
         # --dry-run the launch still reaches the network -- only the boundary
         # that evidences "reached it" moved.
         patch("ai_cli.transport.run_ssh_with_reconnect", side_effect=SystemExit(0)) as mock_exec,
@@ -262,7 +262,7 @@ def test_without_dry_run_the_launch_still_reaches_its_work():
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session.get_project_prefix", return_value="test"),
         patch("ai_cli.session.is_current_project_resolved", return_value=True),
-        patch("ai_cli.session.build_session_name", return_value=("c-test-9", "test-9")),
+        patch("ai_cli.main._resolve_session_identity", return_value=("c-test-9", "test-9")),
         patch("ai_cli.tmux_setup.tmux_present", return_value=True),
         patch("ai_cli.main.repair_bare_worktree_config"),
         patch("ai_cli.session.detect_repo_root", return_value="/tmp/repo"),
@@ -299,7 +299,7 @@ def _launch_plan(repo, ai_name: str) -> str:
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session.get_project_prefix", return_value="myrepo"),
         patch("ai_cli.session.is_current_project_resolved", return_value=True),
-        patch("ai_cli.session.build_session_name", return_value=(f"c-{ai_name}", ai_name)),
+        patch("ai_cli.main._resolve_session_identity", return_value=(f"c-{ai_name}", ai_name)),
         patch("ai_cli.tmux_setup.tmux_present", return_value=True),
     ):
         code, out, err = run_cli(["ai", "c", ai_name.rsplit("-", 1)[1], "--dry-run"])

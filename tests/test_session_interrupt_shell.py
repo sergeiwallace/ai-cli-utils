@@ -771,7 +771,7 @@ def test_given_relaunch_reason_when_agent_restarts_then_only_the_first_agent_car
     pane_session.start(launch_reason="host_reboot")
     time.sleep(3.2)
     pane_session.exit_agent("0")
-    assert _wait(lambda: pane_session.count() == 2), pane_session.capture()
+    assert _wait(lambda: len(pane_session.reasons()) == 2), pane_session.capture()
     assert pane_session.reasons() == ["'host_reboot'", "None"]
     shown = subprocess.run(
         ["tmux", "-S", pane_session.socket, "show-environment", "-t", f"={pane_session.name}", "AI_CLI_LAUNCH_REASON"],

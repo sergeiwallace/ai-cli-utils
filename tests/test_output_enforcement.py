@@ -7,7 +7,7 @@ package source and fail on any way of reaching the terminal that bypasses
 ``input()``, a ``logging.StreamHandler``, or a child process left to inherit the
 terminal. The allowlists below are the only exceptions, each with its reason.
 
-Styling has the same shape (AI-CLI-yxt0): every element is styled by the one
+Styling has the same shape: every element is styled by the one
 renderer in ``ai_cli.output``, so ``click.style``, a Rich import or an ANSI escape
 literal anywhere else is a line that bypasses it. Rich live displays (``Live``,
 ``Progress``, ``Status``) are allowed, but only inside the one owner module that
@@ -42,6 +42,10 @@ INHERITED_TERMINAL_ALLOWLIST = {
         "agy_confined_bridge.py",
         "start_confined",
     ): "the background child is this CLI's tagged confirmation-bridge helper",
+    (
+        "name_reconcile_trigger.py",
+        "_spawn",
+    ): "the detached reconcile writes to its log file under the state directory, never the terminal",
     ("transport.py", "run_ssh_with_reconnect"): "interactive ssh session: the remote shell owns the terminal",
     ("transport.py", "_run_transport_loop"): "interactive mosh/ssh session: the remote shell owns the terminal",
     ("native_deps.py", "_authenticate_root"): "sudo -v password prompt must reach the terminal, or the install hangs",
@@ -58,6 +62,10 @@ INHERITED_TERMINAL_ALLOWLIST = {
         "not the terminal: a launch extension writes to a temporary file (a pipe would hold the "
         "launch on a child the extension detaches), and each line is then reported under its "
         "operation to the launch log"
+    ),
+    ("host_env.py", "_run_login_probe_windows"): (
+        "not the terminal: the login-shell probe writes to a temporary file (a pipe would hold the "
+        "launch on a child the profile starts) and its stderr is discarded"
     ),
     ("session_restart.py", "exec_replacement"): (
         "the pinned interactive engine owns the existing pane terminal; Windows needs a foreground "
@@ -419,7 +427,7 @@ def test_given_an_untagged_echo_when_the_session_script_is_scanned_then_it_is_re
     assert _untagged(_script_messages(script)) == ["Session ended."]
 
 
-# The one function allowed to exec (AI-CLI-8h3u): it closes any open line and
+# The one function allowed to exec: it closes any open line and
 # flushes both streams first, because an exec skips atexit and stdio buffers.
 EXEC_HELPER = ("main.py", "_exec_handoff")
 _OS_EXEC = re.compile(r"^(?:os\.)?exec(?:l|le|lp|lpe|v|ve|vp|vpe)$")
@@ -470,7 +478,7 @@ def test_given_an_exec_outside_the_helper_when_scanned_then_it_is_reported(snipp
     assert scan_execs(snippet, "main.py")
 
 
-# Every line names its operation (AI-CLI-rbuf): each producer passes one, as a literal
+# Every line names its operation: each producer passes one, as a literal
 # from the shipped vocabulary, so a line without an operation cannot be added.
 SHIPPED_VOCABULARY = frozenset(
     tomllib.loads((PACKAGE / "data" / "output.toml").read_text(encoding="utf-8"))["output"]["elements"]["operation"][

@@ -7,7 +7,6 @@ import re
 import secrets
 import shlex
 import shutil
-import socket
 import subprocess
 import sys
 import threading
@@ -15,6 +14,7 @@ import time
 import tomllib
 import uuid as uuid_module
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
+from concurrent.futures import Future
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import IO, Any, NoReturn, TypeVar, cast
@@ -36,7 +36,9 @@ from . import config as _config
 from . import direnv_setup as _direnv_setup
 from . import iterm2 as _iterm2
 from . import iterm2_restore as _iterm2_restore
+from . import launch_imports as _launch_imports
 from . import launch_reporter as _launch_reporter
+from . import name_reconcile_trigger as _name_reconcile_trigger
 from . import native_deps as _native_deps
 from . import output as _out
 from . import process_manager as _process_manager
@@ -54,6 +56,7 @@ from . import tmux_setup as _tmux_setup
 from . import transcript_restore as _transcript_restore
 from . import transport as _transport
 from . import tunnel as _tunnel
+from . import windows_ownership as _windows_ownership
 from . import zsh_setup as _zsh_setup
 from .cc_migrate import (
     # The single title resolver for the package. This module used to carry its
@@ -389,7 +392,7 @@ def _start_session_wake_watcher(config: dict, tmux_session: str, slug: str, *, l
 
 
 def _exec_handoff(file: str, args: list[str], *, detach_on_windows: bool = False) -> NoReturn:
-    """Replace this process with ``file``; the one exec in the package (AI-CLI-8h3u).
+    """Replace this process with ``file``; the one exec in the package.
 
     An exec skips ``atexit``, so an open line would stay open and buffered output
     would be lost: both are settled here first.
@@ -428,7 +431,7 @@ def _exec_tmux(args: list[str]) -> NoReturn:
     mouse modes the terminal already holds, and a program that died before resetting
     them (a killed launcher, a hand-run attach whose connection dropped) leaves keys
     arriving as escape sequences. tmux re-sends the modes it wants on attach, but it
-    never clears a kitty keyboard flag, so nothing else repairs that (AI-CLI-ftxh6).
+    never clears a kitty keyboard flag, so nothing else repairs that.
     """
     _transport.restore_terminal()
     _transport.flush_terminal_input()
@@ -533,6 +536,22 @@ def _refresh_claude_plugins() -> None:
     refresh_plugins(emit)
 
 
+def _runs_on_pty(compact_transport: _compact_transport.CompactTransport | None, *, agy_print_bare: bool) -> bool:
+    """Whether the bare launch hosts the agent on a launcher-owned pty.
+
+    Only when the compact transport resolved to the pty, the launch is not a headless
+    print run, and this platform can import ``pty_host`` at all. The last check means a
+    Windows launch never imports or calls the POSIX-only module, whatever it was handed,
+    and takes the plain handoff instead.
+    """
+    return (
+        compact_transport is not None
+        and compact_transport.kind == "pty"
+        and not agy_print_bare
+        and _launch_imports.supported("pty_host")
+    )
+
+
 def _pty_handoff(
     session: str,
     *,
@@ -540,7 +559,7 @@ def _pty_handoff(
     diagnostic_path: str = "",
     on_start: Callable[[int], None] | None = None,
 ) -> Callable[[str, list[str]], NoReturn]:
-    """A handoff that runs the agent on a launcher-owned pty instead of exec'ing it (AI-CLI-0nvi).
+    """A handoff that runs the agent on a launcher-owned pty instead of exec'ing it.
 
     Used on the bare paths when the compact transport resolved to the pty, so the
     auto-compact prompt can be submitted without tmux. ``pty_host`` is POSIX-only and
@@ -834,13 +853,13 @@ def _find_cc_session_candidates_by_title(cwd: Path, title: str) -> list[Path]:
     was forked from: it keeps writing to its own transcript and can end up
     with a newer mtime than the actual interactive session, so a naive
     "newest transcript with this title" pick lands on the bridge instead
-    (AI-CLI-p3fg — root cause of ``ai c`` attaching to an unfamiliar
+    (the root cause of ``ai c`` attaching to an unfamiliar
     transcript when a ``/remote-control`` bridge shared the session name).
 
     A transcript titled ``title (N)`` also matches: it is a background copy
     Claude Code numbered because the original still held the bare name. Once
     that copy is stopped it is usually the newest transcript, so it is the one
-    resumed, not the stale original it forked from (AI-CLI-qe0c).
+    resumed, not the stale original it forked from.
     """
     project_dir = _cc_project_dir(cwd)
     if not project_dir.is_dir():
@@ -912,8 +931,8 @@ def _cc_record_liveness(record: dict, proc_dir: Path | None = None) -> str:
     ``uv tool install`` rewrites ``site-packages/ai_cli``), so a lazily-imported
     module can vanish between interpreter start and this call.  A missing module
     is exactly the "cannot verify" case this function already promises to tolerate,
-    so it must cost a liveness check rather than the whole command -- AI-CLI-205,
-    where two launches died here while three siblings survived only because they
+    so it must cost a liveness check rather than the whole command -- a
+    regression where two launches died here while three siblings survived only because they
     never reached this branch.  The real defect is the mid-run reinstall, fixed
     separately in :func:`_auto_update_if_stale`; this guard keeps a future window
     from being fatal.
@@ -1019,7 +1038,7 @@ def _reclaim_abandoned_cc_session(entry: Path, record: dict) -> bool:
 def _settle_stopped_cc_session(entry: Path, record: dict) -> bool:
     """Resume, leave, or reclaim this session's process found stopped; return whether it is in use.
 
-    State ``T`` covers two different things (AI-CLI-y6el). A process stopped with
+    State ``T`` covers two different things. A process stopped with
     nothing attached is abandoned, and :func:`_reclaim_abandoned_cc_session` ends it.
     A process stopped while its group still owns its terminal's foreground is a
     session the operator suspended in place -- in an ``ai c`` pane, by an accidental
@@ -1066,7 +1085,7 @@ def _resume_suspended_panes(session: str) -> None:
     """Continue any pane of ``session`` that Ctrl+Z left stopped, before attaching to it.
 
     A session whose pane foreground is stopped cannot respond to anything typed into
-    it (AI-CLI-y6el), so attaching alone would hand the operator a frozen pane.
+    it, so attaching alone would hand the operator a frozen pane.
     """
     listed = subprocess.run(
         tmux_binary.argv("list-panes", "-s", "-t", session, "-F", "#{pane_pid}"),
@@ -1184,7 +1203,7 @@ def _find_lone_mismatched_cc_session(cwd: Path, title: str) -> "Path | None":
     from ``title`` (an exact match is already handled by
     :func:`_find_cc_session_candidates_by_title`). Two or more eligible
     transcripts is the ambiguous case that warning already covers, so this
-    returns ``None`` rather than guessing among them (AI-CLI-8xvd).
+    returns ``None`` rather than guessing among them.
     """
     project_dir = _cc_project_dir(cwd)
     if not project_dir.is_dir():
@@ -1358,7 +1377,7 @@ def _confirm_mismatched_title_resume(title: str, candidate: Path) -> bool:
     prompt written there would be swallowed into the resolved path instead of
     shown to the user. Defaults to "no" whenever stdin is not an interactive
     terminal — an unattended auto-restart cycle must never silently attach to a
-    transcript the caller never confirmed (AI-CLI-8xvd AC3).
+    transcript the caller never confirmed.
     """
     current_title = _cc_transcript_current_title(candidate) or "(untitled)"
     _out.emit(
@@ -1368,7 +1387,7 @@ def _confirm_mismatched_title_resume(title: str, candidate: Path) -> bool:
         f"but its current title is '{current_title}', not '{title}'.",
         err=True,
     )
-    if not sys.stdin.isatty():
+    if not _out.stdin_is_tty():
         _out.emit(Tag.LAUNCH, "resume", "Non-interactive session — starting fresh instead of resuming it.", err=True)
         return False
     try:
@@ -1388,7 +1407,7 @@ def _cc_multi_candidate_warning(
     migration moved, which is resumed instead, and every candidate no migration moved is named
     as skipped. ``reverted`` is the transcript a recorded migration left under its old title
     (:func:`_find_migrated_cc_session`), resumed instead of every candidate. This is informational,
-    not a block: it makes the AI-CLI-p3fg ambiguity visible instead of silently picking one of
+    not a block: it makes the same-title ambiguity visible instead of silently picking one of
     several same-titled transcripts.
     """
     lines = [f"Note: {len(candidates)} Claude Code transcripts are currently titled '{title}':"]
@@ -1425,6 +1444,7 @@ def _bare_engine_command(
     session_id: str | None = None,
     agy_cmd: str | None = None,
     sandbox: bool | None = None,
+    confined: bool = False,
 ) -> list[str]:
     """Build the argv for a bare (no-tmux) engine launch.
 
@@ -1463,7 +1483,7 @@ def _bare_engine_command(
     if engine == "p":
         # Pi scopes its saved sessions to the current worktree, and --continue starts a
         # fresh session when the worktree holds none, so every launch continues.
-        # AI-CLI-1rk1: pi's own default provider (google) is silently unready on
+        # Pi's own default provider (google) is silently unready on
         # a fresh/typical setup, so an explicit --provider is required on every
         # launch -- omitting it makes pi fail (near-)silently on every attempt.
         return ["pi", "--continue", "--provider", pi_provider, "--name", ai_name, *extra_args]
@@ -1492,6 +1512,7 @@ def _bare_engine_command(
         fresh=not resume,
         route="bare",
         sandbox=effective_sandbox,
+        confined=confined,
         extra_args=extra_args,
     )
 
@@ -1836,9 +1857,61 @@ def _clear_update_failure_record() -> None:
 
 
 _UPDATE_CHILD = (sys.executable, "-P", "-m", "ai_cli.main")
+_LAUNCH_VERSION_CHECK_TIMEOUT = 3.0
 
 
-def _auto_update_if_stale(config: dict) -> bool:
+def _installed_release_is_newer(pyproject: Path, installed_version: str) -> bool:
+    """Compare release numbers so post-release builds still check same-release source for changes."""
+    installed = re.fullmatch(r"(\d+\.\d+\.\d+)(?:\.post\d+)?", installed_version)
+    if installed is None:
+        return False
+    try:
+        project = tomllib.loads(pyproject.read_text(encoding="utf-8")).get("project")
+    except (OSError, ValueError):
+        return False
+    if not isinstance(project, dict) or project.get("name") != "ai-cli-utils":
+        return False
+    source = project.get("version")
+    if not isinstance(source, str) or re.fullmatch(r"\d+\.\d+\.\d+", source) is None:
+        return False
+    return tuple(map(int, installed[1].split("."))) > tuple(map(int, source.split(".")))
+
+
+def _changed_install_source(config: dict, stamp_file: Path, installed_version: str = "") -> tuple[Path, str] | None:
+    project_path = _find_aicli_project_path(config)
+    if project_path is None or not (project_path / "pyproject.toml").exists():
+        return None
+    if _installed_release_is_newer(project_path / "pyproject.toml", installed_version):
+        return None
+    fingerprint = _installed_source_fingerprint(project_path)
+    if fingerprint is None or (stamp_file.exists() and stamp_file.read_text().strip() == fingerprint):
+        return None
+    return project_path, fingerprint
+
+
+@dataclass(frozen=True)
+class _InstallCheck:
+    version: str
+    changed_source: tuple[Path, str] | None
+
+
+def _check_launch_install(config: dict, stamp_file: Path | None) -> _InstallCheck:
+    """Bound the read-only check. The daemon reader can neither install nor keep the launcher alive."""
+    result: Future[_InstallCheck] = Future()
+
+    def read() -> None:
+        try:
+            version = _pkg_version_string()
+            changed_source = _changed_install_source(config, stamp_file, version) if stamp_file is not None else None
+            result.set_result(_InstallCheck(version, changed_source))
+        except Exception as exc:
+            result.set_exception(exc)
+
+    threading.Thread(target=read, daemon=True).start()
+    return result.result(timeout=_LAUNCH_VERSION_CHECK_TIMEOUT)
+
+
+def _auto_update_if_stale(config: dict, *, check: _InstallCheck | None = None) -> bool:
     """Reinstall at session launch only when the packaged source has changed, and
     report whether the invoking launcher must restart.
 
@@ -1859,7 +1932,7 @@ def _auto_update_if_stale(config: dict) -> bool:
     ``--package-only`` reinstalls this package alone, since the bumped version already
     defeats uv's cache for it, and leaves the dependencies as they are.
 
-    The child is deliberately unbounded and not on the retry policy. It runs
+    The read-only check has a deadline. The install child itself runs
     ``uv pip install`` or ``uv tool install --force`` into this launcher's own environment,
     and uv is not atomic about it: killed part way it can leave the environment with no
     packages and ``ai`` unable to start, so a timeout would turn a slow launch into a broken
@@ -1869,15 +1942,11 @@ def _auto_update_if_stale(config: dict) -> bool:
     """
     if _auto_update_skipped():
         return False
-    project_path = _find_aicli_project_path(config)
-    if project_path is None or not (project_path / "pyproject.toml").exists():
-        return False
-    fingerprint = _installed_source_fingerprint(project_path)
-    if fingerprint is None:
-        return False
     stamp_file = _config.get_xdg_state_home() / "last_install_fingerprint.txt"
-    if stamp_file.exists() and stamp_file.read_text().strip() == fingerprint:
+    changed_source = _changed_install_source(config, stamp_file) if check is None else check.changed_source
+    if changed_source is None:
         return False
+    project_path, fingerprint = changed_source
     # The stamp below is written only after the install has succeeded, so a host
     # whose update keeps failing is never remembered as current -- the latch that
     # left one build host five days behind. The cost of that correctness is the
@@ -1897,7 +1966,7 @@ def _auto_update_if_stale(config: dict) -> bool:
         return False
     # Serialize concurrent workers with an exclusive OS lock on a persistent file.
     # The kernel releases it when its holder exits, killed or not, so a launcher
-    # that dies mid-update cannot leave the update held (AI-CLI-2kko). A create-only
+    # that dies mid-update cannot leave the update held. A create-only
     # lockfile could: its mere existence read as "a peer is updating", so every
     # later launch waited out the bound and skipped the update.
     lock_path = stamp_file.with_suffix(".lock")
@@ -1908,7 +1977,7 @@ def _auto_update_if_stale(config: dict) -> bool:
         # `uv tool install`, tearing down and rewriting THIS process's own
         # installed tree while we run.  Returning False here said "no restart
         # needed" and let the caller carry on, so every not-yet-executed deferred
-        # import was aimed at files being deleted.  AI-CLI-an5r/c5b33d04 fixed
+        # import was aimed at files being deleted.  An earlier fix handled
         # this for the lock WINNER (it re-execs); the loser was left behind on the
         # adjacent line.  Wait for the peer instead, then re-exec if it advanced
         # the stamp.  Terminating by construction: the re-exec'd process sees the
@@ -1924,7 +1993,7 @@ def _auto_update_if_stale(config: dict) -> bool:
         # The stamp is deliberately NOT written here, before the install. Doing so
         # made a concurrent launch's early return above see the new fingerprint
         # while `uv tool install` was still rewriting the files that launch imports
-        # from -- the same unsafe skip AI-CLI-an5r closed for the lock loser. It is
+        # from -- the same unsafe skip the lock-loser fix closed. It is
         # written only once the install has actually succeeded, below, which also
         # means a failed install is retried on the next launch rather than being
         # remembered as done.
@@ -2065,6 +2134,7 @@ def _engine_script_from_meta(meta: dict, *, expected_session: str | None = None)
         iterm2_cfg=meta.get("iterm2_cfg") or None,
         agy_cmd=agy_cmd,
         agy_args=meta.get("agy_args"),
+        agy_confined=bool(meta.get("agy_confined", False)),
         pi_provider=meta.get("pi_provider", "openai-codex"),
         launch_log_path=meta.get("launch_log_path") or None,
     )
@@ -2078,7 +2148,7 @@ def _write_launch_script_if_changed(script_path: Path, script: str) -> bool:
 
     The script's mtime is the hot-reload signal every running wrapper polls, so an
     unconditional rewrite makes every live session ``exec`` a reload even when the
-    regenerated bytes are identical (AI-CLI-129). Returns True if the file changed.
+    regenerated bytes are identical. Returns True if the file changed.
     """
     script_path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -2088,7 +2158,7 @@ def _write_launch_script_if_changed(script_path: Path, script: str) -> bool:
             return False
     except OSError:
         pass
-    # Replaced, never rewritten in place (AI-CLI-59g7): the supervisor is executing this
+    # Replaced, never rewritten in place: the supervisor is executing this
     # file, and bash and zsh read a running script incrementally, so truncating the same
     # inode made it resume at its old byte offset inside the new text. A rename leaves the
     # running shell on the old inode; the next exec opens the new one.
@@ -2121,7 +2191,7 @@ def _decode_tmux_stderr(raw: str | bytes) -> str:
 # Bound on how often the live-session template refresh may run. Each run spawns a
 # ``tmux list-sessions`` subprocess plus a write and a chmod per live session, so a
 # caller that re-enters it in a loop turns it into a subprocess storm against the
-# tmux server and the state dir (AI-CLI-129). A real `ai update` fires it once, so
+# tmux server and the state dir. A real `ai update` fires it once, so
 # a budget of a few per minute is far above any legitimate use.
 _REFRESH_BURST_LIMIT = 20
 _REFRESH_BURST_WINDOW_SECS = 60.0
@@ -2175,7 +2245,7 @@ def _refresh_within_burst_budget() -> bool:
             "refresh",
             f"live session-template refresh attempted {attempts} times in "
             f"{int(_REFRESH_BURST_WINDOW_SECS)}s (limit {_REFRESH_BURST_LIMIT}) — refusing to run. "
-            "Something is driving `ai update` in a loop; find and stop the caller (AI-CLI-129).",
+            "Something is driving `ai update` in a loop; find and stop the caller.",
         )
     return False
 
@@ -2266,7 +2336,7 @@ def _resolve_remote_shell(preflight_ssh_args: list[str]) -> str:
     Hardcoding "zsh" here previously meant a remote host without it (e.g. a
     minimal Fedora box) failed with mosh-server's own execvp error --
     invisible to the user because mosh's terminal-restore erases it before
-    printing "[mosh is exiting.]" (AI-CLI-gg9s). Falls back to "bash" on any
+    printing "[mosh is exiting.]". Falls back to "bash" on any
     probe failure (unreachable host, timeout) so a real connectivity problem
     still surfaces via the normal mosh/ssh path instead of failing here.
     """
@@ -2300,7 +2370,7 @@ def _update_remote_ai_cli(preflight_ssh_args: list[str], remote_shell: str) -> t
     says nothing about whether that local tree itself is behind origin. A
     remote host's checkout is not actively worked in day to day, so without
     this it silently falls behind -- measured at 40 (Framework) and 34
-    (Hetzner) commits stale, including the fix (AI-CLI-dw1g) for the exact
+    (Hetzner) commits stale, including the fix for the exact
     "could not promote child process group to terminal foreground" hang this
     gap let two live remote sessions hit.
 
@@ -2527,7 +2597,7 @@ def _internal_emit(args: list[str]) -> int:
 
 
 def _store_session_records(records: list[_out.Record]) -> None:
-    """Send a session-script reply's records to its launch log and to telemetry (AI-CLI-cuwe).
+    """Send a session-script reply's records to its launch log and to telemetry.
 
     ``[output.sinks.*]`` decides what each sink keeps. The launch log is the one
     :func:`_handle_internal` attached from ``AI_CLI_LAUNCH_LOG``; without one the
@@ -2546,7 +2616,7 @@ _RELOAD_REASONS = {
 def _internal_progress(args: list[str]) -> int:
     """``ai internal progress <tag> <op> <terminal|plain> <attempt> <started> <reason>``: the reload row.
 
-    The session supervisor runs this once per consecutive reload (AI-CLI-zss5).
+    The session supervisor runs this once per consecutive reload.
     ``started`` is the epoch second of the first reload in the run. The row turns
     into a warning at ``[output.progress.reload] warn_after`` and an error at
     ``error_after``, where the reply also leads with one persistent error line
@@ -2963,7 +3033,11 @@ def _dispatch_internal(argv: list[str]) -> None:
         try:
             _session_naming.validate_session_text(name, partial=True)
             owner = (
-                _config._find_project_dir(_config.resolve_project_alias(project))
+                _config._find_project_dir(
+                    _config.resolve_project_alias(
+                        project, _config.get_project_aliases(project=project, prefix=project_prefix)
+                    )
+                )
                 if project
                 else _session.detect_repo_root()
             )
@@ -3102,13 +3176,11 @@ def _dispatch_internal(argv: list[str]) -> None:
             sys.exit(1)
         import asyncio
 
-        from .messaging import NATSClient
+        from .event_bus import open_bus
 
-        nats_servers = config.get("messaging", {}).get("nats_servers", ["nats://localhost:4222"])
-        client = NATSClient(servers=nats_servers)
-        # NATS unavailable — non-fatal
+        # Bus unavailable or misconfigured: non-fatal
         with contextlib.suppress(Exception):
-            asyncio.run(client.publish_event(argv[1], argv[2]))
+            asyncio.run(open_bus(config).publish_event(argv[1], argv[2]))
         sys.exit(0)
     elif action == "acquire-generation-lease":
         if len(argv) != 2:
@@ -3140,7 +3212,7 @@ def _dispatch_internal(argv: list[str]) -> None:
             sys.exit(1)
         import asyncio
 
-        from .messaging import NATSClient
+        from .event_bus import open_bus
 
         try:
             data = json.loads(argv[2])
@@ -3196,11 +3268,9 @@ def _dispatch_internal(argv: list[str]) -> None:
                         )
             except Exception:
                 _out.emit(Tag.INTERNAL, "heartbeat", "heartbeat ledger not written: heartbeat_invalid", err=True)
-        nats_servers = config.get("messaging", {}).get("nats_servers", ["nats://localhost:4222"])
-        client = NATSClient(servers=nats_servers)
-        # NATS unavailable — non-fatal
+        # Bus unavailable or misconfigured: non-fatal
         with contextlib.suppress(Exception):
-            asyncio.run(client.publish_heartbeat(argv[1], data))
+            asyncio.run(open_bus(config).publish_heartbeat(argv[1], data))
         from .session_restart import schedule_auto
 
         schedule_auto(argv[1], config)
@@ -3231,16 +3301,16 @@ def _dispatch_internal(argv: list[str]) -> None:
             sys.exit(1)
         import asyncio
 
-        from .messaging import NATSClient
+        from .event_bus import open_bus
 
         session_id = argv[1]
         event_verb = argv[2]
         subject = f"session.{session_id}.{event_verb}"
-        nats_servers = config.get("messaging", {}).get("nats_servers", ["nats://localhost:4222"])
-        client = NATSClient(servers=nats_servers)
-        # NATS unavailable — non-fatal
+        # Bus unavailable or misconfigured: non-fatal
         with contextlib.suppress(Exception):
-            asyncio.run(client.publish(subject, {"session_id": session_id, "event": event_verb, "ts": time.time()}))
+            asyncio.run(
+                open_bus(config).publish(subject, {"session_id": session_id, "event": event_verb, "ts": time.time()})
+            )
         sys.exit(0)
     elif action == "publish":
         if len(argv) < 3:
@@ -3248,18 +3318,16 @@ def _dispatch_internal(argv: list[str]) -> None:
             sys.exit(1)
         import asyncio
 
-        from .messaging import NATSClient
+        from .event_bus import open_bus
 
         subject = argv[1]
         try:
             payload = json.loads(argv[2])
         except (json.JSONDecodeError, IndexError):
             payload = {}
-        nats_servers = config.get("messaging", {}).get("nats_servers", ["nats://localhost:4222"])
-        client = NATSClient(servers=nats_servers)
-        # NATS unavailable — non-fatal
+        # Bus unavailable or misconfigured: non-fatal
         with contextlib.suppress(Exception):
-            asyncio.run(client.publish(subject, payload))
+            asyncio.run(open_bus(config).publish(subject, payload))
         sys.exit(0)
     elif action == "quota-subscriber":
         _internal_quota_subscriber(config)
@@ -3326,21 +3394,18 @@ async def _on_quota_snapshot_handler(data: dict) -> None:
 
 
 def _internal_quota_subscriber(config: dict) -> None:
-    # Persistent daemon: subscribes to quota.snapshot via JetStream durable consumer.
+    # Persistent daemon: subscribes to quota.snapshot through a durable consumer on the bus.
     # Runs as a Circus-managed process on Mac, independent of CC session lifecycle.
-    # Missed messages during downtime are replayed on reconnect (JetStream durability).
+    # Missed messages during downtime are replayed on reconnect (durable consumer).
     import asyncio
 
-    from .messaging import NATSClient
-
-    qs_servers = config.get("messaging", {}).get("nats_servers", ["nats://localhost:4222"])
-    qs_client = NATSClient(servers=qs_servers)
+    from .event_bus import open_bus
 
     # Not covered: subscribe_durable blocks indefinitely on success; exception
-    # path requires a live NATS server to fail mid-subscription.
+    # path requires a live bus to fail mid-subscription.
     with contextlib.suppress(Exception):
         asyncio.run(
-            qs_client.subscribe_durable(
+            open_bus(config).subscribe_durable(
                 "quota.snapshot",
                 "quota-subscriber-mac",
                 _on_quota_snapshot_handler,
@@ -4587,6 +4652,7 @@ def _print_launch_plan(
     extra_args: "list[str]",
     probe: bool = False,
     agy_command: str = "agy",
+    confined: bool = False,
 ) -> None:
     """Report what a launch would do, having done none of it.
 
@@ -4633,7 +4699,14 @@ def _print_launch_plan(
             conversation = None
         if conversation is not None:
             _print_agy_tmux_launch(
-                record, cwd, session_id, ai_name, agy_command, sandbox=sandbox, extra_args=extra_args
+                record,
+                cwd,
+                session_id,
+                ai_name,
+                agy_command,
+                sandbox=sandbox,
+                confined=confined,
+                extra_args=extra_args,
             )
 
 
@@ -4645,6 +4718,7 @@ def _print_agy_tmux_launch(
     command: str,
     *,
     sandbox: bool = False,
+    confined: bool = False,
     extra_args: Sequence[str] = (),
 ) -> None:
     argv = _agy_session.launch_command(
@@ -4656,6 +4730,7 @@ def _print_agy_tmux_launch(
         fresh=False,
         route="paired-host-tmux" if target.startswith("g-r-") else "local-tmux",
         sandbox=sandbox,
+        confined=confined,
         extra_args=extra_args,
     )
     _out.raw(Untagged.SHELL_COMMAND, _agy_session.tmux_launch_line(target, cwd, argv))
@@ -4707,6 +4782,7 @@ def _print_remote_launch_plan(
     resume: bool,
     bare: bool,
     remote_args: "list[str] | None" = None,
+    confined: bool = False,
 ) -> None:
     """Report what a remote launch would do, having probed or mutated nothing.
 
@@ -4725,6 +4801,8 @@ def _print_remote_launch_plan(
         remote_cmd += f" {shlex.quote(remote_arg)}"
     if resume:
         remote_cmd += " --resume"
+    if confined:
+        remote_cmd += " --confined"
     remote_cmd += f" {shlex.quote(name)}" if name else " <session name resolved via remote allocation at launch time>"
     lines = [
         "dry run -- nothing was created, started, or reaped.",
@@ -4772,7 +4850,7 @@ def _exit_missing_project_dir(project_name: str, project_dir: Path, source: str,
     the process started in -- ``$HOME`` for an SSH-driven remote launch. The
     session then created its worktree there and resolved every git command against
     the wrong root, printing nothing at all; the only symptom was noticing much
-    later that the session was in the wrong place (AI-CLI-ok04). The directory is
+    later that the session was in the wrong place. The directory is
     the launch target, so its absence is fatal rather than skippable.
     """
     host = _config.detect_machine_profile()["host_id"]
@@ -4796,8 +4874,6 @@ _NAMING_FLAGS = (
     "--no-name",
     "-S",
     "--session-names",
-    "-I",
-    "--no-session-names",
     "-a",
     "--allow-name",
 )
@@ -4900,7 +4976,7 @@ def _infer_remote_project_from_name(name: str, *, resume: bool) -> str | None:
 
 
 def _launch_hosts_text(remote_cfg: dict | None, remote_alias: str, *, is_remote: bool = False) -> str:
-    """Name the machine this launcher runs on and the one the session will run on (AI-CLI-x5vn)."""
+    """Name the machine this launcher runs on and the one the session will run on."""
     local = _config.detect_machine_profile()["host_id"]
     if remote_cfg is None:
         origin = "remote origin" if is_remote else "local"
@@ -5015,7 +5091,9 @@ def _finish_recorded_migrations(
     and prints a progress line after that (:func:`_report_deferral`). When ``attaching_live()``
     says the launch attaches to an ``ai_name`` already running (asked once, and only for a pair
     not verified), any other part left is one warning naming the ``--finish`` command to run
-    once the session exits, never a refusal. A ledger row in a format newer
+    once the session exits, never a refusal. A pair whose only parts left are the Beads re-key
+    (an unreadable store, a failed publish) never refuses either: it warns with the
+    ``--beads-only`` command, which runs while the session is live. A ledger row in a format newer
     than this build reads refuses the launch, override or not. Every refusal raises
     :class:`PartialMigrationRefusal`. Each pair, and each slow step of its finish or
     re-plan, prints a line as it starts and ends.
@@ -5035,6 +5113,8 @@ def _finish_recorded_migrations(
         left_after,
         newest_format,
         recorded_pairs,
+        rekey_command,
+        rekey_only,
     )
 
     def progress(line: str) -> None:
@@ -5087,6 +5167,14 @@ def _finish_recorded_migrations(
                     left = {}
                 for straggler in result.references_left:
                     reporter.warning("migrate", f"migration {old} -> {ai_name}: reference left: {straggler}")
+        if rekey_only(left):
+            named = "; ".join(f"{part} ({status})" for part, status in left.items())
+            reporter.warning(
+                "migrate",
+                f"migration {old} -> {ai_name}: only the Beads re-key is left ({named}); launching anyway, "
+                f"since it runs while {ai_name} is live: `{rekey_command(old, ai_name, repo)}`",
+            )
+            left = {}
         if left:
             partial.append((old, repo, left))
     for old, repo, left in partial:
@@ -5389,7 +5477,11 @@ def _queue_migration_context(ai_name: str, session_id: str, reporter: LaunchRepo
 
 @dataclass(frozen=True)
 class _NamingRequest:
-    """The launch flags that decide how a new session is named."""
+    """The launch flags that decide how a new session is named.
+
+    ``session_names`` is True for ``-S/--session-names`` and False only for a probe,
+    the one launch that still takes an index title.
+    """
 
     custom: str | None = None
     with_name: bool = False
@@ -5405,15 +5497,11 @@ class _NamingRequest:
 
     @classmethod
     def from_options(cls, options: dict) -> "_NamingRequest":
-        enabled = options.pop("session_names", False)
-        disabled = options.pop("no_session_names", False)
-        if enabled and disabled:
-            raise click.UsageError("-S/--session-names and -I/--no-session-names cannot both be given")
         return cls(
             custom=(options.pop("human_name", None) or None),
             with_name=options.pop("with_name", False),
             no_name=options.pop("no_name", False),
-            session_names=True if enabled else False if disabled else None,
+            session_names=True if options.pop("session_names", False) else None,
             allow_name=options.pop("allow_name", False),
         )
 
@@ -5431,8 +5519,6 @@ def _naming_cli_args(naming: _NamingRequest) -> list[str]:
         args.append("--allow-name")
     if naming.session_names is True:
         args.append("--session-names")
-    if naming.session_names is False:
-        args.append("--no-session-names")
     return args
 
 
@@ -5440,14 +5526,12 @@ def _remote_launch_naming_args(naming: _NamingRequest) -> list[str]:
     """The naming flags of the launch the -R path runs on the remote host once it has allocated.
 
     The allocator has already reserved the title, so ``--name`` and the label flags are
-    spent and are not repeated. The on/off choice is not: without it a host that keeps
-    index names reads the reserved title as an index prefix and starts ``<title>-1``.
-    A ``--name`` launch is a named launch, so it carries ``--session-names`` there.
+    spent and are not repeated. ``--session-names`` is: without it a host with names off
+    would refuse the reserved title as a new session. A ``--name`` launch is a named
+    launch, so it carries ``--session-names`` there.
     """
     if naming.session_names is True or naming.custom:
         return ["--session-names"]
-    if naming.session_names is False:
-        return ["--no-session-names"]
     return []
 
 
@@ -5468,7 +5552,7 @@ def _naming_from_internal_args(args: list[str]) -> tuple[_NamingRequest, str]:
             custom=custom,
             with_name="--with-name" in flags,
             no_name="--no-name" in flags,
-            session_names=True if "--session-names" in flags else False if "--no-session-names" in flags else None,
+            session_names=True if "--session-names" in flags else None,
             allow_name="--allow-name" in flags,
         ),
         project or "",
@@ -5503,8 +5587,10 @@ def _resolve_session_identity(
 ) -> tuple[str, str]:
     """``(tmux session, ai_name)`` for this launch.
 
-    With human names resolved off (and no ``--name``), or for an explicit index slot,
-    use the index resolver and honor migration records for that repository. Otherwise the
+    A new session never takes an index title: with human names resolved off (and no
+    ``--name``), only an index slot that already exists is resolved, and a launch that
+    would create one refuses, naming the setting that turned names off. An existing
+    index slot uses the index resolver and honors migration records for that repository. Otherwise the
     title is composed by AC-DT-1 and its token is reserved in the name registry before
     anything else exists; a dry run plans the same title and reserves nothing.
     """
@@ -5566,7 +5652,7 @@ def _resolve_session_identity(
         return target
 
     def slot_held(slot: str) -> bool:
-        """Whether a live session, a worktree or a migration record already holds this index slot."""
+        """Whether a live session, a worktree, a session-registry record or a migration record holds this index slot."""
         from .session_migrate import recorded_migrations
 
         prefixes = [naming_prefix]
@@ -5582,10 +5668,17 @@ def _resolve_session_identity(
             for old, _, recorded_repo in recorded_migrations(_config.get_xdg_state_home())
             if recorded_repo == repo_root
         }
+        recorded: set[str] = set()
+        with contextlib.suppress(_session_registry.RegistryError, OSError):
+            recorded = {
+                str(record.get("name"))
+                for record in _session_registry.load_registry()["sessions"]
+                if isinstance(record, dict) and record.get("kind") == "local"
+            }
         for prefix in prefixes:
             prefix_slot = _session._slot_name(name, prefix)
             title = f"{prefix.lower()}-{prefix_slot}"
-            if title in retired or (repo_root / ".worktrees" / title).is_dir():
+            if title in retired or f"{engine}-{title}" in recorded or (repo_root / ".worktrees" / title).is_dir():
                 return True
             try:
                 if use_tmux and _session._resolve_explicit_tmux_slot(engine, prefix, prefix_slot):
@@ -5623,6 +5716,18 @@ def _resolve_session_identity(
     except session_title.TitleError as exc:
         _naming_exit(reporter, str(exc), 2)
     if not settings["enabled"].value and not naming.custom:
+        clean = _session._slot_name(name, naming_prefix)
+        existing = (is_remote and name.startswith(f"{engine}-")) or (
+            _session._is_explicit_slot(clean) and (is_remote or slot_held(clean))
+        )
+        if not existing:
+            _naming_exit(
+                reporter,
+                f"{settings['enabled'].layer} turns human session names off, and a new session takes a "
+                f"first name, never an index. Turn them on there (enabled = true), or name this session "
+                f"with `ai {engine} --name NAME`. An existing index session still reattaches by its title.",
+                2,
+            )
         return index_names()
     if registry is None:
         if naming.custom:
@@ -5630,8 +5735,7 @@ def _resolve_session_identity(
         _naming_exit(
             reporter,
             f"{discovery.reason}. A new session takes a first name, never an index, and there is no name list "
-            "to pick from: update that repository's checkout, then retry. "
-            "-I/--no-session-names keeps an index for one launch.",
+            "to pick from: update that repository's checkout, then retry.",
             1,
         )
     if not dry_run:
@@ -5647,8 +5751,7 @@ def _resolve_session_identity(
             _naming_exit(
                 reporter,
                 f"no session holds index {clean}, and a new session takes a first name, never an index. "
-                f"Run `ai {engine}` for a picked first name or `ai {engine} --name NAME` for one you choose; "
-                f"-I/--no-session-names keeps an index for one launch.",
+                f"Run `ai {engine}` for a picked first name or `ai {engine} --name NAME` for one you choose.",
                 2,
             )
         return index_names()
@@ -6323,6 +6426,7 @@ def _do_session_launch(
     probe: bool = False,
     launch_reason: str = "",
     split: bool = False,
+    confined: bool = False,
 ) -> None:
     agent_diagnostic_path = os.environ.pop(AGENT_DIAGNOSTIC_ENV, "")
     # One reporter for every line this launch prints. Defaulting to the active one
@@ -6334,7 +6438,7 @@ def _do_session_launch(
     # only the client library, so tmux can never be auto-installed by pip/uv and
     # must be preflighted here.
     #
-    # Resolution order (AI-CLI-yrpa): the per-machine `[session] use_tmux`
+    # Resolution order: the per-machine `[session] use_tmux`
     # setting wins outright; with no setting tmux is the default rather than an
     # opt-in; a missing tmux is installed unattended where a package manager can
     # do it; and if it is still missing the launch continues in bare mode.
@@ -6390,7 +6494,7 @@ def _do_session_launch(
     # direnv preflight, alongside tmux above for the same reason: it is a native
     # binary that pip/uv can never supply. Unlike tmux it is never fatal — the
     # engine runs fine without a project environment, and making a launch depend
-    # on it is the exact regression AI-CLI-ai-c-direnv-jsqn fixed. So this
+    # on it is a regression that was already fixed once. So this
     # auto-installs when it can and otherwise prints remediation and continues.
     if not no_direnv:
         # A dry run reports what is missing but installs nothing.
@@ -6398,7 +6502,8 @@ def _do_session_launch(
         _direnv_root = Path.cwd()
         if project and not remote:
             try:
-                _named_dir = _config._find_project_dir(_config.resolve_project_alias(project))
+                aliases = _config.get_project_aliases(project=project, prefix=project_prefix_override)
+                _named_dir = _config._find_project_dir(_config.resolve_project_alias(project, aliases))
             except _config.ProjectPrefixError as exc:
                 reporter.error("request", str(exc))
                 sys.exit(1)
@@ -6433,7 +6538,7 @@ def _do_session_launch(
         not project_prefix_override
         and not name
         and not project
-        and not _config.validate_registry_completeness(interactive=sys.stdin.isatty())
+        and not _config.validate_registry_completeness(interactive=_out.stdin_is_tty())
     ):
         sys.exit(1)
 
@@ -6465,7 +6570,8 @@ def _do_session_launch(
             reporter.error("request", "--project name must not contain path separators")
             sys.exit(1)
         try:
-            _lp_name = _config.resolve_project_alias(project)
+            aliases = _config.get_project_aliases(project=project)
+            _lp_name = _config.resolve_project_alias(project, aliases)
             project_prefix = _config.resolve_project_prefix_by_name(_lp_name)
         except _config.ProjectPrefixError as exc:
             reporter.error("request", str(exc))
@@ -6501,7 +6607,7 @@ def _do_session_launch(
     # conflating those is what let a tmux whose shared library had vanished with a
     # rebuilt container filesystem pass this preflight, report "launching inside
     # tmux", get a worktree created and synchronized, and only then die at
-    # `tmux new-session` on the loader's own error (AI-CLI-i2ih). Resolving it
+    # `tmux new-session` on the loader's own error. Resolving it
     # here means an unusable tmux degrades to bare BEFORE anything exists, which
     # is the same ordering the version-mismatch refusal below is built on.
     # Not for a remote dispatch, for the same reason the report below is skipped
@@ -6558,7 +6664,7 @@ def _do_session_launch(
     # ownership guarantee in this launcher is built on `#{session_id}`: such a build
     # answers `new-session -P -F '#{session_id}'` with the literal `#session_id`, so
     # the opaque id and the generation marker are both unobtainable and the session
-    # cannot be fenced for a later kill (AI-CLI-siow).
+    # cannot be fenced for a later kill.
     #
     # Degrading HERE is the whole point. Before this, the condition surfaced at
     # `new-session` — after the worktree had been created, synchronized and
@@ -6623,7 +6729,7 @@ def _do_session_launch(
                 reporter.phase(_tmux_phase).outcome(_tmux_outcome)
 
         # REFUSE before creating anything when the client and the running server
-        # are different versions (AI-CLI-tmuxmix). Measured 2026-09-06: with a
+        # are different versions. Measured 2026-09-06: with a
         # NEWER client against an OLDER live server, `new-session -d` SUCCEEDED
         # and the attach then died with `open terminal failed: not a terminal`,
         # so five sessions were created that the operator could not enter. Every
@@ -6704,7 +6810,7 @@ def _do_session_launch(
     # A platform with NO pty API is the separate third case and must not refuse.
     # `os.openpty` is POSIX-only, so a Windows host without tmux can satisfy neither
     # side however it is configured, and refusing would strand the launch route there
-    # -- reintroducing the resolved P1 AI-CLI-vs8 and breaking the launcher's contract
+    # -- reintroducing the resolved hard exit on Windows without tmux and breaking the launcher's contract
     # that a missing enhancement degrades a launch rather than blocking it. It still
     # says so once, because silent degradation is the shape being eliminated.
     #
@@ -6779,7 +6885,7 @@ def _do_session_launch(
                 "remote",
                 "[remote] host not set in ~/.config/ai-cli-utils/config.toml.\n"
                 f"  -R launches the session on the configured remote host, and this machine "
-                f"({socket.gethostname()}) has none.\n"
+                f"({_config.detect_machine_profile()['host_id']}) has none.\n"
                 "  To launch here, drop -R. To launch on the remote, run the command from the client machine.",
             )
             sys.exit(1)
@@ -6787,12 +6893,12 @@ def _do_session_launch(
         port = str(remote_cfg.get("port", 22))
         id_file = remote_cfg.get("identity_file", "")
         transport = remote_cfg.get("transport", "mosh")
+        raw_project = project or _config.get_current_project_name()
         try:
-            aliases = _config.get_project_aliases()
+            aliases = _config.get_project_aliases(project=raw_project, prefix=project_prefix)
         except _config.ProjectPrefixError as exc:
             reporter.error("request", str(exc))
             sys.exit(1)
-        raw_project = project or _config.get_current_project_name()
         if project and ("/" in project or "\\" in project):
             reporter.error("request", "--project name must not contain path separators")
             sys.exit(1)
@@ -6830,11 +6936,12 @@ def _do_session_launch(
                 resume=resume,
                 bare=bare,
                 remote_args=remote_args or [],
+                confined=confined,
             )
             return
 
         # KEEPALIVE on the one connection that is long-lived. This is HARDENING, and
-        # explicitly NOT the fix for AI-CLI-w679 -- saying so because the obvious reading
+        # explicitly NOT the fix for a dropped link ending the session -- saying so because the obvious reading
         # is wrong. `ssh -G` against the reporting operator's own configured target already
         # resolved `serveraliveinterval 30` and `serveralivecountmax 3` out of their
         # ssh_config, so the drop they reported was not caused by a missing keepalive.
@@ -6894,6 +7001,8 @@ def _do_session_launch(
             remote_cmd += f" {shlex.quote(_remote_arg)}"
         if resume:
             remote_cmd += " --resume"
+        if confined:
+            remote_cmd += " --confined"
         if allow_partial_migration:
             remote_cmd += f" {ALLOW_PARTIAL_MIGRATION_OPTS[1]}"
         # The local wrapper owns transport state, an iTerm profile, and its
@@ -7047,7 +7156,7 @@ def _do_session_launch(
                 reporter, kind="remote", name=name, session_name=_r_ai_name, remote=_registry_remote
             )
             reporter.handoff(engine=_engine_display_name(engine), session=_r_ai_name)
-            # Runs the session in-process instead of `execvp`-ing a shell (AI-CLI-w679).
+            # Runs the session in-process instead of `execvp`-ing a shell.
             # The exec was what made this path fragile: it replaced this process, so a
             # dropped connection ended the session outright and left no Python behind to
             # reconnect or to hand the terminal back -- even though the remote side runs
@@ -7119,7 +7228,7 @@ def _do_session_launch(
                 # overwrites the entry's engine and name, so the launcher's own
                 # `(c, c-r-<ai_name>)` is replaced moments later by the environment's
                 # SessionStart hook writing `(claude-session-start, <ai_name>)` --
-                # the shape a real host almost always holds (AI-CLI-fkvp). The engine
+                # the shape a real host almost always holds. The engine
                 # scopes nothing here: ai_name has no engine segment, so every engine's
                 # session in one slot shares one worktree, and the prefixed name
                 # already carries its engine.
@@ -7159,10 +7268,14 @@ def _do_session_launch(
                 reporter.error("worktree", f"cannot enter existing session directory: {exc}")
                 sys.exit(1)
         if not remote_session_exists:
-            aliases = _config.get_project_aliases()
             raw_project, project_source = _resolve_remote_project(project, config)
             if raw_project:
-                project_name = _config.resolve_project_alias(raw_project, aliases)
+                try:
+                    aliases = _config.get_project_aliases(project=raw_project, prefix=project_prefix)
+                    project_name = _config.resolve_project_alias(raw_project, aliases)
+                except _config.ProjectPrefixError as exc:
+                    reporter.error("request", str(exc))
+                    sys.exit(1)
                 project_dir = _config._find_project_dir(project_name)
                 if not project_dir.is_dir():
                     _exit_missing_project_dir(project_name, project_dir, project_source, f"ai {engine} -R -p PROJECT")
@@ -7173,7 +7286,12 @@ def _do_session_launch(
         # Mirrors the is_remote path above, refusal included -- an absent directory
         # strands the session in the wrong root identically either way, and only the
         # remote half of that is reachable without passing -p.
-        _local_project = _config.resolve_project_alias(project)
+        try:
+            aliases = _config.get_project_aliases(project=project, prefix=project_prefix)
+            _local_project = _config.resolve_project_alias(project, aliases)
+        except _config.ProjectPrefixError as exc:
+            reporter.error("request", str(exc))
+            sys.exit(1)
         _local_project_dir = _config._find_project_dir(_local_project)
         if not _local_project_dir.is_dir():
             _exit_missing_project_dir(_local_project, _local_project_dir, "-p/--project", f"ai {engine} -p PROJECT")
@@ -7331,6 +7449,7 @@ def _do_session_launch(
             extra_args=extra_args,
             probe=probe,
             agy_command=agy_cmd,
+            confined=confined,
         )
         return
 
@@ -7465,11 +7584,15 @@ def _do_session_launch(
             sys.exit(1)
         reporter.phase("worktree").outcome(f"reusing saved --no-worktree directory {saved_agy_no_worktree_cwd}")
     if replay_recipe is None and config.get("worktree", {}).get("enabled", True) and not no_worktree:
-        # Repair backstop (AI-CLI-99), early — before any git work this launch does.
+        # Repair backstop, early — before any git work this launch does.
         # repo_root is the shared main working tree and must never be
         # core.bare=true / carry a stale core.worktree, regardless of source
         # (leaked GIT_* env, a prior interrupted worktree op, CC's own
         # isolation:worktree tool, ...).
+        for _repaired in _windows_ownership.repair_refused_repository(Path.cwd()):
+            reporter.phase("worktree").outcome(
+                f"gave {_repaired} back to this user: git refused it as owned by Administrators"
+            )
         _repair_root = _session.detect_repo_root()
         if _repair_root:
             repair_bare_worktree_config(_repair_root)
@@ -7497,12 +7620,15 @@ def _do_session_launch(
                 # Compatibility for callers that replace create_worktree in-process.
                 worktree_path, worktree_created = worktree_result, False
             if not worktree_path:
+                git_said = _windows_ownership.git_refusal(Path.cwd())
                 reporter.error(
                     "worktree",
                     # Same reasoning as the RuntimeError branch above: -W/--no-worktree
                     # is not the escape hatch from a refusal to use the repository root.
                     "could not create or reuse the isolated session worktree; refusing to launch in the "
-                    "repository root. Re-run once the git worktree error above is resolved.",
+                    "repository root."
+                    + (f" git said: {git_said}" if git_said else "")
+                    + " Re-run once the git worktree error is resolved.",
                 )
                 sys.exit(1)
             # The opt-out is named on creation only: a directory appearing under
@@ -7531,7 +7657,7 @@ def _do_session_launch(
         # A launch that is about to ATTACH to a running engine must leave its checkout's
         # git state alone: the sync below resets the index, rebases the branch and
         # stashes/pops uncommitted edits, all under an agent that is working in that
-        # tree right now (AI-CLI-gnng). It used to run for every launch, before the
+        # tree right now. It used to run for every launch, before the
         # has-session check further down that knows the session is live. A session
         # with only dead panes is replaced rather than attached, and --sandbox replaces
         # a live one, so both of those are still synchronized for the engine they start.
@@ -7758,6 +7884,7 @@ def _do_session_launch(
                 session_id=session_id,
                 agy_cmd=agy_cmd,
                 sandbox=use_sandbox,
+                confined=confined,
             )
         except _transcript_restore.TranscriptRestoreError as exc:
             reporter.error("resume", str(exc))
@@ -7796,7 +7923,7 @@ def _do_session_launch(
             if not agy_print_bare:
                 _transport.restore_terminal()
                 _transport.flush_terminal_input()
-            on_pty = compact_transport is not None and compact_transport.kind == "pty" and not agy_print_bare
+            on_pty = _runs_on_pty(compact_transport, agy_print_bare=agy_print_bare)
             if engine == "cx":
                 fifo = None
                 if on_pty:
@@ -7872,6 +7999,7 @@ def _do_session_launch(
                 session_id=session_id,
                 agy_cmd=agy_cmd,
                 sandbox=use_sandbox,
+                confined=confined,
             )
         elif engine == "c":
             command = ["claude"]
@@ -7888,6 +8016,7 @@ def _do_session_launch(
                 fresh=not resume,
                 route="paired-host-tmux" if is_remote else "local-tmux",
                 sandbox=use_sandbox,
+                confined=confined,
                 extra_args=extra_args,
             )
         else:
@@ -8022,6 +8151,7 @@ def _do_session_launch(
         iterm2_cfg=_iterm2_cfg,
         agy_cmd=agy_cmd if engine == "g" else None,
         agy_args=list(extra_args) if engine == "g" and extra_args else None,
+        agy_confined=confined if engine == "g" else False,
         resume=resume,
         pi_provider=pi_provider,
         launch_log_path=launch_log_path,
@@ -8038,7 +8168,7 @@ def _do_session_launch(
     # probe of THIS session's existence or identity uses the exact `=NAME` target: a
     # bare name is a unique-PREFIX match in tmux, so with slot 1 free and slot 10 live
     # `-t c-x-1` answers for c-x-10 -- which attached to slot 10, and under --sandbox
-    # killed it as the session "to replace" (AI-CLI-gqb3).
+    # killed it as the session "to replace".
     existing = subprocess.run(tmux_binary.argv("has-session", "-t", f"={session_id}"), capture_output=True, check=False)
     if detached and existing.returncode == 0:
         raise RuntimeError("session already exists; detached replay refuses a duplicate")
@@ -8056,7 +8186,7 @@ def _do_session_launch(
             tmux_binary.argv("has-session", "-t", f"={session_id}"), capture_output=True, check=False
         )
     if existing.returncode == 0:
-        # A supervisor crash (e.g. AI-CLI-t8h5) leaves the tmux session alive with
+        # A supervisor crash leaves the tmux session alive with
         # a dead pane and no process to react to a fresh script. Reattaching to it
         # just shows the frozen final output forever instead of relaunching, so
         # treat an all-dead-pane session as absent and let it recreate below. The
@@ -8088,7 +8218,7 @@ def _do_session_launch(
     # Stable script path: refreshed on every launch/re-attach so the session script's
     # mtime check detects updates (e.g. after `ai update`) and hot-reloads. Written
     # only when the template actually changed — otherwise a plain re-attach would bump
-    # the mtime and make the running wrapper exec a pointless reload (AI-CLI-129).
+    # the mtime and make the running wrapper exec a pointless reload.
     _register_run_state(new_start=existing.returncode != 0)
     _sessions_dir = _config.get_xdg_state_home() / "sessions"
     _script_path = str(_sessions_dir / f"{session_id}.sh")
@@ -8186,7 +8316,7 @@ def _do_session_launch(
                     # running beforehand, a brand-new server started by the same client
                     # answered `#session_id` and `#version` exactly the same way, so a
                     # restart cannot change the outcome. Sending the operator to restart
-                    # was sending them to a dead end (AI-CLI-siow).
+                    # was sending them to a dead end.
                     "  Retrying will not help, and neither will restarting the tmux server:"
                     " a freshly started\n"
                     "  server on such a build does not expand formats either. Relaunch with"
@@ -8306,6 +8436,7 @@ def _session_command(engine: str):
         allow_partial_migration=False,
         probe=False,
         split=False,
+        confined=False,
     ):
         if remote_machine and not remote:
             raise click.UsageError("--remote-machine requires -R/--remote")
@@ -8331,6 +8462,10 @@ def _session_command(engine: str):
             )
             config = _config.load_config()
             reporter.detail("request", "configuration loaded")
+            elevated_refusal = _windows_ownership.elevated_launch_refusal(config)
+            if elevated_refusal:
+                reporter.error("start", elevated_refusal)
+                sys.exit(1)
             # A dry run must not reinstall this CLI or start a tunnel either. Both
             # sit above _do_session_launch, so its own dry-run exit cannot cover
             # them: measured, `ai c 98 --dry-run` re-installed the tool and re-exec'd
@@ -8340,14 +8475,33 @@ def _session_command(engine: str):
                 if not remote:
                     _ensure_wake_sidecar(config)
                 trigger_background_update()
+                _name_reconcile_trigger.start_background_reconcile()
                 with reporter.phase("install", "checking installed version") as install_phase:
                     origin = _launch_install_origin()
                     skip_auto_update = _auto_update_skipped()
                     client = None if skip_auto_update else (_sync_launch_client(config, origin) if remote else None)
-                    reexec = False if skip_auto_update else (_auto_update_if_stale(config) is True)
-                    decision = _install_decision(client, reexec, skipped=skip_auto_update)
+                    stamp_file = (
+                        None if skip_auto_update else _config.get_xdg_state_home() / "last_install_fingerprint.txt"
+                    )
+                    check = None
+                    try:
+                        check = _check_launch_install(config, stamp_file)
+                    except TimeoutError:
+                        reporter.warning("install", "version check timed out; continuing with the installed version.")
+                    except OSError:
+                        reporter.warning("install", "version check could not read the source or state; continuing.")
+                    reexec = (
+                        not skip_auto_update
+                        and check is not None
+                        and _auto_update_if_stale(config, check=check) is True
+                    )
+                    if check is None:
+                        version, decision = "unknown", "version unchecked"
+                    else:
+                        version = check.version
+                        decision = _install_decision(client, reexec, skipped=skip_auto_update)
                     reexec = reexec or (client is not None and client.check.state is ClientState.SYNCED)
-                    install_phase.outcome(f"{origin.value} {_pkg_version_string()}; {decision}")
+                    install_phase.outcome(f"{origin.value} {version}; {decision}")
                 if client is not None and client.check.state is ClientState.BEHIND:
                     reporter.warning(
                         "install",
@@ -8392,12 +8546,13 @@ def _session_command(engine: str):
                 launch_log_path=str(launch_log.path) if launch_log.path is not None else None,
                 dry_run=dry_run,
                 remote_args=list(remote_args),
-                attach=sys.stdin.isatty() and not split,
+                attach=_out.stdin_is_tty() and not split,
                 naming=naming,
                 allow_partial_migration=allow_partial_migration,
                 probe=probe,
                 launch_reason=launch_reason,
                 split=split,
+                confined=confined,
             )
         finally:
             _launch_reporter.activate(previous_reporter)
@@ -8752,7 +8907,7 @@ def _session_options(func):
     # real, creates a worktree and a branch, and starts a session. A flag whose
     # entire promise is "do nothing" silently doing everything is the worst
     # available failure, and docs/tools/ai-cli-usage.md has advertised this flag
-    # for `ai c`/`ai g` the whole time (AI-CLI-wepi).
+    # for `ai c`/`ai g` the whole time.
     func = click.option(
         "-d",
         "--dry-run",
@@ -8806,7 +8961,6 @@ def _session_options(func):
     func = click.option("-w", "--with-name", is_flag=True, help="With a label, keep a first name after it")(func)
     func = click.option("-u", "--no-name", is_flag=True, help="With a label, drop the first name")(func)
     func = click.option("-S", "--session-names", is_flag=True, help="Use a first name for this launch")(func)
-    func = click.option("-I", "--no-session-names", is_flag=True, help="Use an index for this launch")(func)
     func = click.option("-R", "--remote", is_flag=True, help="Run session on the default remote machine")(func)
     func = click.option(
         *SPLIT_OPTS,
@@ -9185,13 +9339,13 @@ def _prepare_chief_launch(
             )
             options["resume"] = False
         else:
-            slot = _chief_of_staff.chief_slot(ai_name)
             _out.error(
                 Tag.COS,
                 "resume",
                 f"no resumable chief session for {ai_name} on {_config.detect_machine_profile()['host_id']}: "
                 "nothing running, and no saved session to resume; start one with "
-                f"`ai c {slot}` (from another machine: `ai c {slot} -R -p {_chief_project_alias(chief_project)}`).",
+                f"`ai c {chief_name}` (from another machine: "
+                f"`ai c {chief_name} -R -p {_chief_project_alias(chief_project)}`).",
             )
             sys.exit(1)
 
@@ -9267,6 +9421,7 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
     chief = options.pop("chief", False)
     machine_key = options.pop("machine_key", "")
     fm_home = options.pop("fm_home", "")
+    confined = options.pop("confined", False)
     naming = _NamingRequest.from_options(options)
     chief_name = _chief_of_staff.setting("session_name").casefold()
     if chief_name and name.casefold() == chief_name and ctx.args and ctx.args[0].isdigit():
@@ -9300,7 +9455,7 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
             # role and home through the inherited environment.
             os.environ.pop(_chief_of_staff.ROLE_ENV, None)
             os.environ.pop(_chief_of_staff.FM_HOME_ENV, None)
-        _session_command(engine)(ctx, **options, remote_args=remote_args, naming=naming)
+        _session_command(engine)(ctx, **options, remote_args=remote_args, naming=naming, confined=confined)
     except SystemExit as exc:
         # As the remote side of -R, a launch that refused before handing off exits with a
         # code of its own, so the dispatcher's reconnect ladder can tell a refusal, which
@@ -9325,7 +9480,7 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
         "with the parts left and the --finish command to run once it exits.\n\n"
         "Resume an existing session by name with `ai c TITLE -r`, or `ai c TITLE -R -r` for one "
         "on the remote host. TITLE is the session's title, ending in a first name "
-        "(myrepo-box-ada) or a legacy index (myrepo-box-2); a first name alone also works. "
+        "(myrepo-box-ada), or the index of one started before first names (myrepo-box-2); a first name alone also works. "
         "Without -r, a NAME that is not an existing title labels a NEW session, and the "
         "launch says so before it creates anything. The chief of staff resumes with `ai cos -r`.\n\n"
         "For a throwaway probe or test session, use `ai c -t [NAME]`: nothing treats it as a "
@@ -9353,6 +9508,9 @@ def cmd_c(ctx, **options):
     context_settings=SESSION_CONTEXT,
     help=(
         "Launch an Antigravity (agy) session.\n\n"
+        "Interactive sessions run `agy` directly by default so they inherit the full host environment. "
+        "Pass -K/--confined (or set `[agy] confined = true` in config.toml) to wrap Linux interactive "
+        "launches through `agy-run interactive` and the one-shot `/agy-bridge` socket instead.\n\n"
         "Requires Google account sign-in (`~/.gemini/antigravity-cli/antigravity-oauth-token`) and refuses "
         "API-billed `modelProvider` settings so launches never fall back to API billing. "
         "Confirmed sessions bind to their native conversation ID and resume with `--conversation`. "
@@ -9363,6 +9521,12 @@ def cmd_c(ctx, **options):
     ),
 )
 @_session_options
+@click.option(
+    "-K",
+    "--confined",
+    is_flag=True,
+    help="Wrap Linux interactive agy launches through `agy-run interactive` and `/agy-bridge` (default: off; or set [agy] confined = true)",
+)
 def cmd_g(ctx, **options):
     # Pure delegation: every option is forwarded by name. Spelling the
     # parameter list out four times meant a new option had to be threaded
@@ -9505,7 +9669,7 @@ def cmd_doctor(dry_run):
     #
     # Being on PATH is reported separately from actually running, because a tmux
     # that resolves and then dies on a missing shared library used to read as
-    # `OK tmux` while no session could start (AI-CLI-d89q).
+    # `OK tmux` while no session could start.
     tmux_note = "optional; -b/--bare and use_tmux=false opt out"
     tmux_ok = _tmux_setup.tmux_runs()
     if not tmux_ok and _tmux_setup.tmux_present():
@@ -9522,8 +9686,8 @@ def cmd_doctor(dry_run):
     # zsh IS provisioned here, unlike tmux. The difference is that tmux has two
     # legitimate permanent answers (-b/--bare, use_tmux=false) so its absence may
     # be a choice, whereas zsh is simply the interpreter a session prefers and
-    # nobody opts out of it -- they just end up on bash without being told
-    # (AI-CLI-s2q2). `ai doctor` is an explicit command with a terminal, so it is
+    # nobody opts out of it -- they just end up on bash without being told.
+    # `ai doctor` is an explicit command with a terminal, so it is
     # also a place escalation may be offered; --dry-run declines to install, which
     # is what makes the reporting side usable on its own.
     _zsh = _zsh_setup.ensure_zsh(
@@ -9744,6 +9908,46 @@ def cmd_notifications_list():
     sys.exit(0)
 
 
+@cmd_notifications_group.command("send", help="Send a notification through the configured channels")
+@click.option("-t", "--title", required=True, help="Notification title")
+@click.option("-b", "--body", required=True, help="Notification body")
+@click.option("-u", "--url", default=None, help="Link opened on click (Windows) or appended to the body")
+@click.option(
+    "-p",
+    "--priority",
+    type=click.Choice(["urgent", "high", "default", "low"]),
+    default="default",
+    show_default=True,
+    help="Notification priority",
+)
+@click.option(
+    "-c",
+    "--channel",
+    "channels",
+    type=click.Choice(["discord", "os"]),
+    multiple=True,
+    help="Only attempt this channel (repeatable); the OS fallback still fires when every channel fails",
+)
+@click.option("-S", "--source", default=None, help="Source recorded in the notification log (e.g. nightly-job)")
+def cmd_notifications_send(title, body, url, priority, channels, source):
+    from .notifications import Notifier
+
+    results = Notifier().send(
+        title, body, priority=priority, channels=list(channels) or None, source=source or "", url=url
+    )
+    if not results:
+        _out.error(Tag.NOTIFY, "notify", "no channel was attempted: none is configured and os_fallback is off")
+        sys.exit(1)
+    for r in results:
+        if not r.success:
+            _out.error(Tag.NOTIFY, "notify", f"{r.channel} failed: {r.error or 'unknown error'}")
+        elif r.error:
+            _out.warning(Tag.NOTIFY, "notify", f"{r.channel} sent: {r.error}")
+        else:
+            _out.emit(Tag.NOTIFY, "notify", f"{r.channel} sent")
+    sys.exit(0 if any(r.success for r in results) else 1)
+
+
 @cmd_notifications_group.command("log", help="Show notification history")
 @click.option("-n", "--last", default=10, show_default=True, help="Show last N notifications")
 @click.option("-s", "--since", default=None, help="Since DATETIME or relative (2h, 30m, 1d, yesterday)")
@@ -9773,7 +9977,10 @@ def cmd_notifications_log(last, since, from_date, to_date, source, failed):
         channels_str = " ".join(f"{ch}✓" if ch in succeeded else f"{ch}✗" for ch in row.get("channels_attempted", []))
         title_val = row["title"]
         title_trunc = title_val[:33] + "..." if len(title_val) > 36 else title_val
-        _out.emit(Tag.NOTIFY, "list", f"{time_str:<22} {row.get('source', ''):<14} {title_trunc:<36} {channels_str}")
+        line = f"{time_str:<22} {row.get('source', ''):<14} {title_trunc:<36} {channels_str}"
+        if row.get("url"):
+            line = f"{line}  {row['url']}"
+        _out.emit(Tag.NOTIFY, "list", line)
     sys.exit(0)
 
 
@@ -11741,7 +11948,89 @@ def cmd_retire_session(name, repo, dry_run, yes):
         sys.exit(1)
 
     _print_retirement(result)
+    if not dry_run:
+        from .name_commands import reconcile_title
+
+        _out.emit(Tag.RETIRE, "retire", f"  {reconcile_title(name)}")
     sys.exit(1 if result.warnings else 0)
+
+
+def _print_deletion(report) -> None:
+    """Each step of a ``delete-session`` run, what it kept, where it archived, and where it stopped."""
+    where = f"owning host {report.owning_host}: " if report.remote else ""
+    verb = "plan" if report.dry_run else "delete"
+    _out.emit(Tag.DELETE, "delete", f"{where}{report.name}: {verb}")
+    for step in report.steps:
+        detail = f"skipped: {step.detail}" if step.status == "skipped" else step.detail
+        _out.emit(Tag.DELETE, "delete", f"  {step.step}: {detail}")
+    for kept in report.kept:
+        _out.emit(Tag.DELETE, "delete", f"  kept: {kept}")
+    if report.archive:
+        _out.emit(Tag.DELETE, "delete", f"  archive: {report.archive}")
+    for command in report.restore:
+        _out.emit(Tag.DELETE, "delete", f"  restore: {command}")
+    for warning in report.warnings:
+        _out.warning(Tag.DELETE, "delete", warning)
+    if report.refused:
+        step, message = report.refused.get("step"), report.refused.get("message")
+        _out.error(Tag.DELETE, "delete", f"{step}: refused: {message}")
+        done = [s.step for s in report.steps if s.status == "done"]
+        _out.emit(Tag.DELETE, "delete", f"stopped at {step}; done: {', '.join(done) or 'none'}", err=True)
+
+
+@_cli_group.command(
+    "delete-session",
+    help=(
+        "Delete every artifact of a session and free its name: stop it, retire its worktree, delete its "
+        "merged branches, archive then remove its transcript, and release its name.\n\n"
+        "Each step keeps its own refusal, and the first refusal stops the chain; a re-run continues from the "
+        "first step not yet done. Run on another host, a recorded remote mirror routes it to the owning host."
+    ),
+)
+@click.argument("name")
+@click.option(
+    "-r",
+    "--repo",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Repo root that owns the session's worktree (default: the name row's repository, else the current one)",
+)
+@click.option("-n", "--dry-run", is_flag=True, help="Print every artifact, the step that removes it and what is kept")
+@click.option("-y", "--yes", is_flag=True, help="Skip the confirmation prompt")
+@click.option(
+    "-t", "--timeout", default=5.0, type=click.FloatRange(min=0), show_default=True, help="Seconds per teardown wait"
+)
+@click.option(
+    "--receipt", is_flag=True, hidden=True, help="Print the result as one JSON receipt, for a routed deletion"
+)
+def cmd_delete_session(name, repo, dry_run, yes, timeout, receipt):
+    """Delete session NAME's processes, worktree, merged branches, transcript and name row.
+
+    Branch tips are anchored by ``retire-session`` first, and the transcript is copied into
+    ``<state>/session-deletions/`` and read back before it is removed; the archive path is
+    printed with a restore command. An unmerged branch is kept and named.
+    """
+    import math
+
+    from .session_delete import delete_session
+
+    if not math.isfinite(timeout):
+        raise click.BadParameter("must be finite", param_hint="--timeout")
+    if receipt:
+        report = delete_session(name, repo=repo, dry_run=dry_run, timeout=timeout, local=True)
+        _out.raw(Untagged.JSON, json.dumps(report.receipt(), sort_keys=True))
+        sys.exit(report.exit_code)
+    if dry_run or not yes:
+        plan = delete_session(name, repo=repo, dry_run=True, timeout=timeout)
+        _print_deletion(plan)
+        if dry_run or plan.refused:
+            sys.exit(plan.exit_code)
+        if not _out.confirm(Tag.DELETE, "delete", f"Delete {name} and every artifact above?"):
+            _out.emit(Tag.DELETE, "delete", "Aborted.", err=True)
+            sys.exit(1)
+    report = delete_session(name, repo=repo, dry_run=False, timeout=timeout)
+    _print_deletion(report)
+    sys.exit(report.exit_code)
 
 
 def _print_audit(report, ready, skipped, out=None) -> None:
@@ -12327,7 +12616,23 @@ def cli() -> None:
     millisecond startup for bash-hook callers) and delegates everything else
     to the Click command group. Click usage errors exit with code 1 so the
     exit contract matches the argparse/sys.argv dispatcher it replaces.
+
+    An ``ai_cli`` module that fails to import mid-command (the install was replaced
+    under a running launch) is reported as one line with a retry hint and a nonzero
+    exit, for every lazy import at once; see :mod:`ai_cli.launch_imports`.
     """
+    try:
+        _dispatch_cli()
+    except ImportError as exc:
+        message = _launch_imports.install_changed_message(exc)
+        if message is None:
+            raise
+        _out.error(Tag.CLI, "install", message)
+        sys.exit(_launch_imports.INSTALL_CHANGED_EXIT)
+
+
+def _dispatch_cli() -> None:
+    """Run the ``ai internal`` fast path or the Click group, mapping their failures to exit codes."""
     if len(sys.argv) > 1 and sys.argv[1] == "internal":
         try:
             _handle_internal(sys.argv[2:])
@@ -12338,7 +12643,7 @@ def cli() -> None:
             # path many times per launch (session_script.py); an unhandled
             # KeyboardInterrupt here would print a raw traceback on every one of
             # them instead of exiting quietly like the Click path below already
-            # does (AI-CLI-s5cs).
+            # does.
             sys.exit(1)
         return
     try:

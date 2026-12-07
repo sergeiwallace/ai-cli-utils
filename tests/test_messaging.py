@@ -1,6 +1,7 @@
 import asyncio
 import socket
 import subprocess
+import sys
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -293,8 +294,19 @@ class TestNATSClientSubscribe:
         assert received == [{}]
 
 
+@pytest.fixture
+def off_windows(monkeypatch):
+    """Run as Linux: Windows never opens the tunnel, which test_windows_bus_defaults covers.
+
+    A loop is made first, because asyncio picks its loop type from ``sys.platform``.
+    """
+    asyncio.new_event_loop().close()
+    monkeypatch.setattr(sys, "platform", "linux")
+
+
+@pytest.mark.usefixtures("off_windows")
 class TestSshTunnel:
-    """Tests for NATSClient._open_ssh_tunnel host-list tunnel logic."""
+    """Tests for NATSClient._open_ssh_tunnel host-list tunnel logic, off Windows."""
 
     @pytest.mark.parametrize(
         ("host", "config"),
@@ -392,7 +404,7 @@ class TestSshTunnel:
         assert "sshd-session" in err
 
     def test_when_tunnel_up_then_ssh_f_parent_is_reaped(self, monkeypatch):
-        """AI-CLI-86: the `ssh -f` foreground parent exits after auth and must be
+        """The `ssh -f` foreground parent exits after auth and must be
         reaped, or it lingers as a zombie for the watcher's whole lifetime."""
         monkeypatch.setenv("AI_HOST", "example-host")
         client = NATSClient()
@@ -462,7 +474,10 @@ class TestNATSClientCloseTunnel:
         asyncio.run(client.close())  # no tunnel, no nc — should be silent
 
 
+@pytest.mark.usefixtures("off_windows")
 class TestOpenSshTunnel:
+    """Tests for the tunnel command NATSClient._open_ssh_tunnel builds, off Windows."""
+
     def test_skips_when_host_not_listed(self):
         client = NATSClient()
         with patch.dict("os.environ", {"AI_HOST": "hetzner"}), patch("subprocess.Popen") as mock_popen:

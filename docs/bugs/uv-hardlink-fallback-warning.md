@@ -19,8 +19,6 @@ fires on every update, training users to ignore update output.
 
 **Created:** 2026-07-30
 
-**Task:** AI-CLI-148
-
 ## Symptoms
 
 Every `ai update` — and the auto-update that runs at `ai c N` launch — prints

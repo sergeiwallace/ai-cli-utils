@@ -1,4 +1,4 @@
-"""Tests for the core.bare=true / stale core.worktree corruption fix (AI-CLI-99),
+"""Tests for the core.bare=true / stale core.worktree corruption fix,
 plus the phantom-deletion detection guards."""
 
 import contextlib
@@ -26,6 +26,30 @@ from ai_cli.git_repair import (
 )
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
+
+
+@pytest.fixture(autouse=True)
+def _no_inherited_askpass(monkeypatch):
+    """An askpass helper the caller's editor exported (VS Code's, say) would answer git's prompt.
+
+    These tests assert git's own no-prompt behaviour, so they run without one.
+    """
+    for name in ("GIT_ASKPASS", "SSH_ASKPASS"):
+        monkeypatch.delenv(name, raising=False)
+    for name in [n for n in os.environ if n.startswith("VSCODE_GIT_")]:
+        monkeypatch.delenv(name, raising=False)
+
+
+def _symlinks_available(tmp_path) -> bool:
+    """Whether this account may make symlinks (Windows may refuse without Developer Mode)."""
+    probe = tmp_path / "probe-link"
+    try:
+        probe.symlink_to(tmp_path, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        return False
+    probe.unlink()
+    return True
+
 
 # --- _git_env ---
 
@@ -266,7 +290,7 @@ def _make_remote(path):
 def _clone(remote, local):
     # --no-local: a path clone copies the source's objects/ file by file, and on a macOS
     # runner it died with ENOENT on a `.tmp-*-pack-*.rev` that vanished from the source
-    # mid-copy (AI-CLI-99pc). The pack protocol reads no transient file.
+    # mid-copy. The pack protocol reads no transient file.
     subprocess.run(["git", "clone", "-q", "--no-local", str(remote), str(local)], check=True)
     _git(local, "config", "user.email", "t@t")
     _git(local, "config", "user.name", "t")
@@ -833,6 +857,8 @@ def test_detect_missing_tracked_symlinks_when_symlink_missing_from_disk_then_rep
     lists is absent from disk (verified `os.path.lexists` failure), with no git
     error anywhere — the same shape a Claude Code `isolation: worktree` checkout
     produced for 21 real symlinks in one sub-agent worktree."""
+    if not _symlinks_available(tmp_path):
+        pytest.skip("this account cannot create symlinks")
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
@@ -963,6 +989,8 @@ def test_detect_phantom_deleted_files_when_file_modified_not_deleted_then_ignore
 def test_detect_phantom_deleted_files_when_missing_entry_is_symlink_then_ignored(tmp_path):
     """Shape A stays with its own detector: a missing tracked symlink has a different
     cause and a different fix, so reporting it here would double-warn."""
+    if not _symlinks_available(tmp_path):
+        pytest.skip("this account cannot create symlinks")
     repo = _init_repo(tmp_path)
     link = repo / "docs" / "link.md"
     link.symlink_to("plan.md")
@@ -1280,7 +1308,7 @@ def test_given_pushed_branch_when_session_launches_then_tip_unchanged_and_banner
         patch("ai_cli.main._direnv_setup.ensure_direnv", return_value=MagicMock(installed=True, detail="")),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
         patch("ai_cli.trust.ensure_workspace_trusted"),
-        patch("ai_cli.session.build_session_name", return_value=("c-myproject-1", "myproject-1")),
+        patch("ai_cli.main._resolve_session_identity", return_value=("c-myproject-1", "myproject-1")),
         patch("ai_cli.session.detect_repo_root", return_value=None),
         patch("ai_cli.session.create_worktree", return_value=(worktree, False)),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
@@ -1338,7 +1366,7 @@ def test_given_resolved_staged_merge_when_launch_syncs_published_merge_mode_then
         patch("ai_cli.main._direnv_setup.ensure_direnv", return_value=MagicMock(installed=True, detail="")),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
         patch("ai_cli.trust.ensure_workspace_trusted"),
-        patch("ai_cli.session.build_session_name", return_value=("c-myproject-1", "myproject-1")),
+        patch("ai_cli.main._resolve_session_identity", return_value=("c-myproject-1", "myproject-1")),
         patch("ai_cli.session.detect_repo_root", return_value=None),
         patch("ai_cli.session.create_worktree", return_value=(worktree, False)),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),

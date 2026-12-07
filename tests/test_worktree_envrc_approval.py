@@ -40,6 +40,7 @@ from unittest.mock import patch
 
 import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
+from launch_naming import stub_identity
 
 from ai_cli.direnv_setup import BYPASS_ENV
 from ai_cli.launch_reporter import LaunchReporter
@@ -478,6 +479,7 @@ def test_given_a_launch_whose_envrc_stays_blocked_then_the_notice_precedes_the_w
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
         patch("ai_cli.trust.ensure_workspace_trusted"),
+        stub_identity("c", "myapp-tst-1"),
         pytest.raises(SystemExit),
     ):
         _do_session_launch(

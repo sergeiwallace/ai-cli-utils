@@ -51,13 +51,14 @@ def _output_tail(*streams: str | bytes | None) -> str:
 def sync_locked_environment(wt_dir: Path) -> None:
     """Sync the temp worktree's locked environment so the project's pre-push gate can run its tools.
 
-    A project without ``uv.lock`` needs nothing. ``--frozen`` keeps the run from rewriting the lock.
+    A project without ``uv.lock`` needs nothing. ``--frozen`` keeps the run from rewriting the lock. A plain
+    ``uv sync`` is exact and would remove the extras the pre-commit sync installed, so it names the same set.
     """
     if not (wt_dir / "uv.lock").is_file():
         return
     try:
         result = subprocess.run(
-            ["uv", "sync", "--frozen"],
+            ["uv", "sync", "--frozen", "--all-extras", "--dev"],
             cwd=wt_dir,
             capture_output=True,
             text=True,

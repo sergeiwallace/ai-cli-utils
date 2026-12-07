@@ -44,7 +44,9 @@ The plan has one of three modes:
   plans enough shards for `seconds_per_shard` each, so a selection of slow files gets more shards
   than its file count gives. A file missing from the table weighs the table's mean. Refresh the
   table from a green full run's `junit-windows-*` artifacts with
-  `python3 scripts/select_tests.py record-durations -o windows -x <junit.xml files>`.
+  `python3 scripts/select_tests.py record-durations -o windows -x <junit.xml files>`, which also
+  rewrites `config/test-durations-windows-tests.json`, the per-test seconds the shards balance by
+  (macOS: `-o macos` and the `junit-macos-*` artifacts).
 - `full`: the event is a push to `main`, the schedule or a dispatch. Every shard runs the whole
   suite. A pull request plan is never `full`.
 - `failed`: a changed path maps to no test and no table declares it, or a changed path reaches
@@ -63,6 +65,12 @@ Each passes only when the plan job succeeded and either every shard passed or th
 no file for that operating system. A failed plan, a skipped shard with a non-empty selection, or
 any failed shard turns the check red. `lint` also collects the whole suite with
 `pytest --collect-only`, so every test module still imports on every pull request.
+
+Measured cost, 2026-12-06 00:00 to 12:00 UTC (`scripts/ci_minutes.py`): the median pull request
+commit took 107.1 job-minutes (Linux 14.5, macOS 22.0, Windows 86.2) over 51 complete commits,
+against 319.2 before selection. A push to `main` runs the full matrix at a median of 351.3.
+Run ids and selected-file counts are in the plan's
+[after-selection table](../plans/ai-cli-bzehj-selective-testing.md#after-selection-ac-92).
 
 ### Reading a plan summary
 
@@ -127,6 +135,12 @@ an autouse fixture or hook reaches, an import, an assignment that calls somethin
 top-level statement fail closed as global. `exec` or `eval` in the conftest, or a nested
 `conftest.py` naming a reaching unit, fail closed as unknown impact. Adding or deleting the
 conftest still fails on the `root-conftest` row.
+
+A touched statement in the conftest, or in a module the conftest uses, counts as changed only
+when its syntax tree differs once docstrings are dropped. A change to docstrings, comments or
+blank lines alone is not global and selects nothing through the conftest, even inside a hook or
+an autouse fixture. Any other change to the tree, a non-docstring string such as an assertion
+message included, still fails closed, and so does a statement that only moved.
 
 A modified `uv.lock` is planned per package (D-14). A package that changed, was added or was
 removed selects the tests importing it or any package depending on it, directly or through the
@@ -200,15 +214,15 @@ Coverage is uploaded only from full runs, so every figure is a whole-suite figur
 
 ### Before a push
 
-The `selected-tests` hook runs `select_tests.py run` locally. For now it ships at pre-commit's
-`manual` stage, so it runs only when asked:
-`pre-commit run --hook-stage manual selected-tests`. It plans the commit, `HEAD` by default,
+The `selected-tests` hook runs `select_tests.py run` locally as the pre-push gate. The
+whole-suite `test-gate` hook is at the `manual` stage: no commit, push or pull-request gate runs
+the full suite, which runs only on the scheduled job against `main`. The hook plans the commit, `HEAD` by default,
 and fails on an unmapped path. A global-impact path does not refuse the push; the hook says the
 pull request's plan will fail closed, so the change has to be split or bounded.
 When that commit is `HEAD` and the tree is clean, it runs the
 changed test files every time and the rest of the selection within a 600-second budget,
-reporting anything it left to CI. It moves to the pre-push stage once machines that serialise
-test runs set `SELECT_TESTS_WRAPPER` to the command prefix that does it.
+reporting anything it left to CI. A machine that serialises test runs sets
+`SELECT_TESTS_WRAPPER` to the command prefix that does it.
 
 ## Hosted first, with a self-hosted fallback
 
@@ -405,7 +419,7 @@ three test checks are the aggregator jobs described in
 [Selective testing on pull requests](#selective-testing-on-pull-requests); the shard jobs are not
 required, because a skipped required check passes. The checks were
 removed during the retirement, left out while the failures above were live, and restored together
-once those were fixed (AI-CLI-66mk).
+once those were fixed.
 
 Two things had to change alongside registering the names. `test-macos` lost its
 `continue-on-error: true`, because a job permitted to fail cannot gate anything — requiring one is
@@ -599,6 +613,17 @@ kill as a crashed worker. Real-Dolt cases now get a 900-second bound of their ow
 `(shard 1/12)` to `(12/12)`. At shard 5/8's pace, about 42 minutes for an eighth of the
 suite, a twelfth takes about 28 minutes.
 
+On 2026-12-06 the longest of twelve Windows shards still ran 24 minutes, past half the
+40-minute cap, so a full run now splits into up to twenty shards of about 1260 measured
+seconds each (`[shards.windows]` in `config/test-selection.toml`). The measurements are in
+the selective-testing plan's "Shard retune (AC-9.2)" section.
+
+Twenty shards still left a Windows shard at 26 minutes, because the node-id hash balanced test
+counts, not seconds, and a few real-Dolt cases of several minutes each drew the same shard. The
+Windows and macOS shard steps now pass `--ci-shard-durations` with their OS's per-test table, and
+`pytest_ci_shard` places the timed tests longest first on the least-loaded shard; a test the
+table does not name keeps its hash shard. The module docstring states the rule.
+
 ## macOS suite runtime: two shards
 
 `test-macos` had a 45-minute cap and one job. Healthy runs on `main` took 42 minutes by
@@ -609,8 +634,9 @@ runs the same way as Windows: `test-macos (shard 1/2)` and `(shard 2/2)` split t
 under `always()`. The 45-minute cap stays and applies to each shard. A full run passed that cap
 at 94% on two shards in 2026-11, before a fix stopped restart tests waiting out a relaunch
 timeout. After that fix a full run's tests take about 46 minutes in all, so the planner splits a
-full macOS run into up to two shards of 167 files (`[shards.macos]` in
-`config/test-selection.toml`).
+full macOS run into up to four shards (`[shards.macos]` in
+`config/test-selection.toml`): two shards left the longest at 31 minutes on 2026-12-06, past
+half the cap.
 
 ## bash 3.2 on Linux
 

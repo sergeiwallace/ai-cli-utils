@@ -38,16 +38,20 @@ files_per_shard = 334
 max_shards = 1
 
 [shards.macos]
-files_per_shard = 167
-max_shards = 2
-seconds_per_shard = 5760
+files_per_shard = 92
+max_shards = 4
+seconds_per_shard = 2880
 durations = "config/test-durations-macos.json"
+test_durations = "config/test-durations-macos-tests.json"
+min_test_seconds = 1.0
 
 [shards.windows]
-files_per_shard = 28
-max_shards = 12
-seconds_per_shard = 2100
+files_per_shard = 18
+max_shards = 20
+seconds_per_shard = 1260
 durations = "config/test-durations-windows.json"
+test_durations = "config/test-durations-windows-tests.json"
+min_test_seconds = 1.0
 
 [[full_triggers]]
 name = "root-conftest"
@@ -71,6 +75,12 @@ tests = [
     "tests/test_select_tests_run.py",
 ]
 reason = "loaded by pyproject addopts, it sets address-space limits and a watchdog for every pytest process but changes no test body; a bounded selection checks it: its own tests cover the limit, watchdog and notice-file cleanup paths, and the other selected files start real pytest sessions through the root addopts, so each lane's selected run loads the guard (D-12)"
+
+[[full_triggers]]
+name = "shard-plugin"
+paths = ["pytest_ci_shard.py"]
+tests = ["tests/test_pytest_ci_shard.py", "tests/test_pytest_terminal_group.py", "tests/test_pytest_select_plan.py"]
+reason = "loaded only by -p pytest_ci_shard, it chooses which collected tests each CI shard runs and changes no test body; its own tests drive it through pytest over synthetic suites and duration tables, and the other two run it beside the plugins it is loaded with (D-12)"
 
 [[full_triggers]]
 name = "pytest-plugins"
@@ -102,15 +112,31 @@ reason = "the planner's own tests, the CI selection contract and the whole-tree 
 [[conftest_guards]]
 name = "desktop-escape-toast-guard"
 units = [
-    "_refuse_real_plyer_toasts",
     "_refuse_real_windows_toasts",
-    "_RefusingPlyerNotification",
     "_RefusingToast",
     "_RefusingWindowsToaster",
+    "_RefusingInteractableWindowsToaster",
     "_DESKTOP_ESCAPE_IMPORT",
 ]
 tests = ["tests/test_desktop_escape_guard.py", "tests/test_notifications.py"]
 reason = "the root conftest's desktop-escape toast guard shadows one module in sys.modules so a test cannot raise a real toast; it changes no test body, and its own tests drive the refusal and the notifier branch it stands in for (D-17)"
+
+[[conftest_guards]]
+name = "real-process-spawn-guard"
+units = ["_reject_real_agent_processes", "_fail_on_desktop_escape"]
+tests = [
+    "tests/test_desktop_escape_guard.py",
+    "tests/test_spawn_guard_shell_payload.py",
+    "tests/test_tmux_launch_report.py",
+    "tests/test_tmux_loader_repair.py",
+]
+reason = "the root conftest refuses a spawn of a protected or desktop-reaching binary and fails the test that tried one; it changes no test body that does not spawn, and these tests drive the refusal, its messages and the end-of-test report directly"
+
+[[conftest_guards]]
+name = "canonical-registry-guard"
+units = ["_guard_real_canonical_worktree_registry"]
+tests = ["tests/test_canonical_registry_isolation.py"]
+reason = "the root conftest fails a test whose canonical-worktree registry could resolve to the operator's real one; it changes no test body, and these tests drive the breach check and the redirect it guards"
 
 [[conftest_guards]]
 name = "launch-handoff-environment-isolation"
@@ -125,6 +151,76 @@ tests = [
     "tests/test_launch_reporter.py",
 ]
 reason = "the root conftest records each variable a launch rewrites in its own environment before its hand-off, so teardown restores it; a test body sees the environment it saw before, and these tests run each rewriting launch path and then a reader in one serial inner session (D-17)"
+
+[[conftest_guards]]
+name = "killed-run-state-roots"
+units = ["pytest_sessionstart", "sweep_dead_run_roots", "_dead_run_owner", "_record_run_owner", "_RUN_OWNER_RECORD"]
+tests = [
+    "tests/test_killed_run_state_roots.py",
+    "tests/test_circusd_leak_guard.py",
+    "tests/test_process_leak_guard.py",
+]
+reason = "each run records its own pid as its state root's owner, and a starting run stops the circusd daemons left under a root whose owner has exited, then removes that root; it changes no test body, and the killed-run tests drive both halves with real processes beside the leak-guard tests that share the run id and the circusd finder (D-17)"
+
+[[conftest_guards]]
+name = "tmp-path-never-reused"
+units = ["_tmp_path_never_reused", "_make_numbered_dir_never_reused"]
+tests = [
+    "tests/test_migrate_to_name.py",
+    "tests/test_temproot_isolation.py",
+    "tests/test_tmp_path_isolation.py",
+]
+reason = "the root conftest numbers each tmp_path past every number its process already handed out, so a passed test's deleted dir is never given to a later test sharing its 30-character name prefix; it changes no test body, the isolation tests run real inner sessions that create and reuse tmp_path dirs, and the migrate-to-name tests are the eight same-prefix cases the reuse broke (D-17)"
+
+[[conftest_guards]]
+name = "nats-default-bus"
+units = ["_nats_is_the_default_bus"]
+tests = [
+    "tests/test_event_bus.py",
+    "tests/test_event_bus_callers.py",
+    "tests/test_cli.py",
+    "tests/test_sync.py",
+    "tests/test_telemetry.py",
+    "tests/test_quota.py",
+    "tests/test_quota_publish.py",
+    "tests/test_agy_quota.py",
+    "tests/test_memory.py",
+    "tests/test_transport.py",
+    "tests/test_transport_vpn_cache.py",
+    "tests/test_vpn_watch.py",
+    "tests/test_remote_refusal_visible.py",
+    "tests/test_remote_connection_durability.py",
+    "tests/test_session_exit_remote.py",
+    "tests/test_session_enrol_all.py",
+]
+reason = "the root conftest resolves an unset [messaging] backend to NATS on every OS; it changes no test body, and only a test that opens the event bus sees it: the bus's own tests and the tests of every caller that opens it"
+
+[[conftest_guards]]
+name = "offline-word-list"
+units = [
+    "_offline_word_list",
+    "SESSION_COMMON_WORDS",
+]
+tests = [
+    "tests/test_word_list_isolation.py",
+    "tests/test_name_registry.py",
+    "tests/test_naming_entry_points.py",
+    "tests/test_session_names_list.py",
+    "tests/test_session_migrate_name_policy.py",
+    "tests/test_migrate_to_name.py",
+    "tests/test_migrate_to_name_resume.py",
+    "tests/test_agy_adopt.py",
+]
+reason = "the root conftest refuses a word-list download and answers the default common-word read with a fixed set; it changes no test body, and only a test that reads the common words or downloads the list sees it: the isolation tests and the naming tests that read the list"
+
+[[conftest_guards]]
+name = "background-name-reconcile-spawn"
+units = ["_suppress_background_name_reconcile"]
+tests = [
+    "tests/test_name_reconcile_triggers.py",
+    "tests/test_launch_install_freshness.py",
+]
+reason = "the root conftest replaces the background name reconcile's process start with a no-op, so a launch a test drives never starts a real reconcile; it changes no test body that does not launch, and the trigger tests put the real start back and drive it from a launch and a dry run (D-17)"
 
 [[import_names]]
 package = "pyyaml"
@@ -184,7 +280,7 @@ tests = ["tests/test_notifications.py", "tests/test_desktop_escape_guard.py"]
 reason = "the Windows toast library this package used before windows-toasts; these tests drive the Windows notification branch and the guard that shadows its module"
 
 [[pyproject_tables]]
-tables = ["project.name", "project.version", "project.description", "project.readme", "project.authors", "project.keywords", "project.classifiers", "project.license", "project.requires-python", "tool.ai-cli"]
+tables = ["project.name", "project.version", "project.description", "project.readme", "project.authors", "project.keywords", "project.classifiers", "project.license", "project.license-files", "project.requires-python", "tool.ai-cli"]
 effect = "readers"
 reason = "package metadata only the tests that read pyproject.toml observe"
 
@@ -242,6 +338,11 @@ name = "untested-maintenance-files"
 paths = ["scripts/export_conversations.py", "scripts/generate_iterm2_icons.py", "scripts/session-broker.py", "config/audit_risk_tiers.yaml"]
 reason = "maintenance scripts and a config no test runs or reads directly; only the repository-wide scanners read them"
 
+[[no_test]]
+name = "licence-texts"
+paths = ["LICENSE-Apache-2.0", "NOTICE.upstream"]
+reason = "licence text and upstream notice that no test reads; only the packaging metadata names them"
+
 [[scanners]]
 name = "shell-suites"
 tests = ["tests/test_shell_suites.py"]
@@ -254,6 +355,12 @@ tests = ["tests/test_public_repo_hygiene.py"]
 paths = ["src/**", "tests/**", "docs/**", "scripts/**", "changelog.d/**", "README.md", "CONTRIBUTING.md", "LICENSE", "pyproject.toml", ".github/**"]
 platforms = ["linux"]
 reason = "scans every tracked file under these paths for private names and ids"
+
+[[scanners]]
+name = "launch-imports"
+tests = ["tests/test_launch_imports.py"]
+paths = ["src/ai_cli/*.py"]
+reason = "imports every ai_cli module and scans each one's source for unguarded POSIX-only imports"
 
 [[scanners]]
 name = "ci-workflows"
@@ -307,6 +414,7 @@ reason = "scans the test modules themselves"
 [[scanners]]
 name = "package-sources"
 tests = [
+    "tests/test_event_bus_boundary.py",
     "tests/test_no_syntax_warnings.py",
     "tests/test_output_enforcement.py",
     "tests/test_tmux_binary.py",
@@ -348,3 +456,10 @@ tests = [
 ]
 paths = []
 reason = "enumerates only a temporary directory the test creates"
+
+[[map]]
+name = "launch-install-freshness"
+paths = ["src/ai_cli/main.py"]
+symbols = ["Future"]
+tests = ["tests/test_launch_install_freshness.py"]
+reason = "the launch install check holds its bounded version lookup in a Future; the freshness tests exercise it"

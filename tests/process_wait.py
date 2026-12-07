@@ -3,8 +3,7 @@
 A test that starts a real process and waits for it to reach some state needs a
 deadline. On a host shared with other work, every exec can cost ten times what it
 costs on an idle one, so a fixed deadline that is generous on an idle host fails
-under load, and one raised to cover load makes every genuine failure slow
-(AI-CLI-4d7j).
+under load, and one raised to cover load makes every genuine failure slow.
 
 So the deadline scales with what an exec costs on this host right now. Each time a
 test asks for a deadline, :func:`load_scale` times a few starts of a bare

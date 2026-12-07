@@ -11,7 +11,7 @@ the launch proceeds; a transport was achievable here and withheld, so the launch
 refused and nothing is created; or no transport is implementable on this platform at
 all, which proceeds with one notice. ``os.openpty`` is POSIX-only, so refusing the
 third case would strand ``ai c`` on every Windows host and reintroduce the resolved
-P1 ``AI-CLI-vs8``.
+P1 silent-compaction failure.
 """
 
 import ast
@@ -22,6 +22,7 @@ from unittest.mock import patch
 
 import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
+from launch_naming import stub_identity
 
 from ai_cli import compact_transport
 from ai_cli.launch_reporter import LaunchReporter
@@ -108,6 +109,7 @@ def _run_launch(repo, tmp_path, monkeypatch, **over):
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
         patch("ai_cli.trust.ensure_workspace_trusted"),
+        stub_identity("c", "kg-tst-1"),
     ):
         with pytest.raises(SystemExit) as excinfo:
             _do_session_launch(**_launch_kwargs(**over))
@@ -199,7 +201,7 @@ def test_given_a_platform_with_no_pty_api_when_ai_c_launches_bare_then_it_procee
     """The portability control: Windows has no os.openpty() and no tmux.
 
     Refusing here would strand the launch route on every Windows host and
-    reintroduce the resolved P1 AI-CLI-vs8. Nothing the operator can do in-process
+    reintroduce the resolved P1 silent-compaction failure. Nothing the operator can do in-process
     satisfies the condition, so it is not a guard -- it degrades and says so.
     """
     with patch("ai_cli.compact_transport.probe_pty", return_value=_NO_PTY_PLATFORM):

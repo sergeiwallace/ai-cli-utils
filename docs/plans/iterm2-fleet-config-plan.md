@@ -4,7 +4,6 @@ category: plan
 tags: [iterm2, terminal, fleet-management, ai-cli, configuration]
 status: active
 source: internal
-task: AI-CLI-75
 related_task: historical-task
 ---
 

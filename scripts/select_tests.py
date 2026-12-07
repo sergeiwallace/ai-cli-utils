@@ -9,7 +9,7 @@ Usage::
     python3 scripts/select_tests.py plan -a                    every tracked path as changed
     python3 scripts/select_tests.py plan -j plan.json -m summary.md
     python3 scripts/select_tests.py miss-report -x junit  classify a red full run's failures
-    python3 scripts/select_tests.py record-durations -o windows -x junit-*.xml  per-file seconds
+    python3 scripts/select_tests.py record-durations -o windows -x junit-*.xml  per-file and per-test seconds
     python3 scripts/select_tests.py run -b origin/main           the pre-push hook: plan, then pytest
     python3 scripts/select_tests.py verdict -p success -m selected -n 0 -s skipped -o linux
 
@@ -26,7 +26,9 @@ as its own evidence. A path in a row without ``tests`` reaches every test, so th
 bounded. A change to a name the root conftest uses selects the tests that request the conftest
 fixtures or call the conftest helpers reaching it (``conftest-reach``, D-12); it is global impact
 only when a hook, an autouse fixture or the conftest's import-time code reaches it, or when it is
-a module-level statement in a module the conftest loads. A hook or autouse fixture that a
+a module-level statement in a module the conftest loads. A statement counts as changed for
+these conftest rules only when its syntax tree differs once docstrings are dropped, so a
+docstring, comment or blank-line edit is never global. A hook or autouse fixture that a
 ``[[conftest_guards]]`` row declares is bounded instead: the change selects that row's tests
 (``bounded-guard``, D-17), and every undeclared one still fails closed. A path no rule maps and no
 ``[[no_test]]`` row declares makes the plan ``failed`` too: unknown impact is never run as
@@ -76,6 +78,8 @@ from __future__ import annotations
 
 import argparse
 import ast
+import copy
+import difflib
 import json
 import math
 import os
@@ -166,6 +170,8 @@ class ShardLayout:
     seconds_per_shard: float = 0.0
     durations_path: str = ""
     durations: dict[str, float] = field(default_factory=dict)
+    test_durations_path: str = ""
+    min_test_seconds: float = 0.0
 
 
 @dataclass
@@ -345,7 +351,12 @@ def _shard_layout(os_name: str, raw: dict, repo: Path) -> ShardLayout:
         or not all(isinstance(v, int | float) and v >= 0 for v in durations.values())
     ):
         raise PlanError(f"{where} duration table {table} must map test files to seconds, 0 or more")
-    return ShardLayout(per, cap, float(seconds), table, {k: float(v) for k, v in durations.items()})
+    per_test, floor = raw.get("test_durations", ""), raw.get("min_test_seconds", 0.0)
+    if not isinstance(per_test, str) or not isinstance(floor, int | float) or isinstance(floor, bool) or floor < 0:
+        raise PlanError(f"{where} test_durations needs a path and min_test_seconds 0 or more")
+    return ShardLayout(
+        per, cap, float(seconds), table, {k: float(v) for k, v in durations.items()}, per_test, float(floor)
+    )
 
 
 def load_config(path: Path, display: str, repo: Path) -> Config:
@@ -841,6 +852,37 @@ def statements(module: ast.Module) -> list[Statement]:
         else:
             found.append(Statement("other", (), start, end))
     return found
+
+
+def docstring_free(node: ast.AST) -> str:
+    """``node`` dumped without line numbers or any docstring it holds; comments are never in the tree."""
+    node = copy.deepcopy(node)
+    for inner in list(ast.walk(node)):
+        if isinstance(inner, ast.Module | ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) and inner.body:
+            first = inner.body[0]
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
+                inner.body = inner.body[1:]
+    return ast.dump(node)
+
+
+def semantic_statements(base: ast.Module, head: ast.Module, changed: list[Touched]) -> list[Touched]:
+    """The touched statements whose syntax tree, docstrings dropped, differs between the two sides.
+
+    The two sides' top-level statements are aligned in order, so a statement that only moved still
+    counts as changed.
+    """
+    sides = (base, head)
+    dumps = [[docstring_free(node) for node in module.body] for module in sides]
+    differ = [set(range(len(found))) for found in dumps]
+    for block in difflib.SequenceMatcher(None, *dumps, autojunk=False).get_matching_blocks():
+        differ[0] -= set(range(block.a, block.a + block.size))
+        differ[1] -= set(range(block.b, block.b + block.size))
+    kept = {statements(module)[index] for module, indexes in zip(sides, differ, strict=True) for index in indexes}
+    return [item for item in changed if item[0] in kept]
 
 
 def changed_lines(repo: Path, base: str, head: str, path: str) -> tuple[set[int], set[int]]:
@@ -2000,6 +2042,9 @@ class Planner:
         if changed is None:
             self.fail_unknown(path, f"{path}: unknown impact: it does not parse on one side, and {conftest} uses it.")
             return None, []
+        base, head = (parse(tree.text(path) or "") for tree in (self.base_tree, self.head.tree))
+        if base is not None and head is not None:
+            changed = semantic_statements(base, head, changed)
         names: dict[str, str] = {}
         for stmt, low, high in changed:
             if stmt.kind == "other" and loaded:
@@ -2101,6 +2146,7 @@ class Planner:
         before = ConftestScanner(base, self.head.known, self.head.package_of(path), self.config.session_end_hooks).graph
         head = parse(self.head.tree.text(path) or "")
         sides = [module.body for module in (base, head) if module is not None]
+        changed = semantic_statements(base, head, changed) if head is not None else changed
         names: dict[str, str] = {}
         guarded: dict[str, tuple[GuardRow, str]] = {}
         for stmt, low, high in changed:
@@ -2134,7 +2180,7 @@ class Planner:
                 if unit is not None and unit.fixture and unit.fixture != name:
                     names.setdefault(unit.fixture, where)
         if not names:
-            return None, []
+            return None, [Reason("conftest-edit", path, path, "only comments, blank lines or docstrings changed")]
         found = graph.reach(set(), seeds={name: name for name in names})
         everyone = self.reaches_everyone(path, graph, found, names, guarded)
         if everyone is not None:
@@ -2936,6 +2982,23 @@ def failing_files(junit: list[str], test_files: list[str]) -> tuple[list[str], l
     return sorted(files), sorted(unresolved)
 
 
+def case_nodeid(file: str, dotted: str, name: str) -> str:
+    """A JUnit case's pytest node id: its file, the classes its dotted name holds past the module, then its name."""
+    module = file.removesuffix(".py").replace("/", ".")
+    classes = dotted[len(module) + 1 :].split(".") if dotted.startswith(module + ".") else []
+    return "::".join([file, *classes, name])
+
+
+def write_test_durations(path: Path, per_test: dict[str, float], floor: float) -> None:
+    """The per-test table ``pytest_ci_shard`` balances by: tests at or over ``floor``, and the mean of the rest."""
+    rest = [value for value in per_test.values() if value < floor]
+    table = {
+        "default_seconds": round(sum(rest) / len(rest), 3) if rest else 0.0,
+        "tests": {nodeid: round(value, 1) for nodeid, value in sorted(per_test.items()) if value >= floor},
+    }
+    path.write_text(json.dumps(table, indent=1) + "\n", encoding="utf-8")
+
+
 def run_record_durations(args: argparse.Namespace) -> int:
     repo, config = repo_and_config(args)
     layout = config.shards.get(args.os)
@@ -2944,6 +3007,7 @@ def run_record_durations(args: argparse.Namespace) -> int:
     tests = sorted(p for p in Tree(repo, rev_parse(repo, args.to)).paths if first_match(p, config.test_globs))
     resolve = case_resolver(tests)
     seconds: dict[str, float] = {}
+    per_test: dict[str, float] = {}
     unresolved: set[str] = set()
     for case in junit_cases(args.junit):
         dotted = case.get("classname") or case.get("name", "")
@@ -2951,12 +3015,19 @@ def run_record_durations(args: argparse.Namespace) -> int:
         if file is None:
             unresolved.add(dotted)
             continue
-        seconds[file] = seconds.get(file, 0.0) + float(case.get("time") or 0)
+        took = float(case.get("time") or 0)
+        seconds[file] = seconds.get(file, 0.0) + took
+        if case.get("classname"):
+            nodeid = case_nodeid(file, dotted, case.get("name", ""))
+            per_test[nodeid] = per_test.get(nodeid, 0.0) + took
     if not seconds:
         raise PlanError("the JUnit reports name no case of a tracked test file")
     table = {file: round(value, 1) for file, value in sorted(seconds.items())}
     (repo / layout.durations_path).write_text(json.dumps(table, indent=1) + "\n", encoding="utf-8")
     print(f"record-durations: {len(table)} test files, {round(sum(table.values()))} s, to {layout.durations_path}")
+    if layout.test_durations_path:
+        write_test_durations(repo / layout.test_durations_path, per_test, layout.min_test_seconds)
+        print(f"record-durations: tests of {layout.min_test_seconds} s or more, to {layout.test_durations_path}")
     if unresolved:
         print(f"record-durations: cases no test file matched: {', '.join(sorted(unresolved))}", file=sys.stderr)
     return 0
@@ -3260,7 +3331,7 @@ def parser() -> argparse.ArgumentParser:
     miss.add_argument("-m", "--markdown", help="also write the Markdown report to this file")
     miss.set_defaults(handler=run_miss_report)
     durations = commands.add_parser(
-        "record-durations", help="write an OS's per-file test seconds from a full run's JUnit reports"
+        "record-durations", help="write an OS's per-file and per-test seconds from a full run's JUnit reports"
     )
     durations.add_argument("-x", "--junit", nargs="+", required=True, help="the JUnit XML reports of every shard")
     durations.add_argument("-o", "--os", required=True, help="the OS whose [shards.<os>] durations table to write")

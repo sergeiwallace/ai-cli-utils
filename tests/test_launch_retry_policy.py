@@ -478,7 +478,7 @@ def helper_remote(launch, monkeypatch):
 def test_given_a_helper_that_reports_a_transient_failure_once_when_fetching_then_it_is_retried_and_completes(
     helper_remote, monkeypatch
 ):
-    _write_config(helper_remote.tmp, monkeypatch, _FAST_FETCH)
+    _write_config(helper_remote.tmp, monkeypatch, _PATIENT_FETCH)
     helper_remote.plan("transient", "ok")
 
     code, out, err = helper_remote.run("-d")
@@ -492,7 +492,7 @@ def test_given_a_helper_that_reports_a_transient_failure_once_when_fetching_then
 def test_given_a_helper_that_reports_a_transient_failure_every_time_when_fetching_then_it_names_attempts_and_cause(
     helper_remote, monkeypatch
 ):
-    _write_config(helper_remote.tmp, monkeypatch, _FAST_FETCH)
+    _write_config(helper_remote.tmp, monkeypatch, _PATIENT_FETCH)
     helper_remote.plan("transient")
 
     code, out, err = helper_remote.run("-d")
@@ -509,7 +509,7 @@ def test_given_a_helper_that_reports_a_transient_failure_every_time_when_fetchin
 def test_given_a_helper_that_refuses_without_the_marker_when_fetching_then_it_is_reported_once_as_refused(
     helper_remote, monkeypatch
 ):
-    _write_config(helper_remote.tmp, monkeypatch, _FAST_FETCH)
+    _write_config(helper_remote.tmp, monkeypatch, _PATIENT_FETCH)
     helper_remote.plan("refuse")
 
     code, out, err = helper_remote.run("-d")

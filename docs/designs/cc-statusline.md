@@ -14,8 +14,6 @@ template_version: "design-1.0.0"
 
 **Created:** 2026-04-29
 
-**Task:** `[AI-CLI-65]`
-
 <!-- FEEDBACK RULES (for AI agents):
   1. Never edit, rewrite, or remove user-written feedback. It is permanent record.
   2. When the user writes feedback: commit the doc immediately BEFORE responding or revising.
@@ -200,7 +198,7 @@ Lock file `$TMPDIR/.ai-sl-quota-lock-$UID` prevents concurrent background refres
 
 `ai quota record` has ~680ms startup overhead. Telemetry calls are rate-limited to once per 60s via `$TMPDIR/.ai-sl-telem-$UID`. Tokens = `total_input_tokens + total_output_tokens` from the JSON context window fields.
 
-Skipped when `AI_HOST=acn-windows` (Windows host, no tmux/Python env available).
+Skipped when `AI_HOST` is unset, or when the fleet registry (`ai-fleet/machines.json` under `$XDG_CONFIG_HOME`, else `~/.config`) gives the machine, or the machine a former id folds to, `"quota_record": false`. The registry is read only when the 60s window opens, with one `jq` call. Without a registry, or without the attribute, the machine records.
 
 ## Telemetry
 
@@ -254,7 +252,7 @@ The shell script is installed to `~/.claude/statusline-command.sh` by `ai setup`
 
 | Date | Decision | Notes |
 |------|----------|-------|
-| 2026-04-29 | Initial doc created | Documents current implementation as of AI-CLI-64 + AI-CLI-68 |
+| 2026-04-29 | Initial doc created | Documents current implementation as of the statusline format v2 and quota scrape format-detection changes |
 | 2026-07-29 | Retired the `ccF` Fable segment | Upstream `/usage` stopped exposing Fable data; after the rollover mislabeling fix and explicit unavailable state, the permanently unavailable segment was removed. Retained scraper, database, and backoff machinery awaits a separate removal decision. |
 | 2026-11-16 | Removed the scrape-format alert | The `/usage` scrape is retired, so no format-change counter or alert exists; the statusline renders only Claude Code's native `rate_limits`. |
 

@@ -4,6 +4,7 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import time
 
 import nats
@@ -46,7 +47,14 @@ class NATSClient:
         self._tunnel_proc: subprocess.Popen | None = None
 
     async def _open_ssh_tunnel(self) -> None:
-        """Open an SSH tunnel to the remote NATS when this host is listed in [messaging] tunnel_hosts and port 4222 is unreachable."""
+        """Open an SSH tunnel to the remote NATS when this host is listed in [messaging] tunnel_hosts and port 4222 is unreachable.
+
+        Never on Windows, where a user who wants a remote server runs their own forward: how
+        Windows OpenSSH treats ``ssh -f`` is unverified, and nothing there supervises a
+        long-running ssh child.
+        """
+        if sys.platform == "win32":
+            return
         _host_id = os.environ.get("AI_HOST", "")
         if not _host_id or _host_id not in _tunnel_hosts():
             return
@@ -120,7 +128,7 @@ class NATSClient:
         ``SIGCHLD=SIG_IGN`` because these watcher processes (signal/sync/memory
         watch) also run ``subprocess.run`` for git, which would then fail with
         ECHILD. Without this reap, every long-running watcher accumulates one
-        ``<defunct>`` ssh for its whole lifetime (AI-CLI-86). ``poll()`` reaps if
+        ``<defunct>`` ssh for its whole lifetime. ``poll()`` reaps if
         the parent already exited; otherwise wait briefly off the event loop so
         asyncio is never blocked.
         """
@@ -257,7 +265,8 @@ class NATSClient:
     async def subscribe(self, subject: str, callback) -> None:
         """Subscribe to subject and invoke callback(data: dict) for each message.
 
-        Blocks until cancelled (KeyboardInterrupt or asyncio.CancelledError).
+        Blocks until cancelled (KeyboardInterrupt or asyncio.CancelledError), then
+        unsubscribes, so a cancelled subscriber on a connection still open gets nothing more.
         If NATS is unavailable the method returns immediately without error.
         """
         if not self.nc:
@@ -272,12 +281,15 @@ class NATSClient:
                 data = {}
             await callback(data)
 
-        await self.nc.subscribe(subject, cb=_handler)
+        subscription = await self.nc.subscribe(subject, cb=_handler)
         try:
             while True:
                 await asyncio.sleep(1)
         except (asyncio.CancelledError, KeyboardInterrupt):
             pass
+        finally:
+            with contextlib.suppress(Exception):
+                await subscription.unsubscribe()
 
     async def subscribe_durable(self, subject: str, consumer_name: str, callback) -> None:
         """Subscribe via JetStream durable consumer. Messages require ACK.
