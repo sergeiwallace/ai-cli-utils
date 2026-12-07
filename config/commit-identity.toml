@@ -1,0 +1,19 @@
+[[allow]]
+pattern = "*@users.noreply.github.com"
+reason = "GitHub's private commit email for a person or an app bot account"
+
+[[allow]]
+pattern = "noreply@github.com"
+reason = "the committer GitHub records on a merge or squash made in its web interface or merge queue"
+
+[[allow]]
+pattern = "commit-signer@mergify.com"
+reason = "the committer the Mergify merge queue records on the draft commit it tests"
+
+[[allow]]
+pattern = "noreply@anthropic.com"
+reason = "the Co-authored-by trailer an AI coding assistant adds"
+
+[[allow]]
+pattern = "noreply@openai.com"
+reason = "the Co-authored-by trailer another AI coding assistant adds"
