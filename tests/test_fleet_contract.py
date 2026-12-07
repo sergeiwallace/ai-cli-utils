@@ -293,6 +293,17 @@ class TestFormerIdFold:
         assert "Set AI_HOST to this machine's current name from the registry in the shell or provisioning config" in err
         assert "ask the fleet registry maintainer to add it as an alias and republish" in err
 
+    def test_given_a_refreshed_ai_host_the_registry_does_not_name_when_detecting_then_the_warning_names_the_source(
+        self, home, monkeypatch, capsys
+    ):
+        _write_artifact(home, ["new-box"], {})
+        monkeypatch.setenv("AI_HOST", "old-box")
+        monkeypatch.setenv("AI_CLI_HOST_SOURCE", "tmux")
+
+        assert config.detect_machine_profile()["host_id"] == config.UNKNOWN_HOST_ID
+        err = capsys.readouterr().err
+        assert "AI_HOST (read from the tmux server's global environment) names host_id 'old-box'" in err
+
     def test_given_a_marker_the_registry_does_not_name_when_detecting_then_it_is_unknown_naming_the_marker(
         self, home, capsys
     ):
