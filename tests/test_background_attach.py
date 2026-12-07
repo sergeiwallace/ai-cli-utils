@@ -19,6 +19,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
 
+import posix_shell
 import psutil
 import pytest
 from process_ownership import exited_pid, owned_process, spawn_owned
@@ -118,7 +119,9 @@ def test_given_session_identity_when_attaching_then_client_has_no_identity(tmp_p
         + '\nexit "$agent_exit_code"\n',
         encoding="utf-8",
     )
-    child = spawn_owned(["bash", str(harness)], cwd=tmp_path, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    child = spawn_owned(
+        [posix_shell.require_bash(), str(harness)], cwd=tmp_path, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL
+    )
     assert child.wait(timeout=10) == 0
     assert json.loads(calls.read_text(encoding="utf-8")) == [["attach", LIVE_ID], [], str(config_dir)]
 

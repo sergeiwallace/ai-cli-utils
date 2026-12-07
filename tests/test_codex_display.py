@@ -14,6 +14,7 @@ import sys
 import time
 from pathlib import Path
 
+import posix_shell
 import pytest
 
 from ai_cli import config as _config
@@ -148,7 +149,7 @@ def _launch(tmp_path: Path, tools: Path, desktop: Desktop, caller_env: dict[str,
     env["PATH"] = str(tools) + os.pathsep + os.defpath
     env.update(caller_env or {})
     completed = subprocess.run(
-        ["bash", str(harness)],
+        [posix_shell.require_bash(), str(harness)],
         cwd=tmp_path,
         env=env,
         stdin=subprocess.DEVNULL,

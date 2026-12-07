@@ -1,0 +1,1 @@
+- The warning for an unrecognised `AI_HOST` now says whether the value came from the login shell or the tmux server's global environment, so a stale export can be traced.

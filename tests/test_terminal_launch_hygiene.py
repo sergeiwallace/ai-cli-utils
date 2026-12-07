@@ -6,12 +6,12 @@ import ctypes
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import posix_shell
 import pytest
 from conftest import make_iterm2_config
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
@@ -184,7 +184,7 @@ def test_given_rendered_session_script_when_iterm2_helpers_run_then_non_iterm2_w
     expect_output: bool,
 ) -> None:
     """Rendered _iterm2_fleet_setup and _iterm2_status emit nothing on non-iTerm2 terminals and no queries ever."""
-    if shutil.which("bash") is None:
+    if posix_shell.bash() is None:
         pytest.skip("bash not installed")
     script = session_script.get_engine_script("c", "myproject-1", "c-myproject-1", "c-myproject-", "myproject")
     start = script.index("_it2() {")
@@ -206,7 +206,12 @@ def test_given_rendered_session_script_when_iterm2_helpers_run_then_non_iterm2_w
     script_file.write_text(snippet, encoding="utf-8")
     run_env = {**os.environ, **env_overrides}
     result = subprocess.run(
-        ["bash", str(script_file)], env=run_env, capture_output=True, text=True, timeout=10, check=False
+        [posix_shell.require_bash(), str(script_file)],
+        env=run_env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
     )
     assert result.returncode == 0, result.stderr
     assert not _contains_terminal_query(result.stdout)
@@ -223,7 +228,7 @@ def test_given_attached_non_darwin_tmux_when_iterm2_rename_runs_then_emits_osc1_
     tmp_path,
 ) -> None:
     """On attached non-macOS hosts, _iterm2_rename emits OSC 1 synchronously and never invokes set-iterm2-name."""
-    if shutil.which("bash") is None:
+    if posix_shell.bash() is None:
         pytest.skip("bash not installed")
     script = session_script.get_engine_script("c", "myproject-1", "c-myproject-1", "c-myproject-", "myproject")
     start = script.index("_it2() {")
@@ -244,7 +249,12 @@ def test_given_attached_non_darwin_tmux_when_iterm2_rename_runs_then_emits_osc1_
     script_file.write_text(snippet, encoding="utf-8")
     run_env = {**os.environ, "LC_TERMINAL": "iTerm2", "TERM_PROGRAM": "tmux", "WT_SESSION": ""}
     result = subprocess.run(
-        ["bash", str(script_file)], env=run_env, capture_output=True, text=True, timeout=10, check=False
+        [posix_shell.require_bash(), str(script_file)],
+        env=run_env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
     )
     assert result.returncode == 0, result.stderr
     assert "UNEXPECTED_AI_CALL" not in result.stderr

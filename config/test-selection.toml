@@ -350,6 +350,12 @@ paths = ["tests/**/test-*.sh", ".githooks/commit-msg", ".githooks/corrupt-index-
 reason = "runs every tracked shell suite, and they test these hooks and this script"
 
 [[scanners]]
+name = "no-bare-bash"
+tests = ["tests/test_no_bare_bash.py"]
+paths = ["src/**/*.py", "scripts/**/*.py", "tests/**/*.py"]
+reason = "parses every Python file under these trees for a spawn that starts a bare bash"
+
+[[scanners]]
 name = "public-repo-hygiene"
 tests = ["tests/test_public_repo_hygiene.py"]
 paths = ["src/**", "tests/**", "docs/**", "scripts/**", "changelog.d/**", "README.md", "CONTRIBUTING.md", "LICENSE", "pyproject.toml", ".github/**"]

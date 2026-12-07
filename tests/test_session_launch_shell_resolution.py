@@ -34,6 +34,7 @@ from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import patch
 
+import posix_shell
 import pytest
 from conftest import TMUX_REQUIRED_REMEDY, tmux_runnable
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
@@ -342,7 +343,7 @@ def _invoke_run_agent(tmp_path: Path, bin_dir: Path, agent_marker: Path) -> subp
         f'run_agent touch "{agent_marker}"\n'
         f'echo "RUN_AGENT_RC=$?"\n'
     )
-    bash = shutil.which("bash") or "/bin/bash"
+    bash = posix_shell.require_bash()
     return subprocess.run(
         [bash, str(harness)],
         capture_output=True,
@@ -451,7 +452,7 @@ def test_given_restarting_agent_when_direnv_is_available_then_environment_loads_
         f'run_agent sh -c \'test "$DIRENV_TEST_VALUE" = loaded && touch "{second_marker}"; exit 4\'\n'
     )
 
-    bash = shutil.which("bash") or "/bin/bash"
+    bash = posix_shell.require_bash()
     result = subprocess.run(
         [bash, str(harness)],
         capture_output=True,
@@ -581,7 +582,7 @@ def test_given_three_slow_agent_failures_when_session_runs_then_restart_loop_sto
     # cannot satisfy the test by stopping the first attempt for a timing reason.
     script.write_text(rendered.replace(fast_crash_guard, "if false; then"))
     script.chmod(0o755)
-    shell = shutil.which("bash")
+    shell = posix_shell.bash()
     assert shell is not None
     runner = tmp_path / "slow-failure-runner.sh"
     runner.write_text(
@@ -695,7 +696,7 @@ def test_given_agents_that_each_ran_healthily_when_they_fail_three_times_then_se
     session_name = "p-myproject-healthy"
     rendered = get_engine_script("p", "healthy", session_name, "p-myproject-", "myproject", worktree_dir=str(tmp_path))
     script.write_text(rendered.replace("_healthy_agent_seconds=60", "_healthy_agent_seconds=4"))
-    shell = shutil.which("bash")
+    shell = posix_shell.bash()
     assert shell is not None
     runner = tmp_path / "healthy-runner.sh"
     runner.write_text(
