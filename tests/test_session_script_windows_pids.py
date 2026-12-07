@@ -22,6 +22,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import posix_shell
 import pytest
 
 from ai_cli import config, session_script
@@ -64,7 +65,7 @@ def _stand_in_proc(tmp_path: Path, monkeypatch) -> str:
 
 @pytest.fixture
 def windows_launch(tmp_path, monkeypatch):
-    bash = session_script.shutil.which("bash")
+    bash = posix_shell.bash()
     shell = session_script.resolve_session_shell()
     if bash is None or shell is None:
         pytest.skip("the session script needs bash")
@@ -128,7 +129,7 @@ def test_given_msys_shell_pid_when_legacy_child_begins_then_python_gets_the_wind
 
 
 def test_given_unreadable_winpid_when_supervisor_begins_then_it_stops_with_the_reason(tmp_path, monkeypatch):
-    bash = session_script.shutil.which("bash")
+    bash = posix_shell.bash()
     if bash is None:
         pytest.skip("the session script needs bash")
     _stand_in_proc(tmp_path, monkeypatch)
@@ -161,7 +162,7 @@ def test_given_unreadable_winpid_when_supervisor_begins_then_it_stops_with_the_r
 def test_given_windows_launcher_when_supervisor_runs_child_then_child_body_runs_and_its_exit_ends_the_loop(
     tmp_path, monkeypatch
 ):
-    bash = session_script.shutil.which("bash")
+    bash = posix_shell.bash()
     shell = session_script.resolve_session_shell()
     if bash is None or shell is None:
         pytest.skip("the session script needs bash")
@@ -216,7 +217,7 @@ def test_given_msys_shell_pid_when_watcher_takes_its_lock_then_session_migration
 ):
     from ai_cli.session_migrate import _watcher_holder
 
-    bash = session_script.shutil.which("bash")
+    bash = posix_shell.bash()
     if bash is None:
         pytest.skip("the session script needs bash")
     root = _stand_in_proc(tmp_path, monkeypatch)
@@ -250,7 +251,7 @@ def test_given_msys_shell_pid_when_watcher_takes_its_lock_then_session_migration
 
 @pytest.mark.skipif(sys.platform != "win32", reason="reads MSYS2's real /proc")
 def test_given_real_msys_proc_when_the_shell_names_itself_then_native_python_sees_that_shell():
-    bash = session_script.shutil.which("bash")
+    bash = posix_shell.bash()
     if bash is None:
         pytest.skip("the session script needs bash")
     script = session_script.get_engine_script("c", "session-1", "c-session-1", "c-session-", "myproject")

@@ -19,6 +19,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import posix_shell
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "src" / "ai_cli" / "data" / "statusline-command.sh"
@@ -76,7 +77,13 @@ def _render(tmp_path: Path, uname_s: str, ai_host: str | None) -> str:
     if ai_host is not None:
         env["AI_HOST"] = ai_host
     result = subprocess.run(
-        ["bash", str(SCRIPT)], input=payload, capture_output=True, text=True, env=env, timeout=30, check=False
+        [posix_shell.require_bash(), str(SCRIPT)],
+        input=payload,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+        check=False,
     )
     assert result.returncode == 0, result.stderr
     return result.stdout

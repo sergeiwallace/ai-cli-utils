@@ -2,10 +2,10 @@
 
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 
+import posix_shell
 import pytest
 from legacy_run_state import legacy_child_generation
 
@@ -14,7 +14,7 @@ from ai_cli.session_script import get_engine_script
 
 @pytest.fixture
 def legacy_begin(tmp_path):
-    shell = shutil.which("bash")
+    shell = posix_shell.bash()
     if shell is None or sys.platform == "win32":
         pytest.skip("POSIX shell signals are required")
     generated = get_engine_script("c", "session-1", "c-session-1", "c-session-", "myproject")
