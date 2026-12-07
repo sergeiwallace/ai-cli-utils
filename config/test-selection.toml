@@ -427,3 +427,10 @@ tests = [
 ]
 paths = []
 reason = "enumerates only a temporary directory the test creates"
+
+[[map]]
+name = "launch-install-freshness"
+paths = ["src/ai_cli/main.py"]
+symbols = ["Future"]
+tests = ["tests/test_launch_install_freshness.py"]
+reason = "the launch install check holds its bounded version lookup in a Future; the freshness tests exercise it"

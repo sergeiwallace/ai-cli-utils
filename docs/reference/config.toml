@@ -484,8 +484,8 @@ poll_seconds = 2.0
 [machine]
 ## Identifier for this machine, written once and never re-detected: from AI_HOST, then the
 ## marker_file below; set manually to override. Never the hostname: an unidentified machine
-## is "unknown" and nothing is written. A fleet registry, if published, folds a former id to
-## the current name (README "Machine identity").
+## is "unknown" and nothing is written. Former ids and session aliases resolve to the
+## full machine name (README "Machine identity").
 ## Example values: "laptop", "build-server"
 # host_id = ""
 ## A file your provisioning writes holding this machine's host id, read when AI_HOST is

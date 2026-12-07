@@ -14,6 +14,7 @@ import time
 import tomllib
 import uuid as uuid_module
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
+from concurrent.futures import Future
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import IO, Any, NoReturn, TypeVar, cast
@@ -1853,9 +1854,61 @@ def _clear_update_failure_record() -> None:
 
 
 _UPDATE_CHILD = (sys.executable, "-P", "-m", "ai_cli.main")
+_LAUNCH_VERSION_CHECK_TIMEOUT = 3.0
 
 
-def _auto_update_if_stale(config: dict) -> bool:
+def _installed_release_is_newer(pyproject: Path, installed_version: str) -> bool:
+    """Compare release numbers so post-release builds still check same-release source for changes."""
+    installed = re.fullmatch(r"(\d+\.\d+\.\d+)(?:\.post\d+)?", installed_version)
+    if installed is None:
+        return False
+    try:
+        project = tomllib.loads(pyproject.read_text(encoding="utf-8")).get("project")
+    except (OSError, ValueError):
+        return False
+    if not isinstance(project, dict) or project.get("name") != "ai-cli-utils":
+        return False
+    source = project.get("version")
+    if not isinstance(source, str) or re.fullmatch(r"\d+\.\d+\.\d+", source) is None:
+        return False
+    return tuple(map(int, installed[1].split("."))) > tuple(map(int, source.split(".")))
+
+
+def _changed_install_source(config: dict, stamp_file: Path, installed_version: str = "") -> tuple[Path, str] | None:
+    project_path = _find_aicli_project_path(config)
+    if project_path is None or not (project_path / "pyproject.toml").exists():
+        return None
+    if _installed_release_is_newer(project_path / "pyproject.toml", installed_version):
+        return None
+    fingerprint = _installed_source_fingerprint(project_path)
+    if fingerprint is None or (stamp_file.exists() and stamp_file.read_text().strip() == fingerprint):
+        return None
+    return project_path, fingerprint
+
+
+@dataclass(frozen=True)
+class _InstallCheck:
+    version: str
+    changed_source: tuple[Path, str] | None
+
+
+def _check_launch_install(config: dict, stamp_file: Path | None) -> _InstallCheck:
+    """Bound the read-only check. The daemon reader can neither install nor keep the launcher alive."""
+    result: Future[_InstallCheck] = Future()
+
+    def read() -> None:
+        try:
+            version = _pkg_version_string()
+            changed_source = _changed_install_source(config, stamp_file, version) if stamp_file is not None else None
+            result.set_result(_InstallCheck(version, changed_source))
+        except Exception as exc:
+            result.set_exception(exc)
+
+    threading.Thread(target=read, daemon=True).start()
+    return result.result(timeout=_LAUNCH_VERSION_CHECK_TIMEOUT)
+
+
+def _auto_update_if_stale(config: dict, *, check: _InstallCheck | None = None) -> bool:
     """Reinstall at session launch only when the packaged source has changed, and
     report whether the invoking launcher must restart.
 
@@ -1876,7 +1929,7 @@ def _auto_update_if_stale(config: dict) -> bool:
     ``--package-only`` reinstalls this package alone, since the bumped version already
     defeats uv's cache for it, and leaves the dependencies as they are.
 
-    The child is deliberately unbounded and not on the retry policy. It runs
+    The read-only check has a deadline. The install child itself runs
     ``uv pip install`` or ``uv tool install --force`` into this launcher's own environment,
     and uv is not atomic about it: killed part way it can leave the environment with no
     packages and ``ai`` unable to start, so a timeout would turn a slow launch into a broken
@@ -1886,15 +1939,11 @@ def _auto_update_if_stale(config: dict) -> bool:
     """
     if _auto_update_skipped():
         return False
-    project_path = _find_aicli_project_path(config)
-    if project_path is None or not (project_path / "pyproject.toml").exists():
-        return False
-    fingerprint = _installed_source_fingerprint(project_path)
-    if fingerprint is None:
-        return False
     stamp_file = _config.get_xdg_state_home() / "last_install_fingerprint.txt"
-    if stamp_file.exists() and stamp_file.read_text().strip() == fingerprint:
+    changed_source = _changed_install_source(config, stamp_file) if check is None else check.changed_source
+    if changed_source is None:
         return False
+    project_path, fingerprint = changed_source
     # The stamp below is written only after the install has succeeded, so a host
     # whose update keeps failing is never remembered as current -- the latch that
     # left one build host five days behind. The cost of that correctness is the
@@ -2980,7 +3029,11 @@ def _dispatch_internal(argv: list[str]) -> None:
         try:
             _session_naming.validate_session_text(name, partial=True)
             owner = (
-                _config._find_project_dir(_config.resolve_project_alias(project))
+                _config._find_project_dir(
+                    _config.resolve_project_alias(
+                        project, _config.get_project_aliases(project=project, prefix=project_prefix)
+                    )
+                )
                 if project
                 else _session.detect_repo_root()
             )
@@ -6418,7 +6471,8 @@ def _do_session_launch(
         _direnv_root = Path.cwd()
         if project and not remote:
             try:
-                _named_dir = _config._find_project_dir(_config.resolve_project_alias(project))
+                aliases = _config.get_project_aliases(project=project, prefix=project_prefix_override)
+                _named_dir = _config._find_project_dir(_config.resolve_project_alias(project, aliases))
             except _config.ProjectPrefixError as exc:
                 reporter.error("request", str(exc))
                 sys.exit(1)
@@ -6485,7 +6539,8 @@ def _do_session_launch(
             reporter.error("request", "--project name must not contain path separators")
             sys.exit(1)
         try:
-            _lp_name = _config.resolve_project_alias(project)
+            aliases = _config.get_project_aliases(project=project)
+            _lp_name = _config.resolve_project_alias(project, aliases)
             project_prefix = _config.resolve_project_prefix_by_name(_lp_name)
         except _config.ProjectPrefixError as exc:
             reporter.error("request", str(exc))
@@ -6807,12 +6862,12 @@ def _do_session_launch(
         port = str(remote_cfg.get("port", 22))
         id_file = remote_cfg.get("identity_file", "")
         transport = remote_cfg.get("transport", "mosh")
+        raw_project = project or _config.get_current_project_name()
         try:
-            aliases = _config.get_project_aliases()
+            aliases = _config.get_project_aliases(project=raw_project, prefix=project_prefix)
         except _config.ProjectPrefixError as exc:
             reporter.error("request", str(exc))
             sys.exit(1)
-        raw_project = project or _config.get_current_project_name()
         if project and ("/" in project or "\\" in project):
             reporter.error("request", "--project name must not contain path separators")
             sys.exit(1)
@@ -7179,10 +7234,14 @@ def _do_session_launch(
                 reporter.error("worktree", f"cannot enter existing session directory: {exc}")
                 sys.exit(1)
         if not remote_session_exists:
-            aliases = _config.get_project_aliases()
             raw_project, project_source = _resolve_remote_project(project, config)
             if raw_project:
-                project_name = _config.resolve_project_alias(raw_project, aliases)
+                try:
+                    aliases = _config.get_project_aliases(project=raw_project, prefix=project_prefix)
+                    project_name = _config.resolve_project_alias(raw_project, aliases)
+                except _config.ProjectPrefixError as exc:
+                    reporter.error("request", str(exc))
+                    sys.exit(1)
                 project_dir = _config._find_project_dir(project_name)
                 if not project_dir.is_dir():
                     _exit_missing_project_dir(project_name, project_dir, project_source, f"ai {engine} -R -p PROJECT")
@@ -7193,7 +7252,12 @@ def _do_session_launch(
         # Mirrors the is_remote path above, refusal included -- an absent directory
         # strands the session in the wrong root identically either way, and only the
         # remote half of that is reachable without passing -p.
-        _local_project = _config.resolve_project_alias(project)
+        try:
+            aliases = _config.get_project_aliases(project=project, prefix=project_prefix)
+            _local_project = _config.resolve_project_alias(project, aliases)
+        except _config.ProjectPrefixError as exc:
+            reporter.error("request", str(exc))
+            sys.exit(1)
         _local_project_dir = _config._find_project_dir(_local_project)
         if not _local_project_dir.is_dir():
             _exit_missing_project_dir(_local_project, _local_project_dir, "-p/--project", f"ai {engine} -p PROJECT")
@@ -8375,10 +8439,28 @@ def _session_command(engine: str):
                     origin = _launch_install_origin()
                     skip_auto_update = _auto_update_skipped()
                     client = None if skip_auto_update else (_sync_launch_client(config, origin) if remote else None)
-                    reexec = False if skip_auto_update else (_auto_update_if_stale(config) is True)
-                    decision = _install_decision(client, reexec, skipped=skip_auto_update)
+                    stamp_file = (
+                        None if skip_auto_update else _config.get_xdg_state_home() / "last_install_fingerprint.txt"
+                    )
+                    check = None
+                    try:
+                        check = _check_launch_install(config, stamp_file)
+                    except TimeoutError:
+                        reporter.warning("install", "version check timed out; continuing with the installed version.")
+                    except OSError:
+                        reporter.warning("install", "version check could not read the source or state; continuing.")
+                    reexec = (
+                        not skip_auto_update
+                        and check is not None
+                        and _auto_update_if_stale(config, check=check) is True
+                    )
+                    if check is None:
+                        version, decision = "unknown", "version unchecked"
+                    else:
+                        version = check.version
+                        decision = _install_decision(client, reexec, skipped=skip_auto_update)
                     reexec = reexec or (client is not None and client.check.state is ClientState.SYNCED)
-                    install_phase.outcome(f"{origin.value} {_pkg_version_string()}; {decision}")
+                    install_phase.outcome(f"{origin.value} {version}; {decision}")
                 if client is not None and client.check.state is ClientState.BEHIND:
                     reporter.warning(
                         "install",
