@@ -42,6 +42,10 @@ INHERITED_TERMINAL_ALLOWLIST = {
         "agy_confined_bridge.py",
         "start_confined",
     ): "the background child is this CLI's tagged confirmation-bridge helper",
+    (
+        "name_reconcile_trigger.py",
+        "_spawn",
+    ): "the detached reconcile writes to its log file under the state directory, never the terminal",
     ("transport.py", "run_ssh_with_reconnect"): "interactive ssh session: the remote shell owns the terminal",
     ("transport.py", "_run_transport_loop"): "interactive mosh/ssh session: the remote shell owns the terminal",
     ("native_deps.py", "_authenticate_root"): "sudo -v password prompt must reach the terminal, or the install hangs",

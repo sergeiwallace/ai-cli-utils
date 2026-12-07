@@ -1129,6 +1129,8 @@ branch and `wt-NAME` under `refs/preserved/retire-session/`, runs
 `git worktree remove`, drops the canonical-registry entry and appends a row to
 `session-retirements.jsonl` in the state directory. The branches and the Claude
 Code project directory stay ([details](docs/tools/cc-session-adoption.md#retiring-a-dead-sessions-slot-ai-retire-session)).
+It ends with this host's name reconcile for NAME, which releases the name once the
+transcript is gone too, or prints why it is held.
 
 ```bash
 ai retire-session myrepo-3 -n   # what would be removed and preserved, nothing written
@@ -1151,6 +1153,9 @@ there.
 ai delete-session myrepo-3 -n   # every artifact, the step that removes it, and what is kept
 ai delete-session myrepo-3      # prompts once, then deletes
 ```
+
+Each `ai c` launch also starts a background `ai reconcile-names` at most once an hour,
+so a name whose worktree and transcript were removed some other way is released too.
 
 #### Machine identity
 

@@ -38,6 +38,7 @@ from . import iterm2 as _iterm2
 from . import iterm2_restore as _iterm2_restore
 from . import launch_imports as _launch_imports
 from . import launch_reporter as _launch_reporter
+from . import name_reconcile_trigger as _name_reconcile_trigger
 from . import native_deps as _native_deps
 from . import output as _out
 from . import process_manager as _process_manager
@@ -8448,6 +8449,7 @@ def _session_command(engine: str):
                 if not remote:
                     _ensure_wake_sidecar(config)
                 trigger_background_update()
+                _name_reconcile_trigger.start_background_reconcile()
                 with reporter.phase("install", "checking installed version") as install_phase:
                     origin = _launch_install_origin()
                     skip_auto_update = _auto_update_skipped()
@@ -11903,6 +11905,10 @@ def cmd_retire_session(name, repo, dry_run, yes):
         sys.exit(1)
 
     _print_retirement(result)
+    if not dry_run:
+        from .name_commands import reconcile_title
+
+        _out.emit(Tag.RETIRE, "retire", f"  {reconcile_title(name)}")
     sys.exit(1 if result.warnings else 0)
 
 
