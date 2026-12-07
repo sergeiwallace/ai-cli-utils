@@ -126,6 +126,8 @@ def test_given_a_shell_running_a_script_path_when_inspected_then_the_path_is_not
     [
         (["zsh", "-c", "ssh host"], "ssh"),
         (["bash", "-lc", "exec ssh host"], "ssh"),
+        (["C:/Program Files/Git/usr/bin/bash.EXE", "-c", "ssh host"], "ssh"),
+        (["C:/Program Files/Git/usr/bin/sh.exe", "-c", "mosh user@example.com"], "mosh"),
         (["sh", "-c", "(/usr/bin/ssh host)"], "ssh"),
         (["bash", "-c", "true && osascript -e beep"], "osascript"),
         (["cmd.exe", "/c", "claude --version"], "claude"),
