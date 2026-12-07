@@ -48,7 +48,6 @@ PHASE_TIMEOUT_MS = 10_000
 
 FAKE_PUBLISHER = r"""
 import json, os, subprocess, sys, time
-import psutil
 
 scenario_path, phase = sys.argv[1], sys.argv[2]
 with open(scenario_path, encoding="utf-8") as handle:
@@ -71,8 +70,18 @@ def note(**fields):
         handle.write(json.dumps({"t": time.time(), **fields}) + "\n")
 
 
-note(phase=phase, request=json.loads(raw), size=len(raw), pid=os.getpid(), pgid=os.getpgrp(),
-     spawned=psutil.Process().create_time())
+def spawned_at():
+    if sys.platform == "linux":
+        with open("/proc/self/stat", encoding="utf-8") as handle:
+            ticks_since_boot = int(handle.read().rsplit(")", 1)[1].split()[19])
+        booted_at = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+        return booted_at + ticks_since_boot / os.sysconf("SC_CLK_TCK")
+    import psutil
+
+    return psutil.Process().create_time()
+
+
+note(phase=phase, request=json.loads(raw), size=len(raw), pid=os.getpid(), pgid=os.getpgrp(), spawned=spawned_at())
 answers = scenario["phases"].get(phase, [{}])
 answer = answers[min(seen, len(answers) - 1)]
 if answer.get("grandchild"):
