@@ -183,12 +183,13 @@ class TestFormerIdFold:
         assert config.load_config(read_only=True)["machine"]["host_id"] == "new-box"
         assert 'host_id = "old-box"' in _config_file(home).read_text(encoding="utf-8")
 
-    def test_given_ai_host_is_a_former_id_when_detecting_then_the_current_name_answers(self, home):
-        _write_artifact(home, ["long-name"], {"short": "long-name"})
+    def test_given_ai_host_is_a_former_id_when_detecting_then_the_current_name_answers(self, home, capsys):
+        _write_artifact(home, ["new-box"], {"old-box": "new-box"})
 
         with pytest.MonkeyPatch.context() as mp:
-            mp.setenv("AI_HOST", "short")
-            assert config.detect_machine_profile()["host_id"] == "long-name"
+            mp.setenv("AI_HOST", "old-box")
+            assert config.detect_machine_profile()["host_id"] == "new-box"
+        assert capsys.readouterr().err == ""
 
     def test_given_ai_host_is_a_former_id_when_registering_then_the_current_name_is_recorded(self, home, monkeypatch):
         _write_artifact(home, ["long-name"], {"short": "long-name"})
@@ -280,16 +281,17 @@ class TestFormerIdFold:
     def test_given_ai_host_the_registry_does_not_name_when_detecting_then_it_is_unknown_with_one_diagnostic(
         self, home, monkeypatch, capsys
     ):
-        artifact = _write_artifact(home, ["new-box"], {"old-box": "new-box"})
-        monkeypatch.setenv("AI_HOST", "stray-box")
+        artifact = _write_artifact(home, ["new-box"], {})
+        monkeypatch.setenv("AI_HOST", "old-box")
 
         assert config.detect_machine_profile()["host_id"] == config.UNKNOWN_HOST_ID
         assert config.detect_machine_profile()["host_id"] == config.UNKNOWN_HOST_ID
         err = capsys.readouterr().err
-        assert err.count("'stray-box'") == 1
-        assert "AI_HOST" in err
+        assert "AI_HOST names host_id 'old-box'" in err
         assert str(artifact) in err
-        assert "add the machine to the fleet registry or fix AI_HOST" in err
+        assert len(err.splitlines()) == 1
+        assert "Set AI_HOST to this machine's current name from the registry in the shell or provisioning config" in err
+        assert "ask the fleet registry maintainer to add it as an alias and republish" in err
 
     def test_given_a_marker_the_registry_does_not_name_when_detecting_then_it_is_unknown_naming_the_marker(
         self, home, capsys
