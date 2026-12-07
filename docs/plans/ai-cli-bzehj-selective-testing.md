@@ -2054,6 +2054,46 @@ the run the tables were recorded from, so it is the best case. Scaled from the 2
 shard, the longest Windows shard should run about 13 minutes plus setup. The 12-hour measurement
 after this change lands is recorded here.
 
+##### Measured after the per-test weighting, and a fifth macOS shard
+
+Shard times from every completed run created 2026-12-07 07:38Z, when the weighting landed, to
+18:10Z (the last completed run when the window closed at 19:38Z):
+
+| Measure | macOS | Windows |
+|---|---|---|
+| Runs | 71 (54 success, 16 failure, 1 cancelled) | 71 (56 success, 15 failure) |
+| Runs at `max_shards` | 29 of 71 (4 shards) | 29 of 71 (20 shards) |
+| Longest green shard | 23.2 min | 19.6 min |
+| Median longest green shard | 14.5 min | 6.1 min |
+| Green runs with a shard past half the timeout | 2 of 54 (22.6 and 23.2 min) | 0 of 56 |
+| Runs cancelled at the timeout | 0 | 0 |
+
+Windows now meets the half-timeout bound: no green shard reached 20 minutes, and the longest
+failed shard ran 17.3. macOS missed it by under a minute, on two full runs on `main`. In all
+three of the slowest macOS full runs the last shard was the longest.
+
+The JUnit reports of the 23.2-minute run (47869330826, at `0d26c234`) show why. The table
+predicted 2,567 to 2,737 test seconds a shard; the shards ran 2,716 to 3,873. Every shard ran
+slower than the table recorded at `d4b3a3e5`, and the 3,873-second shard held the real-Dolt
+stress cases, which ran about twice their recorded time (187 s against 106 s for the two-host
+claim loop). On 4 shards the full suite's mean is now about 3,300 test seconds a shard, so
+ordinary runner variance puts the slowest shard past 22.5 minutes.
+
+The retune, under the same rules as before:
+
+| Key | macOS before | macOS after |
+|---|---|---|
+| `max_shards` | 4 | 5 |
+| `seconds_per_shard` | 2880 | 2660 |
+| `files_per_shard` | 92 | 82 |
+
+`config/test-durations-macos.json` and `config/test-durations-macos-tests.json` were re-recorded
+from run 47869330826 with `select_tests.py record-durations`: 409 files and 13,292 test seconds,
+2,070 tests of 1 s or more, default 0.145 s. A fifth shard cuts the mean to about 2,660 test
+seconds. At the 1.17 skew of the slow run, that is about 18 minutes of test step plus a minute of
+setup. A full run adds one macOS job, and that job may wait for a free runner. Windows is
+unchanged. The next 12 hours of macOS runs are recorded here.
+
 ## Verification
 
 - The repository gate: `ruff check src/ tests/ scripts/`, `ruff format --check src/ tests/ scripts/`,
