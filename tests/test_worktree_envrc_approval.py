@@ -564,6 +564,8 @@ if args[:1] == ["status"]:
         print(f"Found RC allowed {'true' if (store / key(rc)).exists() else 'false'}")
     sys.exit(0)
 if args[:1] == ["export"]:
+    if os.environ.get("FAKE_DIRENV_NOISE"):
+        print(os.environ["FAKE_DIRENV_NOISE"], file=sys.stderr)
     if rc is None:
         sys.exit(0)
     if not (store / key(rc)).exists():
@@ -592,6 +594,9 @@ if os.environ.get("FAKE_AGENT_SECONDS"):
 with open(os.environ["FAKE_AGENT_STARTS"], "a") as out:
     started = {"agent": Path(sys.argv[0]).name, "PROJECT_ENV": os.environ.get("PROJECT_ENV")}
     started["launch_log"] = os.environ.get("AI_CLI_LAUNCH_LOG")
+    started["session_launch_log"] = os.environ.get("AI_CLI_SESSION_LAUNCH_LOG")
+    if os.environ.get("FAKE_AGENT_STDERR"):
+        print(os.environ["FAKE_AGENT_STDERR"], file=sys.stderr)
     out.write(json.dumps(started) + "\\n")
 """
 
@@ -721,6 +726,7 @@ def child_body(tmp_path, monkeypatch, stub_direnv):
         def __init__(self, completed, log):
             self.returncode = completed.returncode
             self.stderr = completed.stderr
+            self.log_path = log
             self.log = log.read_text(encoding="utf-8") if log.exists() else ""
             self.starts = [json.loads(line) for line in starts.read_text().splitlines()] if starts.exists() else []
 
@@ -1052,6 +1058,36 @@ def test_given_a_child_body_with_a_launch_log_when_the_agent_starts_then_the_age
 
     assert run.starts and run.starts[0]["launch_log"] is None, run.starts
     assert _session_lines(run.log, "direnv"), "the child body's own records must still reach the log"
+
+
+def test_given_a_program_in_the_child_body_writes_stderr_when_it_runs_then_the_line_reaches_the_launch_log(
+    session_repo, stub_direnv, child_body
+):
+    """Text no `ai` record carries (here direnv's own) is in the launch log as well as on the pane."""
+    noise = "direnv: example message from the program itself"
+
+    run = child_body(session_repo["worktree"], env={"FAKE_DIRENV_NOISE": noise})
+
+    assert run.starts, run.stderr
+    assert noise in run.stderr, "the pane still shows the line"
+    logged = [line for line in run.log.splitlines() if noise in line]
+    assert len(logged) == 1 and "[session] stderr: " in logged[0], run.log
+    records = _session_lines(run.log, "direnv")
+    assert records and len(records) == len(set(records)), "a record line is logged once, by its own `ai` call"
+
+
+def test_given_a_child_body_with_a_launch_log_when_the_agent_starts_then_its_environment_names_that_log(
+    session_repo, stub_direnv, child_body
+):
+    """A session told to review its launch logs reads the path from its own environment."""
+    agent_line = "example line the agent itself wrote to stderr"
+
+    run = child_body(session_repo["worktree"], env={"FAKE_AGENT_STDERR": agent_line})
+
+    assert run.starts, run.stderr
+    assert run.starts[0]["session_launch_log"] == str(run.log_path), run.starts
+    assert agent_line in run.stderr, "the agent writes straight to the pane"
+    assert agent_line not in run.log, "the agent's own output is not relayed into the log"
 
 
 @pytest.mark.parametrize(

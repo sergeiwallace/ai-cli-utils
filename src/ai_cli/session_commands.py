@@ -767,8 +767,8 @@ def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migr
     argv = recipe["argv"]
     prefix = argv[argv.index("--project-prefix") + 1] if "--project-prefix" in argv else ""
     previous_cwd = Path.cwd()
-    # A replay writes a launch log like `ai c` does, so what it reported, such as the parts of
-    # a partial migration it was told to start past, can be read after the fact.
+    # A replay writes a launch log like `ai c` does, and its session script appends to it, so
+    # what it reported (a partial migration it started past, a crash) can be read after the fact.
     launch_log = create_launch_log(record["name"])
     previous_sink = output.attach_file_sink(launch_log.write_line)
     role_names = (chief_of_staff.ROLE_ENV, chief_of_staff.FM_HOME_ENV)
@@ -803,7 +803,11 @@ def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migr
             launch_reason=(
                 cause or record.get("boot_decision", {}).get("cause") or state.cause(record, registry.current_boot_id())
             ),
+            launch_log_path=str(launch_log.path) if launch_log.path is not None else None,
         )
+    except Exception as exc:
+        launch_log.record_exception(exc)
+        raise
     finally:
         output.attach_file_sink(previous_sink)
         launch_log.close()

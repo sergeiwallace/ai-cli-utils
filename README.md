@@ -329,6 +329,7 @@ after changing a command's help, never edit it by hand.
 | [`ai set-name-status`](docs/reference/cli.md#ai-set-name-status) | Session names: set the general status of one or more names in one commit; only approved names are picked, unreviewed is every name nobody has ruled on, rejected is never picked or taken by hand |
 | [`ai set-name-verdict`](docs/reference/cli.md#ai-set-name-verdict) | Session names: approve or reject names for one repository, host or session only; a scoped rejection keeps the name out of picks there, a session approval lets that session take it by hand |
 | [`ai setup`](docs/reference/cli.md#ai-setup) | Run interactive setup wizard |
+| [`ai show-launch-logs`](docs/reference/cli.md#ai-show-launch-logs) | Print the newest launch log of SESSION, or list them all with -l/--list. |
 | [`ai show-name-config`](docs/reference/cli.md#ai-show-name-config) | Session names: print each naming setting, its value and the layer that set it |
 | [`ai ssh`](docs/reference/cli.md#ai-ssh) | Open an interactive SSH shell on ALIAS, or the configured default when omitted |
 | [`ai sync`](docs/reference/cli.md#ai-sync) | Sync CC session data (JSONL + memory files) across machines |
@@ -1110,11 +1111,15 @@ a naming example) is not counted ([contract](docs/reference/migrate-session-hook
 `ai c NEW` never starts a session whose recorded migration is partial. Before the
 worktree or the session exists, it finishes any migration to NEW this host recorded
 unfinished and re-plans the ones recorded finished. If a part is still left, it starts
-nothing, prints the parts left and the `ai migrate-session OLD NEW --finish -r REPO`
-command, and exits 1. A pair whose only part left is the Beads re-key warns with the
-`--beads-only` command and starts, since that re-key runs while NEW is live.
-`-P/--allow-partial-migration` starts it anyway and writes the
-parts left into the launch log ([details](docs/tools/cc-session-adoption.md#migrating-a-session-that-already-has-a-slot-ai-migrate-session)).
+nothing, prints the parts left, and exits 1. The refusal first names the way back into
+the session, `ai c NEW -P` (`-P/--allow-partial-migration`), which starts it anyway and
+writes the parts left into the launch log, then the
+`ai migrate-session OLD NEW --finish -r REPO` command. A pair whose only part left is the
+Beads re-key warns with the `--beads-only` command and starts, since that re-key runs while
+NEW is live. A relaunch names `ai sessions relaunch NAME -P`; the remote side of `-R` names
+`ai c NEW -R -P`
+([guide](docs/tools/ai-cli-usage.md#ai-c),
+[details](docs/tools/cc-session-adoption.md#migrating-a-session-that-already-has-a-slot-ai-migrate-session)).
 
 A session that is finished for good has its home slot retired by its owner with
 `ai retire-session NAME`; no automatic reap removes a session home. The worktree is the
@@ -1718,6 +1723,25 @@ Each phase is the line's operation (see
   `cause: renderer loss` when it failed in a terminal smaller than 20 by 5 (with the
   size), and `cause: agent exit` otherwise.
   New launch logs are created with owner-only permissions on POSIX systems.
+- A launch that crashes writes its traceback into its log as `[launch] crash:` lines
+  before it exits, `ai sessions relaunch` and boot relaunches included, and the
+  session script started by a relaunch appends to that relaunch's log. Inside tmux,
+  what the session script's own programs that are not `ai` print to stderr (the
+  `direnv export` that loads `.envrc`, entering the worktree) is logged as
+  `[session] stderr:` lines too. The agent's own output goes only to the pane; when it
+  exits early, its last lines are logged as above.
+- Find and read a session's launch logs with `ai show-launch-logs [SESSION]`: the
+  newest log by default, `-n/--number N` for the N newest, `-l/--list` for every
+  log with its error and warning counts. SESSION is the name the launch was given
+  (`ai c 3` writes `3-<time>-<pid>.log`), the session's name or its tmux session;
+  each log names the session it resolved to. Inside a session it needs no argument
+  (it reads `AI_SESSION_NAME`), and `AI_CLI_SESSION_LAUNCH_LOG` holds the path of
+  the log of the launch that started it, so a session can be told "review your
+  launch logs" and read them itself. A remote `-R` session's log is on the remote
+  host, where the session runs. The directory is `launch-logs/` under the state
+  directory: `$XDG_STATE_HOME/ai-cli-utils` (by default `~/.local/state/ai-cli-utils`)
+  on Linux and macOS, `%LOCALAPPDATA%\ai-cli-utils` on Windows. The newest 20 logs
+  per launch name are kept.
 - `--dry-run` prints its plan of resolved values on stdout instead of launching.
 - Every line starts at column 0 of its own row and the process exits on a fresh row,
   even after `ai c -R` reattaches: on a terminal each line ends in CR LF, text from a

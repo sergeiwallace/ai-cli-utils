@@ -1255,6 +1255,7 @@ def _normalize_program(text: str) -> str:
         r"\1\2",
         text,
     )
+    text = re.sub(r"_ai_logged (?=cd -- |:$|direnv export bash\))", "", text, flags=re.M)
     # Codex launches through the bracketed _run_codex function, which resolves the
     # exact native thread. Its call site stands for the pre-feature newest-thread
     # branch, so a program launched before the feature is still certified.

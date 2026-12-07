@@ -150,6 +150,7 @@ class Untagged(StrEnum):
     TERMINAL_CONTROL = "a terminal escape sequence, not a line"
     TABLE = "an aligned table a person reads; a tag on each row would break its columns"
     CAPABILITY = "a capability token a deployment's probe matches as a whole line"
+    LOG_FILE = "a stored log file's own lines, printed as they were written"
 
 
 class Level(StrEnum):
@@ -939,6 +940,30 @@ def raw(reason: Untagged, text: str, *, err: bool = False, file: TextIO | None =
         _close_open_lines()
         stream.write(f"{text}\n" if nl else text)
         stream.flush()
+
+
+def _interactive() -> bool:
+    """Whether a person reads stdout: both stdin and stdout are a terminal."""
+    return sys.stdin.isatty() and stream_is_tty()
+
+
+def page(reason: Untagged, text: str) -> None:
+    """Write ``text`` untagged, through Click's pager when a person reads it at a terminal.
+
+    For text longer than a screen, such as the complete help or a stored log. The pager
+    is ``$PAGER``, else ``less`` or ``more`` on every platform; piped or redirected, the
+    text is written as :func:`raw` writes it.
+    """
+    if not isinstance(reason, Untagged):
+        raise TypeError(f"untagged output needs an ai_cli.output.Untagged reason, got {reason!r}")
+    if not _interactive():
+        raw(reason, text)
+        return
+    import click
+
+    with _lock:
+        _close_open_lines()
+    click.echo_via_pager(f"{text}\n")
 
 
 #: Width a table renders at when it is not written to a terminal, so a piped row never wraps.

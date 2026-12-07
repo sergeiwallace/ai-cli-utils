@@ -1,0 +1,1 @@
+- Every launch log now names the session it resolved to, and `ai show-launch-logs [SESSION]` (`-l/--list`, `-n/--number N`) finds and prints a session's logs by the name the launch was given, its session name or its tmux session; inside a session it needs no argument, and `AI_CLI_SESSION_LAUNCH_LOG` names the log of the launch that started it.

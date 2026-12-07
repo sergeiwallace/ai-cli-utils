@@ -721,7 +721,9 @@ def test_given_a_partial_migration_when_boot_relaunch_runs_then_it_is_refused_an
     assert len(refusal) == 1, result.output
     assert "parts left: migration (failed:" in refusal[0]
     assert partial_boot.finish in refusal[0]
-    assert "allow-partial" not in refusal[0], "the refusal names the finish, not the override"
+    way_back = f"`ai sessions relaunch {PARTIAL} -P`"
+    assert refusal[0].index(way_back) < refusal[0].index(partial_boot.finish), "the way back comes first"
+    assert reasons[PARTIAL].index(way_back) < reasons[PARTIAL].index(partial_boot.finish)
 
 
 def test_given_a_partial_migration_when_named_relaunch_runs_then_it_is_refused_with_the_finish_command(partial_boot):
@@ -730,6 +732,10 @@ def test_given_a_partial_migration_when_named_relaunch_runs_then_it_is_refused_w
     assert result.exit_code == 1, result.output
     assert _created(partial_boot.calls) == []
     assert partial_boot.finish in result.output
+    way_back = f"`ai sessions relaunch {PARTIAL} -P`"
+    refused = [line for line in result.output.splitlines() if f"{PARTIAL}: refused: " in line]
+    assert len(refused) == 1, result.output
+    assert refused[0].index(way_back) < refused[0].index(partial_boot.finish), refused[0]
 
 
 @pytest.mark.parametrize("flag", ["-P", "--allow-partial-migration"])
@@ -949,3 +955,29 @@ def test_given_remote_row_on_the_launcher_host_when_boot_relaunch_runs_then_it_i
     assert not rebooted.launches
     assert "foreign or remote session" in result.output
     assert _row()["run_state"] == "running"
+
+
+def test_given_a_relaunch_when_its_session_starts_then_the_script_and_the_log_share_one_launch_log(partial_boot):
+    """The replay hands its launch log to the launch, which names the session in it and gives it
+    to the session script; without the path, a relaunched session logged nothing inside tmux."""
+    result = CliRunner().invoke(main._cli_group, ["sessions", "relaunch", PARTIAL, "-P"])
+
+    assert result.exit_code == 0, result.output
+    (log,) = sorted((main._config.get_xdg_state_home() / "launch-logs").glob(f"{PARTIAL}-*.log"))
+    assert f"(tmux session {PARTIAL})" in log.read_text(encoding="utf-8")
+
+
+def test_given_a_relaunch_that_crashes_when_it_runs_then_the_traceback_is_in_its_launch_log(partial_boot, monkeypatch):
+    def crash(*_args, **_kwargs):
+        raise ValueError("example relaunch crash")
+
+    monkeypatch.setattr(main, "_finish_recorded_migrations", crash)
+
+    result = CliRunner().invoke(main._cli_group, ["sessions", "relaunch", PARTIAL])
+
+    assert result.exit_code == 1, result.output
+    assert "launch failed (ValueError)" in result.output
+    (log,) = sorted((main._config.get_xdg_state_home() / "launch-logs").glob(f"{PARTIAL}-*.log"))
+    text = log.read_text(encoding="utf-8")
+    assert "[launch] crash: Traceback (most recent call last):" in text
+    assert "[launch] crash: ValueError: example relaunch crash" in text

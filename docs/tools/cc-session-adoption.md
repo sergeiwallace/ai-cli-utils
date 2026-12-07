@@ -859,6 +859,11 @@ still running under OLD finishes nothing: OLD is the session being migrated away
 
 `-P/--allow-partial-migration` on `ai c` (and `ai g`/`ai p`/`ai cx`, forwarded to
 the remote side of `-R`) and on `ai sessions relaunch` starts the session anyway.
+Every refusal names that launch first, before the `--finish` command, because the
+session is usually still usable, for instance to fix its own leftover: `ai c NEW -P`
+for a launch, `ai sessions relaunch NAME -P` (or `ai c NEW -P`) for a relaunch, and
+`ai c NEW -R -P` from the launching machine when the remote side of `-R` refused, whose
+`--finish` command runs on the remote host.
 It is read only from that invocation's command line, never from config, the
 environment or a boot recipe. The launch prints one warning per partial pair naming
 the parts left, which also goes into the launch log, and records nothing, so the
