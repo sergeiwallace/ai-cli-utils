@@ -12,14 +12,17 @@ import time
 from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import click
 import psutil
 
 from . import (
+    canonical_worktrees,
     chief_of_staff,
     config,
+    name_registry,
     output,
     session_boot_unit,
     session_list_view,
@@ -32,6 +35,7 @@ from . import (
 from . import session_registry as registry
 from . import session_run_state as state
 from .cli_help import HelpGroup
+from .name_sqlite import SqliteRegistry
 from .output import Untagged
 from .process_probe import StartTimeMatch, normalize_proc_start, probe_for
 from .session_enrol import enrol, heal_live_sessions
@@ -334,22 +338,90 @@ def _snapshot_rows(host: str, doc: dict) -> list[session_list_view.Row]:
     return rows
 
 
+_SNAPSHOT_STALE_AFTER = timedelta(days=7)
+
+
+def _snapshot_note(host: str, published_at: object, now: datetime) -> str:
+    try:
+        stamp = datetime.fromisoformat(str(published_at))
+        if stamp.tzinfo is None:
+            raise ValueError
+    except ValueError:
+        return f"{host}: published snapshot from an unknown time (age unavailable)"
+    age = max(now - stamp, timedelta())
+    if age.days:
+        elapsed = f"{age.days} day{'s' if age.days != 1 else ''}"
+    else:
+        hours = age.seconds // 3600
+        elapsed = f"{hours} hour{'s' if hours != 1 else ''}"
+    stale = "; stale" if age > _SNAPSHOT_STALE_AFTER else ""
+    return f"{host}: published snapshot from {published_at} ({elapsed} old{stale})"
+
+
+_SESSION_ENGINES = {"claude-code": "c", "codex": "cx", "pi": "p", "agy": "g", "gemini": "g"}
+
+
+def _canonical_rows(
+    here: session_naming.MachineIdentity, wanted: dict[str, bool] | None
+) -> list[session_list_view.Row]:
+    rows = []
+    try:
+        for name in sorted(canonical_worktrees.registered_session_names()):
+            rows.append(session_list_view.Row(here.host, name, "stopped", "", "", ""))
+    except canonical_worktrees.CanonicalWorktreeRegistryError:
+        output.warning(output.Tag.SESSIONS, "list", "canonical worktree registry could not be read")
+
+    try:
+        catalog = name_registry.discover().registry
+        if catalog is None:
+            return rows
+        try:
+            snapshot = catalog.inspect() if isinstance(catalog, SqliteRegistry) else catalog.snapshot()
+        except name_registry.RegistryUnreachableError:
+            snapshot = catalog.snapshot(fetch=False)
+            output.warning(output.Tag.SESSIONS, "list", "canonical session names could not be refreshed")
+    except (name_registry.RegistryError, OSError, ValueError):
+        output.warning(output.Tag.SESSIONS, "list", "canonical session names could not be read")
+        return rows
+
+    for entry in snapshot.rows.values():
+        if not isinstance(entry, dict) or entry.get("kind") not in ("session", "label"):
+            continue
+        host, title, client = entry.get("machine"), entry.get("title"), entry.get("client")
+        if not isinstance(host, str) or not isinstance(title, str) or not isinstance(client, str):
+            continue
+        if not host or not title or not client:
+            continue
+        local = here.matches(host)
+        if not local and wanted is not None and host not in wanted:
+            continue
+        engine = _SESSION_ENGINES.get(client)
+        name = f"{engine}-{title}" if engine else title
+        rows.append(
+            session_list_view.Row(here.host if local else host, name, "stopped" if local else "remote", "", "", "")
+        )
+    return rows
+
+
 @sessions.command(
     "list",
     help="List sessions as a table grouped by host, active sessions first. Personal profiles include their "
     "machine host group by default. Work, client and unclassified profiles show this host only. "
-    "-a/--all adds exited, stale and unknown rows. -S/--scope requests host, group or fleet within the machine "
+    "-a/--all adds inactive and canonical registry sessions in scope. Peer snapshots older than seven days "
+    "are marked stale. -S/--scope requests host, group or fleet within the machine "
     "profile's limit. -g/--group-by and -s/--sort-by override the [sessions_list] "
     "defaults in config.toml. A running record from an earlier boot of this host that tmux and the process "
     "table prove gone shows as stale with cause host_reboot. -j/--json prints this host's records, each with earlier_boot_gone",
 )
 @click.option("-j", "--json", "as_json", is_flag=True, help="Print this host's registry records as JSON")
-@click.option("-a", "--all", "show_all", is_flag=True, default=None, help="Include exited, stale and unknown sessions")
+@click.option(
+    "-a", "--all", "show_all", is_flag=True, default=None, help="Include inactive and canonical registry sessions"
+)
 @click.option(
     "-S",
     "--scope",
     type=click.Choice(session_list_view.SCOPES),
-    help="Request this host, its machine host group, or all publishing hosts within the profile's limit",
+    help="Request this host, its machine host group, or the fleet within the profile's limit",
 )
 @click.option("-g", "--group-by", type=click.Choice(session_list_view.GROUP_KEYS), help="Column to group rows by")
 @click.option(
@@ -405,6 +477,8 @@ def list_sessions(as_json=False, show_all=None, scope=None, group_by=None, sort_
         for r in records
     ]
     notes = [narrowed] if narrowed else []
+    here = session_naming.machine_identity(local)
+    wanted: dict[str, bool] | None = {}
     if scope != "host":
         published_local = cfg.get("session_relaunch", {}).get("publish", {}).get("host") or local
         # None means fleet scope. An empty group needs no snapshot fetch.
@@ -417,8 +491,9 @@ def list_sessions(as_json=False, show_all=None, scope=None, group_by=None, sort_
             if snapshots.problem:
                 notes.append(snapshots.problem)
             hosts = snapshots.hosts if wanted is None else wanted
+            now = datetime.now(UTC)
             for host in sorted(hosts):
-                if host in (local, published_local):
+                if here.matches(host) or host == published_local:
                     continue
                 published = snapshots.hosts.get(host)
                 if published is None and wanted is not None:
@@ -439,11 +514,16 @@ def list_sessions(as_json=False, show_all=None, scope=None, group_by=None, sort_
                         )
                     continue
                 rows += _snapshot_rows(host, published)
-                notes.append(f"{host}: published snapshot from {published.get('published_at') or 'an unknown time'}")
+                notes.append(_snapshot_note(host, published.get("published_at"), now))
     group = group_by or view["group_by"]
     everything = view["show_all"] if show_all is None else show_all
+    if everything:
+        rows += _canonical_rows(here, wanted)
+    by_name: dict[str, session_list_view.Row] = {}
+    for row in rows:
+        by_name.setdefault(row.name, row)
     groups = session_list_view.arrange(
-        rows, local_host=local, group_by=group, sort_by=view["sort_by"], show_all=everything
+        by_name.values(), local_host=local, group_by=group, sort_by=view["sort_by"], show_all=everything
     )
     if groups:
         headers, cells = session_list_view.table(groups, group)

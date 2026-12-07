@@ -1,6 +1,7 @@
 """`ai sessions` and `ai sessions list` print a grouped, sorted table of this host's and other hosts' sessions."""
 
 import json
+import re
 import subprocess
 import tomllib
 from pathlib import Path
@@ -9,8 +10,11 @@ import pytest
 from click.testing import CliRunner
 from test_session_registry import state_home as state_home
 
+from ai_cli import name_registry
 from ai_cli import session_registry as registry
 from ai_cli import session_state_publish as publish
+from ai_cli.canonical_worktrees import get_canonical_worktree_registry_path, register_canonical_worktree
+from ai_cli.config import load_config
 from ai_cli.fleet_registry import artifact_path
 from ai_cli.main import _cli_group
 
@@ -459,6 +463,119 @@ def test_given_no_running_sessions_when_listed_then_it_says_so_and_points_at_all
     out = _run("sessions", "list", "-S", "host")
 
     assert "no running sessions recorded; -a/--all shows every row" in out
+
+
+@pytest.fixture
+def configured_fleet(published, tmp_path, monkeypatch):
+    """Use real config and machine registry files with the publication fixture."""
+    monkeypatch.setattr("ai_cli.config.load_config", load_config)
+    monkeypatch.delenv("AI_HOST", raising=False)
+    config_home = tmp_path / "config"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
+    monkeypatch.setenv("APPDATA", str(config_home))
+    monkeypatch.setenv("PROJECTS_DIR", str(tmp_path))
+    config = config_home / "ai-cli-utils" / "config.toml"
+    config.parent.mkdir(parents=True)
+    repo = Path(published["session_relaunch"]["publish"]["repo"])
+    config.write_text(
+        '[machine]\nhost_id = "host-a"\nos_type = "linux"\nprofile_class = "personal"\n'
+        'sessions_list_scope = "fleet"\nsession_group_members = ["host-a", "host-b"]\n'
+        f"[session_relaunch.publish]\nrepo = {json.dumps(repo.as_posix())}\n",
+        encoding="utf-8",
+    )
+    artifact = config_home / "ai-fleet" / "machines.json"
+    artifact.parent.mkdir()
+    artifact.write_text(json.dumps({"machines": {"host-b": {}, "host-c": {}}}), encoding="utf-8")
+    return repo
+
+
+def test_given_unregistered_configured_host_when_listed_then_its_id_and_one_warning_appear(configured_fleet):
+    out = _run("sessions", "list", "-S", "host")
+
+    assert _table(out)[1][0]["HOST"] == "host-a"
+    assert out.count("does not name") == 1
+    assert "Register it or update [machine] host_id" in out
+
+
+def test_given_own_snapshot_when_listed_then_each_session_keeps_its_local_state(configured_fleet):
+    out = _run("sessions", "list", "-S", "fleet")
+    bob = [line for line in out.splitlines() if "c-myproject-bob" in line]
+
+    assert len(bob) == 1
+    assert "2026-01-01T00:00:00Z" in bob[0]
+    assert "host-a: published snapshot from" not in out
+
+
+def test_given_an_old_peer_snapshot_when_listed_then_the_footer_reports_its_age_and_staleness(configured_fleet):
+    out = _run("sessions", "list")
+    footer = next(line for line in out.splitlines() if "host-b: published snapshot from" in line)
+
+    assert re.search(r"\([1-9]\d* days old; stale\)", footer)
+    assert "c-webapp-kim" in out
+
+
+def test_given_canonical_sessions_without_runtime_rows_when_all_is_requested_then_both_hosts_appear(
+    configured_fleet, tmp_path
+):
+    repo = configured_fleet
+    policy = repo / name_registry.POLICY_MARKER
+    policy.parent.mkdir()
+    ref = "refs/heads/session-names"
+    policy.write_text(f'registry_ref = "{ref}"\n', encoding="utf-8")
+    remote = repo.parent / "remote.git"
+    publisher = publish.Publisher(
+        {
+            "repo": str(remote),
+            "remote": "origin",
+            "ref_prefix": "refs/heads/",
+            "host": "session-names",
+            "debounce_seconds": 600,
+        }
+    )
+    entries = {}
+    for token, machine in (("session-1", "host-a"), ("session-2", "host-c"), ("bob", "host-a")):
+        row = {
+            "kind": "session",
+            "title": f"myproject-{token}",
+            "machine": machine,
+            "client": "claude-code",
+        }
+        entries[name_registry.row_path(token)] = publisher.git("hash-object", "-w", "--stdin", stdin=json.dumps(row))
+    tree = publisher.tree(entries)
+    commit = publisher.git("commit-tree", tree, "-m", "Register test sessions")
+    publisher.git("update-ref", ref, commit)
+    register_canonical_worktree(tmp_path / "worktree", engine="c", session_name="c-myproject-3")
+
+    default = _run("sessions", "list", "-S", "fleet")
+    assert "c-myproject-session-1" not in default and "c-myproject-session-2" not in default
+    out = _run("sessions", "list", "-S", "fleet", "--all")
+    rows = {row["SESSION"]: row for row in _table(out)[1]}
+
+    assert rows["c-myproject-session-1"]["STATUS"] == "stopped"
+    assert rows["c-myproject-session-2"]["STATUS"] == "remote"
+    assert rows["c-myproject-3"]["STATUS"] == "stopped"
+    assert out.count("c-myproject-bob") == 1
+    assert rows["c-myproject-bob"]["STATUS"] == "running"
+
+
+def test_given_an_unreadable_catalog_when_all_is_requested_then_live_rows_and_a_warning_remain(configured_fleet):
+    policy = configured_fleet / name_registry.POLICY_MARKER
+    policy.parent.mkdir()
+    policy.write_text("[invalid", encoding="utf-8")
+
+    out = _run("sessions", "list", "-a")
+
+    assert "c-myproject-ada" in out
+    assert "canonical session names could not be read" in out
+
+
+def test_given_an_invalid_worktree_registry_when_all_is_requested_then_live_rows_and_a_warning_remain(configured_fleet):
+    get_canonical_worktree_registry_path().write_text("{}", encoding="utf-8")
+
+    out = _run("sessions", "list", "-a")
+
+    assert "c-myproject-ada" in out
+    assert "canonical worktree registry could not be read" in out
 
 
 def test_given_the_shipped_defaults_when_compared_then_reference_template_and_built_in_values_agree():
