@@ -115,6 +115,15 @@ def _run_login_probe_windows(command: list[str], env: dict, timeout: float) -> t
         return returncode, output.read().decode("utf-8", errors="replace")
 
 
+HOST_SOURCE_ENV = "AI_CLI_HOST_SOURCE"
+_SOURCE_LABELS = {"login-shell": "the login shell", "tmux": "the tmux server's global environment"}
+
+
+def host_source_label() -> str | None:
+    """Name the probe that supplied this process's AI_HOST, or None when it was inherited."""
+    return _SOURCE_LABELS.get(os.environ.get(HOST_SOURCE_ENV, ""))
+
+
 def resolve_host_env(config: dict) -> tuple[str, str]:
     """Return the source and host, keeping the inherited value if both probes fail.
 
@@ -174,3 +183,4 @@ def refresh_host_env(config: dict) -> None:
     source, host = resolve_host_env(config)
     if source in ("login-shell", "tmux"):
         os.environ["AI_HOST"] = host
+        os.environ[HOST_SOURCE_ENV] = source
