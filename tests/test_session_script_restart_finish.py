@@ -21,6 +21,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
+import posix_shell
 import pytest
 import test_session_migrate
 import test_session_migrate_on_launch
@@ -201,7 +202,7 @@ while True:
         },
         host="host-a",
     )
-    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: shutil.which("bash"))
+    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: posix_shell.bash())
     source = main._engine_script_from_meta(
         {
             "engine": "c",

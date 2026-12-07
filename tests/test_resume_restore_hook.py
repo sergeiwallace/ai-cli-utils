@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
+import posix_shell
 import pytest
 from conftest import run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
@@ -356,7 +357,7 @@ sys.exit(130)
         },
         host="host-a",
     )
-    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: shutil.which("bash"))
+    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: posix_shell.bash())
     source = main._engine_script_from_meta(
         {
             "engine": "c",

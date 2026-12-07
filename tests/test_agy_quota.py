@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+import posix_shell
 import pytest
 from click.testing import CliRunner
 
@@ -359,7 +360,13 @@ def test_given_agy_quota_when_cc_statusline_runs_then_refreshes_in_background_wi
     cache_file = tmpdir / f".ai-sl-agy-quota-{os.getuid()}"
     # 1. Cold start works with NO hardcoded ~/.local/state/ai-cli/agy-quota.json file and refreshes in background.
     res1 = subprocess.run(
-        ["bash", str(script)], input=sample_cc, capture_output=True, text=True, env=env, timeout=30, check=False
+        [posix_shell.require_bash(), str(script)],
+        input=sample_cc,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+        check=False,
     )
     assert res1.returncode == 0, res1.stderr
     deadline = time.monotonic() + 5.0
@@ -371,7 +378,13 @@ def test_given_agy_quota_when_cc_statusline_runs_then_refreshes_in_background_wi
 
     # 2. Warm render serves cached segment immediately.
     res2 = subprocess.run(
-        ["bash", str(script)], input=sample_cc, capture_output=True, text=True, env=env, timeout=30, check=False
+        [posix_shell.require_bash(), str(script)],
+        input=sample_cc,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+        check=False,
     )
     assert res2.returncode == 0, res2.stderr
     lines = [line for line in res2.stdout.splitlines() if line]
@@ -383,7 +396,13 @@ def test_given_agy_quota_when_cc_statusline_runs_then_refreshes_in_background_wi
     val_file.write_text("agyWk 15%\n", encoding="utf-8")
     cache_file.write_text(f"{int(time.time()) - 45}\nagyWk 12%\n", encoding="utf-8")
     res3 = subprocess.run(
-        ["bash", str(script)], input=sample_cc, capture_output=True, text=True, env=env, timeout=30, check=False
+        [posix_shell.require_bash(), str(script)],
+        input=sample_cc,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+        check=False,
     )
     assert res3.returncode == 0, res3.stderr
     assert "agyWk 12%" in res3.stdout
