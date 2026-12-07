@@ -14,7 +14,9 @@ mocked, so the rule cannot pass while the reader disagrees.
 
 from __future__ import annotations
 
+import tempfile
 import tomllib
+from pathlib import Path
 
 import pytest
 from conftest import run_cli
@@ -67,16 +69,22 @@ def _present(projects_dir, *names):
         (projects_dir / name).mkdir(parents=True, exist_ok=True)
 
 
+def _symlinks_supported() -> bool:
+    with tempfile.TemporaryDirectory() as scratch:
+        try:
+            (Path(scratch) / "link").symlink_to(Path(scratch), target_is_directory=True)
+        except OSError:
+            return False
+    return True
+
+
 @pytest.fixture
-def linked_projects(host):
-    projects_dir, fleet_registry, local_registry = host
+def linked_projects(request):
+    if not _symlinks_supported():
+        pytest.skip("this host cannot create directory symlinks")
+    projects_dir, fleet_registry, local_registry = request.getfixturevalue("host")
     _present(projects_dir, "myproject")
-    try:
-        (projects_dir / "old-project").symlink_to(projects_dir / "myproject", target_is_directory=True)
-    except OSError as exc:
-        if getattr(exc, "winerror", None) != 1314:
-            raise
-        pytest.skip("Creating directory symlinks requires an additional privilege on this host")
+    (projects_dir / "old-project").symlink_to(projects_dir / "myproject", target_is_directory=True)
     return fleet_registry, local_registry
 
 
