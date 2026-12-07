@@ -20,7 +20,7 @@
  "tests/test_check_live_file_deletions.py": 9.4,
  "tests/test_check_python_version_sync.py": 2.4,
  "tests/test_check_ruff_version_sync.py": 0.3,
- "tests/test_chief_of_staff.py": 29.3,
+ "tests/test_firstmate.py": 29.3,
  "tests/test_ci_lock_assertion.py": 0.9,
  "tests/test_ci_mergify_junit_upload_contract.py": 1.8,
  "tests/test_ci_minutes.py": 0.4,

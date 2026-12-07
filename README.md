@@ -221,7 +221,7 @@ session is already running, `ai c NAME` attaches to it, so `ai attach` is not ne
 | `ai c NAME -R -r` | The same on the default remote machine; -m ALIAS picks another configured machine |
 | `ai c -t NAME` | Start a throwaway probe session: it holds no first name, its worktree lives outside the repo, it is never a session home and it is never relaunched at boot |
 | `ai c NAME -P` | Start NAME even though a recorded migration to it is partial (-P/--allow-partial-migration); the parts left go into the launch log. To finish the migration instead, run the `ai migrate-session OLD NEW --finish` command the refusal prints |
-| `ai cos -r` | Resume this machine's chief-of-staff session |
+| `ai c -F -r` | Resume this machine's firstmate session |
 | `ai sessions` | List running sessions within the machine profile's visibility limit. Use `ai sessions list -a` to include other session states |
 <!-- start-resume-attach:end -->
 
@@ -252,7 +252,6 @@ after changing a command's help, never edit it by hand.
 | [`ai clear-restart-request`](docs/reference/cli.md#ai-clear-restart-request) | Clear a fenced restart request after its recorded target has exited |
 | [`ai color`](docs/reference/cli.md#ai-color) | Reassign iTerm2 color for the current ai session |
 | [`ai copier-update`](docs/reference/cli.md#ai-copier-update) | Propagate project-template changes to downstream projects |
-| [`ai cos`](docs/reference/cli.md#ai-cos) | Attach to, resume or launch this machine's chief-of-staff Claude Code session, here or with -R on a remote machine (`ai c --chief`). |
 | [`ai cx`](docs/reference/cli.md#ai-cx) | Launch a Codex session. |
 | [`ai delete-session`](docs/reference/cli.md#ai-delete-session) | Delete every artifact of a session and free its name: stop it, retire its worktree, delete its merged branches, archive then remove its transcript, and release its name. |
 | [`ai deploy`](docs/reference/cli.md#ai-deploy) | Alias for update (historical) |
@@ -402,7 +401,7 @@ ai c ada -r                     # the first name alone
 ai c myrepo-box-2 -r            # the full title, legacy index suffix (named before human names)
 ai c myrepo-box-chief-1 -r      # a labelled index title
 ai c myrepo-box-ada -R -r       # a session on the remote host; add -m MACHINE for another one
-ai cos -r                       # the chief of staff on this machine (`ai cos -R -r` on the remote one)
+ai c -F -r                       # the firstmate on this machine (`ai c -F -R -r` on the remote one)
 ```
 
 `-r/--resume NAME` reaches the session NAME names on the machine that runs it, whatever
@@ -1532,20 +1531,18 @@ ai ls -a/--all     # Show all tmux sessions, not just ai-cli sessions
 ai attach <name>   # Attach directly to a named tmux session
 ```
 
-### Chief-of-staff session
+### Firstmate session
 
-One coordinating session per machine that dispatches to your other sessions and surfaces their blockers, with its `FM_HOME` in a per-machine state directory rather than a repository. `-F/--chief` is a mode on every engine command, so the chief can be any agent you launch.
+One coordinating session per machine that dispatches to your other sessions and surfaces their blockers, with its `FM_HOME` in a per-machine state directory rather than a repository. `-F/--firstmate` is a mode on every engine command, so the chief can be any agent you launch.
 
 The names that tie a chief to your environment are settings in `config.toml`, read on every launch. None has a built-in default: a chief launch that needs one that is unset refuses and names it. The two alias lists are optional: an alias naming a built-in command or an existing option is refused.
 
 ```toml
-[chief_of_staff]
+[firstmate]
 project = "myenv"                      # the repository every chief launches into
 session_name = "chief"                 # the session-name segment that marks a chief
 instance_key_prefix = "example-chief"  # registry key: <instance_key_prefix>/<machine-key>
-homes_dir = "myenv/chief-of-staff"     # relative to $XDG_STATE_HOME unless absolute or ~
-command_aliases = ["mychief"]          # optional: extra subcommands that are `ai cos`
-flag_aliases = ["mychief"]             # optional: extra long flags that are `--chief`
+homes_dir = "myenv/firstmate"     # relative to $XDG_STATE_HOME unless absolute or ~
 ```
 
 A chief always launches into `project`, whatever repository you run the command from. These examples use the settings above, a project whose task prefix is `env`, and host alias `box`:
@@ -1553,19 +1550,17 @@ A chief always launches into `project`, whatever repository you run the command 
 ```bash
 ai c chief                  # Claude chief: a new one takes a first name, session env-box-chief-ada, tmux c-env-box-chief-ada
 ai c chief-3                # An index chief started before first names: env-box-chief-3; `ai c chief 3` is the same
-ai c 3 -F/--chief           # The same index chief through the flag
+ai c 3 -F/--firstmate           # The same index chief through the flag
 ai c chief -p env           # -p may name the chief's project (by alias, prefix or directory), never another
-ai c --chief review         # Optional suffix: env-box-chief-review-ada
-ai p --chief                # Same mode on Pi: tmux p-env-box-chief-ada (likewise `ai g`, `ai cx`)
-ai cos                      # Shorthand for `ai c --chief` (takes the same optional suffix or N)
-ai mychief 1                # A configured command alias: the same as `ai cos 1`  # docs-example: skip
-ai g --mychief              # A configured flag alias: the same as `ai g --chief`
+ai c --firstmate review         # Optional suffix: env-box-chief-review-ada
+ai p --firstmate                # Same mode on Pi: tmux p-env-box-chief-ada (likewise `ai g`, `ai cx`)
+ai c -F                      # Shorthand for `ai c --firstmate` (takes the same optional suffix or N)
 ai c -F -k/--machine-key K  # Machine key naming the chief home (default: $AI_MACHINE_ID)
 ai c -F -H/--fm-home DIR    # Use an explicit chief home instead of <homes_dir>/<key>
 ai c -F --dry-run           # Print the resolved plan; registers and starts nothing
 ai c chief -R -m box        # Run the chief on remote machine `box`: named, homed and registered there
-ai cos -R -m box            # Same, through the shorthand
-ai cos 1 -r -R -p env       # From another machine: attach to or resume chief 1 on the remote machine
+ai c -F -R -m box            # Same, through the shorthand
+ai c -F 1 -r -R -p env       # From another machine: attach to or resume chief 1 on the remote machine
 ai cx -F -N ada -R -m box   # The chief named ada on `box`: env-box-chief-ada; another running chief is refused
 ```
 
@@ -1578,15 +1573,15 @@ Every one of these attaches, resumes or creates, decided on the machine the chie
 | nothing | create and register it under a first name; refuse a numbered request (`chief-N`), since a new chief never takes an index; with `-r`, refuse with "no resumable chief session …" |
 | a different chief is running | refuse, naming the running chief and the command that attaches to it |
 
-An unnumbered request (`ai cos`, `ai c --chief`, `ai c chief`) means whichever chief is running or registered. A `-N/--name NAME` request means the chief named `{session_name}-NAME` only: it attaches to or resumes that chief, creates it when none is running, and refuses while a different chief is running.
+An unnumbered request (`ai c -F`, `ai c --firstmate`, `ai c chief`) means whichever chief is running or registered. A `-N/--name NAME` request means the chief named `{session_name}-NAME` only: it attaches to or resumes that chief, creates it when none is running, and refuses while a different chief is running.
 
-The name is `{repo-alias}-{host-alias}-{session_name}-[suffix-]{first name}`, with the first name picked from the name registry like any other new session unless you name it with `-N/--name`; a chief started before first names keeps its index (`env-box-chief-3`) and reattaches by it. The worktree lands at `<project>/.worktrees/` under that name. A positional `chief` or `chief-N` (your `session_name`) is the chief launch itself, with everything `--chief` does; any other name carrying that segment (`chief-x`) is refused without the flag, so an ordinary session can never pass for the chief. With no `session_name` configured, no positional name is a chief launch.
+The name is `{repo-alias}-{host-alias}-{session_name}-[suffix-]{first name}`, with the first name picked from the name registry like any other new session unless you name it with `-N/--name`; a chief started before first names keeps its index (`env-box-chief-3`) and reattaches by it. The worktree lands at `<project>/.worktrees/` under that name. A positional `chief` or `chief-N` (your `session_name`) is the chief launch itself, with everything `--firstmate` does; any other name carrying that segment (`chief-x`) is refused without the flag, so an ordinary session can never pass for the chief. With no `session_name` configured, no positional name is a chief launch.
 
 Worktree isolation is **on**, like every other session: a session working in a main tree is the exception, not the chief. Pass `-W/--no-worktree` if you want the chief in the repo root instead.
 
-`-k/--machine-key` and `-H/--fm-home` are refused without `-F`, so neither silently applies to an ordinary session. The home must already exist with its `config/message-transports.json` (your environment's installer seeds it); with neither `-k` nor `$AI_MACHINE_ID` set (a non-interactive shell, such as the remote side of `-R`, can miss an rc-file export) the one seeded home under `homes_dir` is used, and several are refused; a chief launch refuses a missing or unseeded home and refuses a second chief while the first is running (it names the command that attaches to it). A chief running in tmux under a registration that names another (a later launch overwrote it and died) is still found by its tmux session name and re-registered when you attach. On launch it records the chief's agent name and tmux target in `<home>/state/chief-session.json` and the schema-2 `<home>/registry.json` (with `chief_instance_key = "<instance_key_prefix>/<machine-key>"`), then hands off to the ordinary launch with `FM_HOME` / `AI_SESSION_ROLE=chief-of-staff` exported into the pane.
+`-k/--machine-key` and `-H/--fm-home` are refused without `-F`, so neither silently applies to an ordinary session. The home must already exist with its `config/message-transports.json` (your environment's installer seeds it); with neither `-k` nor `$AI_MACHINE_ID` set (a non-interactive shell, such as the remote side of `-R`, can miss an rc-file export) the one seeded home under `homes_dir` is used, and several are refused; a chief launch refuses a missing or unseeded home and refuses a second chief while the first is running (it names the command that attaches to it). A chief running in tmux under a registration that names another (a later launch overwrote it and died) is still found by its tmux session name and re-registered when you attach. On launch it records the chief's agent name and tmux target in `<home>/state/chief-session.json` and the schema-2 `<home>/registry.json` (with `chief_instance_key = "<instance_key_prefix>/<machine-key>"`), then hands off to the ordinary launch with `FM_HOME` / `AI_SESSION_ROLE=firstmate` exported into the pane.
 
-A chief does not have to run on the machine it coordinates: cross-machine messaging (Agent Mail, Buzz, git-inbox, native SendMessage) reaches it wherever it runs. With `-R/--remote` (and optionally `-m MACHINE`) the local `ai` only plans the ssh hand-off and forwards `--chief`, `-k`, `-H` and `-N`; the remote `ai` resolves the remote machine's chief home, attaches to, resumes or creates the chief there (refusing a different live one), writes the registration there and names the session under the remote host's alias (`c-r-{repo-alias}-{remote-alias}-{session_name}-{index}`). An unnumbered or `-N`-named `-R` request is not allocated a slot on the dispatching side, so the remote host picks its own chief, or checks the named one before it reserves the name. The dispatching machine needs `project` and `session_name` to plan the hand-off; it resolves and writes nothing else, so it needs neither a chief home nor the remote's host alias. Both machines must run an `ai` that accepts `--chief`.
+A chief does not have to run on the machine it coordinates: cross-machine messaging (Agent Mail, Buzz, git-inbox, native SendMessage) reaches it wherever it runs. With `-R/--remote` (and optionally `-m MACHINE`) the local `ai` only plans the ssh hand-off and forwards `--firstmate`, `-k`, `-H` and `-N`; the remote `ai` resolves the remote machine's chief home, attaches to, resumes or creates the chief there (refusing a different live one), writes the registration there and names the session under the remote host's alias (`c-r-{repo-alias}-{remote-alias}-{session_name}-{index}`). An unnumbered or `-N`-named `-R` request is not allocated a slot on the dispatching side, so the remote host picks its own chief, or checks the named one before it reserves the name. The dispatching machine needs `project` and `session_name` to plan the hand-off; it resolves and writes nothing else, so it needs neither a chief home nor the remote's host alias. Both machines must run an `ai` that accepts `--firstmate`.
 
 ### SSH tunnels
 
@@ -1821,13 +1816,11 @@ enabled = true                 # git worktree isolation per session
 [machine]
 # marker_file = "/etc/myenv/machine"  # host-id file, read when AI_HOST is unset
 
-[chief_of_staff]               # see "Chief-of-staff session"; required by `ai cos`
+[firstmate]               # see "Firstmate session"; required by `ai c -F`
 # project = "myenv"
 # session_name = "chief"
 # instance_key_prefix = "example-chief"
-# homes_dir = "myenv/chief-of-staff"
-# command_aliases = ["mychief"]
-# flag_aliases = ["mychief"]
+# homes_dir = "myenv/firstmate"
 
 [worktree_upstream]
 # Integration branch for session worktrees, keyed by repository directory name.

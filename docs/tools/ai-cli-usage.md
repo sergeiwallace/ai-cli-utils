@@ -27,7 +27,7 @@ prints, and it includes the hidden commands and options other tools pass to `ai`
 - [Overview](#overview)
 - [Session Management](#session-management)
   - [ai c](#ai-c)
-  - [ai cos](#ai-cos)
+  - [ai c -F](#ai-cos)
   - [ai ls](#ai-ls)
   - [ai attach](#ai-attach)
   - [ai sessions](#ai-sessions)
@@ -71,7 +71,7 @@ started.
 | `ai c NAME -R -r` | The same on the default remote machine; -m ALIAS picks another configured machine |
 | `ai c -t NAME` | Start a throwaway probe session: it holds no first name, its worktree lives outside the repo, it is never a session home and it is never relaunched at boot |
 | `ai c NAME -P` | Start NAME even though a recorded migration to it is partial (-P/--allow-partial-migration); the parts left go into the launch log. To finish the migration instead, run the `ai migrate-session OLD NEW --finish` command the refusal prints |
-| `ai cos -r` | Resume this machine's chief-of-staff session |
+| `ai c -F -r` | Resume this machine's firstmate session |
 | `ai sessions` | List running sessions within the machine profile's visibility limit. Use `ai sessions list -a` to include other session states |
 <!-- start-resume-attach:end -->
 
@@ -100,7 +100,6 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai clear-restart-request`](../reference/cli.md#ai-clear-restart-request) | Clear a fenced restart request after its recorded target has exited |
 | [`ai color`](../reference/cli.md#ai-color) | Reassign iTerm2 color for the current ai session |
 | [`ai copier-update`](../reference/cli.md#ai-copier-update) | Propagate project-template changes to downstream projects |
-| [`ai cos`](../reference/cli.md#ai-cos) | Attach to, resume or launch this machine's chief-of-staff Claude Code session, here or with -R on a remote machine (`ai c --chief`). |
 | [`ai cx`](../reference/cli.md#ai-cx) | Launch a Codex session. |
 | [`ai delete-session`](../reference/cli.md#ai-delete-session) | Delete every artifact of a session and free its name: stop it, retire its worktree, delete its merged branches, archive then remove its transcript, and release its name. |
 | [`ai deploy`](../reference/cli.md#ai-deploy) | Alias for update (historical) |
@@ -264,8 +263,8 @@ Launch (or resume) a Claude Code session in a tmux worktree. The primary command
   creates a worktree, branch or transcript, or asks a remote host to allocate one, and
   lists the closest existing titles and the command that starts a new session. An
   unreadable name registry refuses with its read error. With `-R`, the remote host answers
-  the same question for its own sessions (`ai c myrepo-box-ada -R -r`); the chief of staff
-  resumes with `ai cos -r` or `ai cos -R -r`. With `-d`, the plan is the attach, the
+  the same question for its own sessions (`ai c myrepo-box-ada -R -r`); the firstmate
+  resumes with `ai c -F -r` or `ai c -F -R -r`. With `-d`, the plan is the attach, the
   relaunch or the refusal; a remote dry run contacts no host, so the remote host decides
   at launch. Design: [session-resume-by-name.md](../designs/session-resume-by-name.md).
 - `-t`/`--probe`: launch a throwaway probe or test session that nothing treats as a
@@ -322,7 +321,7 @@ launch prints `new session <title>` before it creates a worktree or a tmux sessi
 mistyped resume (`ai c cos` meant as `ai c <title> -r`) is visible.
 
 Every alias lookup refreshes the local host identity before naming, including engine
-launches, `ai cos`, remote allocation, migration, audit labels and name commands.
+launches, `ai c -F`, remote allocation, migration, audit labels and name commands.
 The single source order is:
 a fresh login shell run without inherited `AI_HOST`, then the global tmux environment, then
 the inherited `AI_HOST` only when neither fresh source answers. Each fresh probe is bounded
@@ -347,7 +346,7 @@ Choose the conventions per machine in its `[naming]` table:
 With aliases enabled, `"reach"` reaches existing legacy slots but requires an alias for a
 new name. `alias_convention = false` with `legacy_convention = "reach"` is invalid;
 change the latter to `"full"` or `"off"`. Invalid values and disabled naming report the
-config keys to change. `ai cos` and `--chief` use the same policy as ordinary engine
+config keys to change. `ai c -F` and `--firstmate` use the same policy as ordinary engine
 launches, including legacy fallback when no alias resolves. `auto_migrate` controls only
 fresh interactive legacy-slot migration; automatic restarts and recipe replay retain the
 recorded identity without a migration or alias prompt.
@@ -550,16 +549,15 @@ By default, interactive `ai g` launches `agy` directly with the full host enviro
 
 **Headless print mode:** when `-p`/`--print` is passed through to `agy`, an explicit `--mode` flag is required so unattended runs never inherit the interactive default.
 
-### ai cos
+### ai c -F
 
 ```bash
-ai cos [SUFFIX|N] [-k|--machine-key KEY] [-H|--fm-home DIR] [-R] [-m MACHINE] [-r] [-d|--dry-run]
-ai c -F|--chief [SUFFIX|N] ...     # the same launch on any engine: ai c, ai g, ai p, ai cx
-ai mychief [SUFFIX|N] ...          # a configured command_aliases entry: the same as ai cos  # docs-example: skip
+ai c -F [SUFFIX|N] [-k|--machine-key KEY] [-H|--fm-home DIR] [-R] [-m MACHINE] [-r] [-d|--dry-run]
+ai c -F|--firstmate [SUFFIX|N] ...     # the same launch on any engine: ai c, ai g, ai p, ai cx
 ```
 
-Attach to, resume or launch this machine's one chief-of-staff session (with `-R`, the remote
-machine's). It needs the `[chief_of_staff]` settings in `config.toml`; the first four have no
+Attach to, resume or launch this machine's one firstmate session (with `-R`, the remote
+machine's). It needs the `[firstmate]` settings in `config.toml`; the first four have no
 built-in default, and a launch that needs one that is unset exits 1 and names it:
 
 | Setting | Used for |
@@ -568,8 +566,6 @@ built-in default, and a launch that needs one that is unset exits 1 and names it
 | `session_name` | the session-name segment that marks a chief: `ai c <session_name>[-N]` is the chief launch itself |
 | `instance_key_prefix` | the registry's `chief_instance_key`, written as `<instance_key_prefix>/<machine-key>` |
 | `homes_dir` | the directory of per-machine chief homes, relative to `$XDG_STATE_HOME` unless absolute or `~`; not needed with `-H` |
-| `command_aliases` | optional list of extra subcommand names that behave exactly like `ai cos`; one naming a built-in command is refused |
-| `flag_aliases` | optional list of extra long-flag names, without the `--`, that behave exactly like `--chief` on every engine command; one naming an existing option is refused |
 
 - `-k`/`--machine-key KEY` — machine key naming the chief home (default `$AI_MACHINE_ID`, else
   the one seeded home under `homes_dir`).
@@ -579,8 +575,8 @@ built-in default, and a launch that needs one that is unset exits 1 and names it
 - `-N`/`--name NAME` — the chief named NAME (`<session_name>-NAME`), carried to the remote
   machine with `-R`; a different running chief is refused, never attached to.
 
-Both `-k` and `-H` are refused without `-F`/`--chief` or `ai cos`. The full behaviour (attach,
-resume, create, one chief per machine) is in the README's "Chief-of-staff session" section.
+Both `-k` and `-H` are refused without `-F`/`--firstmate` or `ai c -F`. The full behaviour (attach,
+resume, create, one chief per machine) is in the README's "Firstmate session" section.
 
 ### ai ls
 

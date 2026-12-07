@@ -247,7 +247,7 @@ sysconfig.get_config_vars()
 
 # Every test gets its own isolated tmux default server directory. A test path that
 # slips past its patches resolves tmux's DEFAULT socket, which is the operator's live
-# server, and the spawn guard lets read-only queries through by design: a chief-of-staff
+# server, and the spawn guard lets read-only queries through by design: a firstmate
 # test read the live server's version that way. The directory name carries the owning
 # worker's pid so a later run can tell a killed run's leftovers from a live run's.
 TMUX_ISOLATION_PREFIX = "aitmx-"
@@ -3055,7 +3055,7 @@ def _no_real_session_reaper_spawn(request, monkeypatch):
     package on PATH, not the code under test. The spawn guard above matches program names
     and ``ai`` is not one it refuses, so a chief-launch test left a real reaper start behind
     (measured: four "stale-session-reaper: failed to start" lines after
-    tests/test_chief_of_staff.py passed). Tests that drive the scheduler itself opt out
+    tests/test_firstmate.py passed). Tests that drive the scheduler itself opt out
     with the ``real_reaper_spawn`` marker and mock ``subprocess.Popen`` themselves.
 
     The no-op goes on the test's own monkeypatch stack, not a ``patch`` context. Earlier
@@ -3181,18 +3181,16 @@ def _run_cli_with_args(argv, config_override=None, capture_ssh_runner=False):
         return mock_ssh_runner if capture_ssh_runner else mock_exec
 
 
-#: Placeholder values for the settings an environment supplies to ``ai cos`` and to the
+#: Placeholder values for the settings an environment supplies to ``ai c -F`` and to the
 #: worktree markers ``ai migrate-session`` rewrites. Nothing in the package defaults them, so
 #: a test that exercises one merges this into the config it hands the launcher.
 CHIEF_PROJECT = "myhub"
 ENVIRONMENT_CONFIG = {
-    "chief_of_staff": {
+    "firstmate": {
         "project": CHIEF_PROJECT,
         "session_name": "chief",
         "instance_key_prefix": "example-chief",
-        "homes_dir": f"{CHIEF_PROJECT}/chief-of-staff",
-        "command_aliases": ["mychief"],
-        "flag_aliases": ["mychief"],
+        "homes_dir": f"{CHIEF_PROJECT}/firstmate",
     },
     "worktree": {"marker_prefix": "hub"},
 }

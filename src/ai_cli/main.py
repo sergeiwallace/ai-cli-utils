@@ -29,11 +29,11 @@ import portalocker
 # several helpers in this file.
 from . import agy_session as _agy_session
 from . import background_attach as _background_attach
-from . import chief_of_staff as _chief_of_staff
 from . import codex_session as _codex_session
 from . import compact_transport as _compact_transport
 from . import config as _config
 from . import direnv_setup as _direnv_setup
+from . import firstmate as _firstmate
 from . import iterm2 as _iterm2
 from . import iterm2_restore as _iterm2_restore
 from . import launch_imports as _launch_imports
@@ -3467,7 +3467,7 @@ def _venv_interpreter(venv: "Path") -> "Path":
 #: Environment carried into a tmux pane. Panes inherit from the long-lived tmux
 #: SERVER, not from the process running ``new-session``, so a server started
 #: before this launch would otherwise hand the pane a stale environment.
-#: FM_HOME and AI_SESSION_ROLE carry a chief-of-staff launch (``ai cos``) into its pane;
+#: FM_HOME and AI_SESSION_ROLE carry a firstmate launch (``ai c -F``) into its pane;
 #: both are forwarded only when set, so an ordinary launch is unchanged.
 #: AI_CLI_SKIP_DIRENV reaches the child body's .envrc approval the same way, so the
 #: documented bypass holds on a tmux server started before it was set.
@@ -4814,10 +4814,10 @@ def _print_remote_launch_plan(
         f"  project      {remote_project}   (prefix {remote_prefix})",
         f"  remote cmd   {remote_cmd}",
     ]
-    if "--chief" in (remote_args or []):
+    if "--firstmate" in (remote_args or []):
         lines.insert(
             -1,
-            "  role         chief-of-staff: the remote host decides from its own chief home and tmux -- "
+            "  role         firstmate: the remote host decides from its own chief home and tmux -- "
             "attach to its running chief, resume a registered chief that has stopped, or register a new one "
             "under its own host alias; a different running chief is refused",
         )
@@ -6995,7 +6995,7 @@ def _do_session_launch(
         # that does not source the shell's rc file where the uv env PATH setup
         # typically lives.
         remote_cmd = f'export PATH="$HOME/.local/bin:$PATH"; ai {engine} --is-remote --project-prefix {shlex.quote(remote_prefix)} --project {shlex.quote(remote_project)}'
-        # The chief-of-staff arguments (``--chief`` and its home options): the remote
+        # The firstmate arguments (``--firstmate`` and its home options): the remote
         # ``ai`` resolves, checks and registers the chief against its own machine.
         for _remote_arg in remote_args or []:
             remote_cmd += f" {shlex.quote(_remote_arg)}"
@@ -7015,13 +7015,13 @@ def _do_session_launch(
         # the name) the slot resolves to. Composing `<engine>-r-<prefix>-<slot>` here
         # titled the pane and keyed the transport after a session that does not exist.
         remote_session_id = ""
-        # An unnumbered chief request (`ai cos -R`, `ai c chief -R`) means whichever
+        # An unnumbered chief request (`ai c -F -R`, `ai c chief -R`) means whichever
         # chief the remote host has, which only that host's registration can say: a slot
         # allocated here would be the next free index, a second chief the remote refuses.
         # A -N/--name chief is left to the remote host too, which checks its running chief
         # before it reserves the name; the name rides in remote_args.
-        remote_picks_chief = "--chief" in (remote_args or []) and (
-            bool(naming and naming.custom) or not _chief_of_staff.is_numbered_slot(_chief_of_staff.chief_slot(name))
+        remote_picks_chief = "--firstmate" in (remote_args or []) and (
+            bool(naming and naming.custom) or not _firstmate.is_numbered_slot(_firstmate.chief_slot(name))
         )
         # The tmux session the pane is titled after. For an unnumbered chief only the remote
         # host knows it, so it is asked; the placeholder below stands in when it cannot say.
@@ -8695,59 +8695,9 @@ def _restart_launch_target(target, check, options, *, json_output=False, event_c
     return session
 
 
-def _chief_alias_setting(key: str) -> tuple[str, ...]:
-    try:
-        return _chief_of_staff.alias_setting(key)
-    except _chief_of_staff.ChiefOfStaffError as exc:
-        raise click.UsageError(str(exc)) from None
-
-
-def _chief_command_aliases(group: click.Group) -> tuple[str, ...]:
-    """``[chief_of_staff] command_aliases``; one naming a built-in command is refused, never shadowed."""
-    aliases = _chief_alias_setting("command_aliases")
-    for alias in aliases:
-        if alias in group.commands:
-            raise click.UsageError(
-                f"[chief_of_staff] command_aliases names {alias!r}, which is already the `ai {alias}` command; "
-                f"remove it from {_config.config_file_text()}"
-            )
-    return aliases
-
-
-class _ChiefFlagCommand(click.Command):
-    """A command whose ``--chief`` also answers to each ``[chief_of_staff] flag_aliases`` name."""
-
-    def make_parser(self, ctx):
-        parser = super().make_parser(ctx)
-        if not any(param.name == "chief" for param in self.params):
-            return parser
-        taken = {opt for param in self.get_params(ctx) for opt in (*param.opts, *param.secondary_opts)}
-        for alias in _chief_alias_setting("flag_aliases"):
-            flag = f"--{alias}"
-            if flag in taken:
-                raise click.UsageError(
-                    f"[chief_of_staff] flag_aliases names {alias!r}, but {flag} is already an option of "
-                    f"`ai {ctx.info_name}`; remove it from {_config.config_file_text()}"
-                )
-            # Parsed into the same destination as --chief, so the declared option reads it.
-            click.Option([flag, "chief"], is_flag=True).add_to_parser(parser, ctx)
-        return parser
-
-
-class _ChiefAliasGroup(RootHelpGroup):
-    """Routes each ``[chief_of_staff] command_aliases`` name to ``ai cos``, read at call time."""
-
-    command_class = _ChiefFlagCommand
-
-    def resolve_command(self, ctx, args):
-        if args and args[0] in _chief_command_aliases(self):
-            return args[0], self.commands["cos"], args[1:]
-        return super().resolve_command(ctx, args)
-
-
 @click.group(
     name="ai",
-    cls=_ChiefAliasGroup,
+    cls=RootHelpGroup,
     invoke_without_command=True,
     context_settings={"help_option_names": ["-h", "--help"], "max_content_width": 100},
 )
@@ -8925,9 +8875,10 @@ def _session_options(func):
     )(func)
     func = click.option(
         "-F",
-        "--chief",
+        "--firstmate",
+        "chief",
         is_flag=True,
-        help="Launch as the chief-of-staff session (one per machine; with -R, on the remote machine)",
+        help="Launch as the firstmate session (one per machine; with -R, on the remote machine)",
     )(func)
     # The chief options ride on every engine command because --chief does: they are
     # refused rather than ignored without it, so a typo cannot silently launch an
@@ -8936,13 +8887,13 @@ def _session_options(func):
         "-k",
         "--machine-key",
         default="",
-        help=f"With -F: machine key naming the chief home (default: ${_chief_of_staff.MACHINE_KEY_ENV})",
+        help=f"With -F: machine key naming the chief home (default: ${_firstmate.MACHINE_KEY_ENV})",
     )(func)
     func = click.option(
         "-H",
         "--fm-home",
         default="",
-        help="With -F: chief home directory (default: <[chief_of_staff] homes_dir>/<machine-key>)",
+        help="With -F: chief home directory (default: <[firstmate] homes_dir>/<machine-key>)",
     )(func)
     # Human session names. -N/--name is declared, so it is never forwarded to the engine.
     func = click.option(
@@ -9037,9 +8988,9 @@ def _running_chief(registration: dict | None, naming_prefix: str, session_name: 
     the evidence. Two such sessions with no registration to choose between them is a
     refusal, not a guess.
     """
-    if registration is not None and _chief_of_staff.registration_is_live(registration):
+    if registration is not None and _firstmate.registration_is_live(registration):
         target = str(registration.get("tmux_target") or "")
-        return str(registration.get("native_agent_name") or _chief_of_staff.chief_slot(target)), target, True
+        return str(registration.get("native_agent_name") or _firstmate.chief_slot(target)), target, True
     pattern = re.compile(
         rf"^[a-z]+(?:-r)?-({re.escape(naming_prefix.casefold())}-{re.escape(session_name)}(?:-[a-z0-9_-]+)?)$"
     )
@@ -9052,7 +9003,7 @@ def _running_chief(registration: dict | None, naming_prefix: str, session_name: 
         _out.error(
             Tag.COS,
             "start",
-            "several chief-of-staff tmux sessions are running and none is registered "
+            "several firstmate tmux sessions are running and none is registered "
             f"({', '.join(name for _agent, name in found)}); there is one chief per machine. "
             "Attach to the one to keep with `ai attach <session>` and end the others.",
         )
@@ -9062,7 +9013,7 @@ def _running_chief(registration: dict | None, naming_prefix: str, session_name: 
 
 def _requested_chief_slot(session_name: str, naming: "_NamingRequest") -> str:
     """The chief slot a launch asks for; ``-N NAME`` makes it ``<session name>-NAME``, as its title is."""
-    return _chief_of_staff.chief_slot(f"{session_name}-{naming.custom}" if naming.custom else session_name)
+    return _firstmate.chief_slot(f"{session_name}-{naming.custom}" if naming.custom else session_name)
 
 
 def _running_chief_session(machine_key: str, fm_home: str, custom: str = "") -> str:
@@ -9076,11 +9027,11 @@ def _running_chief_session(machine_key: str, fm_home: str, custom: str = "") -> 
     and with none it finds nothing.
     """
     try:
-        chief_project = _chief_of_staff.required_setting("project")
-        chief_name = _chief_of_staff.required_setting("session_name").casefold()
-        home = _chief_of_staff.resolve_chief_home(fm_home or None, machine_key or None)
-        existing = _chief_of_staff.read_registration(home)
-    except _chief_of_staff.ChiefOfStaffError:
+        chief_project = _firstmate.required_setting("project")
+        chief_name = _firstmate.required_setting("session_name").casefold()
+        home = _firstmate.resolve_chief_home(fm_home or None, machine_key or None)
+        existing = _firstmate.read_registration(home)
+    except _firstmate.FirstmateError:
         return ""
     naming_prefix = ""
     try:
@@ -9091,9 +9042,7 @@ def _running_chief_session(machine_key: str, fm_home: str, custom: str = "") -> 
     running = _running_chief(existing, naming_prefix, chief_name)
     if running is None:
         return ""
-    if custom and _chief_of_staff.chief_slot(running[0]) != _requested_chief_slot(
-        chief_name, _NamingRequest(custom=custom)
-    ):
+    if custom and _firstmate.chief_slot(running[0]) != _requested_chief_slot(chief_name, _NamingRequest(custom=custom)):
         return ""
     return running[1]
 
@@ -9101,12 +9050,12 @@ def _running_chief_session(machine_key: str, fm_home: str, custom: str = "") -> 
 def _prepare_chief_launch(
     engine: str, machine_key: str, fm_home: str, options: dict, naming: "_NamingRequest | None" = None
 ) -> list[str]:
-    """Turn ``options`` into a chief-of-staff launch plan, or refuse before anything exists.
+    """Turn ``options`` into a firstmate launch plan, or refuse before anything exists.
 
-    Shared by ``--chief`` on every engine command and by ``ai cos`` (the Claude
+    Shared by ``--firstmate`` on every engine command and by ``ai c -F`` (the Claude
     shorthand), so there is one place that resolves the home, enforces one chief per
     machine, records the registration other sessions read, and exports FM_HOME and the
-    role. Refuses rather than guesses: an unset ``[chief_of_staff]`` setting it needs, no
+    role. Refuses rather than guesses: an unset ``[firstmate]`` setting it needs, no
     home, a home without its transport policy, or a
     request for a different chief while one is running all exit 1 before anything is
     created.
@@ -9136,10 +9085,10 @@ def _prepare_chief_launch(
     Returns the arguments a remote dispatch must forward; empty for a local launch.
     """
     try:
-        chief_project = _chief_of_staff.required_setting("project")
-        chief_name = _chief_of_staff.required_setting("session_name").casefold()
-        session_name = _chief_of_staff.chief_session_name(str(options.get("name") or ""))
-    except _chief_of_staff.ChiefOfStaffError as exc:
+        chief_project = _firstmate.required_setting("project")
+        chief_name = _firstmate.required_setting("session_name").casefold()
+        session_name = _firstmate.chief_session_name(str(options.get("name") or ""))
+    except _firstmate.FirstmateError as exc:
         _out.error(Tag.COS, "start", f"{exc}")
         sys.exit(1)
     # The chief always launches into its configured project, whatever repository the
@@ -9148,7 +9097,7 @@ def _prepare_chief_launch(
     if requested and not _names_chief_project(requested, chief_project):
         alias = _chief_project_alias(chief_project)
         raise click.UsageError(
-            f"-p/--project {requested} names another project, and a chief-of-staff always launches into "
+            f"-p/--project {requested} names another project, and a firstmate always launches into "
             f"{chief_project}: pass `-p {alias}` (or drop -p)"
         )
     options["project"] = chief_project
@@ -9157,17 +9106,17 @@ def _prepare_chief_launch(
         options["name"] = session_name
         # -N/--name picks the chief, so the remote host must see it to check its running chief.
         return [
-            "--chief",
+            "--firstmate",
             *(["--machine-key", machine_key] if machine_key else []),
             *(["--fm-home", fm_home] if fm_home else []),
             *(["--name", naming.custom] if naming.custom else []),
         ]
     try:
-        instance_key_prefix = _chief_of_staff.required_setting("instance_key_prefix")
-        home = _chief_of_staff.resolve_chief_home(fm_home or None, machine_key or None)
-        _chief_of_staff.validate_chief_home(home)
-        existing = _chief_of_staff.read_registration(home)
-    except _chief_of_staff.ChiefOfStaffError as exc:
+        instance_key_prefix = _firstmate.required_setting("instance_key_prefix")
+        home = _firstmate.resolve_chief_home(fm_home or None, machine_key or None)
+        _firstmate.validate_chief_home(home)
+        existing = _firstmate.read_registration(home)
+    except _firstmate.FirstmateError as exc:
         _out.error(Tag.COS, "start", f"{exc}")
         sys.exit(1)
     config = _config.load_config()
@@ -9189,9 +9138,9 @@ def _prepare_chief_launch(
     def register(ai_name: str, tmux_target: str) -> None:
         # The key that named the home, or the home's own directory name when -H named it.
         machine_key_used = machine_key or (
-            home.name if not fm_home else os.environ.get(_chief_of_staff.MACHINE_KEY_ENV, home.name)
+            home.name if not fm_home else os.environ.get(_firstmate.MACHINE_KEY_ENV, home.name)
         )
-        _chief_of_staff.write_registration(
+        _firstmate.write_registration(
             home,
             native_agent_name=ai_name,
             tmux_target=tmux_target,
@@ -9200,14 +9149,14 @@ def _prepare_chief_launch(
             launch_cwd=str(Path.cwd()),
             instance_key_prefix=instance_key_prefix,
         )
-        _out.emit(Tag.COS, "register", f"chief-of-staff registered: agent {ai_name} (FM_HOME={home})", err=True)
+        _out.emit(Tag.COS, "register", f"firstmate registered: agent {ai_name} (FM_HOME={home})", err=True)
 
     requested_slot = _requested_chief_slot(session_name, naming)
     named = bool(naming.custom)
 
     def asked_for(slot: str) -> bool:
         # A -N/--name request is for that chief only; an unnumbered one means any of its name.
-        return slot == requested_slot if named else _chief_of_staff.same_chief(requested_slot, slot)
+        return slot == requested_slot if named else _firstmate.same_chief(requested_slot, slot)
 
     running = _running_chief(existing, naming_prefix, chief_name)
     resuming = False
@@ -9215,18 +9164,18 @@ def _prepare_chief_launch(
     resumed_name = ""
     if running is not None:
         agent, target, registered = running
-        running_slot = _chief_of_staff.chief_slot(agent)
+        running_slot = _firstmate.chief_slot(agent)
         if not asked_for(running_slot):
             _out.error(
                 Tag.COS,
                 "start",
-                f"a chief-of-staff is already running on this machine (agent {agent!r}, tmux session {target!r}) "
+                f"a firstmate is already running on this machine (agent {agent!r}, tmux session {target!r}) "
                 f"and {requested_slot} is not it; there is one chief per machine. Attach to it with "
                 f"`ai c {running_slot}` (from another machine: `ai c {running_slot} -R -p {_chief_project_alias(chief_project)}`) "
                 f"or `ai attach {target}`.",
             )
             sys.exit(1)
-        if not _chief_of_staff.tmux_panes_all_dead(target):
+        if not _firstmate.tmux_panes_all_dead(target):
             if dry_run:
                 _out.emit(
                     Tag.PLAN,
@@ -9234,7 +9183,7 @@ def _prepare_chief_launch(
                     "\n".join(
                         [
                             "dry run -- nothing was created, started, or reaped.",
-                            f"  role       chief-of-staff {agent} is running here (one chief per machine)",
+                            f"  role       firstmate {agent} is running here (one chief per machine)",
                             f"  action     attach to tmux session {target}"
                             + ("" if registered else " and register it (its registration names another chief)"),
                             "  created    nothing: no session, worktree or registration",
@@ -9248,13 +9197,13 @@ def _prepare_chief_launch(
                 _split_attach(target, _launch_reporter.active())
                 sys.exit(0)
             _out.emit(
-                Tag.COS, "attach", f"attaching to the running chief-of-staff {agent} (tmux session {target})", err=True
+                Tag.COS, "attach", f"attaching to the running firstmate {agent} (tmux session {target})", err=True
             )
             _do_attach(target)
         _out.emit(
             Tag.COS,
             "attach",
-            f"chief-of-staff {agent} is in tmux session {target} but its process has exited; "
+            f"firstmate {agent} is in tmux session {target} but its process has exited; "
             f"resuming it as {running_slot} (its worktree and conversation)",
             err=True,
         )
@@ -9264,12 +9213,12 @@ def _prepare_chief_launch(
         # -r would reattach to the frozen pane; the relaunch reaps it and resumes instead.
         options["resume"] = False
     elif existing is not None and existing.get("native_agent_name"):
-        registered_slot = _chief_of_staff.chief_slot(str(existing.get("native_agent_name")))
+        registered_slot = _firstmate.chief_slot(str(existing.get("native_agent_name")))
         if asked_for(registered_slot):
             _out.emit(
                 Tag.COS,
                 "start",
-                f"chief-of-staff {existing.get('native_agent_name')} is registered but not running; "
+                f"firstmate {existing.get('native_agent_name')} is registered but not running; "
                 f"resuming it as {registered_slot} (its worktree and conversation)",
                 err=True,
             )
@@ -9318,7 +9267,7 @@ def _prepare_chief_launch(
             _out.error(
                 Tag.COS,
                 "start",
-                f"chief-of-staff {resumed_name} is recorded under a name this host no longer gives it "
+                f"firstmate {resumed_name} is recorded under a name this host no longer gives it "
                 f"({ai_name}); relaunching would start a new conversation and leave its worktree behind. "
                 f"On {_config.detect_machine_profile()['host_id']}, {end_first}move it with "
                 f"`ai migrate-session {resumed_name} {ai_name} -r {project_dir}` and re-run this command.",
@@ -9334,7 +9283,7 @@ def _prepare_chief_launch(
             _out.emit(
                 Tag.COS,
                 "resume",
-                f"chief-of-staff {ai_name} is not running; resuming its saved session as {requested_slot}",
+                f"firstmate {ai_name} is not running; resuming its saved session as {requested_slot}",
                 err=True,
             )
             options["resume"] = False
@@ -9351,8 +9300,8 @@ def _prepare_chief_launch(
 
     if not dry_run:
         register(ai_name, "" if bare else tmux_target)
-    os.environ[_chief_of_staff.FM_HOME_ENV] = str(home)
-    os.environ[_chief_of_staff.ROLE_ENV] = _chief_of_staff.ROLE
+    os.environ[_firstmate.FM_HOME_ENV] = str(home)
+    os.environ[_firstmate.ROLE_ENV] = _firstmate.ROLE
     options["name"] = ai_name if human_named and not dry_run else session_name
     return []
 
@@ -9372,7 +9321,7 @@ def _probe_naming(naming: _NamingRequest, options: dict, *, chief: bool) -> _Nam
             ("-w/--with-name", naming.with_name),
             ("-u/--no-name", naming.no_name),
             ("-S/--session-names", naming.session_names is True),
-            ("-F/--chief", chief),
+            ("-F/--firstmate", chief),
             ("-R/--remote", options.get("remote")),
         )
         if given
@@ -9388,7 +9337,7 @@ def _probe_naming(naming: _NamingRequest, options: dict, *, chief: bool) -> _Nam
 
 
 def _dispatch_session(engine: str, ctx, options: dict) -> None:
-    """Route one engine command's options to the ordinary or the chief-of-staff launch.
+    """Route one engine command's options to the ordinary or the firstmate launch.
 
     The chief options are not part of ``_session_command``'s signature, so they are
     consumed here; without ``-F`` they are a usage error rather than a silent no-op.
@@ -9423,21 +9372,21 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
     fm_home = options.pop("fm_home", "")
     confined = options.pop("confined", False)
     naming = _NamingRequest.from_options(options)
-    chief_name = _chief_of_staff.setting("session_name").casefold()
+    chief_name = _firstmate.setting("session_name").casefold()
     if chief_name and name.casefold() == chief_name and ctx.args and ctx.args[0].isdigit():
         # `ai c chief 1` is `ai c chief-1`: the number is the chief's index, not an
         # argument for the engine, which is where an extra positional otherwise goes.
         name = f"{chief_name}-{ctx.args[0]}"
         options["name"] = name
         ctx.args = ctx.args[1:]
-    if not chief and _chief_of_staff.is_chief_positional(name):
+    if not chief and _firstmate.is_chief_positional(name):
         # `ai c chief[-N]` is the chief launch itself, not an ordinary session that
         # happens to look like one: it must register, export FM_HOME and the role.
         chief = True
-    elif not chief and _chief_of_staff.names_a_chief(name):
+    elif not chief and _firstmate.names_a_chief(name):
         raise click.UsageError(
-            f"{name!r} looks like a chief-of-staff name but is not {chief_name} or {chief_name}-N; "
-            f"launch the chief as `ai c {chief_name}[-N]`, or add a suffix with `ai c --chief SUFFIX`"
+            f"{name!r} looks like a firstmate name but is not {chief_name} or {chief_name}-N; "
+            f"launch the chief as `ai c {chief_name}[-N]`, or add a suffix with `ai c -F SUFFIX`"
         )
     if options.get("probe"):
         naming = _probe_naming(naming, options, chief=chief)
@@ -9447,14 +9396,13 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
             remote_args = _prepare_chief_launch(engine, machine_key, fm_home, options, naming)
         elif machine_key or fm_home:
             raise click.UsageError(
-                "-k/--machine-key and -H/--fm-home name a chief-of-staff home; "
-                "add -F/--chief (or use `ai cos`) to launch one"
+                "-k/--machine-key and -H/--fm-home name a firstmate home; add -F/--firstmate (to launch one"
             )
         else:
             # A chief that launches an ordinary session would otherwise hand it the chief's
             # role and home through the inherited environment.
-            os.environ.pop(_chief_of_staff.ROLE_ENV, None)
-            os.environ.pop(_chief_of_staff.FM_HOME_ENV, None)
+            os.environ.pop(_firstmate.ROLE_ENV, None)
+            os.environ.pop(_firstmate.FM_HOME_ENV, None)
         _session_command(engine)(ctx, **options, remote_args=remote_args, naming=naming, confined=confined)
     except SystemExit as exc:
         # As the remote side of -R, a launch that refused before handing off exits with a
@@ -9482,7 +9430,7 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
         "on the remote host. TITLE is the session's title, ending in a first name "
         "(myrepo-box-ada), or the index of one started before first names (myrepo-box-2); a first name alone also works. "
         "Without -r, a NAME that is not an existing title labels a NEW session, and the "
-        "launch says so before it creates anything. The chief of staff resumes with `ai cos -r`.\n\n"
+        "launch says so before it creates anything. The firstmate resumes with `ai c -F -r`.\n\n"
         "For a throwaway probe or test session, use `ai c -t [NAME]`: nothing treats it as a "
         "session home, and `ai retire-session TITLE` removes it once it exits."
     ),
@@ -9570,29 +9518,6 @@ def cmd_cx(ctx, **options):
     # through eight places, and missing one is silent -- click accepts the
     # option, the wrapper drops it.
     _dispatch_session("cx", ctx, options)
-
-
-@_cli_group.command(
-    "cos",
-    context_settings=SESSION_CONTEXT,
-    help=(
-        "Attach to, resume or launch this machine's chief-of-staff Claude Code session, here or with -R on a "
-        "remote machine (`ai c --chief`). Needs the [chief_of_staff] settings in config.toml, whose "
-        "command_aliases and flag_aliases add synonyms for `cos` and `--chief`"
-    ),
-)
-@_session_options
-def cmd_cos(ctx, **options):
-    """Launch the chief-of-staff as a Claude session: `ai cos [SUFFIX]` == `ai c -F [SUFFIX]`.
-
-    Everything that makes a session the chief -- resolving and validating the chief
-    home, one chief per machine, the registration other sessions read, FM_HOME and
-    AI_SESSION_ROLE=chief-of-staff in the pane -- lives in the shared --chief path, so
-    this command is only the engine choice. With ``-R`` all of it happens on the remote
-    machine, which then hosts the chief.
-    """
-    options["chief"] = True
-    _dispatch_session("c", ctx, options)
 
 
 @_cli_group.command("upgrade", help="Upgrade ai-cli-utils via uv tool upgrade")
@@ -11744,7 +11669,7 @@ def cmd_migrate_session(
     step keyed by the old name for a slot that already moved, so a migration
     run before a step existed, or one a live process held back, completes.
 
-    The chief-of-staff registration ``ai cos`` wrote, when it names OLD, and OLD's
+    The firstmate registration ``ai c -F`` wrote, when it names OLD, and OLD's
     launch logs follow NEW too; a registration whose tmux target is live is kept,
     named, and the command exits 1.
 
@@ -12599,8 +12524,7 @@ def _windows_expand_args(argv: "list[str]") -> bool:
     session_commands = {name for name, cmd in _cli_group.commands.items() if cmd.context_settings == SESSION_CONTEXT}
     if not command or command in _cli_group.commands:
         return command not in session_commands
-    # Only a word that is no built-in command can be a configured alias, so `ai -V` reads no config.
-    return command not in _chief_command_aliases(_cli_group)
+    return True
 
 
 def cli() -> None:
