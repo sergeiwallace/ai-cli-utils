@@ -629,6 +629,8 @@ ai g [OPTIONS] [NAME]
 
 Launch an Antigravity (agy) session.
 
+Interactive sessions run `agy` directly by default so they inherit the full host environment. Pass -K/--confined (or set `[agy] confined = true` in config.toml) to wrap Linux interactive launches through `agy-run interactive` and the one-shot `/agy-bridge` socket instead.
+
 Requires Google account sign-in (`~/.gemini/antigravity-cli/antigravity-oauth-token`) and refuses API-billed `modelProvider` settings so launches never fall back to API billing. Confirmed sessions bind to their native conversation ID and resume with `--conversation`. For a stopped legacy or manual slot with no identity record, owner-approved recovery is available through `python -m ai_cli.agy_session prepare RECORD CWD SESSION AI_NAME false local-tmux --start-fresh SESSION` (short form: -F SESSION) or `--adopt-conversation UUID SESSION` (short form: -A UUID SESSION).
 
 Arguments:
@@ -663,6 +665,7 @@ Arguments:
 | `-t` | `--probe` |  | Launch a throwaway probe or test session (PREFIX-probe[-NAME]-N): no first name, a worktree outside the repository that is not a canonical session worktree, no boot relaunch |
 | `-o` | `--once` |  | Run once without tmux auto-resume loop |
 | `-r` | `--resume` |  | Resume the existing session NAME names (its title, first name or index; running or stopped). Refuses, creating nothing, when no session holds NAME |
+| `-K` | `--confined` |  | Wrap Linux interactive agy launches through `agy-run interactive` and `/agy-bridge` (default: off; or set [agy] confined = true) |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai import-names
