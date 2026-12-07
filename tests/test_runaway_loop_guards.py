@@ -282,3 +282,45 @@ def test_given_unchanged_script_when_writing_stable_script_then_it_reports_succe
 
     assert _write_stable_session_script("c-session-1") is True
     assert _write_stable_session_script("c-session-1") is True
+
+
+def _install_unregistered_meta(state: Path, tmux_session: str, *, probe: bool) -> None:
+    """Session metadata whose checkout belongs to a repository with no registered task prefix."""
+    state.mkdir(parents=True, exist_ok=True)
+    checkout = state / "probe-worktrees" / "myrepo-0123abcd" / "session-163"
+    checkout.mkdir(parents=True, exist_ok=True)
+    meta = {
+        "engine": "g",
+        "ai_name": "session-163",
+        "session": tmux_session,
+        "prefix": "g-",
+        "worktree_dir": str(checkout),
+        "project_name": "myrepo",
+    }
+    if probe:
+        meta["probe"] = True
+    (state / f"session-meta-{tmux_session}.json").write_text(json.dumps(meta))
+
+
+@pytest.mark.parametrize(("probe", "warns"), [(True, False), (False, True)])
+def test_given_an_unregistered_checkout_when_refresh_runs_then_only_a_non_probe_session_warns(
+    monkeypatch, tmp_path, capsys, probe, warns
+):
+    """A probe session is throwaway and never relaunched, so its refresh failure is not the user's to fix.
+
+    A non-probe session in the same state still warns: the skip is scoped to probes.
+    """
+    state = tmp_path / "ai-cli-utils"
+    monkeypatch.setattr("ai_cli.config.get_xdg_state_home", lambda: state)
+    monkeypatch.setattr("ai_cli.session_registry.get_xdg_state_home", lambda: state)
+    monkeypatch.setattr(main, "_REFRESH_CALL_TIMES", [], raising=False)
+    monkeypatch.setattr(main, "_REFRESH_BURST_REPORTED_AT", 0.0, raising=False)
+    _install_unregistered_meta(state, "g-session-163", probe=probe)
+
+    with patch.object(main.subprocess, "run", _FakeTmux(["g-session-163"])):
+        refreshed = _refresh_live_session_scripts()
+
+    err = capsys.readouterr().err
+    assert refreshed == 0
+    assert ("could not regenerate g-session-163" in err) is warns
+    assert ("ai register" in err) is warns

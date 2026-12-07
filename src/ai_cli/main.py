@@ -2272,15 +2272,22 @@ def _sync_stable_session_script(tmux_session: str) -> "bool | None":
 
     Returns True if the on-disk script changed, False if it was already current, and
     None if the session has no usable ``session-meta-*.json``.
+
+    A probe session that cannot be regenerated is skipped without a warning: it is
+    throwaway and never relaunched, so the failure (typically a repository with no
+    registered task prefix) is nothing the user should fix.
     """
     state_dir = _config.get_xdg_state_home()
     meta_path = state_dir / f"session-meta-{tmux_session}.json"
     if not meta_path.exists():
         return None
+    loaded = None
     try:
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        loaded = meta = json.loads(meta_path.read_text(encoding="utf-8"))
         script = _engine_script_from_meta(meta, expected_session=tmux_session)
     except Exception as exc:
+        if isinstance(loaded, dict) and loaded.get("probe"):
+            return None
         _out.emit(Tag.UPDATE, "refresh", f"  (warning: could not regenerate {tmux_session}: {exc})", err=True)
         return None
     return _write_launch_script_if_changed(state_dir / "sessions" / f"{tmux_session}.sh", script)
