@@ -195,7 +195,7 @@ if "--remote" in args:
                     turns = [(second, second_id), (tui, tui_id)]
                     for connection, thread in reversed(turns) if scenario == "after" else turns:
                         rpc(connection, "turn/start", threadId=thread)
-        refreshes = {"two-refreshes": 2, "three-refreshes": 3, "nine-refreshes": 9}
+        refreshes = {"one-refresh": 1, "two-refreshes": 2, "three-refreshes": 3, "nine-refreshes": 9}
         if scenario in refreshes:
             wait_for_refresh(refreshes[scenario], seconds=90)
         if scenario in {"exit-during-retry", "wrapper-exit-during-retry"}:
@@ -314,9 +314,16 @@ def _codex_thread_block(config: dict) -> str:
     return _script(config).split("# BEGIN CODEX THREAD", 1)[1].split("# END CODEX THREAD", 1)[0]
 
 
+BASH_DROPS = ("OLDPWD",)
+"""bash resets an inherited OLDPWD at startup, so a launch through it never passes one on."""
+MACOS_BASH_ADDS = {"__CF_USER_TEXT_ENCODING": f"0x{os.getuid():X}:0x0:0x0"} if sys.platform == "darwin" else {}
+"""macOS bash gives every command it runs this CoreFoundation variable when its parent had none."""
+
+
 def _environment(world, generation: str, tui_seconds: float, tmux: tuple[str, str] | None, scenario: str = "") -> dict:
     tmp = world["tmp"]
-    env = {key: value for key, value in os.environ.items() if key not in ("TMUX", "TMUX_PANE", PUBLISHER_ENV)}
+    dropped = ("TMUX", "TMUX_PANE", PUBLISHER_ENV, *BASH_DROPS)
+    env = MACOS_BASH_ADDS | {key: value for key, value in os.environ.items() if key not in dropped}
     env |= {
         "_": sys.executable,
         "PWD": str(world["project"]),
@@ -507,7 +514,7 @@ def test_given_a_fresh_start_whose_first_two_enrolls_see_no_thread_when_the_thir
         ),
     )
 
-    launch = _launch(world, tui_seconds=10)
+    launch = _launch(world, scenario="one-refresh")
 
     assert launch.returncode == 0, launch.stderr
     phases = launch.phases
@@ -826,7 +833,8 @@ def test_given_no_publisher_command_configured_when_launching_then_no_phase_is_c
 
     bash hands every command it runs ``_``, ``PWD`` and ``SHLVL``, but its ``exec`` builtin
     passes no ``_`` once the shell has run a command, so a pytest a push gate starts through
-    ``exec`` has none. ``_environment`` gives both launches all three.
+    ``exec`` has none. ``_environment`` gives both launches all three, and evens out the
+    variables bash itself drops or adds.
     """
     for name, value in {"_": sys.executable, "PWD": str(world["project"]), "SHLVL": "1"}.items():
         if parent == "a shell":
