@@ -442,7 +442,7 @@ class TestRunTransportLoop:
     def test_given_remote_error_then_warning_when_mosh_exits_fast_then_the_error_is_the_last_line(
         self, returncode, tmp_path, capsys
     ):
-        """The remote stderr of a failed `ai cos 1 -r -R` (2026-10-13): a warning follows the error.
+        """The remote stderr of a failed `ai c -F 1 -r -R` (2026-10-13): a warning follows the error.
 
         mosh reported that run as exit 0; a non-zero exit used to be read as "host
         unreachable" and re-run the failing command over SSH.
@@ -450,7 +450,7 @@ class TestRunTransportLoop:
         proc = _make_proc(returncode=returncode, poll_sequence=[None, returncode])
         nc = _mock_nats_client()
         stderr = (
-            "[cos] chief-of-staff registered: agent hub-fw-chief-1 (FM_HOME=/state/fm)\n"
+            "[cos] firstmate registered: agent hub-fw-chief-1 (FM_HOME=/state/fm)\n"
             "[launch] Error: no matching session found for 'c-r-hub-fw-chief-1'\n"
             "[daemon] stale-session-reaper: failed to start ([Errno 2] No such file or directory: 'circusd')\n"
         )

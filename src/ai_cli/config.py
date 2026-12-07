@@ -260,7 +260,7 @@ def detect_machine_profile(config: dict | None = None) -> dict[str, str]:
     ``[machine] host_id`` the machine's first launch recorded in config.toml. When none answers
     the host_id is :data:`UNKNOWN_HOST_ID`. A hostname is never an identity: on a cloud host it
     names a lease, which changes on every replacement, and the value it would stand in for keys
-    the per-machine profile and the chief-of-staff registration, both of which outlive the
+    the per-machine profile and the firstmate registration, both of which outlive the
     lease. The recorded tier is what makes every shell on one machine agree: a shell whose login
     profile does not export ``AI_HOST`` (PowerShell beside Git Bash) takes the recorded id.
     os_type: sys.platform mapped to 'windows' / 'macos' / 'linux'.
@@ -1446,8 +1446,8 @@ stale_after_seconds = 600
 ## registry is read with equal weight.
 # environment_repo = "myenv"
 
-[chief_of_staff]
-## Settings for `ai cos` / `-F/--chief`. A chief launch that needs one of these and finds
+[firstmate]
+## Settings for `ai c -F` / `-F/--firstmate`. A chief launch that needs one of these and finds
 ## it unset refuses and names it; nothing here has a built-in default.
 ## The repository every chief launches into, whatever repository you run the command from.
 # project = "myenv"
@@ -1457,13 +1457,7 @@ stale_after_seconds = 600
 # instance_key_prefix = "example-chief"
 ## Directory holding one chief home per machine key; relative to $XDG_STATE_HOME unless
 ## absolute or starting with ~. -H/--fm-home names a home directly instead.
-# homes_dir = "myenv/chief-of-staff"
-## Extra subcommand names that behave exactly like `ai cos`; one naming a built-in
-## command is refused.
-# command_aliases = ["mychief"]
-## Extra long-flag names (without the leading --) that behave exactly like --chief on
-## every engine command; one naming an existing option is refused.
-# flag_aliases = ["mychief"]
+# homes_dir = "myenv/firstmate"
 
 [messaging]
 ## auto: the local SQLite bus on Windows, NATS at nats_servers elsewhere; "nats" or "local"

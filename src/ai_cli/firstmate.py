@@ -1,20 +1,20 @@
-"""Chief-of-staff session launch support (``ai cos``).
+"""Firstmate session launch support (``ai c -F``).
 
-A chief-of-staff is one coordinating Claude Code session per machine that talks to the
+A firstmate is one coordinating Claude Code session per machine that talks to the
 user, dispatches to the other ("VP") sessions and surfaces their blockers. It runs as
 an ordinary interactive session whose chief home (``FM_HOME``) is a per-machine
 state directory outside every repository, seeded by the environment's installer:
 
-    <[chief_of_staff] homes_dir>/<machine-key>
+    <[firstmate] homes_dir>/<machine-key>
 
 The names that tie a chief to one environment are configuration, read from the
-``[chief_of_staff]`` section of ``config.toml`` at call time and never guessed:
+``[firstmate]`` section of ``config.toml`` at call time and never guessed:
 ``project`` (the repository every chief launches into), ``session_name`` (the session-name
 segment that marks a chief), ``instance_key_prefix`` (the registry's chief instance key is
 ``<prefix>/<machine-key>``) and ``homes_dir`` (relative to ``$XDG_STATE_HOME`` unless
 absolute). A launch that needs one that is unset refuses and names it. Two optional lists
 add synonyms for the built-in names: ``command_aliases`` (extra subcommands that are
-``ai cos``) and ``flag_aliases`` (extra long flags that are ``--chief``).
+``ai c -F``) and ``flag_aliases`` (extra long flags that are ``--chief``).
 
 This module owns the launch-side bookkeeping around that home:
 
@@ -26,7 +26,7 @@ This module owns the launch-side bookkeeping around that home:
   startup to learn which agent to message and whether it is running.
 
 Nothing here starts a process; ``main.py`` composes these with the ordinary Claude
-launch path after exporting ``FM_HOME`` and ``AI_SESSION_ROLE=chief-of-staff``.
+launch path after exporting ``FM_HOME`` and ``AI_SESSION_ROLE=firstmate``.
 """
 
 from __future__ import annotations
@@ -51,54 +51,35 @@ except ImportError:  # Platform-specific: Windows has no fcntl, so the registry 
 
 MACHINE_KEY_ENV = "AI_MACHINE_ID"
 ROLE_ENV = "AI_SESSION_ROLE"
-ROLE = "chief-of-staff"
+ROLE = "firstmate"
 FM_HOME_ENV = "FM_HOME"
-SETTINGS_SECTION = "chief_of_staff"
+SETTINGS_SECTION = "firstmate"
 REGISTRY_SCHEMA_VERSION = 2
 REGISTRATION_SCHEMA_VERSION = 1
 # The installer seeds these; a home without them has no transport policy and must not
 # launch a chief that would dispatch against an unknown order.
 REQUIRED_HOME_FILES = ("config/message-transports.json",)
 _MACHINE_KEY = re.compile(r"^[A-Za-z0-9._-]+$")
-_ALIAS_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
 
-class ChiefOfStaffError(Exception):
+class FirstmateError(Exception):
     """A launch-time refusal; the message names the remedy."""
 
 
 def setting(key: str) -> str:
-    """``[chief_of_staff] <key>`` from config.toml, read at call time; "" when unset."""
+    """``[firstmate] <key>`` from config.toml, read at call time; "" when unset."""
     section = _config.load_config().get(SETTINGS_SECTION)
     value = section.get(key) if isinstance(section, dict) else None
     return value.strip() if isinstance(value, str) else ""
 
 
-def alias_setting(key: str) -> tuple[str, ...]:
-    """``[chief_of_staff] <key>``: a list of extra names, read at call time; () when unset.
-
-    Command routing reads it on every ``ai`` invocation, dry runs and session scripts
-    included, so it reads config.toml without creating it or registering the machine.
-    """
-    section = _config.load_config(read_only=True).get(SETTINGS_SECTION)
-    value = section.get(key) if isinstance(section, dict) else None
-    if value is None:
-        return ()
-    if not isinstance(value, list) or not all(isinstance(name, str) and _ALIAS_NAME.match(name) for name in value):
-        raise ChiefOfStaffError(
-            f'{SETTINGS_SECTION}.{key} must be a list of bare names such as ["mychief"] (letters, digits, '
-            f"'-' and '_', no leading dash) in {_config.config_file_text()}"
-        )
-    return tuple(dict.fromkeys(value))
-
-
 def required_setting(key: str) -> str:
-    """``[chief_of_staff] <key>``, or a refusal naming the setting when it is unset."""
+    """``[firstmate] <key>``, or a refusal naming the setting when it is unset."""
     value = setting(key)
     if not value:
-        raise ChiefOfStaffError(
+        raise FirstmateError(
             f'{SETTINGS_SECTION}.{key} is not set: add {key} = "..." under [{SETTINGS_SECTION}] in '
-            f"{_config.config_file_text()}; a chief-of-staff launch does not guess it"
+            f"{_config.config_file_text()}; a firstmate launch does not guess it"
         )
     return value
 
@@ -188,7 +169,7 @@ def same_chief(requested_slot: str, running_slot: str) -> bool:
     """Whether a request reaches the running chief rather than asking for a second one.
 
     A numbered request must name the running chief's slot exactly; an unnumbered one
-    (``ai cos``, ``ai c --chief``, ``ai c <session name>``) means whichever chief of that
+    (``ai c -F``, ``ai c --firstmate``, ``ai c <session name>``) means whichever chief of that
     name is running, whatever index it was given.
     """
     if is_numbered_slot(requested_slot):
@@ -216,7 +197,7 @@ def tmux_panes_all_dead(target: str) -> bool:
 def chief_homes_root() -> Path | None:
     """The directory holding one chief home per machine key; None when none is configured.
 
-    ``[chief_of_staff] homes_dir``, resolved under ``$XDG_STATE_HOME`` unless it is absolute
+    ``[firstmate] homes_dir``, resolved under ``$XDG_STATE_HOME`` unless it is absolute
     or starts with ``~``.
     """
     configured = setting("homes_dir")
@@ -242,7 +223,7 @@ def resolve_chief_home(fm_home: str | None, machine_key: str | None, env: dict |
         return Path(fm_home).expanduser()
     root = chief_homes_root()
     if root is None:
-        raise ChiefOfStaffError(
+        raise FirstmateError(
             f'{SETTINGS_SECTION}.homes_dir is not set: add homes_dir = "..." under [{SETTINGS_SECTION}] in '
             f"{_config.config_file_text()}, or name the home with -H/--fm-home"
         )
@@ -252,14 +233,12 @@ def resolve_chief_home(fm_home: str | None, machine_key: str | None, env: dict |
         if len(seeded) == 1:
             return root / seeded[0]
         found = f"; {root} holds several homes ({', '.join(seeded)}), so name one" if seeded else ""
-        raise ChiefOfStaffError(
+        raise FirstmateError(
             f"no machine key{found}: pass -k/--machine-key or export {MACHINE_KEY_ENV} "
             "(your environment's installer provisions it), or name the home with -H/--fm-home"
         )
     if not _MACHINE_KEY.match(key):
-        raise ChiefOfStaffError(
-            f"machine key {key!r} is not a plain token ([A-Za-z0-9._-]); refusing to use it as a path"
-        )
+        raise FirstmateError(f"machine key {key!r} is not a plain token ([A-Za-z0-9._-]); refusing to use it as a path")
     return root / key
 
 
@@ -275,13 +254,13 @@ def _seeded_homes(root: Path) -> list[Path]:
 def validate_chief_home(home: Path) -> None:
     """Refuse a home that does not exist or lacks its transport policy."""
     if not home.is_dir():
-        raise ChiefOfStaffError(
+        raise FirstmateError(
             f"chief home {home} does not exist; provision it first (your environment's installer seeds it), "
-            "then re-run `ai cos`"
+            "then re-run `ai c -F`"
         )
     missing = [name for name in REQUIRED_HOME_FILES if not (home / name).is_file()]
     if missing:
-        raise ChiefOfStaffError(
+        raise FirstmateError(
             f"chief home {home} is missing {', '.join(missing)}; refusing to launch a chief without its transport policy"
         )
 
@@ -322,9 +301,9 @@ def _read_json_object(path: Path, what: str) -> dict | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise ChiefOfStaffError(f"{what} {path} is unreadable or not JSON ({exc}); inspect or remove it") from exc
+        raise FirstmateError(f"{what} {path} is unreadable or not JSON ({exc}); inspect or remove it") from exc
     if not isinstance(data, dict):
-        raise ChiefOfStaffError(f"{what} {path} is not a JSON object; inspect or remove it")
+        raise FirstmateError(f"{what} {path} is not a JSON object; inspect or remove it")
     return data
 
 
@@ -336,7 +315,7 @@ def read_registration(home: Path) -> dict | None:
 def verified_chief_environment(session_title: str) -> dict[str, str]:
     """The chief's role and home for a relaunch of ``session_title``, empty unless it is the registered chief.
 
-    A recorded launch recipe replays without the ``ai cos`` environment, so a relaunched
+    A recorded launch recipe replays without the ``ai c -F`` environment, so a relaunched
     chief would otherwise lose its role. The role is handed back only when this machine's
     validated chief home registers a chief whose agent name or tmux target is this very
     session; any other session, an unreadable registration or an unresolvable home gets
@@ -346,7 +325,7 @@ def verified_chief_environment(session_title: str) -> dict[str, str]:
         home = resolve_chief_home(None, None)
         validate_chief_home(home)
         registration = read_registration(home)
-    except ChiefOfStaffError:
+    except FirstmateError:
         return {}
     record = registration or {}
     agent = str(record.get("native_agent_name") or "")
@@ -427,7 +406,7 @@ def write_registration(
         registry.update(
             {
                 "schema_version": REGISTRY_SCHEMA_VERSION,
-                "chief_of_staff_session": session,
+                "firstmate_session": session,
                 "machine_key": machine_key,
                 "machine_name": machine_name,
                 "chief_instance_key": f"{instance_key_prefix}/{machine_key}",

@@ -118,7 +118,7 @@ class TestMachineIdentity:
     ):
         """A lease name must never become this machine's durable identity.
 
-        ``host_id`` keys the per-machine config profile and the chief-of-staff registration, and
+        ``host_id`` keys the per-machine config profile and the firstmate registration, and
         is written once and never revisited. With nothing to identify the machine the
         registration records nothing, so a later run that can identify it still records it.
         """

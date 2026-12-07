@@ -113,7 +113,7 @@ def test_given_the_root_help_when_rendered_then_it_shows_how_to_start_resume_and
 
     assert [_flatten(text) in _flatten(section) for _, text in START_RESUME_ATTACH] == [True] * len(START_RESUME_ATTACH)
     assert [command in section for command, _ in START_RESUME_ATTACH] == [True] * len(START_RESUME_ATTACH)
-    assert "ai c NAME -r" in section and "ai cos -r" in section
+    assert "ai c NAME -r" in section and "ai c -F -r" in section
     assert "`ai attach` is not needed" in _flatten(section)
 
 
@@ -154,15 +154,6 @@ def test_given_a_120_column_terminal_when_root_help_is_rendered_then_content_wid
     assert ctx.max_content_width == 100
     assert width == 98
     assert 80 < longest <= 100
-
-
-def test_given_a_configured_chief_alias_when_invoked_then_it_routes_to_cos():
-    with patch("ai_cli.main._chief_alias_setting", return_value=("boss",)):
-        alias = CliRunner().invoke(_cli_group, ["boss", "-h"])
-    cos = CliRunner().invoke(_cli_group, ["cos", "-h"])
-
-    assert alias.exit_code == 0
-    assert alias.output.splitlines()[1:] == cos.output.splitlines()[1:]
 
 
 def test_given_no_arguments_when_ai_runs_then_it_prints_the_same_help_as_ai_h():
