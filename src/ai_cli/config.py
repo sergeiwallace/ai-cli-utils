@@ -1296,11 +1296,10 @@ stale_session_timeout = 15
 ## 300 on Windows.
 # registry_clone_timeout_seconds = 60
 
-## Scope restart checks to sessions that were running at the interruption by default.
-# [session_restart]
-# relaunch = "if_running"
-# reattach = "if_running"
-# if_running_after = ["machine_reboot", "terminal_quit_or_crash"]
+[session_restart]
+relaunch = "if_running"
+reattach = "if_running"
+if_running_after = ["machine_reboot", "terminal_quit_or_crash"]
 
 [session_relaunch]
 on_boot = false

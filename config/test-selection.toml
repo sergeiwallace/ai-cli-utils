@@ -463,3 +463,10 @@ paths = ["src/ai_cli/main.py"]
 symbols = ["Future"]
 tests = ["tests/test_launch_install_freshness.py"]
 reason = "the launch install check holds its bounded version lookup in a Future; the freshness tests exercise it"
+
+[[map]]
+name = "restart-settings-commands"
+paths = ["src/ai_cli/main.py"]
+symbols = ["_set_restart_command", "_explain_restart_command"]
+tests = ["tests/test_session_restart_commands.py", "tests/test_session_restart_policy.py"]
+reason = "main.py registers the restart settings and explain commands; the restart command and policy tests exercise them"
