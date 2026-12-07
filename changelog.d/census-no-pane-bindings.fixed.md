@@ -1,0 +1,1 @@
+- `ai sessions census` prints an empty array, not `null`, on a host where no Codex pane was ever bound, so a caller no longer reads that host's census as unavailable.

@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import posix_shell
 import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
@@ -385,7 +386,7 @@ def _run_statusline_in_session(tmp_path: Path, inherited: dict[str, str] | None 
         "CC_BILLING_MODE": "subscription",
     }
     result = subprocess.run(
-        ["bash", str(session_script)],
+        [posix_shell.require_bash(), str(session_script)],
         input=STATUSLINE_INPUT,
         capture_output=True,
         text=True,

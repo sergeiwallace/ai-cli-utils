@@ -225,7 +225,10 @@ def _current_host_id(host_id: str, source: str, config: dict | None) -> str:
     if current is None:
         assert registry is not None
         if source == "AI_HOST":
-            named_by = "AI_HOST names"
+            from .host_env import host_source_label
+
+            label = host_source_label()
+            named_by = f"AI_HOST (read from {label}) names" if label else "AI_HOST names"
             remedy = (
                 "Set AI_HOST to this machine's current name from the registry in the shell or provisioning config "
                 "that exports it. If the old id should still resolve, ask the fleet registry maintainer to add it "
