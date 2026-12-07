@@ -64,7 +64,8 @@ def test_tracking_disabled_when_destination_launched_then_local_boot_owner_is_re
     state_home, iterm2_toml, outside_iterm2, is_remote
 ):
     iterm2_toml("[iterm2.persistence]\nenabled = false\n")
-    with patch("ai_cli.session._tmux_session_names", return_value=[]):
+    live = [] if is_remote else ["c-myproject-tst-1"]
+    with patch("ai_cli.session._tmux_session_names", return_value=live):
         _, records = _launch_local(state_home, argv=["ai", "c", "1"], is_remote=is_remote)
     assert len(records) == 1
     record = records[0]

@@ -10,7 +10,7 @@ from test_session_wake_watcher import launch  # noqa: F401
 
 from ai_cli import iterm2, main
 
-SESSION = "c-myproject-tst-1"
+SESSION = "c-myproject-tst-ada"
 CALLER_TTY = "/dev/ttys004"
 
 

@@ -1,0 +1,1 @@
+- Machine profiles resolve session aliases and former fleet IDs to the full machine name. A recorded ID that neither registry recognizes remains usable.

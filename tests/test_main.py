@@ -1910,7 +1910,7 @@ class TestDoSessionLaunchRegistryDiscovery:
             patch("ai_cli.session.is_current_project_resolved", return_value=True),
             patch("ai_cli.session.get_project_prefix", return_value="app"),
             patch("ai_cli.session.cleanup_stale_sessions"),
-            patch("ai_cli.session.build_session_name", return_value=("c-app-1", "app-1")),
+            patch("ai_cli.main._resolve_session_identity", return_value=("c-app-1", "app-1")),
             patch("ai_cli.session.create_worktree", return_value=Path("/tmp/project-worktree")),
             patch("subprocess.run", side_effect=SystemExit(0)),
         ):
@@ -1955,7 +1955,7 @@ class TestDoSessionLaunchRegistryDiscovery:
             patch("ai_cli.session._resolve_is_remote", return_value=False),
             patch("ai_cli.session.get_project_prefix", return_value="MYPROJECT"),
             patch("ai_cli.session.cleanup_stale_sessions"),
-            patch("ai_cli.session.build_session_name", return_value=("c-myproject-2", "myproject-2")),
+            patch("ai_cli.main._resolve_session_identity", return_value=("c-myproject-2", "myproject-2")),
             patch("ai_cli.trust.ensure_workspace_trusted"),
             patch("ai_cli.main.os.execvp", side_effect=SystemExit(0)),
             patch("ai_cli.main.subprocess.run", side_effect=fake_run),

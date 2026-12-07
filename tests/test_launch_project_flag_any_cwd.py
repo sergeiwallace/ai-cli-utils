@@ -22,9 +22,11 @@ import pytest
 from conftest import run_cli
 
 from ai_cli.config import FLEET_REGISTRY_MARKER
+from ai_cli.name_registry import Discovery
+from ai_cli.name_sqlite import SqliteRegistry
 
-# Bare mode and index naming keep the launch off tmux and the name registry, and the
-# old naming convention needs no host alias, so only project resolution is exercised.
+# Bare mode keeps the launch off tmux, a local name registry stands in for a shared one,
+# and the old naming convention needs no host alias, so only project resolution is exercised.
 _CONFIG = {
     "session": {"use_tmux": False},
     "worktree": {"enabled": False},
@@ -42,7 +44,10 @@ def projects_root(tmp_path, monkeypatch):
     registry.parent.mkdir(parents=True)
     registry.write_text('[[projects]]\nname = "myproject"\ntask_prefix = "myp"\ntype = "tool"\nactive = true\n')
     monkeypatch.chdir(root)
+    monkeypatch.setenv("AI_CLI_SESSION_NAMES", "1")
+    names = Discovery(SqliteRegistry(tmp_path / "names.sqlite"))
     with (
+        patch("ai_cli.name_registry.discover", return_value=names),
         patch("ai_cli.config._get_projects_dir", return_value=root),
         patch("ai_cli.session._get_projects_dir", return_value=root),
         patch("ai_cli.config._get_project_registry_path", return_value=None),
@@ -58,17 +63,17 @@ def projects_root(tmp_path, monkeypatch):
 def test_given_the_projects_root_as_cwd_when_dry_run_names_the_project_with_p_then_it_plans_in_that_project(
     projects_root,
 ):
-    code, out, err = run_cli(["ai", "c", "session-1", "-p", "myp", "-d", "-I"], config=_CONFIG)
+    code, out, err = run_cli(["ai", "c", "-N", "cleo", "-p", "myp", "-d"], config=_CONFIG)
 
     assert code == 0, err
     assert "No task prefix is registered" not in err
-    assert "c-myp-session-1" in out
+    assert "c-myp-cleo" in out
 
 
 def test_given_a_name_holding_options_when_launching_from_the_projects_root_then_it_refuses_naming_the_split(
     projects_root,
 ):
-    code, out, err = run_cli(["ai", "c", "session-1 -p myp", "-d", "-I"], config=_CONFIG)
+    code, out, err = run_cli(["ai", "c", "session-1 -p myp", "-d"], config=_CONFIG)
 
     assert code == 1
     assert "'session-1 -p myp'" in err
@@ -82,7 +87,7 @@ def test_given_a_name_holding_options_when_launching_from_inside_a_repository_th
 ):
     monkeypatch.chdir(projects_root / "myproject")
 
-    code, out, err = run_cli(["ai", "c", "session-1 -p myp", "-d", "-I"], config=_CONFIG)
+    code, out, err = run_cli(["ai", "c", "session-1 -p myp", "-d"], config=_CONFIG)
 
     assert code == 1
     assert "session-1-p-myp" not in out + err
@@ -112,7 +117,7 @@ def test_given_the_projects_root_as_cwd_when_launching_for_real_with_p_then_the_
         patch("ai_cli.main._exec_with_direnv", side_effect=handoff),
         pytest.raises(_Handoff),
     ):
-        run_cli(["ai", "c", "session-1", "-p", "myp", "-b", "-I"], config=_CONFIG)
+        run_cli(["ai", "c", "-N", "cleo", "-p", "myp", "-b"], config=_CONFIG)
 
     project = projects_root / "myproject"
     assert started == [(project, project)]

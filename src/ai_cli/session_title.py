@@ -4,14 +4,16 @@ A title is ``{repo-alias}-{host-alias}-[{label}-]{name}``: the human name takes 
 place of the index. Two settings decide how a launch names its session, each resolved
 on its own, first hit wins:
 
-1. a flag on this launch: ``-S/--session-names`` or ``-I/--no-session-names``;
-   ``-w/--with-name`` or ``-u/--no-name``
+1. a flag on this launch: ``-S/--session-names``; ``-w/--with-name`` or ``-u/--no-name``
 2. ``AI_CLI_SESSION_NAMES`` (``1`` or ``0``); ``AI_CLI_SESSION_NAME_WITH_LABEL``
    (``keep`` or ``drop``)
 3. ``[session_names]`` in config.toml
 4. the shared policy file's ``[hosts.<host id>]`` table
 5. the shared policy file's ``[defaults]`` table
-6. built in: names off, ``keep``
+6. built in: names on, ``keep``
+
+With names resolved off, a launch that would start a new session refuses, naming the
+layer that turned them off; an existing index session still reattaches by its title.
 
 The two length limits are never per machine where a shared registry exists: they come
 from the policy the registry publishes. Without one, they come from ``[session_names]``
@@ -30,7 +32,7 @@ from . import name_registry as reg
 ENV_ENABLED = "AI_CLI_SESSION_NAMES"
 ENV_WITH_LABEL = "AI_CLI_SESSION_NAME_WITH_LABEL"
 WITH_LABEL_VALUES = ("keep", "drop")
-BUILT_IN = {"enabled": False, "name_with_label": "keep"}
+BUILT_IN = {"enabled": True, "name_with_label": "keep"}
 CLIENTS = {"c": "claude-code", "g": "agy", "p": "pi", "cx": "codex"}
 
 
@@ -46,7 +48,7 @@ class Setting:
 
 def _env_enabled(raw: str) -> bool:
     if raw not in ("1", "0"):
-        raise TitleError(f"{ENV_ENABLED}={raw!r} is not valid: use 1 (human names) or 0 (index names)")
+        raise TitleError(f"{ENV_ENABLED}={raw!r} is not valid: use 1 (human names on) or 0 (off)")
     return raw == "1"
 
 

@@ -24,13 +24,14 @@ from unittest.mock import patch
 import pytest
 from conftest import run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
+from launch_naming import NAMED, human_names  # noqa: F401
 from process_ownership import bounded_supervisor
 from test_bare_worktree import _launch_kwargs, _write_transcript, real_repo  # noqa: F401
 
 from ai_cli import main, session_run_state
 from ai_cli.main import _bare_engine_command, _cc_project_dir, _do_session_launch
 
-pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry", "human_names")
 
 SESSION_ID = "11111111-1111-4111-8111-111111111111"
 OLDER_ID = "22222222-2222-4222-8222-222222222222"
@@ -213,7 +214,7 @@ def test_given_a_failing_restore_command_when_a_bare_launch_resumes_then_it_stop
     monkeypatch.chdir(real_repo)
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
     project = _cc_project_dir(real_repo)
-    _archive(_write_transcript(project, SESSION_ID, "kg-tst-1"))
+    _archive(_write_transcript(project, SESSION_ID, "kg-tst-ada"))
     hook = _hook(tmp_path, project, mode=mode, timeout=timeout)
     execs: list = []
 

@@ -1,0 +1,1 @@
+- Make `selected-tests` the pre-push gate and move the whole-suite `test-gate` hook to the manual stage, so a push runs only the tests its change can affect within the 600-second local budget.

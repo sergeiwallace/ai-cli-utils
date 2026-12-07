@@ -134,32 +134,47 @@ def test_given_a_migrated_integer_slot_when_requested_again_then_it_launches_the
                 NEW,
                 "--project",
                 "myrepo",
-                "--no-session-names",
             ]
         )
     assert code == 0, out + err
     allocated = json.loads(out)
     assert allocated == {"session_id": f"c-r-{title}", "ai_name": title}
 
-    code, out, err, launched = _launch(fleet.slot, allocated["session_id"], "-I", remote=True)
+    code, out, err, launched = _launch(fleet.slot, allocated["session_id"], remote=True)
 
     assert code == 0, out + err
     assert [item["ai_name"] for item in launched] == [title]
     assert not previous_slot.exists()
 
 
-def test_given_slot_one_has_migrated_when_allocating_an_index_then_it_is_skipped(fleet):
+def test_given_slot_one_has_migrated_when_a_new_session_launches_then_it_takes_a_first_name_not_an_index(
+    fleet, monkeypatch
+):
     retired = f"{STEM}-1"
     code, out, err = migrate(fleet, OLD, retired)
     assert code == 0, out + err
     code, out, err = migrate(fleet, retired, "--to-name")
     assert code == 0, out + err
+    monkeypatch.setenv("AI_CLI_SESSION_NAMES", "1")
 
-    code, out, err, launched = _launch(fleet.slot, "", "-I")
+    code, out, err, launched = _launch(fleet.slot, "")
 
     assert code == 0, out + err
-    assert [item["ai_name"] for item in launched] == [f"{STEM}-2"]
+    [ai_name] = [item["ai_name"] for item in launched]
+    assert ai_name.startswith(f"{STEM}-") and not ai_name.rsplit("-", 1)[-1].isdigit()
     assert not (fleet.slot["repo"] / ".worktrees" / retired).exists()
+
+
+def test_given_names_off_and_slot_one_migrated_when_a_new_session_launches_then_it_refuses_creating_nothing(fleet):
+    retired = f"{STEM}-1"
+    code, out, err = migrate(fleet, OLD, retired)
+    assert code == 0, out + err
+
+    code, out, err, launched = _launch(fleet.slot, "")
+
+    assert code == 2
+    assert "environment AI_CLI_SESSION_NAMES" in out + err
+    assert launched == []
 
 
 @pytest.mark.parametrize("bound", ["2", "5"])

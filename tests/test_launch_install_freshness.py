@@ -23,15 +23,19 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import re
 import shutil
+import sys
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 from conftest import is_update_child
 
+from ai_cli import main
 from ai_cli.main import (
     SKIP_AUTO_UPDATE_ENV,
     UPDATE_VERBOSE_ENV,
@@ -76,6 +80,90 @@ def _record_installed(project_root: Path, state_dir: Path) -> None:
     fingerprint = _installed_source_fingerprint(project_root)
     assert fingerprint is not None
     _stamp(state_dir).write_text(fingerprint)
+
+
+@pytest.fixture
+def launch_version_check(tmp_path, monkeypatch, project, state):
+    xdg = tmp_path / "config"
+    config_dir = xdg / "ai-cli-utils"
+    config_dir.mkdir(parents=True)
+    registry = tmp_path / "projects.toml"
+    registry.write_text('[[projects]]\nname = "myproject"\ntask_prefix = "mp"\n', encoding="utf-8")
+    (config_dir / "config.toml").write_text(
+        f"[deploy]\nproject_path = {json.dumps(str(project))}\n"
+        f"[project]\nfleet_registry = {json.dumps(str(registry))}\n"
+        '[remote]\nhost = "host-a.example.com"\ntransport = "ssh"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    monkeypatch.setenv("APPDATA", str(xdg))
+    monkeypatch.setenv("AI_HOST", "host-b")
+    monkeypatch.delenv(SKIP_AUTO_UPDATE_ENV, raising=False)
+    monkeypatch.setattr("ai_cli.config.get_xdg_state_home", lambda: state)
+    (project / "pyproject.toml").write_text('[project]\nname = "ai-cli-utils"\nversion = "1.2.0"\n', encoding="utf-8")
+    dist = tmp_path / "ai_cli_utils-1.3.0.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text("Name: ai-cli-utils\nVersion: 1.3.0\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["ai", "c", "7", "-R", "-p", "myproject", "-D"])
+    update_calls = []
+
+    def run_update(command, **_kwargs):
+        assert is_update_child(command)
+        update_calls.append(command)
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    with (
+        patch.object(main, "_auto_update_if_stale", new=_auto_update_if_stale),
+        patch.object(main, "_ensure_dolt_server"),
+        patch.object(main, "trigger_background_update"),
+        patch.object(main, "_running_uv_tool_venv", return_value=None),
+        patch.object(main._tunnel, "_ensure_nats_tunnel"),
+        patch.object(main, "_exec_handoff", side_effect=SystemExit(42)),
+        patch.object(main, "_do_session_launch") as launch,
+        patch.object(main.subprocess, "run", side_effect=run_update),
+    ):
+        yield launch, update_calls
+
+
+def test_given_a_newer_installed_release_when_launching_then_the_older_checkout_is_not_installed(
+    launch_version_check, capsys
+):
+    launch, update_calls = launch_version_check
+
+    with pytest.raises(SystemExit) as exc:
+        cli()
+
+    assert exc.value.code == 0
+    assert not update_calls
+    launch.assert_called_once()
+    assert "source unknown 1.3.0; current" in capsys.readouterr().err
+
+
+def test_given_a_slow_version_check_when_launching_then_it_warns_once_and_continues(
+    launch_version_check, project, monkeypatch, capsys
+):
+    launch, update_calls = launch_version_check
+    release = threading.Event()
+    read_text = Path.read_text
+
+    def slow_read(path, *args, **kwargs):
+        if path == project / "pyproject.toml":
+            release.wait(1)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", slow_read)
+    monkeypatch.setattr(main, "_LAUNCH_VERSION_CHECK_TIMEOUT", 0.05, raising=False)
+    try:
+        with pytest.raises(SystemExit) as exc:
+            cli()
+    finally:
+        release.set()
+
+    assert exc.value.code == 0
+    assert not update_calls
+    launch.assert_called_once()
+    assert capsys.readouterr().err.count("version check timed out") == 1
 
 
 def _loaded_value(installed_root: Path) -> str:

@@ -1,0 +1,1 @@
+- The launcher keeps a newer installed release when its source checkout is older. If the read-only version check times out, it warns once and continues with the installed version.

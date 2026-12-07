@@ -79,10 +79,11 @@ def test_given_alias_names_disabled_when_legacy_slot_is_launched_then_it_is_left
 def test_given_legacy_names_disabled_when_old_slot_exists_then_the_alias_launch_does_not_migrate_it(slot):
     code, out, err, launched = _launch(slot, config={"naming": {"legacy_convention": "off"}})
 
-    assert code == 0, out + err
-    assert [item["ai_name"] for item in launched] == [NEW]
-    assert 'naming.legacy_convention = "off"' in err
+    assert code == 2, out + err
+    assert launched == []
+    assert "never an index" in err
     assert slot["wt"].is_dir()
+    assert not (slot["repo"] / ".worktrees" / NEW).exists()
 
 
 @pytest.mark.usefixtures("interactive_terminal")

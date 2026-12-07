@@ -110,7 +110,13 @@ def test_given_two_conversations_in_worktree_when_agy_slot_resumes_then_attach_a
     monkeypatch.setattr(
         "test_session_reload_loop.get_engine_script",
         lambda *_args, **_kw: get_engine_script(
-            "g", "myproject-1", SLOT, "g-myproject-", "myproject", worktree_dir=str(worktree), agy_cmd="agy"
+            "g",
+            "myproject-1",
+            SLOT,
+            "g-myproject-",
+            "myproject",
+            worktree_dir=str(worktree),
+            agy_cmd="agy",
         ),
     )
     with legacy_state_functions():
@@ -119,14 +125,14 @@ def test_given_two_conversations_in_worktree_when_agy_slot_resumes_then_attach_a
             tmp_path,
             SLOT,
             rewrite_once_during_startup=False,
-            extra_fakes={"ai": fake_ai, "agy": fake_agy, "agy-run": FAKE_RUNNER},
+            extra_fakes={"ai": fake_ai, "agy": fake_agy},
         )
     assert _wait_for_agent_start(tmux_socket, SLOT, started), _pane_history(tmux_socket, SLOT)
     data = json.loads(observed.read_text(encoding="utf-8"))
     assert data["conversation_id"] == CONV_OLD
     assert CONV_NEW not in data["argv"]
     assert data["session_name"] == "myproject-1"
-    assert data["task_list"] is None
+    assert data["task_list"] == "myproject-1"
     assert data["api_key"] is None
 
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
@@ -216,7 +222,14 @@ def test_given_generated_agy_supervisor_when_child_restarts_after_signout_then_t
     monkeypatch.setattr(
         "test_session_reload_loop.get_engine_script",
         lambda *_args, **_kw: get_engine_script(
-            "g", "myproject-1", SLOT, "g-myproject-", "myproject", worktree_dir=str(worktree), agy_cmd="agy"
+            "g",
+            "myproject-1",
+            SLOT,
+            "g-myproject-",
+            "myproject",
+            worktree_dir=str(worktree),
+            agy_cmd="agy",
+            agy_confined=True,
         ),
     )
     with legacy_state_functions():

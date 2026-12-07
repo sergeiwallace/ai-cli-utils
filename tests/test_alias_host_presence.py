@@ -14,9 +14,13 @@ mocked, so the rule cannot pass while the reader disagrees.
 
 from __future__ import annotations
 
+import tempfile
 import tomllib
+from pathlib import Path
 
 import pytest
+from conftest import run_cli
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import config
 from ai_cli.config import FLEET_REGISTRY_MARKER, ProjectPrefixError, registered_project_names
@@ -55,6 +59,7 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr("ai_cli.config._get_project_registry_path", lambda: local_registry)
     monkeypatch.setattr("ai_cli.config._registry_cache", None)
     monkeypatch.setattr("ai_cli.config._warned_absent_alias_conflicts", set(), raising=False)
+    monkeypatch.setattr("ai_cli.config._warned_unrelated_alias_conflicts", set(), raising=False)
     (projects_dir / "myconfig").mkdir(parents=True)
     return projects_dir, fleet_registry, local_registry
 
@@ -62,6 +67,53 @@ def host(tmp_path, monkeypatch):
 def _present(projects_dir, *names):
     for name in names:
         (projects_dir / name).mkdir(parents=True, exist_ok=True)
+
+
+def _symlinks_supported() -> bool:
+    with tempfile.TemporaryDirectory() as scratch:
+        try:
+            (Path(scratch) / "link").symlink_to(Path(scratch), target_is_directory=True)
+        except OSError:
+            return False
+    return True
+
+
+@pytest.fixture
+def linked_projects(request):
+    if not _symlinks_supported():
+        pytest.skip("this host cannot create directory symlinks")
+    projects_dir, fleet_registry, local_registry = request.getfixturevalue("host")
+    _present(projects_dir, "myproject")
+    (projects_dir / "old-project").symlink_to(projects_dir / "myproject", target_is_directory=True)
+    return fleet_registry, local_registry
+
+
+@pytest.mark.parametrize("layout", ["fleet-first", "local-first", "fleet-only", "local-only"])
+def test_given_registered_symlink_and_target_when_listing_aliases_then_the_real_name_wins(
+    linked_projects, layout, capsys
+):
+    fleet_registry, local_registry = linked_projects
+    if layout == "fleet-first":
+        _write_registry(fleet_registry, {"old-project": "mp"})
+        _write_registry(local_registry, {"myproject": "mp"})
+    elif layout == "local-first":
+        _write_registry(fleet_registry, {"myproject": "mp"})
+        _write_registry(local_registry, {"old-project": "mp"})
+    else:
+        registry = fleet_registry if layout == "fleet-only" else local_registry
+        _write_registry(registry, {"old-project": "mp", "myproject": "mp"})
+
+    assert config.get_project_aliases() == {"mp": "myproject"}
+    assert capsys.readouterr() == ("", "")
+
+
+def test_given_launcher_selects_a_symlink_when_validating_then_the_same_project_is_accepted(linked_projects, capsys):
+    fleet_registry, _ = linked_projects
+    _write_registry(fleet_registry, {"myproject": "mp"})
+
+    config.validate_remote_project("old-project", "mp")
+
+    assert capsys.readouterr() == ("", "")
 
 
 def test_given_conflict_with_project_absent_here_when_listing_names_then_present_project_owns_prefix(host, capsys):
@@ -123,3 +175,26 @@ def test_given_absent_project_conflict_when_validating_launcher_pair_then_presen
     _present(projects_dir, "myapp")
 
     config.validate_remote_project("myapp", "ws")
+
+
+@pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
+@pytest.mark.parametrize(("project", "status"), [("myapp", 0), ("ap", 0), ("myworkspace", 1), ("ws", 1)])
+def test_given_checked_out_projects_clash_when_planning_remote_launch_then_only_affected_projects_are_refused(
+    host, project, status
+):
+    projects_dir, fleet_registry, local_registry = host
+    _write_registry(fleet_registry, {"myworkspace": "ws", "myapp": "ap"})
+    _write_registry(local_registry, {"mytool": "ws"})
+    _present(projects_dir, "myworkspace", "mytool", "myapp")
+
+    code, out, err = run_cli(
+        ["ai", "c", "7", "-p", project, "-R", "-D", "--dry-run"],
+        config={"remote": {"host": "host-a.example.com", "transport": "ssh"}},
+        env={"AI_HOST": "host-b"},
+    )
+
+    assert code == status, err
+    assert (out + err).count("Conflicting project aliases for prefix 'ws'") == 1
+    assert ("target host" in out) == (status == 0)
+    if status == 0:
+        assert "myapp" in out

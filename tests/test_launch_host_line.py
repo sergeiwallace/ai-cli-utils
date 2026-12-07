@@ -43,7 +43,7 @@ def local_plan():
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session.get_project_prefix", return_value="test"),
         patch("ai_cli.session.is_current_project_resolved", return_value=True),
-        patch("ai_cli.session.build_session_name", return_value=("c-test-7", "test-7")),
+        patch("ai_cli.main._resolve_session_identity", return_value=("c-test-7", "test-7")),
         patch("ai_cli.tmux_setup.tmux_present", return_value=True),
     ):
         yield

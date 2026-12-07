@@ -592,13 +592,13 @@ def _plugin_hook_command(*, resume: bool = False) -> str:
     if sys.platform == "win32":
         # Platform-specific Windows cmd.exe guard avoids spawning Python on manual agy runs.
         return f"if defined {SLOT_RECORD_ENV} ({HOOK_COMMAND}) else (echo {{}})"
-    legacy = (
+    del resume
+    direct = (
         f'[ -n "${{{SLOT_RECORD_ENV}:-}}" ] && [ -n "${{{LAUNCH_TOKEN_ENV}:-}}" ] '
         f"&& exec {HOOK_COMMAND} || printf '{{}}\\n'"
     )
     command = agy_confined_bridge.confined_hook_command(SLOT_RECORD_ENV, LAUNCH_TOKEN_ENV)
-    fallback = "printf '{}\\n'" if resume else legacy
-    return f'case "${{{SLOT_RECORD_ENV}:-}}" in slot-*) {command} ;; *) {fallback} ;; esac'
+    return f'case "${{{SLOT_RECORD_ENV}:-}}" in slot-*) {command} ;; *) {direct} ;; esac'
 
 
 def _plugin_is_owned(manifest_path: Path) -> bool:
@@ -641,13 +641,16 @@ def ensure_confirm_plugin(home: Path | None = None) -> Path:
                     "command": _plugin_hook_command(),
                     "timeout": 10,
                 }
-            ]
+            ],
+            "PreInvocation": [
+                {
+                    "type": "command",
+                    "command": _plugin_hook_command(resume=True),
+                    "timeout": 10,
+                }
+            ],
         }
     }
-    if sys.platform != "win32":
-        hooks_doc["ai-cli-slot-confirm"]["PreInvocation"] = [
-            {"type": "command", "command": _plugin_hook_command(resume=True), "timeout": 10}
-        ]
     hooks_text = json.dumps(hooks_doc, indent=2) + "\n"
     manifest_path = plugin_dir / "plugin.json"
     hooks_path = plugin_dir / "hooks.json"
@@ -1061,12 +1064,13 @@ def confirm(path: Path, token: str, event: object, *, confined: bool = False) ->
         if not isinstance(event, dict):
             raise IdentityError("unsupported Antigravity confirmation event")
         resumed = doc["in_flight"].get("expected_conversation_id") is not None
-        if confined and resumed:
-            valid_event = (
-                event.get("hookEventName") == "PreInvocation"
-                and type(event.get("invocationNum")) is int
-                and event["invocationNum"] == 0
-            )
+        is_first_pre_invocation = (
+            event.get("hookEventName") == "PreInvocation"
+            and type(event.get("invocationNum")) is int
+            and event["invocationNum"] == 0
+        )
+        if resumed:
+            valid_event = event.get("hookEventName") == "SessionStart" or is_first_pre_invocation
         else:
             valid_event = event.get("hookEventName") == "SessionStart"
         if not valid_event:
@@ -1093,6 +1097,7 @@ def confirm(path: Path, token: str, event: object, *, confined: bool = False) ->
         _ensure_conversation_unowned(resolved, conversation_id)
         normalized_transcript = transcript_path if isinstance(transcript_path, str) and transcript_path else None
         doc["resumable"] = {"conversation_id": conversation_id, "transcript_path": normalized_transcript}
+        doc["in_flight"]["confirmed"] = True
         doc.update(
             phase="confirmed",
             conversation_id=conversation_id,
@@ -1117,8 +1122,29 @@ def confirm(path: Path, token: str, event: object, *, confined: bool = False) ->
                 raise
 
 
+def _is_post_confirmation_pre_invocation(record: Path, token: str, event: object) -> bool:
+    """Return True when a ``PreInvocation`` hook event is a later turn or follows an already-confirmed launch."""
+    if not isinstance(event, dict) or event.get("hookEventName") != "PreInvocation":
+        return False
+    invocation_num = event.get("invocationNum")
+    if type(invocation_num) is int and invocation_num != 0:
+        return True
+    if type(invocation_num) is not int or invocation_num != 0:
+        return False
+    if not record.is_file():
+        return False
+    try:
+        doc = _read(record.resolve())
+    except (OSError, ValueError):
+        return False
+    launch = doc["in_flight"]
+    if launch["token"] != token or launch.get("confirmed") is True:
+        return True
+    return launch.get("expected_conversation_id") is None and doc["phase"] == "confirmed"
+
+
 def confirm_from_environment(args: list[str]) -> int:
-    """Handle ``ai internal agy-session-confirm`` invoked by the ``SessionStart`` hook."""
+    """Handle ``ai internal agy-session-confirm`` invoked by the ``SessionStart`` or ``PreInvocation`` hook."""
     record = os.environ.get(SLOT_RECORD_ENV)
     token = os.environ.get(LAUNCH_TOKEN_ENV)
     if not record and not token:
@@ -1128,7 +1154,11 @@ def confirm_from_environment(args: list[str]) -> int:
     try:
         if args or not record or not token:
             raise IdentityError("missing Antigravity launch environment")
-        confirm(Path(record), token, json.load(sys.stdin))
+        event = json.load(sys.stdin)
+        if _is_post_confirmation_pre_invocation(Path(record), token, event):
+            output.raw(Untagged.INTERNAL_REPLY, "{}")
+            return 0
+        confirm(Path(record), token, event)
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, portalocker.LockException):
         output.error(output.Tag.SESSION, "session", "Antigravity identity unknown: launch confirmation refused.")
         return 1
@@ -1153,6 +1183,14 @@ def _detect_version(executable: str) -> str:
     text = result.stdout.strip()
     match = re.search(r"([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)", text)
     return match[1] if match else (text.splitlines()[0] if text else "unknown")
+
+
+def _confined_requested(cli_confined: bool) -> bool:
+    """Return True when confined interactive launch was opted in via CLI or ``[agy] confined``."""
+    if cli_confined:
+        return True
+    section = config.load_config(read_only=True).get("agy", {})
+    return isinstance(section, dict) and bool(section.get("confined", False))
 
 
 def _interactive_launcher() -> str:
@@ -1229,6 +1267,7 @@ def launch_command(
     fresh: bool | str,
     route: str,
     sandbox: bool = False,
+    confined: bool = False,
     extra_args: Sequence[str] | None = None,
 ) -> list[str]:
     """Build the shared trampoline argv for a managed Antigravity launch."""
@@ -1248,6 +1287,8 @@ def launch_command(
     ]
     if sandbox:
         argv.append("--sandbox")
+    if confined:
+        argv.append("--confined")
     if extra_args:
         argv.append("--")
         argv.extend(extra_args)
@@ -1326,6 +1367,7 @@ def main(argv: list[str] | None = None) -> int:
 
         command_str = "agy"
         sandbox = False
+        confined = False
         start_fresh: str | None = None
         adopt_conversation: tuple[str, str] | None = None
         extra_args: list[str] = []
@@ -1341,6 +1383,9 @@ def main(argv: list[str] | None = None) -> int:
                 idx += 2
             elif tok in ("-s", "--sandbox"):
                 sandbox = True
+                idx += 1
+            elif tok in ("-K", "--confined"):
+                confined = True
                 idx += 1
             elif tok in ("-F", "--start-fresh") and idx + 1 < len(rest):
                 start_fresh = rest[idx + 1]
@@ -1368,7 +1413,7 @@ def main(argv: list[str] | None = None) -> int:
             print_launch = is_print_mode(combined_args)
             if print_launch:
                 stdin_payload = validate_print_prompt_and_stdin(combined_args)
-            else:
+            elif _confined_requested(confined):
                 launcher = _interactive_launcher()
 
         client_version = _detect_version(base_argv[0])
@@ -1423,20 +1468,21 @@ def main(argv: list[str] | None = None) -> int:
             if print_launch:
                 return _run_print_child(exec_argv, stdin_payload)
 
-            assert bridge is not None
-            assert bridge_child is not None
-            assert bridge_child.stdin is not None
-            bridge_dir, bridge_ref, state = bridge
             pane = (os.environ.get("TMUX_PANE") or None) if route != "bare" else None
             if pane is not None:
                 agy_control.start(Path(record))
-            pin = agy_confined_bridge.publish_pin(state / "peer-pins", ai_name, pane, token, bridge_child.pid)
-            bridge_child.stdin.write(json.dumps((record, pin, token)).encode())
-            bridge_child.stdin.close()
-            os.environ[SLOT_RECORD_ENV] = bridge_ref
             os.environ["AI_TMUX_SESSION"] = slot
-            os.environ["AGY_RUN_AGY_BIN"] = shutil.which(base_argv[0]) or base_argv[0]
-            exec_argv = _interactive_argv(launcher, cwd_path, bridge_dir, exec_argv[1:])
+            if launcher:
+                assert bridge is not None
+                assert bridge_child is not None
+                assert bridge_child.stdin is not None
+                bridge_dir, bridge_ref, state = bridge
+                pin = agy_confined_bridge.publish_pin(state / "peer-pins", ai_name, pane, token, bridge_child.pid)
+                bridge_child.stdin.write(json.dumps((record, pin, token)).encode())
+                bridge_child.stdin.close()
+                os.environ[SLOT_RECORD_ENV] = bridge_ref
+                os.environ["AGY_RUN_AGY_BIN"] = shutil.which(base_argv[0]) or base_argv[0]
+                exec_argv = _interactive_argv(launcher, cwd_path, bridge_dir, exec_argv[1:])
 
             from .main import _exec_handoff
 

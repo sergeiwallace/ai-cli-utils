@@ -1,0 +1,1 @@
+- `ai_cli.live_codex_sessions()` reports verified live interactive Codex sessions with their thread and launcher registry record IDs.

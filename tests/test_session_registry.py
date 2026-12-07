@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from conftest import TEST_BOOT_ID, remote_allocation_reply, run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
+from launch_naming import human_names  # noqa: F401
 from process_ownership import reap, spawn_owned
 
 from ai_cli import session_registry
@@ -96,14 +97,15 @@ def _snapshot(state_home):
 def _launch_local(state_home, *, argv, name="1", is_remote=False):
     """Drive a local tmux launch through ``_do_session_launch`` up to its exec into tmux.
 
-    tmux answers every call with success, so the launch re-attaches an existing session
-    (`attach-session -d`). Returns ``(exec_argv, registry_at_exec)``: the registry as it
-    stood at the moment the launcher handed off.
+    tmux answers every call with success and lists the slot's session, so the launch
+    re-attaches an existing session (`attach-session -d`). Returns ``(exec_argv,
+    registry_at_exec)``: the registry as it stood at the moment the launcher handed off.
     """
     seen: dict = {"exec": None, "registry": None}
+    listed = f"c-myproject-tst-{name}\n" if name else ""
 
     def fake_run(cmd, *args, **kwargs):
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout=listed if "list-sessions" in cmd else "", stderr="")
 
     def fake_execvp(file, exec_argv):
         seen["exec"] = list(exec_argv)
@@ -230,10 +232,11 @@ def test_given_tracking_enabled_when_local_session_launched_then_one_record_exis
     assert record["boot_id"] == TEST_BOOT_ID
 
 
+@pytest.mark.usefixtures("human_names")
 def test_given_an_unnamed_launch_when_recorded_then_relaunch_argv_names_the_resolved_session(
     state_home, iterm2_toml, outside_iterm2
 ):
-    """`ai c` alone allocates the next free slot, so re-running it would not re-attach."""
+    """`ai c` alone picks a new first name, so re-running it would not re-attach."""
     _, registry_at_exec = _launch_local(state_home, argv=["ai", "c", "-W"], name="")
 
     record = registry_at_exec[0]

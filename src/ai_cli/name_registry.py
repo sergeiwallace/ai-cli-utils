@@ -944,7 +944,7 @@ class Slot:
 
     @property
     def stem(self) -> str:
-        return f"{self.repo_alias}-{self.host_alias}"
+        return f"{self.repo_alias}-{self.host_alias}" if self.host_alias else self.repo_alias
 
     @property
     def title_prefix(self) -> str:

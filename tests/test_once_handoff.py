@@ -100,7 +100,7 @@ def test_given_once_launch_when_its_tmux_command_runs_on_a_terminal_then_the_age
         "stdin": True,
         "stdout": True,
         "stderr": True,
-        "argv": ["--dangerously-skip-permissions", "--name", "myproject-tst-1"],
+        "argv": ["--dangerously-skip-permissions", "--name", "myproject-tst-ada"],
     }
 
 
@@ -129,5 +129,5 @@ def test_given_detached_once_launch_when_the_agent_exits_then_the_launch_log_rec
     assert status == 3
     text = log.read_text(encoding="utf-8")
     assert "claude exited with status 3" in text
-    assert "c-myproject-tst-1" in text
+    assert "c-myproject-tst-ada" in text
     assert "Agent could not initialize the workspace" in text

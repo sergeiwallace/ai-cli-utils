@@ -47,6 +47,7 @@ with ExitStack() as stack:
         "ai_cli.iterm2._load_iterm2_config": {},
         "ai_cli.iterm2._assign_iterm2_color_slot": None,
         "ai_cli.main._auto_update_if_stale": False,
+        "ai_cli.main._resolve_session_identity": ("c-myproject-tst-1", "myproject-tst-1"),
         "ai_cli.main._bare_engine_command": ["missing-example-engine"] if mode == "missing" else [sys.executable, "-c", "raise SystemExit(0)"],
     }.items():
         stack.enter_context(patch(target, return_value=value))

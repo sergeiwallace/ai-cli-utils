@@ -273,7 +273,7 @@ ai c [OPTIONS] [NAME]
 
 Launch a Claude Code session. A migration to the session's name that this host recorded and never finished is finished first, as `ai migrate-session OLD NEW --finish -y` would, one recorded verified finished is trusted unless it has accepted kept holds (`ai migrate-session -s -a` re-checks it), and one recorded finished without verification is finished again when starting its existing slot. If any is still partial, the launch is refused: it starts nothing, prints the parts left and the --finish command, and exits 1. -P/--allow-partial-migration starts the session anyway. When the session is already running, nothing can be finished, so attaching to it warns with the parts left and the --finish command to run once it exits.
 
-Resume an existing session by name with `ai c TITLE -r`, or `ai c TITLE -R -r` for one on the remote host. TITLE is the session's title, ending in a first name (myrepo-box-ada) or a legacy index (myrepo-box-2); a first name alone also works. Without -r, a NAME that is not an existing title labels a NEW session, and the launch says so before it creates anything. The chief of staff resumes with `ai cos -r`.
+Resume an existing session by name with `ai c TITLE -r`, or `ai c TITLE -R -r` for one on the remote host. TITLE is the session's title, ending in a first name (myrepo-box-ada), or the index of one started before first names (myrepo-box-2); a first name alone also works. Without -r, a NAME that is not an existing title labels a NEW session, and the launch says so before it creates anything. The chief of staff resumes with `ai cos -r`.
 
 For a throwaway probe or test session, use `ai c -t [NAME]`: nothing treats it as a session home, and `ai retire-session TITLE` removes it once it exits.
 
@@ -289,7 +289,6 @@ Arguments:
 | `-m` | `--remote-machine` | `TEXT` | Remote-machine alias to use with -R/--remote  [default: ""] |
 | `-A` | `--split` |  | Start the session detached and attach it in a vertical iTerm2 split of this pane, keeping the focus here (macOS iTerm2; elsewhere the session is only started detached) |
 | `-R` | `--remote` |  | Run session on the default remote machine |
-| `-I` | `--no-session-names` |  | Use an index for this launch |
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
@@ -490,7 +489,6 @@ Arguments:
 | `-m` | `--remote-machine` | `TEXT` | Remote-machine alias to use with -R/--remote  [default: ""] |
 | `-A` | `--split` |  | Start the session detached and attach it in a vertical iTerm2 split of this pane, keeping the focus here (macOS iTerm2; elsewhere the session is only started detached) |
 | `-R` | `--remote` |  | Run session on the default remote machine |
-| `-I` | `--no-session-names` |  | Use an index for this launch |
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
@@ -535,7 +533,6 @@ Arguments:
 | `-m` | `--remote-machine` | `TEXT` | Remote-machine alias to use with -R/--remote  [default: ""] |
 | `-A` | `--split` |  | Start the session detached and attach it in a vertical iTerm2 split of this pane, keeping the focus here (macOS iTerm2; elsewhere the session is only started detached) |
 | `-R` | `--remote` |  | Run session on the default remote machine |
-| `-I` | `--no-session-names` |  | Use an index for this launch |
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
@@ -633,6 +630,8 @@ ai g [OPTIONS] [NAME]
 
 Launch an Antigravity (agy) session.
 
+Interactive sessions run `agy` directly by default so they inherit the full host environment. Pass -K/--confined (or set `[agy] confined = true` in config.toml) to wrap Linux interactive launches through `agy-run interactive` and the one-shot `/agy-bridge` socket instead.
+
 Requires Google account sign-in (`~/.gemini/antigravity-cli/antigravity-oauth-token`) and refuses API-billed `modelProvider` settings so launches never fall back to API billing. Confirmed sessions bind to their native conversation ID and resume with `--conversation`. For a stopped legacy or manual slot with no identity record, owner-approved recovery is available through `python -m ai_cli.agy_session prepare RECORD CWD SESSION AI_NAME false local-tmux --start-fresh SESSION` (short form: -F SESSION) or `--adopt-conversation UUID SESSION` (short form: -A UUID SESSION).
 
 Arguments:
@@ -647,7 +646,6 @@ Arguments:
 | `-m` | `--remote-machine` | `TEXT` | Remote-machine alias to use with -R/--remote  [default: ""] |
 | `-A` | `--split` |  | Start the session detached and attach it in a vertical iTerm2 split of this pane, keeping the focus here (macOS iTerm2; elsewhere the session is only started detached) |
 | `-R` | `--remote` |  | Run session on the default remote machine |
-| `-I` | `--no-session-names` |  | Use an index for this launch |
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
@@ -668,6 +666,7 @@ Arguments:
 | `-t` | `--probe` |  | Launch a throwaway probe or test session (PREFIX-probe[-NAME]-N): no first name, a worktree outside the repository that is not a canonical session worktree, no boot relaunch |
 | `-o` | `--once` |  | Run once without tmux auto-resume loop |
 | `-r` | `--resume` |  | Resume the existing session NAME names (its title, first name or index; running or stopped). Refuses, creating nothing, when no session holds NAME |
+| `-K` | `--confined` |  | Wrap Linux interactive agy launches through `agy-run interactive` and `/agy-bridge` (default: off; or set [agy] confined = true) |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai import-names
@@ -1075,7 +1074,6 @@ Arguments:
 | `-m` | `--remote-machine` | `TEXT` | Remote-machine alias to use with -R/--remote  [default: ""] |
 | `-A` | `--split` |  | Start the session detached and attach it in a vertical iTerm2 split of this pane, keeping the focus here (macOS iTerm2; elsewhere the session is only started detached) |
 | `-R` | `--remote` |  | Run session on the default remote machine |
-| `-I` | `--no-session-names` |  | Use an index for this launch |
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
 | `-w` | `--with-name` |  | With a label, keep a first name after it |

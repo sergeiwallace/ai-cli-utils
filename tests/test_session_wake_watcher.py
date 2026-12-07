@@ -10,10 +10,13 @@ from unittest.mock import patch
 
 import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
+from launch_naming import stub_identity, titled
 
 from ai_cli import main, retry
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
+
+TITLE = titled("myproject-tst")
 
 
 @pytest.fixture
@@ -67,7 +70,7 @@ def launch(tmp_path, monkeypatch):
             elif argv[1] == "has-session":
                 code = 0 if state.existing else 1
                 # Real tmux names the missing session; an unexplained failure means "unknown".
-                stderr = "" if state.existing else "can't find session: c-myproject-tst-1"
+                stderr = "" if state.existing else "can't find session: c-myproject-tst-ada"
             elif argv[1] == "new-session":
                 stdout = "$1\n"
             elif argv[1] == "set-option" and "@ai_cli_session_generation" in argv:
@@ -80,7 +83,7 @@ def launch(tmp_path, monkeypatch):
                 elif argv[-1] == "#{window_name}":
                     stdout = state.active_window
                 elif "@ai_cli_session_generation" in argv[-1]:
-                    stdout = f"$1\tc-myproject-tst-1\t{state.generation}"
+                    stdout = f"$1\tc-myproject-tst-ada\t{state.generation}"
         return subprocess.CompletedProcess(argv, code, stdout, stderr)
 
     def fake_execvp(file, argv):
@@ -108,6 +111,7 @@ def launch(tmp_path, monkeypatch):
         with (
             patch("ai_cli.main.subprocess.run", side_effect=fake_run),
             patch("ai_cli.main.os.execvp", side_effect=fake_execvp),
+            stub_identity("c", TITLE),
             patch("ai_cli.main._pty_handoff", return_value=main._exec_handoff),
             patch("ai_cli.main._session_shell_or_exit", return_value="sh"),
             patch("ai_cli.main._wake_sidecar_script", return_value=state.script),
@@ -140,7 +144,7 @@ def test_given_session_mode_when_launching_then_one_detached_watcher_targets_slu
     windows = launch.invoke()
     assert len(windows) == 1
     assert windows[0][:10] == ["tmux", "new-window", "-d", "-t", "$1:", "-n", "wake-watch", "sh", "-c", windows[0][-1]]
-    assert "watch --session myproject-tst-1" in windows[0][-1]
+    assert "watch --session myproject-tst-ada" in windows[0][-1]
     shows = [(argv, kw) for argv, kw in launch.calls if "show" in argv]
     assert len(shows) == 1
     assert shows[0][1]["timeout"] == retry.shipped_table()["wake_sidecar"]["timeout_seconds"]
@@ -169,7 +173,7 @@ def test_given_existing_session_when_reattaching_then_no_watcher_query(launch):
     launch.existing = True
     assert launch.invoke() == []
     assert not any("show" in argv for argv, _ in launch.calls)
-    assert launch.renames == [("c-myproject-tst-1", "myproject-tst-1")]
+    assert launch.renames == [("c-myproject-tst-ada", "myproject-tst-ada")]
 
 
 def test_given_selected_watcher_when_reattaching_then_keeps_window_name(launch):
@@ -195,13 +199,13 @@ def test_given_windows_when_launching_then_no_watcher_query(launch):
 def test_given_once_launch_when_starting_then_watcher_precedes_attach(launch):
     windows = launch.invoke(once=True)
     assert len(windows) == 1
-    assert windows[0][4] == "=c-myproject-tst-1:"
+    assert windows[0][4] == "=c-myproject-tst-ada:"
     creation = next(argv for argv, _ in launch.calls if argv[:2] == ["tmux", "new-session"])
     assert "-d" in creation
     assert launch.calls.index(next(call for call in launch.calls if call[0] == creation)) < launch.calls.index(
         next(call for call in launch.calls if call[0] == windows[0])
     )
-    assert launch.execs == [["tmux", "attach-session", "-t", "=c-myproject-tst-1"]]
+    assert launch.execs == [["tmux", "attach-session", "-t", "=c-myproject-tst-ada"]]
     assert sum("show" in argv for argv, _ in launch.calls) == 1
 
 
@@ -251,7 +255,7 @@ def test_given_watcher_exit_when_window_loop_runs_then_restarts_within_two_secon
     )
     completed = subprocess.run(["sh", "-c", clock + loop], capture_output=True, text=True, timeout=5, check=False)
     assert completed.returncode == 0, completed.stderr
-    assert starts.read_text().splitlines() == ["['watch', '--session', 'myproject-tst-1']"] * 3
+    assert starts.read_text().splitlines() == ["['watch', '--session', 'myproject-tst-ada']"] * 3
     assert [float(value) for value in pauses.read_text().splitlines()] == [2, 2, 2]
 
 
@@ -280,8 +284,8 @@ def test_given_a_show_lookup_that_times_out_once_when_resolving_the_watcher_then
     monkeypatch.setenv("APPDATA", str(tmp_path / "user-config"))
 
     with patch("ai_cli.main._wake_sidecar_script", return_value=script):
-        loop = main._session_wake_watch_loop({}, "myproject-tst-1")
+        loop = main._session_wake_watch_loop({}, "myproject-tst-ada")
 
     assert (script.parent / "show-calls").read_text() == "2"
     assert loop is not None
-    assert "watch --session myproject-tst-1" in loop
+    assert "watch --session myproject-tst-ada" in loop

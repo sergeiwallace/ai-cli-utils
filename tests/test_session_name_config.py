@@ -121,7 +121,7 @@ def test_given_one_flag_when_resolved_then_it_overrides_only_its_own_key(monkeyp
 @pytest.mark.parametrize(
     ("variable", "value", "named"),
     [
-        (session_title.ENV_ENABLED, "yes", "1 (human names) or 0"),
+        (session_title.ENV_ENABLED, "yes", "1 (human names on) or 0"),
         (session_title.ENV_WITH_LABEL, "both", "keep or drop"),
     ],
 )

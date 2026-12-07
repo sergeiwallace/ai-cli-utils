@@ -131,7 +131,7 @@ def test_given_a_local_dry_run_when_run_through_cli_then_every_plan_and_launch_l
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session.get_project_prefix", return_value="myproject"),
         patch("ai_cli.session.is_current_project_resolved", return_value=True),
-        patch("ai_cli.session.build_session_name", return_value=("c-myproject-7", "myproject-7")),
+        patch("ai_cli.main._resolve_session_identity", return_value=("c-myproject-7", "myproject-7")),
         patch("ai_cli.tmux_setup.tmux_present", return_value=True),
         patch("ai_cli.main.os.execvp", side_effect=AssertionError("a dry run must not exec")),
     ):

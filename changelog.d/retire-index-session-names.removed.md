@@ -1,0 +1,1 @@
+- `-I/--no-session-names` is removed: a new session always takes a human first name, never an index such as `myproject-box-2`.

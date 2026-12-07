@@ -136,4 +136,4 @@ def test_given_index_names_on_the_remote_host_when_a_named_remote_launch_starts_
 
 def test_given_no_naming_choice_when_the_remote_launch_command_is_built_then_it_forwards_none():
     assert main._remote_launch_naming_args(main._NamingRequest()) == []
-    assert main._remote_launch_naming_args(main._NamingRequest(session_names=False)) == ["--no-session-names"]
+    assert main._remote_launch_naming_args(main._NamingRequest(session_names=False)) == []

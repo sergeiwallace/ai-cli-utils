@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 from conftest import run_cli
+from launch_naming import NAME_ARGS
 from test_session_naming import (
     _planned_session,
     _write_aliases,
@@ -45,16 +46,16 @@ def _launch(config: dict, *args: str, tmux_sessions: list[str] | None = None):
 
 def test_given_no_naming_section_and_a_configured_host_when_launching_then_the_alias_form_is_used(registry):
     _write_aliases(registry["environment"], CONFIGURED)
-    code, out, err = _launch({})
+    code, out, err = _launch({}, *NAME_ARGS)
     assert code == 0, err
-    assert _planned_session(out) == "myrepo-xyz-1"
+    assert _planned_session(out) == "myrepo-xyz-ada"
 
 
 def test_given_no_host_alias_and_the_default_cutover_config_when_launching_then_the_old_form_is_used(registry):
     _write_aliases(registry["environment"], UNRELATED)
-    code, out, err = _launch({})
+    code, out, err = _launch({}, *NAME_ARGS)
     assert code == 0, err
-    assert _planned_session(out) == "myrepo-1"
+    assert _planned_session(out) == "myrepo-ada"
 
 
 def test_given_no_host_alias_and_the_old_form_off_when_launching_then_it_refuses_naming_the_keys(registry):
@@ -67,9 +68,9 @@ def test_given_no_host_alias_and_the_old_form_off_when_launching_then_it_refuses
 
 def test_given_the_alias_form_off_when_launching_then_the_old_form_names_the_session(registry):
     _write_aliases(registry["environment"], CONFIGURED)
-    code, out, err = _launch(_naming(alias_convention=False))
+    code, out, err = _launch(_naming(alias_convention=False), *NAME_ARGS)
     assert code == 0, err
-    assert _planned_session(out) == "myrepo-1"
+    assert _planned_session(out) == "myrepo-ada"
 
 
 def test_given_both_forms_off_when_launching_then_it_refuses_naming_both_keys(registry):
@@ -89,13 +90,14 @@ def test_given_a_live_old_named_slot_and_the_default_config_when_launching_its_i
     assert _planned_session(out) == "myrepo-3"
 
 
-def test_given_a_live_old_named_slot_and_the_old_form_off_when_launching_its_index_then_the_alias_slot_is_planned(
+def test_given_a_live_old_named_slot_and_the_old_form_off_when_launching_its_index_then_no_alias_slot_is_minted(
     registry,
 ):
     _write_aliases(registry["environment"], CONFIGURED)
     code, out, err = _launch(_naming(legacy_convention="off"), "3", tmux_sessions=["c-myrepo-3"])
-    assert code == 0, err
-    assert _planned_session(out) == "myrepo-xyz-3"
+    assert code == 2, out + err
+    assert "never an index" in err
+    assert "myrepo-xyz-3" not in out
 
 
 def test_given_the_old_form_reach_only_and_the_alias_form_off_when_launching_then_it_refuses(registry):
