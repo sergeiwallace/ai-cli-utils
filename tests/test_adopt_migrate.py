@@ -1,7 +1,9 @@
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import portalocker
 import pytest
@@ -16,6 +18,7 @@ from ai_cli import (
     cc_adopt,
     config,
     name_registry,
+    pi_adopt,
     session,
     session_migrate,
     session_naming,
@@ -26,6 +29,7 @@ from ai_cli.cc_migrate import cc_project_dir, transcript_agent_name, transcript_
 from ai_cli.main import _cli_group
 from ai_cli.name_sqlite import SqliteRegistry
 from ai_cli.session_adopt import AdoptionError
+from ai_cli.session_clients import pi_directory
 
 
 class FakeClient:
@@ -443,4 +447,101 @@ def test_given_agy_presence_lock_is_held_when_migrating_then_refusal_precedes_re
     assert refused.exit_code != 0
     assert f"Antigravity conversation {CONV_1} still holds its presence lock" in refused.output
     assert not (repo / ".worktrees").exists()
+
+
+@pytest.fixture
+def pi_record(outside_session, tmp_path, monkeypatch):
+    _, original, _, _ = outside_session
+    agent = tmp_path / "pi-agent"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent))
+    monkeypatch.delenv("PI_CODING_AGENT_SESSION_DIR", raising=False)
+    monkeypatch.setattr(pi_adopt.psutil, "process_iter", lambda *_: iter(()))
+    path = agent / "sessions" / pi_directory(str(original.parent.resolve())) / "2026-01-01T00-00-00_pi-id.jsonl"
+    path.parent.mkdir(parents=True)
+    entries = [
+        {"type": "session", "version": 3, "id": "pi-id", "cwd": str(original.parent.resolve())},
+        {"type": "message", "id": "00000001", "parentId": None, "message": {"role": "user", "content": "Example"}},
+        {"type": "custom", "id": "00000002", "parentId": "00000001", "customType": "todo", "data": ["Example task"]},
+        {"type": "session_info", "id": "00000003", "parentId": "00000002", "name": "session-1"},
+    ]
+    path.write_text("".join(json.dumps(entry) + "\n" for entry in entries), encoding="utf-8")
+    return path, entries
+
+
+@pytest.mark.parametrize(("command", "option"), [("adopt-session", "--name"), ("migrate-session", "--to-name")])
+def test_given_pi_outside_git_when_transferred_then_first_name_resumes_its_history(
+    outside_session, pi_record, command, option, monkeypatch
+):
+    repo, _, registry, issues = outside_session
+    path, entries = pi_record
+    sessions = path.parents[1]
+    if command == "migrate-session":
+        custom = sessions.parent / "custom"
+        custom.mkdir()
+        path = path.rename(custom / path.name)
+    selector = str(path) if command == "migrate-session" else "pi-id"
+    runner = CliRunner()
+    argv = [command, selector, "--engine", "pi", "--repo", str(repo), option, "ada"]
+    preview = runner.invoke(_cli_group, [*argv, "--dry-run"], catch_exceptions=False)
+    assert preview.exit_code == 0, preview.output
+    assert "issue-1" in preview.output
+    assert not registry.path.exists()
+    assert not (repo / ".worktrees").exists()
+
+    applied = runner.invoke(_cli_group, [*argv, "--yes"], catch_exceptions=False)
+    assert applied.exit_code == 0, applied.output
+    row = registry.inspect().rows["ada"]
+    assert row["client"] == "pi"
+    worktree = repo / ".worktrees" / row["title"]
+    target = sessions / pi_directory(str(worktree)) / path.name
+    assert list(target.parent.glob("*.jsonl")) == [target]
+    migrated = [json.loads(line) for line in target.read_bytes().splitlines()]
+    assert migrated == [{**entries[0], "cwd": str(worktree)}, *entries[1:]]
+    assert issues["issue-1"]["assignee"] == worktree.name
+    assert path.is_file()
+
+    before = target.stat()
+    repeated = runner.invoke(_cli_group, [*argv, "--yes"], catch_exceptions=False)
+    assert repeated.exit_code == 0, repeated.output
+    assert (target.stat().st_ino, target.stat().st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(session, "_get_projects_dir", lambda: repo.parent)
+    monkeypatch.setenv("AI_CLI_SESSION_NAMES", "1")
+    real_which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: "pi" if name == "pi" else real_which(name, *a, **k))
+    resume = runner.invoke(_cli_group, ["p", "ada", "-r", "-b", "-d"], catch_exceptions=False)
+    assert resume.exit_code == 0, resume.output
+    assert str(worktree) in resume.output
+    assert "reused worktree keeps its branch" in resume.output
+
+
+def test_given_pi_selector_without_record_when_migrating_then_refusal_names_it(outside_session):
+    repo, _, registry, _ = outside_session
+    refused = CliRunner().invoke(
+        _cli_group, ["migrate-session", "missing-id", "-e", "pi", "-r", str(repo), "-t", "ada", "-y"]
+    )
+    assert refused.exit_code != 0
+    assert "no Pi session record for 'missing-id'" in refused.output
+    assert not registry.path.exists()
+
+
+def test_given_pi_opened_from_another_directory_when_adopting_then_refusal_names_pid(
+    outside_session, pi_record, monkeypatch
+):
+    repo, _, registry, _ = outside_session
+    path, _ = pi_record
+    process = SimpleNamespace(
+        pid=123,
+        info={
+            "name": "node",
+            "status": "sleeping",
+            "cmdline": ["node", "/example/pi-coding-agent/dist/cli.js", "--session", str(path)],
+        },
+        cwd=lambda: str(repo),
+    )
+    monkeypatch.setattr(pi_adopt.psutil, "process_iter", lambda *_: iter([process]))
+    refused = CliRunner().invoke(_cli_group, ["adopt-session", "pi-id", "-e", "pi", "-r", str(repo), "-m", "ada", "-y"])
+    assert refused.exit_code != 0
+    assert f"Pi session {path.resolve()} may be live in pid 123" in refused.output
     assert not registry.path.exists()

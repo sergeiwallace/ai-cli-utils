@@ -10601,6 +10601,8 @@ def _adopt_unmanaged(tag, engine, selector, repo, first_name, source, dry_run, y
         "exact thread ID or a unique name. Resume in the target repo with `ai cx FIRST_NAME -r`.\n\n"
         "For a stopped Antigravity conversation, use its UUID as SELECTOR with -e agy, "
         "then resume with `ai g FIRST_NAME -r`.\n\n"
+        "For Pi (-e pi), exit the session and pass its ID, exact title or JSONL path as SELECTOR. "
+        "Resume with `ai p FIRST_NAME -r` from the target repo.\n\n"
         "\b\nTo rename a session already in an `ai` slot, use `ai migrate-session`."
     ),
 )
@@ -10642,7 +10644,9 @@ def _adopt_unmanaged(tag, engine, selector, repo, first_name, source, dry_run, y
 @click.option(
     "-m", "--name", "human_name", default="", help="Adopt into a slot named with this first name, reserved first"
 )
-@click.option("-e", "--engine", default="claude", help="Session client (claude, agy, or an installed adoption adapter)")
+@click.option(
+    "-e", "--engine", default="claude", help="Session client (claude, agy, pi, or an installed adoption adapter)"
+)
 @click.option("-u", "--conversation", help="Exact Antigravity conversation UUID")
 @click.option("-P", "--pid", type=click.IntRange(min=1), help="Discover the Antigravity conversation from an agy PID")
 @click.option("-M", "--tmux-session", help="Discover the Antigravity conversation from a tmux session")
@@ -11530,6 +11534,8 @@ def _remote_migration_status(names: list[str], *, every: bool) -> int:
         "in the target repo. Use -C to narrow the search to its original workspace.\n\n"
         "For Codex CLI, desktop or app-server sessions, quit Codex and use -e cx with the "
         "exact thread ID or a unique name. Resume in the target repo with `ai cx FIRST_NAME -r`.\n\n"
+        "For Pi (-e pi), exit the session and pass its ID, exact title or JSONL path as SELECTOR. "
+        "Resume with `ai p FIRST_NAME -r` from the target repo.\n\n"
         "Afterwards it cleans up the old name in every other repo: a clean, landed "
         "`.worktrees/OLD` slot is retired (tips anchored, checkout removed) and an empty "
         "`OLD-agents` container removed; anything kept is named with its reason and the "
