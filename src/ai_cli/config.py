@@ -1103,8 +1103,8 @@ allow_elevated = false
 [codex.publisher]
 
 [agy]
-## Native Antigravity command, run directly by default. confined = true (or `ai g -K`) runs Linux interactive sessions through launcher instead.
 # command = "agy"
+# confined = false  (true, or `ai g -K`: run Linux interactive sessions through launcher, not agy directly)
 # launcher = "agy-run"
 
 [pi]
