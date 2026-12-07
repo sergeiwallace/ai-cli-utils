@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 import yaml
 from process_ownership import owned_process
+from process_wait import scaled
 
 # Each entry maps one lint-job command to the pre-commit hook id that runs the same
 # check locally. The pattern identifies the command; the id is verified to exist.
@@ -92,7 +93,7 @@ def test_given_repository_changelog_fragments_when_dry_run_folds_then_it_succeed
         stderr=subprocess.PIPE,
         encoding="utf-8",
     ) as process:
-        _, stderr = process.communicate(timeout=30)
+        _, stderr = process.communicate(timeout=scaled(30))
 
     assert process.returncode == 0, stderr
 
