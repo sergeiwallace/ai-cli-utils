@@ -311,6 +311,12 @@ match the pin, so this can't drift silently again.
 4. Open a PR against `main`
 5. Describe what changed and why in the PR description
 
+The `pr-task-link` pre-push hook (`scripts/pr_task_link.py check-push`) checks only a
+push that creates a new remote branch under `wt/`, the maintainers' worktree branches:
+the branch name must name exactly one open task in the repository's Beads store, and
+an unreadable store refuses the push. A `feature/` or `fix/` branch is never checked.
+`config/task-gate.toml` lists the exempt branch patterns.
+
 ### When the test plan fails
 
 A pull request runs only the test files its change can affect. If CI's `plan` job, or the
