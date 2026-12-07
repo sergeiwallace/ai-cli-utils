@@ -272,7 +272,7 @@ def publish(now, tick):
     help="Accepted for symmetry with `ai sessions list`; the output is always JSON",
 )
 def census():
-    click.echo(json.dumps(live_codex_sessions()))
+    output.raw(Untagged.JSON, json.dumps(live_codex_sessions()))
 
 
 def _local_host(doc: dict, cfg: dict | None = None) -> str:
