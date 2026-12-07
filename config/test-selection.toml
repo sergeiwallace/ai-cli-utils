@@ -143,6 +143,16 @@ tests = [
 reason = "the root conftest records each variable a launch rewrites in its own environment before its hand-off, so teardown restores it; a test body sees the environment it saw before, and these tests run each rewriting launch path and then a reader in one serial inner session (D-17)"
 
 [[conftest_guards]]
+name = "killed-run-state-roots"
+units = ["pytest_sessionstart", "sweep_dead_run_roots", "_dead_run_owner", "_record_run_owner", "_RUN_OWNER_RECORD"]
+tests = [
+    "tests/test_killed_run_state_roots.py",
+    "tests/test_circusd_leak_guard.py",
+    "tests/test_process_leak_guard.py",
+]
+reason = "each run records its own pid as its state root's owner, and a starting run stops the circusd daemons left under a root whose owner has exited, then removes that root; it changes no test body, and the killed-run tests drive both halves with real processes beside the leak-guard tests that share the run id and the circusd finder (D-17)"
+
+[[conftest_guards]]
 name = "tmp-path-never-reused"
 units = ["_tmp_path_never_reused", "_make_numbered_dir_never_reused"]
 tests = [

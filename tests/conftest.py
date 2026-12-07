@@ -1195,6 +1195,18 @@ def _configure_run_identity(config) -> None:
     _WORKER_ROOTS_DIR.mkdir(parents=True, exist_ok=True)
 
 
+_RUN_OWNER_RECORD = "pytest-owner.json"
+
+
+def _record_run_owner(root: Path, run_id: str) -> None:
+    """Write which process owns *root*, so a later run can tell when that process is gone."""
+    payload = json.dumps({"pid": os.getpid(), "create_time": _SESSION_START_TIME, "run_id": run_id}) + "\n"
+    tmp_record = root / f".{_RUN_OWNER_RECORD}.{os.getpid()}.tmp"
+    with contextlib.suppress(OSError):
+        tmp_record.write_text(payload, encoding="utf-8")
+        tmp_record.replace(root / _RUN_OWNER_RECORD)
+
+
 @pytest.hookimpl(optionalhook=True)
 def pytest_configure_node(node):
     """Pass this controller's run id and worker-root registry directory to each xdist worker."""
@@ -1729,6 +1741,68 @@ def circusd_leak_failure_message(
         "managed_circusd / stop_circusd_by_pidfile, or mock _ensure_circusd / subprocess.Popen:\n"
         f"{listed}"
     )
+
+
+def _dead_run_owner(root: Path) -> str | None:
+    """Return the run id of *root*'s owner when its record proves that process has exited."""
+    try:
+        payload = json.loads((root / _RUN_OWNER_RECORD).read_text(encoding="utf-8"))
+        pid = int(payload["pid"])
+        create_time = float(payload["create_time"])
+        run_id = payload["run_id"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(run_id, str) or not run_id or pid <= 0 or create_time <= 0.0:
+        return None
+    try:
+        if abs(psutil.Process(pid).create_time() - create_time) < 1.0:
+            return None
+    except psutil.NoSuchProcess:
+        return run_id
+    except (psutil.Error, OSError):
+        return None
+    return run_id
+
+
+def sweep_dead_run_roots(parent: Path, *, keep: tuple[str, ...] = ()) -> list[Path]:
+    """Stop the circusd daemons a killed run left under its state root, then remove the root.
+
+    A run that dies before session teardown never reaches its own leak guard, so the
+    next run does the cleanup for it. Only a root whose owner record names an exited
+    process is touched; a root with no readable record is left alone.
+    """
+    removed: list[Path] = []
+    try:
+        candidates = sorted(parent.glob("ai-state-*"))
+    except OSError:
+        return removed
+    for root in candidates:
+        if not root.is_dir() or _normalize_guard_path(root) in keep:
+            continue
+        run_id = _dead_run_owner(root)
+        if run_id is None:
+            continue
+        roots = (_normalize_guard_path(root),)
+        leaks = find_surviving_pytest_circusd(roots, run_id=run_id)
+        if leaks:
+            outcome = reap_surviving_pytest_circusd(leaks, run_id=run_id)
+            if outcome.survivors or outcome.unconfirmed:
+                continue
+        shutil.rmtree(root, ignore_errors=True)
+        if not root.exists():
+            removed.append(root)
+    return removed
+
+
+def pytest_sessionstart(session):
+    """Record this run as its state root's owner, then clean up after earlier runs that were killed."""
+    _record_run_owner(_SESSION_STATE_ROOT, _SESSION_RUN_ID)
+    if hasattr(session.config, "workerinput"):
+        return
+    removed = sweep_dead_run_roots(_SESSION_STATE_ROOT.parent, keep=_session_circusd_roots(session.config))
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if removed and reporter is not None:
+        reporter.write_line(f"removed {len(removed)} state root(s) left by earlier runs that were killed")
 
 
 @pytest.fixture(scope="session", autouse=True)
