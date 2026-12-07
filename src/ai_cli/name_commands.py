@@ -289,6 +289,24 @@ def reconcile_names_command(title: str | None, dry_run: bool, as_json: bool) -> 
     _out.emit(Tag.NAMES, "reconcile", "\n".join(lines))
 
 
+def existing_registry() -> tuple[reg.Registry | None, str]:
+    """This machine's registry without publishing or creating one; None with the reason when there is none.
+
+    A local SQLite registry that was never created holds no row, so it is not created to be read.
+    """
+    from .name_sqlite import SqliteRegistry
+
+    try:
+        discovery = reg.discover()
+    except reg.RegistryError as exc:
+        return None, str(exc)
+    if discovery.registry is None:
+        return None, discovery.reason
+    if isinstance(discovery.registry, SqliteRegistry) and not discovery.registry.path.exists():
+        return None, f"the local registry {discovery.registry.path} does not exist"
+    return discovery.registry, ""
+
+
 def _registry_only() -> reg.Registry:
     """This machine's registry, without publishing the spool: the commands that do so under the lock themselves."""
     try:

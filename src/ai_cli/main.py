@@ -11906,6 +11906,84 @@ def cmd_retire_session(name, repo, dry_run, yes):
     sys.exit(1 if result.warnings else 0)
 
 
+def _print_deletion(report) -> None:
+    """Each step of a ``delete-session`` run, what it kept, where it archived, and where it stopped."""
+    where = f"owning host {report.owning_host}: " if report.remote else ""
+    verb = "plan" if report.dry_run else "delete"
+    _out.emit(Tag.DELETE, "delete", f"{where}{report.name}: {verb}")
+    for step in report.steps:
+        detail = f"skipped: {step.detail}" if step.status == "skipped" else step.detail
+        _out.emit(Tag.DELETE, "delete", f"  {step.step}: {detail}")
+    for kept in report.kept:
+        _out.emit(Tag.DELETE, "delete", f"  kept: {kept}")
+    if report.archive:
+        _out.emit(Tag.DELETE, "delete", f"  archive: {report.archive}")
+    for command in report.restore:
+        _out.emit(Tag.DELETE, "delete", f"  restore: {command}")
+    for warning in report.warnings:
+        _out.warning(Tag.DELETE, "delete", warning)
+    if report.refused:
+        step, message = report.refused.get("step"), report.refused.get("message")
+        _out.error(Tag.DELETE, "delete", f"{step}: refused: {message}")
+        done = [s.step for s in report.steps if s.status == "done"]
+        _out.emit(Tag.DELETE, "delete", f"stopped at {step}; done: {', '.join(done) or 'none'}", err=True)
+
+
+@_cli_group.command(
+    "delete-session",
+    help=(
+        "Delete every artifact of a session and free its name: stop it, retire its worktree, delete its "
+        "merged branches, archive then remove its transcript, and release its name.\n\n"
+        "Each step keeps its own refusal, and the first refusal stops the chain; a re-run continues from the "
+        "first step not yet done. Run on another host, a recorded remote mirror routes it to the owning host."
+    ),
+)
+@click.argument("name")
+@click.option(
+    "-r",
+    "--repo",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Repo root that owns the session's worktree (default: the name row's repository, else the current one)",
+)
+@click.option("-n", "--dry-run", is_flag=True, help="Print every artifact, the step that removes it and what is kept")
+@click.option("-y", "--yes", is_flag=True, help="Skip the confirmation prompt")
+@click.option(
+    "-t", "--timeout", default=5.0, type=click.FloatRange(min=0), show_default=True, help="Seconds per teardown wait"
+)
+@click.option(
+    "--receipt", is_flag=True, hidden=True, help="Print the result as one JSON receipt, for a routed deletion"
+)
+def cmd_delete_session(name, repo, dry_run, yes, timeout, receipt):
+    """Delete session NAME's processes, worktree, merged branches, transcript and name row.
+
+    Branch tips are anchored by ``retire-session`` first, and the transcript is copied into
+    ``<state>/session-deletions/`` and read back before it is removed; the archive path is
+    printed with a restore command. An unmerged branch is kept and named.
+    """
+    import math
+
+    from .session_delete import delete_session
+
+    if not math.isfinite(timeout):
+        raise click.BadParameter("must be finite", param_hint="--timeout")
+    if receipt:
+        report = delete_session(name, repo=repo, dry_run=dry_run, timeout=timeout, local=True)
+        _out.raw(Untagged.JSON, json.dumps(report.receipt(), sort_keys=True))
+        sys.exit(report.exit_code)
+    if dry_run or not yes:
+        plan = delete_session(name, repo=repo, dry_run=True, timeout=timeout)
+        _print_deletion(plan)
+        if dry_run or plan.refused:
+            sys.exit(plan.exit_code)
+        if not _out.confirm(Tag.DELETE, "delete", f"Delete {name} and every artifact above?"):
+            _out.emit(Tag.DELETE, "delete", "Aborted.", err=True)
+            sys.exit(1)
+    report = delete_session(name, repo=repo, dry_run=False, timeout=timeout)
+    _print_deletion(report)
+    sys.exit(report.exit_code)
+
+
 def _print_audit(report, ready, skipped, out=None) -> None:
     """Print the survey: collisions first, then every session, then the triage."""
     stream = out

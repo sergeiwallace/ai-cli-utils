@@ -30,6 +30,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai copier-update`](#ai-copier-update) | Propagate project-template changes to downstream projects |
 | [`ai cos`](#ai-cos) | Attach to, resume or launch this machine's chief-of-staff Claude Code session, here or with -R on a remote machine (`ai c --chief`). |
 | [`ai cx`](#ai-cx) | Launch a Codex session. |
+| [`ai delete-session`](#ai-delete-session) | Delete every artifact of a session and free its name: stop it, retire its worktree, delete its merged branches, archive then remove its transcript, and release its name. |
 | [`ai deploy`](#ai-deploy) | Alias for update (historical) |
 | [`ai doctor`](#ai-doctor) | Check the native binaries ai-cli-utils needs, installing what it can |
 | [`ai exit-session`](#ai-exit-session) | Persist a final exit and stop the exact recorded session processes. |
@@ -552,6 +553,29 @@ Arguments:
 | `-t` | `--probe` |  | Launch a throwaway probe or test session (PREFIX-probe[-NAME]-N): no first name, a worktree outside the repository that is not a canonical session worktree, no boot relaunch |
 | `-o` | `--once` |  | Run once without tmux auto-resume loop |
 | `-r` | `--resume` |  | Resume the existing session NAME names (its title, first name or index; running or stopped). Refuses, creating nothing, when no session holds NAME |
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai delete-session
+
+```text
+ai delete-session [OPTIONS] NAME
+```
+
+Delete every artifact of a session and free its name: stop it, retire its worktree, delete its merged branches, archive then remove its transcript, and release its name.
+
+Each step keeps its own refusal, and the first refusal stops the chain; a re-run continues from the first step not yet done. Run on another host, a recorded remote mirror routes it to the owning host.
+
+Arguments:
+
+- `NAME`
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-r` | `--repo` | `DIRECTORY` | Repo root that owns the session's worktree (default: the name row's repository, else the current one) |
+| `-n` | `--dry-run` |  | Print every artifact, the step that removes it and what is kept |
+| `-y` | `--yes` |  | Skip the confirmation prompt |
+| `-t` | `--timeout` | `FLOAT RANGE` | Seconds per teardown wait  [default: 5.0; x>=0] |
+|  | `--receipt` |  | Print the result as one JSON receipt, for a routed deletion |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai deploy

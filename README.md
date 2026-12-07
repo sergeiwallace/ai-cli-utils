@@ -254,6 +254,7 @@ after changing a command's help, never edit it by hand.
 | [`ai copier-update`](docs/reference/cli.md#ai-copier-update) | Propagate project-template changes to downstream projects |
 | [`ai cos`](docs/reference/cli.md#ai-cos) | Attach to, resume or launch this machine's chief-of-staff Claude Code session, here or with -R on a remote machine (`ai c --chief`). |
 | [`ai cx`](docs/reference/cli.md#ai-cx) | Launch a Codex session. |
+| [`ai delete-session`](docs/reference/cli.md#ai-delete-session) | Delete every artifact of a session and free its name: stop it, retire its worktree, delete its merged branches, archive then remove its transcript, and release its name. |
 | [`ai deploy`](docs/reference/cli.md#ai-deploy) | Alias for update (historical) |
 | [`ai doctor`](docs/reference/cli.md#ai-doctor) | Check the native binaries ai-cli-utils needs, installing what it can |
 | [`ai exit-session`](docs/reference/cli.md#ai-exit-session) | Persist a final exit and stop the exact recorded session processes. |
@@ -1134,6 +1135,23 @@ ai retire-session myrepo-3 -n   # what would be removed and preserved, nothing w
 ai retire-session myrepo-3      # prompts, then retires
 ```
 
+To remove everything a session left behind and free its name, run
+`ai delete-session NAME`. It runs the existing steps in order: stop the session
+(`exit-session`'s path, or, for a session the run-state registry does not record, a
+tmux session with exactly its name while this host holds its name row), retire its
+worktree (`retire-session`), delete each anchored branch whose tip is contained in its
+upstream or `origin/main` (any other is kept and named), copy the client transcript into
+`session-deletions/` in the state directory and read it back before removing it, then
+release the name. The first refusal stops the chain with that step's own message; a
+re-run continues from the first step not yet done. Run on another host, a recorded
+remote mirror routes it to the owning host; with no mirror it prints the command to run
+there.
+
+```bash
+ai delete-session myrepo-3 -n   # every artifact, the step that removes it, and what is kept
+ai delete-session myrepo-3      # prompts once, then deletes
+```
+
 #### Machine identity
 
 The host id is `AI_HOST`, then the `[machine] marker_file`, then the
@@ -1497,6 +1515,7 @@ ai audit-sessions                    # Find titled sessions that cannot resume
 ai audit-sessions -a/--adopt         # Adopt every safe session
 ai adopt-session <name>              # Adopt one session into this repository
 ai retire-session <name>             # Retire a dead session's worktree (home slot or probe)
+ai delete-session <name>             # Delete every artifact of a session and free its name
 ai migrate-transcript <destination>  # Move a transcript between project roots
 ```
 
