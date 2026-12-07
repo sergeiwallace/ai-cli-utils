@@ -446,6 +446,27 @@ def test_given_a_change_to_the_selection_plugin_under_the_shipped_config_when_pl
     assert [item["changed_path"] for item in data["global_impact"]] == ["pytest_terminal_group.py"]
 
 
+def test_given_a_change_to_the_shard_plugin_under_the_shipped_config_when_planned_then_its_own_tests_are_selected(
+    tmp_path: Path,
+):
+    repo = shipped_repo(tmp_path / "myproject")
+    commit(repo, {"pytest_ci_shard.py": "def pytest_collection_modifyitems(config, items):\n    items[:] = items\n"})
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    assert data["mode"] == "selected"
+    assert data["global_impact"] == []
+    chosen = selected(data)
+    assert set(chosen) == {
+        "tests/test_pytest_ci_shard.py",
+        "tests/test_pytest_terminal_group.py",
+        "tests/test_pytest_select_plan.py",
+    }
+    for reasons in chosen.values():
+        assert "bounded-trigger" in {reason["rule"] for reason in reasons}
+
+
 def test_given_a_change_to_the_memory_guard_under_the_shipped_config_when_planned_then_the_bounded_set_is_selected(
     tmp_path: Path,
 ):

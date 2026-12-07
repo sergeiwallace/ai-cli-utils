@@ -658,3 +658,57 @@ def test_given_junit_reports_when_durations_are_recorded_then_the_plan_weighs_ea
 
     assert code == 0, result.stderr
     assert data["shards"]["windows"]["count"] == 3
+
+
+def test_given_junit_reports_when_durations_are_recorded_then_the_per_test_table_holds_the_slow_tests_by_node_id(
+    repo: Path,
+):
+    per_test = 'test_durations = "config/test-seconds-windows.json"\nmin_test_seconds = 1.0\n'
+    config = CONFIG.replace("[shards.windows]\nfiles_per_shard = 2\nmax_shards = 3\n", WEIGHTED_WINDOWS + per_test)
+    commit(
+        repo,
+        {"config/test-selection.toml": config, "config/durations-windows.json": json.dumps({"tests/test_core.py": 1})},
+        "weigh the windows shards by test",
+    )
+    cases = [
+        ("tests.test_core", "test_slow[x]", 120.0),
+        ("tests.test_app.TestApp", "test_class", 10.0),
+        ("tests.test_core", "test_quick", 0.25),
+        ("tests.test_app", "test_quicker", 0.75),
+        ("", "tests.test_core", 0.0),
+    ]
+    body = "".join(f'<testcase classname="{c}" name="{n}" time="{s}"/>' for c, n, s in cases)
+    report = repo.parent / "junit.xml"
+    report.write_text(f'<testsuites><testsuite name="pytest">{body}</testsuite></testsuites>', encoding="utf-8")
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "record-durations", "-r", str(repo), "-o", "windows", "-x", str(report)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    table = json.loads((repo / "config" / "test-seconds-windows.json").read_text(encoding="utf-8"))
+    assert table == {
+        "default_seconds": 0.5,
+        "tests": {"tests/test_app.py::TestApp::test_class": 10.0, "tests/test_core.py::test_slow[x]": 120.0},
+    }
+    files = json.loads((repo / "config" / "durations-windows.json").read_text(encoding="utf-8"))
+    assert files == {"tests/test_app.py": 10.8, "tests/test_core.py": 120.2}
+
+
+@pytest.mark.parametrize("value", ["-1", '"one"'], ids=["negative", "not-a-number"])
+def test_given_a_broken_per_test_floor_when_planned_then_the_config_is_refused(repo: Path, value: str):
+    per_test = f'test_durations = "config/test-seconds-windows.json"\nmin_test_seconds = {value}\n'
+    config = CONFIG.replace("[shards.windows]\nfiles_per_shard = 2\nmax_shards = 3\n", WEIGHTED_WINDOWS + per_test)
+    commit(
+        repo,
+        {"config/test-selection.toml": config, "config/durations-windows.json": json.dumps({"tests/test_core.py": 1})},
+        "weigh the windows shards by test",
+    )
+
+    code, _, result = plan(repo)
+
+    assert code == 2
+    assert "min_test_seconds" in result.stderr

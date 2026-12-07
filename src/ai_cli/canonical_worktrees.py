@@ -97,7 +97,7 @@ def _load_registry(path: Path) -> dict:
         return {"version": REGISTRY_VERSION, "worktrees": []}
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         raise CanonicalWorktreeRegistryError(f"cannot read canonical worktree registry {path}: {exc}") from exc
     if (
         not isinstance(payload, dict)
@@ -107,6 +107,12 @@ def _load_registry(path: Path) -> dict:
     ):
         raise CanonicalWorktreeRegistryError(f"canonical worktree registry {path} has an invalid schema")
     return payload
+
+
+def registered_session_names() -> set[str]:
+    """Read canonical session names, including entries whose worktree is currently unavailable."""
+    payload = _load_registry(get_canonical_worktree_registry_path())
+    return {name for entry in payload["worktrees"] if isinstance(name := entry.get("session_name"), str) and name}
 
 
 def prune_missing_worktrees(payload: dict) -> int:

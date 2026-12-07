@@ -2005,6 +2005,55 @@ is, while each shard ends well clear of the 45-minute cap, which is the risk thi
 Twenty Windows shards can also queue behind the account's concurrent-job limit on a busy hour.
 The measured effect over the next 12 hours is recorded here once that window has run.
 
+##### Measured after the first retune, and a per-test weighting
+
+Shard times from every completed run created 2026-12-06 18:07Z to 2026-12-07 05:40Z:
+
+| Measure | macOS | Windows |
+|---|---|---|
+| Runs | 55 | 55 |
+| Longest green shard | 20.7 min | 26.6 min |
+| Green runs with a shard past half the timeout | 0 of 47 | 25 of 46 |
+| Runs cancelled at the timeout | not measured (2 runs cancelled) | 2 of 3 cancelled, both at 20 shards |
+
+macOS meets the half-timeout bound. Windows does not, and more shards did not help. In one
+20-shard run every shard's setup took under a minute, while the test step ranged from 7.8 to 25.4
+minutes. The slow shard's `--durations=15` output held six real-Dolt cases of 120 to 434 seconds
+each, from five files.
+
+The cause is the split, not the shard count. `pytest_ci_shard` placed each test by a CRC-32 of its
+node id, which balances test counts, not seconds. The duration tables were per file, so nothing
+weighed a single test. A few tests of several minutes each could hash into one shard, and adding
+shards could not split them. The JUnit reports of the full 20-shard Windows run on `main` at
+`d4b3a3e5` (run 47757928507) show it: the shards' summed test seconds ran from 785 to 2,308,
+about three to one, and the 2,308-second shard was the 21.1-minute one.
+
+The split now weighs measured per-test seconds. `config/test-durations-windows-tests.json` and
+`config/test-durations-macos-tests.json` hold `{"default_seconds": S, "tests": {node id:
+seconds}}`, and each workflow passes its table with `--ci-shard-durations`. The rule:
+
+1. A test the table does not name takes its hash shard, as before, and adds `default_seconds` to
+   that shard's load.
+2. The timed tests are placed longest first, each on the least-loaded shard, ties broken by node
+   id and then by the lower shard index (greedy longest-processing-time).
+
+The layout depends only on the set of collected node ids, so every shard job, and every xdist
+worker in it, computes the same layout without coordinating, whatever order pytest-randomly
+gives. Every selected test runs in exactly one shard. `select_tests.py record-durations` writes
+the per-test table beside the per-file one from the same JUnit reports: tests of at least
+`min_test_seconds` (1.0, in `[shards.<os>]`) by node id, and the mean of the rest as
+`default_seconds`. The per-file tables still size the shard count, so they are unchanged here.
+The first tables come from the green full runs at `d4b3a3e5`: Windows run 47757928507 (1,906
+tests of 1 s or more, 97% of its test seconds, default 0.095 s) and macOS run 47757928357 (1,789
+tests, 88%, default 0.136 s).
+
+Replayed over the same Windows run's reports, the weighted 20-shard layout gives every shard 1,385
+to 1,404 test seconds, against 785 to 2,308 by hash. On 12 shards it is 2,315 to 2,335 against
+1,780 to 2,809. On macOS's 4 shards it is 2,644 to 2,662 against 2,375 to 2,967. The replay uses
+the run the tables were recorded from, so it is the best case. Scaled from the 21.1-minute
+shard, the longest Windows shard should run about 13 minutes plus setup. The 12-hour measurement
+after this change lands is recorded here.
+
 ## Verification
 
 - The repository gate: `ruff check src/ tests/ scripts/`, `ruff format --check src/ tests/ scripts/`,
