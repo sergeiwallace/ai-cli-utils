@@ -203,6 +203,15 @@ tests = [
 ]
 reason = "the root conftest refuses a word-list download and answers the default common-word read with a fixed set; it changes no test body, and only a test that reads the common words or downloads the list sees it: the isolation tests and the naming tests that read the list"
 
+[[conftest_guards]]
+name = "background-name-reconcile-spawn"
+units = ["_suppress_background_name_reconcile"]
+tests = [
+    "tests/test_name_reconcile_triggers.py",
+    "tests/test_launch_install_freshness.py",
+]
+reason = "the root conftest replaces the background name reconcile's process start with a no-op, so a launch a test drives never starts a real reconcile; it changes no test body that does not launch, and the trigger tests put the real start back and drive it from a launch and a dry run (D-17)"
+
 [[import_names]]
 package = "pyyaml"
 modules = ["yaml"]
