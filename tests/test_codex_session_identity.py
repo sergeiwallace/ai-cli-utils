@@ -257,6 +257,7 @@ def test_given_agent_started_twice_by_the_session_script_when_running_then_each_
         f"""
 tmux_session=cx-{CANONICAL}
 agent_attempted=false
+_ai_probe=false
 agent_direnv_initialized=true
 _child_int_exit_file={tmp_path}/no-int
 _child_int_escape_file={tmp_path}/no-escape
