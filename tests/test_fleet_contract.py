@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import socket
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ import ai_cli.config as config
 import ai_cli.session_naming as session_naming
 import ai_cli.session_registry as session_registry
 import ai_cli.telemetry as telemetry
+from ai_cli.main import cli
 
 ENV_REPO = "myenv"
 
@@ -123,6 +125,44 @@ class TestUnidentifiedMachine:
 
 
 class TestFormerIdFold:
+    @pytest.mark.parametrize("identity", ["short", "old-box", "standalone-box"])
+    def test_given_a_recorded_identity_when_launching_then_the_effective_machine_is_reported(
+        self, home, monkeypatch, capsys, identity
+    ):
+        path = _write_config(home, f'host_id = "{identity}"\n')
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write('\n[remote]\nhost = "host-a.example.com"\ntransport = "ssh"\n')
+        _write_artifact(home, ["new-box"], {"old-box": "new-box"})
+        path.with_name(session_naming.ALIAS_FILENAME).write_text('[aliases]\nold-box = "short"\n', encoding="utf-8")
+        monkeypatch.setattr(sys, "argv", ["ai", "c", "7", "--project-prefix", "test", "-R", "-D", "--dry-run"])
+
+        with pytest.raises(SystemExit) as exc:
+            cli()
+
+        assert exc.value.code == 0
+        expected = identity if identity == "standalone-box" else "new-box"
+        err = capsys.readouterr().err
+        assert f"launcher on {expected};" in err
+        assert f'host_id = "{identity}"' in path.read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("publish_registry", [True, False])
+    def test_given_a_session_alias_in_the_environment_when_launching_then_config_records_the_machine_name(
+        self, home, monkeypatch, capsys, publish_registry
+    ):
+        path = _write_config(home, '\n[remote]\nhost = "host-a.example.com"\ntransport = "ssh"\n')
+        path.with_name(session_naming.ALIAS_FILENAME).write_text('[aliases]\nnew-box = "short"\n', encoding="utf-8")
+        if publish_registry:
+            _write_artifact(home, ["new-box"], {})
+        monkeypatch.setenv("AI_HOST", "short")
+        monkeypatch.setattr(sys, "argv", ["ai", "c", "7", "--project-prefix", "test", "-R", "-D", "--dry-run"])
+
+        with pytest.raises(SystemExit) as exc:
+            cli()
+
+        assert exc.value.code == 0
+        assert "launcher on new-box;" in capsys.readouterr().err
+        assert config.tomllib.loads(path.read_text(encoding="utf-8"))["machine"]["host_id"] == "new-box"
+
     def test_given_a_recorded_former_id_when_detecting_then_the_current_name_answers_with_a_warning(self, home, capsys):
         _write_config(home, 'host_id = "old-box"\n')
         artifact = _write_artifact(home, ["new-box"], {"old-box": "new-box"})
@@ -216,17 +256,74 @@ class TestFormerIdFold:
         assert config.detect_machine_profile()["host_id"] == "old-box"
         assert capsys.readouterr().err == ""
 
-    def test_given_a_recorded_id_the_registry_does_not_name_when_detecting_then_it_is_reported_as_stale(
+    def test_given_a_recorded_id_the_registry_does_not_name_when_detecting_then_it_is_kept_with_one_diagnostic(
         self, home, capsys
     ):
         _write_config(home, 'host_id = "stray-box"\n')
-        _write_artifact(home, ["new-box"], {})
+        artifact = _write_artifact(home, ["new-box"], {})
 
         assert config.detect_machine_profile()["host_id"] == "stray-box"
+        assert config.detect_machine_profile()["host_id"] == "stray-box"
+        err = capsys.readouterr().err
+        assert err.count("'stray-box'") == 1
+        assert "does not name" in err
+        assert str(artifact) in err
+        assert str(_config_file(home)) in err
+
+    def test_given_a_recorded_id_the_registry_does_not_name_when_config_loads_then_readers_keep_it(self, home):
+        _write_config(home, 'host_id = "stray-box"\n')
+        _write_artifact(home, ["new-box"], {})
+
+        assert config.load_config()["machine"]["host_id"] == "stray-box"
+        assert config.load_config(read_only=True)["machine"]["host_id"] == "stray-box"
+
+    def test_given_ai_host_the_registry_does_not_name_when_detecting_then_it_is_unknown_with_one_diagnostic(
+        self, home, monkeypatch, capsys
+    ):
+        artifact = _write_artifact(home, ["new-box"], {"old-box": "new-box"})
+        monkeypatch.setenv("AI_HOST", "stray-box")
+
+        assert config.detect_machine_profile()["host_id"] == config.UNKNOWN_HOST_ID
+        assert config.detect_machine_profile()["host_id"] == config.UNKNOWN_HOST_ID
+        err = capsys.readouterr().err
+        assert err.count("'stray-box'") == 1
+        assert "AI_HOST" in err
+        assert str(artifact) in err
+        assert "add the machine to the fleet registry or fix AI_HOST" in err
+
+    def test_given_a_marker_the_registry_does_not_name_when_detecting_then_it_is_unknown_naming_the_marker(
+        self, home, capsys
+    ):
+        marker = home / "machine"
+        marker.write_text("stray-box\n", encoding="utf-8")
+        _write_config(home, f"marker_file = {json.dumps(str(marker))}\n")
+        _write_fallback(home, ["new-box"], {})
+
+        assert config.detect_machine_profile()["host_id"] == config.UNKNOWN_HOST_ID
         err = capsys.readouterr().err
         assert "'stray-box'" in err
-        assert "does not name" in err
-        assert str(_config_file(home)) in err
+        assert str(marker) in err
+
+    def test_given_ai_host_the_registry_does_not_name_when_config_loads_then_no_host_id_is_persisted(
+        self, home, monkeypatch, capsys
+    ):
+        _write_artifact(home, ["new-box"], {})
+        monkeypatch.setenv("AI_HOST", "stray-box")
+
+        cfg = config.load_config()
+
+        assert cfg["machine"].get("host_id") in (None, config.UNKNOWN_HOST_ID)
+        recorded = config.tomllib.loads(_config_file(home).read_text(encoding="utf-8"))["machine"]
+        assert "host_id" not in recorded
+        err = capsys.readouterr().err
+        assert err.count("'stray-box'") == 1
+        assert "AI_HOST is unset" not in err
+
+    def test_given_no_registry_when_ai_host_is_any_name_then_it_stands_silently(self, home, monkeypatch, capsys):
+        monkeypatch.setenv("AI_HOST", "stray-box")
+
+        assert config.detect_machine_profile()["host_id"] == "stray-box"
+        assert capsys.readouterr().err == ""
 
     def test_given_a_recorded_current_name_when_detecting_then_nothing_is_reported(self, home, capsys):
         _write_config(home, 'host_id = "new-box"\n')

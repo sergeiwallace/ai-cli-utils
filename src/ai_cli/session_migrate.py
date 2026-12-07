@@ -2815,7 +2815,7 @@ def _apply_iterm2(old: str, new: str, old_wt: Path, new_wt: Path) -> None:
                 record["relaunch_argv"] = _rename_relaunch_argv(argv, new, renames)
             if record.get("cwd") == str(old_wt):
                 record["cwd"] = str(new_wt)
-            # A record renamed before AI-CLI-uzur still carries the old recipe; --finish repairs it.
+            # A record renamed before boot recipes were renamed too still carries the old recipe; --finish repairs it.
             _rename_boot_recipe(record.get("boot_recipe"), renames, old_wt, new_wt)
             changed = True
         return changed

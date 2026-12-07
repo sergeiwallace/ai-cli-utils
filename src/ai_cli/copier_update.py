@@ -2,7 +2,7 @@
 
 Two modes:
 
-* **isolated** (default, AI-CLI-91) — for each target repo, create a temporary git
+* **isolated** (default) — for each target repo, create a temporary git
   worktree off fresh ``origin/main``, run ``copier update`` there, and commit.
   After a successful push to ``main``, sync the main tree and remove the worktree. All churn is isolated
   from the repo's main working tree, so this is safe to run while other CC sessions
@@ -1093,7 +1093,7 @@ def _run_copier_update(
 
 
 # ---------------------------------------------------------------------------
-# Isolated worktree flow (AI-CLI-91)
+# Isolated worktree flow
 # ---------------------------------------------------------------------------
 
 # Temp worktree lives under the repo's own (globally-gitignored) .worktrees/ dir so
@@ -1125,7 +1125,7 @@ def _cleanup_worktree(root: Path, wt_dir: Path, branch: str) -> None:
     Targets only this worktree: a repo-wide ``git worktree prune`` here would drop
     every other registration whose directory is missing, with its index and HEAD.
     """
-    # Repair backstop (AI-CLI-99) before AND after the worktree teardown — root
+    # Repair backstop before AND after the worktree teardown — root
     # is the repo's normal main working tree and must never end up bare / with
     # a stale core.worktree, regardless of what a leaked GIT_* env would do.
     repair_bare_worktree_config(root)
@@ -1957,7 +1957,7 @@ def _run_isolated(
     *,
     mirror_excludes: dict[str, tuple[str, ...]] | None = None,
 ) -> int | CopierUpdateInspection:
-    """Isolated-worktree flow (AI-CLI-91). Returns exit code."""
+    """Isolated-worktree flow. Returns exit code."""
     gated_projects = set()
     if push:
         try:

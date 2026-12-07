@@ -10,11 +10,10 @@ whatever the outcome, and its exit status is the test's result. On Windows the b
 from __future__ import annotations
 
 import fnmatch
-import shutil
 import subprocess
-import sys
 from pathlib import Path, PurePosixPath
 
+import posix_shell
 import pytest
 from process_ownership import reap, spawn_owned
 from process_wait import scaled
@@ -34,11 +33,9 @@ def tracked_suites() -> list[str]:
 
 
 def bash() -> str:
-    found = shutil.which("bash")
+    found = posix_shell.bash()
     if found is None:
-        pytest.fail("no bash on PATH; the shell suites need one (MSYS2's on Windows)")
-    if sys.platform == "win32" and "system32" in (part.lower() for part in Path(found).parts):
-        pytest.fail(f"bash resolves to {found}, the WSL launcher; put MSYS2's bash first on PATH")
+        pytest.fail("no usable bash on PATH (the WSL launcher does not count); put MSYS2's bash first on PATH")
     return found
 
 

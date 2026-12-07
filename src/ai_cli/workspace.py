@@ -84,7 +84,7 @@ def _recover_failed_rebase(path: Path, original_branch: str, original_commit: st
 
 def _upstream_drift(wt: Path) -> str | None:
     """Return a warning string if a canonical worktree branch isn't tracking its
-    repository's integration branch, else None (AI-CLI-128).
+    repository's integration branch, else None.
 
     A worktree branch left without upstream — or tracking a branch the repository
     does not integrate through — is the precursor state that let one session sit
@@ -93,7 +93,7 @@ def _upstream_drift(wt: Path) -> str | None:
     silently; it does not fail the pull.
 
     The expected upstream is resolved per repository rather than fixed at
-    ``origin/main`` (AI-CLI-193): in a repository whose work integrates through a
+    ``origin/main``: in a repository whose work integrates through a
     workspace branch, ``origin/main`` is itself the drifted state, so hardcoding it
     here would report every correctly-tracking worktree as drifted and stay silent
     about the one case that matters.
@@ -253,7 +253,7 @@ def ws_pull(
             _out.emit(Tag.WORKSPACE, "pull", f"  ✗  {name}/{msg}")
 
         for msg in drifted:
-            _out.emit(Tag.WORKSPACE, "pull", f"  ✗  {msg}  (not tracking origin/main — AI-CLI-128)")
+            _out.emit(Tag.WORKSPACE, "pull", f"  ✗  {msg}  (not tracking origin/main)")
             total_drifted += 1
 
     _out.emit(

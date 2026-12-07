@@ -64,10 +64,10 @@ jobs:
           path: select-plan.json
           if-no-files-found: ignore
 
-  # The Windows suite runs as twelve shards in parallel (two until 2026-11-15, when the
+  # The Windows suite runs as up to twenty shards in parallel (two until 2026-11-15, when the
   # session-name registry's real-Dolt cases pushed both halves past the cap at 46-62%;
   # then four, which still reached the cap at 84%; then eight, one of which still ran
-  # past the cap on a slow runner), and `test-windows` below is the
+  # past the cap on a slow runner; then twelve), and `test-windows` below is the
   # one check that reports for every shard, so the required-check name did not change.
   #
   # Why shards: on 2 xdist workers the suite took 34-39 minutes on most runners
@@ -174,8 +174,8 @@ jobs:
           & $bin.FullName version
       - shell: msys2 {0}
         run: uv sync --locked --dev --python 3.14
-      # `pytest_ci_shard` picks this shard's tests by a hash of each node id, so the two
-      # jobs run disjoint halves that together cover the suite. No `-q`, so the log keeps
+      # `pytest_ci_shard` splits the tests into disjoint shards of about equal measured
+      # seconds that together cover the suite. No `-q`, so the log keeps
       # xdist's "created: N/N workers" line, and `--durations` names the slowest tests
       # the next time this job nears its cap.
       - if: needs.plan.outputs.mode == 'selected'
@@ -183,7 +183,7 @@ jobs:
         with:
           name: select-plan
       - shell: msys2 {0}
-        run: uv run --python 3.14 pytest --tb=short ${SELECT_PLAN_ARGS:-} -p pytest_ci_shard --ci-shard=${{ matrix.shard }} --durations=15 --junitxml=junit.xml
+        run: uv run --python 3.14 pytest --tb=short ${SELECT_PLAN_ARGS:-} -p pytest_ci_shard --ci-shard=${{ matrix.shard }} --ci-shard-durations=config/test-durations-windows-tests.json --durations=15 --junitxml=junit.xml
         env:
           SELECT_PLAN_ARGS: ${{ needs.plan.outputs.mode == 'selected' && '-p pytest_select_plan --select-plan=select-plan.json' || '' }}
           AI_CLI_ALLOW_ELEVATED: "1"

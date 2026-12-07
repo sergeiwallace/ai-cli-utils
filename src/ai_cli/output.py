@@ -10,7 +10,7 @@ Every line this package prints goes through :func:`emit` (or its ``warning`` /
 ``tag`` must be a :class:`Tag` member: a plain string is refused with
 ``TypeError``, so an untagged line cannot be produced by passing the wrong
 thing. ``op`` is the second positional argument of every producer and must be
-in the operation vocabulary (AI-CLI-rbuf), which lives in the ``[output]``
+in the operation vocabulary, which lives in the ``[output]``
 config, not in code: an unknown one is refused with ``ValueError``. Output that
 a program parses (JSON, ``ai internal`` replies, the statusline segment,
 ``--version``) or that is not a line at all (terminal
@@ -19,7 +19,7 @@ must be an :class:`Untagged` member -- the closed, named allowlist of untagged
 output. ``tests/test_output_enforcement.py`` fails the build on any terminal
 write anywhere else.
 
-One renderer (AI-CLI-yxt0): structlog builds one :class:`Record` per line and
+One renderer: structlog builds one :class:`Record` per line and
 :func:`render_record` turns it into the line, styling each element with Rich.
 Rich renders and this module writes, so Rich never owns the stream, the cursor
 or any terminal state, and a launcher can exec into another program right after
@@ -29,17 +29,17 @@ paths (``--version``, the statusline, ``ai internal`` replies) never pay for
 them.
 
 Which elements a line has, their order, delimiters and styles come from the
-``[output]`` table of ``config.toml`` (AI-CLI-mu4d, :mod:`ai_cli.output_settings`),
+``[output]`` table of ``config.toml`` (:mod:`ai_cli.output_settings`),
 checked before every record, so an edit applies to the next line.
 
-Three sinks (AI-CLI-2gq3) take every record: the terminal gets the styled line,
+Three sinks take every record: the terminal gets the styled line,
 the per-launch log file attached with :func:`attach_file_sink` gets the same
 elements in plain text, always led by the datetime, and telemetry stores each
 record at or above ``[output.sinks.telemetry] min_level``. Telemetry is buffered
 in memory and stored in one batch by :func:`flush_sinks`, before an exec or a
 handoff and at exit, so no record pays for a database write.
 
-Line discipline (AI-CLI-8h3u): every record is one locked write whose text is
+Line discipline: every record is one locked write whose text is
 made inert (no control bytes), ending in CR LF on a POSIX terminal so it lands
 at column 0 even while a foreign program has output post-processing off. While
 :func:`foreign_terminal` is active a record also starts by clearing its row,
@@ -99,6 +99,7 @@ class Tag(StrEnum):
     COPIER = "copier"
     COS = "cos"
     DAEMON = "daemon"
+    DELETE = "delete"
     DOCTOR = "doctor"
     DOLT_SERVER = "dolt_server"
     GIT = "git"

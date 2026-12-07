@@ -1018,6 +1018,11 @@ is the recovery path: `git worktree add .worktrees/NAME wt-NAME`), and the Claud
 Code project directory with its transcripts and memory, whose path the command
 prints.
 
+A retirement that writes ends with this host's name reconcile for NAME's title
+(`ai reconcile-names -t NAME`), printing `name released: ...` or `name held: ...` with
+the reason; the name stays held while the transcript does. `ai delete-session NAME`
+runs this retirement as one step of removing everything, the transcript included.
+
 ## Idempotence
 
 Re-running an adoption adopts nothing. The second run finds no transcript left in

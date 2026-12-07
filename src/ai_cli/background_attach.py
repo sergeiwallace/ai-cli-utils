@@ -213,7 +213,7 @@ def _is_stale_daemon_record(row: dict, config_dir: Path, hosted: frozenset[str] 
 def list_live_background_sessions() -> list[dict] | None:
     """Live background rows from ``claude agents --json``, or None when the list is unreadable.
 
-    A daemon job record that no live daemon worker hosts is dropped (AI-CLI-h330).
+    A daemon job record that no live daemon worker hosts is dropped.
     """
     try:
         completed = subprocess.run(
@@ -561,7 +561,7 @@ def foreign_owner(background_id: str, ai_name: str, cwd: Path) -> str | None:
 
     A Claude Code daemon pre-forks spare hosts from the environment of the session that
     started it, and a later session moved to the background can be hosted by one of them.
-    That copy then runs with the other session's task list (AI-CLI-qe0c). The host's
+    That copy then runs with the other session's task list. The host's
     ``CLAUDE_CODE_TASK_LIST_ID`` names whose environment it is; a host without one is
     judged by the directory it was started from. An unreadable host is not judged foreign.
     """

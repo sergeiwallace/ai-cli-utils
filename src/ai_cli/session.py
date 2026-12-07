@@ -429,7 +429,7 @@ def resolve_session(prefix: str, name: str) -> str:
         # "<that>-*", is how `c-r-myproject-box-c-r-myproject-box-chief-1` was ever looked up.
         return name if name in _tmux_session_names() else ""
     # Exact `=NAME`: a bare name is a unique-PREFIX match in tmux, so slot 1 would
-    # answer for a live slot 10 and -r would attach there (AI-CLI-gqb3).
+    # answer for a live slot 10 and -r would attach there.
     res = subprocess.run(tmux_binary.argv("has-session", "-t", f"={target}"), capture_output=True, check=False)
     if res.returncode == 0:
         return target
@@ -670,8 +670,8 @@ def _resolve_worktree_target(repo_root: Path) -> tuple[str, str | None]:
     The integration branch — the branch this repository's work actually lands on —
     resolves in this order, first match wins:
 
-    1. The ``[worktree_upstream]`` config table, keyed by repository directory name
-       (AI-CLI-193 AC-5). A repository declares its own integration branch; no
+    1. The ``[worktree_upstream]`` config table, keyed by repository directory name.
+       A repository declares its own integration branch; no
        repository name is ever special-cased in this package's source.
     2. The branch the main working tree currently has checked out. A session should
        work on what the repository itself is working on. For a repository parked on
@@ -740,7 +740,7 @@ def _resolve_worktree_base(repo_root: Path) -> str:
 def _set_upstream_or_raise(repo_root: Path, branch: str, upstream_branch: str) -> None:
     """Point ``branch`` at ``origin/<upstream_branch>``, retrying once, then raising.
 
-    Must not fail silently (AI-CLI-128): a worktree branch left without an upstream
+    Must not fail silently: a worktree branch left without an upstream
     is one ``git push`` away from git suggesting ``--set-upstream origin wt-X``,
     which publishes a same-named remote branch instead of shipping to the
     integration branch — the drift that stranded one session 46 commits behind for
@@ -760,7 +760,7 @@ def _set_upstream_or_raise(repo_root: Path, branch: str, upstream_branch: str) -
     stderr = res.stderr.decode(errors="replace").strip()
     raise RuntimeError(
         f"create_worktree: failed to set upstream=origin/{upstream_branch} on branch "
-        f"{branch!r} after retry (AI-CLI-128 — a worktree branch with no upstream is "
+        f"{branch!r} after retry (a worktree branch with no upstream is "
         f"one `git push` away from publishing a same-named remote branch). "
         f"git stderr: {stderr}"
     )
@@ -780,7 +780,7 @@ def _branch_upstream(worktree_path: Path, branch: str) -> str | None:
 
 
 def _unset_upstream(repo_root: Path, branch: str) -> None:
-    """Ensure ``branch`` tracks nothing (AI-CLI-193 AC-3).
+    """Ensure ``branch`` tracks nothing.
 
     ``git worktree add -b <branch> <start-point>`` sets an upstream *by itself* when
     the start-point is a remote-tracking ref, via git's default
@@ -1440,7 +1440,7 @@ def create_worktree(
         ai_name, repo_root, allow_legacy=not probe and (repo_root / WORKTREE_DIR / ai_name).is_dir(), probe=probe
     )
 
-    # Deterministic repair backstop (AI-CLI-99): repo_root is a normal working
+    # Deterministic repair backstop: repo_root is a normal working
     # tree and must never be core.bare=true / carry a stale core.worktree.
     # Check + repair BEFORE any worktree op, regardless of what corrupted it.
     repair_bare_worktree_config(repo_root)

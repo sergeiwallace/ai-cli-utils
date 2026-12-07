@@ -84,10 +84,10 @@ def test_inner_2_given_a_diagnostic_address_when_a_bare_launch_hands_off_then_it
 
 @_inner_only
 @pytest.mark.skipif(sys.platform == "win32", reason="Antigravity's interactive launch is confined, Linux and macOS")
-def test_inner_3_given_an_antigravity_slot_when_it_launches_then_it_exports_the_slot_for_the_runner(
+def test_inner_3_given_a_confined_antigravity_slot_when_it_launches_then_it_exports_the_slot_for_the_runner(
     tmp_path, monkeypatch
 ):
-    _launch_fresh_interactive(tmp_path, monkeypatch, {})
+    _launch_fresh_interactive(tmp_path, monkeypatch, {}, confined=True)
     assert all(name in os.environ for name in (agy_session.LAUNCH_TOKEN_ENV, "AGY_RUN_AGY_BIN"))
 
 
@@ -107,7 +107,7 @@ _READER = "test_inner_4_given_earlier_launch_tests_when_the_next_test_starts_the
         "test_inner_1_given_an_agent_parent_when_a_session_command_dispatches_then_it_drops_that_identity",
         "test_inner_2_given_a_diagnostic_address_when_a_bare_launch_hands_off_then_it_consumes_it_and_pins_the_name",
         pytest.param(
-            "test_inner_3_given_an_antigravity_slot_when_it_launches_then_it_exports_the_slot_for_the_runner",
+            "test_inner_3_given_a_confined_antigravity_slot_when_it_launches_then_it_exports_the_slot_for_the_runner",
             marks=pytest.mark.skipif(sys.platform == "win32", reason="the writer runs on Linux and macOS only"),
         ),
     ],
