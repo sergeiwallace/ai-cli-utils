@@ -456,10 +456,10 @@ def test_given_a_canonical_session_with_the_probe_title_when_a_probe_launches_th
 
 def test_given_a_probe_row_when_an_ordinary_launch_takes_its_title_then_the_row_is_canonical_again(env):
     # Seed a diagnostic row with a title the ordinary launcher can still use.
-    name = f"c-{STEM}-1"
+    name = f"c-{STEM}-cleo"
     run_state.register(name, recipe={"argv": ["ai", "c", name], "cwd": str(env.repo)}, host="test-host", probe=True)
 
-    code, _out, err = run_cli([*LAUNCH, "1", "-I"], config={"machine": {"host_id": "test-host"}})
+    code, _out, err = run_cli([*LAUNCH, "-N", "cleo"], config={"machine": {"host_id": "test-host"}})
 
     assert code == 0, err
     [row] = env.session_rows()
@@ -483,15 +483,15 @@ def test_given_a_state_directory_inside_the_repository_when_a_probe_launches_the
 
 @pytest.mark.parametrize("extra", [[], ["-o"]], ids=["supervised", "once"])
 def test_given_a_tmux_launch_when_it_starts_then_only_an_ordinary_session_is_tracked_for_iterm2(env, extra):
-    code, _out, err = run_cli([*TMUX_LAUNCH, *extra, "-I"])
+    code, _out, err = run_cli([*TMUX_LAUNCH, *extra, "-N", "cleo"])
     assert code == 0, err
-    assert env.tracked == [f"c-{STEM}-1"]
+    assert env.tracked == [f"c-{STEM}-cleo"]
 
     code, _out, err = run_cli([*TMUX_LAUNCH, *extra, "-t"])
 
     assert code == 0, err
     assert f"c-{STEM}-probe-1" in env.live
-    assert env.tracked == [f"c-{STEM}-1"]
+    assert env.tracked == [f"c-{STEM}-cleo"]
     assert env.canonical_paths() and all("probe" not in path for path in env.canonical_paths())
 
 
@@ -530,11 +530,11 @@ def test_given_a_probe_worktree_when_an_ordinary_launch_takes_its_title_then_nei
     Windows refused it with "Permission denied", failing the launch.
     """
     # Seed a scratch checkout with a title the ordinary launcher can still use.
-    title = f"{STEM}-1"
+    title = f"{STEM}-cleo"
     probe = session.probe_worktree_base(env.repo) / title
     git(env.repo, "worktree", "add", "-q", "-b", f"probe-{title}", str(probe), "origin/main")
 
-    code, _out, err = run_cli([*LAUNCH, "1", "-I"])
+    code, _out, err = run_cli([*LAUNCH, "-N", "cleo"])
 
     assert code == 0, err
     canonical = env.started[0][0]

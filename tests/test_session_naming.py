@@ -1,4 +1,4 @@
-"""Session names are ``{repo-alias}-{host-alias}-{optional-slug}-{N}``.
+"""New session names are ``{repo-alias}-{host-alias}-{optional-slug}-{first name}``.
 
 Driven through ``ai c --dry-run``, the entry point that resolves a name and prints
 it without creating anything, so each test reads the name a real launch would use.
@@ -15,6 +15,7 @@ from unittest.mock import patch
 import pytest
 from conftest import TEST_HOST_ALIAS, run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
+from launch_naming import FIRST_NAME, NAME_ARGS
 
 import ai_cli.session_naming as session_naming
 from ai_cli.host_env import refresh_host_env as _REAL_REFRESH_HOST_ENV
@@ -52,22 +53,23 @@ def _planned_session(out: str) -> str:
 
 
 def test_given_no_slug_when_launching_then_the_name_is_repo_host_index_without_a_double_hyphen():
-    code, out, err = _dry_run()
+    code, out, err = _dry_run(*NAME_ARGS)
     assert code == 0, err
-    assert _planned_session(out) == f"myrepo-{TEST_HOST_ALIAS}-1"
+    assert _planned_session(out) == f"myrepo-{TEST_HOST_ALIAS}-ada"
     assert "--" not in _planned_session(out)
 
 
 def test_given_a_slug_when_launching_then_it_sits_between_the_host_alias_and_the_index():
-    code, out, err = _dry_run("review")
+    code, out, err = _dry_run(*NAME_ARGS, "review")
     assert code == 0, err
-    assert _planned_session(out) == f"myrepo-{TEST_HOST_ALIAS}-review-1"
+    assert _planned_session(out) == f"myrepo-{TEST_HOST_ALIAS}-review-ada"
 
 
-def test_given_slot_one_taken_when_launching_then_the_index_auto_increments():
+def test_given_slot_one_taken_when_an_unnamed_session_launches_then_it_is_refused_rather_than_given_index_two():
     code, out, err = _dry_run(tmux_sessions=[f"c-myrepo-{TEST_HOST_ALIAS}-1"])
-    assert code == 0, err
-    assert _planned_session(out) == f"myrepo-{TEST_HOST_ALIAS}-2"
+    assert code == 2, out + err
+    assert "never an index" in err
+    assert f"myrepo-{TEST_HOST_ALIAS}-2" not in out + err
 
 
 def test_given_a_new_form_name_when_launching_then_it_maps_back_to_its_own_slot():
@@ -91,10 +93,12 @@ def test_given_a_legacy_name_with_a_slug_when_named_in_full_then_the_old_form_st
     assert _planned_session(out) == "myrepo-review-2"
 
 
-def test_given_no_legacy_session_when_a_slot_is_named_then_it_is_created_in_the_new_form():
+def test_given_no_legacy_session_when_an_unheld_slot_is_named_then_it_is_refused_in_either_form():
     code, out, err = _dry_run("4", tmux_sessions=["c-myrepo-3"])
-    assert code == 0, err
-    assert _planned_session(out) == f"myrepo-{TEST_HOST_ALIAS}-4"
+    assert code == 2, out + err
+    assert "never an index" in err
+    assert "myrepo-4" not in out
+    assert f"myrepo-{TEST_HOST_ALIAS}-4" not in out
 
 
 # --- host alias resolution --------------------------------------------------
@@ -141,24 +145,24 @@ def _write_aliases(path, body: str) -> None:
 def test_given_both_sources_name_the_host_when_launching_then_the_environment_repo_registry_wins(real_alias_lookup):
     _write_aliases(real_alias_lookup["environment"], 'max_length = 5\n[aliases]\ntest-box = "abc"\n')
     _write_aliases(real_alias_lookup["local"], '[aliases]\ntest-box = "xyz"\n')
-    code, out, err = _dry_run()
+    code, out, err = _dry_run(*NAME_ARGS)
     assert code == 0, err
-    assert _planned_session(out) == "myrepo-abc-1"
+    assert _planned_session(out) == "myrepo-abc-ada"
 
 
 def test_given_the_registry_lacks_the_host_when_launching_then_the_local_file_answers(real_alias_lookup):
     _write_aliases(real_alias_lookup["environment"], '[aliases]\nother-box = "oth"\n')
     _write_aliases(real_alias_lookup["local"], '[aliases]\ntest-box = "xyz"\n')
-    code, out, err = _dry_run()
+    code, out, err = _dry_run(*NAME_ARGS)
     assert code == 0, err
-    assert _planned_session(out) == "myrepo-xyz-1"
+    assert _planned_session(out) == "myrepo-xyz-ada"
 
 
 def test_given_no_environment_repo_checkout_when_launching_then_the_local_file_answers(real_alias_lookup, tmp_path):
     _write_aliases(real_alias_lookup["local"], '[aliases]\ntest-box = "xyz"\n')
-    code, out, err = _dry_run(env={"PROJECTS_DIR": str(tmp_path / "elsewhere")})
+    code, out, err = _dry_run(*NAME_ARGS, env={"PROJECTS_DIR": str(tmp_path / "elsewhere")})
     assert code == 0, err
-    assert _planned_session(out) == "myrepo-xyz-1"
+    assert _planned_session(out) == "myrepo-xyz-ada"
 
 
 def test_given_an_unconfigured_host_when_launching_then_it_refuses_naming_the_config_file(real_alias_lookup):
@@ -205,9 +209,9 @@ def test_given_former_host_ids_in_two_files_when_identity_is_read_then_every_joi
 def test_given_an_alias_with_a_digit_after_a_letter_when_launching_then_it_names_the_session(real_alias_lookup):
     # A letters-only rule refused a real alias like `ec2`, and every `ai c` on that host exited.
     _write_aliases(real_alias_lookup["environment"], 'max_length = 5\n[aliases]\ntest-box = "ec2"\n')
-    code, out, err = _dry_run()
+    code, out, err = _dry_run(*NAME_ARGS)
     assert code == 0, err
-    assert _planned_session(out) == "myrepo-ec2-1"
+    assert _planned_session(out) == "myrepo-ec2-ada"
 
 
 def test_given_an_alias_starting_with_a_digit_when_launching_then_it_refuses(real_alias_lookup):
@@ -224,9 +228,9 @@ def test_given_the_environment_registry_names_the_host_when_launching_then_no_si
     _write_aliases(real_alias_lookup["environment"], '[aliases]\ntest-box = "abc"\n')
     # Unparseable, so reading it at all would turn the launch into a refusal.
     _write_aliases(_sibling(real_alias_lookup["projects"], "config-repo"), "not toml {{{\n")
-    code, out, err = _dry_run()
+    code, out, err = _dry_run(*NAME_ARGS)
     assert code == 0, err
-    assert _planned_session(out) == "myrepo-abc-1"
+    assert _planned_session(out) == "myrepo-abc-ada"
 
 
 def test_given_no_environment_repo_configured_when_its_registry_disagrees_then_it_is_only_a_sibling(
@@ -245,9 +249,9 @@ def test_given_only_a_sibling_registry_names_the_host_when_launching_then_its_al
     _write_aliases(real_alias_lookup["environment"], '[aliases]\nother-box = "oth"\n')
     _write_aliases(_sibling(real_alias_lookup["projects"], "config-repo"), '[aliases]\ntest-box = "sib"\n')
     _write_aliases(real_alias_lookup["local"], '[aliases]\ntest-box = "xyz"\n')
-    code, out, err = _dry_run()
+    code, out, err = _dry_run(*NAME_ARGS)
     assert code == 0, err
-    assert _planned_session(out) == "myrepo-sib-1"
+    assert _planned_session(out) == "myrepo-sib-ada"
 
 
 def test_given_two_siblings_disagree_about_the_host_when_launching_then_it_refuses_naming_both(real_alias_lookup):
@@ -266,9 +270,9 @@ def test_given_two_siblings_disagree_about_the_host_when_launching_then_it_refus
 def test_given_two_siblings_agree_about_the_host_when_launching_then_the_alias_is_used(real_alias_lookup):
     _write_aliases(_sibling(real_alias_lookup["projects"], "alpha"), '[aliases]\ntest-box = "one"\n')
     _write_aliases(_sibling(real_alias_lookup["projects"], "beta"), '[aliases]\ntest-box = "one"\n')
-    code, out, err = _dry_run()
+    code, out, err = _dry_run(*NAME_ARGS)
     assert code == 0, err
-    assert _planned_session(out) == "myrepo-one-1"
+    assert _planned_session(out) == "myrepo-one-ada"
 
 
 def test_given_no_registry_names_the_host_when_launching_then_every_path_is_listed_in_checked_order(
@@ -326,7 +330,8 @@ def _allocate(stdin: io.StringIO, config=None):
         patch("ai_cli.tmux_setup.tmux_present", return_value=True),
     ):
         return run_cli(
-            ["ai", "internal", "allocate-session-name", "c", "myrepo", "", "--project", "myrepo"], config=config
+            ["ai", "internal", "allocate-session-name", "c", "myrepo", "", "--project", "myrepo", "--name", FIRST_NAME],
+            config=config,
         )
 
 
@@ -350,7 +355,7 @@ def test_given_an_unconfigured_host_and_a_terminal_when_an_alias_is_typed_then_i
     _write_aliases(environment, _COMMENTED_REGISTRY)
     code, out, err = _allocate(_Terminal("box\n"))
     assert code == 0, err
-    assert json.loads(out)["ai_name"] == "myrepo-box-1"
+    assert json.loads(out)["ai_name"] == "myrepo-box-ada"
     assert "prefer 3 or fewer, at most 5" in err
     assert f"the limit is max_length in {environment}" in err
     data = tomllib.loads(environment.read_text(encoding="utf-8"))
@@ -458,9 +463,9 @@ def test_given_a_dry_run_in_a_terminal_when_the_host_is_unconfigured_then_it_pla
     _write_aliases(environment, '[aliases]\nother-box = "oth"\n')
     before = environment.read_bytes()
     with patch("sys.stdin", _Terminal("box\n")):
-        code, out, err = _dry_run()
+        code, out, err = _dry_run(*NAME_ARGS)
     assert code == 0, err
-    assert _planned_session(out) == "myrepo-box-1"
+    assert _planned_session(out) == "myrepo-box-ada"
     assert "nothing was written" in err
     assert environment.read_bytes() == before
     assert not real_alias_lookup["local"].exists()

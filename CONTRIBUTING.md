@@ -314,7 +314,7 @@ match the pin, so this can't drift silently again.
 ### When the test plan fails
 
 A pull request runs only the test files its change can affect. If CI's `plan` job, or the
-`selected-tests` hook (`pre-commit run --hook-stage manual selected-tests`), reports a path that
+`selected-tests` pre-push hook, reports a path that
 no rule maps, either add a test that reads that path or declare it in
 `config/test-selection.toml`: a `[[no_test]]` row when no test can observe it, or a `[[map]]` row
 naming the tests that do, each with a `reason`. Land the declaration in the same pull request, so

@@ -1,0 +1,1 @@
+- A host with no host alias (the old naming convention) names a session `myproject-cleo`, no longer `myproject--cleo`.

@@ -40,13 +40,17 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
+import shlex
 import subprocess
 from pathlib import Path
 
+import posix_shell
 import pytest
+from process_wait import scaled
 
 from ai_cli.session_script import get_engine_script
+
+BASH = posix_shell.bash()
 
 
 def _bash_actually_runs() -> bool:
@@ -63,15 +67,15 @@ def _bash_actually_runs() -> bool:
     on any platform: a bash on PATH that cannot execute is not a usable bash
     anywhere.
     """
-    if shutil.which("bash") is None:
+    if BASH is None:
         return False
     try:
         probe = subprocess.run(
-            ["bash", "-c", "printf ok"],
+            [BASH, "-c", "printf ok"],
             capture_output=True,
             text=True,
             check=False,
-            timeout=30,
+            timeout=scaled(30),
         )
     except OSError:
         return False
@@ -100,9 +104,18 @@ def _mtime_helper(script: str) -> str:
     return match.group()
 
 
+def _sh(path: Path) -> str:
+    """``path`` as one bash word: forward slashes, quoted.
+
+    A raw Windows path loses its backslashes to bash and becomes a relative file name
+    in the current directory, so every path a test hands to bash goes through here.
+    """
+    return shlex.quote(path.as_posix())
+
+
 def _run(body: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", "-c", body],
+        [BASH, "-c", body],
         capture_output=True,
         text=True,
         check=False,
@@ -123,7 +136,7 @@ def test_the_old_probe_chain_is_unstable_on_this_platform(tmp_path: Path) -> Non
     """
     target = tmp_path / "session.sh"
     target.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
-    old = f'stat -f "%m" {target} 2>/dev/null || stat -c "%Y" {target} 2>/dev/null || echo "0"'
+    old = f'stat -f "%m" {_sh(target)} 2>/dev/null || stat -c "%Y" {_sh(target)} 2>/dev/null || echo "0"'
     probe = _run(f'v=$({old}); printf "%s" "$v"')
     if "\n" not in probe.stdout:
         pytest.skip("this platform's `stat -f %m` is a real mtime (BSD/macOS)")
@@ -144,7 +157,7 @@ def test_helper_returns_a_bare_integer_for_a_real_file(tmp_path: Path) -> None:
     target.write_text("x", encoding="utf-8")
     helper = _mtime_helper(_script())
 
-    result = _run(f"{helper}\n_file_mtime {target}")
+    result = _run(f"{helper}\n_file_mtime {_sh(target)}")
 
     assert result.returncode == 0, result.stderr
     assert re.fullmatch(r"\d+", result.stdout), repr(result.stdout)
@@ -159,8 +172,8 @@ def test_helper_is_stable_across_repeated_probes(tmp_path: Path) -> None:
 
     result = _run(
         f"{helper}\n"
-        f"a=$(_file_mtime {target}); : > {tmp_path / 'churn'}; "
-        f'b=$(_file_mtime {target}); [[ "$a" == "$b" ]] && printf stable'
+        f"a=$(_file_mtime {_sh(target)}); : > {_sh(tmp_path / 'churn')}; "
+        f'b=$(_file_mtime {_sh(target)}); [[ "$a" == "$b" ]] && printf stable'
     )
 
     assert result.stdout == "stable", result.stdout + result.stderr
@@ -170,7 +183,7 @@ def test_helper_returns_empty_for_a_missing_file(tmp_path: Path) -> None:
     """Empty, not "0": "0" is a value that compares unequal to a real mtime."""
     helper = _mtime_helper(_script())
 
-    result = _run(f'{helper}\nprintf "[%s]" "$(_file_mtime {tmp_path / "nope"})"')
+    result = _run(f'{helper}\nprintf "[%s]" "$(_file_mtime {_sh(tmp_path / "nope")})"')
 
     assert result.stdout == "[]", result.stdout + result.stderr
 
@@ -190,8 +203,8 @@ def test_helper_detects_a_real_change(tmp_path: Path) -> None:
     # CHANGED, never what it became.
     result = _run(
         f"{helper}\n"
-        f"a=$(_file_mtime {target}); touch -t 200109090146.40 {target}; "
-        f'b=$(_file_mtime {target}); [[ -n "$a" && -n "$b" && "$a" != "$b" ]] '
+        f"a=$(_file_mtime {_sh(target)}); touch -t 200109090146.40 {_sh(target)}; "
+        f'b=$(_file_mtime {_sh(target)}); [[ -n "$a" && -n "$b" && "$a" != "$b" ]] '
         f"&& printf changed"
     )
 

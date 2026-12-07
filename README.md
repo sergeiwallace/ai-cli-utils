@@ -254,6 +254,7 @@ after changing a command's help, never edit it by hand.
 | [`ai copier-update`](docs/reference/cli.md#ai-copier-update) | Propagate project-template changes to downstream projects |
 | [`ai cos`](docs/reference/cli.md#ai-cos) | Attach to, resume or launch this machine's chief-of-staff Claude Code session, here or with -R on a remote machine (`ai c --chief`). |
 | [`ai cx`](docs/reference/cli.md#ai-cx) | Launch a Codex session. |
+| [`ai delete-session`](docs/reference/cli.md#ai-delete-session) | Delete every artifact of a session and free its name: stop it, retire its worktree, delete its merged branches, archive then remove its transcript, and release its name. |
 | [`ai deploy`](docs/reference/cli.md#ai-deploy) | Alias for update (historical) |
 | [`ai doctor`](docs/reference/cli.md#ai-doctor) | Check the native binaries ai-cli-utils needs, installing what it can |
 | [`ai exit-session`](docs/reference/cli.md#ai-exit-session) | Persist a final exit and stop the exact recorded session processes. |
@@ -881,15 +882,13 @@ do not remove a request merely to bypass its refusal.
 
 #### Session names
 
-Every session is named `{repo-alias}-{host-alias}-{optional-slug}-{N}`, and that
-one name is its worktree directory (`.worktrees/<name>`), its branch (`wt-<name>`),
-its transcript title and its pinned task list. `N` auto-increments from 1, and an
-omitted slug leaves no double hyphen:
+A session's name is its worktree directory (`.worktrees/<name>`), its branch
+(`wt-<name>`), its transcript title and its pinned task list. A new session always
+takes a human first name (below). Sessions started before first names carry an index
+instead, `{repo-alias}-{host-alias}-{optional-slug}-{N}`, and still reattach by it:
 
 ```bash
-ai c            # myrepo-box-1
-ai c review     # myrepo-box-review-1
-ai c 3          # myrepo-box-3 (or the existing session in that slot)
+ai c 3          # the existing session myrepo-box-3; refused when no session holds it
 ```
 
 ##### Human session names
@@ -905,7 +904,7 @@ ai c review         # myrepo-box-review-ada
 ai c -N cleo        # myrepo-box-cleo: choose the name yourself (the label stays positional)
 ai c -N cleo review # myrepo-box-review-cleo
 ai c ada            # reattaches to myrepo-box-ada if this repo holds it here; never creates it
-ai c 3              # an index slot, exactly as before
+ai c 3              # the existing index session myrepo-box-3; refused when none holds it
 ```
 
 | Flag | Effect for this launch |
@@ -915,7 +914,6 @@ ai c 3              # an index slot, exactly as before
 | `-w/--with-name` | With a label, keep a first name after it. |
 | `-u/--no-name` | With a label, drop the first name: `myrepo-box-review`. |
 | `-S/--session-names` | Use a first name, whatever the config says. |
-| `-I/--no-session-names` | Use an index, whatever the config says. |
 
 A name is picked from the name database: a generated list of first names of 3 to 4
 letters with common English words removed, plus any name added by hand. The picker
@@ -946,8 +944,10 @@ alias, or outside the limits is refused whatever the flags.
 
 Settings live in `[session_names]` in `config.toml`. A new config file ships every
 key there commented out, so the shared registry's `[hosts.<host id>]` and
-`[defaults]` decide, and with neither, names are off. Uncomment a key to override
-them on one machine:
+`[defaults]` decide, and with neither, names are on. Uncomment a key to override
+them on one machine. With names off, a launch that would start a new session is
+refused, naming the setting that turned them off; an existing index session still
+reattaches:
 
 ```toml
 [session_names]
@@ -1130,11 +1130,33 @@ branch and `wt-NAME` under `refs/preserved/retire-session/`, runs
 `git worktree remove`, drops the canonical-registry entry and appends a row to
 `session-retirements.jsonl` in the state directory. The branches and the Claude
 Code project directory stay ([details](docs/tools/cc-session-adoption.md#retiring-a-dead-sessions-slot-ai-retire-session)).
+It ends with this host's name reconcile for NAME, which releases the name once the
+transcript is gone too, or prints why it is held.
 
 ```bash
 ai retire-session myrepo-3 -n   # what would be removed and preserved, nothing written
 ai retire-session myrepo-3      # prompts, then retires
 ```
+
+To remove everything a session left behind and free its name, run
+`ai delete-session NAME`. It runs the existing steps in order: stop the session
+(`exit-session`'s path, or, for a session the run-state registry does not record, a
+tmux session with exactly its name while this host holds its name row), retire its
+worktree (`retire-session`), delete each anchored branch whose tip is contained in its
+upstream or `origin/main` (any other is kept and named), copy the client transcript into
+`session-deletions/` in the state directory and read it back before removing it, then
+release the name. The first refusal stops the chain with that step's own message; a
+re-run continues from the first step not yet done. Run on another host, a recorded
+remote mirror routes it to the owning host; with no mirror it prints the command to run
+there.
+
+```bash
+ai delete-session myrepo-3 -n   # every artifact, the step that removes it, and what is kept
+ai delete-session myrepo-3      # prompts once, then deletes
+```
+
+Each `ai c` launch also starts a background `ai reconcile-names` at most once an hour,
+so a name whose worktree and transcript were removed some other way is released too.
 
 #### Machine identity
 
@@ -1156,10 +1178,11 @@ the `[project] environment_repo` checkout, parsed as data and never run:
 ```
 
 With that registry, a host id of `my-host-old` from any tier resolves to
-`my-host`. A host id the registry does not name at all, from any tier, makes the
-host id `unknown`, reported once per command with the value, the registry it was
-checked against and the fix; nothing is recorded for it. A recorded former id is
-also reported once with the fix. Without a registry the host id is used as found.
+`my-host`. A session alias in `machine-host-aliases.toml` also resolves to the
+full machine name when it identifies one machine. First-time registration writes
+that name. An unlisted `[machine] host_id` remains usable and produces a warning
+when a fleet registry is published. The registry still rejects unlisted IDs from
+`AI_HOST` or the marker.
 
 A machine whose registry entry says `"quota_record": false` is not recorded by
 the statusline's `ai quota record` call; any other machine is.
@@ -1498,6 +1521,7 @@ ai audit-sessions                    # Find titled sessions that cannot resume
 ai audit-sessions -a/--adopt         # Adopt every safe session
 ai adopt-session <name>              # Adopt one session into this repository
 ai retire-session <name>             # Retire a dead session's worktree (home slot or probe)
+ai delete-session <name>             # Delete every artifact of a session and free its name
 ai migrate-transcript <destination>  # Move a transcript between project roots
 ```
 
@@ -1528,19 +1552,19 @@ flag_aliases = ["mychief"]             # optional: extra long flags that are `--
 A chief always launches into `project`, whatever repository you run the command from. These examples use the settings above, a project whose task prefix is `env`, and host alias `box`:
 
 ```bash
-ai c chief                  # Claude chief: session env-box-chief-1, tmux c-env-box-chief-1
-ai c chief-3                # Chief in slot 3: env-box-chief-3 (any integer N); `ai c chief 3` is the same
-ai c 3 -F/--chief           # The same slot through the flag
+ai c chief                  # Claude chief: a new one takes a first name, session env-box-chief-ada, tmux c-env-box-chief-ada
+ai c chief-3                # An index chief started before first names: env-box-chief-3; `ai c chief 3` is the same
+ai c 3 -F/--chief           # The same index chief through the flag
 ai c chief -p env           # -p may name the chief's project (by alias, prefix or directory), never another
-ai c --chief review         # Optional suffix: env-box-chief-review-1
-ai p --chief                # Same mode on Pi: tmux p-env-box-chief-1 (likewise `ai g`, `ai cx`)
+ai c --chief review         # Optional suffix: env-box-chief-review-ada
+ai p --chief                # Same mode on Pi: tmux p-env-box-chief-ada (likewise `ai g`, `ai cx`)
 ai cos                      # Shorthand for `ai c --chief` (takes the same optional suffix or N)
 ai mychief 1                # A configured command alias: the same as `ai cos 1`  # docs-example: skip
 ai g --mychief              # A configured flag alias: the same as `ai g --chief`
 ai c -F -k/--machine-key K  # Machine key naming the chief home (default: $AI_MACHINE_ID)
 ai c -F -H/--fm-home DIR    # Use an explicit chief home instead of <homes_dir>/<key>
 ai c -F --dry-run           # Print the resolved plan; registers and starts nothing
-ai c chief-2 -R -m box      # Run the chief on remote machine `box`: named, homed and registered there
+ai c chief -R -m box        # Run the chief on remote machine `box`: named, homed and registered there
 ai cos -R -m box            # Same, through the shorthand
 ai cos 1 -r -R -p env       # From another machine: attach to or resume chief 1 on the remote machine
 ai cx -F -N ada -R -m box   # The chief named ada on `box`: env-box-chief-ada; another running chief is refused
@@ -1552,12 +1576,12 @@ Every one of these attaches, resumes or creates, decided on the machine the chie
 |---|---|
 | running (its tmux session has a live process) | attach to the tmux session its registration names (`c-…` or `c-r-…`, however it was launched); nothing is created or re-registered |
 | tmux session alive but its process exited, or registered but not running, or (with `-r`) a saved transcript | relaunch under the same name, which resumes its worktree and conversation |
-| nothing | create and register it; with `-r`, refuse with "no resumable chief session …" |
+| nothing | create and register it under a first name; refuse a numbered request (`chief-N`), since a new chief never takes an index; with `-r`, refuse with "no resumable chief session …" |
 | a different chief is running | refuse, naming the running chief and the command that attaches to it |
 
 An unnumbered request (`ai cos`, `ai c --chief`, `ai c chief`) means whichever chief is running or registered. A `-N/--name NAME` request means the chief named `{session_name}-NAME` only: it attaches to or resumes that chief, creates it when none is running, and refuses while a different chief is running.
 
-The name is `{repo-alias}-{host-alias}-{session_name}-[suffix-]{index}`, with the index allocated from the same lowest-free-slot scan as any other session unless you name it, and the worktree lands at `<project>/.worktrees/` under that name. A positional `chief` or `chief-N` (your `session_name`) is the chief launch itself, with everything `--chief` does; any other name carrying that segment (`chief-x`) is refused without the flag, so an ordinary session can never pass for the chief. With no `session_name` configured, no positional name is a chief launch.
+The name is `{repo-alias}-{host-alias}-{session_name}-[suffix-]{first name}`, with the first name picked from the name registry like any other new session unless you name it with `-N/--name`; a chief started before first names keeps its index (`env-box-chief-3`) and reattaches by it. The worktree lands at `<project>/.worktrees/` under that name. A positional `chief` or `chief-N` (your `session_name`) is the chief launch itself, with everything `--chief` does; any other name carrying that segment (`chief-x`) is refused without the flag, so an ordinary session can never pass for the chief. With no `session_name` configured, no positional name is a chief launch.
 
 Worktree isolation is **on**, like every other session: a session working in a main tree is the exception, not the chief. Pass `-W/--no-worktree` if you want the chief in the repo root instead.
 
@@ -2013,10 +2037,10 @@ vocabulary = [
     "connect", "reconnect", "auth-wait", "session", "worktree", "terminal", "tmux", "direnv",
     "mode", "handoff", "ensure", "reload", "config", "load", "plan", "cleanup", "exit", "general",
     "adopt", "allocate", "apply", "attach", "audit", "check", "compact", "configure", "heartbeat",
-    "history", "lease", "list", "migrate", "notify", "open", "profiles", "prune", "pull", "push",
+    "fetch", "history", "lease", "list", "migrate", "notify", "open", "profiles", "prune", "pull", "push",
     "refresh", "register", "repair", "report", "resolve", "restore", "resume", "retire", "scrape",
     "set", "stage", "status", "stop", "sync", "translate", "usage", "validate", "watch",
-    "add", "remove", "spare", "reconcile", "release", "reassign", "locate", "publish",
+    "add", "remove", "spare", "reconcile", "release", "reassign", "locate", "publish", "display", "delete",
 ]
 
 [output.elements.operation.styles]

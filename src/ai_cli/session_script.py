@@ -446,6 +446,7 @@ def get_engine_script(
     iterm2_cfg: dict | None = None,
     agy_cmd: str | None = None,
     agy_args: list[str] | None = None,
+    agy_confined: bool = False,
     resume: bool = False,
     pi_provider: str = "openai-codex",
     launch_log_path: str | None = None,
@@ -482,6 +483,7 @@ def get_engine_script(
         fresh=False if resume else "__agy_fresh__",
         route="paired-host-tmux" if is_remote else "local-tmux",
         sandbox=sandbox,
+        confined=agy_confined,
     )
     agy_pane = " ".join(shell_words.get(word, shlex.quote(word)) for word in agy_argv)
     agy_post_run = (
@@ -611,6 +613,8 @@ def get_engine_script(
         _meta_dict["agy_cmd"] = resolved_agy_cmd
         if resolved_agy_args:
             _meta_dict["agy_args"] = resolved_agy_args
+        if agy_confined:
+            _meta_dict["agy_confined"] = True
     _meta = json.dumps(_meta_dict)
     _generation_meta = json.dumps(
         {

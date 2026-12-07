@@ -194,17 +194,37 @@ def fleet_former_host_ids(host_id: str) -> frozenset[str]:
 
 
 def _current_host_id(host_id: str, source: str, config: dict | None) -> str:
-    """``host_id`` under its current fleet registry name; :data:`UNKNOWN_HOST_ID`, reported, when it names none."""
+    """Resolve fleet former ids and session aliases to their machine names."""
     if host_id == UNKNOWN_HOST_ID:
         return host_id
     registry = _fleet_registry_for(config)
-    if registry is None:
-        return host_id
-    current = registry.canonical(host_id)
+    current = registry.canonical(host_id) if registry is not None else None
+    reason = "a former id"
     if current is None:
-        if source == HOST_ID_SOURCE_CONFIG:
-            named_by, remedy = "config.toml records", f"set [machine] host_id in {config_file_text()} to its name"
-        elif source == "AI_HOST":
+        from .session_naming import _host_alias_targets
+
+        cfg = load_config(read_only=True) if config is None else config
+        targets = _host_alias_targets(host_id, cfg)
+        matches = {registry.canonical(target) for target in targets} - {None} if registry is not None else targets
+        if len(matches) == 1:
+            current = next(iter(matches))
+            reason = "a session alias"
+        elif targets:
+            _report_host_id_problem(
+                f"Session alias {host_id!r} from {source} does not identify one machine; use its full machine name."
+            )
+            return UNKNOWN_HOST_ID
+        elif registry is None:
+            return host_id
+        elif source == HOST_ID_SOURCE_CONFIG:
+            _report_host_id_problem(
+                f"config.toml records host_id {host_id!r}, which the fleet registry {registry.source} does not name; "
+                f"using the configured id. Register it or update [machine] host_id in {config_file_text()}."
+            )
+            return host_id
+    if current is None:
+        assert registry is not None
+        if source == "AI_HOST":
             named_by, remedy = "AI_HOST names", "fix AI_HOST"
         else:
             named_by, remedy = f"the marker {source} names", f"fix {source}"
@@ -215,9 +235,10 @@ def _current_host_id(host_id: str, source: str, config: dict | None) -> str:
         return UNKNOWN_HOST_ID
     if source == HOST_ID_SOURCE_CONFIG and current != host_id:
         _report_host_id_problem(
-            f"config.toml records host_id {host_id!r}, a former id of {current!r} in the fleet registry "
-            f'{registry.source}; using {current!r}. Set host_id = "{current}" under [machine] in '
+            f"config.toml records host_id {host_id!r}, {reason} of {current!r}; "
+            f'using {current!r}. Set host_id = "{current}" under [machine] in '
             f"{config_file_text()} to stop this warning."
+            + (f" Fleet registry: {registry.source}." if registry is not None else "")
         )
     return current
 
@@ -240,9 +261,9 @@ def detect_machine_profile(config: dict | None = None) -> dict[str, str]:
     a git hook, ``ai update``, a cron job, an agent shell.
 
     Whatever tier answers, an id the fleet registry (:mod:`ai_cli.fleet_registry`) lists as a
-    former id is folded to the machine's current name. When a registry is published, an id it
-    does not name at all is :data:`UNKNOWN_HOST_ID`; that, and a recorded former id, are
-    reported once per process. With no registry published the id stands as given.
+    former id or a session naming alias is folded to the machine's current name. A recorded
+    id that neither registry names remains usable. A published fleet registry still rejects
+    unknown identities from the environment or marker.
 
     ``host_id_source`` is returned rather than logged here, because this function is also called
     on read-only paths that only want to name the machine in a message.  The caller that
@@ -1082,8 +1103,8 @@ allow_elevated = false
 [codex.publisher]
 
 [agy]
-## Native Antigravity command. The confined launcher runs this binary for interactive sessions.
 # command = "agy"
+# confined = false  (true, or `ai g -K`: run Linux interactive sessions through launcher, not agy directly)
 # launcher = "agy-run"
 
 [pi]
@@ -1252,9 +1273,9 @@ stale_session_timeout = 15
 ## set here overrides that policy on this machine.
 ## Name each new session with a short human first name in place of an index:
 ## {repo-alias}-{host-alias}-[{label}-]{name}, for example myproject-box-ada.
-## A name is unique on every machine that shares a name registry. Set false for
-## index names ({repo-alias}-{host-alias}-[{label}-]{N}). -S/--session-names and
-## -I/--no-session-names override this for one launch. Built-in default: false.
+## A name is unique on every machine that shares a name registry. Set false and a new
+## session is refused, never given an index; an existing index session still reattaches.
+## -S/--session-names overrides false for one launch. Built-in default: true.
 # enabled = true
 ## With a label (`ai c review`): "keep" names the session myproject-box-review-ada,
 ## "drop" names it myproject-box-review. -w/--with-name and -u/--no-name override it.
@@ -1416,7 +1437,7 @@ stale_after_seconds = 600
 ## it unset refuses and names it; nothing here has a built-in default.
 ## The repository every chief launches into, whatever repository you run the command from.
 # project = "myenv"
-## The session-name segment that marks a chief: `ai c chief`, `ai c chief-2`.
+## The session-name segment that marks a chief: `ai c chief`, `ai c chief-ada`.
 # session_name = "chief"
 ## The registry records the chief as <instance_key_prefix>/<machine-key>.
 # instance_key_prefix = "example-chief"
@@ -1450,8 +1471,8 @@ poll_seconds = 2.0
 [machine]
 ## Identifier for this machine, written once and never re-detected: from AI_HOST, then the
 ## marker_file below; set manually to override. Never the hostname: an unidentified machine
-## is "unknown" and nothing is written. A fleet registry, if published, folds a former id to
-## the current name (README "Machine identity").
+## is "unknown" and nothing is written. Former ids and session aliases resolve to the
+## full machine name (README "Machine identity").
 ## Example values: "laptop", "build-server"
 # host_id = ""
 ## A file your provisioning writes holding this machine's host id, read when AI_HOST is
@@ -1882,10 +1903,8 @@ def _projects_table_entries(path: Path) -> dict[str, dict[str, str]]:
     """Return ``name`` → prefix/type for a ``[[projects]]`` registry file.
 
     Names are matched case-insensitively because they are directory names, which
-    are case-insensitive on Windows and macOS. A duplicate name or prefix is
-    reported: a registry that gives one repository two prefixes cannot say what
-    the answer is, and guessing is how a session gets minted against the wrong
-    project.
+    are case-insensitive on Windows and macOS. Duplicate names and prefixes
+    shared by distinct projects are reported.
     """
     try:
         with path.open("rb") as fh:
@@ -1907,10 +1926,11 @@ def _projects_table_entries(path: Path) -> dict[str, dict[str, str]]:
         if key in entries:
             raise ProjectPrefixError(f"Duplicate project name {name!r} in the project registry {path}.")
         prefix = validate_repo_alias(prefix, max_length, str(path))
-        if prefix.lower() in prefixes_seen:
+        previous = prefixes_seen.get(prefix.lower())
+        if previous is not None and _shared_project_directory(previous, name.strip()) is None:
             raise ProjectPrefixError(
                 f"Duplicate task_prefix {prefix!r} in the project registry {path}: already used by "
-                f"{prefixes_seen[prefix.lower()]!r}, also registered by {name.strip()!r}. "
+                f"{previous!r}, also registered by {name.strip()!r}. "
                 "Fix: assign unique task prefixes to these projects."
             )
         prefixes_seen[prefix.lower()] = name.strip()
@@ -2223,13 +2243,18 @@ def get_copier_pr_push_timeout() -> float:
     return float(value)
 
 
+def _environment_repo_from(config: dict) -> str:
+    section = config.get("project")
+    value = section.get("environment_repo") if isinstance(section, dict) else None
+    return value.strip() if isinstance(value, str) else ""
+
+
 def get_environment_repo() -> str:
     """``[project] environment_repo``, read at call time; "" when unset."""
     try:
-        value = load_config().get("project", {}).get("environment_repo")
+        return _environment_repo_from(load_config())
     except Exception:
         return ""
-    return value.strip() if isinstance(value, str) else ""
 
 
 def get_canonical_source_repo() -> str:
@@ -2257,6 +2282,17 @@ def _find_project_dir(name: str, _home: Path | None = None) -> Path:
     if _home is not None:
         return _home / "projects" / name
     return _get_projects_dir() / name
+
+
+def _shared_project_directory(first: str, second: str) -> Path | None:
+    """Return the checkout both names resolve to on this host, if any."""
+    try:
+        directory = _find_project_dir(first).resolve(strict=True)
+        if directory == _find_project_dir(second).resolve(strict=True) and directory.is_dir():
+            return directory
+    except (OSError, RuntimeError):
+        pass
+    return None
 
 
 def get_current_project_name() -> str:
@@ -2343,11 +2379,12 @@ def load_project_registry(*, _force: bool = False) -> list[dict]:
         fleet_entry = fleet_entries.get(name_lower)
         if fleet_entry is not None and fleet_entry["prefix"].lower() != prefix_lower:
             continue
-        if prefix_lower in prefixes_seen:
+        previous = prefixes_seen.get(prefix_lower)
+        if previous is not None and _shared_project_directory(previous, name) is None:
             _out.error(
                 Tag.CONFIG,
                 "load",
-                f"duplicate task_prefix {prefix!r} in registry: {prefixes_seen[prefix_lower]!r} and {name!r}. "
+                f"duplicate task_prefix {prefix!r} in registry: {previous!r} and {name!r}. "
                 "Fix: assign unique task prefixes to these projects.",
             )
             sys.exit(1)
@@ -2505,9 +2542,10 @@ def _get_project_prefix_by_name(project_name: str) -> str:
     )
 
 
-def get_project_aliases() -> dict:
+def get_project_aliases(*, project: str | None = None, prefix: str = "") -> dict[str, str]:
     """Build the prefix-to-project map, refusing conflicting registrations."""
-    return {prefix: name for prefix, name in registered_project_names().items() if prefix != name.lower()}
+    names = registered_project_names() if project is None else registered_project_names(project=project, prefix=prefix)
+    return {key: name for key, name in names.items() if key != name.lower()}
 
 
 def resolve_project_alias(project: str, aliases: dict[str, str] | None = None) -> str:
@@ -2519,22 +2557,32 @@ def resolve_project_alias(project: str, aliases: dict[str, str] | None = None) -
 _warned_stale_project_aliases: set[tuple[str, str, str, str]] = set()
 # Prefix clashes already reported this process, so a launch warns once, not once per lookup.
 _warned_absent_alias_conflicts: set[tuple[str, str, str]] = set()
+_warned_unrelated_alias_conflicts: set[tuple[str, str, str]] = set()
 
 
-def registered_project_names() -> dict[str, str]:
+def registered_project_names(*, project: str | None = None, prefix: str = "") -> dict[str, str]:
     """Map every registered task prefix (lowercased) to the project name ``-p`` accepts for it.
 
     Unlike :func:`get_project_aliases` this keeps a project whose prefix equals its name
     and includes the root-keyed ``[project_registry]`` table (keyed by the root's
     directory name, which is what ``resolve_project_prefix_by_name`` matches there).
     Fleet entries supersede stale per-machine aliases for the same project, with
-    a warning once per process. Two other projects that share a prefix are refused only
+    a warning once per process. Names for the same checkout share one prefix entry, with
+    preference for the real directory name. Two distinct projects that share a prefix are refused only
     when both have a checkout on this host; a registry shared across machines may name a
     project that is not here, and that clash cannot mislead anything on this machine, so the
     present project owns the prefix and a warning names the absent one. Raises
-    :class:`ProjectPrefixError` when a registry cannot be read.
+    :class:`ProjectPrefixError` when a registry cannot be read. With a launch target
+    supplied, present-project conflicts elsewhere warn once and leave the launch usable.
     """
     names: dict[str, str] = {}
+    conflicts: set[tuple[str, str, str]] = set()
+
+    def conflict_message(alias: str, first: str, second: str) -> str:
+        return (
+            f"Conflicting project aliases for prefix {alias!r}: {first!r} and {second!r}. "
+            "Fix: assign unique task prefixes in the project registries on both machines."
+        )
 
     def present(name: str) -> bool:
         return _find_project_dir(name).is_dir()
@@ -2548,10 +2596,15 @@ def registered_project_names() -> dict[str, str]:
         if previous.casefold() == name.casefold():
             return
         if present(previous) and present(name):
-            raise ProjectPrefixError(
-                f"Conflicting project aliases for prefix {prefix!r}: {previous!r} and {name!r}. "
-                "Fix: assign unique task prefixes in the project registries on both machines."
-            )
+            directory = _shared_project_directory(previous, name)
+            if directory is not None:
+                if name.casefold() == directory.name.casefold():
+                    names[key] = name
+                return
+            if project is None:
+                raise ProjectPrefixError(conflict_message(prefix, previous, name))
+            conflicts.add((key, previous, name))
+            return
         winner, loser = (name, previous) if present(name) and not present(previous) else (previous, name)
         names[key] = winner
         warning_key = (key, winner.casefold(), loser.casefold())
@@ -2571,34 +2624,47 @@ def registered_project_names() -> dict[str, str]:
         add(entry["prefix"], entry["name"])
     for p in load_project_registry():
         if p.get("task_prefix") and p.get("name"):
-            prefix, name = str(p["task_prefix"]), str(p["name"])
+            local_prefix, name = str(p["task_prefix"]), str(p["name"])
             fleet_entry = fleet_entries.get(name.lower())
-            if fleet_entry is not None and fleet_entry["prefix"].lower() != prefix.lower():
+            if fleet_entry is not None and fleet_entry["prefix"].lower() != local_prefix.lower():
                 source = str(_get_project_registry_path())
-                warning_key = (source, name.lower(), prefix.lower(), fleet_entry["prefix"])
+                warning_key = (source, name.lower(), local_prefix.lower(), fleet_entry["prefix"])
                 if warning_key not in _warned_stale_project_aliases:
                     _out.warning(
                         Tag.CONFIG,
                         "load",
-                        f"Ignoring stale task_prefix {prefix!r} for project {name!r}; "
+                        f"Ignoring stale task_prefix {local_prefix!r} for project {name!r}; "
                         f"the fleet registry declares {fleet_entry['prefix']!r}. "
                         f"If {source} is in a repository checkout, pull it first: the fix may already "
                         "be upstream. Otherwise edit the project's task_prefix there to match the fleet registry.",
                     )
                     _warned_stale_project_aliases.add(warning_key)
                 continue
-            add(prefix, name)
+            add(local_prefix, name)
     for root, entry in _registry_entries().items():
         add(entry["prefix"], Path(root).name)
+    if project is not None:
+        selected = {project.casefold(), names.get(project.lower(), project).casefold()}
+        for conflict in sorted(conflicts):
+            key, previous, name = conflict
+            if key in (project.lower(), prefix.lower()) or selected & {previous.casefold(), name.casefold()}:
+                raise ProjectPrefixError(conflict_message(*conflict))
+            if conflict not in _warned_unrelated_alias_conflicts:
+                _warned_unrelated_alias_conflicts.add(conflict)
+                _out.warning(Tag.CONFIG, "load", conflict_message(*conflict))
     return names
 
 
 def validate_remote_project(project: str, prefix: str) -> None:
     """Refuse a launcher's project/prefix pair that disagrees with this host's registry."""
-    names = registered_project_names()
+    names = registered_project_names(project=project, prefix=prefix)
     expected = names.get(prefix.lower())
     selected = names.get(project.lower(), project)
-    if expected is not None and expected.casefold() != selected.casefold():
+    if (
+        expected is not None
+        and expected.casefold() != selected.casefold()
+        and _shared_project_directory(expected, selected) is None
+    ):
         raise ProjectPrefixError(
             f"Conflicting project aliases for prefix {prefix!r}: launcher selected {project!r}, "
             f"this host registers {expected!r}. Fix: assign unique task prefixes in the project "
