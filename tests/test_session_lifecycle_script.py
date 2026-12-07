@@ -2,13 +2,13 @@
 
 import os
 import shlex
-import shutil
 import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+import posix_shell
 import pytest
 from process_wait import scaled
 
@@ -20,7 +20,7 @@ from ai_cli.session_script import get_engine_script
 
 @pytest.fixture
 def shell_environment(tmp_path, monkeypatch):
-    shell = shutil.which("bash")
+    shell = posix_shell.bash()
     if shell is None:
         pytest.skip("bash is unavailable")
     name = "c-session-1"

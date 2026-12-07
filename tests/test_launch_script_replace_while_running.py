@@ -9,17 +9,17 @@ running bash holds the old file open, and a plain rename over it raised
 
 from __future__ import annotations
 
-import shutil
 import sys
 import time
 from pathlib import Path
 
+import posix_shell
 import pytest
 from process_ownership import owned_process
 
 from ai_cli import main
 
-_BASH = shutil.which("bash")
+_BASH = posix_shell.bash()
 
 
 def _script(version: str, started: Path) -> str:

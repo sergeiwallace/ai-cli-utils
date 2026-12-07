@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import posix_shell
 import psutil
 import pytest
 from click.testing import CliRunner
@@ -228,7 +229,9 @@ def _identity_env(tmp_path: Path, engine: str) -> dict[str, str]:
         'printf "AI_SESSION_NAME=%s\\nCLAUDE_CODE_TASK_LIST_ID=%s\\n" "${AI_SESSION_NAME-}" "${CLAUDE_CODE_TASK_LIST_ID-}"\n',
         encoding="utf-8",
     )
-    done = subprocess.run(["bash", str(harness)], capture_output=True, text=True, timeout=30, check=False)
+    done = subprocess.run(
+        [posix_shell.require_bash(), str(harness)], capture_output=True, text=True, timeout=30, check=False
+    )
     assert done.returncode == 0, done.stderr
     return dict(line.split("=", 1) for line in done.stdout.splitlines())
 
@@ -271,7 +274,9 @@ wait
 """,
         encoding="utf-8",
     )
-    done = subprocess.run(["bash", str(harness)], capture_output=True, text=True, timeout=30, check=False)
+    done = subprocess.run(
+        [posix_shell.require_bash(), str(harness)], capture_output=True, text=True, timeout=30, check=False
+    )
 
     assert done.returncode == 0, done.stderr
     pids = [(tmp_path / f"agent-{n}.pid").read_text().strip() for n in (1, 2)]

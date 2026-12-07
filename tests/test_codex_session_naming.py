@@ -18,6 +18,7 @@ import threading
 from pathlib import Path
 from unittest.mock import patch
 
+import posix_shell
 import pytest
 
 from ai_cli.main import _bare_engine_command, _handle_internal
@@ -313,7 +314,9 @@ wait
 """,
         encoding="utf-8",
     )
-    done = subprocess.run(["bash", str(harness)], capture_output=True, text=True, timeout=30, check=False)
+    done = subprocess.run(
+        [posix_shell.require_bash(), str(harness)], capture_output=True, text=True, timeout=30, check=False
+    )
     assert done.returncode == 0, done.stderr
     return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 

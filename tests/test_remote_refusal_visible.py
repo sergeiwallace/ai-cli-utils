@@ -18,6 +18,7 @@ import subprocess
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import posix_shell
 import pytest
 from test_session_migrate import NEW
 from test_session_migrate_on_launch import (  # noqa: F401 - fixture
@@ -35,8 +36,8 @@ from ai_cli import transport
 #: The mosh wrapper is POSIX shell code that only ever runs on the remote host; these tests run it
 #: under a local shell. A Windows runner has none: its `bash` is the WSL launcher, which fails
 #: without an installed distribution, so `shutil.which("bash")` alone does not tell.
-posix_shell = pytest.mark.skipif(
-    sys.platform == "win32" or shutil.which("bash") is None,
+local_posix_shell = pytest.mark.skipif(
+    sys.platform == "win32" or posix_shell.bash() is None,
     reason="runs the remote mosh wrapper under a local POSIX shell; on Windows `bash` is the WSL launcher",
 )
 
@@ -63,7 +64,7 @@ def _remote_loop(tmp_path, remote_cmd: str, *, seconds: float) -> int | None:
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     (tmp_path / "state").mkdir(exist_ok=True)
-    mosh_args = ["bash", "-c", _mosh_remote_command(remote_cmd, DIAGNOSTIC)]
+    mosh_args = [posix_shell.require_bash(), "-c", _mosh_remote_command(remote_cmd, DIAGNOSTIC)]
     clock = itertools.chain([0.0, seconds], itertools.repeat(seconds))
 
     async def run():
@@ -81,14 +82,14 @@ def _remote_loop(tmp_path, remote_cmd: str, *, seconds: float) -> int | None:
                 ["true"],
                 "c-r-session-2",
                 {"messaging": {"nats_servers": []}},
-                diagnostic_ssh_args=["bash", "-c"],
+                diagnostic_ssh_args=[posix_shell.require_bash(), "-c"],
                 remote_diagnostic_file=DIAGNOSTIC,
             )
 
     return asyncio.run(run())
 
 
-@posix_shell
+@local_posix_shell
 def test_given_a_remote_refusal_after_minutes_over_mosh_when_the_session_ends_then_it_prints_and_returns_its_status(
     tmp_path, capsys
 ):
@@ -104,7 +105,7 @@ def test_given_a_remote_refusal_after_minutes_over_mosh_when_the_session_ends_th
     assert not (tmp_path / "home" / DIAGNOSTIC).exists(), "the read removes the remote record"
 
 
-@posix_shell
+@local_posix_shell
 @pytest.mark.parametrize("seconds", [1.0, 12.0])
 def test_given_remote_stderr_before_a_launch_log_exists_when_mosh_ends_then_the_refusal_and_status_survive(
     tmp_path, capsys, seconds
@@ -119,7 +120,7 @@ def test_given_remote_stderr_before_a_launch_log_exists_when_mosh_ends_then_the_
     assert "transient session-name collision" not in err
 
 
-@posix_shell
+@local_posix_shell
 def test_given_a_remote_session_that_ends_cleanly_over_mosh_when_it_ends_then_nothing_is_printed_and_it_returns_0(
     tmp_path, capsys
 ):
@@ -131,7 +132,7 @@ def test_given_a_remote_session_that_ends_cleanly_over_mosh_when_it_ends_then_no
     assert not (tmp_path / "home" / DIAGNOSTIC).exists()
 
 
-@posix_shell
+@local_posix_shell
 @pytest.mark.parametrize("mode", ["mosh", "ssh"])
 def test_given_a_failed_remote_agent_when_transport_and_tmux_exit_zero_then_the_launch_log_keeps_the_agent_diagnostic(
     tmp_path, capsys, monkeypatch, mode
@@ -157,9 +158,9 @@ def test_given_a_failed_remote_agent_when_transport_and_tmux_exit_zero_then_the_
             home.mkdir()
             monkeypatch.setenv("HOME", str(home))
             code = transport.run_ssh_with_reconnect(
-                ["bash", "-c", _remote_agent_diagnostic_setup(DIAGNOSTIC) + remote_cmd],
+                [posix_shell.require_bash(), "-c", _remote_agent_diagnostic_setup(DIAGNOSTIC) + remote_cmd],
                 ["true"],
-                diagnostic_ssh_args=["bash", "-c"],
+                diagnostic_ssh_args=[posix_shell.require_bash(), "-c"],
                 remote_diagnostic_file=DIAGNOSTIC,
             )
     finally:
@@ -174,7 +175,7 @@ def test_given_a_failed_remote_agent_when_transport_and_tmux_exit_zero_then_the_
     assert not (tmp_path / "home" / (DIAGNOSTIC + ".agent")).exists()
 
 
-@posix_shell
+@local_posix_shell
 def test_given_the_mosh_wrapper_when_the_remote_command_writes_progress_then_stderr_stays_on_the_terminal(tmp_path):
     """The remote side's progress lines must reach the screen while it works, not a file."""
     from ai_cli.main import _mosh_remote_command
@@ -184,7 +185,11 @@ def test_given_the_mosh_wrapper_when_the_remote_command_writes_progress_then_std
     wrapper = _mosh_remote_command('(echo "re-planning the migration" >&2; exit 0)', DIAGNOSTIC)
 
     done = subprocess.run(
-        ["bash", "-c", wrapper], capture_output=True, text=True, env={**os.environ, "HOME": str(home)}, check=False
+        [posix_shell.require_bash(), "-c", wrapper],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "HOME": str(home)},
+        check=False,
     )
 
     assert done.returncode == 0

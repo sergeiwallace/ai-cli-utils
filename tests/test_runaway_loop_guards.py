@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
+import posix_shell
 import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
@@ -59,7 +60,7 @@ def _run_watcher_loop(tmp_path: Path) -> int:
     measurement reflects the loop's own pacing, not process-spawn latency, and so
     no live tmux/ai process is touched.
     """
-    shell = shutil.which("zsh") or shutil.which("bash")
+    shell = shutil.which("zsh") or posix_shell.bash()
     if shell is None:  # pragma: no cover - CI always has one of these
         pytest.skip("no zsh/bash available to run the watcher loop")
 

@@ -10,6 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import posix_shell
 import psutil
 import pytest
 from conftest import TEST_BOOT_ID, TMUX_ISOLATION_PARENT, tmux_runnable
@@ -93,7 +94,7 @@ def session_home(tmp_path, monkeypatch):
     runnable, reason = tmux_runnable()
     if not runnable:
         pytest.skip(reason)
-    shell = shutil.which("bash")
+    shell = posix_shell.bash()
     if shell is None:
         pytest.skip("bash is unavailable")
     # The session records its run state through the real lifecycle CLI, which needs the
