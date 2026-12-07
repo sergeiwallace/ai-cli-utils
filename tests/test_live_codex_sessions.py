@@ -135,3 +135,13 @@ def test_given_an_unreadable_source_when_reading_the_census_then_returns_none(ho
         processes.side_effect = psutil.AccessDenied
 
     assert live_codex_sessions() is None
+
+
+def test_given_a_codex_home_with_no_pane_bindings_when_reading_the_census_then_returns_an_empty_list(host):
+    binding, index, _, tmux, _, _, _ = host
+    binding.unlink()
+    binding.parent.rmdir()
+    index.unlink()
+
+    assert live_codex_sessions() == []
+    tmux.assert_not_called()
