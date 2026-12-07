@@ -302,6 +302,27 @@ lockfile first, so the gate and the pre-commit hook agree.
 The `ruff-version-sync` pre-commit hook fails the commit if the installed ruff does not
 match the pin, so this can't drift silently again.
 
+### Commit identities
+
+Every email a commit carries is public once it is pushed, and a squash merge keeps them all:
+the author, the committer and each `Co-authored-by:` trailer. A machine with no `user.email`
+set falls back to `user@<hostname>`, which publishes an internal hostname.
+
+The `commit-identities` pre-push hook and a step in CI's lint job run
+`scripts/check_commit_identities.py` over the commits being pushed, or the pull request's
+commits, and refuse any of those emails that matches no glob pattern in
+`config/commit-identity.toml`. The list allows GitHub noreply addresses and the noreply
+trailers AI coding assistants add, so a personal or work address, an internal hostname and a
+placeholder such as `t@t.com` are all refused. Set your GitHub noreply address (shown under
+your GitHub email settings) for this repository:
+
+```bash
+git config user.email 1234567+user@users.noreply.github.com
+git commit --amend --reset-author   # fix the last commit if it was refused
+```
+
+Run the check by hand with `uv run python scripts/check_commit_identities.py -r origin/main..HEAD`.
+
 ## Pull Request Process
 
 1. Fork the repo and create a branch from `main` (`feature/short-description` or `fix/short-description`)
