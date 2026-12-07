@@ -26,6 +26,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import portalocker
+import posix_shell
 import psutil
 import pytest
 from conftest import TMUX_REQUIRED_REMEDY, tmux_unusable_skip_reason
@@ -1792,7 +1793,7 @@ def supported_session_shell(request: pytest.FixtureRequest) -> str:
 
 @pytest.fixture
 def real_supervisor_shell() -> str:
-    shell = shutil.which("bash")
+    shell = posix_shell.bash()
     if shell is None:
         pytest.skip("bash is required for real supervisor continuity coverage")
     return shell
@@ -2324,7 +2325,7 @@ def _run_supervisor_on_a_terminal_owned_elsewhere(
 
     owner_fd = os.open(slave_name, os.O_RDWR)
     owner = subprocess.Popen(
-        ["bash", "-c", "echo owner-up; read -r _"],
+        [posix_shell.require_bash(), "-c", "echo owner-up; read -r _"],
         stdin=owner_fd,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -2472,7 +2473,7 @@ def _terminal_owned_elsewhere() -> Iterator[str]:
     os.close(initial_slave_fd)
     owner_fd = os.open(slave_name, os.O_RDWR)
     owner = subprocess.Popen(
-        ["bash", "-c", "echo owner-up; read -r _"],
+        [posix_shell.require_bash(), "-c", "echo owner-up; read -r _"],
         stdin=owner_fd,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
