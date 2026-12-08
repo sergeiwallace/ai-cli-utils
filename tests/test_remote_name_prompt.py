@@ -152,6 +152,7 @@ def _run_remote_cli(argv: list[str], *, terminal: bool, reader: ScriptedIO | Non
         patch("ai_cli.config._can_prompt", return_value=terminal),
         patch("ai_cli.main._prompt_line", side_effect=prompt_fn),
         patch("ai_cli.main.shutil.which", side_effect=fake_which),
+        patch("ai_cli.direnv_setup.ensure_direnv"),
         patch("ai_cli.main.trigger_background_update"),
         patch("ai_cli.main._track_launch"),
         patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
