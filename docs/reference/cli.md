@@ -2283,6 +2283,7 @@ Machine-to-machine actions the session scripts, hooks and remote launches run. T
 | `ai internal restart-pin <tmux_session> <title> \| --probe` | Resolve the transcript a restarting child resumes; --probe prints the protocol this build speaks |
 | `ai internal restart-remedy <tmux_session>` | Print the remedy for a fenced restart |
 | `ai internal restore-transcript <session_id>` | Restore an archived Claude Code transcript |
+| `ai internal resume-reconnect <handoff_json_path>` | Resume a remote transport reconnect loop in fresh code after an install update |
 | `ai internal return-tmux-client <tmux_session_id>` | Switch a tmux client back to the session it came from |
 | `ai internal revoke-heartbeat <session_id> <generation_token>` | Remove the heartbeat record a supervisor generation created |
 | `ai internal set-iterm2-name <tmux_session\|tty> <name>` | Rename the iTerm2 pane showing a session |

@@ -1,6 +1,6 @@
 import subprocess
 from pathlib import Path
-from unittest.mock import call, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -197,23 +197,12 @@ class TestRunSetupExternal:
         """After swap, git must be told to ignore local changes to CLAUDE.md."""
         repo = _make_repo(tmp_path / "repo")
         home = _make_home_without_managed_platform(tmp_path)
-        with (
-            patch("ai_cli.setup.Path.home", return_value=home),
-            patch("ai_cli.setup.subprocess.run", wraps=subprocess.run) as mock_run,
-        ):
+        with patch("ai_cli.setup.Path.home", return_value=home):
             run_setup(cwd=repo)
-        assume_unchanged_calls = [
-            c
-            for c in mock_run.call_args_list
-            if c
-            == call(
-                ["git", "update-index", "--assume-unchanged", "CLAUDE.md"],
-                cwd=repo,
-                capture_output=True,
-                check=False,
-            )
-        ]
-        assert len(assume_unchanged_calls) == 1
+        listed = subprocess.run(
+            ["git", "-C", str(repo), "ls-files", "-v", "CLAUDE.md"], capture_output=True, text=True, check=True
+        )
+        assert listed.stdout.startswith("h ")
 
     def test_idempotent_when_run_twice(self, tmp_path):
         """Running setup twice should leave CLAUDE.md with the full config and return 0 both times."""
