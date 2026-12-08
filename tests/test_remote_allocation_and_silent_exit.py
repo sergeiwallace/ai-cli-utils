@@ -125,6 +125,7 @@ def test_given_remote_update_timeout_when_proceeding_to_allocation_then_warns_ab
         patch("ai_cli.config.resolve_project_alias", return_value="myproject"),
         patch("ai_cli.config.resolve_project_prefix_by_name", return_value="myp"),
         patch("ai_cli.main._resolve_remote_shell", return_value="bash"),
+        patch("ai_cli.main.shutil.which", return_value="/usr/bin/codex"),
         patch("ai_cli.main._update_remote_ai_cli", return_value=(False, "timed out after 30s")),
         patch("ai_cli.main._request_remote_session_allocation", side_effect=RuntimeError("allocation boom")),
     ):
