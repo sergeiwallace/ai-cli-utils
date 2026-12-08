@@ -19,11 +19,14 @@ import contextlib
 import json
 import math
 import os
+import re
 import sys
 import tempfile
 import threading
 import time
 import uuid as _uuid
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -42,13 +45,105 @@ _RED = _quota._STATUSLINE_RED
 _CYAN = _quota._STATUSLINE_CYAN
 _MAGENTA = _quota._STATUSLINE_MAGENTA
 _GOOGLE_BLUE = _quota._STATUSLINE_GOOGLE_BLUE
+_BOLD_YELLOW = "\033[1;33m"
+_DIM_ITALIC = "\033[2;3m"
+_ANTHROPIC_ORANGE = _quota.CLAUDE_WEEKLY_QUOTA.identity_color
+_OPENAI_TEAL = _quota.CODEX_WEEKLY_QUOTA.identity_color
 
 _AGY_QUOTA_STATE_FILENAME = "agy-quota.json"
 _AGY_QUOTA_MAX_AGE_SECONDS_DEFAULT = 1800
 _AGY_PUBLISH_THROTTLE_SECONDS = 60
 _CODEX_CACHE_MAX_AGE_SECONDS = 900
+_CLAUDE_CACHE_MAX_AGE_SECONDS = 900
+_INBOX_MONITOR_MAX_AGE_SECONDS = 180
+_BANKED_RESETS_MAX_AGE_SECONDS = 900
+_SPEND_CACHE_MAX_AGE_SECONDS = 900
+_CACHE_HIT_MAX_AGE_SECONDS = 600
 _FIVE_HOUR_SECONDS = 5 * 60 * 60
 _WEEKLY_SECONDS = 7 * 24 * 60 * 60
+
+_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_STORAGE_ALERT_RE = re.compile(r"^[A-Za-z0-9_./%:;,() -]+$")
+_MODEL_GEN_PREFIX_RE = re.compile(r"^(?:gemini[\s-]+\d+(?:\.\d+)?|g\d+)[\s-]+", re.IGNORECASE)
+_MODEL_PAREN_EFFORT_RE = re.compile(
+    r"\s*\((low|med|medium|high|xhigh|extra[\s_-]?high|minimal|min|max)\)\s*$",
+    re.IGNORECASE,
+)
+_MODEL_SUFFIX_EFFORT_RE = re.compile(
+    r"[\s-]+(low|med|medium|high|xhigh|extra[\s_-]?high|minimal)\s*$",
+    re.IGNORECASE,
+)
+_PLAIN_CCWK_RE = re.compile(r"^ccWk\s+(\d+)%(.*)$")
+_EFFORT_ALIASES: dict[str, str] = {
+    "low": "low",
+    "med": "med",
+    "medium": "med",
+    "high": "high",
+    "xhigh": "xhigh",
+    "extra-high": "xhigh",
+    "extra_high": "xhigh",
+    "extra high": "xhigh",
+    "minimal": "min",
+    "min": "min",
+    "max": "max",
+}
+_DEFAULT_TIPS: tuple[str, ...] = (
+    "/compact to free context",
+    "/model to switch models",
+    "/clear resets context",
+    "Esc interrupts agent",
+    "Ctrl+R: search history",
+)
+
+DEFAULT_STATUSLINE_ORDER: tuple[str, ...] = (
+    "clock",
+    "model",
+    "session",
+    "context",
+    "claude-weekly",
+    "codex-weekly",
+    "agy-weekly",
+    "notifications",
+    "banked-resets",
+    "claude-five-hour",
+    "codex-five-hour",
+    "agy-five-hour",
+    "claude-five-hour-reset",
+    "claude-weekly-reset",
+    "codex-five-hour-reset",
+    "codex-weekly-reset",
+    "agy-five-hour-reset",
+    "agy-weekly-reset",
+    "session-cost",
+    "day-cost",
+    "week-cost",
+    "cache-hit",
+    "tip",
+)
+
+DEFAULT_AGY_CLIENT_CONFIG: dict[str, bool] = {
+    "show_session": True,
+    "show_project": False,
+    "show_worktree_icon": False,
+    "show_plan_tier": False,
+    "strip_model_generation_prefix": True,
+    "show_model_effort": True,
+    "show_tip": False,
+}
+
+_STATUSLINE_PATH_ENV_MAP: dict[str, str] = {
+    "inbox_monitor_dir": "AI_STATUSLINE_INBOX_MONITOR_DIR",
+    "agent_mail_sessions_dir": "AI_STATUSLINE_AGENT_MAIL_SESSIONS_DIR",
+    "storage_alert_file": "AI_STATUSLINE_STORAGE_ALERT_FILE",
+    "banked_resets_cache": "AI_STATUSLINE_BANKED_RESETS_CACHE",
+    "claude_weekly_cache": "AI_STATUSLINE_CLAUDE_WEEKLY_CACHE",
+    "claude_quota_state_file": "AI_STATUSLINE_CLAUDE_QUOTA_STATE_FILE",
+    "codex_weekly_cache": "AI_STATUSLINE_CODEX_WEEKLY_CACHE",
+    "api_spend_dir": "AI_STATUSLINE_API_SPEND_DIR",
+    "api_spend_file": "AI_STATUSLINE_API_SPEND_FILE",
+    "cache_hit_file": "AI_STATUSLINE_CACHE_HIT_FILE",
+    "tip_file": "AI_STATUSLINE_TIP_FILE",
+}
 
 
 def default_agy_quota_state_path() -> Path:
@@ -599,15 +694,202 @@ def render_agy_statusline_segment(
     return rendered
 
 
-def _short_model_label(payload: dict[str, Any]) -> str:
+def _format_reset_compact(reset_epoch: float | None) -> str:
+    if reset_epoch is None:
+        return ""
+    try:
+        dt = datetime.fromtimestamp(reset_epoch).astimezone()
+    except (OSError, OverflowError, ValueError):
+        return ""
+    hour_12 = dt.hour % 12 or 12
+    ampm = "a" if dt.hour < 12 else "p"
+    if dt.minute:
+        return f"{dt.month}/{dt.day} {hour_12}:{dt.minute:02d}{ampm}"
+    return f"{dt.month}/{dt.day} {hour_12}{ampm}"
+
+
+def default_statusline_config_path() -> Path:
+    """Return the shared statusline config path under ``XDG_CONFIG_HOME/ai-fleet``."""
+    from .config import resolve_base_dir
+
+    return resolve_base_dir("XDG_CONFIG_HOME", Path.home() / ".config") / "ai-fleet" / "statusline-config.json"
+
+
+def _parse_threshold_pair(raw: Any, default_yellow: float, default_red: float) -> dict[str, float]:
+    yellow = default_yellow
+    red = default_red
+    if isinstance(raw, dict):
+        parsed_yellow = _finite_number(raw.get("yellow_at"))
+        parsed_red = _finite_number(raw.get("red_at"))
+        if parsed_yellow is not None and 0.0 <= parsed_yellow <= 100.0:
+            yellow = parsed_yellow
+        if parsed_red is not None and 0.0 <= parsed_red <= 100.0:
+            red = parsed_red
+    if red < yellow:
+        red = yellow
+    return {"yellow_at": yellow, "red_at": red}
+
+
+def _collect_omit_ids(raw_omit: Any, billing_mode: str, host: str) -> set[str]:
+    result: set[str] = set()
+    if isinstance(raw_omit, list):
+        for item in raw_omit:
+            if isinstance(item, str) and item.strip():
+                result.add(item.strip())
+    elif isinstance(raw_omit, dict):
+        billing_map = raw_omit.get("billing")
+        if isinstance(billing_map, dict):
+            billing_items = billing_map.get(billing_mode)
+            if isinstance(billing_items, list):
+                for item in billing_items:
+                    if isinstance(item, str) and item.strip():
+                        result.add(item.strip())
+        host_map = raw_omit.get("host")
+        if isinstance(host_map, dict) and host:
+            host_items = host_map.get(host)
+            if isinstance(host_items, list):
+                for item in host_items:
+                    if isinstance(item, str) and item.strip():
+                        result.add(item.strip())
+    return result
+
+
+def _parse_order_list(raw_order: Any) -> list[str] | None:
+    if not isinstance(raw_order, list) or not raw_order:
+        return None
+    seen: set[str] = set()
+    parsed: list[str] = []
+    for item in raw_order:
+        if isinstance(item, str) and item.strip():
+            seg_id = item.strip()
+            if seg_id not in seen:
+                seen.add(seg_id)
+                parsed.append(seg_id)
+    return parsed or None
+
+
+def load_statusline_config(config_path: Path | None = None) -> dict[str, Any]:
+    """Load shared statusline configuration, failing open to canonical defaults."""
+    target = config_path or default_statusline_config_path()
+    raw = _read_raw_state(target) or {}
+
+    thresholds_raw = raw.get("thresholds")
+    if not isinstance(thresholds_raw, dict):
+        thresholds_raw = {}
+    thresholds = {
+        "context": _parse_threshold_pair(thresholds_raw.get("context"), 50.0, 80.0),
+        "quota": _parse_threshold_pair(thresholds_raw.get("quota"), 50.0, 75.0),
+    }
+
+    clients_raw = raw.get("clients")
+    agy_raw = clients_raw.get("agy") if isinstance(clients_raw, dict) else None
+    if not isinstance(agy_raw, dict):
+        agy_raw = {}
+    agy_opts = dict(DEFAULT_AGY_CLIENT_CONFIG)
+    for key in DEFAULT_AGY_CLIENT_CONFIG:
+        val = agy_raw.get(key)
+        if isinstance(val, bool):
+            agy_opts[key] = val
+
+    statusline_section = raw.get("statusline")
+    if not isinstance(statusline_section, dict):
+        statusline_section = {}
+
+    order = (
+        _parse_order_list(agy_raw.get("order"))
+        or _parse_order_list(raw.get("order"))
+        or _parse_order_list(statusline_section.get("order"))
+        or list(DEFAULT_STATUSLINE_ORDER)
+    )
+
+    billing_mode = (
+        "api" if os.environ.get("CLAUDE_CODE_USE_BEDROCK") else (os.environ.get("CC_BILLING_MODE") or "subscription")
+    )
+    host = (os.environ.get("AI_HOST") or "").strip()
+    omit = (
+        _collect_omit_ids(raw.get("omit"), billing_mode, host)
+        | _collect_omit_ids(statusline_section.get("omit"), billing_mode, host)
+        | _collect_omit_ids(agy_raw.get("omit"), billing_mode, host)
+    )
+
+    paths: dict[str, Path] = {}
+    raw_paths = raw.get("paths")
+    if isinstance(raw_paths, dict):
+        for key, value in raw_paths.items():
+            if isinstance(key, str) and isinstance(value, str) and value.strip():
+                paths[key] = Path(value.strip()).expanduser()
+    for key, env_var in _STATUSLINE_PATH_ENV_MAP.items():
+        if key not in paths:
+            env_val = (os.environ.get(env_var) or "").strip()
+            if env_val:
+                paths[key] = Path(env_val).expanduser()
+
+    return {
+        "schema_version": 1,
+        "thresholds": thresholds,
+        "order": order,
+        "omit": omit,
+        "paths": paths,
+        "agy": agy_opts,
+    }
+
+
+def _normalize_effort(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip().lower()
+    return _EFFORT_ALIASES.get(cleaned)
+
+
+def _short_model_label(
+    payload: dict[str, Any],
+    *,
+    strip_generation_prefix: bool = True,
+    show_effort: bool = True,
+) -> str:
     model = payload.get("model")
+    raw_display = ""
+    raw_id = ""
+    effort: str | None = None
     if isinstance(model, dict):
-        display = str(model.get("display_name") or model.get("id") or "Antigravity")
-    elif isinstance(model, str) and model:
-        display = model
-    else:
-        display = "Antigravity"
-    return display[:28] + ("…" if len(display) > 28 else "")
+        raw_display = str(model.get("display_name") or "").strip()
+        raw_id = str(model.get("id") or "").strip()
+        effort = _normalize_effort(model.get("effort") or model.get("reasoning_effort"))
+    elif isinstance(model, str) and model.strip():
+        raw_display = model.strip()
+        raw_id = raw_display
+    if effort is None:
+        effort = _normalize_effort(payload.get("effort") or payload.get("reasoning_effort"))
+
+    base = raw_display or raw_id or "Antigravity"
+
+    for candidate in (raw_display, raw_id):
+        if effort is not None or not candidate:
+            continue
+        paren_match = _MODEL_PAREN_EFFORT_RE.search(candidate)
+        if paren_match:
+            effort = _normalize_effort(paren_match.group(1))
+            continue
+        suffix_match = _MODEL_SUFFIX_EFFORT_RE.search(candidate)
+        if suffix_match:
+            effort = _normalize_effort(suffix_match.group(1))
+
+    base = _MODEL_PAREN_EFFORT_RE.sub("", base).strip()
+    if "-" in base or " " in base:
+        suffix_match = _MODEL_SUFFIX_EFFORT_RE.search(base)
+        if suffix_match and (raw_id == base or base == base.lower() or "-" in base):
+            base = base[: suffix_match.start()].strip()
+
+    if strip_generation_prefix:
+        stripped = _MODEL_GEN_PREFIX_RE.sub("", base).strip()
+        if stripped:
+            base = stripped
+
+    if base and base == base.lower() and ("-" in base or base.isalpha()):
+        base = " ".join(part.capitalize() for part in base.replace("-", " ").split())
+
+    label = f"{base} ({effort})" if (show_effort and effort and base) else (base or "Antigravity")
+    return label[:28] + ("…" if len(label) > 28 else "")
 
 
 def _project_and_worktree(payload: dict[str, Any]) -> tuple[str, str]:
@@ -625,35 +907,303 @@ def _project_and_worktree(payload: dict[str, Any]) -> tuple[str, str]:
     return Path(normalized).name or normalized, ""
 
 
-def _format_context_part(payload: dict[str, Any]) -> str:
+def _threshold_color(pct: float, yellow_at: float, red_at: float) -> str:
+    if pct >= red_at:
+        return _RED
+    if pct >= yellow_at:
+        return _YELLOW
+    return _GREEN
+
+
+def _format_context_part(
+    payload: dict[str, Any],
+    *,
+    yellow_at: float = 50.0,
+    red_at: float = 80.0,
+) -> str:
+    glyph = os.environ.get("AI_SL_CTX_GLYPH") or "\U0001fa9f"
+    pad = os.environ.get("AI_SL_CTX_PAD", " ")
     ctx = payload.get("context_window")
     used = _finite_number(ctx.get("used_percentage")) if isinstance(ctx, dict) else None
     if used is None:
-        return f"\U0001fa9f {_DIM}--%{_RESET}"
+        return f"{glyph}{pad}{_DIM}--%{_RESET}"
     clamped = max(0, min(100, round(used)))
-    color = _GREEN if clamped < 50 else (_YELLOW if clamped < 80 else _RED)
-    return f"\U0001fa9f {color}{clamped}%{_RESET}"
+    color = _threshold_color(float(clamped), yellow_at, red_at)
+    return f"{glyph}{pad}{color}{clamped}%{_RESET}"
+
+
+def _non_negative_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and value >= 0:
+        return value
+    if isinstance(value, float) and math.isfinite(value) and value >= 0 and value.is_integer():
+        return int(value)
+    return None
+
+
+def _resolve_notification_slug(payload: dict[str, Any], agent_mail_sessions_dir: Path | None) -> str:
+    if agent_mail_sessions_dir is not None:
+        for key in ("session_id", "conversation_id"):
+            raw_sid = payload.get(key)
+            if isinstance(raw_sid, str) and _SLUG_RE.fullmatch(raw_sid):
+                pointer = agent_mail_sessions_dir / f"{raw_sid}.slug"
+                try:
+                    candidate = pointer.read_text(encoding="utf-8").splitlines()[0].strip()
+                except (OSError, IndexError):
+                    candidate = ""
+                if _SLUG_RE.fullmatch(candidate):
+                    return candidate
+    for env_var in ("AI_SESSION_NAME", "AI_CLI_SESSION_NAME"):
+        candidate = (os.environ.get(env_var) or "").strip()
+        if _SLUG_RE.fullmatch(candidate):
+            return candidate
+    _, wt = _project_and_worktree(payload)
+    if wt and _SLUG_RE.fullmatch(wt):
+        return wt
+    return ""
+
+
+def _read_storage_alert(storage_alert_file: Path | None, now_ts: float) -> str:
+    if storage_alert_file is None:
+        return ""
+    try:
+        if storage_alert_file.is_symlink() or not storage_alert_file.is_file():
+            return ""
+        first_line = storage_alert_file.read_text(encoding="utf-8").splitlines()[0].strip()
+    except (OSError, IndexError, UnicodeError):
+        return ""
+    if " " not in first_line:
+        return ""
+    expires_raw, msg = first_line.split(" ", 1)
+    msg = msg.strip()
+    if not expires_raw.isdigit() or not msg or len(msg) > 512:
+        return ""
+    if now_ts > int(expires_raw):
+        return ""
+    if not _STORAGE_ALERT_RE.fullmatch(msg):
+        return ""
+    if msg.startswith("storage-critical: "):
+        return f"{_RED}{msg.removeprefix('storage-critical: ')}{_RESET}"
+    if msg.startswith("storage-alert: "):
+        return f"{_YELLOW}{msg.removeprefix('storage-alert: ')}{_RESET}"
+    color = _RED if "critical" in msg.lower() else _YELLOW
+    return f"{color}{msg}{_RESET}"
+
+
+def _read_unread_notifications(
+    payload: dict[str, Any],
+    paths: dict[str, Path],
+    now_ts: float,
+) -> str:
+    monitor_dir = paths.get("inbox_monitor_dir")
+    sessions_dir = paths.get("agent_mail_sessions_dir")
+    if monitor_dir is None and sessions_dir is None:
+        return ""
+
+    monitor_exists = monitor_dir is not None and monitor_dir.is_dir()
+    icon = f"{_DIM}⚡?{_RESET}" if monitor_exists else ""
+    fallback_display = icon
+
+    slug = _resolve_notification_slug(payload, sessions_dir)
+    if not slug:
+        return fallback_display
+
+    fresh = False
+    active_doc: dict[str, Any] | None = None
+    if monitor_dir is not None:
+        monitor_doc = _read_raw_state(monitor_dir / f"{slug}.statusline.json")
+        if monitor_doc is not None:
+            schema = monitor_doc.get("schema")
+            schema_ok = (isinstance(schema, str) and schema.endswith("inbox-statusline/v1")) or schema is None
+            at_val = _non_negative_int(monitor_doc.get("at"))
+            if schema_ok and at_val is not None:
+                if now_ts - at_val <= _INBOX_MONITOR_MAX_AGE_SECONDS:
+                    fresh = True
+                    active_doc = monitor_doc
+                    wake = monitor_doc.get("wake")
+                    if wake == "on":
+                        icon = ""
+                    elif wake == "degraded":
+                        icon = f"{_YELLOW}⚡!{_RESET}"
+                    elif wake == "off":
+                        icon = f"{_RED}⚡off{_RESET}"
+                else:
+                    fallback_display = f"{_DIM}⚡? 📬?{_RESET}"
+
+    legacy = 0
+    if not fresh:
+        if sessions_dir is None:
+            return fallback_display
+        fallback_doc = _read_raw_state(sessions_dir / f"{slug}.statusline.json")
+        if fallback_doc is None:
+            return fallback_display
+        active_doc = fallback_doc
+        if "gi" not in fallback_doc and fallback_doc.get("class") == "direct":
+            legacy = _non_negative_int(fallback_doc.get("count")) or 0
+
+    if active_doc is None:
+        return fallback_display
+
+    gi = _non_negative_int(active_doc.get("gi")) or 0
+    am = _non_negative_int(active_doc.get("am")) or 0
+    bz = _non_negative_int(active_doc.get("bz")) or 0
+    ot = _non_negative_int(active_doc.get("ot")) or 0
+    hd = _non_negative_int(active_doc.get("hd")) or 0
+    total = gi + am + bz + ot + legacy
+    if total == 0 and hd == 0:
+        return icon
+
+    parts = [f"📬{total}"]
+    if gi > 0:
+        parts.append(f"📥{gi}")
+    if am > 0:
+        parts.append(f"✉{am}")
+    if bz > 0:
+        parts.append(f"🐝{bz}")
+    if ot > 0:
+        parts.append(f"ot{ot}")
+    if hd > 0:
+        parts.append(f"hd{hd}")
+    counts = f"{_BOLD_YELLOW}{' '.join(parts)}{_RESET}"
+    return f"{icon} {counts}" if icon else counts
+
+
+def _read_claude_state_for_agy(
+    payload: dict[str, Any],
+    paths: dict[str, Path],
+    quota_thresholds: dict[str, float],
+    now_ts: float,
+) -> tuple[str, float | None, str, float | None]:
+    """Read Claude weekly and five-hour statusline data without invoking subprocesses."""
+    from .quota import CLAUDE_FIVE_HOUR_QUOTA, CLAUDE_WEEKLY_QUOTA, QuotaStatuslineSegment, read_latest_snapshot
+
+    weekly_text = ""
+    weekly_reset: float | None = None
+    five_hour_text = ""
+    five_hour_reset: float | None = None
+
+    weekly_cache = paths.get("claude_weekly_cache")
+    if weekly_cache is not None:
+        try:
+            lines = weekly_cache.read_text(encoding="utf-8").splitlines()
+            if len(lines) >= 2:
+                cached_ts = float(lines[0].strip())
+                raw_text = lines[1].strip()
+                if (
+                    raw_text
+                    and raw_text != "NONE"
+                    and now_ts - cached_ts <= _CLAUDE_CACHE_MAX_AGE_SECONDS
+                    and cached_ts <= now_ts + 60
+                ):
+                    plain_match = _PLAIN_CCWK_RE.match(raw_text)
+                    if plain_match:
+                        pct_int = int(plain_match.group(1))
+                        rest = plain_match.group(2)
+                        color = _threshold_color(
+                            float(pct_int),
+                            quota_thresholds["yellow_at"],
+                            quota_thresholds["red_at"],
+                        )
+                        weekly_text = f"{_ANTHROPIC_ORANGE}ccWk{_RESET} {color}{pct_int}%{_RESET}{rest}"
+                    else:
+                        weekly_text = raw_text
+        except (OSError, ValueError):
+            pass
+
+    state_doc: dict[str, Any] | None = None
+    state_file = paths.get("claude_quota_state_file")
+    if state_file is not None:
+        state_doc = _read_raw_state(state_file)
+
+    if state_doc is not None:
+        _, fallback_updated = _parse_iso_epoch(state_doc.get("updated_at"))
+        sd_reset = _finite_number(state_doc.get("seven_day_reset"))
+        if sd_reset is None:
+            _, sd_reset = _parse_iso_epoch(state_doc.get("seven_day_reset"))
+        if sd_reset is not None and sd_reset >= now_ts:
+            weekly_reset = sd_reset
+        if not weekly_text:
+            sd_pct = _finite_number(state_doc.get("seven_day_pct"))
+            _, sd_updated = _parse_iso_epoch(state_doc.get("seven_day_updated_at"))
+            obs_ts = sd_updated if sd_updated is not None else fallback_updated
+            if (
+                sd_pct is not None
+                and 0.0 <= sd_pct <= 100.0
+                and obs_ts is not None
+                and now_ts - obs_ts <= _AGY_QUOTA_MAX_AGE_SECONDS_DEFAULT
+                and (sd_reset is None or sd_reset >= now_ts)
+            ):
+                seg = QuotaStatuslineSegment(CLAUDE_WEEKLY_QUOTA)
+                weekly_text = (
+                    seg.render(sd_pct, sd_reset, now_ts) if sd_reset is not None else seg.render_without_pace(sd_pct)
+                )
+
+        fh_pct = _finite_number(state_doc.get("five_hour_pct"))
+        fh_reset = _finite_number(state_doc.get("five_hour_reset"))
+        if fh_reset is None:
+            _, fh_reset = _parse_iso_epoch(state_doc.get("five_hour_reset"))
+        _, fh_updated = _parse_iso_epoch(state_doc.get("five_hour_updated_at"))
+        fh_obs = fh_updated if fh_updated is not None else fallback_updated
+        if (
+            fh_pct is not None
+            and 0.0 <= fh_pct <= 100.0
+            and fh_obs is not None
+            and now_ts - fh_obs <= _AGY_QUOTA_MAX_AGE_SECONDS_DEFAULT
+            and (fh_reset is None or fh_reset > now_ts)
+        ):
+            fh_seg = QuotaStatuslineSegment(CLAUDE_FIVE_HOUR_QUOTA)
+            five_hour_text = (
+                fh_seg.render(fh_pct, fh_reset, now_ts) if fh_reset is not None else fh_seg.render_without_pace(fh_pct)
+            )
+            five_hour_reset = fh_reset
+
+    rate_limits = payload.get("rate_limits")
+    if isinstance(rate_limits, dict) and not five_hour_text:
+        fh_raw = rate_limits.get("five_hour")
+        if isinstance(fh_raw, dict):
+            fh_pct = _finite_number(fh_raw.get("used_percentage"))
+            fh_reset = _finite_number(fh_raw.get("resets_at"))
+            if fh_pct is not None and 0.0 <= fh_pct <= 100.0 and (fh_reset is None or fh_reset > now_ts):
+                fh_seg = QuotaStatuslineSegment(CLAUDE_FIVE_HOUR_QUOTA)
+                five_hour_text = (
+                    fh_seg.render(fh_pct, fh_reset, now_ts)
+                    if fh_reset is not None
+                    else fh_seg.render_without_pace(fh_pct)
+                )
+                five_hour_reset = fh_reset
+
+    if not weekly_text or weekly_reset is None:
+        try:
+            snap = read_latest_snapshot()
+        except Exception:
+            snap = None
+        if snap is not None:
+            _, snap_reset = _parse_iso_epoch(snap.reset_at)
+            if weekly_reset is None and snap_reset is not None and snap_reset >= now_ts:
+                weekly_reset = snap_reset
+            if not weekly_text:
+                segment = QuotaStatuslineSegment(CLAUDE_WEEKLY_QUOTA)
+                if snap_reset is not None:
+                    weekly_text = segment.render(snap.weekly_all_models_pct, snap_reset, now_ts)
+                else:
+                    weekly_text = segment.render_without_pace(snap.weekly_all_models_pct)
+
+    return weekly_text, weekly_reset, five_hour_text, five_hour_reset
 
 
 def _read_claude_segment_for_agy() -> str:
     """Read Claude weekly quota without invoking slow external subprocesses."""
-    from .quota import CLAUDE_WEEKLY_QUOTA, QuotaStatuslineSegment, read_latest_snapshot
-
-    try:
-        snap = read_latest_snapshot()
-    except Exception:
-        return ""
-    if snap is None:
-        return ""
-    segment = QuotaStatuslineSegment(CLAUDE_WEEKLY_QUOTA)
-    _, reset_epoch = _parse_iso_epoch(snap.reset_at)
-    if reset_epoch is not None:
-        return segment.render(snap.weekly_all_models_pct, reset_epoch, time.time())
-    return segment.render_without_pace(snap.weekly_all_models_pct)
+    weekly_text, _, _, _ = _read_claude_state_for_agy({}, {}, {"yellow_at": 50.0, "red_at": 75.0}, time.time())
+    return weekly_text
 
 
-def _read_codex_segment_for_agy(now_ts: float) -> str:
-    """Read cached Codex weekly quota written by statusline helpers with zero subprocesses.
+def _read_codex_state_for_agy(
+    now_ts: float,
+    paths: dict[str, Path],
+    quota_thresholds: dict[str, float],
+) -> tuple[str, float | None, str, float | None]:
+    """Read cached Codex weekly and five-hour quotas written by statusline helpers with zero subprocesses.
 
     Matches the POSIX ``statusline-command.sh`` writer path (``${TMPDIR:-/tmp}/.ai-sl-codexweeklypct-${UID:-0}``);
     on Windows, Git Bash's ``$UID`` is not exposed via ``os.getuid``, so cached ``cxWk`` display is POSIX-only
@@ -661,35 +1211,453 @@ def _read_codex_segment_for_agy(now_ts: float) -> str:
     """
     from .quota import CodexQuotaAdapter, QuotaStatuslineSegment
 
-    uid = os.getuid() if hasattr(os, "getuid") else 0
-    # Platform-specific: mirror POSIX `${TMPDIR:-/tmp}` literally so TMP/TEMP cannot diverge from the shell writer.
-    tmp_dir = Path(os.environ.get("TMPDIR") or ("/tmp" if os.name == "posix" else tempfile.gettempdir()))
-    cache_path = tmp_dir / f".ai-sl-codexweeklypct-{uid}"
+    cache_path = paths.get("codex_weekly_cache")
+    if cache_path is None:
+        uid = os.getuid() if hasattr(os, "getuid") else 0
+        # Platform-specific: mirror POSIX `${TMPDIR:-/tmp}` literally so TMP/TEMP cannot diverge from the shell writer.
+        tmp_dir = Path(os.environ.get("TMPDIR") or ("/tmp" if os.name == "posix" else tempfile.gettempdir()))
+        cache_path = tmp_dir / f".ai-sl-codexweeklypct-{uid}"
+    try:
+        lines = cache_path.read_text(encoding="utf-8").splitlines()
+        if len(lines) < 2:
+            return "", None, "", None
+        cached_ts = float(lines[0].strip())
+        if now_ts - cached_ts > _CODEX_CACHE_MAX_AGE_SECONDS or cached_ts > now_ts + 60:
+            return "", None, "", None
+        raw_json = lines[1].strip()
+        if not raw_json or raw_json == "NONE":
+            return "", None, "", None
+        doc = json.loads(raw_json)
+    except (OSError, ValueError):
+        return "", None, "", None
+    if not isinstance(doc, dict):
+        return "", None, "", None
+
+    weekly_text = ""
+    weekly_reset: float | None = None
+    used_pct = _finite_number(doc.get("used_percent"))
+    reset_epoch = _finite_number(doc.get("resets_at"))
+    window_mins = _finite_number(doc.get("window_duration_mins")) or 10080.0
+    if used_pct is not None and 0.0 <= used_pct <= 100.0:
+        window_seconds = int(window_mins * 60) if window_mins > 0 else _WEEKLY_SECONDS
+        segment = QuotaStatuslineSegment(CodexQuotaAdapter("cxWk", window_seconds))
+        if reset_epoch is not None and reset_epoch >= now_ts:
+            weekly_text = segment.render(used_pct, reset_epoch, now_ts)
+            weekly_reset = reset_epoch
+        else:
+            weekly_text = segment.render_without_pace(used_pct)
+
+    five_hour_text = ""
+    five_hour_reset: float | None = None
+    fh_doc = doc.get("five_hour")
+    if isinstance(fh_doc, dict):
+        fh_pct = _finite_number(fh_doc.get("used_percent"))
+        fh_reset = _finite_number(fh_doc.get("resets_at"))
+        if fh_pct is not None and 0.0 <= fh_pct <= 100.0 and fh_reset is not None and fh_reset > now_ts:
+            fh_int = max(0, min(100, round(fh_pct)))
+            color = _threshold_color(float(fh_int), quota_thresholds["yellow_at"], quota_thresholds["red_at"])
+            five_hour_text = f"{_OPENAI_TEAL}cx5h{_RESET} {color}{fh_int}%{_RESET}"
+            five_hour_reset = fh_reset
+
+    return weekly_text, weekly_reset, five_hour_text, five_hour_reset
+
+
+def _read_codex_segment_for_agy(now_ts: float) -> str:
+    weekly_text, _, _, _ = _read_codex_state_for_agy(now_ts, {}, {"yellow_at": 50.0, "red_at": 75.0})
+    return weekly_text
+
+
+def _read_banked_resets(paths: dict[str, Path], now_ts: float) -> str:
+    cache_path = paths.get("banked_resets_cache")
+    if cache_path is None:
+        return ""
+    try:
+        raw = cache_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return ""
+    stripped = raw.strip()
+    if not stripped or stripped == "NONE":
+        return ""
+    if stripped.startswith("{"):
+        try:
+            doc = json.loads(stripped)
+        except ValueError:
+            return ""
+        if not isinstance(doc, dict):
+            return ""
+        at_val = _finite_number(doc.get("at"))
+        if at_val is not None and (now_ts - at_val > _BANKED_RESETS_MAX_AGE_SECONDS or at_val > now_ts + 60):
+            return ""
+        text = doc.get("text")
+        return text.strip() if isinstance(text, str) and text.strip() and text.strip() != "NONE" else ""
+    lines = raw.splitlines()
+    if len(lines) >= 5 and lines[1].strip().isdigit():
+        ts = float(lines[1].strip())
+        if now_ts - ts > _BANKED_RESETS_MAX_AGE_SECONDS or ts > now_ts + 60:
+            return ""
+        text = lines[4].strip()
+        return text if text and text != "NONE" else ""
+    if len(lines) >= 2 and lines[0].strip().isdigit():
+        ts = float(lines[0].strip())
+        if now_ts - ts > _BANKED_RESETS_MAX_AGE_SECONDS or ts > now_ts + 60:
+            return ""
+        text = lines[1].strip()
+        return text if text and text != "NONE" else ""
+    text = lines[0].strip()
+    return text if text and text != "NONE" else ""
+
+
+def _read_spend_values(
+    payload: dict[str, Any],
+    paths: dict[str, Path],
+    now_ts: float,
+) -> tuple[float | None, float | None, float | None] | None:
+    spend_file = paths.get("api_spend_file")
+    if spend_file is None:
+        spend_dir = paths.get("api_spend_dir")
+        if spend_dir is None:
+            return None
+        sid = payload.get("session_id") or payload.get("conversation_id") or ""
+        if not isinstance(sid, str) or not _SLUG_RE.fullmatch(sid):
+            return None
+        spend_file = spend_dir / f"api-spend-{sid}"
+    try:
+        lines = spend_file.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return None
+    if len(lines) < 2:
+        return None
+    try:
+        ts = float(lines[0].strip())
+    except ValueError:
+        return None
+    if now_ts - ts > _SPEND_CACHE_MAX_AGE_SECONDS or ts > now_ts + 60:
+        return None
+
+    def _parse_amount(idx: int) -> float | None:
+        if idx >= len(lines):
+            return None
+        raw = lines[idx].strip()
+        if not raw:
+            return None
+        try:
+            val = float(raw)
+        except ValueError:
+            return None
+        return val if math.isfinite(val) and val >= 0.0 else None
+
+    return _parse_amount(1), _parse_amount(2), _parse_amount(3)
+
+
+def _read_cache_hit(paths: dict[str, Path], now_ts: float) -> str:
+    cache_path = paths.get("cache_hit_file")
+    if cache_path is None:
+        return ""
     try:
         lines = cache_path.read_text(encoding="utf-8").splitlines()
         if len(lines) < 2:
             return ""
-        cached_ts = float(lines[0].strip())
-        if now_ts - cached_ts > _CODEX_CACHE_MAX_AGE_SECONDS or cached_ts > now_ts + 60:
-            return ""
-        raw_json = lines[1].strip()
-        if not raw_json or raw_json == "NONE":
-            return ""
-        doc = json.loads(raw_json)
+        ts = float(lines[0].strip())
+        pct = int(lines[1].strip())
     except (OSError, ValueError):
         return ""
-    if not isinstance(doc, dict):
+    if now_ts - ts > _CACHE_HIT_MAX_AGE_SECONDS or ts > now_ts + 60 or pct <= 0 or pct > 100:
         return ""
-    used_pct = _finite_number(doc.get("used_percent"))
-    reset_epoch = _finite_number(doc.get("resets_at"))
-    window_mins = _finite_number(doc.get("window_duration_mins")) or 10080.0
-    if used_pct is None or not (0.0 <= used_pct <= 100.0):
+    color = _GREEN if pct >= 80 else (_YELLOW if pct >= 60 else _RED)
+    return f"{color}↑{pct}%{_RESET}"
+
+
+def _read_tip(paths: dict[str, Path], show_tip: bool, now_ts: float) -> str:
+    tip_file = paths.get("tip_file")
+    if tip_file is not None:
+        try:
+            lines = [line.strip() for line in tip_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        except (OSError, UnicodeError):
+            lines = []
+        if lines:
+            chosen = lines[int(now_ts) // 45 % len(lines)]
+            return f"{_DIM_ITALIC}{chosen}{_RESET}"
+    if not show_tip:
         return ""
-    window_seconds = int(window_mins * 60) if window_mins > 0 else _WEEKLY_SECONDS
-    segment = QuotaStatuslineSegment(CodexQuotaAdapter("cxWk", window_seconds))
-    if reset_epoch is not None and reset_epoch >= now_ts:
-        return segment.render(used_pct, reset_epoch, now_ts)
-    return segment.render_without_pace(used_pct)
+    chosen = _DEFAULT_TIPS[int(now_ts) // 45 % len(_DEFAULT_TIPS)]
+    return f"{_DIM_ITALIC}{chosen}{_RESET}"
+
+
+def _select_agy_window_bucket(status: dict[str, Any], window_kind: str) -> dict[str, Any] | None:
+    buckets = status.get("buckets")
+    if not isinstance(buckets, dict):
+        return None
+    matches = [
+        b
+        for b in buckets.values()
+        if isinstance(b, dict)
+        and b.get("status") == "ok"
+        and b.get("window_kind") == window_kind
+        and _finite_number(b.get("used_percent")) is not None
+    ]
+    if not matches:
+        return None
+    matches.sort(key=lambda b: str(b.get("bucket_id", "")))
+    return matches[0]
+
+
+def _render_agy_bucket(bucket: dict[str, Any] | None, window_kind: str, now_ts: float) -> tuple[str, float | None]:
+    if bucket is None:
+        return "", None
+    from .quota import AGY_FIVE_HOUR_QUOTA, AGY_WEEKLY_QUOTA, QuotaStatuslineSegment
+
+    used_pct = _finite_number(bucket.get("used_percent"))
+    if used_pct is None:
+        return "", None
+    adapter = AGY_WEEKLY_QUOTA if window_kind == "seven_day" else AGY_FIVE_HOUR_QUOTA
+    segment = QuotaStatuslineSegment(adapter)
+    reset_epoch = _finite_number(bucket.get("reset_epoch"))
+    if reset_epoch is not None:
+        text = segment.render(used_pct, reset_epoch, now_ts)
+        return text, reset_epoch if reset_epoch >= now_ts else None
+    return segment.render_without_pace(used_pct), None
+
+
+@dataclass
+class _StatuslineRenderContext:
+    payload: dict[str, Any]
+    now_dt: datetime
+    now_ts: float
+    state_path: Path
+    config: dict[str, Any]
+    active_order: tuple[str, ...]
+    active_set: frozenset[str]
+    agy_weekly_text: str
+    agy_weekly_reset: float | None
+    agy_five_hour_text: str
+    agy_five_hour_reset: float | None
+    claude_weekly_text: str
+    claude_weekly_reset: float | None
+    claude_five_hour_text: str
+    claude_five_hour_reset: float | None
+    codex_weekly_text: str
+    codex_weekly_reset: float | None
+    codex_five_hour_text: str
+    codex_five_hour_reset: float | None
+    spend_values: tuple[float | None, float | None, float | None] | None
+
+
+def _should_merge_reset(ctx: _StatuslineRenderContext, main_id: str, reset_id: str, main_text: str) -> bool:
+    return main_id in ctx.active_set and reset_id in ctx.active_set and bool(main_text)
+
+
+def _append_reset_suffix(text: str, reset_epoch: float | None) -> str:
+    if not text or reset_epoch is None or "↻" in text or "🔄" in text:
+        return text
+    formatted = _format_reset_compact(reset_epoch)
+    return f"{text} {_CYAN}↻{formatted}{_RESET}" if formatted else text
+
+
+def _render_standalone_reset(brand_color: str, label: str, reset_epoch: float | None) -> str:
+    formatted = _format_reset_compact(reset_epoch)
+    if not formatted:
+        return ""
+    return f"{brand_color}{label}{_RESET} {_CYAN}↻{formatted}{_RESET}"
+
+
+def _render_clock_segment(ctx: _StatuslineRenderContext) -> str:
+    clock = ctx.now_dt.astimezone().strftime("%H:%M")
+    return f"{_DIM}{clock}{_RESET}"
+
+
+def _render_model_segment(ctx: _StatuslineRenderContext) -> str:
+    agy_opts = ctx.config["agy"]
+    return _short_model_label(
+        ctx.payload,
+        strip_generation_prefix=agy_opts["strip_model_generation_prefix"],
+        show_effort=agy_opts["show_model_effort"],
+    )
+
+
+def _render_session_segment(ctx: _StatuslineRenderContext) -> str:
+    agy_opts = ctx.config["agy"]
+    if not agy_opts["show_session"]:
+        return ""
+    project, wt = _project_and_worktree(ctx.payload)
+    session_name = (os.environ.get("AI_SESSION_NAME") or os.environ.get("AI_CLI_SESSION_NAME") or "").strip()
+    if agy_opts["show_project"]:
+        if wt:
+            wt_disp = wt if len(wt) <= 18 else f"{wt[:17]}…"
+            if agy_opts["show_worktree_icon"]:
+                return f"{_BOLD}{project}{_RESET} {_MAGENTA}⎇{_RESET} {_DIM}{wt_disp}{_RESET}"
+            return f"{_BOLD}{project}{_RESET} {_DIM}{wt_disp}{_RESET}"
+        return f"{_BOLD}{project}{_RESET}" if project else ""
+    label = session_name or wt
+    if not label:
+        return ""
+    if agy_opts["show_worktree_icon"] and not session_name and wt:
+        return f"{_MAGENTA}⎇{_RESET} {label}"
+    return label
+
+
+def _render_context_segment(ctx: _StatuslineRenderContext) -> str:
+    ctx_thresh = ctx.config["thresholds"]["context"]
+    return _format_context_part(ctx.payload, yellow_at=ctx_thresh["yellow_at"], red_at=ctx_thresh["red_at"])
+
+
+def _render_claude_weekly_segment(ctx: _StatuslineRenderContext) -> str:
+    if not ctx.claude_weekly_text:
+        return ""
+    if _should_merge_reset(ctx, "claude-weekly", "claude-weekly-reset", ctx.claude_weekly_text):
+        return _append_reset_suffix(ctx.claude_weekly_text, ctx.claude_weekly_reset)
+    return ctx.claude_weekly_text
+
+
+def _render_claude_weekly_reset_segment(ctx: _StatuslineRenderContext) -> str:
+    if _should_merge_reset(ctx, "claude-weekly", "claude-weekly-reset", ctx.claude_weekly_text):
+        return ""
+    return _render_standalone_reset(_ANTHROPIC_ORANGE, "ccWk", ctx.claude_weekly_reset)
+
+
+def _render_claude_five_hour_segment(ctx: _StatuslineRenderContext) -> str:
+    if not ctx.claude_five_hour_text:
+        return ""
+    if _should_merge_reset(ctx, "claude-five-hour", "claude-five-hour-reset", ctx.claude_five_hour_text):
+        return _append_reset_suffix(ctx.claude_five_hour_text, ctx.claude_five_hour_reset)
+    return ctx.claude_five_hour_text
+
+
+def _render_claude_five_hour_reset_segment(ctx: _StatuslineRenderContext) -> str:
+    if _should_merge_reset(ctx, "claude-five-hour", "claude-five-hour-reset", ctx.claude_five_hour_text):
+        return ""
+    return _render_standalone_reset(_ANTHROPIC_ORANGE, "cc5h", ctx.claude_five_hour_reset)
+
+
+def _render_codex_weekly_segment(ctx: _StatuslineRenderContext) -> str:
+    if not ctx.codex_weekly_text:
+        return ""
+    if _should_merge_reset(ctx, "codex-weekly", "codex-weekly-reset", ctx.codex_weekly_text):
+        return _append_reset_suffix(ctx.codex_weekly_text, ctx.codex_weekly_reset)
+    return ctx.codex_weekly_text
+
+
+def _render_codex_weekly_reset_segment(ctx: _StatuslineRenderContext) -> str:
+    if _should_merge_reset(ctx, "codex-weekly", "codex-weekly-reset", ctx.codex_weekly_text):
+        return ""
+    return _render_standalone_reset(_OPENAI_TEAL, "cxWk", ctx.codex_weekly_reset)
+
+
+def _render_codex_five_hour_segment(ctx: _StatuslineRenderContext) -> str:
+    if not ctx.codex_five_hour_text:
+        return ""
+    if _should_merge_reset(ctx, "codex-five-hour", "codex-five-hour-reset", ctx.codex_five_hour_text):
+        return _append_reset_suffix(ctx.codex_five_hour_text, ctx.codex_five_hour_reset)
+    return ctx.codex_five_hour_text
+
+
+def _render_codex_five_hour_reset_segment(ctx: _StatuslineRenderContext) -> str:
+    if _should_merge_reset(ctx, "codex-five-hour", "codex-five-hour-reset", ctx.codex_five_hour_text):
+        return ""
+    return _render_standalone_reset(_OPENAI_TEAL, "cx5h", ctx.codex_five_hour_reset)
+
+
+def _render_agy_weekly_segment(ctx: _StatuslineRenderContext) -> str:
+    if not ctx.agy_weekly_text:
+        return ""
+    if _should_merge_reset(ctx, "agy-weekly", "agy-weekly-reset", ctx.agy_weekly_text):
+        return _append_reset_suffix(ctx.agy_weekly_text, ctx.agy_weekly_reset)
+    return ctx.agy_weekly_text
+
+
+def _render_agy_weekly_reset_segment(ctx: _StatuslineRenderContext) -> str:
+    if _should_merge_reset(ctx, "agy-weekly", "agy-weekly-reset", ctx.agy_weekly_text):
+        return ""
+    return _render_standalone_reset(_GOOGLE_BLUE, "agyWk", ctx.agy_weekly_reset)
+
+
+def _render_agy_five_hour_segment(ctx: _StatuslineRenderContext) -> str:
+    if not ctx.agy_five_hour_text:
+        return ""
+    if _should_merge_reset(ctx, "agy-five-hour", "agy-five-hour-reset", ctx.agy_five_hour_text):
+        return _append_reset_suffix(ctx.agy_five_hour_text, ctx.agy_five_hour_reset)
+    return ctx.agy_five_hour_text
+
+
+def _render_agy_five_hour_reset_segment(ctx: _StatuslineRenderContext) -> str:
+    if _should_merge_reset(ctx, "agy-five-hour", "agy-five-hour-reset", ctx.agy_five_hour_text):
+        return ""
+    return _render_standalone_reset(_GOOGLE_BLUE, "agy5h", ctx.agy_five_hour_reset)
+
+
+def _render_notifications_segment(ctx: _StatuslineRenderContext) -> str:
+    paths = ctx.config["paths"]
+    storage_part = _read_storage_alert(paths.get("storage_alert_file"), ctx.now_ts)
+    unread_part = _read_unread_notifications(ctx.payload, paths, ctx.now_ts)
+    return " ".join(part for part in (storage_part, unread_part) if part)
+
+
+def _render_banked_resets_segment(ctx: _StatuslineRenderContext) -> str:
+    return _read_banked_resets(ctx.config["paths"], ctx.now_ts)
+
+
+def _render_session_cost_segment(ctx: _StatuslineRenderContext) -> str:
+    if ctx.spend_values is None or ctx.spend_values[0] is None:
+        return ""
+    return f"{_DIM}${_RESET}{ctx.spend_values[0]:.2f}"
+
+
+def _render_day_cost_segment(ctx: _StatuslineRenderContext) -> str:
+    if ctx.spend_values is None or ctx.spend_values[1] is None:
+        return ""
+    return f"{_DIM}Σ24h ${_RESET}{ctx.spend_values[1]:.2f}"
+
+
+def _render_week_cost_segment(ctx: _StatuslineRenderContext) -> str:
+    if ctx.spend_values is None or ctx.spend_values[2] is None:
+        return ""
+    return f"{_DIM}Σ7d ${_RESET}{ctx.spend_values[2]:.2f}"
+
+
+def _render_cache_hit_segment(ctx: _StatuslineRenderContext) -> str:
+    return _read_cache_hit(ctx.config["paths"], ctx.now_ts)
+
+
+def _render_tip_segment(ctx: _StatuslineRenderContext) -> str:
+    return _read_tip(ctx.config["paths"], ctx.config["agy"]["show_tip"], ctx.now_ts)
+
+
+def _render_plan_tier_segment(ctx: _StatuslineRenderContext) -> str:
+    if not ctx.config["agy"]["show_plan_tier"]:
+        return ""
+    plan_tier = ctx.payload.get("plan_tier")
+    if isinstance(plan_tier, str) and plan_tier.strip():
+        return f"{_GOOGLE_BLUE}{plan_tier.strip()}{_RESET}"
+    return ""
+
+
+SegmentRenderer = Callable[[_StatuslineRenderContext], str]
+
+SEGMENT_RENDERERS: dict[str, SegmentRenderer] = {
+    "clock": _render_clock_segment,
+    "model": _render_model_segment,
+    "session": _render_session_segment,
+    "context": _render_context_segment,
+    "claude-weekly": _render_claude_weekly_segment,
+    "codex-weekly": _render_codex_weekly_segment,
+    "agy-weekly": _render_agy_weekly_segment,
+    "notifications": _render_notifications_segment,
+    "banked-resets": _render_banked_resets_segment,
+    "claude-five-hour": _render_claude_five_hour_segment,
+    "codex-five-hour": _render_codex_five_hour_segment,
+    "agy-five-hour": _render_agy_five_hour_segment,
+    "claude-five-hour-reset": _render_claude_five_hour_reset_segment,
+    "claude-weekly-reset": _render_claude_weekly_reset_segment,
+    "codex-five-hour-reset": _render_codex_five_hour_reset_segment,
+    "codex-weekly-reset": _render_codex_weekly_reset_segment,
+    "agy-five-hour-reset": _render_agy_five_hour_reset_segment,
+    "agy-weekly-reset": _render_agy_weekly_reset_segment,
+    "session-cost": _render_session_cost_segment,
+    "day-cost": _render_day_cost_segment,
+    "week-cost": _render_week_cost_segment,
+    "cache-hit": _render_cache_hit_segment,
+    "tip": _render_tip_segment,
+    "plan-tier": _render_plan_tier_segment,
+}
 
 
 def _should_publish_throttled(state_path: Path, now_ts: float) -> bool:
@@ -712,46 +1680,98 @@ def render_agy_statusline(
     now: datetime | None = None,
     state_path: Path | None = None,
     publish: bool = True,
+    config_path: Path | None = None,
 ) -> str:
     """Ingest an Antigravity statusLine JSON payload and render a compact single-line TUI bar."""
     now_dt = (now or datetime.now(UTC)).astimezone(UTC)
+    now_ts = now_dt.timestamp()
     target = state_path or agy_quota_settings()[0]
 
     recorded = record_agy_statusline_payload(payload, now=now_dt, state_path=target)
-    if publish and recorded is not None and _should_publish_throttled(target, now_dt.timestamp()):
+    if publish and recorded is not None and _should_publish_throttled(target, now_ts):
         with contextlib.suppress(Exception):
             publish_agy_quota(now=now_dt, state_path=target)
 
-    clock = now_dt.astimezone().strftime("%H:%M")
-    model = _short_model_label(payload)
-    project, wt = _project_and_worktree(payload)
-    ctx_part = _format_context_part(payload)
-    agy_part = render_agy_statusline_segment(
-        now=now_dt,
-        state_path=target,
-        allow_kv_fallback=False,
-        include_reset=True,
+    config = load_statusline_config(config_path)
+    omit_set: set[str] = config["omit"]
+    active_order = tuple(seg for seg in config["order"] if seg not in omit_set)
+    active_set = frozenset(active_order)
+    paths: dict[str, Path] = config["paths"]
+    quota_thresholds: dict[str, float] = config["thresholds"]["quota"]
+
+    agy_weekly_text = ""
+    agy_weekly_reset: float | None = None
+    agy_five_hour_text = ""
+    agy_five_hour_reset: float | None = None
+    if active_set & {"agy-weekly", "agy-weekly-reset", "agy-five-hour", "agy-five-hour-reset"}:
+        agy_status = read_agy_quota_status(now=now_dt, state_path=target, allow_kv_fallback=False)
+        agy_weekly_text, agy_weekly_reset = _render_agy_bucket(
+            _select_agy_window_bucket(agy_status, "seven_day"), "seven_day", now_ts
+        )
+        agy_five_hour_text, agy_five_hour_reset = _render_agy_bucket(
+            _select_agy_window_bucket(agy_status, "five_hour"), "five_hour", now_ts
+        )
+
+    claude_weekly_text = ""
+    claude_weekly_reset: float | None = None
+    claude_five_hour_text = ""
+    claude_five_hour_reset: float | None = None
+    if active_set & {"claude-weekly", "claude-weekly-reset", "claude-five-hour", "claude-five-hour-reset"}:
+        claude_weekly_text, claude_weekly_reset, claude_five_hour_text, claude_five_hour_reset = (
+            _read_claude_state_for_agy(payload, paths, quota_thresholds, now_ts)
+        )
+
+    codex_weekly_text = ""
+    codex_weekly_reset: float | None = None
+    codex_five_hour_text = ""
+    codex_five_hour_reset: float | None = None
+    if active_set & {"codex-weekly", "codex-weekly-reset", "codex-five-hour", "codex-five-hour-reset"}:
+        codex_weekly_text, codex_weekly_reset, codex_five_hour_text, codex_five_hour_reset = _read_codex_state_for_agy(
+            now_ts, paths, quota_thresholds
+        )
+
+    spend_values = (
+        _read_spend_values(payload, paths, now_ts) if active_set & {"session-cost", "day-cost", "week-cost"} else None
     )
-    cc_part = _read_claude_segment_for_agy()
-    cx_part = _read_codex_segment_for_agy(now_dt.timestamp())
+
+    ctx = _StatuslineRenderContext(
+        payload=payload,
+        now_dt=now_dt,
+        now_ts=now_ts,
+        state_path=target,
+        config=config,
+        active_order=active_order,
+        active_set=active_set,
+        agy_weekly_text=agy_weekly_text,
+        agy_weekly_reset=agy_weekly_reset,
+        agy_five_hour_text=agy_five_hour_text,
+        agy_five_hour_reset=agy_five_hour_reset,
+        claude_weekly_text=claude_weekly_text,
+        claude_weekly_reset=claude_weekly_reset,
+        claude_five_hour_text=claude_five_hour_text,
+        claude_five_hour_reset=claude_five_hour_reset,
+        codex_weekly_text=codex_weekly_text,
+        codex_weekly_reset=codex_weekly_reset,
+        codex_five_hour_text=codex_five_hour_text,
+        codex_five_hour_reset=codex_five_hour_reset,
+        spend_values=spend_values,
+    )
+
+    segments: list[str] = []
+    for seg_id in active_order:
+        renderer = SEGMENT_RENDERERS.get(seg_id)
+        if renderer is None:
+            continue
+        rendered_part = renderer(ctx)
+        if rendered_part:
+            segments.append(rendered_part)
+
+    if config["agy"]["show_plan_tier"] and "plan-tier" not in active_set and "plan-tier" not in omit_set:
+        plan_part = _render_plan_tier_segment(ctx)
+        if plan_part:
+            segments.append(plan_part)
 
     sep = f"{_DIM}│{_RESET}"
-    if wt:
-        wt_disp = wt if len(wt) <= 18 else f"{wt[:17]}…"
-        loc = f"{_BOLD}{project}{_RESET} {_MAGENTA}⎇{_RESET} {_DIM}{wt_disp}{_RESET}"
-    else:
-        loc = f"{_BOLD}{project}{_RESET}"
-
-    segments = [f"{_DIM}{clock}{_RESET}", model, loc, ctx_part]
-    if agy_part:
-        segments.append(agy_part)
-    if cc_part:
-        segments.append(cc_part)
-    if cx_part:
-        segments.append(cx_part)
-    plan_tier = payload.get("plan_tier")
-    if isinstance(plan_tier, str) and plan_tier.strip():
-        segments.append(f"{_GOOGLE_BLUE}{plan_tier.strip()}{_RESET}")
     line = f" {sep} ".join(segments)
     return line.replace("\r", " ").replace("\n", " ") + _RESET
 
