@@ -89,6 +89,7 @@ from .cc_migrate import (
     transcript_title,
     transcript_titles,
 )
+from .git_repair import _git_env
 from .session_adopt_renames import RenamePlan, apply_renames, hook_failure_warning, plan_renames
 
 #: Headroom demanded on top of the bytes an adoption actually plans to write.
@@ -386,6 +387,40 @@ def describe_candidate(path: Path) -> TitleCandidate:
         cwd=_first_cwd(path),
         mtime=mtime,
     )
+
+
+def _repo_worktree_paths(repo_root: Path) -> list[Path]:
+    """Every worktree path belonging to ``repo_root`` (excluding ``repo_root`` itself)."""
+    root = repo_root.resolve()
+    seen: set[Path] = {root}
+    paths: list[Path] = []
+
+    def add(candidate: Path) -> None:
+        resolved = candidate.resolve()
+        if resolved not in seen and resolved.is_dir():
+            seen.add(resolved)
+            paths.append(resolved)
+
+    try:
+        listed = subprocess.run(
+            ["git", "-C", str(root), "worktree", "list", "--porcelain"],
+            capture_output=True,
+            text=True,
+            env=_git_env(),
+            check=False,
+        )
+    except OSError:
+        listed = None
+    if listed is not None and listed.returncode == 0:
+        for line in listed.stdout.splitlines():
+            if line.startswith("worktree "):
+                add(Path(line[len("worktree ") :].strip()))
+    for parent in (root / ".worktrees", root / ".claude" / "worktrees"):
+        if parent.is_dir():
+            for child in sorted(parent.iterdir()):
+                if child.is_dir():
+                    add(child)
+    return paths
 
 
 def _project_dirs_for_repo(repo_root: Path, claude_home: Path | None) -> list[Path]:
@@ -1255,6 +1290,7 @@ def adopt_session(
     :class:`InsufficientSpaceError` before writing anything.
     """
     repo_root = repo_root.resolve()
+    explicit_source = source_root is not None or source_project_dir is not None
     source_root = (source_root or repo_root).resolve()
     home = claude_home if claude_home is not None else Path.home() / ".claude"
 
@@ -1267,8 +1303,27 @@ def adopt_session(
 
     source_dir = (source_project_dir or cc_project_dir(source_root, home)).resolve()
     src_jsonl = find_transcript(source_dir, title=ai_name)
-    dest_root_guess = repo_root / ".worktrees" / target_title
+    dest_root_guess = (repo_root / ".worktrees" / target_title).resolve()
     already = probe_resolves(dest_root_guess, target_title, home)
+    if src_jsonl is None and already is None and not explicit_source:
+        worktree_matches: list[tuple[Path, Path, Path]] = []
+        for wt_path in _repo_worktree_paths(repo_root):
+            if wt_path == dest_root_guess:
+                continue
+            wt_dir = cc_project_dir(wt_path, home).resolve()
+            if wt_dir == source_dir:
+                continue
+            found = find_transcript(wt_dir, title=ai_name)
+            if found is not None:
+                worktree_matches.append((wt_path, wt_dir, found))
+        if len(worktree_matches) == 1:
+            source_root, source_dir, src_jsonl = worktree_matches[0]
+        elif len(worktree_matches) > 1:
+            locations = ", ".join(str(wt_path) for wt_path, _, _ in worktree_matches)
+            raise AdoptionError(
+                f"transcript titled {ai_name!r} found in multiple worktrees ({locations}) — "
+                f"pass -s/--source <worktree> or -t/--transcript <path> to choose one"
+            )
 
     # Locating the transcript first is read-only, and it makes this refusal
     # *precise*: the session being adopted can be recognised by its UUID as well
@@ -1303,9 +1358,14 @@ def adopt_session(
                 dry_run=dry_run,
                 already_adopted=True,
             )
+        available = (
+            sorted({t for p in source_dir.glob("*.jsonl") if (t := transcript_title(p))}) if source_dir.is_dir() else []
+        )
+        found_hint = f" (found titles: {', '.join(repr(t) for t in available[:5])})" if available else ""
         raise AdoptionError(
-            f"no transcript titled {ai_name!r} in {source_dir} — nothing to adopt "
-            f"(check the title with `ai migrate-transcript --dry-run`, or pass -s/--source)"
+            f"no transcript titled {ai_name!r} in {source_dir}{found_hint} — nothing to adopt "
+            f"(check the title with `ai migrate-transcript --dry-run` or `ai session-audit`, "
+            f"or pass -s/--source or -t/--transcript)"
         )
 
     candidates = find_title_candidates(repo_root, ai_name, home, extra_dirs=[source_dir])

@@ -1446,6 +1446,50 @@ def test_cli_given_no_name_and_no_all_flag_when_invoked_then_refused(cli_world):
     assert "NAME is required" in err
 
 
+def test_cli_given_session_ran_in_worktree_when_adopted_without_source_flag_then_auto_detects_worktree_slug(cli_world):
+    wt = cli_world["repo"] / ".claude" / "worktrees" / "feature-a"
+    _git("worktree", "add", "-q", "-b", "wt-feature-a", str(wt), "origin/main", cwd=cli_world["repo"])
+    wt_slug_dir = cc_project_dir(wt, cli_world["home"])
+    _write_transcript(wt_slug_dir, OTHER_UUID, "myrepo-tst-7", wt)
+
+    code, out, err = run_cli(["ai", "adopt-session", "myrepo-tst-7", "-y"])
+
+    assert code == 0, err
+    assert "Adopted myrepo-tst-7" in out
+    assert probe_resolves(cli_world["repo"] / ".worktrees" / "myrepo-tst-7", "myrepo-tst-7", cli_world["home"])
+
+
+def test_cli_given_matching_title_in_two_worktrees_when_adopted_without_source_then_refuses_listing_both(cli_world):
+    wt_a = cli_world["repo"] / ".claude" / "worktrees" / "feature-a"
+    wt_b = cli_world["repo"] / ".claude" / "worktrees" / "feature-b"
+    _git("worktree", "add", "-q", "-b", "wt-feature-a", str(wt_a), "origin/main", cwd=cli_world["repo"])
+    _git("worktree", "add", "-q", "-b", "wt-feature-b", str(wt_b), "origin/main", cwd=cli_world["repo"])
+    _write_transcript(cc_project_dir(wt_a, cli_world["home"]), OTHER_UUID, "myrepo-tst-7", wt_a)
+    _write_transcript(
+        cc_project_dir(wt_b, cli_world["home"]), "cccccccc-0000-4000-8000-000000000003", "myrepo-tst-7", wt_b
+    )
+
+    code, _out, err = run_cli(["ai", "adopt-session", "myrepo-tst-7", "-y"])
+
+    assert code == 1
+    assert "multiple worktrees" in err
+    assert str(wt_a.resolve()) in err
+    assert str(wt_b.resolve()) in err
+    assert "-s/--source" in err
+
+
+def test_cli_given_wrong_title_in_source_dir_when_adopted_then_error_lists_available_titles(cli_world):
+    wt = cli_world["repo"] / ".claude" / "worktrees" / "feature-a"
+    _git("worktree", "add", "-q", "-b", "wt-feature-a", str(wt), "origin/main", cwd=cli_world["repo"])
+    _write_transcript(cc_project_dir(wt, cli_world["home"]), OTHER_UUID, "actual-title", wt)
+
+    code, _out, err = run_cli(["ai", "adopt-session", "wrong-title", "-s", str(wt), "-y"])
+
+    assert code == 1
+    assert "found titles: 'actual-title'" in err
+    assert "-t/--transcript" in err
+
+
 @pytest.fixture
 def orphaned_transcript(cli_world):
     """The session's transcript lives only under a project directory whose source is gone.
