@@ -443,8 +443,8 @@ def test_given_session_named_by_hand_in_codex_before_slots_when_relaunching_with
         HOOK,
         "-c",
         "check_for_update_on_startup=false",
-        "resume",
         "--dangerously-bypass-approvals-and-sandbox",
+        "resume",
         "--no-daemon",
         THREAD,
     ]
@@ -504,8 +504,8 @@ def test_given_resume_prompt_file_when_slot_launches_then_codex_gets_the_prompt_
         HOOK,
         "-c",
         "check_for_update_on_startup=false",
-        "resume",
         "--dangerously-bypass-approvals-and-sandbox",
+        "resume",
         "--no-daemon",
         THREAD,
         "continue the task",
@@ -521,7 +521,7 @@ def test_given_named_codex_thread_when_bare_launching_ai_cx_then_resumes_that_th
     with patch("ai_cli.codex_session.exclusive_process_flags", return_value=[]):
         command = _bare_engine_command("cx", NAME, Path.cwd(), None, "--no-sandbox", [])
 
-    assert command == ["codex", "resume", "--dangerously-bypass-approvals-and-sandbox", THREAD]
+    assert command == ["codex", "--dangerously-bypass-approvals-and-sandbox", "resume", THREAD]
 
 
 def test_given_pi_bare_launch_without_resume_flag_when_launching_then_continues_its_session():
@@ -553,8 +553,8 @@ def test_given_codex_offering_no_daemon_when_bare_launching_then_each_session_ru
     ]
     assert _bare_engine_command("cx", NAME, Path.cwd(), None, "--no-sandbox", []) == [
         "codex",
-        "resume",
         "--dangerously-bypass-approvals-and-sandbox",
+        "resume",
         "--no-daemon",
         THREAD,
     ]

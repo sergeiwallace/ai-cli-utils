@@ -1744,7 +1744,7 @@ def get_engine_script(
     _iterm2_show_status_sym="{_it2_show_status}"
 
     # --dangerously-skip-permissions is blocked when running as root
-    if [[ $(id -u) -eq 0 ]] || {"true" if sandbox else "false"}; then
+    if [[ $(id -u) -eq 0 ]]{" || true" if sandbox else ""}; then
       claude_perms_flag=""
     else
       claude_perms_flag="--dangerously-skip-permissions"

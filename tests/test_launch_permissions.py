@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -161,6 +162,7 @@ def test_given_codex_permission_flags_when_unlocked_sandboxed_or_user_overridden
 def test_given_bare_engine_command_when_unlocked_vs_sandboxed_then_sets_claude_and_codex_flags(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
     monkeypatch.setattr(main, "_is_root", lambda: False)
+    monkeypatch.setattr(codex_session.os, "environ", dict(os.environ))
     monkeypatch.setattr(codex_session, "exclusive_process_flags", lambda: ["--no-daemon"])
     monkeypatch.setattr(codex_session, "find_thread", lambda _name: None)
 
@@ -175,6 +177,7 @@ def test_given_bare_engine_command_when_unlocked_vs_sandboxed_then_sets_claude_a
     assert cx_sandboxed == ["codex", "--sandbox", "workspace-write", "--no-daemon"]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Codex exec identity launch is POSIX-only")
 def test_given_codex_session_launch_when_unlocked_vs_sandboxed_then_passes_mode_on_fresh_and_resume(
     tmp_path, monkeypatch
 ):
@@ -184,6 +187,7 @@ def test_given_codex_session_launch_when_unlocked_vs_sandboxed_then_passes_mode_
         captured.append(list(args))
         raise SystemExit(0)
 
+    monkeypatch.setattr(codex_session.os, "environ", dict(os.environ))
     monkeypatch.setattr(codex_session, "exclusive_process_flags", lambda: ["--no-daemon"])
     monkeypatch.setattr(
         codex_session.subprocess,
@@ -220,14 +224,14 @@ def test_given_codex_session_launch_when_unlocked_vs_sandboxed_then_passes_mode_
         "--sandbox",
         "workspace-write",
     ]
-    assert captured[2][captured[2].index("resume") : captured[2].index("resume") + 2] == [
-        "resume",
+    assert captured[2][captured[2].index("resume") - 1 : captured[2].index("resume") + 1] == [
         "--dangerously-bypass-approvals-and-sandbox",
-    ]
-    assert captured[3][captured[3].index("resume") : captured[3].index("resume") + 3] == [
         "resume",
+    ]
+    assert captured[3][captured[3].index("resume") - 2 : captured[3].index("resume") + 1] == [
         "--sandbox",
         "workspace-write",
+        "resume",
     ]
 
 

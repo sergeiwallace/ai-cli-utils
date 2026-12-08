@@ -1500,9 +1500,9 @@ def _bare_engine_command(
         perm_flags = _launch_permissions.codex_permission_flags(sandbox=effective_sandbox, extra_args=extra_args)
         thread = _codex_session.find_thread(ai_name)
         if thread:
-            return ["codex", "resume", *perm_flags, *own, thread, *extra_args]
+            return ["codex", *perm_flags, "resume", *own, thread, *extra_args]
         if resume:
-            return ["codex", "resume", *perm_flags, *own, "--last", *extra_args]
+            return ["codex", *perm_flags, "resume", *own, "--last", *extra_args]
         return ["codex", *perm_flags, *own, *extra_args]
 
     effective_agy_cmd = agy_cmd if agy_cmd is not None else "agy"

@@ -813,8 +813,8 @@ def main(argv: list[str] | None = None) -> int:
             start(Path(record))
             own = _publisher_attach(args[3], config) or exclusive_process_flags()
             perm_flags = codex_permission_flags(sandbox=sandbox)
-            command = ["codex", "-c", config, *UPDATE_CHECK_OFF]
-            command.extend(["resume", *perm_flags, *own, target] if target != "new" else [*perm_flags, *own])
+            command = ["codex", "-c", config, *UPDATE_CHECK_OFF, *perm_flags]
+            command.extend(["resume", *own, target] if target != "new" else own)
             prompt = _take_prompt()
             if prompt:
                 command.append(prompt)

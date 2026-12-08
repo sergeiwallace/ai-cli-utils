@@ -748,7 +748,7 @@ def test_given_codex_bare_launch_when_resuming_then_resumes_last_session_in_work
     with patch("ai_cli.codex_session.exclusive_process_flags", return_value=[]):
         command = _bare_engine_command("cx", "myproject-1", Path.cwd(), None, "--no-sandbox", [], resume=True)
 
-    assert command == ["codex", "resume", "--dangerously-bypass-approvals-and-sandbox", "--last"]
+    assert command == ["codex", "--dangerously-bypass-approvals-and-sandbox", "resume", "--last"]
 
 
 def test_given_matching_claude_transcript_when_bare_launching_then_resumes_its_session_id():

@@ -41,7 +41,7 @@ def test_given_same_directory_collision_when_local_slot_resumes_then_attach_and_
         "args=sys.argv[1:]\n"
         "config=tomllib.loads(args[args.index('-c')+1])\n"
         "command=config['hooks']['SessionStart'][0]['hooks'][0]['command']\n"
-        "thread=args[-1]\n"
+        "thread=args[args.index('resume')+1]\n"
         f"event={{'hook_event_name':'SessionStart','session_id':thread,'cwd':os.getcwd(),'transcript_path':{rollout!r}}}\n"
         "subprocess.run(shlex.split(command),input=json.dumps(event),text=True,check=True)\n"
         f"Path({str(observed)!r}).write_text(json.dumps({{'argv':args,'thread_id':thread}}))\n"
