@@ -308,6 +308,9 @@ def check_or_recover_writer(
             f"Return to that terminal or stop pid {pid} ({active_probe.manual_end_hint(pid)}) before relaunching."
         )
 
+    if not hasattr(active_probe, "ancestors") or not hasattr(active_probe, "controlling_terminal"):
+        raise error_cls(f"{client_label} writer is live (pid {pid}); slot collision refused.")
+
     my_pid = os.getpid()
     writer_ancestors, _ = active_probe.ancestors(pid)
     self_ancestors, _ = active_probe.ancestors(my_pid)

@@ -189,6 +189,7 @@ def _check_writer(launch: dict, *, slot: str = "") -> None:
         client_label="Codex",
         slot=slot,
         error_cls=IdentityError,
+        probe=probe_for(),
     )
 
 
