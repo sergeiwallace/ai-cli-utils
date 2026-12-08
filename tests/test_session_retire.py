@@ -168,6 +168,14 @@ def test_given_its_tmux_session_still_exists_when_retiring_then_it_is_refused(sl
     assert f"tmux session c-r-{NAME} still hosts {NAME}" in err
 
 
+def test_given_session_migrate_tmux_names_patched_when_retiring_then_dynamic_lookup_is_used(slot, monkeypatch):
+    import ai_cli.session_migrate as session_migrate
+
+    monkeypatch.setattr(session_migrate, "_tmux_names", lambda: [f"c-r-{NAME}"])
+    err = _refused(slot, "-n", tmux=[])
+    assert f"tmux session c-r-{NAME} still hosts {NAME}" in err
+
+
 def test_given_a_fresh_heartbeat_when_retiring_then_it_is_refused(slot):
     assert write_heartbeat(slot["state"], f"c-{NAME}", "gen1")
     err = _refused(slot, "-y")
