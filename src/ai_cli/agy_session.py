@@ -36,7 +36,7 @@ from pathlib import Path
 import portalocker
 
 from . import agy_confined_bridge, agy_control, config, output, tmux_binary
-from .atomic_file import replace_file
+from .atomic_file import replace_file, write_private
 from .output import Untagged
 from .process_probe import StartTimeMatch, normalize_proc_start, probe_for
 from .session_clients import PRESENT, Antigravity, Gemini, Probe
@@ -832,7 +832,7 @@ def _read(path: Path) -> dict:
 
 def _write(path: Path, doc: dict) -> None:
     staged = path.with_suffix(".pending")
-    staged.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    write_private(staged, (json.dumps(doc, indent=2) + "\n").encode("utf-8"))
     replace_file(staged, path)
 
 
@@ -1145,7 +1145,7 @@ def confirm(path: Path, token: str, event: object, *, confined: bool = False) ->
         # without needing another serialization or file write after rejection.
         with tempfile.TemporaryDirectory(prefix=".agy-confirm-", dir=resolved.parent) as root:
             rollback = Path(root) / resolved.name
-            rollback.write_bytes(resolved.read_bytes())
+            write_private(rollback, resolved.read_bytes())
             try:
                 _write(resolved, doc)
                 notify(resolved, token)

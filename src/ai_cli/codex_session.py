@@ -40,7 +40,7 @@ from pathlib import Path
 import portalocker
 
 from . import output, tmux_binary
-from .atomic_file import replace_file
+from .atomic_file import replace_file, write_private
 from .output import Untagged
 from .process_probe import StartTimeMatch, normalize_proc_start, probe_for
 from .session_clients import PRESENT, Codex
@@ -439,7 +439,7 @@ def confirm(path: Path, token: str, event: object) -> None:
         # without needing another serialization or file write after rejection.
         with tempfile.TemporaryDirectory(prefix=".codex-confirm-", dir=path.parent) as root:
             rollback = Path(root) / path.name
-            rollback.write_bytes(path.read_bytes())
+            write_private(rollback, path.read_bytes())
             try:
                 _write(path, doc)
                 notify(path, token)
