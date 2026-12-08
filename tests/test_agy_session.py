@@ -28,6 +28,12 @@ SLOT = "g-myproject-1"
 AI_NAME = "myproject-1"
 
 
+@pytest.fixture(autouse=True)
+def _restore_process_environ():
+    with patch.dict(os.environ, {}, clear=False):
+        yield
+
+
 def _seed_agy_home(
     home: Path,
     *,
