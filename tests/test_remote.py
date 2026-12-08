@@ -977,7 +977,10 @@ def _run_remote_named_launch(
 
 
 def _remote_session_arg(handoff) -> str:
-    return shlex.split(shlex.split(handoff.call_args[0][0][-1])[-1])[-1]
+    tokens = shlex.split(shlex.split(handoff.call_args[0][0][-1])[-1])
+    ai_index = tokens.index("ai")
+    end_index = tokens.index(")", ai_index) if ")" in tokens[ai_index:] else len(tokens)
+    return tokens[end_index - 1]
 
 
 @pytest.mark.parametrize("argv_tail", [[], ["-p", "hub"]])
