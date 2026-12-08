@@ -170,6 +170,7 @@ _REPLACE_CALL = re.compile(r"\.replace\([^,()\"']+\)|os\.replace\(")
 _DATETIME = re.compile(r"tzinfo=|microsecond=")
 
 _NOT_ADOPTED = {
+    ("ai_cli/codex_session.py", "os.replace(staged_name, path.name, src_dir_fd=directory, dst_dir_fd=directory)"),
     ("ai_cli/background_attach.py", "prompt_file.replace(kept)"),
     ("ai_cli/main.py", "temporary.replace(script_path)"),
     ("ai_cli/main.py", "script_path.replace(aside)"),
