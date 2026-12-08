@@ -2545,6 +2545,10 @@ def run_with_pr_remote(tmp_path, monkeypatch):
         if cmd[:2] == ["git", "ls-remote"]:
             assert cmd[2:] == [source, "HEAD"]
             return subprocess.CompletedProcess(cmd, 0, f"abcdef0{'a' * 33}\tHEAD\n", "")
+        if cmd[0] == "ssh":
+            target = cmd[-1].rsplit("@", 1)[-1]
+            resolved = run.ssh_hosts.get(target, target)
+            return subprocess.CompletedProcess(cmd, 0, f"hostname {resolved}\n", "")
         if cmd[0] == "gh":
             repo = cwd.parent.parent.name
             assert kwargs["env"]["GH_REPO"] == f"github.com/example/{repo}"
@@ -2574,7 +2578,8 @@ def run_with_pr_remote(tmp_path, monkeypatch):
         if args == ("status", "--porcelain", "--untracked-files=all"):
             return subprocess.CompletedProcess(cmd, 0, " M file\n", "")
         if args == ("remote", "get-url", "origin"):
-            return subprocess.CompletedProcess(cmd, 0, f"git@github.com:example/{repo}.git\n", "")
+            origin_url = run.origin_urls.get(repo, f"git@github.com:example/{repo}.git")
+            return subprocess.CompletedProcess(cmd, 0, f"{origin_url}\n", "")
         if args == ("push", "origin", "HEAD:main") and (report := run.main_refusals.get(repo)):
             return subprocess.CompletedProcess(cmd, 1, report, "failed to push some refs")
         if args[0] == "ls-remote":
@@ -2595,6 +2600,8 @@ def run_with_pr_remote(tmp_path, monkeypatch):
     run.pr_open = False
     run.error = None
     run.main_refusals = {project.name: _PR_REFUSAL}
+    run.origin_urls = {}
+    run.ssh_hosts = {}
     monkeypatch.setattr("ai_cli.config._get_projects_dir", lambda: tmp_path)
     with (
         patch("ai_cli.copier_update.subprocess.run", side_effect=run),
@@ -2651,6 +2658,31 @@ def test_given_update_branch_without_pr_when_main_push_is_refused_then_reuses_br
     assert [args[-1] for _, args in calls if args[0] == "push"] == ["HEAD:main"]
     assert remote.pr_open
     anchor.assert_not_called()
+
+
+def test_given_ssh_host_alias_origin_when_copier_update_runs_then_resolves_hostname_and_opens_and_reuses_pr(
+    run_with_pr_remote,
+):
+    project, _, remote, calls, anchor, issue = run_with_pr_remote
+    remote.origin_urls[project.name] = "gh-example-myproject:example/myproject.git"
+    remote.ssh_hosts["gh-example-myproject"] = "github.com"
+
+    with patch("shutil.which", return_value="/usr/bin/copier"):
+        code_first, out_first, err_first = run_cli(["ai", "copier-update", "-p", project.name])
+        code_second, out_second, err_second = run_cli(["ai", "copier-update", "-p", project.name])
+
+    assert code_first == 0, err_first
+    assert f"updated, PR pending #12 {_PR_URL}" in out_first
+    assert code_second == 0, err_second
+    assert f"updated, PR pending #12 {_PR_URL}" in out_second
+    assert remote.pr_open
+    assert [args[:2] for repo, args in calls if repo == project.name and args[0] == "pr"] == [
+        ("pr", "list"),
+        ("pr", "create"),
+        ("pr", "list"),
+    ]
+    anchor.assert_not_called()
+    issue.assert_not_called()
 
 
 @pytest.mark.parametrize("failure", ["list", "branch", "create", "recovery"])
@@ -3284,6 +3316,8 @@ def guarded_update_worktree(tmp_path):
     real_run = subprocess.run
 
     def run(cmd, *args, **kwargs):
+        if cmd[0] == "ssh":
+            return subprocess.CompletedProcess(cmd, 0, "hostname github.com\n", "")
         if cmd[0] == "gh":
             out = "[]" if cmd[1:3] == ["pr", "list"] else "https://github.com/example/myproject/pull/7\n"
             return subprocess.CompletedProcess(cmd, 0, out, "")
