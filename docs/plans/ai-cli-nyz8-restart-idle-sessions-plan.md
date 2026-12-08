@@ -195,6 +195,11 @@ even when a bridge id exists. A failed reconnection is recorded against the conv
 suppresses further automatic attempts until a passive probe passes or the operator retries by
 hand; cooldown alone never restarts a session whose last restart failed.
 
+The prerequisite is on by default. `[restart_session] require_remote_control = false` turns it
+off for a host where Remote Control cannot run at all: it needs claude.ai subscription auth, so a
+session on Bedrock, Vertex, Foundry or an API key has no Remote Control to bring back after the
+relaunch, and the gate would refuse every restart for a risk that cannot occur there.
+
 ## Session health recycling
 
 Owner amendment (2026-12-05, relayed through the fw-lnx chief): recycle long-running sessions on
@@ -1169,7 +1174,8 @@ section in `src/ai_cli/config.py`, the pinned-restart child path in
   command uses the injection route there or refuses.
 - [ ] AC-2.14 If `remoteControlAtStartup` is missing, false or unreadable for the target, then the
   command shall refuse with `rc-activation` before either mechanism and leave every settings file
-  unchanged; fixture tests cover each case.
+  unchanged; fixture tests cover each case. Where `require_remote_control` is false, the gate
+  passes and the settings files still stay unchanged.
 - [ ] AC-2.15 When a restart is requested, the command shall prepare D-10's compatible child
   script and durable request before acting, fencing supervisor generation and old-child birth
   identity. The replacement shall resume the exact UUID in both launch branches, with no title

@@ -1,0 +1,1 @@
+- `[restart_session] require_remote_control` (default `true`) lets a host where Remote Control cannot run, such as one on Bedrock, Vertex or an API key, restart sessions without the `remoteControlAtStartup` prerequisite.
