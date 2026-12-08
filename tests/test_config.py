@@ -54,7 +54,7 @@ def test_given_malformed_sidecar_value_when_read_then_warns_and_disables(key, va
 
 @pytest.mark.skipif(
     sys.platform == "win32",
-    reason="_secure_config_file gates its whole mode-and-ownership block behind sys.platform != win32",
+    reason="POSIX umask and 0700/0600 mode bits do not apply on NTFS",
 )
 def test_given_umask_022_when_config_created_then_owner_only(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
@@ -69,12 +69,9 @@ def test_given_umask_022_when_config_created_then_owner_only(tmp_path, monkeypat
     assert config_path.stat().st_mode & 0o777 == 0o600
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="the symlink refusal lives in the same POSIX-only block; the Windows gap is tracked separately",
-)
-def test_given_config_symlink_when_loading_then_refuses_target(tmp_path, monkeypatch):
+def test_given_config_symlink_when_loading_then_refuses_target(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "xdg"))
     config_dir = tmp_path / "xdg" / "ai-cli-utils"
     config_dir.mkdir(parents=True)
     target = tmp_path / "target.toml"
@@ -82,6 +79,33 @@ def test_given_config_symlink_when_loading_then_refuses_target(tmp_path, monkeyp
     (config_dir / "config.toml").symlink_to(target)
     assert load_config() == {}
     assert target.read_text() == "[notifications]\nos_fallback = false\n"
+    assert "Config file is not a regular file" in capsys.readouterr().err
+
+
+def test_given_config_dir_symlink_when_loading_then_refuses_target(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "xdg"))
+    real_dir = tmp_path / "real-target"
+    real_dir.mkdir()
+    (real_dir / "config.toml").write_text("[notifications]\nos_fallback = false\n")
+    (tmp_path / "xdg").mkdir()
+    (tmp_path / "xdg" / "ai-cli-utils").symlink_to(real_dir, target_is_directory=True)
+    assert load_config() == {}
+    assert "Config directory is not a real directory" in capsys.readouterr().err
+
+
+def test_given_win32_config_dir_junction_when_loading_then_refuses_target(tmp_path, monkeypatch, capsys):
+    import ai_cli.config as config_mod
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "xdg"))
+    config_dir = tmp_path / "xdg" / "ai-cli-utils"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.toml").write_text("[notifications]\nos_fallback = false\n")
+    monkeypatch.setattr(config_mod.sys, "platform", "win32")
+    monkeypatch.setattr(config_mod.os.path, "isjunction", lambda p: Path(p) == config_dir, raising=False)
+    assert load_config() == {}
+    assert "Config directory is not a real directory" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------

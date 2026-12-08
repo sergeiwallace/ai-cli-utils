@@ -549,14 +549,19 @@ def repo_alias_limit() -> tuple[int, str]:
     return _registry_max_length(data, path), str(path)
 
 
+def _is_symlink_or_junction(path: Path, st: os.stat_result) -> bool:
+    """True when ``path`` is a symlink or a Windows NTFS directory junction."""
+    return stat.S_ISLNK(st.st_mode) or (hasattr(os.path, "isjunction") and os.path.isjunction(path))
+
+
 def _secure_config_file(config_path: Path) -> None:
     """Create and validate the secret-bearing config file with owner-only modes."""
     config_dir = config_path.parent
     config_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    dir_stat = config_dir.lstat()
+    if _is_symlink_or_junction(config_dir, dir_stat) or not stat.S_ISDIR(dir_stat.st_mode):
+        raise OSError(f"Config directory is not a real directory: {config_dir}")
     if sys.platform != "win32":
-        dir_stat = config_dir.lstat()
-        if stat.S_ISLNK(dir_stat.st_mode) or not stat.S_ISDIR(dir_stat.st_mode):
-            raise OSError(f"Config directory is not a real directory: {config_dir}")
         if hasattr(os, "getuid") and dir_stat.st_uid != os.getuid():
             raise OSError(f"Config directory is not owned by the current user: {config_dir}")
         config_dir.chmod(0o700)
@@ -569,10 +574,10 @@ def _secure_config_file(config_path: Path) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(DEFAULT_CONFIG)
 
+    file_stat = config_path.lstat()
+    if _is_symlink_or_junction(config_path, file_stat) or not stat.S_ISREG(file_stat.st_mode):
+        raise OSError(f"Config file is not a regular file: {config_path}")
     if sys.platform != "win32":
-        file_stat = config_path.lstat()
-        if stat.S_ISLNK(file_stat.st_mode) or not stat.S_ISREG(file_stat.st_mode):
-            raise OSError(f"Config file is not a regular file: {config_path}")
         if hasattr(os, "getuid") and file_stat.st_uid != os.getuid():
             raise OSError(f"Config file is not owned by the current user: {config_path}")
         config_path.chmod(0o600)
