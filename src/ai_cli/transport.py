@@ -451,9 +451,10 @@ def _reconnect_reexec_argv(handoff_path: Path) -> list[str]:
 
 
 def _exec_reconnect_handoff(handoff_path: Path) -> NoReturn:
+    from . import main as _main
+
     argv = _reconnect_reexec_argv(handoff_path)
-    _out.flush_sinks()
-    os.execv(argv[0], argv)
+    _main._exec_handoff(argv[0], argv)
 
 
 def _try_reexec_reconnect(
