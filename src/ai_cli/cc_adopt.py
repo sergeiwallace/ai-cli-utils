@@ -16,6 +16,7 @@ import portalocker
 from . import config, session_migrate_tasks
 from .cc_migrate import _rewrite_line, cc_project_dir, transcript_agent_name, transcript_title
 from .session_adopt import (
+    RECORD_NAME_KEYS,
     AdoptionError,
     _neutralise_worktree_record,
     adopt_memory,
@@ -87,6 +88,25 @@ def _require_stopped(conversation: Conversation, destination: Destination, home:
             )
 
 
+def _retitle_line(line: str, old_title: str | None, new_title: str) -> str:
+    if not old_title or old_title == new_title:
+        return line
+    stripped = line.strip()
+    if not stripped:
+        return line
+    try:
+        record = json.loads(stripped)
+    except (json.JSONDecodeError, ValueError):
+        return line
+    if not isinstance(record, dict):
+        return line
+    keys = [key for key in RECORD_NAME_KEYS if record.get(key) == old_title]
+    if not keys:
+        return line
+    record.update(dict.fromkeys(keys, new_title))
+    return json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+
 def _publish_transcript(source: Path, target: Path, conversation: Conversation, destination: Destination) -> None:
     workspace = str(destination.worktree)
     handle, temporary = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
@@ -97,7 +117,8 @@ def _publish_transcript(source: Path, target: Path, conversation: Conversation, 
             with source.open(encoding="utf-8", errors="surrogateescape", newline="") as original:
                 for line in original:
                     rewritten = _rewrite_line(line, conversation.workspace, workspace)
-                    last_line = _neutralise_worktree_record(rewritten, workspace)
+                    rewritten = _neutralise_worktree_record(rewritten, workspace)
+                    last_line = _retitle_line(rewritten, conversation.title, destination.title)
                     out.write(last_line)
             if last_line and not last_line.endswith(("\n", "\r")):
                 out.write("\n")
