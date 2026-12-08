@@ -43,6 +43,7 @@ from . import name_reconcile_trigger as _name_reconcile_trigger
 from . import native_deps as _native_deps
 from . import output as _out
 from . import process_manager as _process_manager
+from . import remote_machines as _remote_machines
 from . import retry as _retry
 from . import session as _session
 from . import session_launch_state as _session_launch_state
@@ -5001,16 +5002,24 @@ def _infer_remote_project_from_name(name: str, *, resume: bool) -> str | None:
     return None
 
 
-def _launch_hosts_text(remote_cfg: dict | None, remote_alias: str, *, is_remote: bool = False) -> str:
+def _launch_hosts_text(
+    remote_cfg: dict | None,
+    remote_alias: str,
+    *,
+    is_remote: bool = False,
+    remote_machine: _remote_machines.RemoteMachine | None = None,
+    requested_alias: str = "",
+) -> str:
     """Name the machine this launcher runs on and the one the session will run on."""
     local = _config.detect_machine_profile()["host_id"]
-    if remote_cfg is None:
-        origin = "remote origin" if is_remote else "local"
-        return f"launcher on {local}; session on {local} ({origin})"
-    host = str(remote_cfg.get("host") or "")
-    if remote_alias and host and remote_alias != host:
-        return f"launcher on {local}; session on {remote_alias} ({host}, remote)"
-    return f"launcher on {local}; session on {remote_alias or host or 'the default remote'} (remote)"
+    return _remote_machines.format_launch_host_summary(
+        remote_machine,
+        remote_cfg,
+        remote_alias,
+        requested_alias=requested_alias,
+        local_host=local,
+        is_remote=is_remote,
+    )
 
 
 def _tmux_session_has_live_pane(session_name: str) -> bool:
@@ -6548,16 +6557,34 @@ def _do_session_launch(
     if replay_recipe is None:
         is_remote = _session._resolve_is_remote(is_remote)
 
+    resolved_machine: _remote_machines.RemoteMachine | None = None
     remote_cfg: dict | None = None
     remote_alias = ""
+    typed_remote_alias = ""
     if remote:
         try:
-            remote_cfg = _config.get_remote_machine(config, remote_machine)
-            remote_alias = _config.resolve_remote_machine_alias(config, remote_machine)
+            resolved_machine, remote_cfg, remote_alias, typed_remote_alias = (
+                _remote_machines.resolve_or_pick_remote_machine(
+                    config,
+                    remote_machine,
+                    interactive=_config._can_prompt(),
+                )
+            )
+        except _remote_machines.RemoteMachineCancelledError as exc:
+            reporter.error("request", str(exc))
+            sys.exit(130)
         except _config.RemoteMachineError as exc:
             reporter.error("request", str(exc))
             sys.exit(1)
-    reporter.phase("host").outcome(_launch_hosts_text(remote_cfg, remote_alias, is_remote=is_remote))
+    reporter.phase("host").outcome(
+        _launch_hosts_text(
+            remote_cfg,
+            remote_alias,
+            is_remote=is_remote,
+            remote_machine=resolved_machine,
+            requested_alias=typed_remote_alias,
+        )
+    )
 
     # Discovery is useful when creating an unqualified session, but a named
     # session or explicit project already identifies the launch target.  Do not
@@ -12585,15 +12612,32 @@ def cmd_reconnect(sessions):
     _do_reconnect(requested, config)
 
 
+@_cli_group.command(
+    "list-machines",
+    help="List configured and SSH-discovered remote machines grouped with their aliases",
+)
+@click.option("-j", "--json", "as_json", is_flag=True, help="Print machines as JSON")
+def cmd_list_machines(as_json):
+    """Show configured and SSH-discovered remote machines grouped with their aliases."""
+    _remote_machines.run_list_machines(_config.load_config(read_only=True), as_json=as_json)
+
+
 @_cli_group.command("ssh", help="Open an interactive SSH shell on ALIAS, or the configured default when omitted")
 @click.argument("alias", required=False, default="", metavar="[ALIAS]")
 def cmd_ssh(alias):
     """Connect to ALIAS, or the configured default remote machine."""
     config = _config.load_config()
     try:
-        remote_cfg = _config.get_remote_machine(config, alias)
+        _, remote_cfg, _, _ = _remote_machines.resolve_or_pick_remote_machine(
+            config,
+            alias,
+            interactive=_config._can_prompt(),
+        )
+    except _remote_machines.RemoteMachineCancelledError as exc:
+        _out.error(Tag.REMOTE, "connect", str(exc))
+        sys.exit(130)
     except _config.RemoteMachineError as exc:
-        _out.error(Tag.REMOTE, "connect", f"{exc}")
+        _out.error(Tag.REMOTE, "connect", str(exc))
         sys.exit(1)
 
     host = remote_cfg.get("host", "")
