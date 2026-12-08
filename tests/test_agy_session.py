@@ -143,6 +143,40 @@ def test_given_api_key_env_vars_when_strip_api_keys_called_then_removes_all_bill
     assert env == {"PATH": "/usr/bin"}
 
 
+def test_given_secret_laden_environment_when_restrict_env_called_then_only_allowlisted_names_remain():
+    env = {
+        "PATH": "/usr/bin",
+        "HOME": "/home/u",
+        "TMUX_PANE": "%3",
+        "LC_ALL": "C",
+        "XDG_RUNTIME_DIR": "/run/user/1",
+        "AI_SESSION_NAME": "aih-fw-x",
+        "AI_CLI_AGY_LAUNCH_TOKEN": "t",
+        "GEMINI_API_KEY": "k",
+        "AGY_ADC_AUTH": "1",
+        "DOPPLER_TOKEN": "s1",
+        "APNS_PRIVATE_KEY": "s2",
+        "AI_CORE_JWT_PRIVATE_KEY": "s3",
+        "DIRENV_DIFF": "s4",
+    }
+    agy_session.restrict_env(env)
+    assert sorted(env) == [
+        "AI_CLI_AGY_LAUNCH_TOKEN",
+        "AI_SESSION_NAME",
+        "HOME",
+        "LC_ALL",
+        "PATH",
+        "TMUX_PANE",
+        "XDG_RUNTIME_DIR",
+    ]
+
+
+def test_given_extra_names_variable_when_restrict_env_called_then_those_names_are_kept():
+    env = {"PATH": "/usr/bin", "KEEP_ME": "1", "DROP_ME": "2", agy_session.AGY_ENV_EXTRA_ENV: "keep_me, other"}
+    agy_session.restrict_env(env)
+    assert "KEEP_ME" in env and "DROP_ME" not in env
+
+
 @pytest.mark.parametrize(
     "args",
     [["-p", "hi"], ["--print", "hi"], ["--prompt", "hi"], ["--print=hi"], ["--prompt=hi"]],

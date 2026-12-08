@@ -218,9 +218,41 @@ def strip_api_keys(environ: dict[str, str] | os._Environ[str]) -> None:
         environ.pop(name, None)
 
 
+AGY_ENV_ALLOW = frozenset(
+    {
+        "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "OLDPWD", "SHLVL",
+        "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "NO_COLOR", "FORCE_COLOR",
+        "LANG", "LANGUAGE", "TZ", "TMPDIR", "TEMP", "TMP",
+        "EDITOR", "VISUAL", "PAGER", "BROWSER",
+        "DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK",
+        "TMUX", "TMUX_PANE",
+        "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
+        "SYSTEMROOT", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH",
+        "AI_HOST", "AI_MACHINE_ID", "AI_SESSION_NAME", "AI_TMUX_SESSION", "AI_HARNESS_CONFIG_HOME",
+        "CLAUDE_CODE_TASK_LIST_ID",
+    }
+)  # fmt: skip
+AGY_ENV_ALLOW_PREFIXES = ("LC_", "XDG_", "AI_CLI_", "AGY_")
+AGY_ENV_EXTRA_ENV = "AI_CLI_AGY_ENV_EXTRA"
+
+
+def restrict_env(environ: dict[str, str] | os._Environ[str]) -> None:
+    """Keep only allowlisted names in place and drop the metered API keys.
+
+    The launching shell carries the whole Doppler secret set, none of which an agent session reads.
+    """
+    extra = {n.strip().upper() for n in environ.get(AGY_ENV_EXTRA_ENV, "").split(",") if n.strip()}
+    strip_api_keys(environ)
+    for name in list(environ):
+        upper = name.upper()
+        if upper in AGY_ENV_ALLOW or upper in extra or name.startswith(AGY_ENV_ALLOW_PREFIXES):
+            continue
+        environ.pop(name, None)
+
+
 def _sanitized_env() -> dict[str, str]:
     env = dict(os.environ)
-    strip_api_keys(env)
+    restrict_env(env)
     return env
 
 
@@ -1452,7 +1484,7 @@ def main(argv: list[str] | None = None) -> int:
                 from .trust import ensure_agy_workspace_trusted
 
                 ensure_agy_workspace_trusted(cwd_path)
-            strip_api_keys(os.environ)
+            restrict_env(os.environ)
             os.environ["AI_SESSION_NAME"] = ai_name
             os.environ["AI_CLI_SESSION_NAME"] = ai_name
             os.environ["CLAUDE_CODE_TASK_LIST_ID"] = ai_name
