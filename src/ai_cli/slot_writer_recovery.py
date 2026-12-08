@@ -269,6 +269,11 @@ def _attach_hint(owner: TmuxPaneOwner) -> str:
     return f"tmux attach -t ={owner.session_name}"
 
 
+def _manual_end_hint(probe: ProcessProbe, pid: int) -> str:
+    hint = getattr(probe, "manual_end_hint", None)
+    return str(hint(pid)) if callable(hint) else f"kill -TERM {pid}"
+
+
 def check_or_recover_writer(
     launch: dict,
     *,
@@ -298,14 +303,14 @@ def check_or_recover_writer(
     if not _is_posix():
         raise error_cls(
             f"{client_label} writer is live (pid {pid}); slot collision refused. "
-            f"Stop pid {pid} ({active_probe.manual_end_hint(pid)}) before relaunching."
+            f"Stop pid {pid} ({_manual_end_hint(active_probe, pid)}) before relaunching."
         )
 
     route = launch.get("route")
     if route not in TMUX_ROUTES:
         raise error_cls(
             f"{client_label} writer is live (pid {pid}, route {route!r}); slot collision refused. "
-            f"Return to that terminal or stop pid {pid} ({active_probe.manual_end_hint(pid)}) before relaunching."
+            f"Return to that terminal or stop pid {pid} ({_manual_end_hint(active_probe, pid)}) before relaunching."
         )
 
     if not hasattr(active_probe, "ancestors") or not hasattr(active_probe, "controlling_terminal"):
@@ -330,19 +335,19 @@ def check_or_recover_writer(
         raise error_cls(
             f"{client_label} writer is live (pid {pid}) and tmux ownership could not be verified "
             f"({ownership.detail}); slot collision refused. Inspect pid {pid} or stop it with "
-            f"{active_probe.manual_end_hint(pid)} before relaunching."
+            f"{_manual_end_hint(active_probe, pid)} before relaunching."
         )
 
     tty_info = active_probe.controlling_terminal(pid)
     if tty_info.status is TerminalStatus.PRESENT:
         raise error_cls(
             f"{client_label} writer is live (pid {pid}, terminal {tty_info.device}); slot collision refused. "
-            f"Return to that terminal or stop pid {pid} ({active_probe.manual_end_hint(pid)}) before relaunching."
+            f"Return to that terminal or stop pid {pid} ({_manual_end_hint(active_probe, pid)}) before relaunching."
         )
     if tty_info.status is not TerminalStatus.NONE:
         raise error_cls(
             f"{client_label} writer is live (pid {pid}) and its controlling terminal could not be verified; "
-            f"slot collision refused. Inspect pid {pid} or stop it with {active_probe.manual_end_hint(pid)} "
+            f"slot collision refused. Inspect pid {pid} or stop it with {_manual_end_hint(active_probe, pid)} "
             "before relaunching."
         )
 
@@ -352,7 +357,7 @@ def check_or_recover_writer(
     if not _signal_verified_writer(active_probe, pid, backend, start, signal.SIGTERM):
         raise error_cls(
             f"{client_label} orphaned writer (pid {pid}) could not be signaled with SIGTERM; "
-            f"slot collision refused. Stop it manually with {active_probe.manual_end_hint(pid)} and retry."
+            f"slot collision refused. Stop it manually with {_manual_end_hint(active_probe, pid)} and retry."
         )
     if active_probe.is_abandoned(pid) and hasattr(signal, "SIGCONT"):
         _signal_verified_writer(active_probe, pid, backend, start, signal.SIGCONT)
@@ -364,14 +369,14 @@ def check_or_recover_writer(
         if not _signal_verified_writer(active_probe, pid, backend, start, sigkill):
             raise error_cls(
                 f"{client_label} orphaned writer (pid {pid}) could not be signaled with SIGKILL; "
-                f"slot collision refused. Stop it manually with {active_probe.manual_end_hint(pid)} and retry."
+                f"slot collision refused. Stop it manually with {_manual_end_hint(active_probe, pid)} and retry."
             )
         _wait_for_writer_exit(active_probe, pid, backend, start, grace_kill)
 
     if not _writer_gone_or_reused(active_probe, pid, backend, start):
         raise error_cls(
             f"{client_label} orphaned writer (pid {pid}) did not exit after {signal_used}; "
-            f"slot collision refused. Stop it manually with {active_probe.manual_end_hint(pid)} and retry."
+            f"slot collision refused. Stop it manually with {_manual_end_hint(active_probe, pid)} and retry."
         )
 
     slot_label = f" slot {slot}" if slot else ""

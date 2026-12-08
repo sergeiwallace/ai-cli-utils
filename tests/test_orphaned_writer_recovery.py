@@ -449,10 +449,17 @@ def test_given_writer_live_in_other_tmux_session_when_launching_then_reattaches_
                 lambda _sock=None: ({live_pid: "g-renamed-slot"}, True),
             )
 
+            import shutil as _shutil
+
+            real_which = _shutil.which
             with (
                 patch("ai_cli.main._direnv_setup.ensure_direnv", return_value=MagicMock(installed=True, detail="")),
                 patch("ai_cli.session._resolve_is_remote", return_value=False),
                 patch("ai_cli.session.cleanup_stale_sessions"),
+                patch(
+                    "ai_cli.main.shutil.which",
+                    side_effect=lambda name, *a, **kw: "/usr/bin/agy" if name == "agy" else real_which(name, *a, **kw),
+                ),
                 patch("ai_cli.main._resolve_session_identity", return_value=(AGY_SLOT, "myproject-1")),
                 patch("ai_cli.main._tmux_session_has_live_pane", return_value=False),
                 patch("ai_cli.agy_session.subscription_refusal", return_value=None),
@@ -647,6 +654,8 @@ def test_given_real_tmux_pane_hosting_writer_when_prepare_called_then_refuses_na
     import shutil
     import tempfile
 
+    from process_ownership import watch_tmux_directory
+
     tmux = shutil.which("tmux")
     if tmux is None:
         pytest.skip("tmux not installed")
@@ -665,38 +674,39 @@ def test_given_real_tmux_pane_hosting_writer_when_prepare_called_then_refuses_na
         sock = sock_dir / "ai-cli-real"
         monkeypatch.setenv("TMUX_TMPDIR", short_tmp)
         monkeypatch.delenv("TMUX", raising=False)
-        try:
-            started = subprocess.run(
-                [
-                    tmux,
-                    "-S",
-                    str(sock),
-                    "new-session",
-                    "-d",
-                    "-s",
-                    session_name,
-                    sys.executable,
-                    "-c",
-                    f"import os, pathlib, time; pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid())); time.sleep(120)",
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=10,
-            )
-            assert started.returncode == 0, started.stderr
-            deadline = time.monotonic() + 5.0
-            while not pid_file.exists() and time.monotonic() < deadline:
-                time.sleep(0.05)
-            assert pid_file.exists()
-            child_pid = int(pid_file.read_text(encoding="utf-8").strip())
-            _write_agy_record(record, worktree, AGY_SLOT, _writer_identity(child_pid), route="local-tmux")
-
-            with pytest.raises(agy_session.IdentityError, match=session_name):
-                agy_session.prepare(
-                    record, worktree, AGY_SLOT, fresh=False, route="local-tmux", client_version="1.5.14", home=home
+        with watch_tmux_directory(sock_dir):
+            try:
+                started = subprocess.run(
+                    [
+                        tmux,
+                        "-S",
+                        str(sock),
+                        "new-session",
+                        "-d",
+                        "-s",
+                        session_name,
+                        sys.executable,
+                        "-c",
+                        f"import os, pathlib, time; pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid())); time.sleep(120)",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=10,
                 )
+                assert started.returncode == 0, started.stderr
+                deadline = time.monotonic() + 5.0
+                while not pid_file.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                assert pid_file.exists()
+                child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+                _write_agy_record(record, worktree, AGY_SLOT, _writer_identity(child_pid), route="local-tmux")
 
-            assert not probe_for().has_ended(child_pid)
-        finally:
-            subprocess.run([tmux, "-S", str(sock), "kill-server"], capture_output=True, check=False, timeout=5)
+                with pytest.raises(agy_session.IdentityError, match=session_name):
+                    agy_session.prepare(
+                        record, worktree, AGY_SLOT, fresh=False, route="local-tmux", client_version="1.5.14", home=home
+                    )
+
+                assert not probe_for().has_ended(child_pid)
+            finally:
+                subprocess.run([tmux, "-S", str(sock), "kill-server"], capture_output=True, check=False, timeout=5)

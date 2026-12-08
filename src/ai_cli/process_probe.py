@@ -202,13 +202,13 @@ class ProcessProbe(ABC):
     def manual_end_hint(self, pid: int) -> str:
         """The command an operator can run by hand when reclamation could not act."""
 
-    @abstractmethod
     def controlling_terminal(self, pid: int) -> TerminalInfo:
         """Report whether ``pid`` currently has a controlling terminal, failing closed on errors."""
+        return TerminalInfo(TerminalStatus.UNKNOWN)
 
-    @abstractmethod
     def parent_pid(self, pid: int) -> int | None:
         """Return ``pid``'s parent process id, or None when unreadable."""
+        return None
 
     def ancestors(self, pid: int, *, max_depth: int = 64) -> tuple[list[int], bool]:
         """Walk parent pids up to init, returning ``(ancestor_pids, reached_root)``."""
