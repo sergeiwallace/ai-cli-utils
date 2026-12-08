@@ -71,7 +71,7 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _assert_reset_bound_takes_the_total_colour(raw: str, total: str, bound: str) -> None:
-    """AI-CLI-38woc: the reset-bound (N%) carries the same colour as the total multiplied %."""
+    """The reset-bound (N%) carries the same colour as the total multiplied %."""
     match = re.search(r"(\x1b\[[0-9;]*m)" + re.escape(total), raw)
     assert match, raw
     assert f"({match.group(1)}{bound}\033[0m)" in raw, raw
