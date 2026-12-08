@@ -203,7 +203,7 @@ def test_given_an_extension_that_prints_a_status_line_when_launching_then_the_te
     _script(
         projects / "myextensions",
         "status.py",
-        'print("probing the watcher")\nprint("watcher disabled for this host")\n',
+        'print("probing the watcher")\nprint("watcher started (pid 42)")\n',
     )
     config = _config(projects, {"status": {"path": "myextensions", "command": [sys.executable, "status.py"]}})
 
@@ -213,9 +213,104 @@ def test_given_an_extension_that_prints_a_status_line_when_launching_then_the_te
     session_launch.assert_called_once()
     line = [entry for entry in stderr.splitlines() if "status: exited with status 0" in entry]
     assert line, stderr
-    assert line[0].endswith(": watcher disabled for this host"), line[0]
+    assert line[0].endswith(": watcher started (pid 42)"), line[0]
     assert "probing the watcher" not in stderr
     assert "probing the watcher" in _log_text(tmp_path)
+
+
+def test_given_an_extension_disabled_for_the_host_by_output_when_launching_then_nothing_is_logged(tmp_path, projects):
+    _script(
+        projects / "myextensions",
+        "disabled.py",
+        'print("disabled for host-1")\n',
+    )
+    config = _config(projects, {"token-watcher": {"path": "myextensions", "command": [sys.executable, "disabled.py"]}})
+
+    code, stderr, session_launch = _launch(config)
+
+    assert code == 0
+    session_launch.assert_called_once()
+    assert "token-watcher" not in stderr
+    assert "disabled for host-1" not in stderr
+    log = _log_text(tmp_path)
+    assert "token-watcher" not in log
+    assert "disabled for host-1" not in log
+
+
+@pytest.mark.parametrize(
+    "override",
+    [{"enabled": False}, {"hosts": ["other-host"]}],
+    ids=["enabled-false", "other-host"],
+)
+def test_given_an_extension_disabled_in_config_when_launching_then_it_does_not_run_and_logs_nothing(
+    tmp_path, projects, monkeypatch, override
+):
+    monkeypatch.delenv("AI_HOST", raising=False)
+    _script(projects / "myextensions", "greet.py", GREET)
+    marker = tmp_path / "marker.txt"
+    config = _config(
+        projects,
+        {"token-watcher": {"path": "myextensions", "command": [sys.executable, "greet.py", str(marker)], **override}},
+    )
+    config["machine"] = {"host_id": "this-host"}
+
+    code, stderr, session_launch = _launch(config)
+
+    assert code == 0
+    session_launch.assert_called_once()
+    assert not marker.exists()
+    assert "token-watcher" not in stderr
+    assert "token-watcher" not in _log_text(tmp_path)
+
+
+def test_given_an_extension_enabled_for_this_host_when_it_fails_then_its_failure_is_logged(
+    tmp_path, projects, monkeypatch
+):
+    monkeypatch.delenv("AI_HOST", raising=False)
+    _script(projects / "myextensions", "fail.py", FAIL)
+    config = _config(
+        projects,
+        {
+            "token-watcher": {
+                "path": "myextensions",
+                "command": [sys.executable, "fail.py"],
+                "hosts": ["this-host"],
+            }
+        },
+        on_error="fail",
+    )
+    config["machine"] = {"host_id": "this-host"}
+
+    code, stderr, session_launch = _launch(config)
+
+    assert code != 0
+    session_launch.assert_not_called()
+    error = [line for line in stderr.splitlines() if "Error:" in line and "token-watcher" in line]
+    assert error, stderr
+    assert "status 3" in error[0]
+    log = _log_text(tmp_path)
+    assert "Error:" in log
+    assert "greeting extension could not reach its greeting" in log
+
+
+@pytest.mark.parametrize(
+    ("bad_override", "expected_key"),
+    [({"enabled": "yes"}, "extensions.run.greeting.enabled"), ({"hosts": "host-1"}, "extensions.run.greeting.hosts")],
+    ids=["bad-enabled", "bad-hosts"],
+)
+def test_given_invalid_enabled_or_hosts_config_when_launching_then_launch_is_refused_naming_the_key(
+    tmp_path, projects, bad_override, expected_key
+):
+    config = _config(
+        projects,
+        {"greeting": {"path": "myextensions", "command": [sys.executable, "greet.py"], **bad_override}},
+    )
+
+    code, stderr, session_launch = _launch(config)
+
+    assert code != 0
+    session_launch.assert_not_called()
+    assert expected_key in stderr
 
 
 def test_given_a_failing_extension_under_warn_when_launching_then_the_warning_carries_its_last_output_line(

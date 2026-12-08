@@ -55,7 +55,7 @@
   "src/ai_cli/data/output.toml": 12,
   "src/ai_cli/data/statusline-command.sh": 229,
   "src/ai_cli/direnv_setup.py": 22,
-  "src/ai_cli/extensions.py": 4,
+  "src/ai_cli/extensions.py": 2,
   "src/ai_cli/firstmate.py": 10,
   "src/ai_cli/git_repair.py": 12,
   "src/ai_cli/host_env.py": 17,
