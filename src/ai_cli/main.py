@@ -45,6 +45,7 @@ from . import process_manager as _process_manager
 from . import retry as _retry
 from . import session as _session
 from . import session_launch_state as _session_launch_state
+from . import session_model as _session_model
 from . import session_naming as _session_naming
 from . import session_registry as _session_registry
 from . import session_script as _session_script
@@ -1462,6 +1463,15 @@ def _bare_engine_command(
         command = ["claude"]
         if not _is_root():
             command.append("--dangerously-skip-permissions")
+        policy = _session_model.load_policy()
+        if policy is not None:
+            command += _session_model.claude_launch_flags(
+                policy,
+                is_firstmate=_session_model.is_firstmate_session(
+                    ai_name, chief_session_name=_session_model.read_firstmate_session_name()
+                ),
+                existing_args=extra_args,
+            )
 
         def pick() -> "Path | None":
             # Resume this session's own prior conversation by its exact transcript UUID.
@@ -1495,12 +1505,24 @@ def _bare_engine_command(
         # Codex has no launch-time name option: resume the thread this session's name
         # already carries, by id (Codex's own by-name lookup skips a thread with no turn).
         own = _codex_session.exclusive_process_flags()
+        policy = _session_model.load_policy()
+        model_flags = (
+            _session_model.codex_launch_flags(
+                policy,
+                is_firstmate=_session_model.is_firstmate_session(
+                    ai_name, chief_session_name=_session_model.read_firstmate_session_name()
+                ),
+                existing_args=extra_args,
+            )
+            if policy is not None
+            else []
+        )
         thread = _codex_session.find_thread(ai_name)
         if thread:
-            return ["codex", "resume", *own, thread, *extra_args]
+            return ["codex", "resume", *own, *model_flags, thread, *extra_args]
         if resume:
-            return ["codex", "resume", *own, "--last", *extra_args]
-        return ["codex", *own, *extra_args]
+            return ["codex", "resume", *own, *model_flags, "--last", *extra_args]
+        return ["codex", *own, *model_flags, *extra_args]
 
     effective_agy_cmd = agy_cmd if agy_cmd is not None else "agy"
     effective_sandbox = (sandbox_flag == "-s") if sandbox is None else sandbox
@@ -2139,6 +2161,8 @@ def _engine_script_from_meta(meta: dict, *, expected_session: str | None = None)
         agy_cmd=agy_cmd,
         agy_args=meta.get("agy_args"),
         agy_confined=bool(meta.get("agy_confined", False)),
+        claude_args=meta.get("claude_args"),
+        codex_args=meta.get("codex_args"),
         pi_provider=meta.get("pi_provider", "openai-codex"),
         launch_log_path=meta.get("launch_log_path") or None,
         probe=meta.get("probe", False),
@@ -8022,6 +8046,14 @@ def _do_session_launch(
             command = ["claude"]
             if not _is_root():
                 command.append("--dangerously-skip-permissions")
+            policy = _session_model.load_policy()
+            if policy is not None:
+                command += _session_model.claude_launch_flags(
+                    policy,
+                    is_firstmate=_session_model.is_firstmate_session(
+                        ai_name, chief_session_name=_session_model.read_firstmate_session_name()
+                    ),
+                )
             command += ["--name", ai_name]
         elif engine == "g":
             command = _agy_session.launch_command(
@@ -8169,6 +8201,8 @@ def _do_session_launch(
         agy_cmd=agy_cmd if engine == "g" else None,
         agy_args=list(extra_args) if engine == "g" and extra_args else None,
         agy_confined=confined if engine == "g" else False,
+        claude_args=list(extra_args) if engine == "c" and extra_args else None,
+        codex_args=list(extra_args) if engine == "cx" and extra_args else None,
         resume=resume,
         pi_provider=pi_provider,
         launch_log_path=launch_log_path,
