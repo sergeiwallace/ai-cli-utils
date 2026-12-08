@@ -38,6 +38,7 @@ from pathlib import Path
 import portalocker
 
 from . import config as _config
+from . import configured_command
 from . import output as _out
 from .atomic_file import replace_file
 from .codex_session import ATTACHED_ENV, LAUNCH_TOKEN_ENV, SLOT_RECORD_ENV, enroll_attached_thread
@@ -168,7 +169,7 @@ def run_phase(
         return PhaseResult("invalid", f"the {phase} request is over {MAX_REQUEST_BYTES} bytes")
     try:
         child = subprocess.Popen(
-            [*settings.command, phase],
+            configured_command.resolve([*settings.command, phase]),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
