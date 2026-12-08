@@ -451,6 +451,8 @@ def get_engine_script(
     codex_args: list[str] | None = None,
     resume: bool = False,
     pi_provider: str = "openai-codex",
+    pi_model: str | None = None,
+    pi_args: list[str] | None = None,
     launch_log_path: str | None = None,
     probe: bool = False,
     probe_repo: Path | None = None,
@@ -514,6 +516,15 @@ def get_engine_script(
     agy_extra_tokens = " ".join(shlex.quote(arg) for arg in resolved_agy_args)
     resolved_claude_args = list(claude_args or []) if engine == "c" else []
     resolved_codex_args = list(codex_args or []) if engine == "cx" else []
+    resolved_pi_args = list(pi_args or []) if engine == "p" else []
+    if engine == "p":
+        from . import pi_session as _pi_session
+
+        pi_flags = _pi_session.launch_flags(pi_provider, pi_model, extra_args=resolved_pi_args)
+    else:
+        pi_flags = []
+    pi_flag_tokens = (" " + " ".join(shlex.quote(arg) for arg in pi_flags)) if pi_flags else ""
+    pi_extra_tokens = (" " + " ".join(shlex.quote(arg) for arg in resolved_pi_args)) if resolved_pi_args else ""
     if engine == "c":
         from . import session_model as _session_model
 
@@ -645,6 +656,11 @@ def get_engine_script(
         _meta_dict["claude_args"] = resolved_claude_args
     if engine == "cx" and resolved_codex_args:
         _meta_dict["codex_args"] = resolved_codex_args
+    if engine == "p":
+        if pi_model:
+            _meta_dict["pi_model"] = pi_model
+        if resolved_pi_args:
+            _meta_dict["pi_args"] = resolved_pi_args
     _meta = json.dumps(_meta_dict)
     _generation_meta = json.dumps(
         {
@@ -2348,10 +2364,10 @@ with open(path, 'w') as f:
     # BEGIN RUN STATE pi-continue
           # Pi's --continue is scoped to the worktree and starts fresh when it holds no
           # session, so every launch continues; a relaunch is a new tmux session.
-          if true; then run_agent pi --continue --provider {shlex.quote(pi_provider)} --name "$ai_name"; else
+          if true; then run_agent pi --continue{pi_flag_tokens} --name "$ai_name"{pi_extra_tokens}; else
     # END RUN STATE
-          if $first_run; then run_agent pi --provider {shlex.quote(pi_provider)} --name "$ai_name"
-          else run_agent pi --continue --provider {shlex.quote(pi_provider)} --name "$ai_name"
+          if $first_run; then run_agent pi{pi_flag_tokens} --name "$ai_name"{pi_extra_tokens}
+          else run_agent pi --continue{pi_flag_tokens} --name "$ai_name"{pi_extra_tokens}
           fi
     # BEGIN RUN STATE pi-continue-end
           fi
@@ -2384,10 +2400,10 @@ with open(path, 'w') as f:
           _run_agy
         elif [[ "$engine" == "p" ]]; then
     # BEGIN RUN STATE pi-continue
-          if true; then run_agent pi --continue --provider {shlex.quote(pi_provider)} --name "$ai_name"; else
+          if true; then run_agent pi --continue{pi_flag_tokens} --name "$ai_name"{pi_extra_tokens}; else
     # END RUN STATE
-          if $first_run; then run_agent pi --provider {shlex.quote(pi_provider)} --name "$ai_name"
-          else run_agent pi --continue --provider {shlex.quote(pi_provider)} --name "$ai_name"
+          if $first_run; then run_agent pi{pi_flag_tokens} --name "$ai_name"{pi_extra_tokens}
+          else run_agent pi --continue{pi_flag_tokens} --name "$ai_name"{pi_extra_tokens}
           fi
     # BEGIN RUN STATE pi-continue-end
           fi
