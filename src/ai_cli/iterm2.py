@@ -737,7 +737,7 @@ def _current_pane_tty() -> str:
     return ""
 
 
-def _configure_tmux_for_iterm2(session_id: str) -> None:
+def _configure_tmux_for_iterm2(session_id: str, *, socket: str | None = None) -> None:
     """Enable DCS passthrough and disable auto-rename for a tmux session.
 
     Two options together ensure the bash script's DCS-wrapped SetProfile /
@@ -753,21 +753,25 @@ def _configure_tmux_for_iterm2(session_id: str) -> None:
     Both options are silently ignored on tmux versions that don't support them.
     """
     if _is_iterm2():
-        passthrough_cmd = tmux_binary.argv("set-option", "-p", "-t", session_id, "allow-passthrough", "all")
+        passthrough_cmd = tmux_binary.argv_for_socket(
+            socket, "set-option", "-p", "-t", session_id, "allow-passthrough", "all"
+        )
     else:
-        passthrough_cmd = tmux_binary.argv("set-option", "-p", "-u", "-t", session_id, "allow-passthrough")
+        passthrough_cmd = tmux_binary.argv_for_socket(
+            socket, "set-option", "-p", "-u", "-t", session_id, "allow-passthrough"
+        )
     subprocess.run(passthrough_cmd, capture_output=True, check=False)
     subprocess.run(
-        tmux_binary.argv("set-window-option", "-t", session_id, "automatic-rename", "off"),
+        tmux_binary.argv_for_socket(socket, "set-window-option", "-t", session_id, "automatic-rename", "off"),
         capture_output=True,
         check=False,
     )
 
 
-def _rename_tmux_window(session_id: str, name: str) -> None:
+def _rename_tmux_window(session_id: str, name: str, *, socket: str | None = None) -> None:
     """Set the tmux window name shown in tmux's native status line."""
     subprocess.run(
-        tmux_binary.argv("rename-window", "-t", session_id, name),
+        tmux_binary.argv_for_socket(socket, "rename-window", "-t", session_id, name),
         capture_output=True,
         check=False,
     )
