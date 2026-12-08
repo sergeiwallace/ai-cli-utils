@@ -51,7 +51,7 @@ from . import config as _config
 from . import output as _out
 from . import retry as _retry
 from .atomic_file import replace_file
-from .git_repair import _GIT_TARGETING_VARS
+from .git_repair import _GIT_TARGETING_VARS, _git_env
 from .output import Tag
 
 POLICY_FILENAME = "session-names.toml"
@@ -2124,7 +2124,11 @@ class Absence:
 
 def _registered_worktree_paths(repo: Path) -> set[str] | None:
     result = subprocess.run(
-        ["git", "-C", str(repo), "worktree", "list", "--porcelain"], capture_output=True, text=True, check=False
+        ["git", "-C", str(repo), "worktree", "list", "--porcelain"],
+        capture_output=True,
+        text=True,
+        env=_git_env(),
+        check=False,
     )
     if result.returncode != 0:
         return None
