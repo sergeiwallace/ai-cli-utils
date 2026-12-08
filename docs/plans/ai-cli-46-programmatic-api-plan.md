@@ -9,7 +9,7 @@ status: complete
 
 - [Context](#context)
 - [Public API Surface](#public-api-surface)
-  - [gemini module](#gemini-module)
+  - [gemini module (removed in v0.7.0)](#gemini-module-removed-in-v070)
   - [quota module](#quota-module)
 - [Implementation Steps](#implementation-steps)
 - [Version Floor for COMP-18](#version-floor-for-companion-18)
@@ -28,17 +28,19 @@ Most of the implementation was already completed (see Current State below). The 
 
 | Item | Status |
 |------|--------|
-| `gemini.__all__ = ["GeminiResult", "AttemptLog", "run_gemini"]` | ✅ shipped in v0.5.x |
-| `quota.__all__ = ["QuotaSnapshot", "read_latest_snapshot"]` | ✅ shipped in v0.5.x |
+| `gemini.__all__ = ["GeminiResult", "AttemptLog", "run_gemini"]` | Removed in v0.7.0 (`3ac237ff`) |
+| `quota.__all__ = ["QuotaSnapshot", "read_latest_snapshot"]` | Active (shipped in v0.5.x) |
 | `read_latest_snapshot()` — reads SQLite, no tmux scraping | ✅ shipped in v0.5.x |
 | `tests/test_public_api.py` — 6 smoke tests | ✅ shipped in v0.5.x |
 | `__init__.__version__` synced to pyproject.toml | ❌ bug: `0.3.0` vs `0.5.1` |
 
 ## Public API Surface
 
-Functions and types listed here are stable public API. Changes to these signatures require a minor version bump. Internal helpers (prefixed `_`) are not covered.
+Functions and types listed under `quota` below are the stable public API. Changes to these signatures require a minor version bump. Internal helpers (prefixed `_`) are not covered.
 
-### gemini module
+### gemini module (removed in v0.7.0)
+
+> Removed in v0.7.0 (commit `3ac237ff`) when the `ai gemini` command and `src/ai_cli/gemini.py` were deleted (recorded in `CHANGELOG.md` under v0.7.0). The historical contract shipped in v0.5.x is preserved below for reference only; `ai_cli.gemini` is no longer part of the public API.
 
 ```python
 from ai_cli.gemini import run_gemini, GeminiResult, AttemptLog
@@ -131,10 +133,9 @@ dependencies = [
 ]
 ```
 
-And COMP-18 import paths:
+And COMP-18 import paths (`ai_cli.gemini` was subsequently removed in v0.7.0; `ai_cli.quota` remains stable):
 
 ```python
-from ai_cli.gemini import run_gemini, GeminiResult
 from ai_cli.quota import read_latest_snapshot, QuotaSnapshot
 ```
 
