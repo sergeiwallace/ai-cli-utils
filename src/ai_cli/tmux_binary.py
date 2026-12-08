@@ -32,10 +32,11 @@ records why.
 
 from __future__ import annotations
 
+import os
 import shlex
 import shutil
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -44,6 +45,9 @@ from . import config as _config
 
 #: argv[0] when nothing is configured: the PATH lookup the launcher always did.
 DEFAULT = "tmux"
+
+DEFAULT_SOCKET = "default"
+UPGRADE_SOCKET_PREFIX = "ai-cli-"
 
 #: The program an ssh command runs on the remote host. Bare on purpose: the remote
 #: login's shell may be POSIX, cmd or PowerShell, and only a plain program name runs
@@ -166,14 +170,80 @@ def executable(config: dict | None = None) -> str:
     return resolve(config).executable
 
 
-def argv(*args: str, config: dict | None = None) -> list[str]:
-    """A tmux command line: the resolved executable followed by ``args``."""
-    return [executable(config), *args]
+def upgrade_socket_name(client_version: str) -> str:
+    """Return the version-keyed tmux socket name for ``client_version``."""
+    return f"{UPGRADE_SOCKET_PREFIX}{client_version}"
 
 
-def command(tmux_command: Sequence[str] | None = None) -> tuple[str, ...]:
-    """``tmux_command`` when a caller injected one, else the resolved executable alone."""
-    return tuple(tmux_command) if tmux_command is not None else (executable(),)
+def active_socket_name(env: Mapping[str, str] | None = None) -> str | None:
+    """Return the socket basename named by ``TMUX``, or None when unset."""
+    raw = (os.environ if env is None else env).get("TMUX", "")
+    if not raw:
+        return None
+    socket_path = raw.split(",", 1)[0]
+    return Path(socket_path).name if socket_path else None
+
+
+def socket_args(socket: str | None = None) -> tuple[str, ...]:
+    """Return ``("-L", socket)`` when targeting a non-default socket, else ``()``."""
+    if not socket:
+        return ()
+    if socket == DEFAULT_SOCKET:
+        active = active_socket_name()
+        if active and active.startswith(UPGRADE_SOCKET_PREFIX):
+            return ("-L", DEFAULT_SOCKET)
+        return ()
+    return ("-L", socket)
+
+
+def socket_dir() -> Path | None:
+    """Return tmux's per-user socket directory on POSIX, or None on other platforms."""
+    if os.name != "posix":
+        return None
+    base = os.environ.get("TMUX_TMPDIR") or "/tmp"
+    return Path(base) / f"tmux-{os.getuid()}"
+
+
+def discover_sockets() -> list[str]:
+    """Return ``default`` followed by any live ``ai-cli-*`` sockets in tmux's socket dir."""
+    sockets = [DEFAULT_SOCKET]
+    directory = socket_dir()
+    if directory is None:
+        return sockets
+    try:
+        entries = sorted(directory.iterdir(), key=lambda entry: entry.name)
+    except OSError:
+        return sockets
+    for entry in entries:
+        if not entry.name.startswith(UPGRADE_SOCKET_PREFIX):
+            continue
+        try:
+            if entry.is_socket():
+                sockets.append(entry.name)
+        except OSError:
+            continue
+    return sockets
+
+
+def argv(*args: str, config: dict | None = None, socket: str | None = None) -> list[str]:
+    """A tmux command line: the resolved executable followed by optional socket and ``args``."""
+    return [executable(config), *socket_args(socket), *args]
+
+
+def argv_for_socket(socket: str | None, *args: str, config: dict | None = None) -> list[str]:
+    """Build a tmux argv for ``socket``, omitting ``socket=`` when targeting the default socket."""
+    if not socket_args(socket):
+        if config is None:
+            return argv(*args)
+        return argv(*args, config=config)
+    if config is None:
+        return argv(*args, socket=socket)
+    return argv(*args, config=config, socket=socket)
+
+
+def command(tmux_command: Sequence[str] | None = None, *, socket: str | None = None) -> tuple[str, ...]:
+    """``tmux_command`` when a caller injected one, else the resolved executable and socket flags."""
+    return tuple(tmux_command) if tmux_command is not None else (executable(), *socket_args(socket))
 
 
 def which(config: dict | None = None) -> str | None:
