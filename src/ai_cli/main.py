@@ -7739,6 +7739,52 @@ def _do_session_launch(
             else None
         )
     reporter.phase("session").outcome(_new_note or f"resolved {ai_name}")
+    if (
+        engine in ("g", "cx")
+        and not bare
+        and not sandbox
+        and not probe
+        and replay_recipe is None
+        and not _tmux_session_has_live_pane(session_id)
+    ):
+        from . import slot_writer_recovery as _slot_writer_recovery
+
+        _slot_suffix = "agy" if engine == "g" else "codex"
+        _slot_record = _config.get_xdg_state_home() / "sessions" / f"{session_id}.{_slot_suffix}.json"
+        _live_owner = _slot_writer_recovery.find_live_writer_tmux_owner(_slot_record)
+        if _live_owner is not None:
+            if detached:
+                _msg = (
+                    f"{_engine_display_name(engine)} writer for {session_id} is already live "
+                    f"(pid {_live_owner.pid}) in tmux session '{_live_owner.session_name}'; "
+                    "detached launch refused to avoid a slot collision"
+                )
+                reporter.error("session", _msg)
+                raise RuntimeError(_msg)
+            if _live_owner.socket is not None:
+                reporter.error(
+                    "session",
+                    f"{_engine_display_name(engine)} writer for {session_id} is already live "
+                    f"(pid {_live_owner.pid}) in tmux session '{_live_owner.session_name}' on socket "
+                    f"{_live_owner.socket}; refusing to create a conflicting session. "
+                    f"Attach with `tmux -S {shlex.quote(_live_owner.socket)} attach -t ={_live_owner.session_name}`.",
+                )
+                sys.exit(1)
+            reporter.warning(
+                "session",
+                f"{_engine_display_name(engine)} writer for {session_id} is already live "
+                f"(pid {_live_owner.pid}) in tmux session '{_live_owner.session_name}'; "
+                "reattaching instead of creating a conflicting session.",
+            )
+            _session_launch_state.reattach(_live_owner.session_name)
+            if not is_remote:
+                _track_launch(reporter, kind="local", name=name, session_name=_live_owner.session_name)
+            reporter.handoff(engine=_engine_display_name(engine), session=_live_owner.session_name)
+            _resume_suspended_panes(_live_owner.session_name)
+            if not attach:
+                _report_detached_launch(_live_owner.session_name, reporter, split=split)
+                return
+            _attach_terminal(_live_owner.session_name)
     if probe and _holds_canonical_record(session_id):
         reporter.error(
             "session",
@@ -7917,6 +7963,9 @@ def _do_session_launch(
                     worktree_path,
                     published_mode=_config.get_worktree_published_branch_sync(),
                     pull_fn=pull_rebase_autostash,
+                    expected_branch=(
+                        f"{_session.PROBE_BRANCH_PREFIX if probe else _session.SESSION_BRANCH_PREFIX}{ai_name}"
+                    ),
                 )
                 pull, stranded = _sync.process, _sync.stranded
                 _detail = ""
@@ -8156,6 +8205,10 @@ def _do_session_launch(
                     probe=probe,
                 )
             )
+            if launch_log_path and engine in ("g", "cx"):
+                from .launch_logging import LAUNCH_LOG_ENV as _LAUNCH_LOG_ENV
+
+                os.environ[_LAUNCH_LOG_ENV] = launch_log_path
             _exec_with_direnv(
                 target_root,
                 command,
