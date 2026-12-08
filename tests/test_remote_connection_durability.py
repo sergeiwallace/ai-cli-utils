@@ -856,16 +856,16 @@ class TestALongLivedLauncherSaysWhatItIsRunning:
     def test_given_an_update_installed_after_launch_when_the_link_drops_then_the_notice_says_the_code_is_stale(
         self, capsys
     ):
-        """A launcher keeps the code it started with. When the installed code has moved on,
-        each drop says so once and names the remedy, which costs nothing because the remote
-        session survives a reattach."""
+        """When in-place re-exec is unavailable (Windows or OSError), each update still warns
+        once and names the remedy, which costs nothing because the remote session survives."""
         self._stamp(self.LOADED)
 
         def install_update(n):
             if n == 2:
                 self._stamp(self.INSTALLED)
 
-        self._launch([(255, 3600.0)] * 4 + [(0, 60.0)], on_call=install_update)
+        with patch("ai_cli.transport._exec_reconnect_handoff", side_effect=OSError("exec unavailable")):
+            self._launch([(255, 3600.0)] * 4 + [(0, 60.0)], on_call=install_update)
 
         err = capsys.readouterr().err
         assert err.count("older than the installed") == 1, "the stale-code notice must appear once per update"
