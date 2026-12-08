@@ -49,7 +49,7 @@ def _seed_store(home: Path, worktree: Path, rows: list[tuple[str, str]]) -> None
 
 
 def test_given_two_conversations_in_worktree_when_agy_slot_resumes_then_attach_and_list_keep_exact_id(
-    tmux_socket, bridge_tmp_path, monkeypatch
+    bridge_tmp_path, tmux_socket, monkeypatch
 ):
     tmp_path = bridge_tmp_path
     home = tmp_path / "home"
@@ -160,7 +160,7 @@ def test_given_two_conversations_in_worktree_when_agy_slot_resumes_then_attach_a
 
 
 def test_given_generated_agy_supervisor_when_child_restarts_after_signout_then_token_reaches_first_child_only_and_second_reprobes(
-    tmux_socket, bridge_tmp_path, monkeypatch, register_calls
+    bridge_tmp_path, tmux_socket, monkeypatch, register_calls
 ):
     import subprocess
     import time
