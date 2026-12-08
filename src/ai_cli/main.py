@@ -3743,7 +3743,67 @@ def _take_launch_reason(env: "MutableMapping[str, str]") -> str:
     return "" if inherited is not None and reason == inherited else reason
 
 
-def _install_is_editable(venv: "Path") -> bool:
+def _normalized_dist_name(package: str) -> str:
+    return re.sub(r"[-_.]+", "_", package).lower()
+
+
+def _site_packages_dirs(venv: "Path") -> list["Path"]:
+    dirs: list[Path] = []
+    for pattern in ("lib/python*/site-packages", "Lib/site-packages"):
+        for candidate in venv.glob(pattern):
+            if candidate.is_dir():
+                dirs.append(candidate)
+    return dirs
+
+
+def _direct_url_is_editable(site: "Path", dist: str | None) -> bool:
+    for dist_info in site.glob("*.dist-info"):
+        if dist is not None:
+            stem = dist_info.name.removesuffix(".dist-info")
+            pkg_part = stem.split("-", 1)[0]
+            if _normalized_dist_name(pkg_part) != dist:
+                continue
+        direct_url = dist_info / "direct_url.json"
+        if not direct_url.is_file():
+            continue
+        try:
+            payload = json.loads(direct_url.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        dir_info = payload.get("dir_info") if isinstance(payload, dict) else None
+        if isinstance(dir_info, dict) and dir_info.get("editable") is True:
+            return True
+    return False
+
+
+def _uv_tool_dir(uv_bin: str) -> "Path":
+    override = os.environ.get("UV_TOOL_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
+    try:
+        tool_result = subprocess.run([uv_bin, "tool", "dir"], capture_output=True, text=True, timeout=5, check=False)
+        tool_dir_str = tool_result.stdout.strip() if tool_result.returncode == 0 else ""
+        if tool_dir_str:
+            return Path(tool_dir_str)
+    except OSError:
+        pass
+    return _config.get_xdg_data_home().parent / "uv" / "tools"
+
+
+def _find_uv_tool_venv(uv_bin: str, package: str) -> "Path | None":
+    tool_dir = _uv_tool_dir(uv_bin)
+    candidates = [package]
+    lowered = package.lower()
+    if lowered != package:
+        candidates.append(lowered)
+    for name in candidates:
+        candidate = tool_dir / name
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def _install_is_editable(venv: "Path", package: str | None = None) -> bool:
     """Whether this tool environment holds (or is recorded as) an editable install.
 
     Self-update must preserve editability, and NOT because editable is nicer.  A
@@ -3755,20 +3815,24 @@ def _install_is_editable(venv: "Path") -> bool:
     shell cannot resolve ``ai`` at all.
 
     Both evidence sources are consulted because they answer different questions.
-    A marker in ``site-packages`` is ground truth about the CURRENT state.  uv's
-    own ``uv-receipt.toml`` records the ORIGINAL intent and is not rewritten by
-    ``uv pip install``, so it still reads ``editable`` after a plain install has
-    already clobbered the marker — which is exactly the state that needs healing,
-    so either being true means install editably.
+    A marker in ``site-packages`` (or PEP 610 ``direct_url.json``) is ground
+    truth about the CURRENT state.  uv's own ``uv-receipt.toml`` records the
+    ORIGINAL intent and is not rewritten by ``uv pip install``, so it still
+    reads ``editable`` after a plain install has already clobbered the marker —
+    which is exactly the state that needs healing, so either being true means
+    install editably.
     """
-    for pattern in (
-        "lib/python*/site-packages/__editable__*",
-        "lib/python*/site-packages/*_editable_impl_*",
-        "Lib/site-packages/__editable__*",
-        "Lib/site-packages/*_editable_impl_*",
-    ):
-        if any(venv.glob(pattern)):
+    dist = _normalized_dist_name(package) if package else None
+    for site in _site_packages_dirs(venv):
+        if _direct_url_is_editable(site, dist):
             return True
+        if dist is None:
+            if any(site.glob("__editable__*")) or any(site.glob("*_editable_impl_*")):
+                return True
+        else:
+            for marker in (*site.glob("__editable__*"), *site.glob("*_editable_impl_*")):
+                if dist in _normalized_dist_name(marker.name):
+                    return True
     try:
         receipt = (venv / "uv-receipt.toml").read_text(encoding="utf-8")
     except OSError:
@@ -4084,7 +4148,7 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
             # Keep an editable install editable.  Dropping ``-e`` here is what
             # hands the environment back and forth with the fleet installer, and
             # its repair path is destructive — see `_install_is_editable`.
-            editable_install = _install_is_editable(self_venv)
+            editable_install = _install_is_editable(self_venv, package=package)
             if editable_install:
                 if not quiet:
                     _out.emit(Tag.UPDATE, "update", "Preserving editable install.")
@@ -4094,7 +4158,14 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
             if _should_use_uv_link_mode_copy(uv_bin, self_venv):
                 uv_cmd.append("--link-mode=copy")
         else:
-            uv_cmd = [uv_bin, "tool", "install", str(project_path), "--force", *full_reinstall]
+            tool_venv = _find_uv_tool_venv(uv_bin, package)
+            editable_install = tool_venv is not None and _install_is_editable(tool_venv, package=package)
+            uv_cmd = [uv_bin, "tool", "install"]
+            if editable_install:
+                if not quiet:
+                    _out.emit(Tag.UPDATE, "update", "Preserving editable install.")
+                uv_cmd.append("--editable")
+            uv_cmd.extend([str(project_path), "--force", *full_reinstall])
             if _should_use_uv_link_mode_copy(uv_bin):
                 uv_cmd.append("--link-mode=copy")
         result = subprocess.run(uv_cmd, cwd=project_path, capture_output=True, text=True, check=False)
@@ -4111,7 +4182,12 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
         for venv_path_str in extra_venvs:
             venv_path = Path(venv_path_str).expanduser()
             if venv_path.exists():
-                pip_cmd = [uv_bin, "pip", "install", str(project_path), *reinstall]
+                pip_cmd = [uv_bin, "pip", "install"]
+                if _install_is_editable(venv_path, package=package):
+                    if not quiet:
+                        _out.emit(Tag.UPDATE, "update", f"Preserving editable install in {venv_path}.")
+                    pip_cmd.append("-e")
+                pip_cmd.extend([str(project_path), *reinstall])
                 if _should_use_uv_link_mode_copy(uv_bin, venv_path):
                     pip_cmd.append("--link-mode=copy")
                 pip_result = subprocess.run(
