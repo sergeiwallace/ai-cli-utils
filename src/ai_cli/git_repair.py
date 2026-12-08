@@ -704,20 +704,30 @@ def _ls_remote_branch_sha(
     return True, None, proc
 
 
-def _resolve_published_branch(
-    repo_root: Path,
-) -> tuple[str | None, str | None, str | None, str | None, str | None, str | None, subprocess.CompletedProcess | None]:
+@dataclass(frozen=True)
+class _BranchResolution:
+    """Resolved branch, upstream, and published-remote metadata for ``HEAD``."""
+
+    current: str | None = None
+    upstream: str | None = None
+    push_remote: str | None = None
+    integration_remote: str | None = None
+    published_ref: str | None = None
+    integration_ref: str | None = None
+    probe_failure: subprocess.CompletedProcess | None = None
+    remote_branch_absent: bool = False
+
+
+def _resolve_published_branch(repo_root: Path) -> _BranchResolution:
     """Identify whether ``HEAD`` is published on its push or fetch remote.
 
-    Returns ``(current, upstream, push_remote, integration_remote, published_ref,
-    integration_ref, probe_failure_proc)``. When a branch has no locally cached
-    remote-tracking ref on its push remote, probes the remote with ``git ls-remote``
-    before concluding it is unpublished.
+    When a branch has no locally cached remote-tracking ref on its push remote,
+    probes the remote with ``git ls-remote`` before concluding it is unpublished.
     """
     branch_proc = _git_query(repo_root, "symbolic-ref", "--short", "-q", "HEAD")
     current = branch_proc.stdout.strip() if branch_proc.returncode == 0 else ""
     if not current:
-        return None, None, None, None, None, None, None
+        return _BranchResolution()
 
     upstream_proc = _git_query(repo_root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
     upstream = upstream_proc.stdout.strip() if upstream_proc.returncode == 0 else None
@@ -731,36 +741,81 @@ def _resolve_published_branch(
     )
 
     if current == integration_branch and push_remote == fetch_remote:
-        return current, upstream, push_remote, fetch_remote, None, integration_ref, None
+        return _BranchResolution(
+            current=current,
+            upstream=upstream,
+            push_remote=push_remote,
+            integration_remote=fetch_remote,
+            integration_ref=integration_ref,
+        )
 
+    remote_branch_absent = False
     if not (push_remote == fetch_remote and current == integration_branch):
         if _ref_exists(repo_root, f"refs/remotes/{push_remote}/{current}"):
-            return current, upstream, push_remote, fetch_remote, f"{push_remote}/{current}", integration_ref, None
+            return _BranchResolution(
+                current=current,
+                upstream=upstream,
+                push_remote=push_remote,
+                integration_remote=fetch_remote,
+                published_ref=f"{push_remote}/{current}",
+                integration_ref=integration_ref,
+            )
         if _remote_exists(repo_root, push_remote):
             ok, remote_sha, probe_proc = _ls_remote_branch_sha(repo_root, push_remote, current)
             if not ok:
                 if push_remote != fetch_remote:
-                    return (
-                        current,
-                        upstream,
-                        push_remote,
-                        fetch_remote,
-                        f"{push_remote}/{current}",
-                        integration_ref,
-                        probe_proc,
+                    return _BranchResolution(
+                        current=current,
+                        upstream=upstream,
+                        push_remote=push_remote,
+                        integration_remote=fetch_remote,
+                        published_ref=f"{push_remote}/{current}",
+                        integration_ref=integration_ref,
+                        probe_failure=probe_proc,
                     )
-                return current, upstream, push_remote, fetch_remote, None, integration_ref, None
+                return _BranchResolution(
+                    current=current,
+                    upstream=upstream,
+                    push_remote=push_remote,
+                    integration_remote=fetch_remote,
+                    integration_ref=integration_ref,
+                )
             if remote_sha is not None:
-                return current, upstream, push_remote, fetch_remote, f"{push_remote}/{current}", integration_ref, None
+                return _BranchResolution(
+                    current=current,
+                    upstream=upstream,
+                    push_remote=push_remote,
+                    integration_remote=fetch_remote,
+                    published_ref=f"{push_remote}/{current}",
+                    integration_ref=integration_ref,
+                )
+            if push_remote == fetch_remote:
+                remote_branch_absent = True
+        elif push_remote == fetch_remote:
+            remote_branch_absent = True
 
     if (
         fetch_remote != push_remote
         and current != integration_branch
         and _ref_exists(repo_root, f"refs/remotes/{fetch_remote}/{current}")
     ):
-        return current, upstream, fetch_remote, fetch_remote, f"{fetch_remote}/{current}", integration_ref, None
+        return _BranchResolution(
+            current=current,
+            upstream=upstream,
+            push_remote=fetch_remote,
+            integration_remote=fetch_remote,
+            published_ref=f"{fetch_remote}/{current}",
+            integration_ref=integration_ref,
+        )
 
-    return current, upstream, push_remote, fetch_remote, None, integration_ref, None
+    return _BranchResolution(
+        current=current,
+        upstream=upstream,
+        push_remote=push_remote,
+        integration_remote=fetch_remote,
+        integration_ref=integration_ref,
+        remote_branch_absent=remote_branch_absent,
+    )
 
 
 def _ahead_behind(repo_root: Path, target_ref: str) -> tuple[int, int] | None:
@@ -788,35 +843,133 @@ def _commits_behind(repo_root: Path, target_ref: str) -> int | None:
         return None
 
 
+def _safe_operation_in_progress(repo_root: Path) -> str | None:
+    try:
+        return operation_in_progress(repo_root)
+    except GitProbeError:
+        return None
+
+
+def _sync_detached_head(
+    repo_root: Path,
+    *,
+    expected_branch: str | None,
+    published_mode: str,
+    pull_fn: Callable[[Path], tuple[subprocess.CompletedProcess, str | None]] | None,
+) -> WorktreeSyncResult:
+    """Handle a detached HEAD without discarding commits or uncommitted work."""
+    in_progress = _safe_operation_in_progress(repo_root)
+    if in_progress is not None:
+        return WorktreeSyncResult(
+            arm="operation-in-progress",
+            process=subprocess.CompletedProcess(["git", "status"], 0, "", ""),
+            stranded=None,
+            summary=f"skipped pull --rebase: {in_progress} is in progress — finish or abort it with `git status`",
+        )
+
+    head_proc = _git_query(repo_root, "rev-parse", "--verify", "-q", "HEAD")
+    head_sha = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
+    if not head_sha:
+        return WorktreeSyncResult(
+            arm="detached-head-skipped",
+            process=subprocess.CompletedProcess(["git", "symbolic-ref", "--quiet", "HEAD"], 0, "", ""),
+            stranded=None,
+            summary=(
+                "detached or unborn HEAD — skipped pull --rebase; "
+                "create or switch to a branch with `git switch -c <branch>`"
+            ),
+        )
+
+    short_sha = head_sha[:12]
+    branch_sha = ""
+    if expected_branch:
+        branch_proc = _git_query(repo_root, "rev-parse", "--verify", "-q", f"refs/heads/{expected_branch}")
+        if branch_proc.returncode == 0:
+            branch_sha = branch_proc.stdout.strip()
+
+    status_proc = _git_query(repo_root, "status", "--porcelain")
+    tree_clean = status_proc.returncode == 0 and not status_proc.stdout.strip()
+
+    if expected_branch and branch_sha == head_sha and tree_clean:
+        reattach = _git_query(repo_root, "checkout", "--quiet", expected_branch)
+        if reattach.returncode == 0:
+            synced = sync_worktree_branch(
+                repo_root,
+                published_mode=published_mode,
+                pull_fn=pull_fn,
+                expected_branch=None,
+            )
+            prefix = f"reattached detached HEAD at {short_sha} to '{expected_branch}'"
+            summary = f"{prefix}; {synced.summary}" if synced.summary else prefix
+            return WorktreeSyncResult(
+                arm=synced.arm,
+                process=synced.process,
+                stranded=synced.stranded,
+                summary=summary,
+            )
+
+    is_ancestor = (
+        bool(expected_branch)
+        and bool(branch_sha)
+        and _git_query(repo_root, "merge-base", "--is-ancestor", "HEAD", f"refs/heads/{expected_branch}").returncode
+        == 0
+    )
+    if is_ancestor and expected_branch:
+        summary = (
+            f"detached HEAD at {short_sha} — skipped pull --rebase to preserve checkout state; "
+            f"re-attach with `git checkout {expected_branch}` to resume branch sync"
+        )
+    else:
+        summary = (
+            f"detached HEAD at {short_sha} — skipped pull --rebase to preserve checkout state; "
+            "create or switch to a branch with `git switch -c <branch>` or `git checkout <branch>`"
+        )
+    return WorktreeSyncResult(
+        arm="detached-head-skipped",
+        process=subprocess.CompletedProcess(["git", "symbolic-ref", "--quiet", "HEAD"], 0, "", ""),
+        stranded=None,
+        summary=summary,
+    )
+
+
 def sync_worktree_branch(
     repo_root: Path,
     *,
     published_mode: str = "report",
     pull_fn: Callable[[Path], tuple[subprocess.CompletedProcess, str | None]] | None = None,
+    expected_branch: str | None = None,
 ) -> WorktreeSyncResult:
     """Sync a session worktree without rebasing a published branch onto trunk.
 
-    Checks both locally cached remote-tracking refs and the configured push
-    remote (including ``branch.<name>.pushRemote`` and ``remote.pushDefault``)
-    before deciding to rebase. When the remote branch tip is an ancestor of
-    ``HEAD``, runs ``git fetch`` and either reports distance behind the
-    integration branch (default ``"report"``) or merges it (``"merge"``) with
-    stranded-autostash detection. When the remote branch exists but is not an
-    ancestor of ``HEAD``, skips rebasing unless the configured upstream IS that
-    remote branch itself. Otherwise delegates to *pull_fn* (default
-    :func:`pull_rebase_autostash`) and records which arm was taken.
+    Checks for detached HEAD, in-progress git operations, and branches without an
+    upstream before running ``git pull --rebase``. Checks both locally cached
+    remote-tracking refs and the configured push remote (including
+    ``branch.<name>.pushRemote`` and ``remote.pushDefault``) before deciding to
+    rebase. When the remote branch tip is an ancestor of ``HEAD``, runs ``git fetch``
+    and either reports distance behind the integration branch (default ``"report"``)
+    or merges it (``"merge"``) with stranded-autostash detection. When the remote
+    branch exists but is not an ancestor of ``HEAD``, skips rebasing unless the
+    configured upstream IS that remote branch itself. Otherwise delegates to *pull_fn*
+    (default :func:`pull_rebase_autostash`) and records which arm was taken.
     """
     runner = pull_fn if pull_fn is not None else pull_rebase_autostash
-    (
-        current,
-        upstream,
-        push_remote,
-        integration_remote,
-        published_ref,
-        integration_ref,
-        probe_failure,
-    ) = _resolve_published_branch(repo_root)
+    resolved = _resolve_published_branch(repo_root)
+    current = resolved.current
+    upstream = resolved.upstream
+    push_remote = resolved.push_remote
+    integration_remote = resolved.integration_remote
+    published_ref = resolved.published_ref
+    integration_ref = resolved.integration_ref
+    probe_failure = resolved.probe_failure
     rebase_reason = "no published upstream"
+
+    if current is None:
+        return _sync_detached_head(
+            repo_root,
+            expected_branch=expected_branch,
+            published_mode=published_mode,
+            pull_fn=pull_fn,
+        )
 
     if probe_failure is not None and current and published_ref:
         return WorktreeSyncResult(
@@ -941,6 +1094,36 @@ def sync_worktree_branch(
                 summary=f"published branch '{current}' {detail} — skipped rebase",
             )
         rebase_reason = f"'{published_ref}' is not an ancestor of HEAD"
+
+    in_progress = _safe_operation_in_progress(repo_root)
+    if in_progress is not None:
+        return WorktreeSyncResult(
+            arm="operation-in-progress",
+            process=subprocess.CompletedProcess(["git", "status"], 0, "", ""),
+            stranded=None,
+            summary=(
+                f"skipped pull --rebase on '{current}': {in_progress} is in progress — "
+                "finish or abort it with `git status`"
+            ),
+        )
+
+    if (
+        upstream is None
+        and published_ref is None
+        and resolved.remote_branch_absent
+        and integration_remote
+        and not _ref_exists(repo_root, f"refs/remotes/{integration_remote}/{current}")
+    ):
+        target_hint = integration_ref or f"{integration_remote}/main"
+        return WorktreeSyncResult(
+            arm="no-upstream-skipped",
+            process=subprocess.CompletedProcess(["git", "rev-parse", "--abbrev-ref", "@{u}"], 0, "", ""),
+            stranded=None,
+            summary=(
+                f"branch '{current}' has no upstream — skipped pull --rebase; "
+                f"set one with `git branch --set-upstream-to={target_hint} {current}` to enable sync"
+            ),
+        )
 
     pull, stranded = runner(repo_root)
     summary = f"synced branch '{current}' by pull --rebase ({rebase_reason})" if current else ""
