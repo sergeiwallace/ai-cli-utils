@@ -307,7 +307,8 @@ Arguments:
 | `-q` | `--quiet` |  | Suppress launch progress output |
 | `-D` | `--no-direnv` |  | Skip the direnv preflight, auto-install and .envrc approval |
 | `-W` | `--no-worktree` |  | Disable git worktree isolation |
-| `-s` | `--sandbox` |  | Enable sandboxing (default: off) |
+| `-U` | `--unlocked` |  | Run fully unlocked without sandbox or approval prompts (overrides machine profile) |
+| `-s` | `--sandbox` |  | Run in sandboxed mode with approvals (overrides machine profile; default: unlocked) |
 | `-n` | `--notify` |  | Fire system notifications on task completion |
 | `-b` | `--bare` |  | Run bare tool without tmux at all |
 | `-t` | `--probe` |  | Launch a throwaway probe or test session (PREFIX-probe[-NAME]-N): no first name, a worktree outside the repository that is not a canonical session worktree, no boot relaunch |
@@ -509,7 +510,8 @@ Arguments:
 | `-q` | `--quiet` |  | Suppress launch progress output |
 | `-D` | `--no-direnv` |  | Skip the direnv preflight, auto-install and .envrc approval |
 | `-W` | `--no-worktree` |  | Disable git worktree isolation |
-| `-s` | `--sandbox` |  | Enable sandboxing (default: off) |
+| `-U` | `--unlocked` |  | Run fully unlocked without sandbox or approval prompts (overrides machine profile) |
+| `-s` | `--sandbox` |  | Run in sandboxed mode with approvals (overrides machine profile; default: unlocked) |
 | `-n` | `--notify` |  | Fire system notifications on task completion |
 | `-b` | `--bare` |  | Run bare tool without tmux at all |
 | `-t` | `--probe` |  | Launch a throwaway probe or test session (PREFIX-probe[-NAME]-N): no first name, a worktree outside the repository that is not a canonical session worktree, no boot relaunch |
@@ -663,13 +665,19 @@ Arguments:
 | `-q` | `--quiet` |  | Suppress launch progress output |
 | `-D` | `--no-direnv` |  | Skip the direnv preflight, auto-install and .envrc approval |
 | `-W` | `--no-worktree` |  | Disable git worktree isolation |
-| `-s` | `--sandbox` |  | Enable sandboxing (default: off) |
+| `-U` | `--unlocked` |  | Run fully unlocked without sandbox or approval prompts (overrides machine profile) |
+| `-s` | `--sandbox` |  | Run in sandboxed mode with approvals (overrides machine profile; default: unlocked) |
 | `-n` | `--notify` |  | Fire system notifications on task completion |
 | `-b` | `--bare` |  | Run bare tool without tmux at all |
 | `-t` | `--probe` |  | Launch a throwaway probe or test session (PREFIX-probe[-NAME]-N): no first name, a worktree outside the repository that is not a canonical session worktree, no boot relaunch |
 | `-o` | `--once` |  | Run once without tmux auto-resume loop |
 | `-r` | `--resume` |  | Resume the existing session NAME names (its title, first name or index; running or stopped). Refuses, creating nothing, when no session holds NAME |
 | `-K` | `--confined` |  | Wrap Linux interactive agy launches through `agy-run interactive` and `/agy-bridge` (default: off; or set [agy] confined = true) |
+| `-I` | `--skip-permissions` | `[on\|off]` | Override agy --dangerously-skip-permissions for this launch (default: from machine profile, else on) |
+| `-M` | `--agent-mode` | `[accept-edits\|auto\|plan\|default]` | Override agy --mode for this launch (default clears any configured mode; built-in unlocked default: auto) |
+| `-C` | `--remote-control` | `[on\|off]` | Override agy --remote-control for this launch (default: from machine profile, else off) |
+| `-E` | `--effort` | `[low\|medium\|high\|xhigh\|max\|default]` | Override agy --effort for this launch (default clears any configured effort) |
+| `-L` | `--model` | `TEXT` | Override agy --model for this launch ('default' clears any configured model) |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai import-names
@@ -1091,7 +1099,8 @@ Arguments:
 | `-q` | `--quiet` |  | Suppress launch progress output |
 | `-D` | `--no-direnv` |  | Skip the direnv preflight, auto-install and .envrc approval |
 | `-W` | `--no-worktree` |  | Disable git worktree isolation |
-| `-s` | `--sandbox` |  | Enable sandboxing (default: off) |
+| `-U` | `--unlocked` |  | Run fully unlocked without sandbox or approval prompts (overrides machine profile) |
+| `-s` | `--sandbox` |  | Run in sandboxed mode with approvals (overrides machine profile; default: unlocked) |
 | `-n` | `--notify` |  | Fire system notifications on task completion |
 | `-b` | `--bare` |  | Run bare tool without tmux at all |
 | `-t` | `--probe` |  | Launch a throwaway probe or test session (PREFIX-probe[-NAME]-N): no first name, a worktree outside the repository that is not a canonical session worktree, no boot relaunch |
@@ -2274,6 +2283,7 @@ Machine-to-machine actions the session scripts, hooks and remote launches run. T
 | `ai internal restart-pin <tmux_session> <title> \| --probe` | Resolve the transcript a restarting child resumes; --probe prints the protocol this build speaks |
 | `ai internal restart-remedy <tmux_session>` | Print the remedy for a fenced restart |
 | `ai internal restore-transcript <session_id>` | Restore an archived Claude Code transcript |
+| `ai internal resume-reconnect <handoff_json_path>` | Resume a remote transport reconnect loop in fresh code after an install update |
 | `ai internal return-tmux-client <tmux_session_id>` | Switch a tmux client back to the session it came from |
 | `ai internal revoke-heartbeat <session_id> <generation_token>` | Remove the heartbeat record a supervisor generation created |
 | `ai internal set-iterm2-name <tmux_session\|tty> <name>` | Rename the iTerm2 pane showing a session |

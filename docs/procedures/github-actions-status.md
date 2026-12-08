@@ -3,12 +3,14 @@
 > GitHub Actions CI is **active** on this repository and its results are a real verification
 > signal. It is not billing-blocked.
 >
-> Last updated: 2026-12-02
+> Last updated: 2026-12-08
 
 ## Current state
 
-CI is three workflows, one per operating system. All three trigger on `push` to `main`, on
-`pull_request`, daily at 03:17 UTC (`schedule`), and manually via `workflow_dispatch`:
+CI is three workflows, one per operating system. All three trigger on `pull_request`, daily at
+03:17 UTC (`schedule`), and manually via `workflow_dispatch`. `ci.yml` and `ci-windows.yml` also
+run on every `push` to `main`; `ci-macos.yml` does not (see
+[macOS runs once on the merge path](#macos-runs-once-on-the-merge-path)):
 
 | Workflow | Jobs |
 |---|---|
@@ -17,8 +19,8 @@ CI is three workflows, one per operating system. All three trigger on `push` to 
 | `ci-macos.yml` | `plan`, `test-macos (shard 1/2)` and `(shard 2/2)`, `test-macos` |
 
 A pull request runs only the test files its change can affect, on all three operating systems,
-and the shard counts shrink to fit the selection. Every push to `main`, the daily schedule and a
-manual dispatch run the full suite at the layout above. See
+and the shard counts shrink to fit the selection. A push to `main` (Linux and Windows), the daily
+schedule and a manual dispatch run the full suite at the layout above. See
 [Selective testing on pull requests](#selective-testing-on-pull-requests).
 
 Every job's first attempt runs on a GitHub-hosted standard runner. A later attempt can run on a
@@ -289,8 +291,51 @@ variants.
 
 Each CI workflow has a `concurrency` group per pull request with `cancel-in-progress` for
 `pull_request` events, so a newer push to a pull request cancels that pull request's older run of
-the same workflow. A push to `main` or a manual dispatch gets a group of its own, keyed by its run
+the same workflow. A push to `main`, a scheduled run or a manual dispatch gets a group of its own, keyed by its run
 id, so it never cancels or waits on another run.
+
+## macOS runs once on the merge path
+
+Since 2026-12-08 `ci-macos.yml` has no `push` trigger. A change reaches `main` only through the
+merge queue, which runs `test-macos` on the candidate (`main`, the pull requests queued ahead and
+this one) before it squashes it, so the push run repeated macOS on a tree the queue had just
+tested. The pull request's own run stays, because the ruleset requires `test-macos` on its head,
+and so does the queue candidate's. The full macOS suite on `main` is the nightly run, and
+`miss-report` there plans everything since the last green nightly run.
+
+Measured on 2026-12-08 with read-only Actions API calls (126 `CI (macOS)` runs created from
+12-07 17:00Z to 12-08 17:20Z, every job of every attempt):
+
+| Run kind | Runs | macOS job-minutes | Share | Wait for a runner, p90 |
+|---|---|---|---|---|
+| Pull request head | 67 | 2,002 | 44% | 40 min |
+| Merge-queue candidate | 32 | 732 | 16% | 59 min |
+| Push to `main` (full suite, 5 shards) | 26 | 1,698 | 38% | 97 min |
+| Nightly | 1 | 68 | 2% | 11 min |
+
+The wait over all 338 macOS shard jobs had a median of 12 minutes, a p90 of 65 and a maximum of
+151. The limit that binds is the 5-job macOS cap, not the account's total: every 15 minutes from
+12:00Z to 17:15Z this repository held 5 running macOS jobs with 10 to 27 more queued, including at
+14:45Z, when it held 5 running jobs in all. GitHub's
+[job concurrency limits](https://docs.github.com/en/actions/reference/limits#job-concurrency-limits-for-github-hosted-runners)
+give every standard plan below Enterprise 5 concurrent macOS jobs, against 20 to 60 in total.
+Capping Linux or Windows shards would therefore not start a macOS shard any sooner.
+
+Dropping the push run removes the largest single share, 38% of macOS job-minutes. Two other
+levers were measured and not built. Letting only one `main` run in progress, with the newest
+waiting, would have skipped 4 of the 26 `main` runs (16% of their minutes). Dropping `test-macos`
+from the queue rules saves nothing, because the ruleset still needs the check on the pull
+request's head.
+
+What this gives up: no platform loses coverage before a merge. After a merge, the full macOS suite
+runs nightly rather than once per landed change. A macOS-only failure in a test the selection did
+not pick is found by the next nightly run, up to a day later, and its `miss-report` names a range
+of commits rather than one. Linux and Windows still run the full suite on every push, and the
+selection rules are the same on every operating system, so a selection miss that is not specific
+to macOS still shows on the push run.
+
+Measure the after state with the same calls over a day of runs once the change has been on `main`
+for one: the wait p90 of pull request and queue macOS shards, against 40 and 59 minutes above.
 
 ## Keeping hosted demand down
 

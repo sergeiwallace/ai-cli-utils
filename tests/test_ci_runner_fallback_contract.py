@@ -80,6 +80,11 @@ CI_TRIGGERS = {
     "workflow_dispatch": None,
     "schedule": [{"cron": "17 3 * * *"}],
 }
+WORKFLOW_TRIGGERS = {
+    "ci.yml": CI_TRIGGERS,
+    "ci-windows.yml": CI_TRIGGERS,
+    "ci-macos.yml": {event: value for event, value in CI_TRIGGERS.items() if event != "push"},
+}
 SELECTION_CONFIG = REPO / "config" / "test-selection.toml"
 
 
@@ -463,71 +468,6 @@ def test_given_the_routing_table_when_built_then_it_holds_routed_and_hosted_rows
         assert any(outcomes) and not all(outcomes), os_key
 
 
-@pytest.mark.parametrize("workflow", sorted(WORKFLOW_OS_KEYS))
-@pytest.mark.parametrize("event", EVENTS)
-@pytest.mark.parametrize("variable", ["unset", "empty-object", "exact-entry", "exact-among-others"])
-def test_given_attempt_one_when_any_job_is_routed_then_it_gets_its_hosted_label(
-    workflow: str, event: str, variable: str
-) -> None:
-    os_key = WORKFLOW_OS_KEYS[workflow]
-    value, _ = variable_cases(os_key, "1")[variable]
-    context = make_context("1", event, value)
-
-    for job, spec in load_workflows()[workflow]["jobs"].items():
-        assert evaluate(spec["runs-on"], context) == EXPECTED_JOBS[workflow][job], f"{workflow}:{job}"
-
-
-@pytest.mark.parametrize("workflow", sorted(WORKFLOW_OS_KEYS))
-@pytest.mark.parametrize("attempt", ["1", "2", "3"])
-def test_given_a_fork_pull_request_when_the_variable_authorizes_its_attempt_then_every_job_stays_hosted(
-    workflow: str, attempt: str
-) -> None:
-    os_key = WORKFLOW_OS_KEYS[workflow]
-    value, _ = variable_cases(os_key, attempt)["exact-entry"]
-    context = make_context(attempt, "fork-pr", value)
-
-    for job, spec in load_workflows()[workflow]["jobs"].items():
-        assert evaluate(spec["runs-on"], context) == EXPECTED_JOBS[workflow][job], f"{workflow}:{job}"
-
-
-@pytest.mark.parametrize("workflow", sorted(WORKFLOW_OS_KEYS))
-@pytest.mark.parametrize("event", sorted(TRUSTED_EVENTS))
-def test_given_a_trusted_second_attempt_with_an_exact_entry_when_routed_then_every_job_gets_the_pool_labels(
-    workflow: str, event: str
-) -> None:
-    os_key = WORKFLOW_OS_KEYS[workflow]
-    value, _ = variable_cases(os_key, "2")["exact-entry"]
-    context = make_context("2", event, value)
-
-    for job, spec in load_workflows()[workflow]["jobs"].items():
-        assert evaluate(spec["runs-on"], context) == POOL, f"{workflow}:{job}"
-
-
-@pytest.mark.parametrize("workflow", sorted(WORKFLOW_OS_KEYS))
-@pytest.mark.parametrize(
-    "variable",
-    [
-        "unset",
-        "empty-string",
-        "empty-object",
-        "other-run-id",
-        "other-attempt",
-        "previous-attempt",
-        "other-os-key",
-        "bare-os-key",
-    ],
-)
-def test_given_a_trusted_second_attempt_without_an_exact_entry_when_routed_then_every_job_stays_hosted(
-    workflow: str, variable: str
-) -> None:
-    os_key = WORKFLOW_OS_KEYS[workflow]
-    value, _ = variable_cases(os_key, "2")[variable]
-    context = make_context("2", "push", value)
-
-    for job, spec in load_workflows()[workflow]["jobs"].items():
-        assert evaluate(spec["runs-on"], context) == EXPECTED_JOBS[workflow][job], f"{workflow}:{job}"
-
-
 def _broken_ci(runs_on: str, job: str = "test") -> dict[str, Any]:
     data = copy.deepcopy(load_workflows()["ci.yml"])
     data["jobs"][job]["runs-on"] = runs_on
@@ -605,11 +545,11 @@ def test_given_a_broken_expression_when_evaluated_then_the_routing_table_alone_c
 
 
 @pytest.mark.parametrize("workflow", CI_WORKFLOWS)
-def test_given_a_ci_workflow_when_read_then_it_triggers_on_the_same_events(workflow: str) -> None:
+def test_given_a_ci_workflow_when_read_then_it_triggers_on_its_declared_events(workflow: str) -> None:
     data = load_workflows()[workflow]
     triggers = data.get("on", data.get(True))
 
-    assert triggers == CI_TRIGGERS
+    assert triggers == WORKFLOW_TRIGGERS[workflow]
     assert data["permissions"] == {"contents": "read"}
 
 

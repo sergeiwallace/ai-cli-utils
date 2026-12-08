@@ -252,6 +252,7 @@ def pane_session(request, tmp_path, monkeypatch):
                 AI_HOST="host-a",
                 TEST_GENERATION=generation,
                 TEST_AGENT_MODE=mode,
+                AI_CLI_AGY_ENV_EXTRA="TEST_AGENT_MODE",
             )
             if hold_restart_notice:
                 env["TEST_HOLD_RESTART_NOTICE"] = "1"
@@ -259,6 +260,7 @@ def pane_session(request, tmp_path, monkeypatch):
                 env["TEST_BEGIN_GATE"] = str(begin_gate)
             if launch_reason is not None:
                 env["AI_CLI_LAUNCH_REASON"] = launch_reason
+            env["AI_CLI_AGY_ENV_EXTRA"] = ",".join(sorted(name for name in env if name.startswith("TEST_")))
             result = subprocess.run(
                 [
                     "tmux",
@@ -354,9 +356,9 @@ def pane_session(request, tmp_path, monkeypatch):
             self.after = tmp_path / "after"
             outer_socket = str(sock_dir / "outer.sock")
             assert tmux("new-session", "-d", "-s", "caller", "-c", str(local_dir), shell, "-i").returncode == 0
-            client = shlex.join(["env", "-u", "TMUX", "tmux", "-S", socket, "attach-session", "-t", "=caller"])
+            client = ["env", "-u", "TMUX", "tmux", "-S", socket, "attach-session", "-t", "=caller"]
             outer = ["tmux", "-S", outer_socket, "-f", os.devnull, "new-session", "-d", "-x", "120", "-y", "30"]
-            assert subprocess.run([*outer, client], capture_output=True, check=False, timeout=10).returncode == 0
+            assert subprocess.run([*outer, *client], capture_output=True, check=False, timeout=10).returncode == 0
             assert _wait(lambda: bool(tmux("list-clients", "-t", "=caller").stdout)), self.capture()
             runner = tmp_path / "switch.py"
             runner.write_text(f"from ai_cli.main import _attach_terminal\n_attach_terminal({'=' + self.name!r})\n")
@@ -633,9 +635,15 @@ def test_given_failed_start_when_launch_loop_stops_then_original_shell_returns(p
         "c",
         pytest.param(
             "g",
-            marks=pytest.mark.skipif(
-                sys.platform != "linux", reason="confined Antigravity interactive sessions require Linux"
-            ),
+            marks=[
+                pytest.mark.skipif(
+                    sys.platform != "linux", reason="confined Antigravity interactive sessions require Linux"
+                ),
+                pytest.mark.skipif(
+                    any(Path.cwd().resolve().is_relative_to(Path(root)) for root in ("/tmp", "/run")),
+                    reason="confined Antigravity state needs a checkout outside /tmp and /run",
+                ),
+            ],
         ),
         "cx",
     ],

@@ -112,6 +112,8 @@ def purge_moved_bytecode(checkout: Path) -> None:
 
 def move_worktree(repo: Path, source: Path, dest: Path) -> tuple[bool, str]:
     """Move worktree ``source`` to ``dest``. Returns ``(moved, git's stderr or our reason)``."""
+    if os.path.lexists(dest):
+        return False, f"destination {dest} already exists; refusing to move {source} into it"
     moved = _git(repo, "worktree", "move", str(source), str(dest))
     if moved.returncode == 0:
         purge_moved_bytecode(dest)

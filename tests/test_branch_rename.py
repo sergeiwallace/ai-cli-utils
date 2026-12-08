@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from ai_cli.branch_rename import rename_branch_anchored
+from ai_cli.branch_rename import recover_branch_anchored, rename_branch_anchored
 
 ANCHOR = "refs/preserved/migrate-session/wt-session-1"
 
@@ -79,3 +79,123 @@ def test_given_an_anchor_at_another_commit_when_renamed_then_it_is_kept_and_the_
     assert result.error is not None and "already points at" in result.error
     assert _ref(repo, ANCHOR) == later
     assert _ref(repo, "refs/heads/wt-session-2") is None
+
+
+@pytest.mark.parametrize("new_ahead", [False, True], ids=["same-commit", "new-ahead"])
+def test_given_old_branch_is_ancestor_of_new_when_recovered_then_old_is_anchored_and_deleted(repo, new_ahead):
+    old_tip = _ref(repo, "refs/heads/wt-session-1")
+    assert old_tip is not None
+    _git("branch", "wt-session-2", "wt-session-1", cwd=repo)
+    if new_ahead:
+        wt = repo / ".worktrees" / "session-2"
+        _git("worktree", "add", "-q", str(wt), "wt-session-2", cwd=repo)
+        (wt / "new.txt").write_text("new\n", encoding="utf-8")
+        _git("add", "new.txt", cwd=wt)
+        _git("commit", "-qm", "new ahead", cwd=wt)
+    new_tip = _ref(repo, "refs/heads/wt-session-2")
+    assert new_tip is not None
+
+    before = _git("for-each-ref", cwd=repo)
+    preview = recover_branch_anchored(repo, "wt-session-1", "wt-session-2", dry_run=True)
+    assert preview.ok, preview.error
+    assert _git("for-each-ref", cwd=repo) == before
+
+    result = recover_branch_anchored(repo, "wt-session-1", "wt-session-2")
+    assert result.ok, result.error
+    assert _ref(repo, ANCHOR) == old_tip
+    assert _ref(repo, "refs/heads/wt-session-1") is None
+    assert _ref(repo, "refs/heads/wt-session-2") == new_tip
+
+
+def test_given_new_branch_is_ancestor_of_old_and_worktree_is_on_old_when_recovered_then_old_moves_onto_new(repo):
+    wt = repo / ".worktrees" / "session-2"
+    _git("branch", "wt-session-2", "wt-session-1", cwd=repo)
+    _git("worktree", "add", "-q", str(wt), "wt-session-1", cwd=repo)
+    (wt / "old.txt").write_text("old\n", encoding="utf-8")
+    _git("add", "old.txt", cwd=wt)
+    _git("commit", "-qm", "old ahead", cwd=wt)
+    old_tip = _ref(repo, "refs/heads/wt-session-1")
+    assert old_tip is not None
+
+    result = recover_branch_anchored(repo, "wt-session-1", "wt-session-2", worktree=wt)
+
+    assert result.ok, result.error
+    assert _ref(repo, ANCHOR) == old_tip
+    assert _ref(repo, "refs/heads/wt-session-1") is None
+    assert _ref(repo, "refs/heads/wt-session-2") == old_tip
+    assert _git("symbolic-ref", "--short", "HEAD", cwd=wt) == "wt-session-2"
+
+
+def test_given_new_branch_is_ancestor_of_old_and_worktree_is_cleanly_on_new_when_recovered_then_new_fast_forwards(repo):
+    wt_old = repo / ".worktrees" / "tmp-old"
+    _git("worktree", "add", "-q", str(wt_old), "wt-session-1", cwd=repo)
+    _git("branch", "wt-session-2", "wt-session-1", cwd=repo)
+    (wt_old / "ahead.txt").write_text("ahead\n", encoding="utf-8")
+    _git("add", "ahead.txt", cwd=wt_old)
+    _git("commit", "-qm", "old ahead", cwd=wt_old)
+    old_tip = _ref(repo, "refs/heads/wt-session-1")
+    assert old_tip is not None
+    _git("worktree", "remove", str(wt_old), cwd=repo)
+
+    wt_new = repo / ".worktrees" / "session-2"
+    _git("worktree", "add", "-q", str(wt_new), "wt-session-2", cwd=repo)
+
+    result = recover_branch_anchored(repo, "wt-session-1", "wt-session-2", worktree=wt_new)
+
+    assert result.ok, result.error
+    assert _ref(repo, ANCHOR) == old_tip
+    assert _ref(repo, "refs/heads/wt-session-1") is None
+    assert _ref(repo, "refs/heads/wt-session-2") == old_tip
+    assert _git("symbolic-ref", "--short", "HEAD", cwd=wt_new) == "wt-session-2"
+    assert (wt_new / "ahead.txt").read_text(encoding="utf-8") == "ahead\n"
+
+
+def test_given_new_branch_is_ancestor_of_old_and_worktree_is_dirty_when_recovered_then_refused_without_changes(repo):
+    wt_old = repo / ".worktrees" / "tmp-old"
+    _git("worktree", "add", "-q", str(wt_old), "wt-session-1", cwd=repo)
+    _git("branch", "wt-session-2", "wt-session-1", cwd=repo)
+    (wt_old / "ahead.txt").write_text("ahead\n", encoding="utf-8")
+    _git("add", "ahead.txt", cwd=wt_old)
+    _git("commit", "-qm", "old ahead", cwd=wt_old)
+    old_tip = _ref(repo, "refs/heads/wt-session-1")
+    new_tip = _ref(repo, "refs/heads/wt-session-2")
+    _git("worktree", "remove", str(wt_old), cwd=repo)
+
+    wt_new = repo / ".worktrees" / "session-2"
+    _git("worktree", "add", "-q", str(wt_new), "wt-session-2", cwd=repo)
+    (wt_new / "a.txt").write_text("dirty\n", encoding="utf-8")
+
+    for dry_run in (True, False):
+        result = recover_branch_anchored(repo, "wt-session-1", "wt-session-2", worktree=wt_new, dry_run=dry_run)
+        assert not result.ok
+        assert result.error is not None and "uncommitted changes" in result.error
+        assert _ref(repo, ANCHOR) is None
+        assert _ref(repo, "refs/heads/wt-session-1") == old_tip
+        assert _ref(repo, "refs/heads/wt-session-2") == new_tip
+        assert (wt_new / "a.txt").read_text(encoding="utf-8") == "dirty\n"
+
+
+def test_given_diverged_branches_when_recovered_then_refused_naming_both_tips(repo):
+    wt = repo / ".worktrees" / "session-2"
+    _git("branch", "wt-session-2", "wt-session-1", cwd=repo)
+    _git("worktree", "add", "-q", str(wt), "wt-session-1", cwd=repo)
+    (wt / "old.txt").write_text("old\n", encoding="utf-8")
+    _git("add", "old.txt", cwd=wt)
+    _git("commit", "-qm", "old commit", cwd=wt)
+    old_tip = _ref(repo, "refs/heads/wt-session-1")
+    _git("checkout", "-q", "wt-session-2", cwd=wt)
+    (wt / "new.txt").write_text("new\n", encoding="utf-8")
+    _git("add", "new.txt", cwd=wt)
+    _git("commit", "-qm", "new commit", cwd=wt)
+    new_tip = _ref(repo, "refs/heads/wt-session-2")
+    assert old_tip is not None and new_tip is not None
+
+    result = recover_branch_anchored(repo, "wt-session-1", "wt-session-2", worktree=wt)
+
+    assert not result.ok
+    assert result.error is not None
+    assert old_tip in result.error
+    assert new_tip in result.error
+    assert _ref(repo, ANCHOR) is None
+    assert _ref(repo, "refs/heads/wt-session-1") == old_tip
+    assert _ref(repo, "refs/heads/wt-session-2") == new_tip

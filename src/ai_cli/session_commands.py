@@ -961,6 +961,8 @@ def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migr
     for name in role_names:
         os.environ.pop(name, None)
     os.environ.update(firstmate.verified_chief_environment(recipe["session_name"]))
+    from .launch_permissions import AgyLaunchOverrides
+
     try:
         os.chdir(recipe["cwd"])
         _do_session_launch(
@@ -971,6 +973,7 @@ def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migr
             bare=False,
             notify=options.get("notify", False),
             sandbox=options.get("sandbox", False),
+            unlocked=options.get("unlocked", False),
             no_worktree=True,
             remote=False,
             project=recipe["project"],
@@ -988,6 +991,7 @@ def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migr
             launch_reason=(
                 cause or record.get("boot_decision", {}).get("cause") or state.cause(record, registry.current_boot_id())
             ),
+            agy_overrides=AgyLaunchOverrides.from_recipe_dict(options.get("agy_options")),
         )
     finally:
         output.attach_file_sink(previous_sink)
@@ -1361,7 +1365,7 @@ def _run_on_this_terminal(command: list[str]) -> int:
 @click.argument("command", nargs=-1, type=click.UNPROCESSED, required=True)
 def run_once(launch_log, name, command, probe):
     """Keep a local lifecycle owner around bare and once-only agent processes."""
-    from .launch_logging import AGENT_DIAGNOSTIC_ENV, agent_program, record_agent_exit
+    from .launch_logging import AGENT_DIAGNOSTIC_ENV, LAUNCH_LOG_ENV, agent_program, record_agent_exit
 
     generation = None
     if not probe:
@@ -1371,11 +1375,21 @@ def run_once(launch_log, name, command, probe):
     cause = "manual_exit"
     failure: OSError | None = None
     diagnostic_path = os.environ.pop(AGENT_DIAGNOSTIC_ENV, "")
+    is_slot_trampoline = any(tok in ("ai_cli.agy_session", "ai_cli.codex_session") for tok in command)
+    previous_launch_log_env = os.environ.get(LAUNCH_LOG_ENV)
+    if launch_log and is_slot_trampoline:
+        os.environ[LAUNCH_LOG_ENV] = launch_log
     started = time.monotonic()
     try:
         status = _run_on_this_terminal(list(command))
     except OSError as exc:
         cause, status, failure = "unknown", 1, exc
+    finally:
+        if launch_log and is_slot_trampoline:
+            if previous_launch_log_env is None:
+                os.environ.pop(LAUNCH_LOG_ENV, None)
+            else:
+                os.environ[LAUNCH_LOG_ENV] = previous_launch_log_env
     record_agent_exit(
         name=name,
         path=launch_log,

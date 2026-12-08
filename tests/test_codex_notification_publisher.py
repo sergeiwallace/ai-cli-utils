@@ -461,10 +461,23 @@ def _gone(pid: int, within: float = 5.0) -> bool:
 
 
 def _attached(world) -> list[str]:
-    return ["-c", HOOK_DECLARATION, *UPDATE_CHECK_OFF, "--remote", f"unix://{_socket(world)}"]
+    return [
+        "-c",
+        HOOK_DECLARATION,
+        *UPDATE_CHECK_OFF,
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--remote",
+        f"unix://{_socket(world)}",
+    ]
 
 
-TODAY = ["-c", HOOK_DECLARATION, *UPDATE_CHECK_OFF, "--no-daemon"]
+TODAY = [
+    "-c",
+    HOOK_DECLARATION,
+    *UPDATE_CHECK_OFF,
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--no-daemon",
+]
 TODAY_ROUTE = ("true", "local-tmux")
 
 
@@ -773,7 +786,7 @@ def test_given_begin_exits_4_when_the_agent_restarts_then_the_next_begin_can_att
     _write_config(world, _publisher_settings(world, {"begin": [uncertain, _accepted_begin(world)]}))
 
     first = _launch(world, tui_seconds=2)
-    restarted = _launch(world, tui_seconds=5)
+    restarted = _launch(world, scenario="one-refresh")
 
     assert first.returncode == restarted.returncode == 0
     assert first.phases == ["begin", "reconcile"]

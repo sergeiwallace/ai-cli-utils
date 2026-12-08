@@ -437,7 +437,17 @@ def test_given_session_named_by_hand_in_codex_before_slots_when_relaunching_with
     code, argv = launch(route="paired-host-tmux")
 
     assert code == 0
-    assert argv == ["codex", "-c", HOOK, "-c", "check_for_update_on_startup=false", "resume", "--no-daemon", THREAD]
+    assert argv == [
+        "codex",
+        "-c",
+        HOOK,
+        "-c",
+        "check_for_update_on_startup=false",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "resume",
+        "--no-daemon",
+        THREAD,
+    ]
 
 
 @posix_only
@@ -461,7 +471,15 @@ def test_given_new_session_when_slot_launches_then_codex_runs_its_own_process_wi
     code, argv = launch()
 
     assert code == 0
-    assert argv == ["codex", "-c", HOOK, "-c", "check_for_update_on_startup=false", "--no-daemon"]
+    assert argv == [
+        "codex",
+        "-c",
+        HOOK,
+        "-c",
+        "check_for_update_on_startup=false",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--no-daemon",
+    ]
 
 
 @posix_only
@@ -486,6 +504,7 @@ def test_given_resume_prompt_file_when_slot_launches_then_codex_gets_the_prompt_
         HOOK,
         "-c",
         "check_for_update_on_startup=false",
+        "--dangerously-bypass-approvals-and-sandbox",
         "resume",
         "--no-daemon",
         THREAD,
@@ -502,7 +521,7 @@ def test_given_named_codex_thread_when_bare_launching_ai_cx_then_resumes_that_th
     with patch("ai_cli.codex_session.exclusive_process_flags", return_value=[]):
         command = _bare_engine_command("cx", NAME, Path.cwd(), None, "--no-sandbox", [])
 
-    assert command == ["codex", "resume", THREAD]
+    assert command == ["codex", "--dangerously-bypass-approvals-and-sandbox", "resume", THREAD]
 
 
 def test_given_pi_bare_launch_without_resume_flag_when_launching_then_continues_its_session():
@@ -529,10 +548,12 @@ def test_given_codex_offering_no_daemon_when_bare_launching_then_each_session_ru
 
     assert _bare_engine_command("cx", "myproject-2", Path.cwd(), None, "--no-sandbox", []) == [
         "codex",
+        "--dangerously-bypass-approvals-and-sandbox",
         "--no-daemon",
     ]
     assert _bare_engine_command("cx", NAME, Path.cwd(), None, "--no-sandbox", []) == [
         "codex",
+        "--dangerously-bypass-approvals-and-sandbox",
         "resume",
         "--no-daemon",
         THREAD,
@@ -544,7 +565,10 @@ def test_given_older_codex_without_no_daemon_when_bare_launching_then_the_flag_i
     _fake_codex(tmp_path / "bin", "      --search\n          Enable live web search")
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
 
-    assert _bare_engine_command("cx", NAME, Path.cwd(), None, "--no-sandbox", []) == ["codex"]
+    assert _bare_engine_command("cx", NAME, Path.cwd(), None, "--no-sandbox", []) == [
+        "codex",
+        "--dangerously-bypass-approvals-and-sandbox",
+    ]
 
 
 @posix_only

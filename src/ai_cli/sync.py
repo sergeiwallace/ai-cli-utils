@@ -1368,7 +1368,7 @@ def _find_project_worktrees(project_path: Path) -> list[Path]:
 def _git_is_clean(path: Path) -> bool:
     """Return whether a repository working tree has no uncommitted changes."""
     result = subprocess.run(
-        ["git", "-C", str(path), "status", "--porcelain"], capture_output=True, text=True, check=False
+        ["git", "-C", str(path), "status", "--porcelain"], capture_output=True, text=True, env=_git_env(), check=False
     )
     return result.returncode == 0 and not result.stdout.strip()
 
@@ -1453,6 +1453,7 @@ def sync_repos(updated_bare_names: set[str], projects_dir: Path, verbose: bool) 
             or subprocess.run(
                 ["git", "-C", str(project_path), "rev-parse", "--git-dir"],
                 capture_output=True,
+                env=_git_env(),
                 check=False,
             ).returncode
         ):

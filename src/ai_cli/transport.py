@@ -9,6 +9,7 @@ import json
 import os
 import random
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -20,6 +21,7 @@ from collections import deque
 from collections.abc import Callable, Collection, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, NoReturn
 
 import portalocker
 import psutil
@@ -175,6 +177,7 @@ class _StderrTee:
         self.sink = os.fdopen(fd, "wb", buffering=0)
         self._reader = self._path.open("rb")
         self._pending = b""
+        self.ended_mid_line = False
         self.lines: deque[str] = deque(maxlen=_STDERR_TAIL_LINES)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._follow, daemon=True)
@@ -184,6 +187,7 @@ class _StderrTee:
         self._pending += self._reader.read()
         *complete, self._pending = self._pending.split(b"\n")
         if final and self._pending:
+            self.ended_mid_line = True
             complete.append(self._pending)
             self._pending = b""
         text = "\n".join(line.decode(errors="replace").rstrip("\r") for line in complete)
@@ -395,6 +399,100 @@ def _installed_package_version() -> str:
         return "unknown"
 
 
+RECONNECT_HANDOFF_SCHEMA_VERSION = 1
+
+
+def _reconnect_handoff_dir() -> Path:
+    return get_xdg_state_home() / "transport-handoffs"
+
+
+def _write_reconnect_handoff(payload: dict[str, Any]) -> Path:
+    directory = _reconnect_handoff_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"handoff-{os.getpid()}-{secrets.token_hex(6)}.json"
+    fd, tmp_name = tempfile.mkstemp(dir=directory, prefix=f".{target.name}.")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, default=str)
+            handle.write("\n")
+        if os.name != "nt":
+            tmp_path.chmod(0o600)
+        replace_file(tmp_path, target)
+    except Exception:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink()
+        raise
+    return target
+
+
+def load_reconnect_handoff(path: Path) -> dict[str, Any]:
+    """Read, validate, and consume a reconnect handoff JSON file."""
+    raw = path.read_text(encoding="utf-8")
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("reconnect handoff payload must be a JSON object")
+    if data.get("schema_version") != RECONNECT_HANDOFF_SCHEMA_VERSION:
+        raise ValueError(f"unsupported reconnect handoff schema_version: {data.get('schema_version')!r}")
+    if data.get("mode") not in {"ssh", "loop"}:
+        raise ValueError(f"unsupported reconnect handoff mode: {data.get('mode')!r}")
+    with contextlib.suppress(OSError):
+        path.unlink(missing_ok=True)
+    return data
+
+
+def _reconnect_reexec_argv(handoff_path: Path) -> list[str]:
+    if Path(sys.executable).exists():
+        return [sys.executable, "-P", "-m", "ai_cli.main", "internal", "resume-reconnect", str(handoff_path)]
+    ai_bin = shutil.which("ai")
+    if ai_bin:
+        return [ai_bin, "internal", "resume-reconnect", str(handoff_path)]
+    return [sys.executable, "-P", "-m", "ai_cli.main", "internal", "resume-reconnect", str(handoff_path)]
+
+
+def _exec_reconnect_handoff(handoff_path: Path) -> NoReturn:
+    from . import main as _main
+
+    argv = _reconnect_reexec_argv(handoff_path)
+    _main._exec_handoff(argv[0], argv)
+
+
+def _try_reexec_reconnect(
+    payload: dict[str, Any],
+    *,
+    loaded_commit: str,
+    installed_commit: str,
+    before_exec: Callable[[], None] | None = None,
+) -> bool:
+    """Replace this process with fresh code for the reconnect loop on POSIX; return False on fallback."""
+    if sys.platform == "win32":
+        return False
+    handoff_path: Path | None = None
+    try:
+        handoff_path = _write_reconnect_handoff(payload)
+        if before_exec is not None:
+            before_exec()
+        _out.emit(
+            Tag.TRANSPORT,
+            "reconnect",
+            f"reloading ai-cli-utils {installed_commit[:12]} (was {loaded_commit[:12]}) into the reconnect loop — "
+            "the remote session keeps running.",
+            err=True,
+        )
+        _exec_reconnect_handoff(handoff_path)
+    except OSError as exc:
+        if handoff_path is not None:
+            with contextlib.suppress(OSError):
+                handoff_path.unlink(missing_ok=True)
+        _out.warning(
+            Tag.TRANSPORT,
+            "reconnect",
+            f"could not reload ai-cli-utils {installed_commit[:12]} ({exc}); continuing in-process on "
+            f"{loaded_commit[:12]}.",
+        )
+        return False
+
+
 def run_ssh_with_reconnect(
     ssh_args: list[str],
     cleanup_cmd: list[str],
@@ -412,6 +510,8 @@ def run_ssh_with_reconnect(
     diagnostic_ssh_args: list[str] | None = None,
     remote_diagnostic_file: str = "",
     terminal_exit_codes: Collection[int] = DEFAULT_REMOTE_TERMINAL_EXIT_CODES,
+    record_id: str | None = None,
+    _handoff: dict[str, Any] | None = None,
 ) -> int:
     """Run the interactive SSH session, reattaching if the connection drops.
 
@@ -460,13 +560,16 @@ def run_ssh_with_reconnect(
     """
     terminal_exits = frozenset(terminal_exit_codes) | DEFAULT_REMOTE_TERMINAL_EXIT_CODES
     loaded_commit = _current_update_commit()
+    launched_at = (
+        str(_handoff.get("launched_at")) if _handoff and _handoff.get("launched_at") else datetime.now(UTC).isoformat()
+    )
     identity = {
         "pid": os.getpid(),
-        "launched_at": datetime.now(UTC).isoformat(),
+        "launched_at": launched_at,
         "code_commit": loaded_commit,
         "code_version": _installed_package_version(),
     }
-    stale_reported_for = ""
+    stale_reported_for = str(_handoff.get("target_commit") or "") if _handoff else ""
 
     def record(state: str) -> None:
         if outcome_path is not None:
@@ -482,68 +585,122 @@ def run_ssh_with_reconnect(
                 **identity,
             )
 
-    attempt = 0
-    drops = 0
-    auth_faults = 0
-    auth_since: float | None = None
-    delay = backoff_seconds
-    auth_delay = auth_backoff_seconds
-    returncode = 0
+    attempt = int(_handoff.get("attempt", 0)) if _handoff else 0
+    drops = int(_handoff.get("drops", 0)) if _handoff else 0
+    auth_faults = int(_handoff.get("auth_faults", 0)) if _handoff else 0
+    auth_elapsed = _handoff.get("auth_elapsed") if _handoff else None
+    auth_since: float | None = (_monotonic() - float(auth_elapsed)) if auth_elapsed is not None else None
+    delay = float(_handoff.get("delay", backoff_seconds)) if _handoff else backoff_seconds
+    auth_delay = float(_handoff.get("auth_delay", auth_backoff_seconds)) if _handoff else auth_backoff_seconds
+    returncode = int(_handoff.get("last_exit_code", 0)) if _handoff else 0
     verdict = "error"
-    cause: str | None = None
-    last_error = ""
+    cause: str | None = _handoff.get("cause") if _handoff else None
+    last_error = str(_handoff.get("last_error", "")) if _handoff else ""
+    pending_drop: dict[str, Any] | None = _handoff.get("pending_drop") if _handoff else None
     diagnostic_reported = False
     with _terminate_after_child() as raise_if_terminated:
         try:
             while True:
-                started = _monotonic()
-                # ssh holds the terminal in raw mode for the attempt, so the tee's relayed
-                # lines must clear their row and end in CR LF themselves.
-                with _logged_transport_stderr() as tee:
-                    returncode = subprocess.call(ssh_args, stderr=tee.sink if tee is not None else None)
-                stderr_tail = "\n".join(tee.lines) if tee is not None else ""
-                # A signal forwarded to ssh ends the attempt; unwind rather than reconnect.
-                raise_if_terminated()
-                if on_exit_receipt is not None and on_exit_receipt():
-                    returncode = 0
-                    verdict = "clean_exit"
-                    break
-                if stderr_tail:
-                    last_error = stderr_tail
-                if returncode in _SSH_OPERATOR_EXIT_CODES:
-                    verdict = "clean_exit" if returncode == 0 else "interrupted"
-                    cause = None
-                    break
-                if returncode in terminal_exits:
-                    verdict = "refused"
-                    cause = "remote_launch"
+                if pending_drop is not None:
+                    returncode = int(pending_drop.get("returncode", 255))
+                    elapsed = float(pending_drop.get("elapsed", 0.0))
+                    stderr_tail = str(pending_drop.get("stderr_tail", ""))
+                    if stderr_tail:
+                        last_error = stderr_tail
+                    pending_drop = None
                     restore_terminal()
-                    diagnostic = ""
-                    if diagnostic_ssh_args and remote_diagnostic_file:
-                        _, diagnostic = _report_remote_diagnostic(diagnostic_ssh_args, remote_diagnostic_file)
-                        diagnostic_reported = True
-                        if diagnostic:
-                            last_error = diagnostic
-                    _emit_terminal_remote_exit(returncode, diagnostic)
-                    break
+                else:
+                    started = _monotonic()
+                    # ssh holds the terminal in raw mode for the attempt, so the tee's relayed
+                    # lines must clear their row and end in CR LF themselves.
+                    with _logged_transport_stderr() as tee:
+                        returncode = subprocess.call(ssh_args, stderr=tee.sink if tee is not None else None)
+                    elapsed = _monotonic() - started
+                    stderr_tail = "\n".join(tee.lines) if tee is not None else ""
+                    # A signal forwarded to ssh ends the attempt; unwind rather than reconnect.
+                    raise_if_terminated()
+                    if on_exit_receipt is not None and on_exit_receipt():
+                        returncode = 0
+                        verdict = "clean_exit"
+                        break
+                    if stderr_tail:
+                        last_error = stderr_tail
+                    if returncode in _SSH_OPERATOR_EXIT_CODES:
+                        verdict = "clean_exit" if returncode == 0 else "interrupted"
+                        cause = None
+                        break
+                    if returncode in terminal_exits:
+                        verdict = "refused"
+                        cause = "remote_launch"
+                        restore_terminal()
+                        diagnostic = ""
+                        if diagnostic_ssh_args and remote_diagnostic_file:
+                            _, diagnostic = _report_remote_diagnostic(diagnostic_ssh_args, remote_diagnostic_file)
+                            diagnostic_reported = True
+                            if diagnostic:
+                                last_error = diagnostic
+                        _emit_terminal_remote_exit(returncode, diagnostic)
+                        break
+                    # Restore before printing, so every notice below is readable even when the drop
+                    # left the terminal in a remote application's input modes.
+                    restore_terminal()
+                    installed_commit = _current_update_commit()
+                    if loaded_commit and installed_commit not in ("", loaded_commit, stale_reported_for):
+                        stale_reported_for = installed_commit
+                        handoff_payload: dict[str, Any] = {
+                            "schema_version": RECONNECT_HANDOFF_SCHEMA_VERSION,
+                            "mode": "ssh",
+                            "from_commit": loaded_commit,
+                            "target_commit": installed_commit,
+                            "launched_at": launched_at,
+                            "ssh_args": list(ssh_args),
+                            "cleanup_cmd": list(cleanup_cmd),
+                            "max_attempts": max_attempts,
+                            "backoff_seconds": backoff_seconds,
+                            "max_backoff_seconds": max_backoff_seconds,
+                            "stable_seconds": stable_seconds,
+                            "outcome_path": str(outcome_path) if outcome_path is not None else None,
+                            "auth_wait_seconds": auth_wait_seconds,
+                            "auth_backoff_seconds": auth_backoff_seconds,
+                            "max_auth_backoff_seconds": max_auth_backoff_seconds,
+                            "auth_fault_patterns": list(auth_fault_patterns),
+                            "diagnostic_ssh_args": list(diagnostic_ssh_args) if diagnostic_ssh_args else None,
+                            "remote_diagnostic_file": remote_diagnostic_file,
+                            "terminal_exit_codes": sorted(terminal_exits),
+                            "record_id": record_id,
+                            "launch_log_path": os.environ.get("AI_CLI_LAUNCH_LOG", ""),
+                            "attempt": attempt,
+                            "drops": drops,
+                            "auth_faults": auth_faults,
+                            "auth_elapsed": (_monotonic() - auth_since) if auth_since is not None else None,
+                            "delay": delay,
+                            "auth_delay": auth_delay,
+                            "last_error": last_error,
+                            "last_exit_code": returncode,
+                            "cause": cause,
+                            "pending_drop": {
+                                "returncode": returncode,
+                                "elapsed": elapsed,
+                                "stderr_tail": stderr_tail,
+                            },
+                        }
+                        if not _try_reexec_reconnect(
+                            handoff_payload,
+                            loaded_commit=loaded_commit,
+                            installed_commit=installed_commit,
+                        ):
+                            _out.warning(
+                                Tag.TRANSPORT,
+                                "reconnect",
+                                f"this launcher is running ai-cli-utils {loaded_commit[:12]}, older than the installed "
+                                f"{installed_commit[:12]}; fixes since then are not active in it. Reattach with the same "
+                                "command to load them -- the remote session keeps running.",
+                            )
                 drops += 1
-                connected = _format_uptime(_monotonic() - started)
-                # Restore before printing, so every notice below is readable even when the drop
-                # left the terminal in a remote application's input modes.
-                restore_terminal()
-                installed_commit = _current_update_commit()
-                if loaded_commit and installed_commit not in ("", loaded_commit, stale_reported_for):
-                    stale_reported_for = installed_commit
-                    _out.warning(
-                        Tag.TRANSPORT,
-                        "reconnect",
-                        f"this launcher is running ai-cli-utils {loaded_commit[:12]}, older than the installed "
-                        f"{installed_commit[:12]}; fixes since then are not active in it. Reattach with the same "
-                        "command to load them -- the remote session keeps running.",
-                    )
+                connected = _format_uptime(elapsed)
                 # A run that stayed up was a working connection: whatever ended it starts a
                 # fresh outage, for the transport budget and the credential wait alike.
-                if _monotonic() - started >= stable_seconds:
+                if elapsed >= stable_seconds:
                     attempt = 0
                     delay = backoff_seconds
                     auth_since = None
@@ -611,7 +768,20 @@ def run_ssh_with_reconnect(
                 and diagnostic_ssh_args
                 and remote_diagnostic_file
             ):
-                _report_remote_diagnostic(diagnostic_ssh_args, remote_diagnostic_file)
+                diag_status, diag_text, diag_interrupted = _report_remote_diagnostic_detail(
+                    diagnostic_ssh_args, remote_diagnostic_file
+                )
+                if returncode == 0 and (diag_status or diag_interrupted):
+                    step = _last_step_line(diag_text, last_error)
+                    step_note = f" after {step!r}" if step else ""
+                    _out.error(
+                        Tag.TRANSPORT,
+                        "connect",
+                        f"Remote launch was interrupted before a session started{step_note} "
+                        f"({_transport_exit_label(diag_status)}).",
+                    )
+                    returncode = diag_status or 1
+                    verdict = "interrupted"
             if returncode == 0 and on_clean_exit is not None:
                 on_clean_exit()
         except _Terminated:
@@ -870,20 +1040,42 @@ async def _ensure_tailscale_up(host: str, timeout: int = 20) -> bool:
 
 #: The first line the diagnostic read prints when the remote command recorded a nonzero exit.
 _REMOTE_STATUS_PREFIX = "remote-exit-status: "
+_REMOTE_INTERRUPTED_PREFIX = "remote-interrupted: "
+_SIGNAL_NAMES = {1: "SIGHUP", 2: "SIGINT", 3: "SIGQUIT", 6: "SIGABRT", 9: "SIGKILL", 13: "SIGPIPE", 15: "SIGTERM"}
 
 
-def _read_remote_diagnostic(diagnostic_ssh_args: list[str], remote_diagnostic_file: str) -> tuple[int | None, str]:
-    """``(the remote command's recorded exit status or None, its saved diagnostic)``, both then removed.
+def _transport_exit_label(status: int | None) -> str:
+    if status is None:
+        return "no remote exit status recorded"
+    if status < 0 and sys.platform != "win32":
+        sig = _SIGNAL_NAMES.get(-status)
+        return f"killed by {sig or f'signal {-status}'}"
+    if 128 < status < 255:
+        sig = _SIGNAL_NAMES.get(status - 128)
+        if sig:
+            return f"exit {status} ({sig})"
+    return f"exit {status}"
 
-    One read-only SSH command reads what the mosh wrapper left (:func:`ai_cli.main._mosh_remote_command`):
-    the ``.status`` file a nonzero exit writes, the last 50 stderr lines, and the recorded
-    agent startup diagnostic. tmux can exit successfully even when the agent did not.
-    """
+
+def _last_step_line(*sources: str) -> str:
+    for text in sources:
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if lines:
+            return lines[-1]
+    return ""
+
+
+def _read_remote_diagnostic_detail(
+    diagnostic_ssh_args: list[str], remote_diagnostic_file: str
+) -> tuple[int | None, str, bool]:
+    """``(recorded exit status or None, saved diagnostic, interrupted without clean exit)``, removing files."""
     diagnostic_command = (
         f'diagnostic_file="$HOME/{remote_diagnostic_file}"; '
         'if test -f "$diagnostic_file.status"; then '
         f'printf "{_REMOTE_STATUS_PREFIX}%s\\n" "$(cat "$diagnostic_file.status")"; '
-        'rm -f "$diagnostic_file.status"; fi; '
+        'rm -f "$diagnostic_file.status"; '
+        'elif test -f "$diagnostic_file"; then '
+        f'printf "{_REMOTE_INTERRUPTED_PREFIX}1\\n"; fi; '
         'if test -f "$diagnostic_file"; then '
         'tail -n 50 "$diagnostic_file" && rm -f "$diagnostic_file"; fi; '
         'if test -f "$diagnostic_file.agent"; then '
@@ -898,23 +1090,43 @@ def _read_remote_diagnostic(diagnostic_ssh_args: list[str], remote_diagnostic_fi
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
-        return None, ""
+        return None, "", False
     if not isinstance(result.stdout, str):
-        return None, ""
+        return None, "", False
     lines = result.stdout.strip().splitlines()
     status: int | None = None
+    interrupted = False
     if lines and lines[0].startswith(_REMOTE_STATUS_PREFIX):
         value = lines.pop(0)[len(_REMOTE_STATUS_PREFIX) :].strip()
         status = int(value) if value.isdigit() else None
-    return status, "\n".join(lines).strip()
+    elif lines and lines[0].startswith(_REMOTE_INTERRUPTED_PREFIX):
+        lines.pop(0)
+        interrupted = True
+    return status, "\n".join(lines).strip(), interrupted
+
+
+def _read_remote_diagnostic(diagnostic_ssh_args: list[str], remote_diagnostic_file: str) -> tuple[int | None, str]:
+    """``(the remote command's recorded exit status or None, its saved diagnostic)``, both then removed.
+
+    One read-only SSH command reads what the mosh wrapper left (:func:`ai_cli.main._mosh_remote_command`):
+    the ``.status`` file a nonzero exit writes, the last 50 stderr lines, and the recorded
+    agent startup diagnostic. tmux can exit successfully even when the agent did not.
+    """
+    status, diagnostic, _ = _read_remote_diagnostic_detail(diagnostic_ssh_args, remote_diagnostic_file)
+    return status, diagnostic
+
+
+def _report_remote_diagnostic_detail(ssh_args: list[str], path: str) -> tuple[int | None, str, bool]:
+    status, diagnostic, interrupted = _read_remote_diagnostic_detail(ssh_args, path)
+    if diagnostic:
+        restore_terminal()
+        kind = "error" if (status or interrupted) else "diagnostic"
+        _out.emit(Tag.TRANSPORT, "connect", f"\nRemote command {kind}:\n{diagnostic}", err=True)
+    return status, diagnostic, interrupted
 
 
 def _report_remote_diagnostic(ssh_args: list[str], path: str) -> tuple[int | None, str]:
-    status, diagnostic = _read_remote_diagnostic(ssh_args, path)
-    if diagnostic:
-        restore_terminal()
-        kind = "error" if status else "diagnostic"
-        _out.emit(Tag.TRANSPORT, "connect", f"\nRemote command {kind}:\n{diagnostic}", err=True)
+    status, diagnostic, _ = _report_remote_diagnostic_detail(ssh_args, path)
     return status, diagnostic
 
 
@@ -941,6 +1153,8 @@ async def _run_transport_loop(
     on_exit_receipt: Callable[[], bool] | None = None,
     ssh_diagnostic_args: list[str] | None = None,
     terminal_exit_codes: Collection[int] = DEFAULT_REMOTE_TERMINAL_EXIT_CODES,
+    record_id: str | None = None,
+    _handoff: dict[str, Any] | None = None,
 ) -> int:
     """Run the mosh/SSH transport loop with VPN-aware switching; return the exit status to leave with.
 
@@ -975,24 +1189,29 @@ async def _run_transport_loop(
     transport_file = state_dir / f"transport-{session_name}.json"
     outcome_path = transport_outcome_path(session_name)
     loaded_commit = _current_update_commit()
+    launched_at = (
+        str(_handoff.get("launched_at")) if _handoff and _handoff.get("launched_at") else datetime.now(UTC).isoformat()
+    )
     identity = {
         "pid": os.getpid(),
-        "launched_at": datetime.now(UTC).isoformat(),
+        "launched_at": launched_at,
         "code_commit": loaded_commit,
         "code_version": _installed_package_version(),
     }
-    stale_reported_for = ""
-    ssh_attempt = 0
-    ssh_drops = 0
-    ssh_auth_faults = 0
-    ssh_auth_since: float | None = None
-    ssh_delay = backoff_seconds
-    ssh_auth_delay = auth_backoff_seconds
-    ssh_last_error = ""
-    ssh_last_exit = 0
+    stale_reported_for = str(_handoff.get("target_commit") or "") if _handoff else ""
+    ssh_attempt = int(_handoff.get("attempt", 0)) if _handoff else 0
+    ssh_drops = int(_handoff.get("drops", 0)) if _handoff else 0
+    ssh_auth_faults = int(_handoff.get("auth_faults", 0)) if _handoff else 0
+    ssh_auth_elapsed = _handoff.get("auth_elapsed") if _handoff else None
+    ssh_auth_since: float | None = (_monotonic() - float(ssh_auth_elapsed)) if ssh_auth_elapsed is not None else None
+    ssh_delay = float(_handoff.get("delay", backoff_seconds)) if _handoff else backoff_seconds
+    ssh_auth_delay = float(_handoff.get("auth_delay", auth_backoff_seconds)) if _handoff else auth_backoff_seconds
+    ssh_last_error = str(_handoff.get("last_error", "")) if _handoff else ""
+    ssh_last_exit = int(_handoff.get("last_exit_code", 0)) if _handoff else 0
     ssh_verdict = "clean_exit"
-    ssh_cause: str | None = None
-    ssh_ran = False
+    ssh_cause: str | None = _handoff.get("cause") if _handoff else None
+    ssh_ran = bool(_handoff.get("ssh_ran", False)) if _handoff else False
+    pending_ssh_drop: dict[str, Any] | None = _handoff.get("pending_drop") if _handoff else None
 
     def record_ssh_outcome(state: str) -> None:
         if ssh_ran:
@@ -1035,6 +1254,81 @@ async def _run_transport_loop(
     with _terminate_after_child() as raise_if_terminated:
         try:
             while True:
+                if pending_ssh_drop is not None:
+                    ssh_ran = True
+                    ssh_last_exit = int(pending_ssh_drop.get("returncode", 255))
+                    elapsed = float(pending_ssh_drop.get("elapsed", 0.0))
+                    stderr_tail = str(pending_ssh_drop.get("stderr_tail", ""))
+                    if stderr_tail:
+                        ssh_last_error = stderr_tail
+                    pending_ssh_drop = None
+                    restore_terminal()
+                    ssh_drops += 1
+                    connected = _format_uptime(elapsed)
+                    if elapsed >= stable_seconds:
+                        ssh_attempt = 0
+                        ssh_delay = backoff_seconds
+                        ssh_auth_since = None
+                        ssh_auth_delay = auth_backoff_seconds
+                    if _is_auth_fault(stderr_tail, auth_fault_patterns):
+                        ssh_cause = "auth"
+                        ssh_auth_faults += 1
+                        if ssh_auth_since is None:
+                            ssh_auth_since = _monotonic()
+                        waited = _monotonic() - ssh_auth_since
+                        if waited >= auth_wait_seconds:
+                            ssh_verdict = "gave_up"
+                            _out.error(
+                                Tag.TRANSPORT,
+                                "auth-wait",
+                                f"\nConnection refused on expired or rejected credentials (ssh exit {ssh_last_exit}) "
+                                f"for {waited / 60:.0f} minutes — giving up. The remote session is most likely "
+                                "still running; re-authenticate, then reattach with the same command.",
+                            )
+                            exit_code = ssh_last_exit
+                            break
+                        record_ssh_outcome("awaiting_auth")
+                        _out.emit(
+                            Tag.TRANSPORT,
+                            "auth-wait",
+                            f"\nConnection refused on expired or rejected credentials (ssh exit {ssh_last_exit}) "
+                            f"after {connected} connected. "
+                            f"Re-authenticate (see the message above); retrying in {ssh_auth_delay:.0f}s, for up to "
+                            f"{auth_wait_seconds / 60:.0f} minutes. This does not use the reconnect budget.",
+                            err=True,
+                        )
+                        await asyncio.sleep(ssh_auth_delay)
+                        ssh_auth_delay = min(ssh_auth_delay * 2, max_auth_backoff_seconds)
+                        continue
+                    ssh_cause = "transport"
+                    ssh_auth_since = None
+                    ssh_auth_delay = auth_backoff_seconds
+                    ssh_attempt += 1
+                    if ssh_attempt >= max_attempts:
+                        ssh_verdict = "gave_up"
+                        reason_line = _remote_failure_line(ssh_last_error)
+                        reason_note = f" ({reason_line})" if reason_line else ""
+                        _out.error(
+                            Tag.TRANSPORT,
+                            "reconnect",
+                            f"\nConnection lost (ssh exit {ssh_last_exit}) after {connected} connected{reason_note}, "
+                            f"and {max_attempts} reconnect attempts did not restore it — giving up. The remote session "
+                            "is most likely still running; reattach with the same command.",
+                        )
+                        exit_code = ssh_last_exit
+                        break
+                    record_ssh_outcome("reconnecting")
+                    wait_delay = _jittered_backoff(ssh_delay)
+                    _out.emit(
+                        Tag.TRANSPORT,
+                        "reconnect",
+                        f"\nConnection lost (ssh exit {ssh_last_exit}) after {connected} connected — reattaching "
+                        f"in {wait_delay:.0f}s (attempt {ssh_attempt}/{max_attempts})...",
+                        err=True,
+                    )
+                    await asyncio.sleep(wait_delay)
+                    ssh_delay = min(ssh_delay * 2, max_backoff_seconds)
+                    continue
                 vpn_active = await asyncio.to_thread(_is_vpn_active, _vpn_poll_interval)
                 vpn_changed.clear()
 
@@ -1248,19 +1542,58 @@ async def _run_transport_loop(
                         exit_code = 1
                         break
 
-                    ssh_drops += 1
-                    connected = _format_uptime(elapsed)
                     restore_terminal()
                     installed_commit = _current_update_commit()
                     if loaded_commit and installed_commit not in ("", loaded_commit, stale_reported_for):
                         stale_reported_for = installed_commit
-                        _out.warning(
-                            Tag.TRANSPORT,
-                            "reconnect",
-                            f"this launcher is running ai-cli-utils {loaded_commit[:12]}, older than the installed "
-                            f"{installed_commit[:12]}; fixes since then are not active in it. Reattach with the same "
-                            "command to load them -- the remote session keeps running.",
-                        )
+                        loop_handoff_payload: dict[str, Any] = {
+                            "schema_version": RECONNECT_HANDOFF_SCHEMA_VERSION,
+                            "mode": "loop",
+                            "from_commit": loaded_commit,
+                            "target_commit": installed_commit,
+                            "launched_at": launched_at,
+                            "ssh_args": list(ssh_args),
+                            "mosh_args": list(mosh_args),
+                            "cleanup_cmd": list(cleanup_cmd),
+                            "session_name": session_name,
+                            "config": config,
+                            "tailscale_host": tailscale_host,
+                            "diagnostic_ssh_args": list(diagnostic_ssh_args) if diagnostic_ssh_args else None,
+                            "ssh_diagnostic_args": list(ssh_diagnostic_args) if ssh_diagnostic_args else None,
+                            "remote_diagnostic_file": remote_diagnostic_file,
+                            "terminal_exit_codes": sorted(terminal_exits),
+                            "record_id": record_id,
+                            "launch_log_path": os.environ.get("AI_CLI_LAUNCH_LOG", ""),
+                            "ssh_ran": ssh_ran,
+                            "attempt": ssh_attempt,
+                            "drops": ssh_drops,
+                            "auth_faults": ssh_auth_faults,
+                            "auth_elapsed": (_monotonic() - ssh_auth_since) if ssh_auth_since is not None else None,
+                            "delay": ssh_delay,
+                            "auth_delay": ssh_auth_delay,
+                            "last_error": ssh_last_error,
+                            "last_exit_code": ssh_last_exit,
+                            "cause": ssh_cause,
+                            "pending_drop": {
+                                "returncode": ssh_last_exit,
+                                "elapsed": elapsed,
+                                "stderr_tail": stderr_tail,
+                            },
+                        }
+                        if not _try_reexec_reconnect(
+                            loop_handoff_payload,
+                            loaded_commit=loaded_commit,
+                            installed_commit=installed_commit,
+                        ):
+                            _out.warning(
+                                Tag.TRANSPORT,
+                                "reconnect",
+                                f"this launcher is running ai-cli-utils {loaded_commit[:12]}, older than the installed "
+                                f"{installed_commit[:12]}; fixes since then are not active in it. Reattach with the same "
+                                "command to load them -- the remote session keeps running.",
+                            )
+                    ssh_drops += 1
+                    connected = _format_uptime(elapsed)
                     if elapsed >= stable_seconds:
                         ssh_attempt = 0
                         ssh_delay = backoff_seconds
@@ -1335,21 +1668,38 @@ async def _run_transport_loop(
                 # Read the command's result before classifying a fast mosh exit as a link failure
                 # or detach. The read consumes the record, so all branches share this result.
                 diagnostic = ""
-                if diagnostic_ssh_args and remote_diagnostic_file:
-                    remote_status, diagnostic = await asyncio.to_thread(
-                        _report_remote_diagnostic, diagnostic_ssh_args, remote_diagnostic_file
+                remote_interrupted = False
+                diagnostic_args = diagnostic_ssh_args if transport_type == "mosh" else ssh_diagnostic_args
+                if diagnostic_args and remote_diagnostic_file:
+                    remote_status, diagnostic, remote_interrupted = await asyncio.to_thread(
+                        _report_remote_diagnostic_detail, diagnostic_args, remote_diagnostic_file
                     )
                     if remote_status:
                         if remote_status in terminal_exits:
                             _emit_terminal_remote_exit(remote_status, diagnostic)
                         else:
-                            _out.error(
+                            step = _last_step_line(diagnostic, "\n".join(tee.lines) if tee is not None else "")
+                            step_note = f" at {step!r}" if step else ""
+                            _out.emit(
                                 Tag.TRANSPORT,
                                 "connect",
-                                f"\nThe remote launch exited {remote_status} after {elapsed:.1f}s.",
+                                f"\nThe remote launch failed ({_transport_exit_label(remote_status)}) after {elapsed:.1f}s{step_note}.",
+                                err=True,
                             )
                         exit_code = remote_status
                         break
+                tee_text = "\n".join(tee.lines) if tee is not None else ""
+                if remote_interrupted or (tee is not None and tee.ended_mid_line and proc.returncode in (0, None)):
+                    step = _last_step_line(diagnostic, tee_text)
+                    step_note = f" after {step!r}" if step else ""
+                    _out.error(
+                        Tag.TRANSPORT,
+                        "connect",
+                        f"Remote launch was interrupted before a session started{step_note} "
+                        f"({_transport_exit_label(proc.returncode)}).",
+                    )
+                    exit_code = proc.returncode if proc.returncode not in (0, None) else 1
+                    break
 
                 if proc.returncode in terminal_exits:
                     _emit_terminal_remote_exit(proc.returncode, diagnostic)
@@ -1455,11 +1805,22 @@ async def _run_transport_loop(
                         Tag.TRANSPORT,
                         "reconnect",
                         "\nmosh exited without a recognized diagnostic branch "
-                        f"(returncode={proc.returncode}, elapsed={elapsed:.1f}s) — this is an "
+                        f"({_transport_exit_label(proc.returncode)}, returncode={proc.returncode}, elapsed={elapsed:.1f}s) — this is an "
                         "unexplained transient failure; please retry and report if it recurs "
                         "with these exact numbers.",
                         err=True,
                     )
+                    exit_code = proc.returncode
+                elif proc.returncode not in (0, None):
+                    step = _last_step_line(diagnostic, tee_text)
+                    step_note = f" at {step!r}" if step else ""
+                    _out.error(
+                        Tag.TRANSPORT,
+                        "connect",
+                        f"Remote launch via {transport_type} ended with {_transport_exit_label(proc.returncode)} "
+                        f"after {elapsed:.1f}s{step_note}.",
+                    )
+                    exit_code = proc.returncode
 
                 break  # Normal exit (user detached or session ended)
         except _Terminated:

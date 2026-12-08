@@ -41,6 +41,7 @@ from pathlib import Path
 import portalocker
 
 from .atomic_file import replace_file
+from .git_repair import _git_env
 
 
 def _claude_json_path() -> Path:
@@ -78,6 +79,7 @@ def _git_root(path: Path) -> str | None:
             ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
             capture_output=True,
             text=True,
+            env=_git_env(),
             check=False,
         )
         if res.returncode == 0 and res.stdout.strip():
@@ -273,6 +275,7 @@ def backfill_projects_trust(root: os.PathLike | str) -> list[str]:
             ["git", "-C", str(child), "rev-parse", "--show-toplevel"],
             capture_output=True,
             text=True,
+            env=_git_env(),
             check=False,
         )
         if top.returncode != 0 or not top.stdout.strip():
@@ -284,6 +287,7 @@ def backfill_projects_trust(root: os.PathLike | str) -> list[str]:
             ["git", "-C", str(child), "worktree", "list", "--porcelain"],
             capture_output=True,
             text=True,
+            env=_git_env(),
             check=False,
         )
         for line in wts.stdout.splitlines():

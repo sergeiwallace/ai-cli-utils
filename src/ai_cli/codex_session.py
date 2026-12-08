@@ -19,6 +19,7 @@ Design: docs/designs/codex-session-naming.md.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -26,6 +27,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -37,10 +39,10 @@ from pathlib import Path
 
 import portalocker
 
-from . import output, tmux_binary
+from . import output, session_model, slot_writer_recovery, tmux_binary
 from .atomic_file import replace_file
 from .output import Untagged
-from .process_probe import StartTimeMatch, normalize_proc_start, probe_for
+from .process_probe import normalize_proc_start, probe_for
 from .session_clients import PRESENT, Codex
 
 SCHEMA_VERSION = 2
@@ -93,7 +95,23 @@ def _thread_id(value: object) -> bool:
 
 
 def _read(path: Path) -> dict:
-    doc = json.loads(path.read_text(encoding="utf-8"))
+    if os.name == "nt":
+        text = path.read_text(encoding="utf-8")
+    else:
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(directory)
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+                raise IdentityError("Codex slot directory must be owned by the current user")
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            with os.fdopen(fd, encoding="utf-8") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                    raise IdentityError("Codex slot must be an owned regular file")
+                text = stream.read()
+        finally:
+            os.close(directory)
+    doc = json.loads(text)
     if not isinstance(doc, dict) or doc.get("schema_version") != SCHEMA_VERSION:
         raise IdentityError("Codex slot schema is incompatible; identity is unknown")
     if not {"phase", "thread_id", "rollout_path", "result", "resumable", "in_flight"} <= doc.keys():
@@ -178,28 +196,79 @@ def _recorded_writer(launch: dict) -> tuple[dict, int, int | float]:
     return writer, pid, start
 
 
-def _check_writer(launch: dict) -> None:
-    """Return only on proven death/reuse; unreadable evidence never proves death."""
+def _check_writer(launch: dict, *, slot: str = "") -> None:
+    """Return on proven death/reuse or after retiring a proven-orphaned tmux writer."""
     writer, pid, start = _recorded_writer(launch)
-    probe = probe_for()
-    if not probe.is_present(pid):
+    slot_writer_recovery.check_or_recover_writer(
+        launch,
+        writer=writer,
+        pid=pid,
+        start=start,
+        client_label="Codex",
+        slot=slot,
+        error_cls=IdentityError,
+        probe=probe_for(),
+    )
+
+
+def _open_private_directory(path: Path) -> int:
+    """Open and secure the owned directory without following its final component."""
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            raise IdentityError("Codex slot directory must be owned by the current user")
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            os.fchmod(fd, 0o700)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _private_directory(path: Path) -> None:
+    if os.name == "nt":
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
         return
-    current = probe.capture_identity(pid)
-    if current is None or current.backend != writer["backend"]:
-        raise IdentityError("Codex writer identity unreadable or backend changed; launch refused")
-    match = probe.start_time_match(pid, start)
-    if match is StartTimeMatch.MATCH:
-        raise IdentityError("Codex writer is live; slot collision refused")
-    if match is not StartTimeMatch.UNPROVEN or current.marker == start:
-        raise IdentityError("Codex writer identity cannot be compared; launch refused")
-    # capture_identity proves a different birth marker, rather than interpreting
-    # UNPROVEN alone (which can also mean access denied) as pid reuse.
+    os.close(_open_private_directory(path))
 
 
 def _write(path: Path, doc: dict) -> None:
-    staged = path.with_suffix(".pending")
-    staged.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-    replace_file(staged, path)
+    if os.name == "nt":
+        _private_directory(path.parent)
+        fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".pending", dir=path.parent)
+        staged = Path(name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(json.dumps(doc, indent=2) + "\n")
+            replace_file(staged, path)
+        finally:
+            staged.unlink(missing_ok=True)
+        return
+    directory = _open_private_directory(path.parent)
+    staged_name = f".{path.name}.{secrets.token_hex(16)}.pending"
+    fd = -1
+    try:
+        try:
+            info = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                raise IdentityError("Codex slot must be an owned regular file")
+        fd = os.open(staged_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            fd = -1
+            stream.write(json.dumps(doc, indent=2) + "\n")
+        os.replace(staged_name, path.name, src_dir_fd=directory, dst_dir_fd=directory)
+    finally:
+        if fd != -1:
+            os.close(fd)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(staged_name, dir_fd=directory)
+        os.close(directory)
 
 
 def _client() -> Codex:
@@ -235,12 +304,12 @@ def prepare(
     """
     if start_fresh is not None and start_fresh != slot:
         raise IdentityError("start-fresh session does not match this launch")
-    path = path.resolve()
+    path = path.absolute()
     if "\n" in str(path) or "\r" in str(path):
         raise IdentityError("Codex slot path cannot be represented in the launcher reply")
     if not CLIENT_VERSION.fullmatch(client_version):
         raise IdentityError("Codex client version is unreadable; identity result is unknown")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    _private_directory(path.parent)
     with portalocker.Lock(str(path) + ".lock", timeout=5):
         doc = _read(path) if path.exists() else None
         target = "new"
@@ -248,7 +317,7 @@ def prepare(
         if doc is not None:
             if doc.get("slot") != slot or doc.get("cwd") != str(cwd.resolve()):
                 raise IdentityError("Codex slot identity does not match this launch")
-            _check_writer(doc["in_flight"])
+            _check_writer(doc["in_flight"], slot=slot)
             if start_fresh is not None:
                 raise IdentityError("start-fresh requires a missing slot record; existing identity is preserved")
             if doc["phase"] == "confirmed":
@@ -763,20 +832,57 @@ def _flags_cache_dir() -> Path:
     return get_xdg_state_home()
 
 
+def _codex_launch_model_flags(session_name: str, extra_args: list[str]) -> list[str]:
+    policy = session_model.load_policy()
+    if policy is None:
+        return []
+    return session_model.codex_launch_flags(
+        policy,
+        is_firstmate=session_model.is_firstmate_session(
+            session_name, chief_session_name=session_model.read_firstmate_session_name()
+        ),
+        existing_args=extra_args,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = sys.argv[1:] if argv is None else argv
-    try:
-        start_fresh = None
-        if len(args) == 8 and args[6] in {"-F", "--start-fresh"}:
-            start_fresh = args[7]
-            args = args[:6]
-        if len(args) == 6 and args[0] in {"prepare", "launch"}:
+    from .launch_permissions import codex_permission_flags
+
+    raw = list(sys.argv[1:] if argv is None else argv)
+    with slot_writer_recovery.trampoline_launch_log() as close_launch_log:
+        try:
+            extra_args: list[str] = []
+            if "--" in raw:
+                sep = raw.index("--")
+                extra_args = raw[sep + 1 :]
+                raw = raw[:sep]
+            start_fresh = None
+            sandbox = False
+            if len(raw) < 6 or raw[0] not in {"prepare", "launch"}:
+                raise IdentityError("invalid Codex identity operation")
+            args = raw[:6]
+            rest = raw[6:]
+            idx = 0
+            while idx < len(rest):
+                tok = rest[idx]
+                if tok in {"-F", "--start-fresh"} and idx + 1 < len(rest):
+                    start_fresh = rest[idx + 1]
+                    idx += 2
+                elif tok in {"-s", "--sandbox"}:
+                    sandbox = True
+                    idx += 1
+                elif tok in {"-U", "--unlocked"}:
+                    sandbox = False
+                    idx += 1
+                else:
+                    raise IdentityError("invalid Codex identity operation")
             # Windows exec cannot preserve writer identity; recovery approval
             # obeys the same POSIX launch boundary as ordinary launches.
             if args[0] == "launch" and os.name != "posix":
                 raise IdentityError("Codex writer exec identity unsupported on this platform")
             version = subprocess.run(["codex", "--version"], capture_output=True, text=True, check=False, timeout=10)
             match = re.fullmatch(r"codex-cli ([0-9.]+)\s*", version.stdout) if version.returncode == 0 else None
+            session_name = os.environ.get(SESSION_NAME_ENV, "").strip() or None
             target, config, record, token = prepare(
                 Path(args[1]),
                 Path(args[2]),
@@ -785,7 +891,7 @@ def main(argv: list[str] | None = None) -> int:
                 route=args[5],
                 client_version=match[1] if match else "unknown",
                 start_fresh=start_fresh,
-                name=os.environ.get(SESSION_NAME_ENV, "").strip() or None,
+                name=session_name,
             )
             if args[0] == "launch":
                 os.environ.pop(ATTACHED_ENV, None)
@@ -795,8 +901,11 @@ def main(argv: list[str] | None = None) -> int:
 
                 start(Path(record))
                 own = _publisher_attach(args[3], config) or exclusive_process_flags()
-                command = ["codex", "-c", config, *UPDATE_CHECK_OFF]
+                perm_flags = codex_permission_flags(sandbox=sandbox, extra_args=extra_args)
+                model_flags = _codex_launch_model_flags(session_name or args[3], extra_args)
+                command = ["codex", "-c", config, *UPDATE_CHECK_OFF, *perm_flags, *model_flags]
                 command.extend(["resume", *own, target] if target != "new" else own)
+                command.extend(extra_args)
                 prompt = _take_prompt()
                 if prompt:
                     command.append(prompt)
@@ -804,32 +913,31 @@ def main(argv: list[str] | None = None) -> int:
                 # executable shims. No child can run before the reservation exists.
                 from .main import _exec_handoff
 
+                close_launch_log()
                 _exec_handoff(command[0], command)
             output.raw(Untagged.INTERNAL_REPLY, target)
             output.raw(Untagged.INTERNAL_REPLY, config)
             output.raw(Untagged.INTERNAL_REPLY, record)
             output.raw(Untagged.INTERNAL_REPLY, token)
-        else:
-            raise IdentityError("invalid Codex identity operation")
-    except IdentityError as exc:
-        output.error(output.Tag.SESSION, "session", f"Codex identity unknown: {exc}")
-        return 76 if args[:1] == ["launch"] else 1
-    except (
-        OSError,
-        ValueError,
-        TypeError,
-        KeyError,
-        RuntimeError,
-        portalocker.LockException,
-        subprocess.TimeoutExpired,
-    ):
-        # Never echo event payloads, child output, or exception text from JSON parsing.
-        output.error(
-            output.Tag.SESSION,
-            "session",
-            "Codex identity unknown: launch/resume refused; keep a live pane attached or inspect the slot record.",
-        )
-        return 76 if args[:1] == ["launch"] else 1
+        except IdentityError as exc:
+            output.error(output.Tag.SESSION, "session", f"Codex identity unknown: {exc}")
+            return 76 if raw[:1] == ["launch"] else 1
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            RuntimeError,
+            portalocker.LockException,
+            subprocess.TimeoutExpired,
+        ):
+            # Never echo event payloads, child output, or exception text from JSON parsing.
+            output.error(
+                output.Tag.SESSION,
+                "session",
+                "Codex identity unknown: launch/resume refused; keep a live pane attached or inspect the slot record.",
+            )
+            return 76 if raw[:1] == ["launch"] else 1
     return 0
 
 
