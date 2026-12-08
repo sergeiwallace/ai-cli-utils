@@ -35,7 +35,7 @@ from pathlib import Path
 
 import portalocker
 
-from . import agy_confined_bridge, agy_control, config, output, session_model, tmux_binary
+from . import agy_confined_bridge, agy_control, config, control_bridge, output, session_model, tmux_binary
 from .atomic_file import replace_file
 from .output import Untagged
 from .process_probe import StartTimeMatch, normalize_proc_start, probe_for
@@ -1481,7 +1481,10 @@ def main(argv: list[str] | None = None) -> int:
             except ValueError as exc:
                 raise IdentityError(str(exc)) from None
             bridge = (bridge_dir, bridge_ref, state)
-            bridge_child = agy_confined_bridge.start_confined(bridge_dir, bridge_ref)
+            try:
+                bridge_child = agy_confined_bridge.start_confined(bridge_dir, bridge_ref)
+            except control_bridge.ControlBridgeUnavailableError as exc:
+                raise IdentityError(str(exc)) from exc
 
         target, record, token = prepare(
             record_path,
@@ -1527,7 +1530,10 @@ def main(argv: list[str] | None = None) -> int:
                 assert bridge is not None
                 os.environ[SLOT_RECORD_ENV] = bridge[1]
             if pane is not None:
-                agy_control.start(Path(record))
+                try:
+                    agy_control.start(Path(record))
+                except control_bridge.ControlBridgeUnavailableError as exc:
+                    raise IdentityError(str(exc)) from exc
             if launcher:
                 assert bridge is not None
                 assert bridge_child is not None

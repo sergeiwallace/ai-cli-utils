@@ -900,8 +900,12 @@ def main(argv: list[str] | None = None) -> int:
             os.environ[SLOT_RECORD_ENV] = record
             os.environ[LAUNCH_TOKEN_ENV] = token
             from .codex_control import start
+            from .control_bridge import ControlBridgeUnavailableError
 
-            start(Path(record))
+            try:
+                start(Path(record))
+            except ControlBridgeUnavailableError as exc:
+                raise IdentityError(str(exc)) from exc
             own = _publisher_attach(args[3], config) or exclusive_process_flags()
             perm_flags = codex_permission_flags(sandbox=sandbox, extra_args=extra_args)
             model_flags = _codex_launch_model_flags(session_name or args[3], extra_args)
