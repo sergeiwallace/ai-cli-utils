@@ -510,7 +510,7 @@ def _server_exited(process):
 
 def test_given_old_and_young_socket_dirs_when_swept_then_only_the_dead_owners_old_dir_is_removed(short_dir):
     stale = short_dir / "interrupt-stale"
-    stale.mkdir()
+    stale.mkdir(mode=0o700)
     dead = exited_pid()
     old = time.time() - 3601
     with watch_tmux_directory(stale):
@@ -527,7 +527,7 @@ def test_given_old_and_young_socket_dirs_when_swept_then_only_the_dead_owners_ol
             ("unrelated", dead, old),
         ):
             directory = short_dir / name
-            directory.mkdir()
+            directory.mkdir(mode=0o700)
             if pid is not None:
                 (directory / tmux_orphans.OWNER_FILE).write_text(str(pid), encoding="ascii")
             os.utime(directory, (timestamp, timestamp))
