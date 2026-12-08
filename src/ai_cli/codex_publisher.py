@@ -42,6 +42,7 @@ from . import configured_command
 from . import output as _out
 from .atomic_file import replace_file
 from .codex_session import ATTACHED_ENV, LAUNCH_TOKEN_ENV, SLOT_RECORD_ENV, enroll_attached_thread
+from .git_repair import _git_env
 from .internal_actions import internal_usage
 from .output import Tag
 
@@ -302,6 +303,7 @@ def _git_roots(cwd: str) -> tuple[str, str]:
                 capture_output=True,
                 text=True,
                 timeout=5,
+                env=_git_env(),
                 check=False,
             )
         except (OSError, subprocess.SubprocessError):
