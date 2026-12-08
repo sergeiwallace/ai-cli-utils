@@ -161,7 +161,7 @@ def test_given_adopted_slot_when_launch_is_previewed_then_it_prints_the_supervis
     monkeypatch.setattr(config, "_find_project_dir", lambda _: adoption.repo)
     monkeypatch.chdir(adoption.repo)
     extra = "--dangerously-skip-permissions"
-    code, preview, err = run_cli(["ai", "g", TITLE, "-p", "myrepo", "-d", "--", extra])
+    code, preview, err = run_cli(["ai", "g", TITLE, "-p", "myrepo", "-d"])
     assert code == 0, preview + err
     assert "attach-session" in preview
     launch_prefix = tuple(tmux_binary.argv("new-session"))
@@ -181,7 +181,7 @@ def test_given_adopted_slot_when_launch_is_previewed_then_it_prints_the_supervis
         str(adoption.destination),
         is_remote=True,
         resume=True,
-        agy_args=[extra],
+        agy_args=[extra, "--mode", "auto"],
     )
     rendered = next(
         s.strip()

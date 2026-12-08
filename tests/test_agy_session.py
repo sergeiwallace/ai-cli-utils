@@ -28,6 +28,12 @@ SLOT = "g-myproject-1"
 AI_NAME = "myproject-1"
 
 
+@pytest.fixture(autouse=True)
+def _restore_process_environ():
+    with patch.dict(os.environ, {}, clear=False):
+        yield
+
+
 def _seed_agy_home(
     home: Path,
     *,
@@ -4169,4 +4175,4 @@ def test_given_darwin_unconfined_ai_g_when_launched_then_execs_agy_directly_with
 
     result = CliRunner().invoke(main._cli_group, ["g", "1", "--no-worktree", "--bare"])
     assert result.exit_code == 0, result.output
-    assert execed_agy == [("agy", ["agy"])]
+    assert execed_agy == [("agy", ["agy", "--dangerously-skip-permissions", "--mode", "auto"])]
