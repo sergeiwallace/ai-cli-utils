@@ -127,7 +127,9 @@ def test_given_a_migrated_remote_session_when_launched_by_its_slot_number_then_t
     assert title == resolved, f"the pane is titled {title!r}, not the session the remote host resolved"
     assert track.call_args.kwargs["session_name"] == resolved
     ssh_argv, cleanup_cmd = handoff.call_args.args[:2]
-    assert shlex.split(shlex.split(ssh_argv[-1])[-1])[-1] == resolved, "the remote is told to open another session"
+    tokens = shlex.split(shlex.split(ssh_argv[-1])[-1])
+    ai_end = tokens.index(")", tokens.index("ai"))
+    assert tokens[ai_end - 1] == resolved, "the remote is told to open another session"
     assert cleanup_cmd == ["ai", "internal", "cleanup-session-files", resolved]
 
 
@@ -139,7 +141,9 @@ def test_given_a_remote_host_still_running_the_unmigrated_session_when_launched_
 
     assert code in (0, None), stderr
     assert iterm2_setup.call_args.args[2] == "c-r-myproject-1"
-    assert shlex.split(shlex.split(handoff.call_args.args[0][-1])[-1])[-1] == "c-r-myproject-1"
+    tokens = shlex.split(shlex.split(handoff.call_args.args[0][-1])[-1])
+    ai_end = tokens.index(")", tokens.index("ai"))
+    assert tokens[ai_end - 1] == "c-r-myproject-1"
 
 
 def test_given_no_iterm2_api_on_this_host_when_set_iterm2_name_runs_then_it_exits_nonzero():

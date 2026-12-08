@@ -679,10 +679,9 @@ def test_remote_dial_argv_is_unchanged_by_tracking(state_home, iterm2_toml, outs
     normalised_dials = []
     for args in dialled:
         # Only the per-launch diagnostic UUID may differ when tracking is toggled.
-        remote_command, count = re.subn(
-            r"(?<=/transport-errors/)[0-9a-f]{32}(?=\.stderr\.agent\b)", "<launch-id>", args[-1]
-        )
-        assert count == 1
+        ids = set(re.findall(r"(?<=/transport-errors/)[0-9a-f]{32}(?=\.stderr(?:\.agent)?\b)", args[-1]))
+        assert len(ids) == 1
+        remote_command = args[-1].replace(next(iter(ids)), "<launch-id>")
         normalised_dials.append([*args[:-1], remote_command])
     assert normalised_dials[0] == normalised_dials[1]
 
