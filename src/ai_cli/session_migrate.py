@@ -2298,7 +2298,7 @@ def _start_session(
     _record_migration(state, old, new, repo_root, new_wt, [path.stem for path in named])
     moved, why = move_worktree(repo_root, old_wt, new_wt)
     if not moved:
-        if not new_wt.exists():
+        if old_wt.exists() or not new_wt.exists():
             raise MigrationError(f"git worktree move failed, nothing was migrated: {why}")
         raise MigrationError(f"the worktree moved but is not usable yet, so nothing else was migrated: {why}")
     if has_venv:
