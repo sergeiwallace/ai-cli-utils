@@ -1571,6 +1571,8 @@ ai c -F 1 -r -R -p env       # From another machine: attach to or resume chief 1
 ai cx -F -N ada -R -m box   # The chief named ada on `box`: env-box-chief-ada; another running chief is refused
 ```
 
+To rename the segment, from `chief` to `fm` say, set `session_name = "fm"` and list the old one in `retired_session_names = ["chief"]`. A chief still registered under the old segment keeps working: `ai c -F` attaches to it, and relaunching a stopped one names the move instead, `ai migrate-session env-box-chief-ada env-box-fm-ada`, which keeps its first name, worktree, conversation, registration and Beads issues. A new session named with the old segment is refused.
+
 Every one of these attaches, resumes or creates, decided on the machine the chief runs on (the remote one with `-R`):
 
 | Chief N on that machine | What the command does |
