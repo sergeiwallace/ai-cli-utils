@@ -11523,14 +11523,18 @@ def _resolve_finish(old: str, new: str, to_name: str | None, repo: Path | None) 
     """The recorded ``(old, new, repo)`` a ``--finish`` given one name, or both, refers to.
 
     One name matches a pair this host's ledger records when it is the pair's OLD, its NEW
-    or the first name of its NEW; ``-t NAME`` and a positional name must both match. Both
-    names given positionally keep the cwd's repo when the ledger does not record them, so a
-    migration from before the ledger still finishes. ``-r`` always wins over the record's repo.
-    Zero or several matching pairs exit 2 with what was searched.
+    or the first name of its NEW; ``-t NAME`` and a positional name must both match. When
+    several recorded pairs match, already-verified pairs are skipped if exactly one
+    unfinished pair remains. Both names given positionally keep the cwd's repo when the
+    ledger does not record them, so a migration from before the ledger still finishes.
+    ``-r`` always wins over the record's repo. Zero or several unresolved matches exit 2
+    with what was searched.
     """
     from .session_migrate import MIGRATION_LEDGER, recorded_migrations
+    from .session_migrate_status import finish_state
 
-    pairs = recorded_migrations()
+    state = _config.get_xdg_state_home()
+    pairs = recorded_migrations(state)
     if old and new:
         hits = [pair for pair in pairs if pair[:2] == (old, new)]
         return old, new, repo or (hits[-1][2] if hits else None)
@@ -11539,14 +11543,27 @@ def _resolve_finish(old: str, new: str, to_name: str | None, repo: Path | None) 
     if len(hits) == 1:
         return hits[0][0], hits[0][1], repo or hits[0][2]
     searched = " and ".join(names)
-    ledger = _config.get_xdg_state_home() / MIGRATION_LEDGER
+    ledger = state / MIGRATION_LEDGER
     if not hits:
         reason = f"no migration this host records matches {searched} (OLD, NEW or NEW's first name in {ledger})"
         _out.error(Tag.MIGRATE, "migrate", reason)
         _print_migration_refusal(reason)
         sys.exit(2)
-    lines = [f"{searched} matches {len(hits)} recorded migrations in {ledger}; run the one you mean:"]
-    lines += [f"  ai migrate-session {o} {n} --finish -r {r}" for o, n, r in hits]
+    unfinished = [pair for pair in hits if finish_state(pair[0], pair[1], state) != "verified"]
+    if len(unfinished) == 1:
+        skipped = len(hits) - 1
+        picked = unfinished[0]
+        noun = "match" if skipped == 1 else "matches"
+        _out.emit(
+            Tag.MIGRATE,
+            "migrate",
+            f"{searched} matches {len(hits)} recorded migrations; skipping {skipped} finished {noun} and "
+            f"finishing {picked[0]} -> {picked[1]}",
+        )
+        return picked[0], picked[1], repo or picked[2]
+    ambiguous = unfinished if len(unfinished) > 1 else hits
+    lines = [f"{searched} matches {len(ambiguous)} recorded migrations in {ledger}; run the one you mean:"]
+    lines += [f"  ai migrate-session {o} {n} --finish -r {r}" for o, n, r in ambiguous]
     _out.error(Tag.MIGRATE, "migrate", "\n".join(lines))
     _print_migration_refusal(f"{searched} names more than one recorded migration")
     sys.exit(2)
