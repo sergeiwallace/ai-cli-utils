@@ -336,7 +336,7 @@ reason = "images and icons"
 
 [[no_test]]
 name = "editor-and-repository-tooling"
-paths = [".editorconfig", ".git-blame-ignore-revs", ".gitleaks.toml", ".mailmap", ".markdownlintignore", ".vscode/**"]
+paths = [".editorconfig", ".git-blame-ignore-revs", ".gitleaks.toml", ".mailmap", ".markdownlint.yaml", ".markdownlintignore", ".vscode/**"]
 reason = "editor, blame, secret-scan and lint settings that no test reads"
 
 [[no_test]]
