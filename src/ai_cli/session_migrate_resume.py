@@ -10,7 +10,10 @@ from pathlib import Path
 
 from . import session_migrate as m
 from . import session_migrate_links as _links
+from .branch_rename import recover_branch_anchored
+from .session import _registered_worktree_at, registered_worktrees
 from .venv_relocate import needs_relocation, repoint_checkout_record, stale_checkout_record
+from .worktree_move import _locked
 
 # Include absent optional parts so dry and real runs expose the same inventory.
 PARTS = (
@@ -105,13 +108,51 @@ def plan_home(
         plan.actions.append((kind, action))
 
     old_branch, new_branch = f"wt-{old}", f"wt-{new}"
-    branch = m.rename_branch_anchored(repo, old_branch, new_branch, dry_run=True)
+    nested_wt = _registered_worktree_at(new_wt / old, registered_worktrees(repo))
+    if nested_wt is not None:
+        if _locked(repo, nested_wt):
+            raise m.MigrationError(
+                f"nested worktree {nested_wt} is locked; unlock and remove it manually before retrying"
+            )
+        nested_branch = m._git(nested_wt, "symbolic-ref", "--short", "HEAD").stdout.strip()
+        if nested_branch != old_branch:
+            current = nested_branch or "detached HEAD"
+            raise m.MigrationError(
+                f"nested worktree {nested_wt} is on {current}, not {old_branch}; inspect and move or remove it before retrying"
+            )
+        status = m._git(nested_wt, "status", "--porcelain")
+        if status.returncode != 0 or status.stdout.strip():
+            raise m.MigrationError(
+                f"nested worktree {nested_wt} has uncommitted changes; inspect and move or remove it before retrying"
+            )
+    branch = recover_branch_anchored(
+        repo,
+        old_branch,
+        new_branch,
+        worktree=new_wt,
+        releasing_worktree=nested_wt,
+        dry_run=True,
+    )
+    if nested_wt is not None and not branch.tip:
+        raise m.MigrationError(
+            f"nested worktree {nested_wt} has no commit on {old_branch}; inspect and remove it before retrying"
+        )
     if branch.tip:
         if not branch.ok:
             raise m.MigrationError(f"branch recovery refused: {branch.error}")
+        if nested_wt is not None:
+
+            def remove_nested(path=nested_wt):
+                removed = m._git(repo, "worktree", "remove", str(path))
+                if removed.returncode != 0:
+                    raise m.MigrationError(
+                        f"nested worktree removal failed for {path}: {(removed.stderr or '').strip()}"
+                    )
+
+            add("worktree", nested_wt, f"remove nested worktree inside {new_wt}", remove_nested)
 
         def rename():
-            done = m.rename_branch_anchored(repo, old_branch, new_branch)
+            done = recover_branch_anchored(repo, old_branch, new_branch, worktree=new_wt)
             if not done.ok:
                 raise m.MigrationError(f"branch recovery failed: {done.error}")
 

@@ -487,3 +487,9 @@ paths = ["src/ai_cli/main.py"]
 symbols = ["_set_restart_command", "_explain_restart_command"]
 tests = ["tests/test_session_restart_commands.py", "tests/test_session_restart_policy.py"]
 reason = "main.py registers the restart settings and explain commands; the restart command and policy tests exercise them"
+
+[[map]]
+name = "agy-env-allowlist"
+paths = ["src/ai_cli/agy_session.py"]
+tests = ["tests/test_session_interrupt_shell.py"]
+reason = "the interrupt-shell tests launch agy through the engine script with stand-in agents, so an agy_session change such as its environment allowlist decides whether the stub starts"

@@ -35,7 +35,7 @@ from pathlib import Path
 
 import portalocker
 
-from . import agy_confined_bridge, agy_control, config, output, tmux_binary
+from . import agy_confined_bridge, agy_control, config, output, session_model, tmux_binary
 from .atomic_file import replace_file, write_private
 from .output import Untagged
 from .process_probe import StartTimeMatch, normalize_proc_start, probe_for
@@ -1263,17 +1263,22 @@ def _interactive_launcher() -> str:
 
 def _interactive_argv(launcher: str, cwd: Path, bridge: Path, native_args: list[str]) -> list[str]:
     argv = [launcher, "interactive", "-C", str(cwd), "--bridge-dir", str(bridge)]
+    explicit_model = False
     for index, arg in enumerate(native_args):
         if arg == "--":
             break
         if arg in ("-m", "--model") and index + 1 < len(native_args):
             argv.extend(["-m", native_args[index + 1]])
             native_args = native_args[:index] + native_args[index + 2 :]
+            explicit_model = True
             break
         if arg.startswith("--model="):
             argv.extend(["-m", arg.partition("=")[2]])
             native_args = native_args[:index] + native_args[index + 1 :]
+            explicit_model = True
             break
+    if not explicit_model:
+        argv.extend(session_model.agy_launch_flags(session_model.load_policy(), existing_args=native_args))
     return [*argv, "--", *native_args]
 
 
@@ -1505,6 +1510,12 @@ def main(argv: list[str] | None = None) -> int:
                 exec_argv.append("--sandbox")
             if target != "new":
                 exec_argv.extend(["--conversation", target])
+            if not print_launch:
+                default_agy_flags = session_model.agy_launch_flags(
+                    session_model.load_policy(), existing_args=[*exec_argv[1:], *extra_args]
+                )
+                if len(default_agy_flags) == 2 and default_agy_flags[0] == "-m":
+                    exec_argv.extend(["--model", default_agy_flags[1]])
             exec_argv.extend(extra_args)
 
             if print_launch:
