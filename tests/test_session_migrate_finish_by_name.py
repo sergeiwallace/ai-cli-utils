@@ -84,7 +84,10 @@ def test_given_two_recorded_migrations_match_when_finished_by_one_name_then_it_e
 ):
     other = tmp_path / "otherrepo"
     with (migrated["state"] / "session-migrations.jsonl").open("a", encoding="utf-8") as rows:
-        rows.write(json.dumps({"old": "otherrepo-2", "new": NAMED, "repo": str(other)}) + "\n")
+        rows.write(
+            json.dumps({"old": "otherrepo-2", "new": NAMED, "repo": str(other), "finished": True, "verified": True})
+            + "\n"
+        )
     before = _ledger(migrated)
 
     code, _out, err = _ai(migrated["projects"], NAMED, "--finish", "-y")
@@ -107,3 +110,53 @@ def test_given_two_matches_when_finished_with_old_and_a_first_name_then_the_one_
 
     assert code == 0, out + err
     assert not migrated["lock"].exists()
+
+
+def test_given_an_earlier_finished_and_one_unfinished_migration_when_finished_by_old_name_then_unfinished_one_finishes(
+    migrated,
+):
+    ledger_path = migrated["state"] / "session-migrations.jsonl"
+    prior_rows = [
+        {"old": OLD, "new": f"{test_migrate_to_name.STEM}-ada", "repo": str(migrated["repo"])},
+        {
+            "old": OLD,
+            "new": f"{test_migrate_to_name.STEM}-ada",
+            "repo": str(migrated["repo"]),
+            "finished": True,
+            "verified": True,
+        },
+        {"old": OLD, "new": NAMED, "repo": str(migrated["repo"])},
+    ]
+    ledger_path.write_text("\n".join(json.dumps(r) for r in prior_rows) + "\n", encoding="utf-8")
+
+    code, out, err = _ai(migrated["projects"], OLD, "--finish", "-y")
+
+    assert code == 0, out + err
+    assert not migrated["lock"].exists()
+    assert "skipping" in out + err
+    finished = [
+        row for row in _ledger(migrated) if row.get("old") == OLD and row.get("new") == NAMED and row.get("verified")
+    ]
+    assert len(finished) == 1
+
+
+def test_given_two_unfinished_migrations_match_when_finished_by_one_name_then_it_exits_2_listing_each_command(
+    migrated, tmp_path
+):
+    other = tmp_path / "otherrepo"
+    ledger_path = migrated["state"] / "session-migrations.jsonl"
+    pending_rows = [
+        {"old": OLD, "new": NAMED, "repo": str(migrated["repo"])},
+        {"old": OLD, "new": f"{test_migrate_to_name.STEM}-ada", "repo": str(other)},
+    ]
+    ledger_path.write_text("\n".join(json.dumps(r) for r in pending_rows) + "\n", encoding="utf-8")
+    before = _ledger(migrated)
+
+    code, _out, err = _ai(migrated["projects"], OLD, "--finish", "-y")
+
+    assert code == 2
+    assert "matches 2" in err
+    assert f"ai migrate-session {OLD} {NAMED} --finish -r {migrated['repo']}" in err
+    assert f"ai migrate-session {OLD} {test_migrate_to_name.STEM}-ada --finish -r {other}" in err
+    assert migrated["lock"].exists()
+    assert _ledger(migrated) == before
