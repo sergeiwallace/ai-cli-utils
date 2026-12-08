@@ -252,6 +252,7 @@ def pane_session(request, tmp_path, monkeypatch):
                 AI_HOST="host-a",
                 TEST_GENERATION=generation,
                 TEST_AGENT_MODE=mode,
+                AI_CLI_AGY_ENV_EXTRA="TEST_AGENT_MODE",
             )
             if hold_restart_notice:
                 env["TEST_HOLD_RESTART_NOTICE"] = "1"
