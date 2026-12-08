@@ -4135,4 +4135,4 @@ def test_given_darwin_unconfined_ai_g_when_launched_then_execs_agy_directly_with
 
     result = CliRunner().invoke(main._cli_group, ["g", "1", "--no-worktree", "--bare"])
     assert result.exit_code == 0, result.output
-    assert execed_agy == [("agy", ["agy"])]
+    assert execed_agy == [("agy", ["agy", "--dangerously-skip-permissions", "--mode", "auto"])]
