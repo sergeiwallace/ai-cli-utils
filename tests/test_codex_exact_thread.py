@@ -540,6 +540,7 @@ def test_given_new_slot_when_dispatched_then_one_stable_hook_and_child_identity_
         'hooks.SessionStart=[{hooks=[{type="command",command="ai internal codex-session-confirm"}]}]',
         "-c",
         "check_for_update_on_startup=false",
+        "--dangerously-bypass-approvals-and-sandbox",
     ]
     env = json.loads((state / "environment.json").read_text())
     assert env["AI_CLI_CODEX_SLOT_RECORD"] == str(record.resolve())

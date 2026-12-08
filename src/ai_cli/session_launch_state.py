@@ -35,12 +35,19 @@ def register_launch(
         ("once", "--once"),
         ("bare", "--bare"),
         ("sandbox", "--sandbox"),
+        ("unlocked", "--unlocked"),
         ("no_worktree", "--no-worktree"),
         ("no_direnv", "--no-direnv"),
         ("is_remote", "--is-remote"),
     ):
         if options.get(key):
             argv.append(flag)
+    if engine == "g" and isinstance(options.get("agy_options"), dict):
+        from .launch_permissions import AgyLaunchOverrides
+
+        overrides = AgyLaunchOverrides.from_recipe_dict(options.get("agy_options"))
+        if overrides is not None:
+            argv.extend(overrides.cli_args())
     argv += extra_args
     state.register(
         name,
