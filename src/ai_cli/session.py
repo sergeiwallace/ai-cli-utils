@@ -435,20 +435,23 @@ def resolve_session(prefix: str, name: str) -> str:
         return target
     match = re.fullmatch(_ENGINE_SEGMENT + r"(?:-r)?-(.+)-", prefix)
     # An index or a human name: either one names exactly one session in local or remote form.
-    if match and (name.isdigit() or name.rsplit("-", 1)[-1].isalpha()):
+    if match and (_is_explicit_slot(name) or name.rsplit("-", 1)[-1].isalpha()):
         engine_short, project_prefix = match.groups()
         expected_prefix = prefix.casefold()
+        all_candidates = _matching_tmux_sessions(engine_short, project_prefix, name)
         candidates = [
-            session_name
-            for session_name in _matching_tmux_sessions(engine_short, project_prefix, name)
-            if session_name.casefold().startswith(expected_prefix)
-        ]
+            session_name for session_name in all_candidates if session_name.casefold().startswith(expected_prefix)
+        ] or all_candidates
         if len(candidates) == 1:
             return candidates[0]
-        if is_agy_prefix and len(candidates) > 1:
+        if len(candidates) > 1:
+            if is_agy_prefix:
+                raise SessionSlotAmbiguityError(
+                    f"ambiguous Antigravity resume for {name!r}: {len(candidates)} live slots match "
+                    f"({', '.join(sorted(candidates))}); specify an exact session name"
+                )
             raise SessionSlotAmbiguityError(
-                f"ambiguous Antigravity resume for {name!r}: {len(candidates)} live slots match "
-                f"({', '.join(sorted(candidates))}); specify an exact session name"
+                f"ambiguous existing sessions for slot {project_prefix}-{name}: {', '.join(sorted(candidates))}"
             )
     if is_agy_prefix:
         label_prefix = f"{prefix}{name}-".casefold()
