@@ -150,7 +150,7 @@ def test_given_secret_laden_environment_when_restrict_env_called_then_only_allow
         "TMUX_PANE": "%3",
         "LC_ALL": "C",
         "XDG_RUNTIME_DIR": "/run/user/1",
-        "AI_SESSION_NAME": "aih-fw-x",
+        "AI_SESSION_NAME": "session-1",
         "AI_CLI_AGY_LAUNCH_TOKEN": "t",
         "GEMINI_API_KEY": "k",
         "AGY_ADC_AUTH": "1",
