@@ -856,7 +856,7 @@ def _sync_detached_head(
     expected_branch: str | None,
     published_mode: str,
     pull_fn: Callable[[Path], tuple[subprocess.CompletedProcess, str | None]] | None,
-) -> WorktreeSyncResult:
+) -> WorktreeSyncResult | None:
     """Handle a detached HEAD without discarding commits or uncommitted work."""
     in_progress = _safe_operation_in_progress(repo_root)
     if in_progress is not None:
@@ -870,15 +870,7 @@ def _sync_detached_head(
     head_proc = _git_query(repo_root, "rev-parse", "--verify", "-q", "HEAD")
     head_sha = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
     if not head_sha:
-        return WorktreeSyncResult(
-            arm="detached-head-skipped",
-            process=subprocess.CompletedProcess(["git", "symbolic-ref", "--quiet", "HEAD"], 0, "", ""),
-            stranded=None,
-            summary=(
-                "detached or unborn HEAD — skipped pull --rebase; "
-                "create or switch to a branch with `git switch -c <branch>`"
-            ),
-        )
+        return None
 
     short_sha = head_sha[:12]
     branch_sha = ""
@@ -964,12 +956,14 @@ def sync_worktree_branch(
     rebase_reason = "no published upstream"
 
     if current is None:
-        return _sync_detached_head(
+        detached_result = _sync_detached_head(
             repo_root,
             expected_branch=expected_branch,
             published_mode=published_mode,
             pull_fn=pull_fn,
         )
+        if detached_result is not None:
+            return detached_result
 
     if probe_failure is not None and current and published_ref:
         return WorktreeSyncResult(
