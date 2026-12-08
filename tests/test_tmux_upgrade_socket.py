@@ -176,7 +176,7 @@ def test_given_newer_client_when_launching_then_session_is_attachable_on_version
     servers = tmux_world.read()["servers"]
     assert servers["default"] == before
     (session,) = servers[UPGRADE_SOCKET]["sessions"]
-    result = CliRunner().invoke(main.cmd_attach, [session])
+    result = CliRunner().invoke(main._cli_group, ["attach", session])
     assert result.exit_code == 0, result.output
     assert f"attached {session}" in result.output
 
@@ -184,7 +184,7 @@ def test_given_newer_client_when_launching_then_session_is_attachable_on_version
 def test_given_sessions_on_both_sockets_when_listing_then_each_name_appears_once(tmux_world):
     tmux_world.seed(OLD_CLIENT, "session-1")
     tmux_world.seed(NEW_CLIENT, "session-2", UPGRADE_SOCKET)
-    result = CliRunner().invoke(main.cmd_ls, ["-a"])
+    result = CliRunner().invoke(main._cli_group, ["ls", "-a"])
     assert result.exit_code == 0, result.output
     assert result.output.count("session-1") == 1
     assert result.output.count("session-2") == 1
@@ -194,7 +194,7 @@ def test_given_sessions_on_both_sockets_when_listing_then_each_name_appears_once
 def test_given_duplicate_name_when_attaching_then_both_sockets_are_named(tmux_world):
     tmux_world.seed(OLD_CLIENT, "session-1")
     tmux_world.seed(NEW_CLIENT, "session-1", UPGRADE_SOCKET)
-    result = CliRunner().invoke(main.cmd_attach, ["session-1"])
+    result = CliRunner().invoke(main._cli_group, ["attach", "session-1"])
     assert result.exit_code == 1
     assert "default" in result.output and UPGRADE_SOCKET in result.output
     assert "attached session-1" not in result.output
@@ -239,7 +239,7 @@ def test_given_sessions_on_both_sockets_when_reading_session_names_then_all_uniq
 
 def test_given_matching_default_server_session_when_attaching_then_default_socket_attaches(tmux_world):
     tmux_world.seed(NEW_CLIENT, "session-1")
-    result = CliRunner().invoke(main.cmd_attach, ["session-1"])
+    result = CliRunner().invoke(main._cli_group, ["attach", "session-1"])
     assert result.exit_code == 0, result.output
     assert "attached session-1" in result.output
 
