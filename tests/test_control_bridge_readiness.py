@@ -19,6 +19,20 @@ _POSIX_ONLY = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def _restore_process_environ():
+    saved = dict(os.environ)
+    try:
+        yield
+    finally:
+        for key in list(os.environ):
+            if key not in saved:
+                os.environ.pop(key, None)
+        for key, value in saved.items():
+            if os.environ.get(key) != value:
+                os.environ[key] = value
+
+
 def test_given_low_host_load_when_computing_readiness_timeout_then_returns_base_floor(monkeypatch):
     monkeypatch.delenv(control_bridge.READY_TIMEOUT_ENV, raising=False)
     monkeypatch.setattr(os, "getloadavg", lambda: (0.5, 0.4, 0.3), raising=False)
