@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path
 
 from . import output as _out
+from .git_repair import _git_env
 from .output import Tag
 
 
@@ -39,6 +40,7 @@ def _repo_root_from(cwd: Path) -> Path | None:
         capture_output=True,
         text=True,
         cwd=cwd,
+        env=_git_env(),
         check=False,
     )
     return Path(res.stdout.strip()) if res.returncode == 0 else None
@@ -135,6 +137,7 @@ def run_setup(cwd: Path | None = None) -> int:
         ["git", "update-index", "--assume-unchanged", "CLAUDE.md"],
         cwd=repo_root,
         capture_output=True,
+        env=_git_env(),
         check=False,
     )
 
