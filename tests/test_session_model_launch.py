@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from ai_cli import agy_session, codex_session, firstmate, main, session_model, session_script
+
+
+@pytest.fixture(autouse=True)
+def _restore_process_environ():
+    with patch.dict(os.environ, {}, clear=False):
+        yield
+
 
 PERSONAL_POLICY = {
     "schema_version": 1,
@@ -302,13 +310,18 @@ def _write_firstmate_config(cfg_base: Path, session_name: str = "chief") -> Path
     return path
 
 
+def _set_config_home(monkeypatch: pytest.MonkeyPatch, cfg_base: Path) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(cfg_base))
+    monkeypatch.setenv("APPDATA", str(cfg_base))
+
+
 def test_given_personal_policy_when_building_bare_claude_command_then_injects_default_or_firstmate_flags(
     tmp_path, monkeypatch
 ):
     cfg = tmp_path / "cfg"
     _write_policy(cfg, PERSONAL_POLICY)
     _write_firstmate_config(cfg)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(cfg))
+    _set_config_home(monkeypatch, cfg)
     monkeypatch.delenv(firstmate.ROLE_ENV, raising=False)
     monkeypatch.setattr(main, "_is_root", lambda: False)
     monkeypatch.setattr(main, "_pick_with_archive_restore", lambda *_a, **_kw: (None, None))
@@ -354,7 +367,7 @@ def test_given_personal_policy_when_building_bare_claude_command_then_injects_de
 def test_given_api_policy_when_building_bare_claude_command_then_uses_opus(tmp_path, monkeypatch):
     cfg = tmp_path / "cfg"
     _write_policy(cfg, API_POLICY)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(cfg))
+    _set_config_home(monkeypatch, cfg)
     monkeypatch.delenv(firstmate.ROLE_ENV, raising=False)
     monkeypatch.setattr(main, "_is_root", lambda: False)
     monkeypatch.setattr(main, "_pick_with_archive_restore", lambda *_a, **_kw: (None, None))
@@ -378,7 +391,7 @@ def test_given_personal_policy_when_generating_claude_session_script_then_adds_m
     cfg = tmp_path / "cfg"
     _write_policy(cfg, PERSONAL_POLICY)
     _write_firstmate_config(cfg)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(cfg))
+    _set_config_home(monkeypatch, cfg)
     monkeypatch.delenv(firstmate.ROLE_ENV, raising=False)
 
     ordinary = session_script.get_engine_script("c", "myproject-ada", "c-myproject-ada", "c-myproject-", "myproject")
@@ -407,7 +420,7 @@ def test_given_personal_policy_when_generating_claude_session_script_then_adds_m
 
 
 def test_given_missing_policy_when_generating_claude_session_script_then_lines_are_unchanged(tmp_path, monkeypatch):
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "empty"))
+    _set_config_home(monkeypatch, tmp_path / "empty")
     monkeypatch.delenv(firstmate.ROLE_ENV, raising=False)
     script = session_script.get_engine_script("c", "myproject-ada", "c-myproject-ada", "c-myproject-", "myproject")
     assert 'run_agent claude $claude_perms_flag --resume "$session_id" --name "$ai_name"' in script
@@ -421,7 +434,7 @@ def test_given_personal_policy_when_building_bare_codex_command_then_injects_res
     codex_home = tmp_path / "codex"
     _write_policy(cfg, PERSONAL_POLICY)
     _write_codex_cache(codex_home)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(cfg))
+    _set_config_home(monkeypatch, cfg)
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
     monkeypatch.delenv(firstmate.ROLE_ENV, raising=False)
     monkeypatch.setattr(codex_session, "exclusive_process_flags", lambda: ["--no-daemon"])
@@ -479,7 +492,7 @@ def test_given_personal_policy_when_codex_trampoline_launches_then_passes_resolv
     codex_home = tmp_path / "codex"
     _write_policy(cfg, PERSONAL_POLICY)
     _write_codex_cache(codex_home)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(cfg))
+    _set_config_home(monkeypatch, cfg)
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
     monkeypatch.setenv(codex_session.SESSION_NAME_ENV, "myproject-ada")
     monkeypatch.delenv(firstmate.ROLE_ENV, raising=False)
