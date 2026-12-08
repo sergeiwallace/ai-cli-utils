@@ -1244,25 +1244,41 @@ def _stores(projects_dir: Path, repo_root: Path) -> list[Path]:
     return found
 
 
-def _held_by(path: Path, old: str) -> tuple[list[str], str | None]:
-    """The store's non-closed issues assigned to exactly ``old``, or why they could not be read."""
+def _held_by_store(path: Path, old: str) -> tuple[list[str], str | None, bool]:
+    """Return ``(issues, error, no_bd)`` for ``path``."""
     try:
         listed = _bd(path, "list", "--assignee", old, "--all", "--brief", "--json", "--limit", "0")
+    except FileNotFoundError as exc:
+        if path.is_dir() and shutil.which(BD_COMMAND[0]) is None:
+            return [], None, True
+        return [], _one_line(str(exc)), False
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return [], _one_line(str(exc))
+        return [], _one_line(str(exc)), False
     if listed.returncode != 0:
-        return [], _one_line(listed.stderr or f"bd exited {listed.returncode}")
+        return [], _one_line(listed.stderr or f"bd exited {listed.returncode}"), False
     try:
         rows = json.loads(listed.stdout or "null")
     except json.JSONDecodeError as exc:
-        return [], f"bd list printed no JSON ({exc})"
+        return [], f"bd list printed no JSON ({exc})", False
     if not isinstance(rows, list):
-        return [], "bd list printed no issue list"
-    return [
-        str(row["id"])
-        for row in rows
-        if isinstance(row, dict) and row.get("id") and row.get("assignee") == old and row.get("status") != "closed"
-    ], None
+        return [], "bd list printed no issue list", False
+    return (
+        [
+            str(row["id"])
+            for row in rows
+            if isinstance(row, dict) and row.get("id") and row.get("assignee") == old and row.get("status") != "closed"
+        ],
+        None,
+        False,
+    )
+
+
+def _held_by(path: Path, old: str) -> tuple[list[str], str | None]:
+    """The store's non-closed issues assigned to exactly ``old``, or why they could not be read."""
+    issues, error, no_bd = _held_by_store(path, old)
+    if no_bd:
+        return [], f"{BD_COMMAND[0]} is not installed on this host"
+    return issues, error
 
 
 def _plan_beads(old: str, new: str, stores: list[Path], state: Path, progress: Progress | None = None) -> list[_Store]:
@@ -1274,16 +1290,15 @@ def _plan_beads(old: str, new: str, stores: list[Path], state: Path, progress: P
 
     recorded = intents(state, old, new)
     waiting = unpublished(state, old, new)
-    paths = list(dict.fromkeys([*stores, *recorded]))
-    no_bd = bool(paths) and shutil.which(BD_COMMAND[0]) is None
     planned: list[_Store] = []
-    for path in paths:
-        store = _Store(path, state=state, unpublished=path in waiting, no_bd=no_bd)
+    for path in dict.fromkeys([*stores, *recorded]):
+        store = _Store(path, state=state, unpublished=path in waiting)
         planned.append(store)
-        if no_bd:
-            continue
         with timed(progress, f"beads store {path}", f"reading issues on {old}") as step:
-            store.issues, store.error = _held_by(path, old)
+            store.issues, store.error, store.no_bd = _held_by_store(path, old)
+            if store.no_bd:
+                step.outcome = f"{BD_COMMAND[0]} not installed"
+                continue
             if store.error is None:
                 try:
                     inspect_comments(store, old, new, recorded.get(path, set()))
