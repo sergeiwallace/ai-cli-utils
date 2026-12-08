@@ -35,10 +35,10 @@ from pathlib import Path
 
 import portalocker
 
-from . import agy_confined_bridge, agy_control, config, output, tmux_binary
+from . import agy_confined_bridge, agy_control, config, output, slot_writer_recovery, tmux_binary
 from .atomic_file import replace_file
 from .output import Untagged
-from .process_probe import StartTimeMatch, normalize_proc_start, probe_for
+from .process_probe import normalize_proc_start, probe_for
 from .session_clients import PRESENT, Antigravity, Gemini, Probe
 
 SCHEMA_VERSION = 1
@@ -757,20 +757,18 @@ def _recorded_writer(launch: dict) -> tuple[dict, int, int | float]:
     return writer, pid, start
 
 
-def _check_writer(launch: dict) -> None:
-    """Return only on proven death/reuse; unreadable evidence never proves death."""
+def _check_writer(launch: dict, *, slot: str = "") -> None:
+    """Return on proven death/reuse or after retiring a proven-orphaned tmux writer."""
     writer, pid, start = _recorded_writer(launch)
-    probe = probe_for()
-    if not probe.is_present(pid):
-        return
-    current = probe.capture_identity(pid)
-    if current is None or current.backend != writer["backend"]:
-        raise IdentityError("Antigravity writer identity unreadable or backend changed; launch refused")
-    match = probe.start_time_match(pid, start)
-    if match is StartTimeMatch.MATCH:
-        raise IdentityError("Antigravity writer is live; slot collision refused")
-    if match is not StartTimeMatch.UNPROVEN or current.marker == start:
-        raise IdentityError("Antigravity writer identity cannot be compared; launch refused")
+    slot_writer_recovery.check_or_recover_writer(
+        launch,
+        writer=writer,
+        pid=pid,
+        start=start,
+        client_label="Antigravity",
+        slot=slot,
+        error_cls=IdentityError,
+    )
 
 
 def _read(path: Path) -> dict:
@@ -960,7 +958,7 @@ def prepare(
         if doc is not None:
             if doc.get("slot") != slot or Path(doc["cwd"]).resolve() != resolved_cwd:
                 raise IdentityError("Antigravity slot identity does not match this launch")
-            _check_writer(doc["in_flight"])
+            _check_writer(doc["in_flight"], slot=slot)
             if doc["phase"] == "confirmed":
                 if start_fresh is not None or adopt_conversation is not None:
                     raise IdentityError(
@@ -1386,165 +1384,167 @@ def main(argv: list[str] | None = None) -> int:
     action = raw[0] if raw else ""
     bridge_child: subprocess.Popen[bytes] | None = None
     bridge: tuple[Path, str, Path] | None = None
-    try:
-        if action not in {"prepare", "launch"} or len(raw) < 7:
-            raise IdentityError("invalid Antigravity identity operation")
-        record_path = Path(raw[1])
-        cwd_path = Path(raw[2])
-        slot = raw[3]
-        ai_name = raw[4]
-        fresh = raw[5] == "true"
-        route = raw[6]
-        rest = raw[7:]
+    with slot_writer_recovery.trampoline_launch_log() as close_launch_log:
+        try:
+            if action not in {"prepare", "launch"} or len(raw) < 7:
+                raise IdentityError("invalid Antigravity identity operation")
+            record_path = Path(raw[1])
+            cwd_path = Path(raw[2])
+            slot = raw[3]
+            ai_name = raw[4]
+            fresh = raw[5] == "true"
+            route = raw[6]
+            rest = raw[7:]
 
-        command_str = "agy"
-        sandbox = False
-        confined = False
-        start_fresh: str | None = None
-        adopt_conversation: tuple[str, str] | None = None
-        extra_args: list[str] = []
+            command_str = "agy"
+            sandbox = False
+            confined = False
+            start_fresh: str | None = None
+            adopt_conversation: tuple[str, str] | None = None
+            extra_args: list[str] = []
 
-        idx = 0
-        while idx < len(rest):
-            tok = rest[idx]
-            if tok == "--":
-                extra_args.extend(rest[idx + 1 :])
-                break
-            if tok in ("-C", "--command") and idx + 1 < len(rest):
-                command_str = rest[idx + 1]
-                idx += 2
-            elif tok in ("-s", "--sandbox"):
-                sandbox = True
-                idx += 1
-            elif tok in ("-K", "--confined"):
-                confined = True
-                idx += 1
-            elif tok in ("-F", "--start-fresh") and idx + 1 < len(rest):
-                start_fresh = rest[idx + 1]
-                idx += 2
-            elif tok in ("-A", "--adopt-conversation") and idx + 2 < len(rest):
-                adopt_conversation = (rest[idx + 1], rest[idx + 2])
-                idx += 3
-            else:
-                raise IdentityError(f"unknown Antigravity launch option: {tok}")
+            idx = 0
+            while idx < len(rest):
+                tok = rest[idx]
+                if tok == "--":
+                    extra_args.extend(rest[idx + 1 :])
+                    break
+                if tok in ("-C", "--command") and idx + 1 < len(rest):
+                    command_str = rest[idx + 1]
+                    idx += 2
+                elif tok in ("-s", "--sandbox"):
+                    sandbox = True
+                    idx += 1
+                elif tok in ("-K", "--confined"):
+                    confined = True
+                    idx += 1
+                elif tok in ("-F", "--start-fresh") and idx + 1 < len(rest):
+                    start_fresh = rest[idx + 1]
+                    idx += 2
+                elif tok in ("-A", "--adopt-conversation") and idx + 2 < len(rest):
+                    adopt_conversation = (rest[idx + 1], rest[idx + 2])
+                    idx += 3
+                else:
+                    raise IdentityError(f"unknown Antigravity launch option: {tok}")
 
-        base_argv = shlex.split(command_str)
-        if not base_argv or not base_argv[0]:
-            raise IdentityError("empty Antigravity command")
+            base_argv = shlex.split(command_str)
+            if not base_argv or not base_argv[0]:
+                raise IdentityError("empty Antigravity command")
 
-        combined_args = [*base_argv[1:], *extra_args]
-        stdin_payload: str | None = None
-        print_launch = False
-        launcher = ""
-        if action == "launch":
-            refusal = subscription_refusal(executable=base_argv[0], allow_cached=True)
-            os.environ.pop(SIGN_IN_VERIFIED_ENV, None)
-            if refusal:
-                raise IdentityError(refusal)
-            validate_launch_args(combined_args)
-            print_launch = is_print_mode(combined_args)
-            if print_launch:
-                stdin_payload = validate_print_prompt_and_stdin(combined_args)
-            elif _confined_requested(confined):
-                launcher = _interactive_launcher()
+            combined_args = [*base_argv[1:], *extra_args]
+            stdin_payload: str | None = None
+            print_launch = False
+            launcher = ""
+            if action == "launch":
+                refusal = subscription_refusal(executable=base_argv[0], allow_cached=True)
+                os.environ.pop(SIGN_IN_VERIFIED_ENV, None)
+                if refusal:
+                    raise IdentityError(refusal)
+                validate_launch_args(combined_args)
+                print_launch = is_print_mode(combined_args)
+                if print_launch:
+                    stdin_payload = validate_print_prompt_and_stdin(combined_args)
+                elif _confined_requested(confined):
+                    launcher = _interactive_launcher()
 
-        client_version = _detect_version(base_argv[0])
+            client_version = _detect_version(base_argv[0])
 
-        if launcher:
-            cwd_path = cwd_path.resolve()
-            state = (config.get_xdg_state_home() / "sessions").resolve()
-            plugin = (Path.home() / PLUGIN_REL_DIR).resolve()
-            if any(
-                private.is_relative_to(mount)
-                for private in (state, record_path.resolve())
-                for mount in (cwd_path, plugin)
-            ):
-                raise IdentityError("a sandbox mount would expose host Antigravity session state")
-            strip_api_keys(os.environ)
-            try:
-                bridge_dir, bridge_ref = agy_confined_bridge.new_bridge(record_path)
-            except ValueError as exc:
-                raise IdentityError(str(exc)) from None
-            bridge = (bridge_dir, bridge_ref, state)
-            bridge_child = agy_confined_bridge.start_confined(bridge_dir, bridge_ref)
-
-        target, record, token = prepare(
-            record_path,
-            cwd_path,
-            slot,
-            fresh=fresh,
-            route=route,
-            client_version=client_version,
-            start_fresh=start_fresh,
-            adopt_conversation=adopt_conversation,
-        )
-        if action == "launch":
-            ensure_confirm_plugin()
-            if not print_launch:
-                from .trust import ensure_agy_workspace_trusted
-
-                ensure_agy_workspace_trusted(cwd_path)
-            restrict_env(os.environ)
-            os.environ["AI_SESSION_NAME"] = ai_name
-            os.environ["AI_CLI_SESSION_NAME"] = ai_name
-            os.environ["CLAUDE_CODE_TASK_LIST_ID"] = ai_name
-            os.environ[SLOT_RECORD_ENV] = record
-            os.environ[LAUNCH_TOKEN_ENV] = token
-            exec_argv = list(base_argv)
-            if sandbox and "--sandbox" not in exec_argv and "--sandbox" not in extra_args:
-                exec_argv.append("--sandbox")
-            if target != "new":
-                exec_argv.extend(["--conversation", target])
-            exec_argv.extend(extra_args)
-
-            if print_launch:
-                return _run_print_child(exec_argv, stdin_payload)
-
-            pane = (os.environ.get("TMUX_PANE") or None) if route != "bare" else None
-            if pane is not None:
-                agy_control.start(Path(record))
-            os.environ["AI_TMUX_SESSION"] = slot
             if launcher:
-                assert bridge is not None
-                assert bridge_child is not None
-                assert bridge_child.stdin is not None
-                bridge_dir, bridge_ref, state = bridge
-                pin = agy_confined_bridge.publish_pin(state / "peer-pins", ai_name, pane, token, bridge_child.pid)
-                bridge_child.stdin.write(json.dumps((record, pin, token)).encode())
-                bridge_child.stdin.close()
-                os.environ[SLOT_RECORD_ENV] = bridge_ref
-                os.environ["AGY_RUN_AGY_BIN"] = shutil.which(base_argv[0]) or base_argv[0]
-                exec_argv = _interactive_argv(launcher, cwd_path, bridge_dir, exec_argv[1:])
+                cwd_path = cwd_path.resolve()
+                state = (config.get_xdg_state_home() / "sessions").resolve()
+                plugin = (Path.home() / PLUGIN_REL_DIR).resolve()
+                if any(
+                    private.is_relative_to(mount)
+                    for private in (state, record_path.resolve())
+                    for mount in (cwd_path, plugin)
+                ):
+                    raise IdentityError("a sandbox mount would expose host Antigravity session state")
+                strip_api_keys(os.environ)
+                try:
+                    bridge_dir, bridge_ref = agy_confined_bridge.new_bridge(record_path)
+                except ValueError as exc:
+                    raise IdentityError(str(exc)) from None
+                bridge = (bridge_dir, bridge_ref, state)
+                bridge_child = agy_confined_bridge.start_confined(bridge_dir, bridge_ref)
 
-            from .main import _exec_handoff
+            target, record, token = prepare(
+                record_path,
+                cwd_path,
+                slot,
+                fresh=fresh,
+                route=route,
+                client_version=client_version,
+                start_fresh=start_fresh,
+                adopt_conversation=adopt_conversation,
+            )
+            if action == "launch":
+                ensure_confirm_plugin()
+                if not print_launch:
+                    from .trust import ensure_agy_workspace_trusted
 
-            _exec_handoff(exec_argv[0], exec_argv)
+                    ensure_agy_workspace_trusted(cwd_path)
+                restrict_env(os.environ)
+                os.environ["AI_SESSION_NAME"] = ai_name
+                os.environ["AI_CLI_SESSION_NAME"] = ai_name
+                os.environ["CLAUDE_CODE_TASK_LIST_ID"] = ai_name
+                os.environ[SLOT_RECORD_ENV] = record
+                os.environ[LAUNCH_TOKEN_ENV] = token
+                exec_argv = list(base_argv)
+                if sandbox and "--sandbox" not in exec_argv and "--sandbox" not in extra_args:
+                    exec_argv.append("--sandbox")
+                if target != "new":
+                    exec_argv.extend(["--conversation", target])
+                exec_argv.extend(extra_args)
 
-        output.raw(Untagged.INTERNAL_REPLY, target)
-        output.raw(Untagged.INTERNAL_REPLY, record)
-        output.raw(Untagged.INTERNAL_REPLY, token)
-    except IdentityError as exc:
-        output.error(output.Tag.SESSION, "session", f"Antigravity identity unknown: {exc}")
-        return 76 if action == "launch" else 1
-    except (
-        OSError,
-        ValueError,
-        TypeError,
-        KeyError,
-        RuntimeError,
-        portalocker.LockException,
-        subprocess.CalledProcessError,
-        subprocess.TimeoutExpired,
-    ):
-        output.error(
-            output.Tag.SESSION,
-            "session",
-            "Antigravity identity unknown: launch/resume refused; keep a live pane attached or inspect the slot record.",
-        )
-        return 76 if action == "launch" else 1
-    finally:
-        if bridge_child is not None:
-            agy_confined_bridge.stop_confined(bridge_child)
+                if print_launch:
+                    return _run_print_child(exec_argv, stdin_payload)
+
+                pane = (os.environ.get("TMUX_PANE") or None) if route != "bare" else None
+                if pane is not None:
+                    agy_control.start(Path(record))
+                os.environ["AI_TMUX_SESSION"] = slot
+                if launcher:
+                    assert bridge is not None
+                    assert bridge_child is not None
+                    assert bridge_child.stdin is not None
+                    bridge_dir, bridge_ref, state = bridge
+                    pin = agy_confined_bridge.publish_pin(state / "peer-pins", ai_name, pane, token, bridge_child.pid)
+                    bridge_child.stdin.write(json.dumps((record, pin, token)).encode())
+                    bridge_child.stdin.close()
+                    os.environ[SLOT_RECORD_ENV] = bridge_ref
+                    os.environ["AGY_RUN_AGY_BIN"] = shutil.which(base_argv[0]) or base_argv[0]
+                    exec_argv = _interactive_argv(launcher, cwd_path, bridge_dir, exec_argv[1:])
+
+                from .main import _exec_handoff
+
+                close_launch_log()
+                _exec_handoff(exec_argv[0], exec_argv)
+
+            output.raw(Untagged.INTERNAL_REPLY, target)
+            output.raw(Untagged.INTERNAL_REPLY, record)
+            output.raw(Untagged.INTERNAL_REPLY, token)
+        except IdentityError as exc:
+            output.error(output.Tag.SESSION, "session", f"Antigravity identity unknown: {exc}")
+            return 76 if action == "launch" else 1
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            RuntimeError,
+            portalocker.LockException,
+            subprocess.CalledProcessError,
+            subprocess.TimeoutExpired,
+        ):
+            output.error(
+                output.Tag.SESSION,
+                "session",
+                "Antigravity identity unknown: launch/resume refused; keep a live pane attached or inspect the slot record.",
+            )
+            return 76 if action == "launch" else 1
+        finally:
+            if bridge_child is not None:
+                agy_confined_bridge.stop_confined(bridge_child)
     return 0
 
 

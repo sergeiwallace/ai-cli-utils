@@ -1609,6 +1609,12 @@ def get_engine_script(
       # `env -u`, so starting the agent needs no program beyond the agent itself; the agent is
       # forked without it, and it is exported again once the agent has exited (below).
       unset {LAUNCH_LOG_ENV}
+      if [[ -n "${{_ai_launch_log:-}}" ]] && {{
+        [[ "${{2:-}}" == -m && ( "${{3:-}}" == ai_cli.agy_session || "${{3:-}}" == ai_cli.codex_session ) ]] ||
+        [[ "${{1:-}}" == env && "${{4:-}}" == -m && "${{5:-}}" == ai_cli.agy_session ]]
+      }}; then
+        export {LAUNCH_LOG_ENV}="$_ai_launch_log"
+      fi
     # END LAUNCH LOG
 {_scope_wrap}      # Non-interactive shells redirect a background job's stdin from /dev/null.
       # Bash honors <&0, but zsh performs that redirect after the fd duplication;

@@ -47,6 +47,7 @@ import contextlib
 import math
 import os
 import signal
+import subprocess
 import sys
 import time
 from abc import ABC, abstractmethod
@@ -112,6 +113,22 @@ class StartTimeMatch(Enum):
     MATCH = "match"
     UNRECORDED = "unrecorded"
     UNPROVEN = "unproven"
+
+
+class TerminalStatus(Enum):
+    """Tri-state controlling-terminal check so unreadable evidence always fails closed."""
+
+    PRESENT = "present"
+    NONE = "none"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class TerminalInfo:
+    """Controlling terminal observation for a process."""
+
+    status: TerminalStatus
+    device: str | None = None
 
 
 @dataclass(frozen=True)
@@ -184,6 +201,36 @@ class ProcessProbe(ABC):
     @abstractmethod
     def manual_end_hint(self, pid: int) -> str:
         """The command an operator can run by hand when reclamation could not act."""
+
+    @abstractmethod
+    def controlling_terminal(self, pid: int) -> TerminalInfo:
+        """Report whether ``pid`` currently has a controlling terminal, failing closed on errors."""
+
+    @abstractmethod
+    def parent_pid(self, pid: int) -> int | None:
+        """Return ``pid``'s parent process id, or None when unreadable."""
+
+    def ancestors(self, pid: int, *, max_depth: int = 64) -> tuple[list[int], bool]:
+        """Walk parent pids up to init, returning ``(ancestor_pids, reached_root)``."""
+        if pid <= 1:
+            return [], True
+        chain: list[int] = []
+        seen = {pid}
+        current = pid
+        for _ in range(max_depth):
+            ppid = self.parent_pid(current)
+            if ppid is None or ppid < 0:
+                return chain, False
+            if ppid == 0:
+                return chain, True
+            if ppid in seen:
+                return chain, False
+            seen.add(ppid)
+            chain.append(ppid)
+            if ppid == 1:
+                return chain, True
+            current = ppid
+        return chain, False
 
     def has_ended(self, pid: int) -> bool:
         """True when ``pid`` is gone, or present only as an already-exited husk.
@@ -346,6 +393,31 @@ class ProcfsProbe(ProcessProbe):
     def manual_end_hint(self, pid: int) -> str:
         return _posix_end_hint(pid)
 
+    def controlling_terminal(self, pid: int) -> TerminalInfo:
+        fields = self._stat_fields(pid)
+        if len(fields) < 5:
+            return TerminalInfo(TerminalStatus.UNKNOWN)
+        try:
+            tty_nr = int(fields[4])
+        except ValueError:
+            return TerminalInfo(TerminalStatus.UNKNOWN)
+        if tty_nr == 0:
+            return TerminalInfo(TerminalStatus.NONE)
+        device: str | None = None
+        if self._root == _procfs_root():
+            with contextlib.suppress(psutil.Error, OSError, AttributeError):
+                device = psutil.Process(pid).terminal()
+        return TerminalInfo(TerminalStatus.PRESENT, device=device or f"tty_nr={tty_nr}")
+
+    def parent_pid(self, pid: int) -> int | None:
+        fields = self._stat_fields(pid)
+        if len(fields) < 2:
+            return None
+        try:
+            return int(fields[1])
+        except ValueError:
+            return None
+
 
 class PsutilProbe(ProcessProbe):
     """macOS and Windows: inspection and termination through psutil.
@@ -472,6 +544,42 @@ class PsutilProbe(ProcessProbe):
         if sys.platform == "win32":
             return f"`taskkill /PID {pid} /T /F`"
         return _posix_end_hint(pid)
+
+    def controlling_terminal(self, pid: int) -> TerminalInfo:
+        if os.name != "posix":
+            return TerminalInfo(TerminalStatus.UNKNOWN)
+        try:
+            tty = psutil.Process(pid).terminal()
+        except (psutil.Error, OSError, AttributeError):
+            return TerminalInfo(TerminalStatus.UNKNOWN)
+        if tty is not None:
+            cleaned = tty.strip()
+            if cleaned and cleaned not in {"?", "??"}:
+                return TerminalInfo(TerminalStatus.PRESENT, device=cleaned)
+        try:
+            result = subprocess.run(
+                ["ps", "-o", "tty=", "-p", str(pid)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return TerminalInfo(TerminalStatus.UNKNOWN)
+        if result.returncode != 0:
+            return TerminalInfo(TerminalStatus.UNKNOWN)
+        raw = (result.stdout or "").strip()
+        if raw in {"?", "??"}:
+            return TerminalInfo(TerminalStatus.NONE)
+        if raw:
+            return TerminalInfo(TerminalStatus.PRESENT, device=raw)
+        return TerminalInfo(TerminalStatus.UNKNOWN)
+
+    def parent_pid(self, pid: int) -> int | None:
+        try:
+            return psutil.Process(pid).ppid()
+        except (psutil.Error, OSError):
+            return None
 
 
 def _for_each(targets: list[psutil.Process], action: Callable[[psutil.Process], None]) -> None:
