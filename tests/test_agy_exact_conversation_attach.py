@@ -49,8 +49,10 @@ def _seed_store(home: Path, worktree: Path, rows: list[tuple[str, str]]) -> None
 
 
 def test_given_two_conversations_in_worktree_when_agy_slot_resumes_then_attach_and_list_keep_exact_id(
-    tmux_socket, bridge_tmp_path, monkeypatch
+    bridge_tmp_path, tmux_socket, monkeypatch
 ):
+    import time
+
     tmp_path = bridge_tmp_path
     home = tmp_path / "home"
     worktree = tmp_path / "worktree"
@@ -140,7 +142,17 @@ def test_given_two_conversations_in_worktree_when_agy_slot_resumes_then_attach_a
     monkeypatch.setattr(main.tmux_binary, "argv", lambda *args, **_kw: ["tmux", "-S", tmux_socket, *args])
     identity = main._tmux_ownership.capture_tmux_session_identity(SLOT, expected_generation=generation)
     assert identity is not None
-    assert not registered.exists()
+    deadline = time.monotonic() + 5.0
+    registered_payload = None
+    while time.monotonic() < deadline:
+        if registered.is_file():
+            try:
+                registered_payload = json.loads(registered.read_text(encoding="utf-8"))
+                break
+            except ValueError:
+                pass
+        time.sleep(0.05)
+    assert registered_payload == ["agy", SLOT]
     real_which = main.shutil.which
     monkeypatch.setattr(
         main.shutil, "which", lambda name, *a, **kw: None if name == "fzf" else real_which(name, *a, **kw)
@@ -160,7 +172,7 @@ def test_given_two_conversations_in_worktree_when_agy_slot_resumes_then_attach_a
 
 
 def test_given_generated_agy_supervisor_when_child_restarts_after_signout_then_token_reaches_first_child_only_and_second_reprobes(
-    tmux_socket, bridge_tmp_path, monkeypatch, register_calls
+    bridge_tmp_path, tmux_socket, monkeypatch, register_calls
 ):
     import subprocess
     import time

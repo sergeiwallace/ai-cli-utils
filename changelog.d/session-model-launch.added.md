@@ -1,0 +1,1 @@
+- Read `${XDG_CONFIG_HOME:-~/.config}/ai-fleet/session-model.json` (schema 1) at launch time and apply host default model and reasoning-effort flags across Claude Code (`ai c`), Codex (`ai cx`), and Antigravity (`ai g`) for both ordinary and firstmate sessions while always letting explicit user overrides win and failing open when the policy file is absent or unreadable.

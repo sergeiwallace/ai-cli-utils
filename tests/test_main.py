@@ -681,15 +681,15 @@ class TestGetEngineScript:
 
 def test_given_pi_or_codex_bare_launches_when_building_the_command_then_each_matches_its_engine_contract():
     """pi always continues its named session, with an explicit --provider: pi's own
-    default provider is silently unready almost everywhere. codex starts interactive and
+    default provider is silently unready almost everywhere. codex starts unlocked and
     resumes the last session in the worktree."""
     pi_default = ["pi", "--continue", "--provider", "openai-codex", "--name", "myproject-1"]
     rows = [
         (("p", {}), pi_default),
         (("p", {"resume": True}), pi_default),
         (("p", {"pi_provider": "anthropic"}), ["pi", "--continue", "--provider", "anthropic", "--name", "myproject-1"]),
-        (("cx", {}), ["codex"]),
-        (("cx", {"resume": True}), ["codex", "resume", "--last"]),
+        (("cx", {}), ["codex", "--dangerously-bypass-approvals-and-sandbox"]),
+        (("cx", {"resume": True}), ["codex", "--dangerously-bypass-approvals-and-sandbox", "resume", "--last"]),
     ]
     wrong = []
     with patch("ai_cli.codex_session.exclusive_process_flags", return_value=[]):
