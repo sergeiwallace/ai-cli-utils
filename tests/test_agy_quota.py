@@ -199,9 +199,12 @@ def test_given_fresh_weekly_and_five_hour_buckets_when_rendered_then_both_appear
 
 
 def test_given_agy_statusline_cli_when_invoked_with_stdin_then_persists_and_outputs_single_line(
-    agy_state_file: Path, isolated_quota_db: Path, monkeypatch: pytest.MonkeyPatch
+    agy_state_file: Path, isolated_quota_db: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     now = datetime.now(UTC)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "empty-xdg-config"))
+    monkeypatch.delenv("AI_SESSION_NAME", raising=False)
+    monkeypatch.delenv("AI_CLI_SESSION_NAME", raising=False)
     qdb.record_quota_snapshot(usage_percent=42.0, reset_at=(now + timedelta(days=4)).strftime("%Y-%m-%dT%H:%M:%SZ"))
     monkeypatch.setattr(agy_quota, "publish_agy_quota", lambda **kwargs: False)
     payload = _sample_agy_payload(
@@ -209,6 +212,11 @@ def test_given_agy_statusline_cli_when_invoked_with_stdin_then_persists_and_outp
         reset_time=(now + timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         reset_in_seconds=5 * 86400,
     )
+    payload["cwd"] = "/home/user/repo-alpha/.worktrees/session-wt-1"
+    payload["workspace"] = {
+        "current_dir": "/home/user/repo-alpha/.worktrees/session-wt-1",
+        "project_dir": "/home/user/repo-alpha/.worktrees/session-wt-1",
+    }
 
     result = CliRunner().invoke(
         _cli_group,
@@ -219,13 +227,18 @@ def test_given_agy_statusline_cli_when_invoked_with_stdin_then_persists_and_outp
     lines = [line for line in result.stdout.splitlines() if line]
     assert len(lines) == 1
     clean = _strip_ansi(lines[0])
-    assert "Gemini 4 Argon" in clean
-    assert "myproject" in clean
-    assert "myproject-wt-1" in clean
+    parts = [part.strip() for part in clean.split("│")]
+    assert "Argon (med)" in parts
+    assert "session-wt-1" in parts
+    assert "Gemini 4" not in clean
+    assert "repo-alpha" not in clean
+    assert "⎇" not in clean
+    assert "Ultra" not in clean
     assert "14%" in clean
     assert "agyWk 6%" in clean
     assert "ccWk 42%" in clean
-    assert "Ultra" in clean
+    assert clean.index("Argon (med)") < clean.index("session-wt-1") < clean.index("14%")
+    assert clean.index("ccWk 42%") < clean.index("agyWk 6%")
     assert agy_state_file.is_file()
 
 
@@ -535,3 +548,364 @@ def test_given_no_session_name_and_malformed_stdin_when_render_title_runs_then_f
     res_bad = CliRunner().invoke(_cli_group, ["sessions", "render-title"], input="not json")
     assert res_bad.exit_code == 0, res_bad.output
     assert res_bad.stdout.strip().startswith("✦")
+
+
+@pytest.mark.parametrize(
+    ("model_payload", "expected"),
+    [
+        ({"id": "gemini-4-neon-medium"}, "Neon (med)"),
+        ({"id": "gemini-4-hydrogen-high"}, "Hydrogen (high)"),
+        ({"id": "gemini-4-carbon-low"}, "Carbon (low)"),
+        ({"id": "gemini-4-neon-xhigh"}, "Neon (xhigh)"),
+        ({"id": "gemini-4-neon"}, "Neon"),
+        (
+            {"id": "Gemini 4 Argon (Medium)", "display_name": "Gemini 4 Argon (Medium)", "effort": "medium"},
+            "Argon (med)",
+        ),
+        ({"id": "gemini-4-hydrogen-high", "display_name": "G4 Hydrogen"}, "Hydrogen (high)"),
+        ("G4 Neon (Low)", "Neon (low)"),
+        ({}, "Antigravity"),
+    ],
+)
+def test_given_model_payload_when_short_label_formatted_then_generation_prefix_stripped_and_effort_preserved(
+    model_payload: dict | str, expected: str
+):
+    assert agy_quota._short_model_label({"model": model_payload}) == expected
+
+
+def test_given_model_display_options_when_overridden_then_prefix_and_effort_toggles_apply():
+    payload = {
+        "model": {"id": "Gemini 4 Argon (Medium)", "display_name": "Gemini 4 Argon (Medium)", "effort": "medium"}
+    }
+    assert (
+        agy_quota._short_model_label(payload, strip_generation_prefix=False, show_effort=True) == "Gemini 4 Argon (med)"
+    )
+    assert agy_quota._short_model_label(payload, strip_generation_prefix=True, show_effort=False) == "Argon"
+
+
+def test_given_session_env_and_client_flags_when_rendered_then_session_and_plan_tier_follow_config(
+    tmp_path: Path, agy_state_file: Path, isolated_quota_db: Path, monkeypatch: pytest.MonkeyPatch
+):
+    cfg_path = tmp_path / "statusline-config.json"
+    monkeypatch.setenv("AI_SESSION_NAME", "demo-session-7")
+    payload = _sample_agy_payload(remaining_fraction=0.80)
+    payload["cwd"] = "/home/user/repo-alpha/.worktrees/wt-ignored"
+    payload["workspace"] = {"current_dir": payload["cwd"], "project_dir": payload["cwd"]}
+
+    default_line = _strip_ansi(
+        agy_quota.render_agy_statusline(
+            payload, now=_FIXED_NOW, state_path=agy_state_file, publish=False, config_path=cfg_path
+        )
+    )
+    assert "demo-session-7" in default_line
+    assert "repo-alpha" not in default_line
+    assert "⎇" not in default_line
+    assert "Ultra" not in default_line
+
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "clients": {
+                    "agy": {
+                        "show_session": True,
+                        "show_project": True,
+                        "show_worktree_icon": True,
+                        "show_plan_tier": True,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    opt_in_line = _strip_ansi(
+        agy_quota.render_agy_statusline(
+            payload, now=_FIXED_NOW, state_path=agy_state_file, publish=False, config_path=cfg_path
+        )
+    )
+    assert "repo-alpha" in opt_in_line
+    assert "⎇" in opt_in_line
+    assert "Ultra" in opt_in_line
+
+
+def test_given_notifications_snapshots_when_rendered_then_wake_unread_stale_fallback_and_storage_alert_work(
+    tmp_path: Path, agy_state_file: Path, isolated_quota_db: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monitor_dir = tmp_path / "inbox-monitor"
+    monitor_dir.mkdir()
+    sessions_dir = tmp_path / "agent-mail-sessions"
+    sessions_dir.mkdir()
+    alert_file = tmp_path / "storage.notice"
+    cfg_path = tmp_path / "statusline-config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "paths": {
+                    "inbox_monitor_dir": str(monitor_dir),
+                    "agent_mail_sessions_dir": str(sessions_dir),
+                    "storage_alert_file": str(alert_file),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AI_SESSION_NAME", "demo-slot-1")
+    payload = _sample_agy_payload(remaining_fraction=0.85)
+    now_ts = int(_FIXED_NOW.timestamp())
+
+    missing_line = _strip_ansi(
+        agy_quota.render_agy_statusline(
+            payload, now=_FIXED_NOW, state_path=agy_state_file, publish=False, config_path=cfg_path
+        )
+    )
+    assert "⚡?" in missing_line
+
+    snap = monitor_dir / "demo-slot-1.statusline.json"
+    snap.write_text(
+        json.dumps(
+            {
+                "schema": "fleet-inbox-statusline/v1",
+                "at": now_ts - 30,
+                "wake": "degraded",
+                "gi": 1,
+                "am": 2,
+                "bz": 3,
+                "ot": 1,
+                "hd": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    alert_file.write_text(f"{now_ts + 300} storage-critical: disk / 96%\n", encoding="utf-8")
+    fresh_raw = agy_quota.render_agy_statusline(
+        payload, now=_FIXED_NOW, state_path=agy_state_file, publish=False, config_path=cfg_path
+    )
+    fresh_clean = _strip_ansi(fresh_raw)
+    assert "disk / 96%" in fresh_clean
+    assert "\033[31mdisk / 96%\033[0m" in fresh_raw
+    assert "\033[33m⚡!\033[0m" in fresh_raw
+    assert "\033[1;33m📬7 📥1 ✉2 🐝3 ot1 hd1\033[0m" in fresh_raw
+
+    alert_file.write_text(f"{now_ts - 10} storage-critical: expired\n", encoding="utf-8")
+    snap.write_text(
+        json.dumps(
+            {"schema": "fleet-inbox-statusline/v1", "at": now_ts - 10, "wake": "off", "gi": 0, "am": 0, "bz": 0}
+        ),
+        encoding="utf-8",
+    )
+    off_raw = agy_quota.render_agy_statusline(
+        payload, now=_FIXED_NOW, state_path=agy_state_file, publish=False, config_path=cfg_path
+    )
+    assert "expired" not in _strip_ansi(off_raw)
+    assert "\033[31m⚡off\033[0m" in off_raw
+    assert "📬" not in _strip_ansi(off_raw)
+
+    snap.write_text(
+        json.dumps({"schema": "fleet-inbox-statusline/v1", "at": now_ts - 10, "wake": "on", "gi": 0, "am": 0, "bz": 0}),
+        encoding="utf-8",
+    )
+    clean_on = _strip_ansi(
+        agy_quota.render_agy_statusline(
+            payload, now=_FIXED_NOW, state_path=agy_state_file, publish=False, config_path=cfg_path
+        )
+    )
+    assert "⚡" not in clean_on
+    assert "📬" not in clean_on
+
+    snap.write_text(
+        json.dumps({"schema": "fleet-inbox-statusline/v1", "at": now_ts - 240, "wake": "on", "gi": 2}),
+        encoding="utf-8",
+    )
+    stale_no_fallback = _strip_ansi(
+        agy_quota.render_agy_statusline(
+            payload, now=_FIXED_NOW, state_path=agy_state_file, publish=False, config_path=cfg_path
+        )
+    )
+    assert "⚡? 📬?" in stale_no_fallback
+
+    fallback_snap = sessions_dir / "demo-slot-1.statusline.json"
+    fallback_snap.write_text(json.dumps({"gi": 2, "am": 1, "bz": 0}), encoding="utf-8")
+    stale_with_fallback = _strip_ansi(
+        agy_quota.render_agy_statusline(
+            payload, now=_FIXED_NOW, state_path=agy_state_file, publish=False, config_path=cfg_path
+        )
+    )
+    assert "⚡? 📬3 📥2 ✉1" in stale_with_fallback
+
+    fallback_snap.write_text(json.dumps({"class": "direct", "count": 4}), encoding="utf-8")
+    legacy_fallback = _strip_ansi(
+        agy_quota.render_agy_statusline(
+            payload, now=_FIXED_NOW, state_path=agy_state_file, publish=False, config_path=cfg_path
+        )
+    )
+    assert "⚡? 📬4" in legacy_fallback
+
+
+def test_given_statusline_config_order_omit_and_thresholds_when_rendered_then_overrides_apply(
+    tmp_path: Path, agy_state_file: Path, isolated_quota_db: Path, monkeypatch: pytest.MonkeyPatch
+):
+    xdg_cfg = tmp_path / "xdg-config"
+    fleet_cfg = xdg_cfg / "ai-fleet" / "statusline-config.json"
+    fleet_cfg.parent.mkdir(parents=True)
+    fleet_cfg.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "thresholds": {"context": {"yellow_at": 10, "red_at": 15}},
+                "order": ["context", "model", "agy-weekly", "clock"],
+                "omit": ["clock"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_cfg))
+    payload = _sample_agy_payload(remaining_fraction=0.75)
+    payload["context_window"]["used_percentage"] = 12.0
+
+    raw = agy_quota.render_agy_statusline(payload, now=_FIXED_NOW, state_path=agy_state_file, publish=False)
+    clean = _strip_ansi(raw)
+    parts = [part.strip() for part in clean.split("│")]
+    assert len(parts) == 3
+    assert "12%" in parts[0]
+    assert "\033[33m12%\033[0m" in raw
+    assert parts[1] == "Argon (med)"
+    assert parts[2].startswith("agyWk 25%")
+
+    fleet_cfg.write_text("{not-valid-json", encoding="utf-8")
+    fallback_line = _strip_ansi(
+        agy_quota.render_agy_statusline(payload, now=_FIXED_NOW, state_path=agy_state_file, publish=False)
+    )
+    assert "Argon (med)" in fallback_line
+    assert "12%" in fallback_line
+
+
+def test_given_all_canonical_segments_when_rendered_then_every_segment_id_is_handled_and_in_order(
+    tmp_path: Path, agy_state_file: Path, isolated_quota_db: Path, monkeypatch: pytest.MonkeyPatch
+):
+    assert set(agy_quota.DEFAULT_STATUSLINE_ORDER).issubset(set(agy_quota.SEGMENT_RENDERERS))
+
+    now_ts = int(_FIXED_NOW.timestamp())
+    monitor_dir = tmp_path / "inbox-monitor"
+    monitor_dir.mkdir()
+    sessions_dir = tmp_path / "sessions"
+    sessions_dir.mkdir()
+    (sessions_dir / "12345678-abcd-4ef0-8123-456789abcdef.slug").write_text("ptr-slug-1\n", encoding="utf-8")
+    (monitor_dir / "ptr-slug-1.statusline.json").write_text(
+        json.dumps({"schema": "inbox-statusline/v1", "at": now_ts - 5, "wake": "on", "gi": 1, "bz": 2}),
+        encoding="utf-8",
+    )
+    claude_cache = tmp_path / "claude-weekly.cache"
+    claude_cache.write_text(f"{now_ts}\nccWk 38% → -4%\n", encoding="utf-8")
+    claude_state = tmp_path / "claude-quota.json"
+    claude_state.write_text(
+        json.dumps(
+            {
+                "seven_day_pct": 38,
+                "seven_day_reset": now_ts + 3 * 86400,
+                "seven_day_updated_at": _FIXED_NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "five_hour_pct": 22,
+                "five_hour_reset": now_ts + 7200,
+                "five_hour_updated_at": _FIXED_NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+        ),
+        encoding="utf-8",
+    )
+    codex_cache = tmp_path / "codex-weekly.cache"
+    codex_cache.write_text(
+        f"{now_ts}\n"
+        + json.dumps(
+            {
+                "used_percent": 55,
+                "resets_at": now_ts + 4 * 86400,
+                "window_duration_mins": 10080,
+                "five_hour": {"used_percent": 18, "resets_at": now_ts + 5400, "window_duration_mins": 300},
+            }
+        ),
+        encoding="utf-8",
+    )
+    banked_cache = tmp_path / "banked-resets.cache"
+    banked_cache.write_text(f"{now_ts}\n🎟2\n", encoding="utf-8")
+    spend_file = tmp_path / "api-spend"
+    spend_file.write_text(f"{now_ts}\n1.25\n9.50\n42.00\n", encoding="utf-8")
+    cache_hit_file = tmp_path / "cache-hit"
+    cache_hit_file.write_text(f"{now_ts}\n87\n", encoding="utf-8")
+    tip_file = tmp_path / "tips.txt"
+    tip_file.write_text("Press Ctrl+R to search\n", encoding="utf-8")
+
+    cfg_path = tmp_path / "statusline-config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "paths": {
+                    "inbox_monitor_dir": str(monitor_dir),
+                    "agent_mail_sessions_dir": str(sessions_dir),
+                    "claude_weekly_cache": str(claude_cache),
+                    "claude_quota_state_file": str(claude_state),
+                    "codex_weekly_cache": str(codex_cache),
+                    "banked_resets_cache": str(banked_cache),
+                    "api_spend_file": str(spend_file),
+                    "cache_hit_file": str(cache_hit_file),
+                    "tip_file": str(tip_file),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AI_SESSION_NAME", "env-slot-9")
+    payload = _sample_agy_payload(
+        remaining_fraction=0.80,
+        extra_buckets={"gemini-5h": {"remaining_fraction": 0.70, "reset_in_seconds": 9000}},
+    )
+    raw = agy_quota.render_agy_statusline(
+        payload, now=_FIXED_NOW, state_path=agy_state_file, publish=False, config_path=cfg_path
+    )
+    clean = _strip_ansi(raw)
+    expected_sequence = [
+        "Argon (med)",
+        "env-slot-9",
+        "14%",
+        "ccWk 38%",
+        "cxWk 55%",
+        "agyWk 20%",
+        "📬3 📥1 🐝2",
+        "🎟2",
+        "cc5h 22%",
+        "cx5h 18%",
+        "agy5h 30%",
+        "$1.25",
+        "Σ24h $9.50",
+        "Σ7d $42.00",
+        "↑87%",
+        "Press Ctrl+R to search",
+    ]
+    positions = [clean.index(token) for token in expected_sequence]
+    assert positions == sorted(positions)
+    assert clean.count("ccWk") == 1
+    assert clean.count("cxWk") == 1
+    assert clean.count("agyWk") == 1
+    assert "↻" in clean
+
+    standalone_cfg = tmp_path / "standalone-reset.json"
+    standalone_cfg.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "order": ["agy-weekly-reset", "codex-weekly-reset", "claude-weekly-reset"],
+                "paths": {
+                    "claude_quota_state_file": str(claude_state),
+                    "codex_weekly_cache": str(codex_cache),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    reset_only = _strip_ansi(
+        agy_quota.render_agy_statusline(
+            payload, now=_FIXED_NOW, state_path=agy_state_file, publish=False, config_path=standalone_cfg
+        )
+    )
+    assert "agyWk ↻" in reset_only
+    assert "cxWk ↻" in reset_only
+    assert "ccWk ↻" in reset_only

@@ -2094,6 +2094,25 @@ seconds. At the 1.17 skew of the slow run, that is about 18 minutes of test step
 setup. A full run adds one macOS job, and that job may wait for a free runner. Windows is
 unchanged. The next 12 hours of macOS runs are recorded here.
 
+##### Measured after the fifth macOS shard
+
+Shard times from every completed run created 2026-12-07 20:18Z, when the fifth macOS shard
+landed (`3cd02b3c`), to 2026-12-08 08:20Z:
+
+| Measure | macOS | Windows |
+|---|---|---|
+| Runs | 32 (28 success, 4 failure) | 36 (29 success, 7 failure) |
+| Runs at `max_shards` | 10 of 32 (5 shards) | 11 of 36 (20 shards) |
+| Longest green shard | 21.0 min (run 48004159708) | 19.4 min (run 47909911484) |
+| Median longest green shard | 14.4 min | 2.9 min |
+| Green runs with a shard past half the timeout | 0 of 28 | 0 of 29 |
+| Longest failed shard | 18.9 min | 18.0 min |
+| Runs cancelled at the timeout | 0 | 0 |
+
+Both operating systems now meet AC-9.2's bound over a 12-hour window: no green macOS shard
+reached 22.5 minutes and no green Windows shard reached 20. The fifth macOS shard brought the
+longest green macOS shard from 23.2 to 21.0 minutes. No further retune is needed.
+
 ## Verification
 
 - The repository gate: `ruff check src/ tests/ scripts/`, `ruff format --check src/ tests/ scripts/`,

@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -284,6 +285,98 @@ def _is_auth_fault(stderr_tail: str, patterns: Sequence[str]) -> bool:
     return any(re.search(pattern, stderr_tail, re.IGNORECASE) for pattern in patterns)
 
 
+def _jittered_backoff(delay: float, spread: float = 0.25) -> float:
+    """Return *delay* plus bounded positive jitter to avoid simultaneous reconnect storms."""
+    if delay <= 0 or spread <= 0:
+        return max(0.0, delay)
+    return delay * (1.0 + random.uniform(0.0, spread))
+
+
+_MIN_RECOMMENDED_MAX_STARTUPS = 30
+_MAX_STARTUPS_DIRECTIVE = re.compile(r"^\s*MaxStartups\s+(\S+)", re.IGNORECASE)
+
+
+def _parse_max_startups_start(spec: str) -> int | None:
+    head = spec.split(":", 1)[0].strip()
+    return int(head) if head.isdigit() else None
+
+
+def _read_effective_max_startups(sshd_config_path: Path, sshd_config_dir: Path) -> str | None:
+    candidates: list[Path] = []
+    if sshd_config_dir.is_dir():
+        with contextlib.suppress(OSError):
+            candidates.extend(sorted(sshd_config_dir.glob("*.conf")))
+    if sshd_config_path.is_file():
+        candidates.append(sshd_config_path)
+    for path in candidates:
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            match = _MAX_STARTUPS_DIRECTIVE.match(stripped)
+            if match:
+                return match.group(1)
+    return None
+
+
+def check_local_sshd_max_startups(
+    *,
+    sshd_config_path: Path = Path("/etc/ssh/sshd_config"),
+    sshd_config_dir: Path = Path("/etc/ssh/sshd_config.d"),
+    sshd_binary: str | None = None,
+) -> str | None:
+    """Return an advisory when local sshd MaxStartups is too low for concurrent sessions."""
+    if sshd_binary is None:
+        sshd_binary = shutil.which("sshd") or ("/usr/sbin/sshd" if Path("/usr/sbin/sshd").is_file() else None)
+    if not sshd_binary:
+        return None
+    if not sshd_config_path.is_file() and not sshd_config_dir.is_dir():
+        return None
+    spec = _read_effective_max_startups(sshd_config_path, sshd_config_dir) or "10:30:100"
+    start_limit = _parse_max_startups_start(spec)
+    if start_limit is None or start_limit >= _MIN_RECOMMENDED_MAX_STARTUPS:
+        return None
+    return (
+        f"MaxStartups is {spec} (drops concurrent SSH handshakes above {start_limit}); "
+        "set `MaxStartups 60:30:200` in /etc/ssh/sshd_config.d/99-ai-cli.conf and reload sshd"
+    )
+
+
+def _emit_terminal_remote_exit(returncode: int, diagnostic: str = "") -> None:
+    """Emit an actionable error for a deterministic remote refusal or terminal exit."""
+    failure = _remote_failure_line(diagnostic)
+    if returncode == REMOTE_LAUNCH_REFUSED_EXIT:
+        if failure:
+            message = (
+                f"\nThe remote host refused to launch the session: {failure}. "
+                "Not reattaching, since every retry would be refused the same way. "
+                "Fix that, then re-run the same command."
+            )
+        else:
+            message = (
+                "\nThe remote host refused to launch the session (exit 78), and no remote diagnostic was "
+                "returned — check the remote host's launch log under "
+                "~/.local/state/ai-cli-utils/launch-logs/ for the exact reason. "
+                "Not reattaching, since every retry would be refused the same way."
+            )
+    elif failure:
+        message = (
+            f"\nThe remote command ended with terminal status {returncode}: {failure}. "
+            "Not reattaching to avoid re-running the request."
+        )
+    else:
+        message = (
+            f"\nThe remote command ended with terminal status {returncode} (no remote diagnostic "
+            "was returned; check ~/.local/state/ai-cli-utils/launch-logs/ on the remote host). "
+            "Not reattaching to avoid re-running the request."
+        )
+    _out.error(Tag.TRANSPORT, "connect", message)
+
+
 def _format_uptime(seconds: float) -> str:
     seconds = int(seconds)
     if seconds < 60:
@@ -401,6 +494,7 @@ def run_ssh_with_reconnect(
     verdict = "error"
     cause: str | None = None
     last_error = ""
+    diagnostic_reported = False
     with _terminate_after_child() as raise_if_terminated:
         try:
             while True:
@@ -426,22 +520,13 @@ def run_ssh_with_reconnect(
                     verdict = "refused"
                     cause = "remote_launch"
                     restore_terminal()
-                    if returncode == REMOTE_LAUNCH_REFUSED_EXIT:
-                        _out.emit(
-                            Tag.TRANSPORT,
-                            "connect",
-                            "\nThe remote host refused to launch the session (its reason is above); not reattaching, "
-                            "since every retry would be refused the same way. Fix that, then re-run the same command.",
-                            err=True,
-                        )
-                    else:
-                        _out.emit(
-                            Tag.TRANSPORT,
-                            "connect",
-                            f"\nThe remote command ended with terminal status {returncode} (its reason is above); "
-                            "not reattaching to avoid re-running the request.",
-                            err=True,
-                        )
+                    diagnostic = ""
+                    if diagnostic_ssh_args and remote_diagnostic_file:
+                        _, diagnostic = _report_remote_diagnostic(diagnostic_ssh_args, remote_diagnostic_file)
+                        diagnostic_reported = True
+                        if diagnostic:
+                            last_error = diagnostic
+                    _emit_terminal_remote_exit(returncode, diagnostic)
                     break
                 drops += 1
                 connected = _format_uptime(_monotonic() - started)
@@ -473,13 +558,12 @@ def run_ssh_with_reconnect(
                     waited = _monotonic() - auth_since
                     if waited >= auth_wait_seconds:
                         verdict = "gave_up"
-                        _out.emit(
+                        _out.error(
                             Tag.TRANSPORT,
                             "auth-wait",
                             f"\nConnection refused on expired or rejected credentials (ssh exit {returncode}) "
                             f"for {waited / 60:.0f} minutes — giving up. The remote session is most likely "
                             "still running; re-authenticate, then reattach with the same command.",
-                            err=True,
                         )
                         break
                     record("awaiting_auth")
@@ -501,26 +585,34 @@ def run_ssh_with_reconnect(
                 attempt += 1
                 if attempt >= max_attempts:
                     verdict = "gave_up"
+                    reason_line = _remote_failure_line(last_error)
+                    reason_note = f" ({reason_line})" if reason_line else ""
                     _out.emit(
                         Tag.TRANSPORT,
                         "reconnect",
-                        f"\nConnection lost (ssh exit {returncode}) after {connected} connected, and "
+                        f"\nConnection lost (ssh exit {returncode}) after {connected} connected{reason_note}, and "
                         f"{max_attempts} reconnect attempts did not restore it — giving up. The remote session is most "
                         "likely still running; reattach with the same command.",
                         err=True,
                     )
                     break
                 record("reconnecting")
+                wait_delay = _jittered_backoff(delay)
                 _out.emit(
                     Tag.TRANSPORT,
                     "reconnect",
                     f"\nConnection lost (ssh exit {returncode}) after {connected} connected — reattaching "
-                    f"in {delay:.0f}s (attempt {attempt}/{max_attempts})...",
+                    f"in {wait_delay:.0f}s (attempt {attempt}/{max_attempts})...",
                     err=True,
                 )
-                time.sleep(delay)
+                time.sleep(wait_delay)
                 delay = min(delay * 2, max_backoff_seconds)
-            if returncode in (0, *terminal_exits) and diagnostic_ssh_args and remote_diagnostic_file:
+            if (
+                not diagnostic_reported
+                and returncode in (0, *terminal_exits)
+                and diagnostic_ssh_args
+                and remote_diagnostic_file
+            ):
                 diag_status, diag_text, diag_interrupted = _report_remote_diagnostic_detail(
                     diagnostic_ssh_args, remote_diagnostic_file
                 )
@@ -924,10 +1016,54 @@ async def _run_transport_loop(
     from .config import get_remote_machine
     from .event_bus import open_bus
 
-    _vpn_poll_interval = get_remote_machine(config).get("vpn_poll_interval", 3)
+    remote_cfg = get_remote_machine(config)
+    _vpn_poll_interval = remote_cfg.get("vpn_poll_interval", 3)
+    max_attempts = int(remote_cfg.get("reconnect_attempts", 10))
+    backoff_seconds = float(remote_cfg.get("reconnect_backoff", 2.0))
+    max_backoff_seconds = 30.0
+    stable_seconds = float(remote_cfg.get("reconnect_stable_seconds", 300))
+    auth_wait_seconds = float(remote_cfg.get("reconnect_auth_wait_seconds", 4 * 3600))
+    auth_backoff_seconds = 30.0
+    max_auth_backoff_seconds = 900.0
+    auth_fault_patterns = remote_cfg.get("reconnect_auth_patterns", DEFAULT_AUTH_FAULT_PATTERNS)
+    terminal_exits = frozenset(terminal_exit_codes) | DEFAULT_REMOTE_TERMINAL_EXIT_CODES
 
     state_dir = get_xdg_state_home()
     transport_file = state_dir / f"transport-{session_name}.json"
+    outcome_path = transport_outcome_path(session_name)
+    loaded_commit = _current_update_commit()
+    identity = {
+        "pid": os.getpid(),
+        "launched_at": datetime.now(UTC).isoformat(),
+        "code_commit": loaded_commit,
+        "code_version": _installed_package_version(),
+    }
+    stale_reported_for = ""
+    ssh_attempt = 0
+    ssh_drops = 0
+    ssh_auth_faults = 0
+    ssh_auth_since: float | None = None
+    ssh_delay = backoff_seconds
+    ssh_auth_delay = auth_backoff_seconds
+    ssh_last_error = ""
+    ssh_last_exit = 0
+    ssh_verdict = "clean_exit"
+    ssh_cause: str | None = None
+    ssh_ran = False
+
+    def record_ssh_outcome(state: str) -> None:
+        if ssh_ran:
+            _write_transport_outcome(
+                outcome_path,
+                verdict=state,
+                last_exit_code=ssh_last_exit,
+                failed_attempts=ssh_attempt,
+                drops=ssh_drops,
+                auth_faults=ssh_auth_faults,
+                cause=ssh_cause,
+                last_error=ssh_last_error,
+                **identity,
+            )
 
     vpn_changed = asyncio.Event()
 
@@ -1012,14 +1148,245 @@ async def _run_transport_loop(
                         proc.wait()
 
                 elapsed = _monotonic() - start_time
+                stderr_tail = "\n".join(tee.lines) if tee is not None else ""
                 # A signal forwarded to the client ends it; unwind instead of switching transport.
                 raise_if_terminated()
                 transport_file.unlink(missing_ok=True)
 
                 if on_exit_receipt is not None and await asyncio.to_thread(on_exit_receipt):
+                    ssh_last_exit = 0
+                    ssh_verdict = "clean_exit"
                     return 0
                 if vpn_changed.is_set():
                     _out.emit(Tag.TRANSPORT, "reconnect", "\nVPN state changed — switching transport...", err=True)
+                    continue
+
+                if transport_type == "ssh":
+                    ssh_ran = True
+                    ssh_last_exit = proc.returncode if proc.returncode is not None else 1
+                    if stderr_tail:
+                        ssh_last_error = stderr_tail
+                    if ssh_last_exit in _SSH_OPERATOR_EXIT_CODES:
+                        if ssh_last_exit == 0 and ssh_diagnostic_args and remote_diagnostic_file:
+                            await asyncio.to_thread(
+                                _report_remote_diagnostic, ssh_diagnostic_args, remote_diagnostic_file
+                            )
+                        ssh_verdict = "clean_exit" if ssh_last_exit == 0 else "interrupted"
+                        ssh_cause = None
+                        exit_code = ssh_last_exit
+                        break
+                    if ssh_last_exit in terminal_exits:
+                        ssh_verdict = "refused"
+                        ssh_cause = "remote_launch"
+                        restore_terminal()
+                        diagnostic = ""
+                        remote_status: int | None = None
+                        if ssh_diagnostic_args and remote_diagnostic_file:
+                            remote_status, diagnostic = await asyncio.to_thread(
+                                _report_remote_diagnostic, ssh_diagnostic_args, remote_diagnostic_file
+                            )
+                            if diagnostic:
+                                ssh_last_error = diagnostic
+                        exit_code = remote_status or ssh_last_exit
+                        _emit_terminal_remote_exit(exit_code, diagnostic)
+                        break
+                    diagnostic = ""
+                    if (
+                        ssh_last_exit != 255
+                        and elapsed < 3
+                        and ssh_drops == 0
+                        and ssh_diagnostic_args
+                        and remote_diagnostic_file
+                    ):
+                        remote_status, diagnostic = await asyncio.to_thread(
+                            _report_remote_diagnostic, ssh_diagnostic_args, remote_diagnostic_file
+                        )
+                        if remote_status or diagnostic:
+                            ssh_verdict = "refused"
+                            ssh_cause = "remote_launch"
+                            if diagnostic:
+                                ssh_last_error = diagnostic
+                            final_status = remote_status or ssh_last_exit
+                            restore_terminal()
+                            if final_status in terminal_exits:
+                                _emit_terminal_remote_exit(final_status, diagnostic)
+                            elif failure := _remote_failure_line(diagnostic):
+                                _out.error(
+                                    Tag.TRANSPORT,
+                                    "reconnect",
+                                    f"\nRemote launch failed after {elapsed:.1f}s, giving up: {failure}",
+                                )
+                            else:
+                                _out.error(
+                                    Tag.TRANSPORT,
+                                    "connect",
+                                    f"\nThe remote launch exited {final_status} after {elapsed:.1f}s.",
+                                )
+                            exit_code = final_status
+                            break
+                    if elapsed < 3 and ssh_drops == 0:
+                        if await asyncio.to_thread(_is_vpn_active, _vpn_poll_interval):
+                            for retry_delay in (1, 2, 4):
+                                _out.emit(
+                                    Tag.TRANSPORT,
+                                    "reconnect",
+                                    f"\nSSH failed — retrying in {retry_delay}s...",
+                                    err=True,
+                                )
+                                time.sleep(retry_delay)
+                                with _logged_transport_stderr() as retry_tee:
+                                    proc2 = subprocess.Popen(
+                                        args, stderr=retry_tee.sink if retry_tee is not None else None
+                                    )
+                                    _write_transport_state(
+                                        transport_file, session_name, os.getpid(), proc2.pid, transport_type
+                                    )
+                                    while proc2.poll() is None:
+                                        if vpn_changed.is_set():
+                                            proc2.terminate()
+                                            proc2.wait()
+                                            break
+                                        await asyncio.sleep(0.5)
+                                    else:
+                                        proc2.wait()
+                                retry_stderr = "\n".join(retry_tee.lines) if retry_tee is not None else ""
+                                if retry_stderr:
+                                    ssh_last_error = retry_stderr
+                                transport_file.unlink(missing_ok=True)
+                                raise_if_terminated()
+                                if on_exit_receipt is not None and await asyncio.to_thread(on_exit_receipt):
+                                    ssh_last_exit = 0
+                                    ssh_verdict = "clean_exit"
+                                    return 0
+                                ssh_last_exit = proc2.returncode if proc2.returncode is not None else 1
+                                if ssh_last_exit in _SSH_OPERATOR_EXIT_CODES:
+                                    if ssh_last_exit == 0 and ssh_diagnostic_args and remote_diagnostic_file:
+                                        await asyncio.to_thread(
+                                            _report_remote_diagnostic, ssh_diagnostic_args, remote_diagnostic_file
+                                        )
+                                    ssh_verdict = "clean_exit" if ssh_last_exit == 0 else "interrupted"
+                                    ssh_cause = None
+                                    return ssh_last_exit
+                                if ssh_last_exit in terminal_exits:
+                                    ssh_verdict = "refused"
+                                    ssh_cause = "remote_launch"
+                                    restore_terminal()
+                                    retry_diag = ""
+                                    if ssh_diagnostic_args and remote_diagnostic_file:
+                                        _, retry_diag = await asyncio.to_thread(
+                                            _report_remote_diagnostic, ssh_diagnostic_args, remote_diagnostic_file
+                                        )
+                                        if retry_diag:
+                                            ssh_last_error = retry_diag
+                                    _emit_terminal_remote_exit(ssh_last_exit, retry_diag)
+                                    return ssh_last_exit
+                                if vpn_changed.is_set():
+                                    _out.emit(
+                                        Tag.TRANSPORT,
+                                        "reconnect",
+                                        "\nVPN state changed — switching transport...",
+                                        err=True,
+                                    )
+                                    break
+                            if vpn_changed.is_set():
+                                continue
+                            ssh_verdict = "gave_up"
+                            ssh_cause = "transport"
+                            _out.error(Tag.TRANSPORT, "reconnect", "\nSSH failed after retries — giving up.")
+                            exit_code = 1
+                            break
+                        ssh_verdict = "gave_up"
+                        ssh_cause = "transport"
+                        _out.error(
+                            Tag.TRANSPORT,
+                            "reconnect",
+                            f"\nTransport exited too quickly ({elapsed:.1f}s) — giving up.",
+                        )
+                        exit_code = 1
+                        break
+
+                    ssh_drops += 1
+                    connected = _format_uptime(elapsed)
+                    restore_terminal()
+                    installed_commit = _current_update_commit()
+                    if loaded_commit and installed_commit not in ("", loaded_commit, stale_reported_for):
+                        stale_reported_for = installed_commit
+                        _out.warning(
+                            Tag.TRANSPORT,
+                            "reconnect",
+                            f"this launcher is running ai-cli-utils {loaded_commit[:12]}, older than the installed "
+                            f"{installed_commit[:12]}; fixes since then are not active in it. Reattach with the same "
+                            "command to load them -- the remote session keeps running.",
+                        )
+                    if elapsed >= stable_seconds:
+                        ssh_attempt = 0
+                        ssh_delay = backoff_seconds
+                        ssh_auth_since = None
+                        ssh_auth_delay = auth_backoff_seconds
+                    if _is_auth_fault(stderr_tail, auth_fault_patterns):
+                        ssh_cause = "auth"
+                        ssh_auth_faults += 1
+                        if ssh_auth_since is None:
+                            ssh_auth_since = _monotonic()
+                        waited = _monotonic() - ssh_auth_since
+                        if waited >= auth_wait_seconds:
+                            ssh_verdict = "gave_up"
+                            _out.error(
+                                Tag.TRANSPORT,
+                                "auth-wait",
+                                f"\nConnection refused on expired or rejected credentials (ssh exit {ssh_last_exit}) "
+                                f"for {waited / 60:.0f} minutes — giving up. The remote session is most likely "
+                                "still running; re-authenticate, then reattach with the same command.",
+                            )
+                            exit_code = ssh_last_exit
+                            break
+                        record_ssh_outcome("awaiting_auth")
+                        _out.emit(
+                            Tag.TRANSPORT,
+                            "auth-wait",
+                            f"\nConnection refused on expired or rejected credentials (ssh exit {ssh_last_exit}) "
+                            f"after {connected} connected. "
+                            f"Re-authenticate (see the message above); retrying in {ssh_auth_delay:.0f}s, for up to "
+                            f"{auth_wait_seconds / 60:.0f} minutes. This does not use the reconnect budget.",
+                            err=True,
+                        )
+                        await asyncio.sleep(ssh_auth_delay)
+                        ssh_auth_delay = min(ssh_auth_delay * 2, max_auth_backoff_seconds)
+                        continue
+                    ssh_cause = "transport"
+                    ssh_auth_since = None
+                    ssh_auth_delay = auth_backoff_seconds
+                    ssh_attempt += 1
+                    if ssh_attempt >= max_attempts:
+                        if ssh_last_exit != 255 and ssh_diagnostic_args and remote_diagnostic_file:
+                            _, give_up_diag = await asyncio.to_thread(
+                                _report_remote_diagnostic, ssh_diagnostic_args, remote_diagnostic_file
+                            )
+                            if give_up_diag:
+                                ssh_last_error = give_up_diag
+                        ssh_verdict = "gave_up"
+                        reason_line = _remote_failure_line(ssh_last_error)
+                        reason_note = f" ({reason_line})" if reason_line else ""
+                        _out.error(
+                            Tag.TRANSPORT,
+                            "reconnect",
+                            f"\nConnection lost (ssh exit {ssh_last_exit}) after {connected} connected{reason_note}, "
+                            f"and {max_attempts} reconnect attempts did not restore it — giving up. The remote session "
+                            "is most likely still running; reattach with the same command.",
+                        )
+                        exit_code = ssh_last_exit
+                        break
+                    record_ssh_outcome("reconnecting")
+                    wait_delay = _jittered_backoff(ssh_delay)
+                    _out.emit(
+                        Tag.TRANSPORT,
+                        "reconnect",
+                        f"\nConnection lost (ssh exit {ssh_last_exit}) after {connected} connected — reattaching "
+                        f"in {wait_delay:.0f}s (attempt {ssh_attempt}/{max_attempts})...",
+                        err=True,
+                    )
+                    await asyncio.sleep(wait_delay)
+                    ssh_delay = min(ssh_delay * 2, max_backoff_seconds)
                     continue
 
                 # Read the command's result before classifying a fast mosh exit as a link failure
@@ -1032,14 +1399,17 @@ async def _run_transport_loop(
                         _report_remote_diagnostic_detail, diagnostic_args, remote_diagnostic_file
                     )
                     if remote_status:
-                        step = _last_step_line(diagnostic, "\n".join(tee.lines) if tee is not None else "")
-                        step_note = f" at {step!r}" if step else ""
-                        _out.emit(
-                            Tag.TRANSPORT,
-                            "connect",
-                            f"\nThe remote launch failed ({_transport_exit_label(remote_status)}) after {elapsed:.1f}s{step_note}.",
-                            err=True,
-                        )
+                        if remote_status in terminal_exits:
+                            _emit_terminal_remote_exit(remote_status, diagnostic)
+                        else:
+                            step = _last_step_line(diagnostic, "\n".join(tee.lines) if tee is not None else "")
+                            step_note = f" at {step!r}" if step else ""
+                            _out.emit(
+                                Tag.TRANSPORT,
+                                "connect",
+                                f"\nThe remote launch failed ({_transport_exit_label(remote_status)}) after {elapsed:.1f}s{step_note}.",
+                                err=True,
+                            )
                         exit_code = remote_status
                         break
                 tee_text = "\n".join(tee.lines) if tee is not None else ""
@@ -1055,7 +1425,8 @@ async def _run_transport_loop(
                     exit_code = proc.returncode if proc.returncode not in (0, None) else 1
                     break
 
-                if proc.returncode in (frozenset(terminal_exit_codes) | DEFAULT_REMOTE_TERMINAL_EXIT_CODES):
+                if proc.returncode in terminal_exits:
+                    _emit_terminal_remote_exit(proc.returncode, diagnostic)
                     exit_code = proc.returncode
                     break
 
@@ -1110,50 +1481,6 @@ async def _run_transport_loop(
                         )
                     force_ssh = True
                     continue
-
-                # SSH retry with backoff when VPN is active
-                if (
-                    transport_type == "ssh"
-                    and elapsed < 3
-                    and await asyncio.to_thread(_is_vpn_active, _vpn_poll_interval)
-                ):
-                    for delay in (1, 2, 4):
-                        _out.emit(Tag.TRANSPORT, "reconnect", f"\nSSH failed — retrying in {delay}s...", err=True)
-                        time.sleep(delay)
-                        with _logged_transport_stderr() as tee:
-                            proc2 = subprocess.Popen(args, stderr=tee.sink if tee is not None else None)
-                            _write_transport_state(transport_file, session_name, os.getpid(), proc2.pid, transport_type)
-                            while proc2.poll() is None:
-                                if vpn_changed.is_set():
-                                    proc2.terminate()
-                                    proc2.wait()
-                                    break
-                                await asyncio.sleep(0.5)
-                            else:
-                                proc2.wait()
-                        transport_file.unlink(missing_ok=True)
-                        raise_if_terminated()
-                        if on_exit_receipt is not None and await asyncio.to_thread(on_exit_receipt):
-                            return 0
-                        if proc2.returncode in (
-                            0,
-                            *(frozenset(terminal_exit_codes) | DEFAULT_REMOTE_TERMINAL_EXIT_CODES),
-                        ):
-                            if ssh_diagnostic_args and remote_diagnostic_file:
-                                await asyncio.to_thread(
-                                    _report_remote_diagnostic, ssh_diagnostic_args, remote_diagnostic_file
-                                )
-                            return proc2.returncode
-                        if vpn_changed.is_set():
-                            _out.emit(
-                                Tag.TRANSPORT, "reconnect", "\nVPN state changed — switching transport...", err=True
-                            )
-                            break  # Back to outer loop
-                    if vpn_changed.is_set():
-                        continue
-                    _out.emit(Tag.TRANSPORT, "reconnect", "\nSSH failed after retries — giving up.", err=True)
-                    exit_code = 1
-                    break
 
                 if elapsed < 3:
                     if failure := _remote_failure_line(diagnostic):
@@ -1220,6 +1547,9 @@ async def _run_transport_loop(
                     exit_code = proc.returncode
 
                 break  # Normal exit (user detached or session ended)
+        except _Terminated:
+            ssh_verdict = "terminated"
+            raise
         finally:
             transport_file.unlink(missing_ok=True)
             # Before anything else in this block, and unconditionally rather than only on a
@@ -1229,6 +1559,7 @@ async def _run_transport_loop(
             # the remote never sent its own disable sequences. Restoring first also means the
             # messages below are printed to a sane terminal.
             restore_terminal()
+            record_ssh_outcome(ssh_verdict)
             if listener is not None:
                 listener.cancel()
                 await asyncio.wait({listener})

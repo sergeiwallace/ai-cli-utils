@@ -182,7 +182,7 @@ def _run_mosh_loop(tmp_path, remote_cmd: str, *, seconds: float, mosh_returncode
                 mosh_args,
                 ["true"],
                 "cx-r-myproject-1",
-                {"messaging": {"nats_servers": []}},
+                {"messaging": {"nats_servers": []}, "remote": {"reconnect_attempts": 1}},
                 diagnostic_ssh_args=[bash, "-c"],
                 remote_diagnostic_file=DIAGNOSTIC,
             )
@@ -256,7 +256,7 @@ def test_given_mosh_dies_leaving_partial_diagnostic_without_status_file_when_loo
                 ["mosh", "user@host"],
                 ["true"],
                 "cx-r-myproject-1",
-                {"messaging": {"nats_servers": []}},
+                {"messaging": {"nats_servers": []}, "remote": {"reconnect_attempts": 1}},
                 diagnostic_ssh_args=[posix_shell.require_bash(), "-c"],
                 remote_diagnostic_file=DIAGNOSTIC,
             )
@@ -275,7 +275,7 @@ def test_given_mosh_or_ssh_exiting_nonzero_after_15s_when_loop_ends_then_returns
     proc = MagicMock()
     proc.pid = 12345
     proc.returncode = 137
-    proc.poll = MagicMock(side_effect=[None, 137])
+    proc.poll = MagicMock(side_effect=itertools.chain([None], itertools.repeat(137)))
     proc.wait = MagicMock(return_value=137)
     proc.terminate = MagicMock()
     proc.kill = MagicMock()
@@ -296,7 +296,7 @@ def test_given_mosh_or_ssh_exiting_nonzero_after_15s_when_loop_ends_then_returns
                 ["mosh", "user@host"],
                 ["true"],
                 "cx-r-myproject-1",
-                {"messaging": {"nats_servers": []}},
+                {"messaging": {"nats_servers": []}, "remote": {"reconnect_attempts": 1}},
             )
 
     code = asyncio.run(run())
