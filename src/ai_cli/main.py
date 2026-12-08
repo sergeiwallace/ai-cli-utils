@@ -3244,7 +3244,8 @@ def _dispatch_internal(argv: list[str]) -> None:
 
         heal_live_sessions()
         tmux_session = argv[1]
-        meta_path = _config.get_xdg_state_home() / f"session-meta-{tmux_session}.json"
+        state_dir = _config.get_xdg_state_home()
+        meta_path = state_dir / f"session-meta-{tmux_session}.json"
         if not meta_path.exists():
             _out.emit(Tag.INTERNAL, "refresh", f"No session metadata for {tmux_session}", err=True)
             sys.exit(1)
@@ -3254,14 +3255,9 @@ def _dispatch_internal(argv: list[str]) -> None:
         except Exception as exc:
             _out.emit(Tag.INTERNAL, "refresh", f"Failed to read session metadata: {exc}", err=True)
             sys.exit(1)
-        import tempfile
-
-        fd, tmp_path = tempfile.mkstemp(prefix=f"ai-refresh-{tmux_session}-", suffix=".sh")
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write("#!/usr/bin/env bash\n")
-            fh.write(f'rm -f "{tmp_path}"\n')  # self-delete on exec
-            fh.write(script)
-        _out.raw(Untagged.INTERNAL_REPLY, tmp_path)
+        stable_path = state_dir / "sessions" / f"{tmux_session}.sh"
+        _write_launch_script_if_changed(stable_path, script)
+        _out.raw(Untagged.INTERNAL_REPLY, str(stable_path))
         sys.exit(0)
     elif action == "write-stable-script":
         if len(argv) < 2:
