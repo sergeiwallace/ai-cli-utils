@@ -1455,6 +1455,7 @@ stale_after_seconds = 600
 # project = "myenv"
 ## The session-name segment that marks a chief: `ai c chief`, `ai c chief-ada`.
 # session_name = "chief"
+retired_session_names = []
 ## The registry records the chief as <instance_key_prefix>/<machine-key>.
 # instance_key_prefix = "example-chief"
 ## Directory holding one chief home per machine key; relative to $XDG_STATE_HOME unless

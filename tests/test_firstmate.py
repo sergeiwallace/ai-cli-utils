@@ -1850,3 +1850,137 @@ class TestExplicitChiefName:
             assert json.loads(out) == {"session_id": "c-r-hub-fw-chief-bob"}
         else:
             assert out.strip() == ""
+
+
+RENAMED = {"firstmate": {"session_name": "fm", "retired_session_names": ["firstmate"]}}
+
+
+def run_renamed(argv):
+    return run_cli(argv, config=RENAMED)
+
+
+@pytest.fixture
+def renamed_segment(monkeypatch):
+    """The renamed settings for the calls ``run_cli`` does not patch."""
+    monkeypatch.setattr("ai_cli.config.load_config", lambda *_args, **_kwargs: with_environment_config(RENAMED))
+
+
+@pytest.mark.usefixtures("renamed_segment")
+class TestRenamedChiefSegment:
+    @pytest.mark.parametrize("engine", ["c", "g", "p", "cx"])
+    @pytest.mark.parametrize("suffix", [[], ["review"]])
+    @pytest.mark.parametrize("is_remote", [False, True], ids=["local", "remote"])
+    @pytest.mark.usefixtures("chief_names")
+    def test_given_a_renamed_segment_when_any_client_launches_the_chief_then_session_and_tmux_names_carry_it(
+        self, seeded_home, monkeypatch, engine, suffix, is_remote
+    ):
+        from ai_cli import main, session_naming
+
+        monkeypatch.setattr(session_naming, "resolve_host_alias", lambda: "box")
+        real_launch = main._do_session_launch
+        with ExitStack() as stack:
+            launch = _launch_patches(stack, live=False, real_names=True)
+            stack.enter_context(patch("ai_cli.session._resolve_is_remote", return_value=is_remote))
+            stack.enter_context(patch("ai_cli.session.is_current_project_resolved", return_value=True))
+            stack.enter_context(patch("ai_cli.tmux_setup.tmux_present", return_value=True))
+            plan = stack.enter_context(patch("ai_cli.main._print_launch_plan"))
+            real_which = shutil.which
+            stack.enter_context(
+                patch(
+                    "shutil.which",
+                    side_effect=lambda cmd, *a, **k: (
+                        f"/usr/bin/{cmd}" if cmd in {"pi", "codex"} else real_which(cmd, *a, **k)
+                    ),
+                )
+            )
+
+            def dry_launch(**kwargs):
+                kwargs["dry_run"] = True
+                return real_launch(**kwargs)
+
+            launch.side_effect = dry_launch
+            code, _out, err = run_renamed(["ai", engine, "-F", *suffix])
+            assert code == 0, err
+        expected = "hub-box-fm-" + ("review-" if suffix else "") + "ada"
+        assert plan.call_args.kwargs["ai_name"] == expected
+        assert plan.call_args.kwargs["session_id"] == f"{engine}{'-r' if is_remote else ''}-{expected}"
+        registration = json.loads(cos.registration_path(seeded_home).read_text())
+        assert registration["native_agent_name"] == expected
+        assert registration["tmux_target"] == plan.call_args.kwargs["session_id"]
+
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ["c", "firstmate"],
+            ["c", "firstmate-ada"],
+            ["c", "hub-fw-firstmate-ada"],
+            ["c", "c-r-hub-fw-firstmate-ada"],
+            ["c", "-F", "firstmate-review"],
+            ["cx", "--firstmate", "hub-fw-firstmate-review"],
+        ],
+    )
+    def test_given_the_retired_segment_when_a_new_session_is_named_with_it_then_the_launch_is_refused(
+        self, argv, seeded_home, fw_alias
+    ):
+        with ExitStack() as stack:
+            launch = _launch_patches(stack, live=False, real_names=True)
+            code, _out, err = run_renamed(["ai", *argv])
+            launch.assert_not_called()
+        assert code == 1, err
+        assert "retired" in err and "'fm'" in err
+        assert "ai migrate-session" in err
+        assert not cos.registration_path(seeded_home).exists()
+
+    @pytest.mark.parametrize("argv", [["c", "fm"], ["c", "fm-ada"], ["c", "hub-fw-fm-ada"], ["c", "-F"]])
+    def test_given_the_new_segment_when_named_then_it_is_the_chief_launch(self, argv, seeded_home, fw_alias):
+        _register(seeded_home, agent="hub-fw-fm-ada", target="c-hub-fw-fm-ada")
+        with ExitStack() as stack:
+            launch = _launch_patches(stack, live=True, real_names=True)
+            code, _out, err = run_renamed(["ai", *argv])
+            launch.assert_not_called()
+            launch.attach.assert_called_once_with("c-hub-fw-fm-ada")
+        assert code == 0, err
+
+    @pytest.mark.parametrize(
+        "argv",
+        [["c", "-F"], ["c", "fm"], ["c", "c-hub-fw-firstmate-ada"], ["c", "hub-fw-firstmate-ada"], ["g", "-F"]],
+    )
+    def test_given_a_live_chief_under_the_retired_segment_when_reached_then_it_attaches_until_migrated(
+        self, argv, seeded_home, fw_alias
+    ):
+        registration = _register(seeded_home, agent="hub-fw-firstmate-ada", target="c-hub-fw-firstmate-ada")
+        with ExitStack() as stack:
+            launch = _launch_patches(stack, live=True, real_names=True)
+            code, _out, err = run_renamed(["ai", *argv])
+            launch.assert_not_called()
+            launch.attach.assert_called_once_with("c-hub-fw-firstmate-ada")
+        assert code == 0, err
+        assert json.loads(cos.registration_path(seeded_home).read_text()) == registration
+
+    def test_given_an_unregistered_chief_running_under_the_retired_segment_when_launched_then_a_second_is_refused(
+        self, seeded_home, fw_alias
+    ):
+        with ExitStack() as stack:
+            launch = _launch_patches(stack, live=False, real_names=True)
+            stack.enter_context(
+                patch("ai_cli.session._tmux_session_names", return_value=["c-hub-fw-firstmate-ada", "c-r-hub-fw-x-1"])
+            )
+            code, _out, err = run_renamed(["ai", "c", "-F", "-N", "bob"])
+            launch.assert_not_called()
+        assert code == 1, err
+        assert "a firstmate is already running on this machine (agent 'hub-fw-firstmate-ada'" in err
+
+    @pytest.mark.usefixtures("chief_names")
+    def test_given_a_stopped_chief_under_the_retired_segment_when_relaunched_then_it_names_the_migration(
+        self, seeded_home, fw_alias, chief_project
+    ):
+        registration = _register(seeded_home, agent="hub-fw-firstmate-ada", target="c-hub-fw-firstmate-ada")
+        (chief_project / ".worktrees" / "hub-fw-firstmate-ada").mkdir(parents=True)
+        with ExitStack() as stack:
+            launch = _launch_patches(stack, live=False, real_names=True)
+            code, _out, err = run_renamed(["ai", "c", "-F"])
+            launch.assert_not_called()
+        assert code == 1, err
+        assert f"ai migrate-session hub-fw-firstmate-ada hub-fw-fm-ada -r {chief_project}" in err
+        assert json.loads(cos.registration_path(seeded_home).read_text()) == registration
+        assert not (chief_project / ".worktrees" / "hub-fw-fm-ada").exists()
