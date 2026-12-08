@@ -2475,6 +2475,39 @@ def _remote_call_killed_silently(result: subprocess.CompletedProcess) -> bool:
     return _exit_signal(result.returncode) in _TRANSIENT_KILL_SIGNALS
 
 
+def _remote_allocation_failure_detail(stdout: str, stderr: str) -> str:
+    """Extract the remote allocator's failure reason rather than echoing progress lines."""
+    prefix_re = re.compile(
+        r"^(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [A-Z]{2,5}\s+)?"
+        r"(?:\[[^\]]+\]\s+)?"
+        r"(?:[a-z][a-z0-9-]*:\s+)?"
+        r"(?:error:\s*)?",
+        re.IGNORECASE,
+    )
+    explicit_error_re = re.compile(r"\berror:", re.IGNORECASE)
+    progress_re = re.compile(r"(?:\[launch\]\s+session:\s+)(?!error:|warning:)", re.IGNORECASE)
+
+    def strip_prefix(line: str) -> str:
+        stripped = prefix_re.sub("", line).strip()
+        return stripped or line
+
+    stderr_lines = [clean for line in stderr.splitlines() if (clean := _out.inert(line).strip())]
+    stdout_lines = [clean for line in stdout.splitlines() if (clean := _out.inert(line).strip())]
+    for lines in (stderr_lines, stdout_lines):
+        error_indices = [idx for idx, line in enumerate(lines) if explicit_error_re.search(line)]
+        if error_indices:
+            tail = [strip_prefix(line) for line in lines[error_indices[-1] :]]
+            return "\n".join(tail)
+    non_progress_stderr = [line for line in stderr_lines if not progress_re.search(line)]
+    if non_progress_stderr:
+        return "\n".join(strip_prefix(line) for line in non_progress_stderr)
+    if stdout_lines:
+        return "\n".join(strip_prefix(line) for line in stdout_lines)
+    if stderr_lines:
+        return strip_prefix(stderr_lines[-1])
+    return "no output"
+
+
 def _request_remote_session_allocation(
     ssh_args: list[str],
     engine: str,
@@ -2527,7 +2560,7 @@ def _request_remote_session_allocation(
             raise RuntimeError(f"remote session-name allocation failed: {exhausted}") from exhausted
         result = cut_off.result
     if result.returncode != 0:
-        detail = (result.stderr or result.stdout).strip() or "no output"
+        detail = _remote_allocation_failure_detail(result.stdout or "", result.stderr or "")
         message = f"remote session-name allocation failed ({_remote_exit_text(result.returncode)}): {detail}"
         from . import name_prompt as _name_prompt
 
@@ -2541,6 +2574,9 @@ def _request_remote_session_allocation(
         )
         if refusal is not None:
             raise _name_prompt.RemoteAllocationRefusedError(refusal, message)
+        raw_output = "\n".join(part for part in ((result.stderr or "").strip(), (result.stdout or "").strip()) if part)
+        if raw_output:
+            _launch_reporter.active().detail("session", raw_output)
         raise RuntimeError(message)
     try:
         allocation = json.loads(result.stdout)
@@ -7093,6 +7129,12 @@ def _do_session_launch(
         with reporter.phase("update", "syncing remote ai-cli-utils") as _update_phase:
             _remote_update_ok, _remote_update_detail = _update_remote_ai_cli(preflight_ssh_args, remote_shell)
             _update_phase.outcome(_remote_update_detail if _remote_update_ok else f"skipped ({_remote_update_detail})")
+        if not _remote_update_ok:
+            reporter.warning(
+                "update",
+                f"remote ai-cli-utils update did not complete ({_remote_update_detail}); "
+                "continuing to session allocation against a possibly stale remote version.",
+            )
         # Prepend ~/.local/bin to PATH so `ai` is found on the remote side even
         # when the shell is a non-interactive login shell (<remote_shell> -l -c)
         # that does not source the shell's rc file where the uv env PATH setup
