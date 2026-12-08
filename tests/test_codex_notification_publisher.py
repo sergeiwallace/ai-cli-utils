@@ -786,7 +786,7 @@ def test_given_begin_exits_4_when_the_agent_restarts_then_the_next_begin_can_att
     _write_config(world, _publisher_settings(world, {"begin": [uncertain, _accepted_begin(world)]}))
 
     first = _launch(world, tui_seconds=2)
-    restarted = _launch(world, tui_seconds=5)
+    restarted = _launch(world, scenario="one-refresh")
 
     assert first.returncode == restarted.returncode == 0
     assert first.phases == ["begin", "reconcile"]
