@@ -151,6 +151,6 @@ To see the policies at work, change the script's last line to `raise SystemExit(
 Extensions run on Windows (including Git Bash) the same way, with two differences to keep in mind:
 
 - Python is often installed as `python` or `py`, not `python3`. Use the name that works in your shell, or an absolute path to the interpreter.
-- A script is not executable by itself on Windows. Name its interpreter as the first element of `command` (`["python", "scripts/heartbeat.py"]`, `["bash", "scripts/start.sh"]`) rather than the script alone. A `.exe`, `.bat` or `.cmd` file can be named directly; `PATHEXT` is honoured, so `bin/start` finds `bin/start.cmd`.
+- A script is not executable by itself on Windows. A script with a `#!` first line (`#!/usr/bin/env bash`) runs through the interpreter that line names, found on `PATH` by name; any other script needs its interpreter as the first element of `command` (`["python", "scripts/heartbeat.py"]`, `["bash", "scripts/start.sh"]`). A `.exe`, `.bat` or `.cmd` file can be named directly; `PATHEXT` is honoured, so `bin/start` finds `bin/start.cmd`.
 
 Write `path` and relative commands with forward slashes; they work on every platform.
