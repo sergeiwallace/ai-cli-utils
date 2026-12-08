@@ -375,5 +375,5 @@ def record_shell_agent_exit(path: str, name: str, engine: str, status: str, elap
         float(elapsed),
         diagnostic_path=os.environ.get(AGENT_DIAGNOSTIC_ENV, ""),
         shell_status=True,
-        force_diagnostic=engine == "cx" and status == "76",
+        force_diagnostic=engine in ("cx", "g") and status == "76",
     )
