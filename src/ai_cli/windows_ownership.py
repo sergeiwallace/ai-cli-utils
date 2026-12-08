@@ -16,6 +16,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .git_repair import _git_env
+
 _DUBIOUS = "detected dubious ownership"
 _OWNED_PATH = re.compile(r"^'(?P<path>[^']+)' is owned by:", re.MULTILINE)
 
@@ -97,6 +99,7 @@ def repair_refused_repository(directory: Path) -> list[Path]:
         capture_output=True,
         text=True,
         timeout=60,
+        env=_git_env(),
         check=False,
     )
     if probe.returncode == 0:
@@ -130,6 +133,7 @@ def git_refusal(directory: Path) -> str:
         capture_output=True,
         text=True,
         timeout=60,
+        env=_git_env(),
         check=False,
     )
     return "" if probe.returncode == 0 else probe.stderr.strip()

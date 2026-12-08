@@ -527,6 +527,70 @@ def test_given_a_held_confusable_alias_or_over_limit_name_and_allow_name_when_st
     assert fleet.tip() == before
 
 
+def test_given_a_dictionary_word_when_no_then_empty_answer_then_it_cancels_with_the_original_reason(fleet):
+    before = fleet.tip()
+    reader = Reader("n", "")
+
+    outcome = exits(fleet, "dirk", reader)
+
+    assert reader.asked == [word_question("dirk"), QUESTION]
+    assert outcome.code == 2
+    assert "dirk is an English dictionary word" in outcome.message
+    assert fleet.tip() == before
+    assert keep_names(fleet) == []
+
+
+def test_given_an_unknown_name_when_no_then_empty_answer_then_it_cancels_with_the_original_reason(fleet):
+    before = fleet.tip()
+    reader = Reader("n", "   ")
+
+    outcome = exits(fleet, "zara", reader)
+
+    assert reader.asked == [ADD_ZARA, QUESTION]
+    assert outcome.code == 2
+    assert "zara is not in the name database" in outcome.message
+    assert fleet.tip() == before
+
+
+def test_given_a_held_name_when_empty_answer_at_alternative_prompt_then_it_cancels_with_the_held_reason(fleet):
+    hold(fleet, "cleo")
+    before = fleet.tip()
+    reader = Reader("")
+
+    outcome = exits(fleet, "cleo", reader)
+
+    assert reader.asked == [QUESTION]
+    assert outcome.code == 2
+    assert f"cleo is held by {REPO}-two-cleo@{OTHER_HOST}" in outcome.message
+    assert fleet.tip() == before
+
+
+def test_given_a_dictionary_word_when_no_then_another_word_then_yes_then_the_second_word_is_kept_and_held(fleet):
+    reader = Reader("n", "sun", "y")
+
+    reservation = run(fleet, "dirk", reader)
+
+    assert reader.asked == [word_question("dirk"), QUESTION, word_question("sun")]
+    assert reservation.name == "sun" and reservation.kept_word and reservation.added_to_database
+    assert keep_names(fleet) == ["sun"]
+    assert "dirk" not in fleet.rows()
+
+
+def test_given_a_dictionary_word_when_no_then_another_word_then_no_then_empty_then_it_cancels_with_original_reason(
+    fleet,
+):
+    before = fleet.tip()
+    reader = Reader("n", "sun", "n", "")
+
+    outcome = exits(fleet, "dirk", reader)
+
+    assert reader.asked == [word_question("dirk"), QUESTION, word_question("sun"), QUESTION]
+    assert outcome.code == 2
+    assert "dirk is an English dictionary word" in outcome.message
+    assert fleet.tip() == before
+    assert keep_names(fleet) == []
+
+
 # --- through a pseudo-terminal --------------------------------------------------------
 
 _CHILD = textwrap.dedent(

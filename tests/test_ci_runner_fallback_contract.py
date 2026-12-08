@@ -80,6 +80,11 @@ CI_TRIGGERS = {
     "workflow_dispatch": None,
     "schedule": [{"cron": "17 3 * * *"}],
 }
+WORKFLOW_TRIGGERS = {
+    "ci.yml": CI_TRIGGERS,
+    "ci-windows.yml": CI_TRIGGERS,
+    "ci-macos.yml": {event: value for event, value in CI_TRIGGERS.items() if event != "push"},
+}
 SELECTION_CONFIG = REPO / "config" / "test-selection.toml"
 
 
@@ -540,11 +545,11 @@ def test_given_a_broken_expression_when_evaluated_then_the_routing_table_alone_c
 
 
 @pytest.mark.parametrize("workflow", CI_WORKFLOWS)
-def test_given_a_ci_workflow_when_read_then_it_triggers_on_the_same_events(workflow: str) -> None:
+def test_given_a_ci_workflow_when_read_then_it_triggers_on_its_declared_events(workflow: str) -> None:
     data = load_workflows()[workflow]
     triggers = data.get("on", data.get(True))
 
-    assert triggers == CI_TRIGGERS
+    assert triggers == WORKFLOW_TRIGGERS[workflow]
     assert data["permissions"] == {"contents": "read"}
 
 

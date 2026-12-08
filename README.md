@@ -936,9 +936,12 @@ policy in the same registry commit as the reservation, so it is a name for every
 from then on, and a later `ai sync-names` keeps it. At either question, typing another
 name checks that name instead. Answering `n`, or choosing a name that is refused, leads
 to `Name to use instead, or "auto" to pick one:`, which takes another name (added
-without a second question) or `auto`. A value outside the limits is refused with the
-limits printed, and the question repeats until a valid answer, end of input or Ctrl-C
-(exit 130, nothing created). Without a terminal there is no one to ask, so a refused or
+without a second question, or prompted again if it is also an English word), `auto`, or
+an empty line to cancel with the original refusal reason (exit 2). A value outside the
+limits is refused with the limits printed, and the question repeats until a valid answer,
+an empty line, end of input or Ctrl-C (exit 130, nothing created). The same interactive
+prompt runs on the local terminal for remote `-R` launches as well. Without a terminal
+there is no one to ask, so a refused or
 unknown name exits 2: `ai c -N NAME --allow-name` answers yes to either question
 without asking, and `ai add-name NAME` (with `--allow-word` for a dictionary word) adds
 one first. A name held by another session, one edit from a held name, a repo or host

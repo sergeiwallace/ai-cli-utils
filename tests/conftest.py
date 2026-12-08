@@ -605,7 +605,9 @@ def _tmux_argv_is_read_only(command) -> bool:
         return False
     if len(argv) < 2:
         return False
-    return argv[1] in {"-V", "display-message"}
+    if argv[1] in {"-V", "display-message", "list-panes"}:
+        return True
+    return argv[1] == "-S" and len(argv) >= 4 and argv[3] in {"display-message", "list-panes"}
 
 
 def filesystem_is_case_insensitive(path: Path) -> bool:

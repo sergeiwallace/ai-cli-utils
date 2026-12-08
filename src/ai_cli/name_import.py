@@ -38,6 +38,7 @@ from typing import Any
 
 from . import name_registry as reg
 from . import name_schema as schema
+from .git_repair import _git_env
 
 ORACLE_PATH = "config/session-name-approvals.oracle.toml"
 CUTOVER_RECORD = Path("config") / "session-name-cutover.toml"
@@ -220,7 +221,11 @@ def load_oracle(repo: Path) -> Oracle:
             f"{CUTOVER_RECORD.as_posix()} must store oracle_commit and oracle_sha256; nothing was seeded"
         )
     shown = subprocess.run(
-        ["git", "-C", str(repo), "show", f"{commit}:{ORACLE_PATH}"], capture_output=True, text=True, check=False
+        ["git", "-C", str(repo), "show", f"{commit}:{ORACLE_PATH}"],
+        capture_output=True,
+        text=True,
+        env=_git_env(),
+        check=False,
     )
     if shown.returncode != 0:
         raise SeedValidationError(
