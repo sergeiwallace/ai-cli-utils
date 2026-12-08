@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import shlex
+import shutil
 import subprocess
 from unittest.mock import MagicMock, patch
 
@@ -134,6 +135,13 @@ def _run_remote_cli(argv: list[str], *, terminal: bool, reader: ScriptedIO | Non
         if reader is not None
         else (lambda _prompt: (_ for _ in ()).throw(AssertionError("prompted without TTY")))
     )
+    real_which = shutil.which
+
+    def fake_which(name: str, *args, **kwargs):
+        if name in {"claude", "codex", "agy", "pi", "ssh"}:
+            return f"/usr/bin/{name}"
+        return real_which(name, *args, **kwargs)
+
     with (
         patch("sys.argv", argv),
         patch("ai_cli.config.load_config", return_value=config),
@@ -143,6 +151,7 @@ def _run_remote_cli(argv: list[str], *, terminal: bool, reader: ScriptedIO | Non
         patch("ai_cli.config.resolve_project_prefix_by_name", return_value=REPO),
         patch("ai_cli.config._can_prompt", return_value=terminal),
         patch("ai_cli.main._prompt_line", side_effect=prompt_fn),
+        patch("ai_cli.main.shutil.which", side_effect=fake_which),
         patch("ai_cli.main.trigger_background_update"),
         patch("ai_cli.main._track_launch"),
         patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
@@ -157,7 +166,9 @@ def _run_remote_cli(argv: list[str], *, terminal: bool, reader: ScriptedIO | Non
 
 
 def _remote_session_arg(handoff) -> str:
-    return shlex.split(shlex.split(handoff.call_args[0][0][-1])[-1])[-1]
+    wrapped = shlex.split(handoff.call_args[0][0][-1])[-1]
+    inner = wrapped.split("{ ( ", 1)[1].split(" ) 3>&-;", 1)[0]
+    return shlex.split(inner)[-1]
 
 
 def test_given_structured_json_refusal_when_parsed_then_verdict_candidate_and_reason_are_returned():
