@@ -287,6 +287,19 @@ def test_given_a_rename_reserved_when_completed_then_its_record_goes_from_intent
     assert not reg.complete_migration(fleet.registry, OLD_TITLE, HOST)
 
 
+def test_given_a_rename_held_incomplete_when_completed_then_its_recovery_is_cleared_and_the_row_active(fleet):
+    reservation = _reserve_rename(fleet, "cleo")
+    survivors = [{"kind": "worktree", "identifier": f".worktrees/{reservation.title}"}]
+    reg.mark_migration_incomplete(fleet.registry, OLD_TITLE, HOST, survivors)
+    held = fleet.registry.snapshot().rows["cleo"]
+
+    reg.complete_migration(fleet.registry, OLD_TITLE, HOST)
+
+    row = fleet.registry.snapshot().rows["cleo"]
+    assert held["state"] == "migration-incomplete" and held["recovery"] == survivors
+    assert row["state"] == "active" and row["recovery"] is None
+
+
 def test_given_a_failed_rename_when_released_then_its_record_and_row_are_gone(fleet):
     _reserve_rename(fleet, "cleo")
 
