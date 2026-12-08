@@ -1,0 +1,1 @@
+- Re-exec stale remote transport reconnect loops into newly installed `ai-cli-utils` code at a connection drop via `ai internal resume-reconnect`, preserving reconnect counters, credential-wait timing, cleanup commands, and clean-exit session tracking.
