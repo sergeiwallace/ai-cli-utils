@@ -3458,6 +3458,92 @@ def _dispatch_internal(argv: list[str]) -> None:
             sys.exit(1)
         _session_registry.refresh(skip_ids={argv[1]}, timeout=_session_registry.DEFERRED_REFRESH_TIMEOUT_SECONDS)
         sys.exit(0)
+    elif action == "resume-reconnect":
+        if len(argv) != 2:
+            _out.emit(Tag.INTERNAL, "usage", internal_usage("resume-reconnect"), err=True)
+            sys.exit(1)
+        try:
+            state = _transport.load_reconnect_handoff(Path(argv[1]))
+        except (OSError, ValueError) as exc:
+            _out.error(Tag.INTERNAL, "reconnect", f"cannot load reconnect handoff {argv[1]}: {exc}")
+            sys.exit(1)
+        log_path = str(state.get("launch_log_path") or "")
+        launch_log = None
+        if log_path:
+            from . import launch_logging as _launch_logging
+
+            os.environ[_launch_logging.LAUNCH_LOG_ENV] = log_path
+            with contextlib.suppress(OSError):
+                launch_log = _launch_logging.open_launch_log(log_path)
+                launch_log.install_stderr()
+        reporter = _launch_reporter.active()
+        record_id = state.get("record_id") or None
+        on_clean_exit = functools.partial(_mark_session_ended, reporter, record_id) if record_id else None
+        on_exit_receipt = (lambda: _receive_remote_exit(record_id)) if record_id else None
+        try:
+            if state["mode"] == "ssh":
+                outcome_raw = state.get("outcome_path")
+                rc = _transport.run_ssh_with_reconnect(
+                    list(state["ssh_args"]),
+                    list(state["cleanup_cmd"]),
+                    max_attempts=int(state.get("max_attempts", 10)),
+                    backoff_seconds=float(state.get("backoff_seconds", 2.0)),
+                    max_backoff_seconds=float(state.get("max_backoff_seconds", 30.0)),
+                    on_clean_exit=on_clean_exit,
+                    stable_seconds=float(state.get("stable_seconds", 300.0)),
+                    outcome_path=Path(outcome_raw) if outcome_raw else None,
+                    auth_wait_seconds=float(state.get("auth_wait_seconds", 4 * 3600.0)),
+                    auth_backoff_seconds=float(state.get("auth_backoff_seconds", 30.0)),
+                    max_auth_backoff_seconds=float(state.get("max_auth_backoff_seconds", 900.0)),
+                    auth_fault_patterns=tuple(
+                        state.get("auth_fault_patterns") or _transport.DEFAULT_AUTH_FAULT_PATTERNS
+                    ),
+                    on_exit_receipt=on_exit_receipt,
+                    diagnostic_ssh_args=list(state["diagnostic_ssh_args"])
+                    if state.get("diagnostic_ssh_args")
+                    else None,
+                    remote_diagnostic_file=str(state.get("remote_diagnostic_file") or ""),
+                    terminal_exit_codes=tuple(
+                        state.get("terminal_exit_codes") or _transport.DEFAULT_REMOTE_TERMINAL_EXIT_CODES
+                    ),
+                    record_id=record_id,
+                    _handoff=state,
+                )
+            else:
+                import asyncio as _asyncio
+
+                raw_cfg = state.get("config")
+                loop_cfg: dict[str, Any] = raw_cfg if isinstance(raw_cfg, dict) else {}
+                try:
+                    rc = _asyncio.run(
+                        _transport._run_transport_loop(
+                            list(state["ssh_args"]),
+                            list(state["mosh_args"]),
+                            list(state["cleanup_cmd"]),
+                            str(state["session_name"]),
+                            loop_cfg,
+                            tailscale_host=str(state.get("tailscale_host") or ""),
+                            diagnostic_ssh_args=list(state["diagnostic_ssh_args"])
+                            if state.get("diagnostic_ssh_args")
+                            else None,
+                            remote_diagnostic_file=str(state.get("remote_diagnostic_file") or ""),
+                            on_exit_receipt=on_exit_receipt,
+                            ssh_diagnostic_args=list(state["ssh_diagnostic_args"])
+                            if state.get("ssh_diagnostic_args")
+                            else None,
+                            terminal_exit_codes=tuple(
+                                state.get("terminal_exit_codes") or _transport.DEFAULT_REMOTE_TERMINAL_EXIT_CODES
+                            ),
+                            record_id=record_id,
+                            _handoff=state,
+                        )
+                    )
+                finally:
+                    _transport._maybe_stop_vpn_watcher()
+        finally:
+            if launch_log is not None:
+                launch_log.close()
+        sys.exit(rc or 0)
     elif action == "open-vscode-remote":
         if len(argv) not in (3, 4):
             _out.emit(
@@ -7348,6 +7434,7 @@ def _do_session_launch(
                         on_exit_receipt=(lambda: _receive_remote_exit(_record_id)) if _record_id else None,
                         ssh_diagnostic_args=ssh_diagnostic_args,
                         terminal_exit_codes=_remote_terminal_exits,
+                        record_id=_record_id,
                     )
                 )
             finally:
@@ -7395,6 +7482,7 @@ def _do_session_launch(
                     diagnostic_ssh_args=ssh_diagnostic_args,
                     remote_diagnostic_file=remote_diagnostic_file,
                     terminal_exit_codes=_remote_terminal_exits,
+                    record_id=_record_id,
                 )
             )
 

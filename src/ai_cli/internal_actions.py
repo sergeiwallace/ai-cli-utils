@@ -111,6 +111,9 @@ INTERNAL_ACTIONS: dict[str, InternalAction] = {
     ),
     "restart-remedy": InternalAction("<tmux_session>", "Print the remedy for a fenced restart"),
     "restore-transcript": InternalAction("<session_id>", "Restore an archived Claude Code transcript"),
+    "resume-reconnect": InternalAction(
+        "<handoff_json_path>", "Resume a remote transport reconnect loop in fresh code after an install update"
+    ),
     "return-tmux-client": InternalAction("<tmux_session_id>", "Switch a tmux client back to the session it came from"),
     "revoke-heartbeat": InternalAction(
         "<session_id> <generation_token>", "Remove the heartbeat record a supervisor generation created"
