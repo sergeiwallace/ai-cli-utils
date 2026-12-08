@@ -3673,13 +3673,7 @@ def _uv_tool_dir(uv_bin: str) -> "Path":
             return Path(tool_dir_str)
     except OSError:
         pass
-    if os.name == "nt":
-        appdata = os.environ.get("APPDATA", "").strip()
-        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
-        return base / "uv" / "tools"
-    xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
-    base = Path(xdg_data).expanduser() if xdg_data else Path.home() / ".local" / "share"
-    return base / "uv" / "tools"
+    return _config.get_xdg_data_home().parent / "uv" / "tools"
 
 
 def _find_uv_tool_venv(uv_bin: str, package: str) -> "Path | None":
