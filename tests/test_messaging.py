@@ -127,16 +127,43 @@ class TestNATSClientPublish:
         from nats.errors import NoServersError
 
         client = NATSClient()
+        connect_mock = AsyncMock(side_effect=NoServersError)
+        sleep_mock = AsyncMock()
+        tunnel_mock = AsyncMock()
 
         async def run():
             with (
-                patch("nats.connect", new=AsyncMock(side_effect=NoServersError)),
-                patch("asyncio.sleep", new=AsyncMock()),
+                patch("nats.connect", new=connect_mock),
+                patch("asyncio.sleep", new=sleep_mock),
+                patch.object(client, "_open_ssh_tunnel", new=tunnel_mock),
             ):
                 return await client.publish_heartbeat("sess-1", {"status": "WORKING"})
 
         result = asyncio.run(run())
         assert result is False
+        assert connect_mock.call_count == 1
+        assert connect_mock.call_args.kwargs["max_reconnect_attempts"] == 1
+        assert connect_mock.call_args.kwargs["reconnect_time_wait"] == client._HEARTBEAT_RECONNECT_WAIT_SECS
+        assert connect_mock.call_args.kwargs["connect_timeout"] == client._HEARTBEAT_CONNECT_DEADLINE_SECS
+        sleep_mock.assert_not_called()
+        tunnel_mock.assert_not_called()
+
+    @pytest.mark.real_nats
+    def test_given_unreachable_broker_when_publishing_heartbeat_then_fails_fast_without_stalling(self):
+        import socket
+        import time
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            unused_port = probe.getsockname()[1]
+
+        client = NATSClient(servers=[f"nats://127.0.0.1:{unused_port}"])
+        started = time.monotonic()
+        result = asyncio.run(client.publish_heartbeat("sess-1", {"status": "WORKING"}))
+        elapsed = time.monotonic() - started
+
+        assert result is False
+        assert elapsed < 1.0, f"publish_heartbeat stalled for {elapsed:.2f}s with an unreachable broker"
 
     def test_publish_event_sends_correct_subject_and_payload(self):
         client = NATSClient()
