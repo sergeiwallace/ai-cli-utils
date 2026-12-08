@@ -46,6 +46,8 @@ timeout_seconds = 10       # optional: overrides the default for this extension 
 | `command` | `[extensions.run.<name>]` | required | The command and its arguments, as a list of strings |
 | `on_error` | `[extensions.run.<name>]` | the `[extensions]` value | This extension's error policy |
 | `timeout_seconds` | `[extensions.run.<name>]` | the `[extensions]` value | This extension's time limit |
+| `enabled` | `[extensions.run.<name>]` | `true` | Set `false` to skip this extension silently |
+| `hosts` | `[extensions.run.<name>]` | all hosts | Optional list of host IDs where this extension runs; skipped silently on other hosts |
 
 The `<name>` of each table is how the extension is named in launch output and the log. Extensions run in the order they appear in the file.
 
@@ -74,7 +76,7 @@ Each extension runs once per `ai c` launch, after the launcher's own update chec
 
 An extension runs to completion: the launch waits until it exits or its `timeout_seconds` passes, and a command still running at the timeout is stopped and counts as failed. An extension that needs something to keep running after the launch, such as a watcher or a local server, must start that process detached (in the background, with its own output redirected) and then exit. The launcher does not track or stop processes an extension leaves behind.
 
-Its standard input is empty, so it cannot prompt for input. Its standard output and error are captured into the launch log, and the last non-empty line it printed is also shown on the terminal, so an extension can report its own one-line status there (for example "started" or "disabled on this machine").
+Its standard input is empty, so it cannot prompt for input. Its standard output and error are captured into the launch log, and the last non-empty line it printed is also shown on the terminal, so an extension can report its own one-line status there (for example "started" or "already running"). When an extension is disabled for the host — either by `enabled = false`, by `hosts`, or by exiting 0 with a `disabled` status line — nothing is logged for it at normal verbosity.
 
 ## Errors: warn or fail
 
