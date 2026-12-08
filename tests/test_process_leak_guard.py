@@ -1068,7 +1068,9 @@ def test_given_leaked_parent_supervising_nested_pytest_controller_and_worker_whe
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
-                Path({str(worker_ready)!r}).write_text(
+                ready = Path({str(worker_ready)!r})
+                partial = ready.with_name(ready.name + ".partial")
+                partial.write_text(
                     json.dumps(
                         {{
                             "pid": pid,
@@ -1079,6 +1081,7 @@ def test_given_leaked_parent_supervising_nested_pytest_controller_and_worker_whe
                     ),
                     encoding="utf-8",
                 )
+                os.replace(partial, ready)
                 time.sleep(60)
         """),
         encoding="utf-8",
@@ -1118,7 +1121,14 @@ def test_given_leaked_parent_supervising_nested_pytest_controller_and_worker_whe
             while not ready.exists() and time.monotonic() < deadline:
                 time.sleep(0.05)
             assert ready.exists(), "nested xdist worker did not start"
-            worker = json.loads(ready.read_text(encoding="utf-8"))
+            while True:
+                try:
+                    worker = json.loads(ready.read_text(encoding="utf-8"))
+                    break
+                except PermissionError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
             print(
                 json.dumps(
                     {{
@@ -1503,7 +1513,14 @@ def test_given_wrapper_running_inner_pytest_when_sweeping_then_inner_pytest_is_e
             while not ready.exists() and time.monotonic() < deadline:
                 time.sleep(0.05)
             assert ready.exists()
-            inner_info = json.loads(ready.read_text(encoding="utf-8"))
+            while True:
+                try:
+                    inner_info = json.loads(ready.read_text(encoding="utf-8"))
+                    break
+                except PermissionError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
             print(
                 json.dumps(
                     {{

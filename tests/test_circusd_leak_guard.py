@@ -32,13 +32,15 @@ _PARENT_WITH_CHILD = (
 )
 
 
-def _pid_is_gone(pid: int, timeout: float = 10.0) -> bool:
-    """Return True once *pid* is no longer running (or is already a zombie)."""
+def _pid_is_gone(pid: int, timeout: float = 10.0, *, create_time: float | None = None) -> bool:
+    """Return True once *pid* is no longer running, is a zombie, or now names a process other than *create_time*'s."""
     deadline = monotonic() + timeout
     while True:
         try:
             proc = psutil.Process(pid)
             if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
+                return True
+            if create_time is not None and float(proc.create_time()) != create_time:
                 return True
         except psutil.NoSuchProcess:
             return True
@@ -64,7 +66,7 @@ def test_given_live_daemon_and_child_when_stop_circusd_by_pidfile_runs_then_stop
         assert proc.stdout is not None
         child_pid = int(proc.stdout.readline().strip())
         proc.stdout.close()
-        assert psutil.pid_exists(child_pid)
+        child_ct = float(psutil.Process(child_pid).create_time())
 
         pidfile = tmp_path / "circusd.pid"
         pidfile.write_text(f"{proc.pid}\n", encoding="utf-8")
@@ -72,7 +74,7 @@ def test_given_live_daemon_and_child_when_stop_circusd_by_pidfile_runs_then_stop
         assert stop_circusd_by_pidfile(pidfile) is True
         proc.wait(timeout=10)
         assert _pid_is_gone(proc.pid)
-        assert _pid_is_gone(child_pid)
+        assert _pid_is_gone(child_pid, create_time=child_ct)
         assert not pidfile.exists()
     finally:
         reap(proc)
@@ -218,7 +220,7 @@ def test_given_leaked_circusd_when_sessionfinish_runs_then_reaps_process_and_fai
     try:
         suite_conftest._run_sessionfinish_guards(session)
         leaked.wait(timeout=10)
-        assert _pid_is_gone(leaked.pid)
+        assert _pid_is_gone(leaked.pid, create_time=float(leaked_handle.create_time()))
         assert session.exitstatus == pytest.ExitCode.TESTS_FAILED
         reporter.write_sep.assert_called_once()
         reporter.write_line.assert_called_once()
