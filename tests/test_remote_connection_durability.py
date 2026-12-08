@@ -177,7 +177,7 @@ class TestTheTerminalIsHandedBack:
     mouse report (``CSI < 35 ; 66 ; 6 M``) with its introducer already consumed.
     """
 
-    def _drive_loop(self, tmp_path, returncode=0, poll_sequence=None, isatty=True):
+    def _drive_loop(self, tmp_path, returncode=0, poll_sequence=None, isatty=True, config=None):
         proc = _make_proc(returncode=returncode, poll_sequence=poll_sequence or [None, returncode])
         nc = _mock_nats_client()
         written = []
@@ -198,7 +198,13 @@ class TestTheTerminalIsHandedBack:
                 patch("asyncio.sleep", new_callable=AsyncMock),
                 patch.object(_transport.sys, "stdout", stream),
             ):
-                await _run_transport_loop(["ssh", "-t", "user@host", "cmd"], MOSH_ARGS, CLEANUP_CMD, SESSION, CONFIG)
+                await _run_transport_loop(
+                    ["ssh", "-t", "user@host", "cmd"],
+                    MOSH_ARGS,
+                    CLEANUP_CMD,
+                    SESSION,
+                    config or CONFIG,
+                )
 
         asyncio.run(run())
         return "".join(written)
@@ -258,7 +264,12 @@ class TestTheTerminalIsHandedBack:
         the restore has to be unconditional on the way out rather than tied to a
         successful exit.
         """
-        emitted = self._drive_loop(tmp_path, returncode=255, poll_sequence=[None, 255])
+        emitted = self._drive_loop(
+            tmp_path,
+            returncode=255,
+            poll_sequence=[None, 255],
+            config={**CONFIG, "remote": {"reconnect_attempts": 1}},
+        )
 
         assert "\x1b[?1006l" in emitted
         assert "\x1b[?2004l" in emitted

@@ -19,6 +19,7 @@ Design: docs/designs/codex-session-naming.md.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -26,6 +27,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -93,7 +95,23 @@ def _thread_id(value: object) -> bool:
 
 
 def _read(path: Path) -> dict:
-    doc = json.loads(path.read_text(encoding="utf-8"))
+    if os.name == "nt":
+        text = path.read_text(encoding="utf-8")
+    else:
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(directory)
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+                raise IdentityError("Codex slot directory must be owned by the current user")
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            with os.fdopen(fd, encoding="utf-8") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                    raise IdentityError("Codex slot must be an owned regular file")
+                text = stream.read()
+        finally:
+            os.close(directory)
+    doc = json.loads(text)
     if not isinstance(doc, dict) or doc.get("schema_version") != SCHEMA_VERSION:
         raise IdentityError("Codex slot schema is incompatible; identity is unknown")
     if not {"phase", "thread_id", "rollout_path", "result", "resumable", "in_flight"} <= doc.keys():
@@ -196,10 +214,64 @@ def _check_writer(launch: dict) -> None:
     # UNPROVEN alone (which can also mean access denied) as pid reuse.
 
 
+def _open_private_directory(path: Path) -> int:
+    """Open and secure the owned directory without following its final component."""
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            raise IdentityError("Codex slot directory must be owned by the current user")
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            os.fchmod(fd, 0o700)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _private_directory(path: Path) -> None:
+    if os.name == "nt":
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return
+    os.close(_open_private_directory(path))
+
+
 def _write(path: Path, doc: dict) -> None:
-    staged = path.with_suffix(".pending")
-    staged.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-    replace_file(staged, path)
+    if os.name == "nt":
+        _private_directory(path.parent)
+        fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".pending", dir=path.parent)
+        staged = Path(name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(json.dumps(doc, indent=2) + "\n")
+            replace_file(staged, path)
+        finally:
+            staged.unlink(missing_ok=True)
+        return
+    directory = _open_private_directory(path.parent)
+    staged_name = f".{path.name}.{secrets.token_hex(16)}.pending"
+    fd = -1
+    try:
+        try:
+            info = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                raise IdentityError("Codex slot must be an owned regular file")
+        fd = os.open(staged_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            fd = -1
+            stream.write(json.dumps(doc, indent=2) + "\n")
+        os.replace(staged_name, path.name, src_dir_fd=directory, dst_dir_fd=directory)
+    finally:
+        if fd != -1:
+            os.close(fd)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(staged_name, dir_fd=directory)
+        os.close(directory)
 
 
 def _client() -> Codex:
@@ -235,12 +307,12 @@ def prepare(
     """
     if start_fresh is not None and start_fresh != slot:
         raise IdentityError("start-fresh session does not match this launch")
-    path = path.resolve()
+    path = path.absolute()
     if "\n" in str(path) or "\r" in str(path):
         raise IdentityError("Codex slot path cannot be represented in the launcher reply")
     if not CLIENT_VERSION.fullmatch(client_version):
         raise IdentityError("Codex client version is unreadable; identity result is unknown")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    _private_directory(path.parent)
     with portalocker.Lock(str(path) + ".lock", timeout=5):
         doc = _read(path) if path.exists() else None
         target = "new"

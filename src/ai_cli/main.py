@@ -7008,11 +7008,14 @@ def _do_session_launch(
         # source to survive it.
         alive_interval = remote_cfg.get("server_alive_interval", 30)
         alive_count_max = remote_cfg.get("server_alive_count_max", 3)
+        connect_timeout = remote_cfg.get("connect_timeout", 10)
         ssh_args = [
             "ssh",
             "-t",
             "-p",
             port,
+            "-o",
+            f"ConnectTimeout={connect_timeout}",
             "-o",
             f"ServerAliveInterval={alive_interval}",
             "-o",
@@ -7166,7 +7169,7 @@ def _do_session_launch(
         # The ssh_config/remote-machine ALIAS only: the registry never holds a host, user
         # or key path, and relaunch_argv is the `ai` command line, never this ssh one.
         _registry_remote = {"alias": remote_alias, "session": _r_ai_name}
-        ssh_remote_cmd = _remote_agent_diagnostic_setup(remote_diagnostic_file) + remote_cmd
+        ssh_remote_cmd = _mosh_remote_command(remote_cmd, remote_diagnostic_file)
         ssh_args.append(f"{remote_shell} -l -c {shlex.quote(ssh_remote_cmd)}")
 
         diagnostic_ssh_args = ["ssh", "-T", "-p", port, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
@@ -9738,6 +9741,9 @@ def cmd_doctor(dry_run):
         ("compact", compact.usable, compact_note),
     ):
         _out.emit(Tag.DOCTOR, "check", f"  {'OK  ' if present else 'MISS'}  {label:<8} {note}")
+
+    if sshd_advisory := _transport.check_local_sshd_max_startups():
+        _out.emit(Tag.DOCTOR, "check", f"  WARN  {'sshd':<8} {sshd_advisory}")
 
     # Each agent CLI resolved as a launch from here resolves it: on the PATH of this
     # directory's direnv environment, through shutil.which (PATHEXT on Windows). A shell's
