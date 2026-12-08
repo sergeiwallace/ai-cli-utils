@@ -14,7 +14,10 @@ segment that marks a chief), ``instance_key_prefix`` (the registry's chief insta
 ``<prefix>/<machine-key>``) and ``homes_dir`` (relative to ``$XDG_STATE_HOME`` unless
 absolute). A launch that needs one that is unset refuses and names it. Two optional lists
 add synonyms for the built-in names: ``command_aliases`` (extra subcommands that are
-``ai c -F``) and ``flag_aliases`` (extra long flags that are ``--chief``).
+``ai c -F``) and ``flag_aliases`` (extra long flags that are ``--chief``). A third,
+``retired_session_names``, lists segments that marked a chief before ``session_name``: a
+chief still registered under one is attached to, and told to migrate when it must be
+relaunched, while a new session named with one is refused.
 
 This module owns the launch-side bookkeeping around that home:
 
@@ -89,8 +92,38 @@ def _session_name() -> str:
     return setting("session_name").casefold()
 
 
-def _chief_segment(session_name: str) -> re.Pattern[str]:
-    return re.compile(rf"(?:^|-){re.escape(session_name)}(?:-|$)")
+def retired_session_names() -> tuple[str, ...]:
+    """``[firstmate] retired_session_names``, casefolded: the segments that marked a chief before.
+
+    Empty without a configured ``session_name``, and never the current segment itself.
+    """
+    current = _session_name()
+    section = _config.load_config().get(SETTINGS_SECTION)
+    value = section.get("retired_session_names") if isinstance(section, dict) else None
+    if not current or not isinstance(value, list):
+        return ()
+    folded = (item.strip().casefold() for item in value if isinstance(item, str))
+    return tuple(dict.fromkeys(item for item in folded if item and item != current))
+
+
+def segment_pattern() -> str:
+    """A regular expression matching the current chief segment or a retired one; "" with none configured."""
+    current = _session_name()
+    if not current:
+        return ""
+    return "(?:" + "|".join(re.escape(name) for name in (current, *retired_session_names())) + ")"
+
+
+def _chief_segment() -> re.Pattern[str] | None:
+    segments = segment_pattern()
+    return re.compile(rf"(?:^|-)({segments})(?:-|$)") if segments else None
+
+
+def retired_segment(name: str) -> str:
+    """The retired chief segment ``name`` carries, or ""."""
+    pattern = _chief_segment()
+    match = pattern.search(name.casefold()) if pattern and name else None
+    return match.group(1) if match and match.group(1) != _session_name() else ""
 
 
 def _known_names() -> frozenset[str]:
@@ -116,17 +149,17 @@ def is_chief_positional(name: str) -> bool:
     in one (``myproject-box-chief-1``, ``c-r-myproject-box-chief-1`` for session name
     ``chief``). With no session name configured, no positional name is a chief launch.
     """
-    session_name = _session_name()
-    if not name or not session_name:
+    segments = segment_pattern()
+    if not name or not segments:
         return False
-    match = re.search(rf"(?:^|-){re.escape(session_name)}(?:-([a-z0-9]+))?$", name.casefold())
+    match = re.search(rf"(?:^|-){segments}(?:-([a-z0-9]+))?$", name.casefold())
     return bool(match) and (match.group(1) is None or _names_one_chief(match.group(1)))
 
 
 def names_a_chief(name: str) -> bool:
-    """True when ``name`` carries the configured chief session-name segment anywhere."""
-    session_name = _session_name()
-    return bool(name) and bool(session_name) and bool(_chief_segment(session_name).search(name.casefold()))
+    """True when ``name`` carries the configured chief session-name segment, or a retired one, anywhere."""
+    pattern = _chief_segment()
+    return bool(name) and pattern is not None and bool(pattern.search(name.casefold()))
 
 
 def chief_session_name(name: str) -> str:
@@ -151,12 +184,14 @@ def chief_slot(name: str) -> str:
 
     Prefix-agnostic (``c-r-myproject-box-chief-1``, ``myproject-box-chief-1`` and
     ``chief-1`` are all ``chief-1``) and sanitized the way a session slot is, so a
-    request and a registration compare equal exactly when they name the same chief.
+    request and a registration compare equal exactly when they name the same chief. A
+    retired segment reads as the current one, so a chief registered before the rename is
+    the same chief.
     """
     folded = name.casefold()
-    session_name = _session_name()
-    match = _chief_segment(session_name).search(folded) if session_name else None
-    tail = folded[match.start() :] if match else folded
+    pattern = _chief_segment()
+    match = pattern.search(folded) if pattern else None
+    tail = _session_name() + folded[match.end(1) :] if match else folded
     return re.sub(r"-+", "-", re.sub(r"[^a-z0-9_-]+", "-", tail)).strip("-")
 
 
@@ -321,20 +356,28 @@ def verified_chief_environment(session_title: str) -> dict[str, str]:
     session; any other session, an unreadable registration or an unresolvable home gets
     nothing.
     """
+    home = _registered_chief_home(session_title, None, None)
+    return {FM_HOME_ENV: str(home), ROLE_ENV: ROLE} if home is not None else {}
+
+
+def is_registered_chief(name: str, fm_home: str | None = None, machine_key: str | None = None) -> bool:
+    """Whether this machine's validated chief home registers ``name`` as its chief's agent or tmux target."""
+    return _registered_chief_home(name, fm_home, machine_key) is not None
+
+
+def _registered_chief_home(name: str, fm_home: str | None, machine_key: str | None) -> Path | None:
     try:
-        home = resolve_chief_home(None, None)
+        home = resolve_chief_home(fm_home, machine_key)
         validate_chief_home(home)
         registration = read_registration(home)
     except FirstmateError:
-        return {}
+        return None
     record = registration or {}
     agent = str(record.get("native_agent_name") or "")
     if not agent:
-        return {}
+        return None
     target = str(record.get("tmux_target") or "")
-    if session_title not in {name for name in (agent, target, f"c-{agent}", f"c-r-{agent}") if name}:
-        return {}
-    return {FM_HOME_ENV: str(home), ROLE_ENV: ROLE}
+    return home if name in {item for item in (agent, target, f"c-{agent}", f"c-r-{agent}") if item} else None
 
 
 def tmux_has_session(target: str) -> bool:

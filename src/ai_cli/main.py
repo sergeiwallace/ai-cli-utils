@@ -9485,9 +9485,8 @@ def _running_chief(registration: dict | None, naming_prefix: str, session_name: 
     if registration is not None and _firstmate.registration_is_live(registration):
         target = str(registration.get("tmux_target") or "")
         return str(registration.get("native_agent_name") or _firstmate.chief_slot(target)), target, True
-    pattern = re.compile(
-        rf"^[a-z]+(?:-r)?-({re.escape(naming_prefix.casefold())}-{re.escape(session_name)}(?:-[a-z0-9_-]+)?)$"
-    )
+    segments = _firstmate.segment_pattern() or re.escape(session_name)
+    pattern = re.compile(rf"^[a-z]+(?:-r)?-({re.escape(naming_prefix.casefold())}-{segments}(?:-[a-z0-9_-]+)?)$")
     try:
         names = _session._tmux_session_names()
     except OSError:
@@ -9727,6 +9726,20 @@ def _prepare_chief_launch(
     if resuming and named:
         # The chief already holds its name: reattach to that title rather than reserve it again.
         naming = replace(naming, custom=None, session_names=True)
+    retired = _firstmate.retired_segment(resumed_name) if resuming else ""
+    if retired:
+        renamed = re.sub(rf"(^|-){re.escape(retired)}(-|$)", rf"\g<1>{chief_name}\g<2>", resumed_name, count=1)
+        end_first = f"end its tmux session (`tmux kill-session -t ={running[1]}`), then " if running else ""
+        _out.error(
+            Tag.COS,
+            "start",
+            f"firstmate {resumed_name} is named with the retired segment {retired!r}; relaunching it as "
+            f"{renamed} would start a new conversation and leave its worktree behind. "
+            f"On {_config.detect_machine_profile()['host_id']}, {end_first}move it with "
+            f"`ai migrate-session {resumed_name} {renamed} -r {_config._find_project_dir(chief_project)}` "
+            "and re-run this command.",
+        )
+        sys.exit(1)
 
     try:
         tmux_target, ai_name = _resolve_session_identity(
@@ -9889,6 +9902,13 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
         raise click.UsageError(str(exc)) from exc
     naming = _NamingRequest.from_options(options)
     chief_name = _firstmate.setting("session_name").casefold()
+    retired = _firstmate.retired_segment(name)
+    if retired and not options.get("remote") and not _firstmate.is_registered_chief(name, fm_home, machine_key):
+        raise click.UsageError(
+            f"{name!r} carries the retired firstmate segment {retired!r}; chiefs are now named with "
+            f"{chief_name!r}: launch `ai {engine} {chief_name}[-SUFFIX]`, and move a session still named "
+            f"with {retired!r} with `ai migrate-session OLD NEW`"
+        )
     if chief_name and name.casefold() == chief_name and ctx.args and ctx.args[0].isdigit():
         # `ai c chief 1` is `ai c chief-1`: the number is the chief's index, not an
         # argument for the engine, which is where an extra positional otherwise goes.
@@ -11459,6 +11479,26 @@ def _migration_stem(repo_root: Path) -> str:
     )
 
 
+def _own_name_relabel(repo_root: Path, old: str, new: str) -> tuple[str, str] | None:
+    """``(first name, new label)`` when NEW only relabels OLD and keeps its first name; else None.
+
+    Such a rename goes through the name registry like ``--to-name``, so the row OLD holds
+    is retitled rather than refused as a hand-typed first name.
+    """
+    from . import migrate_names
+
+    try:
+        stem = _migration_stem(repo_root)
+    except (_session_naming.HostAliasError, _config.ProjectPrefixError):
+        return None
+    before, after = migrate_names.split_title(old, stem), migrate_names.split_title(new, stem)
+    if before is None or after is None or after.stem != stem or not after.label:
+        return None
+    if before.tail != after.tail or not after.tail.isalpha() or before.label == after.label:
+        return None
+    return after.tail, after.label
+
+
 def _migrate_progress(line: str) -> None:
     """One progress line of a slow ``ai migrate-session`` step, on stderr at default verbosity."""
     _out.emit(Tag.MIGRATE, "migrate", line, err=True)
@@ -11486,9 +11526,19 @@ def _names_registry_or_exit(*, read_only: bool = False):
 
 
 def _migrate_one_to_name(
-    repo_root: Path, old: str, name: str | None, *, max_length: int | None, dry_run: bool, yes: bool = False
+    repo_root: Path,
+    old: str,
+    name: str | None,
+    *,
+    max_length: int | None,
+    dry_run: bool,
+    yes: bool = False,
+    label: str | None = None,
 ) -> int:
-    """``ai migrate-session OLD --to-name [NAME]``: reserve, rename, complete; 0 on success."""
+    """``ai migrate-session OLD --to-name [NAME]``: reserve, rename, complete; 0 on success.
+
+    ``label`` replaces OLD's label in the new title, for a session keeping its first name.
+    """
     from . import migrate_names, session_clients
     from . import name_registry as _names
     from . import session_title as _session_title
@@ -11521,6 +11571,8 @@ def _migrate_one_to_name(
         own = snapshot.rows.get(old.rsplit("-", 1)[-1])
         if own and own.get("title") == old and _session_naming.machine_identity(host).holds(own):
             slot = replace(slot, label=own.get("label"))
+        if label is not None:
+            slot = replace(slot, label=label)
         migrate_names.bounded_max_length(max_length, snapshot.policy)
     except (_session_naming.HostAliasError, _config.ProjectPrefixError, _names.RegistryError) as exc:
         _out.error(Tag.MIGRATE, "migrate", f"{exc}")
@@ -12150,6 +12202,8 @@ def _remote_migration_status(names: list[str], *, every: bool) -> int:
         "is skipped and named. It checks the installed `ai` once, lists what it would finish and asks "
         "unless -y is given, and with -n/--dry-run writes nothing. It prints one row per pair and "
         "exits 1 if any pair is left partial or skipped.\n\n"
+        "A NEW that only changes OLD's label and keeps its first name (`myrepo-box-chief-ada` to "
+        "`myrepo-box-fm-ada`) is retitled in the name registry like -t/--to-name.\n\n"
         "With -t/--to-name [NAME], reserve a first name (NAME, or the shortest free one) and migrate "
         "OLD to it; with -a/--all -T/--to-names, list every index-named session of the repo on this "
         "host, and with -y migrate each stopped one. -L/--max-length N picks names of at most N "
@@ -12336,6 +12390,11 @@ def cmd_migrate_session(
         sys.exit(_migrate_one_to_name(repo_root, old, to_name or None, max_length=max_length, dry_run=dry_run, yes=yes))
     if not old or not new:
         raise click.UsageError("OLD and NEW are both required, or use --to-name or --all --to-names")
+    relabel = None if (finish or beads_only or accept_kept_hold) else _own_name_relabel(repo_root, old, new)
+    if relabel is not None:
+        _require_current_installed_build(dry_run=dry_run)
+        name, label = relabel
+        sys.exit(_migrate_one_to_name(repo_root, old, name, max_length=None, dry_run=dry_run, yes=yes, label=label))
     if not beads_only and not accept_kept_hold:
         _require_current_installed_build(dry_run=dry_run)
 
