@@ -102,6 +102,7 @@ DEFAULT_CONFIG = "config/test-selection.toml"
 PATH_TOKEN = re.compile(r"[\w./\\-]+")
 DOTTED = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$")
 IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+WHITESPACE = re.compile(r"\s")
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 COMMAND_DECORATORS = {"command", "group"}
 CLICK_SUFFIXES = ("-command", "-cmd", "-group", "-grp")
@@ -525,10 +526,12 @@ def walk(root: ast.AST) -> list[ast.AST]:
     for node in nodes:
         for name in node._fields:
             value = getattr(node, name, None)
-            if isinstance(value, ast.AST):
+            if type(value) is list:
+                for item in value:
+                    if isinstance(item, ast.AST):
+                        nodes.append(item)
+            elif isinstance(value, ast.AST):
                 nodes.append(value)
-            elif isinstance(value, list):
-                nodes += [item for item in value if isinstance(item, ast.AST)]
     return nodes
 
 
@@ -694,9 +697,15 @@ def joined_base(node: ast.AST) -> ast.AST | None:
     return None
 
 
-def built_paths(nodes: list[ast.AST]) -> list[ast.expr]:
+def built_paths(
+    nodes: list[ast.AST],
+    *,
+    joined: list[ast.expr] | None = None,
+    assigns: list[ast.Assign | ast.AnnAssign] | None = None,
+) -> list[ast.expr]:
     """The outermost joined-path expressions, skipping a variable's value when the variable only seeds longer paths."""
-    joined = [n for n in nodes if isinstance(n, ast.expr) and is_joined(n)]
+    if joined is None:
+        joined = [n for n in nodes if isinstance(n, ast.expr) and is_joined(n)]
     inner = set()
     seeds = set()
     for node in joined:
@@ -708,7 +717,8 @@ def built_paths(nodes: list[ast.AST]) -> list[ast.expr]:
         if isinstance(base, ast.Name):
             seeds.add(base.id)
     seeded_values = set()
-    for node in nodes:
+    assign_nodes = nodes if assigns is None else assigns
+    for node in assign_nodes:
         if not isinstance(node, ast.Assign) or len(node.targets) != 1:
             continue
         target = node.targets[0]
@@ -918,6 +928,25 @@ def span(low: int, high: int) -> str:
     return f"line {low}" if low == high else f"lines {low}-{high}"
 
 
+def _index_tests_by_stem(test_files: list[str]) -> dict[str, list[str]]:
+    by_stem: dict[str, list[str]] = {}
+    for test in test_files:
+        name = test.rsplit("/", 1)[-1]
+        if not name.startswith("test_"):
+            continue
+        rest = name[5:]
+        stems: set[str] = set()
+        if rest.endswith(".py"):
+            stems.add(rest[:-3])
+        idx = rest.find("_")
+        while idx != -1:
+            stems.add(rest[:idx])
+            idx = rest.find("_", idx + 1)
+        for stem in stems:
+            by_stem.setdefault(stem, []).append(test)
+    return by_stem
+
+
 @dataclass
 class Index:
     """What every test file and helper in one tree references, keyed for lookup by changed path."""
@@ -937,12 +966,21 @@ class Index:
     _words: dict[str, dict[str, int]] | None = None
     helper_set: set[str] = field(default_factory=set)
     source_importers: dict[str, list[tuple[str, int]]] | None = None
+    tests_by_stem: dict[str, list[str]] = field(default_factory=dict)
+    _path_set: frozenset[str] = field(default_factory=frozenset)
+    _test_set: frozenset[str] = field(default_factory=frozenset)
+    _fixture_basenames: frozenset[str] = field(default_factory=frozenset)
 
     @classmethod
     def build(cls, tree: Tree, config: Config) -> Index:
         index = cls(tree, config)
+        index._path_set = frozenset(tree.paths)
         index.test_files = [p for p in tree.paths if first_match(p, config.test_globs)]
-        tests = set(index.test_files)
+        tests = frozenset(index.test_files)
+        index._test_set = tests
+        index.tests_by_stem = _index_tests_by_stem(index.test_files)
+        fixture_prefixes = tuple(d.rstrip("/") + "/" for d in config.fixture_dirs)
+        index._fixture_basenames = frozenset(p.rsplit("/", 1)[-1] for p in tree.paths if p.startswith(fixture_prefixes))
         index.helpers = [
             p
             for p in tree.paths
@@ -976,20 +1014,53 @@ class Index:
 
     def _scan_test(self, path: str) -> None:
         text = self.tree.text(path) or ""
+        known_paths = self._path_set
         for number, line in enumerate(text.splitlines(), 1):
-            for token in set(PATH_TOKEN.findall(line)):
+            seen_tokens: set[str] | None = None
+            for token in PATH_TOKEN.findall(line):
+                if token not in known_paths and not token.endswith(".") and not token.startswith("./"):
+                    continue
+                if seen_tokens is None:
+                    seen_tokens = set()
+                if token in seen_tokens:
+                    continue
+                seen_tokens.add(token)
                 for variant in {token, token.rstrip("."), token.removeprefix("./")}:
-                    if variant:
+                    if variant in known_paths:
                         self.path_tokens.setdefault(variant, []).append((path, number))
         module = self.tree.module(path)
         if module is None:
             return
         evaluator = PathEvaluator(path)
         nodes = walk(module)
-        assigns = sorted(
-            (n for n in nodes if isinstance(n, ast.Assign | ast.AnnAssign) and n.value is not None),
-            key=lambda n: (n.lineno, n.col_offset),
-        )
+        assigns: list[ast.Assign | ast.AnnAssign] = []
+        imports: list[ast.Import | ast.ImportFrom] = []
+        strings: list[tuple[str, int]] = []
+        joined: list[ast.expr] = []
+        constant_type = ast.Constant
+        assign_type = ast.Assign
+        ann_assign_type = ast.AnnAssign
+        import_type = ast.Import
+        import_from_type = ast.ImportFrom
+        binop_type = ast.BinOp
+        call_type = ast.Call
+        div_type = ast.Div
+        for node in nodes:
+            node_type = type(node)
+            if node_type is constant_type:
+                if type(node.value) is str:
+                    strings.append((node.value, node.lineno))
+            elif node_type is assign_type or node_type is ann_assign_type:
+                if node.value is not None:
+                    assigns.append(node)
+            elif node_type is import_type or node_type is import_from_type:
+                imports.append(node)
+            elif node_type is binop_type:
+                if type(node.op) is div_type:
+                    joined.append(node)
+            elif node_type is call_type and is_joined(node):
+                joined.append(node)
+        assigns.sort(key=lambda n: (n.lineno, n.col_offset))
         for node in assigns:
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             if len(targets) == 1 and isinstance(targets[0], ast.Name) and node.value is not None:
@@ -997,42 +1068,49 @@ class Index:
                 if value is not None:
                     evaluator.env[targets[0].id] = value
         package = self.package_of(path)
-        for node in nodes:
-            if isinstance(node, ast.Import | ast.ImportFrom):
-                for target in imported_modules(node, package, self.known):
-                    self.imports.setdefault(target, []).append((path, node.lineno))
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-                self._scan_string(path, node.value, node.lineno)
-        for node in built_paths(nodes):
+        for node in imports:
+            for target in imported_modules(node, package, self.known):
+                self.imports.setdefault(target, []).append((path, node.lineno))
+        for text_value, lineno in strings:
+            self._scan_string(path, text_value, lineno)
+        for node in built_paths(nodes, joined=joined, assigns=assigns):
             value = evaluator.value(node)
             if value is not None and value[1]:
                 self.joined.setdefault("/".join(value[1]), []).append((path, node.lineno))
 
     def _scan_string(self, path: str, value: str, line: int) -> None:
-        if len(value) > 300 or any(c.isspace() for c in value):
+        if len(value) > 300 or WHITESPACE.search(value) is not None:
             return
         if DOTTED.match(value):
             target = resolve_dotted(value, self.known)
             if target is not None:
                 self.string_refs.setdefault(target, []).append((path, line))
         self.strings.setdefault(value, []).append((path, line))
-        base = value.replace("\\", "/").rsplit("/", 1)[-1]
-        if base:
-            self.basenames.setdefault(base, []).append((path, line))
+        if self._fixture_basenames:
+            base = value.replace("\\", "/").rsplit("/", 1)[-1]
+            if base in self._fixture_basenames:
+                self.basenames.setdefault(base, []).append((path, line))
 
     def words(self) -> dict[str, dict[str, int]]:
         """Identifier -> test file -> the first line naming it."""
         if self._words is None:
             words: dict[str, dict[str, int]] = {}
             for test in self.test_files:
+                seen: set[str] = set()
                 for number, line in enumerate(self.tree.lines(test), 1):
                     for word in IDENTIFIER.findall(line):
-                        words.setdefault(word, {}).setdefault(test, number)
+                        if word not in seen:
+                            seen.add(word)
+                            entry = words.get(word)
+                            if entry is None:
+                                words[word] = {test: number}
+                            else:
+                                entry[test] = number
             self._words = words
         return self._words
 
     def is_test(self, path: str) -> bool:
-        return first_match(path, self.config.test_globs) is not None
+        return path in self._test_set or first_match(path, self.config.test_globs) is not None
 
     def is_helper(self, path: str) -> bool:
         return path in self.helper_set
@@ -1397,6 +1475,14 @@ class Planner:
         self._hub_references: dict[str, dict[str, Site]] = {}
         self._moved: dict[str, set[str]] = {}
         self._annotation_profiles: dict[str, tuple[set[str], set[str]]] = {}
+        self._matching_tests_cache: dict[tuple[str, ...], tuple[str, ...]] = {}
+
+    def _matching_tests(self, patterns: tuple[str, ...]) -> tuple[str, ...]:
+        cached = self._matching_tests_cache.get(patterns)
+        if cached is None:
+            cached = tuple(test for test in self.head.test_files if first_match(test, patterns))
+            self._matching_tests_cache[patterns] = cached
+        return cached
 
     def base_index(self) -> Index:
         if self._base_index is None:
@@ -1646,7 +1732,7 @@ class Planner:
         found = []
         for row in rows:
             evidence = f"{self.config.path} [[map]] {row.name}: {name}"
-            tests = [test for test in self.head.test_files if first_match(test, row.tests)]
+            tests = self._matching_tests(row.tests)
             found += [Reason("map", hub, evidence, f"{detail}; {row.reason}", test) for test in tests]
             if not tests:
                 found.append(Reason("map", hub, evidence, f"{detail}; {row.reason}"))
@@ -1902,7 +1988,7 @@ class Planner:
                 row = self.config.lock_packages.get(package)
                 if row is not None:
                     reached = True
-                    tests = [test for test in self.head.test_files if first_match(test, row.tests)]
+                    tests = self._matching_tests(row.tests)
                     if not tests:
                         self.fail_unknown(
                             path,
@@ -2125,8 +2211,7 @@ class Planner:
             evidence = f"{self.config.path} [[conftest_guards]] {name}"
             matched = [
                 Reason("bounded-guard", path, evidence, f"{detail}; {row.reason}", test)
-                for test in self.head.test_files
-                if first_match(test, row.tests)
+                for test in self._matching_tests(row.tests)
             ]
             if not matched:
                 self.fail_unknown(
@@ -2281,10 +2366,8 @@ class Planner:
                 found.append(Reason("joined-path", path, evidence, joined, site[0]))
         if convention and not index.is_test(path):
             stem = PurePosixPath(path).stem
-            for test in index.test_files:
-                name = PurePosixPath(test).name
-                if name == f"test_{stem}.py" or name.startswith(f"test_{stem}_"):
-                    found.append(Reason("name-convention", path, test, f"stem {stem}", test))
+            for test in index.tests_by_stem.get(stem, ()):
+                found.append(Reason("name-convention", path, test, f"stem {stem}", test))
         if any(path.startswith(d.rstrip("/") + "/") for d in self.config.fixture_dirs):
             for site in index.basenames.get(PurePosixPath(path).name, []):
                 if site[0] == path:
@@ -2301,9 +2384,8 @@ class Planner:
             if pattern is None or row.symbols:
                 continue
             evidence = f"{self.config.path} [[{table}]] {row.name}: {pattern}"
-            for test in self.head.test_files:
-                if first_match(test, row.tests):
-                    found.append(Reason(rule, path, evidence, row.reason, test, row.platforms))
+            for test in self._matching_tests(row.tests):
+                found.append(Reason(rule, path, evidence, row.reason, test, row.platforms))
         return found
 
     def full_trigger(self, path: str, status: str, as_if_changed: bool) -> tuple[Row | None, Reason] | None:
@@ -2321,8 +2403,7 @@ class Planner:
     def bounded_reasons(self, row: Row, trigger: Reason) -> list[Reason]:
         found = [
             Reason("bounded-trigger", trigger.changed_path, trigger.evidence, row.reason, test, row.platforms)
-            for test in self.head.test_files
-            if first_match(test, row.tests)
+            for test in self._matching_tests(row.tests)
         ]
         if not found:
             self.failures.append(
@@ -2731,7 +2812,7 @@ def build_plan(
     planner = Planner(repo, config, head_tree, base_tree)
     plan["test_file_count"] = len(planner.head.test_files)
     head_tests = set(planner.head.test_files)
-    selected: dict[str, list[Reason]] = {}
+    selected: dict[str, dict[Reason, None]] = {}
     for status, path in changes:
         planned = status == "M" and not all_tracked and bool(path)
         edited = planned and path == config.conftest
@@ -2775,14 +2856,17 @@ def build_plan(
         planner.failures = []
         for reason in reasons:
             if reason.test in head_tests:
-                selected.setdefault(reason.test, [])
-                if reason not in selected[reason.test]:
-                    selected[reason.test].append(reason)
+                bucket = selected.get(reason.test)
+                if bucket is None:
+                    selected[reason.test] = {reason: None}
+                else:
+                    bucket[reason] = None
     all_platforms = tuple(sorted(config.shards))
     os_files: dict[str, list[str]] = {name: [] for name in all_platforms}
     selected_entries = []
     other_os_selected = []
-    for test, reasons in sorted(selected.items()):
+    for test, reason_map in sorted(selected.items()):
+        reasons = list(reason_map)
         platforms = _selected_platforms(reasons, all_platforms)
         for name in platforms:
             os_files[name].append(test)
