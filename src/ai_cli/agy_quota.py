@@ -1424,7 +1424,7 @@ class _StatuslineRenderContext:
     now_dt: datetime
     now_ts: float
     state_path: Path
-    config: dict[str, Any]
+    sl_config: dict[str, Any]
     active_order: tuple[str, ...]
     active_set: frozenset[str]
     agy_weekly_text: str
@@ -1466,7 +1466,7 @@ def _render_clock_segment(ctx: _StatuslineRenderContext) -> str:
 
 
 def _render_model_segment(ctx: _StatuslineRenderContext) -> str:
-    agy_opts = ctx.config["agy"]
+    agy_opts = ctx.sl_config["agy"]
     return _short_model_label(
         ctx.payload,
         strip_generation_prefix=agy_opts["strip_model_generation_prefix"],
@@ -1475,7 +1475,7 @@ def _render_model_segment(ctx: _StatuslineRenderContext) -> str:
 
 
 def _render_session_segment(ctx: _StatuslineRenderContext) -> str:
-    agy_opts = ctx.config["agy"]
+    agy_opts = ctx.sl_config["agy"]
     if not agy_opts["show_session"]:
         return ""
     project, wt = _project_and_worktree(ctx.payload)
@@ -1496,7 +1496,7 @@ def _render_session_segment(ctx: _StatuslineRenderContext) -> str:
 
 
 def _render_context_segment(ctx: _StatuslineRenderContext) -> str:
-    ctx_thresh = ctx.config["thresholds"]["context"]
+    ctx_thresh = ctx.sl_config["thresholds"]["context"]
     return _format_context_part(ctx.payload, yellow_at=ctx_thresh["yellow_at"], red_at=ctx_thresh["red_at"])
 
 
@@ -1585,14 +1585,14 @@ def _render_agy_five_hour_reset_segment(ctx: _StatuslineRenderContext) -> str:
 
 
 def _render_notifications_segment(ctx: _StatuslineRenderContext) -> str:
-    paths = ctx.config["paths"]
+    paths = ctx.sl_config["paths"]
     storage_part = _read_storage_alert(paths.get("storage_alert_file"), ctx.now_ts)
     unread_part = _read_unread_notifications(ctx.payload, paths, ctx.now_ts)
     return " ".join(part for part in (storage_part, unread_part) if part)
 
 
 def _render_banked_resets_segment(ctx: _StatuslineRenderContext) -> str:
-    return _read_banked_resets(ctx.config["paths"], ctx.now_ts)
+    return _read_banked_resets(ctx.sl_config["paths"], ctx.now_ts)
 
 
 def _render_session_cost_segment(ctx: _StatuslineRenderContext) -> str:
@@ -1614,15 +1614,15 @@ def _render_week_cost_segment(ctx: _StatuslineRenderContext) -> str:
 
 
 def _render_cache_hit_segment(ctx: _StatuslineRenderContext) -> str:
-    return _read_cache_hit(ctx.config["paths"], ctx.now_ts)
+    return _read_cache_hit(ctx.sl_config["paths"], ctx.now_ts)
 
 
 def _render_tip_segment(ctx: _StatuslineRenderContext) -> str:
-    return _read_tip(ctx.config["paths"], ctx.config["agy"]["show_tip"], ctx.now_ts)
+    return _read_tip(ctx.sl_config["paths"], ctx.sl_config["agy"]["show_tip"], ctx.now_ts)
 
 
 def _render_plan_tier_segment(ctx: _StatuslineRenderContext) -> str:
-    if not ctx.config["agy"]["show_plan_tier"]:
+    if not ctx.sl_config["agy"]["show_plan_tier"]:
         return ""
     plan_tier = ctx.payload.get("plan_tier")
     if isinstance(plan_tier, str) and plan_tier.strip():
@@ -1692,12 +1692,12 @@ def render_agy_statusline(
         with contextlib.suppress(Exception):
             publish_agy_quota(now=now_dt, state_path=target)
 
-    config = load_statusline_config(config_path)
-    omit_set: set[str] = config["omit"]
-    active_order = tuple(seg for seg in config["order"] if seg not in omit_set)
+    sl_config = load_statusline_config(config_path)
+    omit_set: set[str] = sl_config["omit"]
+    active_order = tuple(seg for seg in sl_config["order"] if seg not in omit_set)
     active_set = frozenset(active_order)
-    paths: dict[str, Path] = config["paths"]
-    quota_thresholds: dict[str, float] = config["thresholds"]["quota"]
+    paths: dict[str, Path] = sl_config["paths"]
+    quota_thresholds: dict[str, float] = sl_config["thresholds"]["quota"]
 
     agy_weekly_text = ""
     agy_weekly_reset: float | None = None
@@ -1739,7 +1739,7 @@ def render_agy_statusline(
         now_dt=now_dt,
         now_ts=now_ts,
         state_path=target,
-        config=config,
+        sl_config=sl_config,
         active_order=active_order,
         active_set=active_set,
         agy_weekly_text=agy_weekly_text,
@@ -1766,7 +1766,7 @@ def render_agy_statusline(
         if rendered_part:
             segments.append(rendered_part)
 
-    if config["agy"]["show_plan_tier"] and "plan-tier" not in active_set and "plan-tier" not in omit_set:
+    if sl_config["agy"]["show_plan_tier"] and "plan-tier" not in active_set and "plan-tier" not in omit_set:
         plan_part = _render_plan_tier_segment(ctx)
         if plan_part:
             segments.append(plan_part)
