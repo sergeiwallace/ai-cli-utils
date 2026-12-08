@@ -259,6 +259,7 @@ def pane_session(request, tmp_path, monkeypatch):
                 env["TEST_BEGIN_GATE"] = str(begin_gate)
             if launch_reason is not None:
                 env["AI_CLI_LAUNCH_REASON"] = launch_reason
+            env["AI_CLI_AGY_ENV_EXTRA"] = ",".join(sorted(name for name in env if name.startswith("TEST_")))
             result = subprocess.run(
                 [
                     "tmux",
