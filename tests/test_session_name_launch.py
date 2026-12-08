@@ -12,12 +12,24 @@ from contextlib import ExitStack
 from unittest.mock import MagicMock, patch
 
 import pytest
-from name_fleet import HOST, NAMES, OTHER_HOST, REPO, STEM, build_fleet, git, policy_commit, policy_of, publish_list
+from name_fleet import (
+    FLOW_BACKEND,
+    HOST,
+    NAMES,
+    OTHER_HOST,
+    REPO,
+    STEM,
+    build_fleet,
+    git,
+    policy_commit,
+    policy_of,
+    publish_list,
+)
 
 from ai_cli import main, output
 from ai_cli import name_registry as reg
 
-pytestmark = pytest.mark.usefixtures("registry_backend")
+pytestmark = [pytest.mark.usefixtures("registry_backend"), FLOW_BACKEND]
 
 
 class _Named(Exception):
