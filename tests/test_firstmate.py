@@ -779,7 +779,7 @@ class TestRemoteChief:
         runner.assert_called_once()
         ssh_args = runner.call_args[0][0]
         assert "dev@fw.example.com" in ssh_args
-        assert ssh_args[-1].endswith("--firstmate chief'")
+        assert "--firstmate chief )" in ssh_args[-1]
 
     def test_given_allocated_remote_slot_when_remote_side_runs_then_it_registers_that_slot_with_its_alias(
         self, seeded_home, monkeypatch
@@ -1666,7 +1666,7 @@ class TestRemoteChiefPaneName:
     ):
         runner, _lease, _profile = self._dispatch(monkeypatch, tmp_path, self.REMOTE_NAME)
 
-        assert runner.call_args[0][0][-1].endswith("--firstmate chief'")
+        assert "--firstmate chief )" in runner.call_args[0][0][-1]
         assert self.REMOTE_NAME not in runner.call_args[0][0][-1]
 
     def test_given_remote_cannot_name_a_chief_when_unnumbered_dispatch_then_a_placeholder_titles_the_pane(
@@ -1774,7 +1774,8 @@ class TestExplicitChiefName:
             )
         runner.assert_called_once()
         tokens = shlex.split(shlex.split(runner.call_args[0][0][-1])[-1])
-        assert tokens[tokens.index("--firstmate") :] == ["--firstmate", "--name", "alice", "chief"]
+        ai_end = tokens.index(")", tokens.index("--firstmate"))
+        assert tokens[tokens.index("--firstmate") : ai_end] == ["--firstmate", "--name", "alice", "chief"]
         assert "allocate-session-name" not in tokens
         assert asked.call_args[0][2] == ["--firstmate", "--name", "alice"]
 
