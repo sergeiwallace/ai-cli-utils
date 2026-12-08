@@ -1936,7 +1936,7 @@ def _gemini_merge_memory_conflict(conflict_content: str, filename: str) -> str |
     """
     import os
 
-    api_key = os.environ.get("GOOGLE_AI_API_KEY") or os.environ.get("GEMINI_API_KEY")
+    api_key = os.environ.get("GEMINI_API_KEY")
     if not api_key:
         return None
 

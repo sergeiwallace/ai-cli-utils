@@ -4889,7 +4889,6 @@ def test_llm_merge_memory_conflict_when_content_has_no_real_markers_then_returns
 def test_llm_merge_memory_conflict_when_no_api_key_then_returns_none(monkeypatch):
     from ai_cli.sync import _llm_merge_memory_conflict
 
-    monkeypatch.delenv("GOOGLE_AI_API_KEY", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
 
     with patch("ai_cli.sync._codex_merge_memory_conflict", return_value=None):
@@ -4938,7 +4937,7 @@ def test_llm_merge_memory_conflict_when_llm_succeeds_then_returns_merged_content
     """Successful merge via the Gemini fallback: both sides preserved, no conflict markers in output."""
     from ai_cli.sync import _llm_merge_memory_conflict
 
-    monkeypatch.setenv("GOOGLE_AI_API_KEY", "fake-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
 
     merged_text = "# Memory\n- local entry\n- remote entry\n"
     mock_response = MagicMock()
@@ -4960,33 +4959,6 @@ def test_llm_merge_memory_conflict_when_llm_succeeds_then_returns_merged_content
     prompt = call_args[1]["contents"] if "contents" in call_args[1] else call_args[0][1]
     assert "memory.md" in prompt
     assert conflict_content in prompt
-
-
-def test_llm_merge_memory_conflict_uses_google_ai_key_over_gemini_key(monkeypatch):
-    """GOOGLE_AI_API_KEY should be preferred over GEMINI_API_KEY when both are set (Gemini fallback path)."""
-    from ai_cli.sync import _llm_merge_memory_conflict
-
-    monkeypatch.setenv("GOOGLE_AI_API_KEY", "tier1-key")
-    monkeypatch.setenv("GEMINI_API_KEY", "fallback-key")
-
-    mock_response = MagicMock()
-    mock_response.text = "merged clean"
-    mock_client = MagicMock()
-    mock_client.models.generate_content.return_value = mock_response
-
-    captured_key = []
-
-    def capture_client(api_key):
-        captured_key.append(api_key)
-        return mock_client
-
-    with (
-        patch("ai_cli.sync._codex_merge_memory_conflict", return_value=None),
-        patch("google.genai.Client", side_effect=capture_client),
-    ):
-        _llm_merge_memory_conflict("<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n", "f.md")
-
-    assert captured_key == ["tier1-key"]
 
 
 # ---------------------------------------------------------------------------
