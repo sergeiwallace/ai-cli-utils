@@ -46,6 +46,7 @@ from . import process_manager as _process_manager
 from . import retry as _retry
 from . import session as _session
 from . import session_launch_state as _session_launch_state
+from . import session_model as _session_model
 from . import session_naming as _session_naming
 from . import session_registry as _session_registry
 from . import session_script as _session_script
@@ -1464,6 +1465,15 @@ def _bare_engine_command(
         command = ["claude"]
         if not _is_root() and not effective_sandbox:
             command.append("--dangerously-skip-permissions")
+        policy = _session_model.load_policy()
+        if policy is not None:
+            command += _session_model.claude_launch_flags(
+                policy,
+                is_firstmate=_session_model.is_firstmate_session(
+                    ai_name, chief_session_name=_session_model.read_firstmate_session_name()
+                ),
+                existing_args=extra_args,
+            )
 
         def pick() -> "Path | None":
             # Resume this session's own prior conversation by its exact transcript UUID.
@@ -1498,12 +1508,24 @@ def _bare_engine_command(
         # already carries, by id (Codex's own by-name lookup skips a thread with no turn).
         own = _codex_session.exclusive_process_flags()
         perm_flags = _launch_permissions.codex_permission_flags(sandbox=effective_sandbox, extra_args=extra_args)
+        policy = _session_model.load_policy()
+        model_flags = (
+            _session_model.codex_launch_flags(
+                policy,
+                is_firstmate=_session_model.is_firstmate_session(
+                    ai_name, chief_session_name=_session_model.read_firstmate_session_name()
+                ),
+                existing_args=extra_args,
+            )
+            if policy is not None
+            else []
+        )
         thread = _codex_session.find_thread(ai_name)
         if thread:
-            return ["codex", *perm_flags, "resume", *own, thread, *extra_args]
+            return ["codex", *perm_flags, "resume", *own, *model_flags, thread, *extra_args]
         if resume:
-            return ["codex", *perm_flags, "resume", *own, "--last", *extra_args]
-        return ["codex", *perm_flags, *own, *extra_args]
+            return ["codex", *perm_flags, "resume", *own, *model_flags, "--last", *extra_args]
+        return ["codex", *perm_flags, *own, *model_flags, *extra_args]
 
     effective_agy_cmd = agy_cmd if agy_cmd is not None else "agy"
     slot = session_id or f"g-{ai_name}"
@@ -2141,6 +2163,8 @@ def _engine_script_from_meta(meta: dict, *, expected_session: str | None = None)
         agy_cmd=agy_cmd,
         agy_args=meta.get("agy_args"),
         agy_confined=bool(meta.get("agy_confined", False)),
+        claude_args=meta.get("claude_args"),
+        codex_args=meta.get("codex_args"),
         pi_provider=meta.get("pi_provider", "openai-codex"),
         launch_log_path=meta.get("launch_log_path") or None,
         probe=meta.get("probe", False),
@@ -2475,6 +2499,39 @@ def _remote_call_killed_silently(result: subprocess.CompletedProcess) -> bool:
     return _exit_signal(result.returncode) in _TRANSIENT_KILL_SIGNALS
 
 
+def _remote_allocation_failure_detail(stdout: str, stderr: str) -> str:
+    """Extract the remote allocator's failure reason rather than echoing progress lines."""
+    prefix_re = re.compile(
+        r"^(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [A-Z]{2,5}\s+)?"
+        r"(?:\[[^\]]+\]\s+)?"
+        r"(?:[a-z][a-z0-9-]*:\s+)?"
+        r"(?:error:\s*)?",
+        re.IGNORECASE,
+    )
+    explicit_error_re = re.compile(r"\berror:", re.IGNORECASE)
+    progress_re = re.compile(r"(?:\[launch\]\s+session:\s+)(?!error:|warning:)", re.IGNORECASE)
+
+    def strip_prefix(line: str) -> str:
+        stripped = prefix_re.sub("", line).strip()
+        return stripped or line
+
+    stderr_lines = [clean for line in stderr.splitlines() if (clean := _out.inert(line).strip())]
+    stdout_lines = [clean for line in stdout.splitlines() if (clean := _out.inert(line).strip())]
+    for lines in (stderr_lines, stdout_lines):
+        error_indices = [idx for idx, line in enumerate(lines) if explicit_error_re.search(line)]
+        if error_indices:
+            tail = [strip_prefix(line) for line in lines[error_indices[-1] :]]
+            return "\n".join(tail)
+    non_progress_stderr = [line for line in stderr_lines if not progress_re.search(line)]
+    if non_progress_stderr:
+        return "\n".join(strip_prefix(line) for line in non_progress_stderr)
+    if stdout_lines:
+        return "\n".join(strip_prefix(line) for line in stdout_lines)
+    if stderr_lines:
+        return strip_prefix(stderr_lines[-1])
+    return "no output"
+
+
 def _request_remote_session_allocation(
     ssh_args: list[str],
     engine: str,
@@ -2527,7 +2584,10 @@ def _request_remote_session_allocation(
             raise RuntimeError(f"remote session-name allocation failed: {exhausted}") from exhausted
         result = cut_off.result
     if result.returncode != 0:
-        detail = (result.stderr or result.stdout).strip() or "no output"
+        raw_output = "\n".join(part for part in ((result.stderr or "").strip(), (result.stdout or "").strip()) if part)
+        if raw_output:
+            _launch_reporter.active().detail("session", raw_output)
+        detail = _remote_allocation_failure_detail(result.stdout or "", result.stderr or "")
         raise RuntimeError(f"remote session-name allocation failed ({_remote_exit_text(result.returncode)}): {detail}")
     try:
         allocation = json.loads(result.stdout)
@@ -7059,6 +7119,12 @@ def _do_session_launch(
         with reporter.phase("update", "syncing remote ai-cli-utils") as _update_phase:
             _remote_update_ok, _remote_update_detail = _update_remote_ai_cli(preflight_ssh_args, remote_shell)
             _update_phase.outcome(_remote_update_detail if _remote_update_ok else f"skipped ({_remote_update_detail})")
+        if not _remote_update_ok:
+            reporter.warning(
+                "update",
+                f"remote ai-cli-utils update did not complete ({_remote_update_detail}); "
+                "continuing to session allocation against a possibly stale remote version.",
+            )
         # Prepend ~/.local/bin to PATH so `ai` is found on the remote side even
         # when the shell is a non-interactive login shell (<remote_shell> -l -c)
         # that does not source the shell's rc file where the uv env PATH setup
@@ -8138,6 +8204,14 @@ def _do_session_launch(
             command = ["claude"]
             if not _is_root() and not use_sandbox:
                 command.append("--dangerously-skip-permissions")
+            policy = _session_model.load_policy()
+            if policy is not None:
+                command += _session_model.claude_launch_flags(
+                    policy,
+                    is_firstmate=_session_model.is_firstmate_session(
+                        ai_name, chief_session_name=_session_model.read_firstmate_session_name()
+                    ),
+                )
             command += ["--name", ai_name]
         elif engine == "g":
             command = _agy_session.launch_command(
@@ -8292,6 +8366,8 @@ def _do_session_launch(
         agy_cmd=agy_cmd if engine == "g" else None,
         agy_args=effective_agy_args if engine == "g" and effective_agy_args else None,
         agy_confined=confined if engine == "g" else False,
+        claude_args=list(extra_args) if engine == "c" and extra_args else None,
+        codex_args=list(extra_args) if engine == "cx" and extra_args else None,
         resume=resume,
         pi_provider=pi_provider,
         launch_log_path=launch_log_path,
@@ -11534,14 +11610,18 @@ def _resolve_finish(old: str, new: str, to_name: str | None, repo: Path | None) 
     """The recorded ``(old, new, repo)`` a ``--finish`` given one name, or both, refers to.
 
     One name matches a pair this host's ledger records when it is the pair's OLD, its NEW
-    or the first name of its NEW; ``-t NAME`` and a positional name must both match. Both
-    names given positionally keep the cwd's repo when the ledger does not record them, so a
-    migration from before the ledger still finishes. ``-r`` always wins over the record's repo.
-    Zero or several matching pairs exit 2 with what was searched.
+    or the first name of its NEW; ``-t NAME`` and a positional name must both match. When
+    several recorded pairs match, already-verified pairs are skipped if exactly one
+    unfinished pair remains. Both names given positionally keep the cwd's repo when the
+    ledger does not record them, so a migration from before the ledger still finishes.
+    ``-r`` always wins over the record's repo. Zero or several unresolved matches exit 2
+    with what was searched.
     """
     from .session_migrate import MIGRATION_LEDGER, recorded_migrations
+    from .session_migrate_status import finish_state
 
-    pairs = recorded_migrations()
+    state = _config.get_xdg_state_home()
+    pairs = recorded_migrations(state)
     if old and new:
         hits = [pair for pair in pairs if pair[:2] == (old, new)]
         return old, new, repo or (hits[-1][2] if hits else None)
@@ -11550,14 +11630,27 @@ def _resolve_finish(old: str, new: str, to_name: str | None, repo: Path | None) 
     if len(hits) == 1:
         return hits[0][0], hits[0][1], repo or hits[0][2]
     searched = " and ".join(names)
-    ledger = _config.get_xdg_state_home() / MIGRATION_LEDGER
+    ledger = state / MIGRATION_LEDGER
     if not hits:
         reason = f"no migration this host records matches {searched} (OLD, NEW or NEW's first name in {ledger})"
         _out.error(Tag.MIGRATE, "migrate", reason)
         _print_migration_refusal(reason)
         sys.exit(2)
-    lines = [f"{searched} matches {len(hits)} recorded migrations in {ledger}; run the one you mean:"]
-    lines += [f"  ai migrate-session {o} {n} --finish -r {r}" for o, n, r in hits]
+    unfinished = [pair for pair in hits if finish_state(pair[0], pair[1], state) != "verified"]
+    if len(unfinished) == 1:
+        skipped = len(hits) - 1
+        picked = unfinished[0]
+        noun = "match" if skipped == 1 else "matches"
+        _out.emit(
+            Tag.MIGRATE,
+            "migrate",
+            f"{searched} matches {len(hits)} recorded migrations; skipping {skipped} finished {noun} and "
+            f"finishing {picked[0]} -> {picked[1]}",
+        )
+        return picked[0], picked[1], repo or picked[2]
+    ambiguous = unfinished if len(unfinished) > 1 else hits
+    lines = [f"{searched} matches {len(ambiguous)} recorded migrations in {ledger}; run the one you mean:"]
+    lines += [f"  ai migrate-session {o} {n} --finish -r {r}" for o, n, r in ambiguous]
     _out.error(Tag.MIGRATE, "migrate", "\n".join(lines))
     _print_migration_refusal(f"{searched} names more than one recorded migration")
     sys.exit(2)

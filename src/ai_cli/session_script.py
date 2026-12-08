@@ -447,6 +447,8 @@ def get_engine_script(
     agy_cmd: str | None = None,
     agy_args: list[str] | None = None,
     agy_confined: bool = False,
+    claude_args: list[str] | None = None,
+    codex_args: list[str] | None = None,
     resume: bool = False,
     pi_provider: str = "openai-codex",
     launch_log_path: str | None = None,
@@ -510,6 +512,30 @@ def get_engine_script(
     )
     agy_supervisor_after_child = "        unset AI_CLI_AGY_SIGN_IN_VERIFIED\n" if engine == "g" else ""
     agy_extra_tokens = " ".join(shlex.quote(arg) for arg in resolved_agy_args)
+    resolved_claude_args = list(claude_args or []) if engine == "c" else []
+    resolved_codex_args = list(codex_args or []) if engine == "cx" else []
+    if engine == "c":
+        from . import session_model as _session_model
+
+        policy = _session_model.load_policy()
+        claude_policy_flags = (
+            _session_model.claude_launch_flags(
+                policy,
+                is_firstmate=_session_model.is_firstmate_session(
+                    ai_name, chief_session_name=_session_model.read_firstmate_session_name()
+                ),
+                existing_args=resolved_claude_args,
+            )
+            if policy is not None
+            else []
+        )
+        claude_extra_flags = [*claude_policy_flags, *resolved_claude_args]
+    else:
+        claude_extra_flags = []
+    claude_flag_tokens = (" " + " ".join(shlex.quote(arg) for arg in claude_extra_flags)) if claude_extra_flags else ""
+    codex_extra_tokens = (
+        (" -- " + " ".join(shlex.quote(arg) for arg in resolved_codex_args)) if resolved_codex_args else ""
+    )
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", project_prefix):
         raise ValueError("project_prefix has an invalid format")
     shell = {
@@ -615,6 +641,10 @@ def get_engine_script(
             _meta_dict["agy_args"] = resolved_agy_args
         if agy_confined:
             _meta_dict["agy_confined"] = True
+    if engine == "c" and resolved_claude_args:
+        _meta_dict["claude_args"] = resolved_claude_args
+    if engine == "cx" and resolved_codex_args:
+        _meta_dict["codex_args"] = resolved_codex_args
     _meta = json.dumps(_meta_dict)
     _generation_meta = json.dumps(
         {
@@ -2249,7 +2279,7 @@ with open(path, 'w') as f:
         elif [[ $# -gt 0 ]]; then
           export AI_CLI_CODEX_PROMPT_FILE="$prompt_file.codex"
         fi
-{_codex_publisher_start}        run_agent {shlex.quote(sys.executable)} -m ai_cli.codex_session launch "$_ai_state_dir/sessions/$tmux_session.codex.json" "$PWD" "$tmux_session" "$first_run" {"paired-host-tmux" if is_remote else "local-tmux"}{" --sandbox" if sandbox else ""}
+{_codex_publisher_start}        run_agent {shlex.quote(sys.executable)} -m ai_cli.codex_session launch "$_ai_state_dir/sessions/$tmux_session.codex.json" "$PWD" "$tmux_session" "$first_run" {"paired-host-tmux" if is_remote else "local-tmux"}{" --sandbox" if sandbox else ""}{codex_extra_tokens}
 {_codex_publisher_end}        if [[ -n "${{AI_CLI_CODEX_PROMPT_FILE:-}}" ]]; then rm -f "$AI_CLI_CODEX_PROMPT_FILE"; unset AI_CLI_CODEX_PROMPT_FILE; fi
         if [[ "${{agent_exit_code:-0}}" == 76 ]]; then exit 76; fi
       }}
@@ -2313,9 +2343,9 @@ with open(path, 'w') as f:
           if [[ $resolve_status -eq 0 && -n "$matched_file" ]]; then
             session_id="${{matched_file##*[/\\\\]}}"
             session_id="${{session_id%.jsonl}}"
-            run_agent claude $claude_perms_flag --resume "$session_id" --name "$ai_name" "$resume_msg"
+            run_agent claude $claude_perms_flag{claude_flag_tokens} --resume "$session_id" --name "$ai_name" "$resume_msg"
           else
-            run_agent claude $claude_perms_flag --name "$ai_name" "$resume_msg"
+            run_agent claude $claude_perms_flag{claude_flag_tokens} --name "$ai_name" "$resume_msg"
           fi
         elif [[ "$engine" == "g" ]]; then
           _run_agy --prompt-interactive "$resume_msg"
@@ -2352,9 +2382,9 @@ with open(path, 'w') as f:
           elif [[ $resolve_status -eq 0 && -n "$matched_file" ]]; then
             session_id="${{matched_file##*[/\\\\]}}"
             session_id="${{session_id%.jsonl}}"
-            run_agent claude $claude_perms_flag --resume "$session_id" --name "$ai_name"
+            run_agent claude $claude_perms_flag{claude_flag_tokens} --resume "$session_id" --name "$ai_name"
           else
-            run_agent claude $claude_perms_flag --name "$ai_name"
+            run_agent claude $claude_perms_flag{claude_flag_tokens} --name "$ai_name"
           fi
         elif [[ "$engine" == "g" ]]; then
           _run_agy
