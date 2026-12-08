@@ -461,10 +461,23 @@ def _gone(pid: int, within: float = 5.0) -> bool:
 
 
 def _attached(world) -> list[str]:
-    return ["-c", HOOK_DECLARATION, *UPDATE_CHECK_OFF, "--remote", f"unix://{_socket(world)}"]
+    return [
+        "-c",
+        HOOK_DECLARATION,
+        *UPDATE_CHECK_OFF,
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--remote",
+        f"unix://{_socket(world)}",
+    ]
 
 
-TODAY = ["-c", HOOK_DECLARATION, *UPDATE_CHECK_OFF, "--no-daemon"]
+TODAY = [
+    "-c",
+    HOOK_DECLARATION,
+    *UPDATE_CHECK_OFF,
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--no-daemon",
+]
 TODAY_ROUTE = ("true", "local-tmux")
 
 
