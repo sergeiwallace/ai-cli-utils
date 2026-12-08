@@ -174,6 +174,7 @@ class _StderrTee:
         self.sink = os.fdopen(fd, "wb", buffering=0)
         self._reader = self._path.open("rb")
         self._pending = b""
+        self.ended_mid_line = False
         self.lines: deque[str] = deque(maxlen=_STDERR_TAIL_LINES)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._follow, daemon=True)
@@ -183,6 +184,7 @@ class _StderrTee:
         self._pending += self._reader.read()
         *complete, self._pending = self._pending.split(b"\n")
         if final and self._pending:
+            self.ended_mid_line = True
             complete.append(self._pending)
             self._pending = b""
         text = "\n".join(line.decode(errors="replace").rstrip("\r") for line in complete)
@@ -519,7 +521,20 @@ def run_ssh_with_reconnect(
                 time.sleep(delay)
                 delay = min(delay * 2, max_backoff_seconds)
             if returncode in (0, *terminal_exits) and diagnostic_ssh_args and remote_diagnostic_file:
-                _report_remote_diagnostic(diagnostic_ssh_args, remote_diagnostic_file)
+                diag_status, diag_text, diag_interrupted = _report_remote_diagnostic_detail(
+                    diagnostic_ssh_args, remote_diagnostic_file
+                )
+                if returncode == 0 and (diag_status or diag_interrupted):
+                    step = _last_step_line(diag_text, last_error)
+                    step_note = f" after {step!r}" if step else ""
+                    _out.error(
+                        Tag.TRANSPORT,
+                        "connect",
+                        f"Remote launch was interrupted before a session started{step_note} "
+                        f"({_transport_exit_label(diag_status)}).",
+                    )
+                    returncode = diag_status or 1
+                    verdict = "interrupted"
             if returncode == 0 and on_clean_exit is not None:
                 on_clean_exit()
         except _Terminated:
@@ -778,20 +793,42 @@ async def _ensure_tailscale_up(host: str, timeout: int = 20) -> bool:
 
 #: The first line the diagnostic read prints when the remote command recorded a nonzero exit.
 _REMOTE_STATUS_PREFIX = "remote-exit-status: "
+_REMOTE_INTERRUPTED_PREFIX = "remote-interrupted: "
+_SIGNAL_NAMES = {1: "SIGHUP", 2: "SIGINT", 3: "SIGQUIT", 6: "SIGABRT", 9: "SIGKILL", 13: "SIGPIPE", 15: "SIGTERM"}
 
 
-def _read_remote_diagnostic(diagnostic_ssh_args: list[str], remote_diagnostic_file: str) -> tuple[int | None, str]:
-    """``(the remote command's recorded exit status or None, its saved diagnostic)``, both then removed.
+def _transport_exit_label(status: int | None) -> str:
+    if status is None:
+        return "no remote exit status recorded"
+    if status < 0 and sys.platform != "win32":
+        sig = _SIGNAL_NAMES.get(-status)
+        return f"killed by {sig or f'signal {-status}'}"
+    if 128 < status < 255:
+        sig = _SIGNAL_NAMES.get(status - 128)
+        if sig:
+            return f"exit {status} ({sig})"
+    return f"exit {status}"
 
-    One read-only SSH command reads what the mosh wrapper left (:func:`ai_cli.main._mosh_remote_command`):
-    the ``.status`` file a nonzero exit writes, the last 50 stderr lines, and the recorded
-    agent startup diagnostic. tmux can exit successfully even when the agent did not.
-    """
+
+def _last_step_line(*sources: str) -> str:
+    for text in sources:
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if lines:
+            return lines[-1]
+    return ""
+
+
+def _read_remote_diagnostic_detail(
+    diagnostic_ssh_args: list[str], remote_diagnostic_file: str
+) -> tuple[int | None, str, bool]:
+    """``(recorded exit status or None, saved diagnostic, interrupted without clean exit)``, removing files."""
     diagnostic_command = (
         f'diagnostic_file="$HOME/{remote_diagnostic_file}"; '
         'if test -f "$diagnostic_file.status"; then '
         f'printf "{_REMOTE_STATUS_PREFIX}%s\\n" "$(cat "$diagnostic_file.status")"; '
-        'rm -f "$diagnostic_file.status"; fi; '
+        'rm -f "$diagnostic_file.status"; '
+        'elif test -f "$diagnostic_file"; then '
+        f'printf "{_REMOTE_INTERRUPTED_PREFIX}1\\n"; fi; '
         'if test -f "$diagnostic_file"; then '
         'tail -n 50 "$diagnostic_file" && rm -f "$diagnostic_file"; fi; '
         'if test -f "$diagnostic_file.agent"; then '
@@ -806,23 +843,43 @@ def _read_remote_diagnostic(diagnostic_ssh_args: list[str], remote_diagnostic_fi
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
-        return None, ""
+        return None, "", False
     if not isinstance(result.stdout, str):
-        return None, ""
+        return None, "", False
     lines = result.stdout.strip().splitlines()
     status: int | None = None
+    interrupted = False
     if lines and lines[0].startswith(_REMOTE_STATUS_PREFIX):
         value = lines.pop(0)[len(_REMOTE_STATUS_PREFIX) :].strip()
         status = int(value) if value.isdigit() else None
-    return status, "\n".join(lines).strip()
+    elif lines and lines[0].startswith(_REMOTE_INTERRUPTED_PREFIX):
+        lines.pop(0)
+        interrupted = True
+    return status, "\n".join(lines).strip(), interrupted
+
+
+def _read_remote_diagnostic(diagnostic_ssh_args: list[str], remote_diagnostic_file: str) -> tuple[int | None, str]:
+    """``(the remote command's recorded exit status or None, its saved diagnostic)``, both then removed.
+
+    One read-only SSH command reads what the mosh wrapper left (:func:`ai_cli.main._mosh_remote_command`):
+    the ``.status`` file a nonzero exit writes, the last 50 stderr lines, and the recorded
+    agent startup diagnostic. tmux can exit successfully even when the agent did not.
+    """
+    status, diagnostic, _ = _read_remote_diagnostic_detail(diagnostic_ssh_args, remote_diagnostic_file)
+    return status, diagnostic
+
+
+def _report_remote_diagnostic_detail(ssh_args: list[str], path: str) -> tuple[int | None, str, bool]:
+    status, diagnostic, interrupted = _read_remote_diagnostic_detail(ssh_args, path)
+    if diagnostic:
+        restore_terminal()
+        kind = "error" if (status or interrupted) else "diagnostic"
+        _out.emit(Tag.TRANSPORT, "connect", f"\nRemote command {kind}:\n{diagnostic}", err=True)
+    return status, diagnostic, interrupted
 
 
 def _report_remote_diagnostic(ssh_args: list[str], path: str) -> tuple[int | None, str]:
-    status, diagnostic = _read_remote_diagnostic(ssh_args, path)
-    if diagnostic:
-        restore_terminal()
-        kind = "error" if status else "diagnostic"
-        _out.emit(Tag.TRANSPORT, "connect", f"\nRemote command {kind}:\n{diagnostic}", err=True)
+    status, diagnostic, _ = _report_remote_diagnostic_detail(ssh_args, path)
     return status, diagnostic
 
 
@@ -968,20 +1025,35 @@ async def _run_transport_loop(
                 # Read the command's result before classifying a fast mosh exit as a link failure
                 # or detach. The read consumes the record, so all branches share this result.
                 diagnostic = ""
+                remote_interrupted = False
                 diagnostic_args = diagnostic_ssh_args if transport_type == "mosh" else ssh_diagnostic_args
                 if diagnostic_args and remote_diagnostic_file:
-                    remote_status, diagnostic = await asyncio.to_thread(
-                        _report_remote_diagnostic, diagnostic_args, remote_diagnostic_file
+                    remote_status, diagnostic, remote_interrupted = await asyncio.to_thread(
+                        _report_remote_diagnostic_detail, diagnostic_args, remote_diagnostic_file
                     )
                     if remote_status:
+                        step = _last_step_line(diagnostic, "\n".join(tee.lines) if tee is not None else "")
+                        step_note = f" at {step!r}" if step else ""
                         _out.emit(
                             Tag.TRANSPORT,
                             "connect",
-                            f"\nThe remote launch exited {remote_status} after {elapsed:.1f}s.",
+                            f"\nThe remote launch failed ({_transport_exit_label(remote_status)}) after {elapsed:.1f}s{step_note}.",
                             err=True,
                         )
                         exit_code = remote_status
                         break
+                tee_text = "\n".join(tee.lines) if tee is not None else ""
+                if remote_interrupted or (tee is not None and tee.ended_mid_line and proc.returncode in (0, None)):
+                    step = _last_step_line(diagnostic, tee_text)
+                    step_note = f" after {step!r}" if step else ""
+                    _out.error(
+                        Tag.TRANSPORT,
+                        "connect",
+                        f"Remote launch was interrupted before a session started{step_note} "
+                        f"({_transport_exit_label(proc.returncode)}).",
+                    )
+                    exit_code = proc.returncode if proc.returncode not in (0, None) else 1
+                    break
 
                 if proc.returncode in (frozenset(terminal_exit_codes) | DEFAULT_REMOTE_TERMINAL_EXIT_CODES):
                     exit_code = proc.returncode
@@ -1130,11 +1202,22 @@ async def _run_transport_loop(
                         Tag.TRANSPORT,
                         "reconnect",
                         "\nmosh exited without a recognized diagnostic branch "
-                        f"(returncode={proc.returncode}, elapsed={elapsed:.1f}s) — this is an "
+                        f"({_transport_exit_label(proc.returncode)}, returncode={proc.returncode}, elapsed={elapsed:.1f}s) — this is an "
                         "unexplained transient failure; please retry and report if it recurs "
                         "with these exact numbers.",
                         err=True,
                     )
+                    exit_code = proc.returncode
+                elif proc.returncode not in (0, None):
+                    step = _last_step_line(diagnostic, tee_text)
+                    step_note = f" at {step!r}" if step else ""
+                    _out.error(
+                        Tag.TRANSPORT,
+                        "connect",
+                        f"Remote launch via {transport_type} ended with {_transport_exit_label(proc.returncode)} "
+                        f"after {elapsed:.1f}s{step_note}.",
+                    )
+                    exit_code = proc.returncode
 
                 break  # Normal exit (user detached or session ended)
         finally:
