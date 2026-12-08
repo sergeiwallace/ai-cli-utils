@@ -180,7 +180,9 @@ def test_given_explicit_provider_without_model_on_strict_pi_when_launching_then_
         patch("ai_cli.main._sync_launch_client", return_value=None),
         patch("ai_cli.main._tunnel._ensure_nats_tunnel"),
     ):
-        code, _out, err = run_cli(["ai", "p", "mywork", "-x", "myrepo", "-b", "-D", "--", "--provider", "anthropic"])
+        code, _out, err = run_cli(
+            ["ai", "p", "mywork", "--project-prefix", "myrepo", "-b", "-D", "--", "--provider", "anthropic"]
+        )
 
     logs = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in sorted(log_dir.glob("*.log")))
     assert code == 1
