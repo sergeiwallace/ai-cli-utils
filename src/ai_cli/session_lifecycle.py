@@ -57,20 +57,42 @@ def _stop(process: subprocess.Popen) -> None:
     process.communicate()
 
 
-def _call(command: list[str], deadline: float, interrupted: list[bool]) -> str | None:
+def _first_reason(stderr: bytes) -> str:
+    """The CLI's first stderr line that is not traceback framing: a refusal's own reason line."""
+    for line in stderr.decode("utf-8", errors="replace").splitlines():
+        if line.strip() and not line[0].isspace() and not line.startswith("Traceback ("):
+            return line.strip()[:300]
+    return ""
+
+
+def _describe(exc: BaseException) -> str:
+    """An error as a person reads it: an OSError's path printed as is, never as a repr."""
+    if isinstance(exc, OSError) and exc.strerror and exc.filename is not None:
+        return f"{exc.strerror}: {os.fsdecode(exc.filename)}"
+    return str(exc)
+
+
+def _call(command: list[str], deadline: float, interrupted: list[bool], failures: list[str]) -> str | None:
+    """The CLI's stdout when it exits 0, else ``None`` with the reason appended to ``failures``."""
+    started = time.monotonic()
     try:
         process = subprocess.Popen(
-            command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=os.name != "nt"
+            command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=os.name != "nt"
         )
-    except OSError:
+    except OSError as exc:
+        failures.append(f"the CLI could not start: {exc}")
         return None
     while not interrupted[0] and time.monotonic() < deadline:
         try:
-            stdout, _ = process.communicate(timeout=min(POLL_SECONDS, max(0.001, deadline - time.monotonic())))
+            stdout, stderr = process.communicate(timeout=min(POLL_SECONDS, max(0.001, deadline - time.monotonic())))
         except subprocess.TimeoutExpired:
             continue
-        return stdout.decode("utf-8", errors="replace").strip() if process.returncode == 0 else None
+        if process.returncode == 0:
+            return stdout.decode("utf-8", errors="replace").strip()
+        failures.append(f"exit {process.returncode}" + (f": {said}" if (said := _first_reason(stderr)) else ""))
+        return None
     _stop(process)
+    failures.append("interrupted" if interrupted[0] else f"no answer within {time.monotonic() - started:.0f}s")
     return None
 
 
@@ -112,9 +134,20 @@ def transition(context: dict, name: str, generation: str, state: str, cause: str
     deadline = time.monotonic() + policy["deadline_seconds"]
     delay = policy["backoff_seconds"]
     command = context["command"]
+    failures: list[str] = []
 
     def call(args):
-        return _call(command + args, min(deadline, time.monotonic() + policy["command_timeout_seconds"]), interrupted)
+        """Run one CLI call; a call the overall budget cut short keeps the earlier reason."""
+        own_limit = time.monotonic() + policy["command_timeout_seconds"]
+        limit = min(deadline, own_limit)
+        before = len(failures)
+        result = _call(command + args, limit, interrupted, failures)
+        if result is None and before and limit < own_limit and time.monotonic() >= limit:
+            del failures[before:]
+        return result
+
+    def why() -> str:
+        return f" ({failures[-1]})" if failures else ""
 
     try:
         while not interrupted[0] and time.monotonic() < deadline:
@@ -144,7 +177,7 @@ def transition(context: dict, name: str, generation: str, state: str, cause: str
                 output.emit(
                     output.Tag.SESSION,
                     "exit",
-                    "Session exit persistence failed; retrying. The agent will remain stopped.",
+                    f"Session exit persistence failed{why()}; retrying. The agent will remain stopped.",
                     err=True,
                 )
             retry_at = min(deadline, time.monotonic() + delay)
@@ -152,14 +185,16 @@ def transition(context: dict, name: str, generation: str, state: str, cause: str
                 time.sleep(min(POLL_SECONDS, max(0.001, retry_at - time.monotonic())))
             delay = min(delay * 2, policy["max_backoff_seconds"])
         if state == "exited":
-            output.error(output.Tag.SESSION, "exit", "Session exit persistence failed; stopping without respawning.")
+            output.error(
+                output.Tag.SESSION, "exit", f"Session exit persistence failed{why()}; stopping without respawning."
+            )
             try:
                 store_safety(context, name, generation, cause, json.loads(evidence))
-            except Exception:
+            except Exception as exc:
                 output.error(
                     output.Tag.SESSION,
                     "exit",
-                    "Session deny-boot safety storage failed; boot protection could not be persisted.",
+                    f"Session deny-boot safety storage failed ({_describe(exc)}); boot protection could not be persisted.",
                 )
             else:
                 output.emit(output.Tag.SESSION, "exit", "Session exit recorded in deny-boot safety storage.", err=True)
