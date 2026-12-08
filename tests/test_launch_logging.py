@@ -146,3 +146,81 @@ def test_given_a_log_that_cannot_be_deleted_when_pruning_then_the_launch_still_p
     assert survived.path is not None and survived.path.exists()
     assert locked.exists(), "a log still in use must be kept rather than reported as pruned"
     survived.close()
+
+
+def test_given_rekey_to_resolved_session_when_two_prefixes_share_a_number_then_logs_and_buckets_stay_separate(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("ai_cli.config.get_xdg_state_home", lambda: tmp_path)
+
+    beta = create_launch_log("1")
+    beta.write_line("before-rekey-beta")
+    beta_path = beta.rekey("c-r-beta-1")
+    beta.write_line("after-rekey-beta")
+    beta.close()
+
+    for idx in range(_MAX_LOGS_PER_SESSION + 2):
+        alpha = create_launch_log("1")
+        alpha.write_line(f"before-rekey-alpha-{idx}")
+        alpha.rekey("c-r-alpha-1")
+        alpha.write_line(f"after-rekey-alpha-{idx}")
+        alpha.close()
+
+    log_dir = tmp_path / "launch-logs"
+    alpha_logs = list(log_dir.glob("c-r-alpha-1-*.log"))
+    beta_logs = list(log_dir.glob("c-r-beta-1-*.log"))
+    bare_logs = list(log_dir.glob("1-*.log"))
+
+    assert len(alpha_logs) == _MAX_LOGS_PER_SESSION
+    assert len(beta_logs) == 1
+    assert bare_logs == []
+    assert beta_path is not None and beta_path == beta_logs[0]
+    beta_text = beta_path.read_text(encoding="utf-8")
+    assert "before-rekey-beta" in beta_text
+    assert "after-rekey-beta" in beta_text
+
+
+def test_given_session_name_is_prefix_of_another_when_pruning_then_longer_session_logs_are_untouched(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("ai_cli.config.get_xdg_state_home", lambda: tmp_path)
+
+    longer = create_launch_log("app-1")
+    longer_path = longer.path
+    longer.close()
+
+    for _ in range(_MAX_LOGS_PER_SESSION + 2):
+        shorter = create_launch_log("app")
+        shorter.close()
+
+    log_dir = tmp_path / "launch-logs"
+    assert longer_path is not None and longer_path.exists()
+    assert len(list(log_dir.glob("app-1-*.log"))) == 1
+    assert len(list(log_dir.glob("app-*.log"))) == _MAX_LOGS_PER_SESSION + 1
+
+
+def test_given_cli_dry_run_with_two_project_prefixes_and_same_number_when_invoked_then_each_gets_resolved_launch_log(
+    tmp_path, monkeypatch
+):
+    from click.testing import CliRunner
+
+    from ai_cli import main
+
+    monkeypatch.setattr("ai_cli.config.get_xdg_state_home", lambda: tmp_path)
+    monkeypatch.setattr("ai_cli.config.load_config", lambda **_kwargs: {"naming": {"host_alias": "host"}})
+    monkeypatch.setattr("ai_cli.session._tmux_session_names", lambda: set())
+    monkeypatch.setattr("ai_cli.main._config.get_current_project_name", lambda: "myproject")
+
+    runner = CliRunner()
+    res_alpha = runner.invoke(main._cli_group, ["c", "--name", "demo", "-P", "alpha", "-d"])
+    res_beta = runner.invoke(main._cli_group, ["c", "--name", "demo", "-P", "beta", "-d"])
+
+    assert res_alpha.exit_code == 0, res_alpha.output
+    assert res_beta.exit_code == 0, res_beta.output
+
+    log_dir = tmp_path / "launch-logs"
+    names = sorted(p.name for p in log_dir.glob("*.log"))
+    assert len(names) == 2, names
+    assert any("alpha-demo-" in name for name in names), names
+    assert any("beta-demo-" in name for name in names), names
+    assert not any(name.startswith("c-2") for name in names), names
