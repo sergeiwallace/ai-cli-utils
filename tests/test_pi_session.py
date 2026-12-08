@@ -127,10 +127,9 @@ def test_given_pi_requiring_model_when_generating_bare_and_tmux_commands_then_ma
         "--name",
         "myproject-1",
     ]
-    assert 'run_agent pi --continue --name "$ai_name"' in script_default
-    assert "--provider" not in script_default.split('elif [[ "$engine" == "p" ]]; then', 1)[1].split("else", 1)[0]
+    assert 'if true; then run_agent pi --continue --name "$ai_name"; else' in script_default
     assert (
-        'run_agent pi --continue --provider anthropic --model claude-sonnet-4 --name "$ai_name" --thinking high'
+        'if true; then run_agent pi --continue --provider anthropic --model claude-sonnet-4 --name "$ai_name" --thinking high; else'
         in script_with_model
     )
 

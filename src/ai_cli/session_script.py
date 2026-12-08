@@ -2366,8 +2366,8 @@ with open(path, 'w') as f:
           # session, so every launch continues; a relaunch is a new tmux session.
           if true; then run_agent pi --continue{pi_flag_tokens} --name "$ai_name"{pi_extra_tokens}; else
     # END RUN STATE
-          if $first_run; then run_agent pi{pi_flag_tokens} --name "$ai_name"{pi_extra_tokens}
-          else run_agent pi --continue{pi_flag_tokens} --name "$ai_name"{pi_extra_tokens}
+          if $first_run; then run_agent pi --provider {shlex.quote(pi_provider)} --name "$ai_name"
+          else run_agent pi --continue --provider {shlex.quote(pi_provider)} --name "$ai_name"
           fi
     # BEGIN RUN STATE pi-continue-end
           fi
@@ -2402,8 +2402,8 @@ with open(path, 'w') as f:
     # BEGIN RUN STATE pi-continue
           if true; then run_agent pi --continue{pi_flag_tokens} --name "$ai_name"{pi_extra_tokens}; else
     # END RUN STATE
-          if $first_run; then run_agent pi{pi_flag_tokens} --name "$ai_name"{pi_extra_tokens}
-          else run_agent pi --continue{pi_flag_tokens} --name "$ai_name"{pi_extra_tokens}
+          if $first_run; then run_agent pi --provider {shlex.quote(pi_provider)} --name "$ai_name"
+          else run_agent pi --continue --provider {shlex.quote(pi_provider)} --name "$ai_name"
           fi
     # BEGIN RUN STATE pi-continue-end
           fi
