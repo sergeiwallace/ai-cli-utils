@@ -148,26 +148,31 @@ class TestInternalRefreshTemplate:
         assert exit_code == 1
         assert "Failed to read session metadata" in stderr
 
-    def test_given_valid_meta_when_refresh_template_then_writes_script_and_exits_0(self, tmp_path):
+    def test_given_valid_meta_when_refresh_template_then_writes_script_and_exits_0(self, tmp_path, monkeypatch):
         meta_path = tmp_path / "session-meta-c-myproject-tst-1.json"
         meta_path.write_text(json.dumps(self._meta("c-myproject-tst-1")))
+        isolated_tmp = tmp_path / "tmpdir"
+        isolated_tmp.mkdir()
+        monkeypatch.setenv("TMPDIR", str(isolated_tmp))
+        monkeypatch.setenv("TEMP", str(isolated_tmp))
+        monkeypatch.setenv("TMP", str(isolated_tmp))
         with (
             patch("ai_cli.config.get_xdg_state_home", return_value=tmp_path),
-            patch("ai_cli.session_script.get_engine_script", return_value="echo hello\n") as mock_get,
+            patch(
+                "ai_cli.session_script.get_engine_script", return_value="#!/usr/bin/env bash\necho hello\n"
+            ) as mock_get,
         ):
             exit_code, stdout, _ = run_cli(["ai", "internal", "refresh-template", "c-myproject-tst-1"])
         assert exit_code == 0
         assert mock_get.called
-        # stdout is the temp path printed by the handler
+        expected_stable = tmp_path / "sessions" / "c-myproject-tst-1.sh"
         printed = stdout.strip()
-        assert printed  # non-empty path
-        # Script file should exist and contain the generated script + self-delete header
-        contents = Path(printed).read_text()
-        assert "#!/usr/bin/env bash" in contents
-        assert "echo hello" in contents
-        assert f'rm -f "{printed}"' in contents
-        # cleanup
-        Path(printed).unlink(missing_ok=True)
+        assert Path(printed) == expected_stable
+        assert expected_stable.is_file()
+        contents = expected_stable.read_text(encoding="utf-8")
+        assert contents == "#!/usr/bin/env bash\necho hello\n"
+        assert "rm -f" not in contents
+        assert list(isolated_tmp.glob("ai-refresh-*")) == []
 
 
 # --- unknown `ai internal` action ---

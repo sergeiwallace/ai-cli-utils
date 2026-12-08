@@ -7,7 +7,6 @@ import re
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -154,7 +153,11 @@ def test_given_legacy_console_when_refresh_returns_unicode_path_then_utf8_reply(
     live_sessions.add()
     directory = live_sessions.root / "scripts-\u2713"
     directory.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(directory))
+    (directory / "session-meta-c-session-1.json").write_text(
+        (live_sessions.root / "session-meta-c-session-1.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(main._config, "get_xdg_state_home", lambda: directory)
     monkeypatch.setattr(main.sys, "platform", "win32")
     buffer = io.BytesIO()
     with io.TextIOWrapper(buffer, encoding="cp1252") as stream:
@@ -164,7 +167,7 @@ def test_given_legacy_console_when_refresh_returns_unicode_path_then_utf8_reply(
         assert exc.value.code == 0
         stream.flush()
         reply = buffer.getvalue().decode("utf-8").strip()
-    assert Path(reply).parent == directory
+    assert Path(reply) == directory / "sessions" / "c-session-1.sh"
     assert Path(reply).is_file()
 
 
