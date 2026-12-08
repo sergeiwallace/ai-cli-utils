@@ -961,6 +961,8 @@ def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migr
     for name in role_names:
         os.environ.pop(name, None)
     os.environ.update(firstmate.verified_chief_environment(recipe["session_name"]))
+    from .launch_permissions import AgyLaunchOverrides
+
     try:
         os.chdir(recipe["cwd"])
         _do_session_launch(
@@ -971,6 +973,7 @@ def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migr
             bare=False,
             notify=options.get("notify", False),
             sandbox=options.get("sandbox", False),
+            unlocked=options.get("unlocked", False),
             no_worktree=True,
             remote=False,
             project=recipe["project"],
@@ -988,6 +991,7 @@ def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migr
             launch_reason=(
                 cause or record.get("boot_decision", {}).get("cause") or state.cause(record, registry.current_boot_id())
             ),
+            agy_overrides=AgyLaunchOverrides.from_recipe_dict(options.get("agy_options")),
         )
     finally:
         output.attach_file_sink(previous_sink)
