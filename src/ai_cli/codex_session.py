@@ -39,7 +39,7 @@ from pathlib import Path
 
 import portalocker
 
-from . import output, tmux_binary
+from . import output, session_model, tmux_binary
 from .atomic_file import replace_file
 from .output import Untagged
 from .process_probe import StartTimeMatch, normalize_proc_start, probe_for
@@ -835,11 +835,29 @@ def _flags_cache_dir() -> Path:
     return get_xdg_state_home()
 
 
+def _codex_launch_model_flags(session_name: str, extra_args: list[str]) -> list[str]:
+    policy = session_model.load_policy()
+    if policy is None:
+        return []
+    return session_model.codex_launch_flags(
+        policy,
+        is_firstmate=session_model.is_firstmate_session(
+            session_name, chief_session_name=session_model.read_firstmate_session_name()
+        ),
+        existing_args=extra_args,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     from .launch_permissions import codex_permission_flags
 
     raw = list(sys.argv[1:] if argv is None else argv)
     try:
+        extra_args: list[str] = []
+        if "--" in raw:
+            sep = raw.index("--")
+            extra_args = raw[sep + 1 :]
+            raw = raw[:sep]
         start_fresh = None
         sandbox = False
         if len(raw) < 6 or raw[0] not in {"prepare", "launch"}:
@@ -866,6 +884,7 @@ def main(argv: list[str] | None = None) -> int:
             raise IdentityError("Codex writer exec identity unsupported on this platform")
         version = subprocess.run(["codex", "--version"], capture_output=True, text=True, check=False, timeout=10)
         match = re.fullmatch(r"codex-cli ([0-9.]+)\s*", version.stdout) if version.returncode == 0 else None
+        session_name = os.environ.get(SESSION_NAME_ENV, "").strip() or None
         target, config, record, token = prepare(
             Path(args[1]),
             Path(args[2]),
@@ -874,7 +893,7 @@ def main(argv: list[str] | None = None) -> int:
             route=args[5],
             client_version=match[1] if match else "unknown",
             start_fresh=start_fresh,
-            name=os.environ.get(SESSION_NAME_ENV, "").strip() or None,
+            name=session_name,
         )
         if args[0] == "launch":
             os.environ.pop(ATTACHED_ENV, None)
@@ -884,9 +903,11 @@ def main(argv: list[str] | None = None) -> int:
 
             start(Path(record))
             own = _publisher_attach(args[3], config) or exclusive_process_flags()
-            perm_flags = codex_permission_flags(sandbox=sandbox)
-            command = ["codex", "-c", config, *UPDATE_CHECK_OFF, *perm_flags]
+            perm_flags = codex_permission_flags(sandbox=sandbox, extra_args=extra_args)
+            model_flags = _codex_launch_model_flags(session_name or args[3], extra_args)
+            command = ["codex", "-c", config, *UPDATE_CHECK_OFF, *perm_flags, *model_flags]
             command.extend(["resume", *own, target] if target != "new" else own)
+            command.extend(extra_args)
             prompt = _take_prompt()
             if prompt:
                 command.append(prompt)
