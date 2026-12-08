@@ -1750,7 +1750,7 @@ def get_engine_script(
     _iterm2_show_status_sym="{_it2_show_status}"
 
     # --dangerously-skip-permissions is blocked when running as root
-    if [[ $(id -u) -eq 0 ]]; then
+    if [[ $(id -u) -eq 0 ]]{" || true" if sandbox else ""}; then
       claude_perms_flag=""
     else
       claude_perms_flag="--dangerously-skip-permissions"
@@ -2249,7 +2249,7 @@ with open(path, 'w') as f:
         elif [[ $# -gt 0 ]]; then
           export AI_CLI_CODEX_PROMPT_FILE="$prompt_file.codex"
         fi
-{_codex_publisher_start}        run_agent {shlex.quote(sys.executable)} -m ai_cli.codex_session launch "$_ai_state_dir/sessions/$tmux_session.codex.json" "$PWD" "$tmux_session" "$first_run" {"paired-host-tmux" if is_remote else "local-tmux"}
+{_codex_publisher_start}        run_agent {shlex.quote(sys.executable)} -m ai_cli.codex_session launch "$_ai_state_dir/sessions/$tmux_session.codex.json" "$PWD" "$tmux_session" "$first_run" {"paired-host-tmux" if is_remote else "local-tmux"}{" --sandbox" if sandbox else ""}
 {_codex_publisher_end}        if [[ -n "${{AI_CLI_CODEX_PROMPT_FILE:-}}" ]]; then rm -f "$AI_CLI_CODEX_PROMPT_FILE"; unset AI_CLI_CODEX_PROMPT_FILE; fi
         if [[ "${{agent_exit_code:-0}}" == 76 ]]; then exit 76; fi
       }}
