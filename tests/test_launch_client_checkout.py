@@ -219,7 +219,9 @@ counter = pathlib.Path(__file__).with_name("upload-pack-calls")
 n = int(counter.read_text()) + 1 if counter.exists() else 1
 counter.write_text(str(n))
 if n == 1:
-    time.sleep(8)
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline and counter.read_text() == "1":
+        time.sleep(0.05)
 """
 
 
