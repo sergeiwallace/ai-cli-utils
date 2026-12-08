@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 from contextlib import ExitStack
@@ -16,8 +15,8 @@ import pytest
 from conftest import make_subprocess_result, run_cli
 from name_fleet import REPO, build_fleet, git
 
+from ai_cli import config, pi_adopt, session, session_naming
 from ai_cli import name_registry as reg
-from ai_cli import pi_adopt, session, session_naming
 
 HOST = "test-host"
 STEM = f"{REPO}-tst"
@@ -81,7 +80,7 @@ def pi_env(tmp_path, monkeypatch, interactive_terminal, register_repo):
     register_repo(repo, REPO)
     monkeypatch.chdir(repo)
     live: list[str] = []
-    log_dir = Path(os.environ["XDG_STATE_HOME"]) / "ai-cli-utils" / "launch-logs"
+    log_dir = config.get_xdg_state_home() / "launch-logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     state = _PiEnv(fleet, repo, live, log_dir=log_dir)
     real_run = subprocess.run
