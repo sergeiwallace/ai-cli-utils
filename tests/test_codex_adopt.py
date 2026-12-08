@@ -144,6 +144,7 @@ def test_given_codex_outside_git_when_transferred_then_the_same_thread_resumes(e
     assert resume.title == title
     assert main._bare_engine_command("cx", resume.title, env.worktree, None, "", [], resume=True) == [
         "codex",
+        "--dangerously-bypass-approvals-and-sandbox",
         "resume",
         THREAD,
     ]
