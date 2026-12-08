@@ -220,12 +220,12 @@ def test_given_no_foreign_history_when_translated_then_nothing_is_counted(tmp_pa
     local_home = tmp_path / "local"
     (local_home / ".claude").mkdir(parents=True)
     (local_home / ".claude" / "history.jsonl").write_text(
-        json.dumps({"project": f"{local_home}/projects/myproject", "sessionId": "abc"}) + "\n"
+        json.dumps({"project": str(local_home / "projects" / "myproject"), "sessionId": "abc"}) + "\n"
     )
     foreign_absent_home = tmp_path / "foreign-absent"
     (foreign_absent_home / ".claude").mkdir(parents=True)
     (foreign_absent_home / ".claude" / "history.jsonl").write_text(
-        json.dumps({"project": f"{Path.home()}/projects/test"}) + "\n"
+        json.dumps({"project": str(Path.home() / "projects" / "test")}) + "\n"
     )
 
     counts = {}
@@ -296,7 +296,7 @@ def test_given_nothing_foreign_when_retranslating_project_jsonls_then_nothing_is
     proj_dir = translated_home / ".claude" / "projects" / "-home-user-projects-mytools"
     proj_dir.mkdir(parents=True)
     (proj_dir / "abc123.jsonl").write_text(
-        json.dumps({"type": "summary", "cwd": f"{translated_home}/projects/mytools"}) + "\n"
+        json.dumps({"type": "summary", "cwd": str(translated_home / "projects" / "mytools")}) + "\n"
     )
     empty_home = tmp_path / "empty"
     empty_home.mkdir()
@@ -322,7 +322,12 @@ def test_given_transcripts_when_detecting_a_foreign_home_then_each_resolves_as_t
             f'{{"type":"user","cwd":"{_FOREIGN_HOME}/projects/myproject/.worktrees/session-1"}}\n',
             _FOREIGN_HOME,
         ),
-        ("local cwd", f'{{"type":"user","cwd":"{tmp_path}/projects/myproject/.worktrees/session-1"}}\n', None),
+        (
+            "local cwd",
+            json.dumps({"type": "user", "cwd": str(tmp_path / "projects" / "myproject" / ".worktrees" / "session-1")})
+            + "\n",
+            None,
+        ),
         ("no cwd", '{"type":"custom-title","customTitle":"session-1"}\n', None),
         ("invalid line skipped", '{"cwd": invalid json}\n{"cwd": "/Users/other/projects/x"}\n', "/Users/other"),
     ]
@@ -1587,7 +1592,11 @@ def test_init_staging_repo_when_remote_host_switches_then_retargets_origin(tmp_p
 def test_given_history_files_when_detecting_a_foreign_home_then_each_resolves_as_tabled(tmp_path):
     rows = [
         ("foreign", b'{"project":"/Users/otheruser/projects/myapp","sessionId":"abc"}\n', "/Users/otheruser"),
-        ("local", f'{{"project":"{tmp_path}/projects/myapp","sessionId":"abc"}}\n'.encode(), None),
+        (
+            "local",
+            json.dumps({"project": str(tmp_path / "projects" / "myapp"), "sessionId": "abc"}).encode() + b"\n",
+            None,
+        ),
         ("no project field", b'{"sessionId":"abc","title":"My Session"}\n', None),
         ("empty file", b"", None),
         ("unparseable line", b'"project":invalid json\n', None),
@@ -2122,8 +2131,14 @@ def test_given_history_with_nothing_to_replicate_when_replicating_then_no_entry_
         layout(projects)
         if history_text is not None:
             (home / ".claude").mkdir()
-            (home / ".claude" / "history.jsonl").write_text(history_text.format(projects=projects))
+            text = history_text(projects) if callable(history_text) else history_text
+            (home / ".claude" / "history.jsonl").write_text(text)
         return home, projects
+
+    def history(*relatives):
+        return lambda projects: "".join(
+            json.dumps({"project": str(projects.joinpath(*relative.split("/")))}) + "\n" for relative in relatives
+        )
 
     def worktree(projects, with_git=True):
         wt = projects / "myapp" / ".worktrees" / "myapp-1"
@@ -2133,14 +2148,14 @@ def test_given_history_with_nothing_to_replicate_when_replicating_then_no_entry_
 
     cases = [
         ("no-history", None, lambda p: None),
-        ("blank-and-empty-lines", '\n{{}}\n{{"project": "/home/u/projects/app"}}\n\n', lambda p: (p / "app").mkdir()),
+        ("blank-and-empty-lines", '\n{}\n{"project": "/home/u/projects/app"}\n\n', lambda p: (p / "app").mkdir()),
         ("bad-json", '"project":bad json\n', lambda p: None),
-        ("project-missing", '{{"project":"{projects}/myapp"}}\n', lambda p: None),
-        ("no-worktrees-dir", '{{"project":"{projects}/myapp"}}\n', lambda p: (p / "myapp").mkdir()),
-        ("worktree-without-git", '{{"project":"{projects}/myapp"}}\n', lambda p: worktree(p, with_git=False)),
+        ("project-missing", history("myapp"), lambda p: None),
+        ("no-worktrees-dir", history("myapp"), lambda p: (p / "myapp").mkdir()),
+        ("worktree-without-git", history("myapp"), lambda p: worktree(p, with_git=False)),
         (
             "worktree-already-listed",
-            '{{"project":"{projects}/myapp"}}\n{{"project":"{projects}/myapp/.worktrees/myapp-1"}}\n',
+            history("myapp", "myapp/.worktrees/myapp-1"),
             worktree,
         ),
     ]
