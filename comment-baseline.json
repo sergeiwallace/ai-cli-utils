@@ -45,7 +45,7 @@
   "src/ai_cli/cli_help.py": 5,
   "src/ai_cli/codex_control.py": 2,
   "src/ai_cli/codex_display.py": 3,
-  "src/ai_cli/codex_session.py": 15,
+  "src/ai_cli/codex_session.py": 13,
   "src/ai_cli/compact_transport.py": 14,
   "src/ai_cli/config.py": 71,
   "src/ai_cli/copier_mirror_lock.py": 4,
