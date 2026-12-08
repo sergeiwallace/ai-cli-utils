@@ -11,7 +11,7 @@ from unittest.mock import patch
 import pytest
 from conftest import run_cli
 
-from ai_cli import main, pi_session
+from ai_cli import config, main, pi_session
 from ai_cli.session_script import get_engine_script
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell script stub")
@@ -167,7 +167,7 @@ def test_given_explicit_provider_without_model_on_strict_pi_when_launching_then_
     repo.mkdir()
     register_repo(repo, "myrepo")
     monkeypatch.chdir(repo)
-    log_dir = Path(os.environ["XDG_STATE_HOME"]) / "ai-cli-utils" / "launch-logs"
+    log_dir = config.get_xdg_state_home() / "launch-logs"
     real_which = shutil.which
     monkeypatch.setattr(
         shutil, "which", lambda cmd, *a, **kw: "/usr/bin/pi" if cmd == "pi" else real_which(cmd, *a, **kw)
