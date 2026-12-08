@@ -265,7 +265,9 @@ def summarize(result: m.MigrationResult, *, resumed: bool) -> None:
             status = deferred
         elif move.action.startswith(("skipped:", "left alone", "kept", "left in place")) or move.action == "conflict":
             status = f"{'' if move.action.startswith('skipped:') else 'skipped: '}{move.action} {move.dest}".strip()
-        elif move.action == "report" and not move.kind.startswith("hook "):
+        elif (move.action == "report" and not move.kind.startswith("hook ")) or (
+            move.action.startswith("not read:") and "is not installed on this host" in move.action
+        ):
             status = "skipped: informational"
         elif move.action == "publish needed":
             status = "skipped: publish needed, no publish command is configured"

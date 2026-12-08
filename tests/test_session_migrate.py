@@ -1562,3 +1562,29 @@ def test_given_an_already_relocated_venv_when_relocated_again_then_no_file_chang
 
     assert {p.name for p in first} == {"tool", "pyvenv.cfg", "__editable__.pkg.pth"}
     assert second == []
+
+
+def test_given_host_without_bd_on_path_when_migrating_then_beads_stores_emit_info_and_exit_0(stores, monkeypatch):
+    import shutil
+
+    real_which = shutil.which
+    monkeypatch.setattr("ai_cli.session_migrate.BD_COMMAND", ("bd",))
+    monkeypatch.setattr(shutil, "which", lambda cmd, *a, **kw: None if cmd == "bd" else real_which(cmd, *a, **kw))
+
+    dry_code, dry_out, dry_err = _migrate(stores["repo"], "-n")
+    assert dry_code == 0, dry_out + dry_err
+    for store_path in (stores["repo"], stores["workspace"]):
+        assert f"beads store: {store_path} (not read: bd is not installed on this host" in dry_out, dry_out
+    assert f"bd list --assignee {OLD} --all" in dry_out
+    assert f"bd update ID --assignee {NEW} --if-assignee {OLD}" in dry_out
+    assert "FAILED" not in dry_err
+
+    code, out, err = _migrate(stores["repo"], "-y")
+    assert code == 0, out + err
+    for store_path in (stores["repo"], stores["workspace"]):
+        assert f"beads store: {store_path} (not read: bd is not installed on this host" in out, out
+    assert f"bd list --assignee {OLD} --all" in out
+    assert f"bd update ID --assignee {NEW} --if-assignee {OLD}" in out
+    assert "FAILED" not in err and "beads" not in err
+    assert _assignees(stores)["TST-1"] == OLD
+    assert (stores["repo"] / ".worktrees" / NEW).is_dir()
