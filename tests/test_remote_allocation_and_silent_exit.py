@@ -197,7 +197,7 @@ def test_given_remote_launch_killed_mid_line_over_mosh_when_transport_exits_0_th
     home = tmp_path / "home"
     diag = home / DIAGNOSTIC
     diag.parent.mkdir(parents=True, exist_ok=True)
-    remote_cmd = 'printf "[launch] session: refreshing this host\'s id" >&2; kill -KILL $BASHPID'
+    remote_cmd = 'printf "[launch] session: refreshing this host\'s id" >&2; sh -c "kill -9 \\$\\$"'
 
     code = _run_mosh_loop(tmp_path, remote_cmd, seconds=20.0, mosh_returncode=0)
 
