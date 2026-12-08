@@ -836,56 +836,72 @@ def _flags_cache_dir() -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = sys.argv[1:] if argv is None else argv
+    from .launch_permissions import codex_permission_flags
+
+    raw = list(sys.argv[1:] if argv is None else argv)
     try:
         start_fresh = None
-        if len(args) == 8 and args[6] in {"-F", "--start-fresh"}:
-            start_fresh = args[7]
-            args = args[:6]
-        if len(args) == 6 and args[0] in {"prepare", "launch"}:
-            # Windows exec cannot preserve writer identity; recovery approval
-            # obeys the same POSIX launch boundary as ordinary launches.
-            if args[0] == "launch" and os.name != "posix":
-                raise IdentityError("Codex writer exec identity unsupported on this platform")
-            version = subprocess.run(["codex", "--version"], capture_output=True, text=True, check=False, timeout=10)
-            match = re.fullmatch(r"codex-cli ([0-9.]+)\s*", version.stdout) if version.returncode == 0 else None
-            target, config, record, token = prepare(
-                Path(args[1]),
-                Path(args[2]),
-                args[3],
-                fresh=args[4] == "true",
-                route=args[5],
-                client_version=match[1] if match else "unknown",
-                start_fresh=start_fresh,
-                name=os.environ.get(SESSION_NAME_ENV, "").strip() or None,
-            )
-            if args[0] == "launch":
-                os.environ.pop(ATTACHED_ENV, None)
-                os.environ[SLOT_RECORD_ENV] = record
-                os.environ[LAUNCH_TOKEN_ENV] = token
-                from .codex_control import start
-
-                start(Path(record))
-                own = _publisher_attach(args[3], config) or exclusive_process_flags()
-                command = ["codex", "-c", config, *UPDATE_CHECK_OFF]
-                command.extend(["resume", *own, target] if target != "new" else own)
-                prompt = _take_prompt()
-                if prompt:
-                    command.append(prompt)
-                # POSIX exec preserves pid and birth marker, including through
-                # executable shims. No child can run before the reservation exists.
-                from .main import _exec_handoff
-
-                _exec_handoff(command[0], command)
-            output.raw(Untagged.INTERNAL_REPLY, target)
-            output.raw(Untagged.INTERNAL_REPLY, config)
-            output.raw(Untagged.INTERNAL_REPLY, record)
-            output.raw(Untagged.INTERNAL_REPLY, token)
-        else:
+        sandbox = False
+        if len(raw) < 6 or raw[0] not in {"prepare", "launch"}:
             raise IdentityError("invalid Codex identity operation")
+        args = raw[:6]
+        rest = raw[6:]
+        idx = 0
+        while idx < len(rest):
+            tok = rest[idx]
+            if tok in {"-F", "--start-fresh"} and idx + 1 < len(rest):
+                start_fresh = rest[idx + 1]
+                idx += 2
+            elif tok in {"-s", "--sandbox"}:
+                sandbox = True
+                idx += 1
+            elif tok in {"-U", "--unlocked"}:
+                sandbox = False
+                idx += 1
+            else:
+                raise IdentityError("invalid Codex identity operation")
+        # Windows exec cannot preserve writer identity; recovery approval
+        # obeys the same POSIX launch boundary as ordinary launches.
+        if args[0] == "launch" and os.name != "posix":
+            raise IdentityError("Codex writer exec identity unsupported on this platform")
+        version = subprocess.run(["codex", "--version"], capture_output=True, text=True, check=False, timeout=10)
+        match = re.fullmatch(r"codex-cli ([0-9.]+)\s*", version.stdout) if version.returncode == 0 else None
+        target, config, record, token = prepare(
+            Path(args[1]),
+            Path(args[2]),
+            args[3],
+            fresh=args[4] == "true",
+            route=args[5],
+            client_version=match[1] if match else "unknown",
+            start_fresh=start_fresh,
+            name=os.environ.get(SESSION_NAME_ENV, "").strip() or None,
+        )
+        if args[0] == "launch":
+            os.environ.pop(ATTACHED_ENV, None)
+            os.environ[SLOT_RECORD_ENV] = record
+            os.environ[LAUNCH_TOKEN_ENV] = token
+            from .codex_control import start
+
+            start(Path(record))
+            own = _publisher_attach(args[3], config) or exclusive_process_flags()
+            perm_flags = codex_permission_flags(sandbox=sandbox)
+            command = ["codex", "-c", config, *UPDATE_CHECK_OFF, *perm_flags]
+            command.extend(["resume", *own, target] if target != "new" else own)
+            prompt = _take_prompt()
+            if prompt:
+                command.append(prompt)
+            # POSIX exec preserves pid and birth marker, including through
+            # executable shims. No child can run before the reservation exists.
+            from .main import _exec_handoff
+
+            _exec_handoff(command[0], command)
+        output.raw(Untagged.INTERNAL_REPLY, target)
+        output.raw(Untagged.INTERNAL_REPLY, config)
+        output.raw(Untagged.INTERNAL_REPLY, record)
+        output.raw(Untagged.INTERNAL_REPLY, token)
     except IdentityError as exc:
         output.error(output.Tag.SESSION, "session", f"Codex identity unknown: {exc}")
-        return 76 if args[:1] == ["launch"] else 1
+        return 76 if raw[:1] == ["launch"] else 1
     except (
         OSError,
         ValueError,

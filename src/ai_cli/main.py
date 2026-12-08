@@ -37,6 +37,7 @@ from . import firstmate as _firstmate
 from . import iterm2 as _iterm2
 from . import iterm2_restore as _iterm2_restore
 from . import launch_imports as _launch_imports
+from . import launch_permissions as _launch_permissions
 from . import launch_reporter as _launch_reporter
 from . import name_reconcile_trigger as _name_reconcile_trigger
 from . import native_deps as _native_deps
@@ -1458,9 +1459,10 @@ def _bare_engine_command(
     only thing bare mode genuinely cannot offer — nothing supervises the process
     to restart it.
     """
+    effective_sandbox = (sandbox_flag == "-s") if sandbox is None else sandbox
     if engine == "c":
         command = ["claude"]
-        if not _is_root():
+        if not _is_root() and not effective_sandbox:
             command.append("--dangerously-skip-permissions")
 
         def pick() -> "Path | None":
@@ -1495,15 +1497,15 @@ def _bare_engine_command(
         # Codex has no launch-time name option: resume the thread this session's name
         # already carries, by id (Codex's own by-name lookup skips a thread with no turn).
         own = _codex_session.exclusive_process_flags()
+        perm_flags = _launch_permissions.codex_permission_flags(sandbox=effective_sandbox, extra_args=extra_args)
         thread = _codex_session.find_thread(ai_name)
         if thread:
-            return ["codex", "resume", *own, thread, *extra_args]
+            return ["codex", *perm_flags, "resume", *own, thread, *extra_args]
         if resume:
-            return ["codex", "resume", *own, "--last", *extra_args]
-        return ["codex", *own, *extra_args]
+            return ["codex", *perm_flags, "resume", *own, "--last", *extra_args]
+        return ["codex", *perm_flags, *own, *extra_args]
 
     effective_agy_cmd = agy_cmd if agy_cmd is not None else "agy"
-    effective_sandbox = (sandbox_flag == "-s") if sandbox is None else sandbox
     slot = session_id or f"g-{ai_name}"
     record = _config.get_xdg_state_home() / "sessions" / f"{slot}.agy.json"
     return _agy_session.launch_command(
@@ -2473,6 +2475,39 @@ def _remote_call_killed_silently(result: subprocess.CompletedProcess) -> bool:
     return _exit_signal(result.returncode) in _TRANSIENT_KILL_SIGNALS
 
 
+def _remote_allocation_failure_detail(stdout: str, stderr: str) -> str:
+    """Extract the remote allocator's failure reason rather than echoing progress lines."""
+    prefix_re = re.compile(
+        r"^(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [A-Z]{2,5}\s+)?"
+        r"(?:\[[^\]]+\]\s+)?"
+        r"(?:[a-z][a-z0-9-]*:\s+)?"
+        r"(?:error:\s*)?",
+        re.IGNORECASE,
+    )
+    explicit_error_re = re.compile(r"\berror:", re.IGNORECASE)
+    progress_re = re.compile(r"(?:\[launch\]\s+session:\s+)(?!error:|warning:)", re.IGNORECASE)
+
+    def strip_prefix(line: str) -> str:
+        stripped = prefix_re.sub("", line).strip()
+        return stripped or line
+
+    stderr_lines = [clean for line in stderr.splitlines() if (clean := _out.inert(line).strip())]
+    stdout_lines = [clean for line in stdout.splitlines() if (clean := _out.inert(line).strip())]
+    for lines in (stderr_lines, stdout_lines):
+        error_indices = [idx for idx, line in enumerate(lines) if explicit_error_re.search(line)]
+        if error_indices:
+            tail = [strip_prefix(line) for line in lines[error_indices[-1] :]]
+            return "\n".join(tail)
+    non_progress_stderr = [line for line in stderr_lines if not progress_re.search(line)]
+    if non_progress_stderr:
+        return "\n".join(strip_prefix(line) for line in non_progress_stderr)
+    if stdout_lines:
+        return "\n".join(strip_prefix(line) for line in stdout_lines)
+    if stderr_lines:
+        return strip_prefix(stderr_lines[-1])
+    return "no output"
+
+
 def _request_remote_session_allocation(
     ssh_args: list[str],
     engine: str,
@@ -2525,7 +2560,10 @@ def _request_remote_session_allocation(
             raise RuntimeError(f"remote session-name allocation failed: {exhausted}") from exhausted
         result = cut_off.result
     if result.returncode != 0:
-        detail = (result.stderr or result.stdout).strip() or "no output"
+        raw_output = "\n".join(part for part in ((result.stderr or "").strip(), (result.stdout or "").strip()) if part)
+        if raw_output:
+            _launch_reporter.active().detail("session", raw_output)
+        detail = _remote_allocation_failure_detail(result.stdout or "", result.stderr or "")
         raise RuntimeError(f"remote session-name allocation failed ({_remote_exit_text(result.returncode)}): {detail}")
     try:
         allocation = json.loads(result.stdout)
@@ -4666,6 +4704,7 @@ def _print_launch_plan(
     probe: bool = False,
     agy_command: str = "agy",
     confined: bool = False,
+    permissions: "_launch_permissions.LaunchPermissions | None" = None,
 ) -> None:
     """Report what a launch would do, having done none of it.
 
@@ -4697,6 +4736,7 @@ def _print_launch_plan(
         f"  session    {ai_name}   (tmux target: {session_id})",
         f"  worktree   {worktree or 'disabled for this launch'}",
         f"  branch     {branch}",
+        *(permissions.plan_lines() if permissions is not None else []),
         f"  sandbox    {'on' if sandbox else 'off'}",
     ]
     if extra_args:
@@ -4796,6 +4836,7 @@ def _print_remote_launch_plan(
     bare: bool,
     remote_args: "list[str] | None" = None,
     confined: bool = False,
+    permission_args: "list[str] | None" = None,
 ) -> None:
     """Report what a remote launch would do, having probed or mutated nothing.
 
@@ -4816,7 +4857,14 @@ def _print_remote_launch_plan(
         remote_cmd += " --resume"
     if confined:
         remote_cmd += " --confined"
+    for perm_arg in permission_args or []:
+        remote_cmd += f" {shlex.quote(perm_arg)}"
     remote_cmd += f" {shlex.quote(name)}" if name else " <session name resolved via remote allocation at launch time>"
+    perm_note = (
+        f"{' '.join(permission_args)} (overrides remote machine profile)"
+        if permission_args
+        else "remote machine profile default"
+    )
     lines = [
         "dry run -- nothing was created, started, or reaped.",
         f"  engine       {_engine_display_name(engine)}",
@@ -4825,6 +4873,7 @@ def _print_remote_launch_plan(
         "  session      "
         + (name or f"next available {remote_prefix}-prefixed slot on the remote host (not allocated)"),
         f"  project      {remote_project}   (prefix {remote_prefix})",
+        f"  permissions  {perm_note}",
         f"  remote cmd   {remote_cmd}",
     ]
     if "--firstmate" in (remote_args or []):
@@ -6440,6 +6489,8 @@ def _do_session_launch(
     launch_reason: str = "",
     split: bool = False,
     confined: bool = False,
+    unlocked: bool = False,
+    agy_overrides: "_launch_permissions.AgyLaunchOverrides | None" = None,
 ) -> None:
     agent_diagnostic_path = os.environ.pop(AGENT_DIAGNOSTIC_ENV, "")
     # One reporter for every line this launch prints. Defaulting to the active one
@@ -6830,8 +6881,39 @@ def _do_session_launch(
     # A remote dispatch is excluded, like the tmux probes above it: the terminal that
     # will own the session is on the REMOTE host, so a local probe would be a verdict
     # about the wrong machine.
-    use_sandbox = sandbox
+    try:
+        permissions = _launch_permissions.resolve_launch_permissions(
+            engine,
+            config,
+            sandbox=sandbox,
+            unlocked=unlocked,
+            agy_overrides=agy_overrides,
+            print_mode=agy_print_mode,
+        )
+    except _launch_permissions.LaunchPermissionError as exc:
+        reporter.error("request", str(exc))
+        sys.exit(1)
+    remote_perm_args = (
+        _launch_permissions.remote_permission_args(
+            engine=engine,
+            sandbox=sandbox,
+            unlocked=unlocked,
+            agy_overrides=agy_overrides,
+        )
+        if remote
+        else []
+    )
+    use_sandbox = permissions.agy_sandbox if engine == "g" else permissions.is_sandboxed
     sandbox_flag = "-s" if use_sandbox else "--no-sandbox"
+    if remote:
+        _perm_log = (
+            f"permissions override: {' '.join(remote_perm_args)}"
+            if remote_perm_args
+            else "permissions: remote machine profile default"
+        )
+        reporter.phase("mode").outcome(_perm_log)
+    else:
+        reporter.phase("mode").outcome(permissions.log_summary())
     pi_provider = config.get("pi", {}).get("provider", "openai-codex")
     if agy_print_mode:
         # Headless print runs are synchronous and non-interactive; even a detached
@@ -6886,6 +6968,12 @@ def _do_session_launch(
     if not name and extra_args:
         name = extra_args[0]
         extra_args = extra_args[1:]
+
+    effective_agy_args = (
+        permissions.agy_extra_args(extra_args, print_mode=agy_print_mode) + list(extra_args)
+        if engine == "g" and not remote
+        else list(extra_args)
+    )
 
     if remote:
         if remote_cfg is None:
@@ -6950,6 +7038,7 @@ def _do_session_launch(
                 bare=bare,
                 remote_args=remote_args or [],
                 confined=confined,
+                permission_args=remote_perm_args,
             )
             return
 
@@ -7006,6 +7095,12 @@ def _do_session_launch(
         with reporter.phase("update", "syncing remote ai-cli-utils") as _update_phase:
             _remote_update_ok, _remote_update_detail = _update_remote_ai_cli(preflight_ssh_args, remote_shell)
             _update_phase.outcome(_remote_update_detail if _remote_update_ok else f"skipped ({_remote_update_detail})")
+        if not _remote_update_ok:
+            reporter.warning(
+                "update",
+                f"remote ai-cli-utils update did not complete ({_remote_update_detail}); "
+                "continuing to session allocation against a possibly stale remote version.",
+            )
         # Prepend ~/.local/bin to PATH so `ai` is found on the remote side even
         # when the shell is a non-interactive login shell (<remote_shell> -l -c)
         # that does not source the shell's rc file where the uv env PATH setup
@@ -7019,6 +7114,8 @@ def _do_session_launch(
             remote_cmd += " --resume"
         if confined:
             remote_cmd += " --confined"
+        for _perm_arg in remote_perm_args:
+            remote_cmd += f" {shlex.quote(_perm_arg)}"
         if allow_partial_migration:
             remote_cmd += f" {ALLOW_PARTIAL_MIGRATION_OPTS[1]}"
         # The local wrapper owns transport state, an iTerm profile, and its
@@ -7462,10 +7559,11 @@ def _do_session_launch(
                 config.get("worktree", {}).get("enabled", True) and not no_worktree and not _dry_run_saved_no_worktree
             ),
             sandbox=use_sandbox,
-            extra_args=extra_args,
+            extra_args=effective_agy_args if engine == "g" else extra_args,
             probe=probe,
             agy_command=agy_cmd,
             confined=confined,
+            permissions=permissions,
         )
         return
 
@@ -7568,7 +7666,7 @@ def _do_session_launch(
         allow_partial=allow_partial_migration,
         offer_override=replay_recipe is None,
         attaching_live=lambda: (
-            replay_recipe is None and not bare and not use_sandbox and _tmux_session_has_live_pane(session_id)
+            replay_recipe is None and not bare and not sandbox and _tmux_session_has_live_pane(session_id)
         ),
     )
     if engine == "c":
@@ -7847,6 +7945,20 @@ def _do_session_launch(
             if replay_recipe is not None:
                 _session_launch_state.reattach(session_id)
                 return
+            _launch_opts: dict[str, object] = {
+                "once": once,
+                "bare": bare,
+                "sandbox": use_sandbox,
+                "no_worktree": no_worktree,
+                "no_direnv": no_direnv,
+                "is_remote": is_remote,
+            }
+            if unlocked:
+                _launch_opts["unlocked"] = True
+            if engine == "g" and agy_overrides is not None:
+                _agy_recipe_opts = agy_overrides.to_recipe_dict()
+                if _agy_recipe_opts:
+                    _launch_opts["agy_options"] = _agy_recipe_opts
             _session_launch_state.register_launch(
                 session_id,
                 new_start=new_start,
@@ -7854,14 +7966,7 @@ def _do_session_launch(
                 cwd=Path(worktree_path or Path.cwd()),
                 project=current_project_name,
                 project_prefix=project_prefix,
-                options={
-                    "once": once,
-                    "bare": bare,
-                    "sandbox": sandbox,
-                    "no_worktree": no_worktree,
-                    "no_direnv": no_direnv,
-                    "is_remote": is_remote,
-                },
+                options=_launch_opts,
                 extra_args=list(extra_args),
                 probe=probe,
             )
@@ -7894,7 +7999,7 @@ def _do_session_launch(
                 target_root,
                 uuid,
                 sandbox_flag,
-                extra_args,
+                effective_agy_args if engine == "g" else extra_args,
                 resume=resume,
                 pi_provider=pi_provider,
                 session_id=session_id,
@@ -8011,7 +8116,7 @@ def _do_session_launch(
                 target_root,
                 uuid,
                 sandbox_flag,
-                extra_args,
+                effective_agy_args if engine == "g" else extra_args,
                 pi_provider=pi_provider,
                 session_id=session_id,
                 agy_cmd=agy_cmd,
@@ -8020,7 +8125,7 @@ def _do_session_launch(
             )
         elif engine == "c":
             command = ["claude"]
-            if not _is_root():
+            if not _is_root() and not use_sandbox:
                 command.append("--dangerously-skip-permissions")
             command += ["--name", ai_name]
         elif engine == "g":
@@ -8034,11 +8139,18 @@ def _do_session_launch(
                 route="paired-host-tmux" if is_remote else "local-tmux",
                 sandbox=use_sandbox,
                 confined=confined,
-                extra_args=extra_args,
+                extra_args=effective_agy_args,
             )
         else:
             command = _bare_engine_command(
-                engine, ai_name, target_root, uuid, sandbox_flag, [], pi_provider=pi_provider
+                engine,
+                ai_name,
+                target_root,
+                uuid,
+                sandbox_flag,
+                [],
+                pi_provider=pi_provider,
+                sandbox=use_sandbox,
             )
             if engine == "cx":
                 _name_new_codex_session(command, ai_name, reporter, tmux_target=session_id, fifo=None)
@@ -8167,7 +8279,7 @@ def _do_session_launch(
         iterm2_slot=_iterm2_slot,
         iterm2_cfg=_iterm2_cfg,
         agy_cmd=agy_cmd if engine == "g" else None,
-        agy_args=list(extra_args) if engine == "g" and extra_args else None,
+        agy_args=effective_agy_args if engine == "g" and effective_agy_args else None,
         agy_confined=confined if engine == "g" else False,
         resume=resume,
         pi_provider=pi_provider,
@@ -8440,6 +8552,7 @@ def _session_command(engine: str):
         bare,
         notify,
         sandbox,
+        unlocked,
         no_worktree,
         no_direnv,
         remote,
@@ -8456,6 +8569,7 @@ def _session_command(engine: str):
         probe=False,
         split=False,
         confined=False,
+        agy_overrides=None,
     ):
         if remote_machine and not remote:
             raise click.UsageError("--remote-machine requires -R/--remote")
@@ -8552,6 +8666,7 @@ def _session_command(engine: str):
                 bare=bare,
                 notify=notify,
                 sandbox=sandbox,
+                unlocked=unlocked,
                 no_worktree=no_worktree,
                 remote=remote,
                 project=project,
@@ -8572,6 +8687,7 @@ def _session_command(engine: str):
                 launch_reason=launch_reason,
                 split=split,
                 confined=confined,
+                agy_overrides=agy_overrides,
             )
         finally:
             _launch_reporter.activate(previous_reporter)
@@ -8863,7 +8979,18 @@ def _session_options(func):
     )(func)
     func = click.option("-b", "--bare", is_flag=True, help="Run bare tool without tmux at all")(func)
     func = click.option("-n", "--notify", is_flag=True, help="Fire system notifications on task completion")(func)
-    func = click.option("-s", "--sandbox", is_flag=True, help="Enable sandboxing (default: off)")(func)
+    func = click.option(
+        "-s",
+        "--sandbox",
+        is_flag=True,
+        help="Run in sandboxed mode with approvals (overrides machine profile; default: unlocked)",
+    )(func)
+    func = click.option(
+        "-U",
+        "--unlocked",
+        is_flag=True,
+        help="Run fully unlocked without sandbox or approval prompts (overrides machine profile)",
+    )(func)
     func = click.option("-W", "--no-worktree", is_flag=True, help="Disable git worktree isolation")(func)
     func = click.option(
         "-D", "--no-direnv", is_flag=True, help="Skip the direnv preflight, auto-install and .envrc approval"
@@ -9386,10 +9513,31 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
         raise click.UsageError(
             f"{SPLIT_OPTS[1]} attaches a local tmux session in an iTerm2 split and cannot be combined with {conflict}"
         )
+    if options.get("sandbox") and options.get("unlocked"):
+        raise click.UsageError("cannot combine -s/--sandbox and -U/--unlocked")
     chief = options.pop("chief", False)
     machine_key = options.pop("machine_key", "")
     fm_home = options.pop("fm_home", "")
     confined = options.pop("confined", False)
+    agy_skip_permissions = options.pop("agy_skip_permissions", None)
+    agy_agent_mode = options.pop("agy_agent_mode", None)
+    agy_remote_control = options.pop("agy_remote_control", None)
+    agy_effort = options.pop("agy_effort", None)
+    agy_model = options.pop("agy_model", None)
+    try:
+        agy_overrides = (
+            _launch_permissions.AgyLaunchOverrides.from_cli(
+                skip_permissions=agy_skip_permissions,
+                agent_mode=agy_agent_mode,
+                remote_control=agy_remote_control,
+                effort=agy_effort,
+                model=agy_model,
+            )
+            if engine == "g"
+            else None
+        )
+    except _launch_permissions.LaunchPermissionError as exc:
+        raise click.UsageError(str(exc)) from exc
     naming = _NamingRequest.from_options(options)
     chief_name = _firstmate.setting("session_name").casefold()
     if chief_name and name.casefold() == chief_name and ctx.args and ctx.args[0].isdigit():
@@ -9422,7 +9570,14 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
             # role and home through the inherited environment.
             os.environ.pop(_firstmate.ROLE_ENV, None)
             os.environ.pop(_firstmate.FM_HOME_ENV, None)
-        _session_command(engine)(ctx, **options, remote_args=remote_args, naming=naming, confined=confined)
+        _session_command(engine)(
+            ctx,
+            **options,
+            remote_args=remote_args,
+            naming=naming,
+            confined=confined,
+            agy_overrides=agy_overrides,
+        )
     except SystemExit as exc:
         # As the remote side of -R, a launch that refused before handing off exits with a
         # code of its own, so the dispatcher's reconnect ladder can tell a refusal, which
@@ -9493,6 +9648,45 @@ def cmd_c(ctx, **options):
     "--confined",
     is_flag=True,
     help="Wrap Linux interactive agy launches through `agy-run interactive` and `/agy-bridge` (default: off; or set [agy] confined = true)",
+)
+@click.option(
+    "-I",
+    "--skip-permissions",
+    "agy_skip_permissions",
+    type=click.Choice(["on", "off"], case_sensitive=False),
+    default=None,
+    help="Override agy --dangerously-skip-permissions for this launch (default: from machine profile, else on)",
+)
+@click.option(
+    "-M",
+    "--agent-mode",
+    "agy_agent_mode",
+    type=click.Choice(["accept-edits", "auto", "plan", "default"], case_sensitive=False),
+    default=None,
+    help="Override agy --mode for this launch (default clears any configured mode; built-in unlocked default: auto)",
+)
+@click.option(
+    "-C",
+    "--remote-control",
+    "agy_remote_control",
+    type=click.Choice(["on", "off"], case_sensitive=False),
+    default=None,
+    help="Override agy --remote-control for this launch (default: from machine profile, else off)",
+)
+@click.option(
+    "-E",
+    "--effort",
+    "agy_effort",
+    type=click.Choice(["low", "medium", "high", "xhigh", "max", "default"], case_sensitive=False),
+    default=None,
+    help="Override agy --effort for this launch (default clears any configured effort)",
+)
+@click.option(
+    "-L",
+    "--model",
+    "agy_model",
+    default=None,
+    help="Override agy --model for this launch ('default' clears any configured model)",
 )
 def cmd_g(ctx, **options):
     # Pure delegation: every option is forwarded by name. Spelling the
@@ -10531,7 +10725,9 @@ def _adopt_agy(name, repo, source, conversation, pid, tmux_session, paired_host,
                 stopped=stopped,
             )
             agy_adopt.register_name(adoption, dry_run=True)
-            command = _config.load_config(read_only=True).get("agy", {}).get("command") or "agy"
+            agy_cfg = _config.load_config(read_only=True)
+            command = agy_cfg.get("agy", {}).get("command") or "agy"
+            agy_perms = _launch_permissions.resolve_launch_permissions("g", agy_cfg)
         if dry_run or not yes:
             action = "create" if adoption.create_worktree else "reuse"
             _out.emit(Tag.ADOPT, "adopt", f"{adoption.conversation} in {adoption.workspace}")
@@ -10549,7 +10745,8 @@ def _adopt_agy(name, repo, source, conversation, pid, tmux_session, paired_host,
             adoption.target,
             adoption.title,
             command,
-            extra_args=("--dangerously-skip-permissions",),
+            sandbox=agy_perms.agy_sandbox,
+            extra_args=agy_perms.agy_extra_args(),
         )
     except (AdoptionError, OSError, ValueError, RuntimeError, portalocker.exceptions.LockException) as exc:
         raise click.ClickException(str(exc)) from exc

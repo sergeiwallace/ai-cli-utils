@@ -19,12 +19,18 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 import psutil
 
 from . import output
 from .output import Untagged
+
+_ACCEPT_TIMEOUT_SECONDS = 0.2
+_REGISTER_POLL_INTERVAL_SECONDS = 0.05
+_REGISTER_WAIT_SECONDS = 15.0
 
 
 def contract() -> dict:
@@ -133,6 +139,33 @@ def _binding_from(doc: dict) -> dict | None:
     return None
 
 
+def _cmdline(pid: int) -> tuple[str, ...] | None:
+    try:
+        return tuple(psutil.Process(pid).cmdline())
+    except (psutil.Error, OSError):
+        return None
+
+
+def _owner_execed(pid: int, initial_cmdline: tuple[str, ...] | None) -> bool:
+    current = _cmdline(pid)
+    if not current or "ai_cli.agy_session" in current:
+        return False
+    return initial_cmdline is None or current != initial_cmdline
+
+
+def _is_confined_launch() -> bool:
+    return os.environ.get("AI_CLI_AGY_SLOT_RECORD", "").startswith("slot-")
+
+
+def _register_resumed_session() -> None:
+    try:
+        from .session_register import register
+
+        register("agy")
+    except Exception:
+        return
+
+
 def serve(record: Path) -> None:
     from .agy_session import _read
 
@@ -141,6 +174,7 @@ def serve(record: Path) -> None:
     owner = identity(os.getppid())
     if owner["pid"] != doc["in_flight"]["writer"]["pid"]:
         raise ValueError("bridge owner mismatch")
+    initial_cmdline = _cmdline(owner["pid"])
     generation = hashlib.sha256(token.encode()).hexdigest()
     published = record.with_name(f"{record.stem}.{generation}.control-v1.json")
     # Corroborated --conversation resumes do not re-fire SessionStart; pre-bind their verified ID.
@@ -151,7 +185,7 @@ def serve(record: Path) -> None:
             path = str(Path(root) / "s")
             listener.bind(path)
             listener.listen(8)
-            listener.settimeout(0.2)
+            listener.settimeout(_ACCEPT_TIMEOUT_SECONDS)
             metadata = {
                 "schema_version": 1,
                 "generation": generation,
@@ -168,9 +202,39 @@ def serve(record: Path) -> None:
             prebound = (
                 binding is not None and binding["conversation_id"] == doc["in_flight"]["expected_conversation_id"]
             )
+            pending_register = prebound and not _is_confined_launch()
+            register_deadline = time.monotonic() + _REGISTER_WAIT_SECONDS
+            if pending_register:
+                listener.settimeout(_REGISTER_POLL_INTERVAL_SECONDS)
             output.raw(Untagged.INTERNAL_REPLY, "ready bound" if prebound else "ready")
             try:
                 while live(owner) and os.getppid() == owner["pid"]:
+                    if pending_register:
+                        if time.monotonic() >= register_deadline:
+                            pending_register = False
+                            listener.settimeout(_ACCEPT_TIMEOUT_SECONDS)
+                        elif _owner_execed(owner["pid"], initial_cmdline):
+                            try:
+                                current_doc = _read(record)
+                            except (OSError, ValueError):
+                                current_doc = None
+                            if current_doc is not None and current_doc["in_flight"]["token"] != token:
+                                break
+                            pending_register = False
+                            listener.settimeout(_ACCEPT_TIMEOUT_SECONDS)
+                            if (
+                                current_doc is not None
+                                and binding is not None
+                                and all(current_doc.get(key) == value for key, value in binding.items())
+                                and live(owner)
+                            ):
+                                threading.Thread(
+                                    target=_register_resumed_session,
+                                    name="agy-control-register",
+                                    daemon=True,
+                                ).start()
+                            else:
+                                binding = None
                     try:
                         connection, _ = listener.accept()
                     except TimeoutError:
