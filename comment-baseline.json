@@ -130,7 +130,7 @@
   "src/ai_cli/tmux_setup.py": 50,
   "src/ai_cli/transcript_repath.py": 67,
   "src/ai_cli/transcript_restore.py": 1,
-  "src/ai_cli/transport.py": 119,
+  "src/ai_cli/transport.py": 117,
   "src/ai_cli/trust.py": 9,
   "src/ai_cli/tunnel.py": 25,
   "src/ai_cli/venv_relocate.py": 6,
