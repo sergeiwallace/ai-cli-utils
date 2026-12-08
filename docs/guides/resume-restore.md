@@ -74,4 +74,8 @@ machine restores them before it archives anything.
 
 The command runs without a shell on every platform. A `.cmd` or `.bat` program on `PATH` is
 found by its bare name; anything else that needs a shell must be wrapped explicitly, for
-example `["cmd", "/c", "restore.cmd", "{session_id}"]`.
+example `["cmd", "/c", "restore.cmd", "{session_id}"]`. A script whose first line is a `#!`
+line, such as `#!/usr/bin/env bash`, runs through the interpreter that line names, looked up
+on `PATH` by name (Git Bash puts its `bash` there); the same holds for every configured
+command: `[session_register]`, `[relaunch] background_session_resolver`, `[extensions]` and
+the Codex publisher.
