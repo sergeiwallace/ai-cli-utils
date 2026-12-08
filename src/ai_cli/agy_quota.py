@@ -35,6 +35,13 @@ from . import output as _out
 from . import quota as _quota
 from .atomic_file import replace_file
 from .output import Untagged
+from .planned_reset import (
+    STANDARD_BUDGET,
+    ResetSchedule,
+    WeeklyBudget,
+    auto_plan_codex,
+    load_reset_schedule,
+)
 
 _RESET = _quota._STATUSLINE_RESET
 _DIM = _quota._STATUSLINE_DIM
@@ -74,6 +81,8 @@ _MODEL_SUFFIX_EFFORT_RE = re.compile(
     re.IGNORECASE,
 )
 _PLAIN_CCWK_RE = re.compile(r"^ccWk\s+(\d+)%(.*)$")
+_PLAIN_CCWK_PACE_RE = re.compile(r"^ccWk\s+(\d+)%\s+([↑↓→])\s+([+-]\d+)%(.*)$")
+_LEGACY_RESET_ICON_RE = re.compile(r"🔄(?!\()")
 _EFFORT_ALIASES: dict[str, str] = {
     "low": "low",
     "med": "med",
@@ -136,9 +145,13 @@ _STATUSLINE_PATH_ENV_MAP: dict[str, str] = {
     "agent_mail_sessions_dir": "AI_STATUSLINE_AGENT_MAIL_SESSIONS_DIR",
     "storage_alert_file": "AI_STATUSLINE_STORAGE_ALERT_FILE",
     "banked_resets_cache": "AI_STATUSLINE_BANKED_RESETS_CACHE",
+    "footer_cache": "AI_STATUSLINE_FOOTER_CACHE",
     "claude_weekly_cache": "AI_STATUSLINE_CLAUDE_WEEKLY_CACHE",
     "claude_quota_state_file": "AI_STATUSLINE_CLAUDE_QUOTA_STATE_FILE",
     "codex_weekly_cache": "AI_STATUSLINE_CODEX_WEEKLY_CACHE",
+    "claude_reset_schedule": "AI_STATUSLINE_CLAUDE_RESET_SCHEDULE",
+    "codex_reset_schedule": "AI_STATUSLINE_CODEX_RESET_SCHEDULE",
+    "agy_reset_schedule": "AI_STATUSLINE_AGY_RESET_SCHEDULE",
     "api_spend_dir": "AI_STATUSLINE_API_SPEND_DIR",
     "api_spend_file": "AI_STATUSLINE_API_SPEND_FILE",
     "cache_hit_file": "AI_STATUSLINE_CACHE_HIT_FILE",
@@ -768,6 +781,81 @@ def _parse_order_list(raw_order: Any) -> list[str] | None:
     return parsed or None
 
 
+def _resolve_path(paths: dict[str, Path], *keys: str) -> Path | None:
+    for key in keys:
+        candidate = paths.get(key)
+        if candidate is not None:
+            return candidate
+    return None
+
+
+def _schedule_base_dirs(config_path: Path, paths: dict[str, Path]) -> list[Path]:
+    candidates: list[Path] = []
+    for key in ("banked_resets_file", "source_config"):
+        path_val = paths.get(key)
+        if path_val is not None:
+            candidates.append(path_val.parent.parent)
+            candidates.append(path_val.parent)
+    candidates.append(config_path.parent)
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for directory in candidates:
+        if directory not in seen:
+            seen.add(directory)
+            unique.append(directory)
+    return unique
+
+
+def _resolve_schedule_path(raw_value: Any, base_dirs: list[Path]) -> Path | None:
+    if not isinstance(raw_value, str) or not raw_value.strip():
+        return None
+    candidate = Path(raw_value.strip()).expanduser()
+    if candidate.is_absolute():
+        return candidate
+    for base in base_dirs:
+        resolved = base / candidate
+        if resolved.is_file():
+            return resolved
+    return base_dirs[0] / candidate if base_dirs else candidate
+
+
+def _resolve_reset_schedules(
+    raw: dict[str, Any],
+    statusline_section: dict[str, Any],
+    paths: dict[str, Path],
+    config_path: Path,
+) -> dict[str, Path | None]:
+    raw_schedules = raw.get("reset_schedules")
+    if not isinstance(raw_schedules, dict):
+        raw_schedules = statusline_section.get("reset_schedules")
+    schedules_map = raw_schedules if isinstance(raw_schedules, dict) else {}
+    base_dirs = _schedule_base_dirs(config_path, paths)
+
+    resolved: dict[str, Path | None] = {}
+    for provider in ("claude", "codex", "agy"):
+        override = paths.get(f"{provider}_reset_schedule")
+        if override is not None:
+            resolved[provider] = override
+            continue
+        if provider in schedules_map:
+            resolved[provider] = _resolve_schedule_path(schedules_map.get(provider), base_dirs)
+            continue
+        if provider == "claude" and (bool(schedules_map) or "banked_resets_file" in paths):
+            found: Path | None = None
+            for base in base_dirs:
+                for rel in (Path("config") / "claude-weekly-resets.toml", Path("claude-weekly-resets.toml")):
+                    candidate = base / rel
+                    if candidate.is_file():
+                        found = candidate
+                        break
+                if found is not None:
+                    break
+            resolved[provider] = found
+            continue
+        resolved[provider] = None
+    return resolved
+
+
 def load_statusline_config(config_path: Path | None = None) -> dict[str, Any]:
     """Load shared statusline configuration, failing open to canonical defaults."""
     target = config_path or default_statusline_config_path()
@@ -824,12 +912,15 @@ def load_statusline_config(config_path: Path | None = None) -> dict[str, Any]:
             if env_val:
                 paths[key] = Path(env_val).expanduser()
 
+    reset_schedules = _resolve_reset_schedules(raw, statusline_section, paths, target)
+
     return {
         "schema_version": 1,
         "thresholds": thresholds,
         "order": order,
         "omit": omit,
         "paths": paths,
+        "reset_schedules": reset_schedules,
         "agy": agy_opts,
     }
 
@@ -1069,11 +1160,68 @@ def _read_unread_notifications(
     return f"{icon} {counts}" if icon else counts
 
 
+def _planned_pace_arrow(delta: float) -> str:
+    if delta > 1.0:
+        return "↑"
+    if delta < -1.0:
+        return "↓"
+    return "→"
+
+
+def _render_planned_weekly_segment(
+    segment: _quota.QuotaStatuslineSegment,
+    used_pct: float,
+    reset_epoch: float,
+    now_ts: float,
+    budget: WeeklyBudget,
+) -> str:
+    budget_pct = budget.normalize(used_pct)
+    pace_reset = budget.end if budget.end is not None else reset_epoch
+    delta = segment.pace_delta(budget_pct, pace_reset, now_ts)
+    pace_color = segment.color_for_delta(delta)
+    arrow = _planned_pace_arrow(delta)
+    return (
+        f"{segment.adapter.identity_color}{segment.adapter.label}{_RESET} "
+        f"{pace_color}{round(budget_pct)}%{_RESET} "
+        f"{arrow} {pace_color}{round(delta):+d}%{_RESET} "
+        f"({round(used_pct)}%) \U0001f504({budget.redeemed}/{budget.planned})"
+    )
+
+
+def _format_cached_ccwk(raw_text: str, quota_thresholds: dict[str, float]) -> str:
+    pace_match = _PLAIN_CCWK_PACE_RE.match(raw_text)
+    if pace_match:
+        pct_int = int(pace_match.group(1))
+        arrow = pace_match.group(2)
+        delta_int = int(pace_match.group(3))
+        rest = pace_match.group(4)
+        seg = _quota.QuotaStatuslineSegment(_quota.CLAUDE_WEEKLY_QUOTA)
+        pace_color = seg.color_for_delta(float(delta_int))
+        return (
+            f"{_ANTHROPIC_ORANGE}ccWk{_RESET} "
+            f"{pace_color}{pct_int}%{_RESET} "
+            f"{arrow} {pace_color}{delta_int:+d}%{_RESET}{rest}"
+        )
+    plain_match = _PLAIN_CCWK_RE.match(raw_text)
+    if plain_match:
+        pct_int = int(plain_match.group(1))
+        rest = plain_match.group(2)
+        color = _threshold_color(
+            float(pct_int),
+            quota_thresholds["yellow_at"],
+            quota_thresholds["red_at"],
+        )
+        return f"{_ANTHROPIC_ORANGE}ccWk{_RESET} {color}{pct_int}%{_RESET}{rest}"
+    return raw_text
+
+
 def _read_claude_state_for_agy(
     payload: dict[str, Any],
     paths: dict[str, Path],
     quota_thresholds: dict[str, float],
     now_ts: float,
+    *,
+    reset_schedule_path: Path | None = None,
 ) -> tuple[str, float | None, str, float | None]:
     """Read Claude weekly and five-hour statusline data without invoking subprocesses."""
     from .quota import CLAUDE_FIVE_HOUR_QUOTA, CLAUDE_WEEKLY_QUOTA, QuotaStatuslineSegment, read_latest_snapshot
@@ -1083,7 +1231,7 @@ def _read_claude_state_for_agy(
     five_hour_text = ""
     five_hour_reset: float | None = None
 
-    weekly_cache = paths.get("claude_weekly_cache")
+    weekly_cache = _resolve_path(paths, "claude_weekly_cache", "claude_quota_cache")
     if weekly_cache is not None:
         try:
             lines = weekly_cache.read_text(encoding="utf-8").splitlines()
@@ -1096,23 +1244,12 @@ def _read_claude_state_for_agy(
                     and now_ts - cached_ts <= _CLAUDE_CACHE_MAX_AGE_SECONDS
                     and cached_ts <= now_ts + 60
                 ):
-                    plain_match = _PLAIN_CCWK_RE.match(raw_text)
-                    if plain_match:
-                        pct_int = int(plain_match.group(1))
-                        rest = plain_match.group(2)
-                        color = _threshold_color(
-                            float(pct_int),
-                            quota_thresholds["yellow_at"],
-                            quota_thresholds["red_at"],
-                        )
-                        weekly_text = f"{_ANTHROPIC_ORANGE}ccWk{_RESET} {color}{pct_int}%{_RESET}{rest}"
-                    else:
-                        weekly_text = raw_text
+                    weekly_text = _format_cached_ccwk(raw_text, quota_thresholds)
         except (OSError, ValueError):
             pass
 
     state_doc: dict[str, Any] | None = None
-    state_file = paths.get("claude_quota_state_file")
+    state_file = _resolve_path(paths, "claude_quota_state_file", "claude_quota_state")
     if state_file is not None:
         state_doc = _read_raw_state(state_file)
 
@@ -1123,21 +1260,29 @@ def _read_claude_state_for_agy(
             _, sd_reset = _parse_iso_epoch(state_doc.get("seven_day_reset"))
         if sd_reset is not None and sd_reset >= now_ts:
             weekly_reset = sd_reset
-        if not weekly_text:
-            sd_pct = _finite_number(state_doc.get("seven_day_pct"))
-            _, sd_updated = _parse_iso_epoch(state_doc.get("seven_day_updated_at"))
-            obs_ts = sd_updated if sd_updated is not None else fallback_updated
-            if (
-                sd_pct is not None
-                and 0.0 <= sd_pct <= 100.0
-                and obs_ts is not None
-                and now_ts - obs_ts <= _AGY_QUOTA_MAX_AGE_SECONDS_DEFAULT
-                and (sd_reset is None or sd_reset >= now_ts)
-            ):
+        sd_pct = _finite_number(state_doc.get("seven_day_pct"))
+        _, sd_updated = _parse_iso_epoch(state_doc.get("seven_day_updated_at"))
+        obs_ts = sd_updated if sd_updated is not None else fallback_updated
+        if (
+            sd_pct is not None
+            and 0.0 <= sd_pct <= 100.0
+            and obs_ts is not None
+            and now_ts - obs_ts <= _AGY_QUOTA_MAX_AGE_SECONDS_DEFAULT
+            and (sd_reset is None or sd_reset >= now_ts)
+        ):
+            budget = (
+                load_reset_schedule(reset_schedule_path).budget(now_ts, sd_reset, obs_ts)
+                if reset_schedule_path is not None and sd_reset is not None
+                else STANDARD_BUDGET
+            )
+            if not weekly_text or (budget.planned > 0 and "\U0001f504(" not in weekly_text):
                 seg = QuotaStatuslineSegment(CLAUDE_WEEKLY_QUOTA)
-                weekly_text = (
-                    seg.render(sd_pct, sd_reset, now_ts) if sd_reset is not None else seg.render_without_pace(sd_pct)
-                )
+                if budget.planned > 0 and sd_reset is not None:
+                    weekly_text = _render_planned_weekly_segment(seg, sd_pct, sd_reset, now_ts, budget)
+                elif sd_reset is not None:
+                    weekly_text = seg.render(sd_pct, sd_reset, now_ts)
+                else:
+                    weekly_text = seg.render_without_pace(sd_pct)
 
         fh_pct = _finite_number(state_doc.get("five_hour_pct"))
         fh_reset = _finite_number(state_doc.get("five_hour_reset"))
@@ -1202,6 +1347,8 @@ def _read_codex_state_for_agy(
     now_ts: float,
     paths: dict[str, Path],
     quota_thresholds: dict[str, float],
+    *,
+    reset_schedule_path: Path | None = None,
 ) -> tuple[str, float | None, str, float | None]:
     """Read cached Codex weekly and five-hour quotas written by statusline helpers with zero subprocesses.
 
@@ -1211,7 +1358,7 @@ def _read_codex_state_for_agy(
     """
     from .quota import CodexQuotaAdapter, QuotaStatuslineSegment
 
-    cache_path = paths.get("codex_weekly_cache")
+    cache_path = _resolve_path(paths, "codex_weekly_cache", "codex_quota_cache")
     if cache_path is None:
         uid = os.getuid() if hasattr(os, "getuid") else 0
         # Platform-specific: mirror POSIX `${TMPDIR:-/tmp}` literally so TMP/TEMP cannot diverge from the shell writer.
@@ -1242,7 +1389,19 @@ def _read_codex_state_for_agy(
         window_seconds = int(window_mins * 60) if window_mins > 0 else _WEEKLY_SECONDS
         segment = QuotaStatuslineSegment(CodexQuotaAdapter("cxWk", window_seconds))
         if reset_epoch is not None and reset_epoch >= now_ts:
-            weekly_text = segment.render(used_pct, reset_epoch, now_ts)
+            budget = STANDARD_BUDGET
+            if window_seconds == _WEEKLY_SECONDS:
+                schedule = (
+                    load_reset_schedule(reset_schedule_path) if reset_schedule_path is not None else ResetSchedule()
+                )
+                raw_credits = doc.get("reset_credits")
+                credits_dict = raw_credits if isinstance(raw_credits, dict) else None
+                schedule = auto_plan_codex(schedule, now=now_ts, reset_at=reset_epoch, credits=credits_dict)
+                budget = schedule.budget(now_ts, reset_epoch, cached_ts)
+            if budget.planned > 0:
+                weekly_text = _render_planned_weekly_segment(segment, used_pct, reset_epoch, now_ts, budget)
+            else:
+                weekly_text = segment.render(used_pct, reset_epoch, now_ts)
             weekly_reset = reset_epoch
         else:
             weekly_text = segment.render_without_pace(used_pct)
@@ -1268,7 +1427,7 @@ def _read_codex_segment_for_agy(now_ts: float) -> str:
 
 
 def _read_banked_resets(paths: dict[str, Path], now_ts: float) -> str:
-    cache_path = paths.get("banked_resets_cache")
+    cache_path = _resolve_path(paths, "banked_resets_cache", "footer_cache")
     if cache_path is None:
         return ""
     try:
@@ -1314,7 +1473,7 @@ def _read_spend_values(
 ) -> tuple[float | None, float | None, float | None] | None:
     spend_file = paths.get("api_spend_file")
     if spend_file is None:
-        spend_dir = paths.get("api_spend_dir")
+        spend_dir = _resolve_path(paths, "api_spend_dir", "spend_cache_dir")
         if spend_dir is None:
             return None
         sid = payload.get("session_id") or payload.get("conversation_id") or ""
@@ -1401,7 +1560,13 @@ def _select_agy_window_bucket(status: dict[str, Any], window_kind: str) -> dict[
     return matches[0]
 
 
-def _render_agy_bucket(bucket: dict[str, Any] | None, window_kind: str, now_ts: float) -> tuple[str, float | None]:
+def _render_agy_bucket(
+    bucket: dict[str, Any] | None,
+    window_kind: str,
+    now_ts: float,
+    *,
+    reset_schedule_path: Path | None = None,
+) -> tuple[str, float | None]:
     if bucket is None:
         return "", None
     from .quota import AGY_FIVE_HOUR_QUOTA, AGY_WEEKLY_QUOTA, QuotaStatuslineSegment
@@ -1413,6 +1578,11 @@ def _render_agy_bucket(bucket: dict[str, Any] | None, window_kind: str, now_ts: 
     segment = QuotaStatuslineSegment(adapter)
     reset_epoch = _finite_number(bucket.get("reset_epoch"))
     if reset_epoch is not None:
+        if window_kind == "seven_day" and reset_schedule_path is not None and reset_epoch >= now_ts:
+            _, observed_epoch = _parse_iso_epoch(bucket.get("updated_at"))
+            budget = load_reset_schedule(reset_schedule_path).budget(now_ts, reset_epoch, observed_epoch)
+            if budget.planned > 0:
+                return _render_planned_weekly_segment(segment, used_pct, reset_epoch, now_ts, budget), reset_epoch
         text = segment.render(used_pct, reset_epoch, now_ts)
         return text, reset_epoch if reset_epoch >= now_ts else None
     return segment.render_without_pace(used_pct), None
@@ -1447,7 +1617,7 @@ def _should_merge_reset(ctx: _StatuslineRenderContext, main_id: str, reset_id: s
 
 
 def _append_reset_suffix(text: str, reset_epoch: float | None) -> str:
-    if not text or reset_epoch is None or "↻" in text or "🔄" in text:
+    if not text or reset_epoch is None or "↻" in text or _LEGACY_RESET_ICON_RE.search(text):
         return text
     formatted = _format_reset_compact(reset_epoch)
     return f"{text} {_CYAN}↻{formatted}{_RESET}" if formatted else text
@@ -1697,6 +1867,7 @@ def render_agy_statusline(
     active_order = tuple(seg for seg in sl_config["order"] if seg not in omit_set)
     active_set = frozenset(active_order)
     paths: dict[str, Path] = sl_config["paths"]
+    reset_schedules: dict[str, Path | None] = sl_config["reset_schedules"]
     quota_thresholds: dict[str, float] = sl_config["thresholds"]["quota"]
 
     agy_weekly_text = ""
@@ -1706,7 +1877,10 @@ def render_agy_statusline(
     if active_set & {"agy-weekly", "agy-weekly-reset", "agy-five-hour", "agy-five-hour-reset"}:
         agy_status = read_agy_quota_status(now=now_dt, state_path=target, allow_kv_fallback=False)
         agy_weekly_text, agy_weekly_reset = _render_agy_bucket(
-            _select_agy_window_bucket(agy_status, "seven_day"), "seven_day", now_ts
+            _select_agy_window_bucket(agy_status, "seven_day"),
+            "seven_day",
+            now_ts,
+            reset_schedule_path=reset_schedules.get("agy"),
         )
         agy_five_hour_text, agy_five_hour_reset = _render_agy_bucket(
             _select_agy_window_bucket(agy_status, "five_hour"), "five_hour", now_ts
@@ -1718,7 +1892,13 @@ def render_agy_statusline(
     claude_five_hour_reset: float | None = None
     if active_set & {"claude-weekly", "claude-weekly-reset", "claude-five-hour", "claude-five-hour-reset"}:
         claude_weekly_text, claude_weekly_reset, claude_five_hour_text, claude_five_hour_reset = (
-            _read_claude_state_for_agy(payload, paths, quota_thresholds, now_ts)
+            _read_claude_state_for_agy(
+                payload,
+                paths,
+                quota_thresholds,
+                now_ts,
+                reset_schedule_path=reset_schedules.get("claude"),
+            )
         )
 
     codex_weekly_text = ""
@@ -1727,7 +1907,10 @@ def render_agy_statusline(
     codex_five_hour_reset: float | None = None
     if active_set & {"codex-weekly", "codex-weekly-reset", "codex-five-hour", "codex-five-hour-reset"}:
         codex_weekly_text, codex_weekly_reset, codex_five_hour_text, codex_five_hour_reset = _read_codex_state_for_agy(
-            now_ts, paths, quota_thresholds
+            now_ts,
+            paths,
+            quota_thresholds,
+            reset_schedule_path=reset_schedules.get("codex"),
         )
 
     spend_values = (
