@@ -50,55 +50,27 @@ from ai_cli.copier_update import (
 # ---------------------------------------------------------------------------
 
 
-def test_find_copier_projects_returns_matching_dirs(tmp_path):
-    """Projects whose _src_path contains 'project-template' are returned."""
-    proj_a = tmp_path / "alpha"
-    proj_a.mkdir()
-    (proj_a / ".copier-answers.yml").write_text("_src_path: /home/user/projects/project-template\n")
-
-    proj_b = tmp_path / "beta"
-    proj_b.mkdir()
-    (proj_b / ".copier-answers.yml").write_text("_src_path: /home/user/projects/other-template\n")
-
-    result = _find_copier_projects(tmp_path)
-    assert result == [proj_a]
-
-
-def test_find_copier_projects_skips_unreadable_answers_file(tmp_path):
-    """Answers files that fail to parse are silently skipped."""
-    proj = tmp_path / "broken"
-    proj.mkdir()
-    (proj / ".copier-answers.yml").write_text(": : invalid yaml :::\n")
-
-    result = _find_copier_projects(tmp_path)
-    assert result == []
-
-
-def test_find_copier_projects_empty_dir(tmp_path):
-    """Empty projects dir returns empty list."""
-    result = _find_copier_projects(tmp_path)
-    assert result == []
-
-
-def test_find_copier_projects_no_src_path_key(tmp_path):
-    """Answers file with no _src_path key is skipped."""
-    proj = tmp_path / "no-src"
-    proj.mkdir()
-    (proj / ".copier-answers.yml").write_text("project_name: foo\n")
-
-    result = _find_copier_projects(tmp_path)
-    assert result == []
-
-
-def test_find_copier_projects_returns_sorted(tmp_path):
-    """Results are sorted alphabetically by directory name."""
-    for name in ("zebra", "apple", "mango"):
-        d = tmp_path / name
-        d.mkdir()
-        (d / ".copier-answers.yml").write_text("_src_path: /projects/project-template\n")
-
-    result = _find_copier_projects(tmp_path)
-    assert [p.name for p in result] == ["apple", "mango", "zebra"]
+def test_given_projects_dirs_when_finding_copier_projects_then_only_template_answers_match_in_name_order(tmp_path):
+    """Answers files that fail to parse, or have no _src_path, are skipped silently."""
+    layouts = {
+        "empty": {},
+        "mixed": {
+            "alpha": "_src_path: /home/user/projects/project-template\n",
+            "beta": "_src_path: /home/user/projects/other-template\n",
+            "broken": ": : invalid yaml :::\n",
+            "no-src": "project_name: foo\n",
+        },
+        "sorted": dict.fromkeys(("zebra", "apple", "mango"), "_src_path: /projects/project-template\n"),
+    }
+    found = {}
+    for layout, projects in layouts.items():
+        root = tmp_path / layout
+        root.mkdir()
+        for name, answers in projects.items():
+            (root / name).mkdir()
+            (root / name / ".copier-answers.yml").write_text(answers)
+        found[layout] = [p.name for p in _find_copier_projects(root)]
+    assert found == {"empty": [], "mixed": ["alpha"], "sorted": ["apple", "mango", "zebra"]}
 
 
 # ---------------------------------------------------------------------------
@@ -106,20 +78,26 @@ def test_find_copier_projects_returns_sorted(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_conflict_files_returns_files_with_markers(tmp_path):
-    """Files containing <<<<<<< are returned."""
-    conflict_file = tmp_path / "conflict.py"
-    conflict_file.write_text("<<<<<<< HEAD\nfoo\n=======\nbar\n>>>>>>>\n")
+def test_given_marker_files_when_scanning_for_conflicts_then_only_line_start_markers_in_scope_count(tmp_path):
+    """A comment that quotes the marker mid-line is not a merge conflict. A file that merely
+    contains a marker but was not changed is ignored by a scoped scan; paths=None keeps the
+    whole-tree scan of the direct mode."""
+    quoting = tmp_path / "quoting.yaml"
+    quoting.write_text("# audit docs show literal patterns (e.g. git conflict markers `^<<<<<<< `)\nMD038: false\n")
+    clean = tmp_path / "clean.py"
+    clean.write_text("x = 1\n")
+    whole_tree = sorted(Path(p) for p in _conflict_files(tmp_path))
+    scoped_clean = _conflict_files(tmp_path, [str(quoting), str(clean)])
 
-    result = _conflict_files(tmp_path)
-    assert conflict_file in {Path(path) for path in result}
+    conflicted = tmp_path / "conflicted.yaml"
+    conflicted.write_text("a: 1\n<<<<<<< before updating\nb: 2\n=======\nb: 3\n>>>>>>> after updating\n")
 
-
-def test_conflict_files_returns_empty_when_none(tmp_path):
-    """Clean directory returns empty list."""
-    (tmp_path / "clean.py").write_text("x = 1\n")
-    result = _conflict_files(tmp_path)
-    assert result == []
+    assert whole_tree == []
+    assert scoped_clean == []
+    assert [Path(p) for p in _conflict_files(tmp_path)] == [conflicted]
+    assert [Path(p) for p in _conflict_files(tmp_path, [str(conflicted)])] == [conflicted]
+    assert _conflict_files(tmp_path, [str(clean)]) == []
+    assert _conflict_files(tmp_path, []) == []
 
 
 # ---------------------------------------------------------------------------
@@ -623,25 +601,20 @@ def test_given_static_template_hunk_when_verifying_parity_then_checks_applied_co
     assert _verify_update_parity(tmp_path, porcelain, {target.name}, {(target.name, removed, added)}) == expected_error
 
 
-def test_run_copier_update_projects_dir_not_found(tmp_path):
-    """Returns EX_CONFIG when projects_dir does not exist."""
-    missing = tmp_path / "no-such-dir"
-    result = run_copier_update(projects_dir=missing)
-    assert result == EX_CONFIG
-
-
-def test_run_copier_update_copier_not_in_path(tmp_path):
-    """Returns EX_CONFIG when copier binary is not in PATH."""
-    with patch("shutil.which", return_value=None):
-        result = run_copier_update(projects_dir=tmp_path)
-    assert result == EX_CONFIG
-
-
-def test_run_copier_update_no_projects_found(tmp_path):
-    """Returns 0 (success) when no matching projects exist."""
+def test_given_no_usable_setup_when_running_copier_update_then_it_stops_before_any_update(tmp_path):
+    """A missing projects dir or a missing copier binary is a configuration error; no
+    matching project is a clean no-op. Without a projects dir the default is
+    ~/projects."""
+    home = tmp_path / "home"
+    (home / "projects").mkdir(parents=True)
     with patch("shutil.which", return_value="/usr/bin/copier"):
-        result = run_copier_update(projects_dir=tmp_path)
-    assert result == 0
+        missing_dir = run_copier_update(projects_dir=tmp_path / "no-such-dir")
+        no_projects = run_copier_update(projects_dir=home / "projects")
+    with patch("shutil.which", return_value=None):
+        no_copier = run_copier_update(projects_dir=home / "projects")
+        with patch("pathlib.Path.home", return_value=home):
+            default_dir = run_copier_update(projects_dir=None)
+    assert (missing_dir, no_projects, no_copier, default_dir) == (EX_CONFIG, 0, EX_CONFIG, EX_CONFIG)
 
 
 def test_run_copier_update_dry_run_prints_projects(tmp_path, capsys):
@@ -720,31 +693,9 @@ def test_run_copier_update_success(tmp_path, capsys):
     assert result == 0
     out = capsys.readouterr().out
     assert "✓" in out
-    # Verify --vcs-ref HEAD is passed so untagged template commits are picked up
+    # --vcs-ref HEAD, not the latest tag, so untagged template commits are picked up
     cmd = next(c.args[0] for c in mock_run.call_args_list if "copier" in str(c.args[0][0]))
-    assert "--vcs-ref" in cmd
-    assert "HEAD" in cmd
-
-
-def test_run_copier_update_uses_vcs_ref_head(tmp_path):
-    """copier is invoked with --vcs-ref HEAD, not latest tag."""
-    d = tmp_path / "myproj"
-    d.mkdir()
-    _make_answers(d)
-
-    mock_result = MagicMock()
-    mock_result.returncode = 0
-    mock_result.stderr = ""
-
-    with patch("shutil.which", return_value="/usr/bin/copier"):
-        with patch("subprocess.run", return_value=mock_result) as mock_run:
-            with patch("ai_cli.copier_update._conflict_files", return_value=[]):
-                run_copier_update(projects_dir=tmp_path, isolate=False)
-
-    cmd = next(c.args[0] for c in mock_run.call_args_list if "copier" in str(c.args[0][0]))
-    assert "--vcs-ref" in cmd
-    idx = cmd.index("--vcs-ref")
-    assert cmd[idx + 1] == "HEAD"
+    assert cmd[cmd.index("--vcs-ref") + 1] == "HEAD"
 
 
 def _copier_sees_status(project: Path, answers_source: str, resolved: str) -> tuple[str, str, str]:
@@ -863,37 +814,21 @@ def test_run_copier_update_partial_failure(tmp_path, capsys):
     assert "errors or conflicts" in out
 
 
-def test_run_copier_update_when_projects_dir_none_then_uses_home_projects(tmp_path):
-    """line 54: projects_dir=None defaults to Path.home() / 'projects'."""
-    fake_home = tmp_path
-    # Create a 'projects' directory under fake home
-    projects = fake_home / "projects"
-    projects.mkdir()
-    with patch("pathlib.Path.home", return_value=fake_home):
-        with patch("shutil.which", return_value=None):  # no copier binary
-            result = run_copier_update(projects_dir=None)
-    # copier not found → returns non-zero, but the default path was used (not crash)
-    assert result != 0  # copier not found error
-
-
 # ---------------------------------------------------------------------------
 # Isolated worktree flow
 # ---------------------------------------------------------------------------
 
 
-def test_repo_root_real_git(tmp_path):
-    """_repo_root returns the git top-level for a real repo."""
-    import subprocess as sp
-
-    sp.run(["git", "init"], cwd=tmp_path, capture_output=True, check=True)
-    root = _repo_root(tmp_path)
+def test_given_a_git_or_plain_directory_when_finding_the_repo_root_then_only_git_has_one(tmp_path):
+    repo = tmp_path / "repo"
+    plain = tmp_path / "plain"
+    repo.mkdir()
+    plain.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, capture_output=True, check=True)
+    root = _repo_root(repo)
     assert root is not None
-    assert root.resolve() == tmp_path.resolve()
-
-
-def test_repo_root_non_git(tmp_path):
-    """_repo_root returns None outside a git repo."""
-    assert _repo_root(tmp_path) is None
+    assert root.resolve() == repo.resolve()
+    assert _repo_root(plain) is None
 
 
 def _wt_runner(*, porcelain="", copier_rc=0, push_rc=0, push_stdout=""):
@@ -2225,21 +2160,6 @@ def test_given_stored_answer_for_question_the_template_hid_when_updating_through
     assert "include_feature" not in yaml.safe_load((project / ".copier-answers.yml").read_text())
 
 
-def test_given_file_mentioning_conflict_marker_mid_line_when_scanning_then_it_is_not_a_conflict(tmp_path):
-    """A comment that quotes the marker (llm-lab's .markdownlint.yaml) is not a merge conflict."""
-    quoting = tmp_path / "quoting.yaml"
-    quoting.write_text("# audit docs show literal patterns (e.g. git conflict markers `^<<<<<<< `)\nMD038: false\n")
-    assert _conflict_files(tmp_path, [str(quoting)]) == []
-    assert _conflict_files(tmp_path) == []
-
-
-def test_given_file_with_line_start_conflict_marker_when_scanning_then_it_is_a_conflict(tmp_path):
-    conflicted = tmp_path / "conflicted.yaml"
-    conflicted.write_text("a: 1\n<<<<<<< before updating\nb: 2\n=======\nb: 3\n>>>>>>> after updating\n")
-    assert [Path(p) for p in _conflict_files(tmp_path, [str(conflicted)])] == [conflicted]
-    assert [Path(p) for p in _conflict_files(tmp_path)] == [conflicted]
-
-
 _PYTHON_ONLY_EXCLUDES = {
     "_exclude": [
         "docs/static-excluded.md",
@@ -2252,22 +2172,17 @@ _PYTHON_ONLY_EXCLUDES = {
 }
 
 
-def test_given_non_python_stack_when_listing_exclusions_then_python_only_files_are_excluded():
-    """personal-site (typescript) never receives pytest_memory_guard.py, so it is not a missing file."""
-    excluded = _excluded_on_update(_PYTHON_ONLY_EXCLUDES, {"tech_stack": "typescript", "use_jira": False})
-    assert excluded == {"docs/static-excluded.md", "pytest_memory_guard.py", "docs/jira.md"}
-
-
-def test_given_python_stack_when_listing_exclusions_then_the_python_file_is_expected():
-    excluded = _excluded_on_update(_PYTHON_ONLY_EXCLUDES, {"tech_stack": "python", "use_jira": True})
-    assert excluded == {"docs/static-excluded.md"}
-
-
-def test_given_unknown_answer_when_listing_exclusions_then_that_entry_stays_strict():
-    """No answer and no default for use_jira: leave docs/jira.md expected rather than guess."""
-    excluded = _excluded_on_update(_PYTHON_ONLY_EXCLUDES, {"tech_stack": "typescript"})
-    assert "docs/jira.md" not in excluded
-    assert "pytest_memory_guard.py" in excluded
+def test_given_stack_answers_when_listing_exclusions_then_conditional_entries_follow_the_answers():
+    """A typescript project never receives pytest_memory_guard.py, so it is not a missing
+    file. With no answer and no default for use_jira, docs/jira.md stays expected rather
+    than guessed."""
+    typescript = _excluded_on_update(_PYTHON_ONLY_EXCLUDES, {"tech_stack": "typescript", "use_jira": False})
+    python = _excluded_on_update(_PYTHON_ONLY_EXCLUDES, {"tech_stack": "python", "use_jira": True})
+    unknown = _excluded_on_update(_PYTHON_ONLY_EXCLUDES, {"tech_stack": "typescript"})
+    assert typescript == {"docs/static-excluded.md", "pytest_memory_guard.py", "docs/jira.md"}
+    assert python == {"docs/static-excluded.md"}
+    assert "docs/jira.md" not in unknown
+    assert "pytest_memory_guard.py" in unknown
 
 
 def test_given_file_project_removed_when_verifying_parity_then_it_is_not_missing(tmp_path):
@@ -2773,60 +2688,42 @@ def test_run_isolated_all_clean(tmp_path, capsys):
     assert "up to date" in capsys.readouterr().out
 
 
-def test_given_prerequisite_failure_when_isolated_updates_run_then_returns_ex_config(tmp_path):
-    with patch("ai_cli.copier_update._update_one_isolated", return_value=("failed", "not a git repository")):
-        rc = _run_isolated([tmp_path / "project"], "/usr/bin/copier", True)
+def test_given_isolated_failures_when_updates_run_then_the_exit_code_names_the_worst_class(tmp_path):
+    """A prerequisite failure is a configuration error, a copier failure is transient, and a
+    partial mutation outranks a clean failure."""
 
-    assert rc == EX_CONFIG
+    def run(outcomes):
+        def fake(project_dir, copier_bin, **kwargs):
+            return outcomes[project_dir.name]
 
+        with patch("ai_cli.copier_update._update_one_isolated", side_effect=fake):
+            return _run_isolated([tmp_path / name for name in outcomes], "/usr/bin/copier", True)
 
-def test_given_transient_failure_when_isolated_updates_run_then_returns_ex_tempfail(tmp_path):
-    with patch("ai_cli.copier_update._update_one_isolated", return_value=("failed", "copier update failed")):
-        rc = _run_isolated([tmp_path / "project"], "/usr/bin/copier", True)
-
-    assert rc == EX_TEMPFAIL
-
-
-def test_given_partial_and_clean_failures_when_isolated_updates_run_then_partial_takes_precedence(tmp_path):
-    projects = [tmp_path / "partial", tmp_path / "config"]
-
-    def fake(project_dir, copier_bin, **kwargs):
-        if project_dir.name == "partial":
-            return "pushfail", RecoveredPushFailure("refs/backup/example", "push rejected")
-        return "failed", "worktree add failed: branch already exists"
-
-    with patch("ai_cli.copier_update._update_one_isolated", side_effect=fake):
-        rc = _run_isolated(projects, "/usr/bin/copier", True)
-
-    assert rc == EX_PARTIAL_MUTATION
+    codes = {
+        "prerequisite": run({"project": ("failed", "not a git repository")}),
+        "transient": run({"project": ("failed", "copier update failed")}),
+        "partial wins": run(
+            {
+                "partial": ("pushfail", RecoveredPushFailure("refs/backup/example", "push rejected")),
+                "config": ("failed", "worktree add failed: branch already exists"),
+            }
+        ),
+    }
+    assert codes == {"prerequisite": EX_CONFIG, "transient": EX_TEMPFAIL, "partial wins": EX_PARTIAL_MUTATION}
 
 
-def test_run_copier_update_isolated_is_default(tmp_path):
-    """isolate defaults True → routes to _run_isolated, not _run_direct."""
+def test_given_the_isolate_setting_when_running_copier_update_then_it_routes_isolated_by_default(tmp_path):
     d = tmp_path / "proj"
     d.mkdir()
     _make_answers(d)
-    with patch("shutil.which", return_value="/usr/bin/copier"):
-        with patch("ai_cli.copier_update._run_isolated", return_value=0) as miso:
-            with patch("ai_cli.copier_update._run_direct") as mdir:
-                rc = run_copier_update(projects_dir=tmp_path)
-    assert rc == 0
-    miso.assert_called_once()
-    mdir.assert_not_called()
-
-
-def test_run_copier_update_no_isolate_routes_direct(tmp_path):
-    """isolate=False → routes to _run_direct."""
-    d = tmp_path / "proj"
-    d.mkdir()
-    _make_answers(d)
-    with patch("shutil.which", return_value="/usr/bin/copier"):
-        with patch("ai_cli.copier_update._run_direct", return_value=0) as mdir:
-            with patch("ai_cli.copier_update._run_isolated") as miso:
-                rc = run_copier_update(projects_dir=tmp_path, isolate=False)
-    assert rc == 0
-    mdir.assert_called_once()
-    miso.assert_not_called()
+    routes = {}
+    for kwargs in ({}, {"isolate": False}):
+        with patch("shutil.which", return_value="/usr/bin/copier"):
+            with patch("ai_cli.copier_update._run_isolated", return_value=0) as miso:
+                with patch("ai_cli.copier_update._run_direct", return_value=0) as mdir:
+                    rc = run_copier_update(projects_dir=tmp_path, **kwargs)
+        routes[str(kwargs)] = (rc, miso.call_count, mdir.call_count)
+    assert routes == {"{}": (0, 1, 0), "{'isolate': False}": (0, 0, 1)}
 
 
 def test_run_copier_update_dry_run_shows_isolated_mode(tmp_path, capsys):
@@ -2854,38 +2751,6 @@ def test_changed_paths_parses_porcelain(tmp_path):
     assert str(tmp_path / "src/b.py") in result  # rename → new path
     assert str(tmp_path / "old.py") not in result
     assert str(tmp_path / "quoted name.py") in result
-
-
-def test_conflict_files_scoped_ignores_unchanged_marker_file(tmp_path):
-    """A file that merely CONTAINS <<<<<<< but wasn't changed is NOT a conflict."""
-    fixture = tmp_path / "test_fixture.py"
-    fixture.write_text('marker = "<<<<<<< HEAD\\nfoo\\n=======\\nbar\\n>>>>>>>"\n')
-    changed = tmp_path / "changed.txt"
-    changed.write_text("clean content\n")
-    # scope = only the changed file (no markers) → fixture must be ignored
-    result = _conflict_files(tmp_path, [str(changed)])
-    assert result == []
-
-
-def test_conflict_files_scoped_flags_real_conflict(tmp_path):
-    """A changed file that DOES contain markers is reported."""
-    conflicted = tmp_path / "doc.md"
-    conflicted.write_text("<<<<<<< before\nx\n=======\ny\n>>>>>>> after\n")
-    result = _conflict_files(tmp_path, [str(conflicted)])
-    assert str(conflicted) in result
-
-
-def test_conflict_files_scoped_empty_paths(tmp_path):
-    """Empty changed set → no conflicts (nothing to scan)."""
-    (tmp_path / "marker.py").write_text("<<<<<<<\n")
-    assert _conflict_files(tmp_path, []) == []
-
-
-def test_conflict_files_whole_tree_still_works(tmp_path):
-    """paths=None preserves the original whole-tree scan (legacy direct mode)."""
-    (tmp_path / "c.py").write_text("<<<<<<< HEAD\n")
-    result = _conflict_files(tmp_path)
-    assert tmp_path / "c.py" in {Path(path) for path in result}
 
 
 def test_do_update_ignores_unchanged_marker_files(tmp_path):

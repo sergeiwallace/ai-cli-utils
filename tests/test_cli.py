@@ -156,35 +156,52 @@ class TestCliDispatch:
         assert exc.value.code == 1
         assert "No such command" in capsys.readouterr().err
 
-    def test_cli_when_memory_bad_args_then_exits_1(self):
-        with patch("sys.argv", ["ai", "memory"]):
-            with patch("ai_cli.config.load_config", return_value={}):
+    def test_given_incomplete_or_unknown_commands_when_invoked_then_each_exits_1(self):
+        argvs = [
+            ["memory"],
+            ["memory", "bad"],
+            ["quota"],
+            ["quota", "bad"],
+            ["sync"],
+            ["sync", "badaction"],
+            ["telemetry"],
+            ["telemetry", "bad"],
+            ["internal"],
+            ["internal", "notify"],
+            ["internal", "publish-event"],
+            ["internal", "publish-heartbeat"],
+            ["internal", "publish-heartbeat", "sess1", "not-json"],
+            ["internal", "publish-session-event"],
+            ["internal", "publish"],
+            ["tunnel", "start"],
+        ]
+        codes = {}
+        for argv in argvs:
+            config = _TUNNEL_CONFIG if argv[0] == "tunnel" else {}
+            with patch("sys.argv", ["ai", *argv]), patch("ai_cli.config.load_config", return_value=config):
                 with pytest.raises(SystemExit) as exc:
                     cli()
-                assert exc.value.code == 1
+            codes[" ".join(argv)] = exc.value.code
+        assert {argv: code for argv, code in codes.items() if code != 1} == {}
 
-    def test_cli_when_quota_bad_args_then_exits_1(self):
-        with patch("sys.argv", ["ai", "quota"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with pytest.raises(SystemExit) as exc:
-                    cli()
-                assert exc.value.code == 1
-
-    def test_cli_when_sync_push_then_calls_sync_push(self):
-        with patch("sys.argv", ["ai", "sync", "push"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with patch("ai_cli.sync.sync_push", return_value=0) as mock_push:
+    def test_given_a_daemon_or_sync_subcommand_when_invoked_then_its_handler_runs(self):
+        rows = [
+            (["sync", "push"], "ai_cli.sync.sync_push"),
+            (["sync", "pull"], "ai_cli.sync.sync_pull"),
+            (["sync", "conflicts"], "ai_cli.sync.sync_conflicts"),
+            (["sync", "watch"], "ai_cli.sync.sync_watch"),
+            (["memory", "watch"], "ai_cli.memory.memory_watch"),
+            (["telemetry", "writer"], "ai_cli.telemetry.telemetry_writer"),
+        ]
+        wrong = []
+        for argv, handler in rows:
+            with patch("sys.argv", ["ai", *argv]), patch("ai_cli.config.load_config", return_value={}):
+                with patch(handler, return_value=0) as mock_handler:
                     with pytest.raises(SystemExit) as exc:
                         cli()
-                    assert exc.value.code == 0
-                    mock_push.assert_called_once()
-
-    def test_cli_when_sync_no_args_then_exits_1(self):
-        with patch("sys.argv", ["ai", "sync"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with pytest.raises(SystemExit) as exc:
-                    cli()
-                assert exc.value.code == 1
+            if exc.value.code != 0 or mock_handler.call_count != 1:
+                wrong.append((argv, exc.value.code, mock_handler.call_count))
+        assert wrong == []
 
     def test_cli_when_upgrade_then_calls_execvp(self):
         # uv is resolved absolutely (shutil.which) rather than relying on PATH
@@ -204,27 +221,6 @@ class TestCliDispatch:
                     with pytest.raises(SystemExit):
                         cli()
                     mock_exec.assert_called_once_with(uv_path, [uv_path, "tool", "upgrade", "ai-cli-utils"])
-
-    def test_cli_when_internal_no_action_then_exits_1(self):
-        with patch("sys.argv", ["ai", "internal"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with pytest.raises(SystemExit) as exc:
-                    cli()
-                assert exc.value.code == 1
-
-    def test_cli_when_telemetry_bad_args_then_exits_1(self):
-        with patch("sys.argv", ["ai", "telemetry"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with pytest.raises(SystemExit) as exc:
-                    cli()
-                assert exc.value.code == 1
-
-    def test_cli_when_internal_notify_missing_args_then_exits_1(self):
-        with patch("sys.argv", ["ai", "internal", "notify"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with pytest.raises(SystemExit) as exc:
-                    cli()
-                assert exc.value.code == 1
 
     def test_cli_when_internal_publish_event_then_publishes_event(self):
         with patch("sys.argv", ["ai", "internal", "publish-event", "sess1", "START"]):
@@ -305,13 +301,6 @@ class TestCliDispatch:
         assert exc.value.code == 0
         write_heartbeat.assert_not_called()
 
-    def test_cli_when_internal_publish_heartbeat_bad_json_then_exits_1(self):
-        with patch("sys.argv", ["ai", "internal", "publish-heartbeat", "sess1", "not-json"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with pytest.raises(SystemExit) as exc:
-                    cli()
-                assert exc.value.code == 1
-
     def test_cli_when_internal_publish_session_event_then_publishes_with_subject(self):
         with patch("sys.argv", ["ai", "internal", "publish-session-event", "sess1", "started"]):
             with patch("ai_cli.config.load_config", return_value={}):
@@ -342,40 +331,6 @@ class TestCliDispatch:
                     subject, payload = mock_client.publish.call_args[0]
                     assert subject == "test.topic"
                     assert payload == {"key": "val"}
-
-    def test_cli_when_sync_pull_then_calls_sync_pull(self):
-        with patch("sys.argv", ["ai", "sync", "pull"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with patch("ai_cli.sync.sync_pull", return_value=0) as mock_pull:
-                    with pytest.raises(SystemExit) as exc:
-                        cli()
-                    assert exc.value.code == 0
-                    mock_pull.assert_called_once()
-
-    def test_cli_when_sync_conflicts_then_calls_sync_conflicts(self):
-        with patch("sys.argv", ["ai", "sync", "conflicts"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with patch("ai_cli.sync.sync_conflicts", return_value=0) as mock_conflicts:
-                    with pytest.raises(SystemExit) as exc:
-                        cli()
-                    assert exc.value.code == 0
-                    mock_conflicts.assert_called_once()
-
-    def test_cli_when_sync_watch_then_calls_sync_watch(self):
-        with patch("sys.argv", ["ai", "sync", "watch"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with patch("ai_cli.sync.sync_watch", return_value=0) as mock_watch:
-                    with pytest.raises(SystemExit) as exc:
-                        cli()
-                    assert exc.value.code == 0
-                    mock_watch.assert_called_once()
-
-    def test_cli_when_sync_unknown_action_then_exits_1(self):
-        with patch("sys.argv", ["ai", "sync", "badaction"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with pytest.raises(SystemExit) as exc:
-                    cli()
-                assert exc.value.code == 1
 
     def test_cli_when_reconnect_with_host_then_lists_sessions(self, capsys):
         config = {"remote": {"host": "1.2.3.4", "user": "ubuntu"}}
@@ -458,29 +413,6 @@ class TestCliDispatch:
                         assert exc.value.code == 0
         output = capsys.readouterr().out
         assert "-p mp" in output
-
-
-class TestCliDispatchBranches:
-    def test_cli_when_memory_no_watch_then_exits_1(self):
-        with patch("sys.argv", ["ai", "memory", "bad"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with pytest.raises(SystemExit) as exc:
-                    cli()
-                assert exc.value.code == 1
-
-    def test_cli_when_quota_unknown_subcommand_then_exits_1(self):
-        with patch("sys.argv", ["ai", "quota", "bad"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with pytest.raises(SystemExit) as exc:
-                    cli()
-                assert exc.value.code == 1
-
-    def test_cli_when_telemetry_no_writer_then_exits_1(self):
-        with patch("sys.argv", ["ai", "telemetry", "bad"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with pytest.raises(SystemExit) as exc:
-                    cli()
-                assert exc.value.code == 1
 
 
 @pytest.mark.usefixtures("tmux_available")
@@ -954,77 +886,45 @@ class TestCliSessionSetupBranches:
         assert "--ssh" in captured_mosh_args
         assert any("-i" in str(a) for a in captured_mosh_args)
 
-    def test_cli_when_remote_vpn_host_set_then_ssh_uses_vpn_host(self):
-        """When vpn_host is configured, ssh_args must use it instead of host."""
-        config = {
-            "remote": {
-                "host": "100.0.0.1",
-                "vpn_host": "1.2.3.4",
-                "user": "myuser",
-                "port": 22,
-                "transport": "mosh",
-            }
-        }
-        captured_ssh_args = []
-        captured_mosh_args = []
+    def test_given_vpn_host_set_or_unset_when_launching_remote_then_ssh_uses_it_and_mosh_keeps_the_host(self):
+        """When vpn_host is configured, ssh_args must use it instead of host; without it,
+        ssh falls back to the primary host. mosh always uses the primary host."""
+        captured = {}
+        for vpn_host in ("192.0.2.4", None):
+            remote = {"host": "192.0.2.1", "user": "myuser", "port": 22, "transport": "mosh"}
+            if vpn_host:
+                remote["vpn_host"] = vpn_host
+            seen_ssh, seen_mosh = [], []
 
-        async def fake_transport_loop(ssh_args, mosh_args, cleanup_cmd, session_name, config, **kwargs):
-            captured_ssh_args.extend(ssh_args)
-            captured_mosh_args.extend(mosh_args)
+            async def fake_transport_loop(
+                ssh_args, mosh_args, cleanup_cmd, session_name, config, _ssh=seen_ssh, _mosh=seen_mosh, **kwargs
+            ):
+                _ssh.extend(ssh_args)
+                _mosh.extend(mosh_args)
 
-        with (
-            patch("sys.argv", ["ai", "c", "-R"]),
-            patch("ai_cli.config.load_config", return_value=config),
-            patch("ai_cli.session.get_project_prefix", return_value="session"),
-            patch("ai_cli.config.get_project_aliases", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-            patch(
-                "ai_cli.main._request_remote_session_allocation", return_value=("c-r-session-tst-1", "session-tst-1")
-            ),
-            patch("ai_cli.transport._is_vpn_active", return_value=True),
-            patch("ai_cli.transport._run_transport_loop", side_effect=fake_transport_loop),
-            patch("ai_cli.transport._ensure_vpn_watcher"),
-            patch("ai_cli.transport._maybe_stop_vpn_watcher"),
-            patch("sys.exit", side_effect=SystemExit(0)),
-        ):
-            with pytest.raises(SystemExit):
-                cli()
-        assert any("myuser@1.2.3.4" in str(a) for a in captured_ssh_args), "ssh_args must use vpn_host"
-        assert any("myuser@100.0.0.1" in str(a) for a in captured_mosh_args), "mosh_args must use primary host"
+            with (
+                patch("sys.argv", ["ai", "c", "-R"]),
+                patch("ai_cli.config.load_config", return_value={"remote": remote}),
+                patch("ai_cli.session.get_project_prefix", return_value="session"),
+                patch("ai_cli.config.get_project_aliases", return_value={}),
+                patch("ai_cli.main.trigger_background_update"),
+                patch(
+                    "ai_cli.main._request_remote_session_allocation",
+                    return_value=("c-r-session-tst-1", "session-tst-1"),
+                ),
+                patch("ai_cli.transport._is_vpn_active", return_value=True),
+                patch("ai_cli.transport._run_transport_loop", side_effect=fake_transport_loop),
+                patch("ai_cli.transport._ensure_vpn_watcher"),
+                patch("ai_cli.transport._maybe_stop_vpn_watcher"),
+                patch("sys.exit", side_effect=SystemExit(0)),
+            ):
+                with pytest.raises(SystemExit):
+                    cli()
+            captured[vpn_host] = (" ".join(map(str, seen_ssh)), " ".join(map(str, seen_mosh)))
 
-    def test_cli_when_vpn_host_not_set_then_ssh_falls_back_to_host(self):
-        """Without vpn_host, ssh_args should use the primary host."""
-        config = {
-            "remote": {
-                "host": "100.0.0.1",
-                "user": "myuser",
-                "port": 22,
-                "transport": "mosh",
-            }
-        }
-        captured_ssh_args = []
-
-        async def fake_transport_loop(ssh_args, mosh_args, cleanup_cmd, session_name, config, **kwargs):
-            captured_ssh_args.extend(ssh_args)
-
-        with (
-            patch("sys.argv", ["ai", "c", "-R"]),
-            patch("ai_cli.config.load_config", return_value=config),
-            patch("ai_cli.session.get_project_prefix", return_value="session"),
-            patch("ai_cli.config.get_project_aliases", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-            patch(
-                "ai_cli.main._request_remote_session_allocation", return_value=("c-r-session-tst-1", "session-tst-1")
-            ),
-            patch("ai_cli.transport._is_vpn_active", return_value=True),
-            patch("ai_cli.transport._run_transport_loop", side_effect=fake_transport_loop),
-            patch("ai_cli.transport._ensure_vpn_watcher"),
-            patch("ai_cli.transport._maybe_stop_vpn_watcher"),
-            patch("sys.exit", side_effect=SystemExit(0)),
-        ):
-            with pytest.raises(SystemExit):
-                cli()
-        assert any("myuser@100.0.0.1" in str(a) for a in captured_ssh_args), "ssh_args must fall back to host"
+        assert "myuser@192.0.2.4" in captured["192.0.2.4"][0], "ssh_args must use vpn_host"
+        assert "myuser@192.0.2.1" in captured["192.0.2.4"][1], "mosh_args must use primary host"
+        assert "myuser@192.0.2.1" in captured[None][0], "ssh_args must fall back to host"
 
 
 class TestCliReconnectContinueBranch:
@@ -1253,15 +1153,6 @@ class TestConfigureTmuxForIterm2:
             cmd == ["tmux", "set-option", "-p", "-t", "c-session-tst-1", "allow-passthrough", "all"]
             for cmd in run_calls
         )
-        assert any(
-            cmd == ["tmux", "set-window-option", "-t", "c-session-tst-1", "automatic-rename", "off"]
-            for cmd in run_calls
-        )
-
-    def test_disables_automatic_rename(self):
-        run_calls = []
-        with patch("subprocess.run", side_effect=lambda cmd, **kw: run_calls.append(cmd)):
-            _configure_tmux_for_iterm2("c-session-tst-1")
         assert any(
             cmd == ["tmux", "set-window-option", "-t", "c-session-tst-1", "automatic-rename", "off"]
             for cmd in run_calls
@@ -1604,94 +1495,37 @@ class TestCliWorktreeGitPull:
             "the user's conflict stages must survive the launch untouched"
         )
 
-    def test_when_worktree_index_corrupted_then_heals_before_pull(self, tmp_path):
-        """When the worktree has >50 staged deletions, git read-tree HEAD runs before git pull."""
-        # Simulate 55 staged deletions (corruption signature)
-        corrupt_output = "\n".join(f"file_{i}" for i in range(55))
-        call_log = []
+    def test_given_staged_deletion_counts_when_launching_then_only_more_than_fifty_heal_the_index_before_pull(
+        self, tmp_path, capsys
+    ):
+        """More than 50 staged deletions is the corruption signature: git read-tree HEAD and
+        git update-index --refresh run before git pull, and stderr says so. Exactly 50 is
+        the boundary and must not heal."""
+        logs = {}
+        for count in (5, 50, 55):
+            deleted = "\n".join(f"file_{i}" for i in range(count))
+            call_log = []
 
-        def fake_run(cmd, *args, **kwargs):
-            if isinstance(cmd, list):
-                call_log.append(cmd)
-            if isinstance(cmd, list) and "diff" in cmd and "--diff-filter=D" in cmd:
-                return MagicMock(returncode=0, stdout=corrupt_output)
-            return MagicMock(returncode=0, stdout="")
+            def fake_run(cmd, *args, deleted=deleted, call_log=call_log, **kwargs):
+                if isinstance(cmd, list):
+                    call_log.append(cmd)
+                if isinstance(cmd, list) and "diff" in cmd and "--diff-filter=D" in cmd:
+                    return MagicMock(returncode=0, stdout=deleted)
+                return MagicMock(returncode=0, stdout="")
 
-        self._run_c_with_fake_subprocess(tmp_path, fake_run)
+            case_dir = tmp_path / f"deletions-{count}"
+            case_dir.mkdir()
+            self._run_c_with_fake_subprocess(case_dir, fake_run)
+            logs[count] = (call_log, capsys.readouterr().err.lower())
 
-        # read-tree must appear and must come before pull
-        read_tree_indices = [i for i, c in enumerate(call_log) if isinstance(c, list) and "read-tree" in c]
-        pull_indices = [i for i, c in enumerate(call_log) if isinstance(c, list) and "pull" in c]
-        assert read_tree_indices, "git read-tree HEAD must be called when index is corrupt"
-        assert pull_indices, "git pull must still be called after healing"
-        assert read_tree_indices[0] < pull_indices[0], "read-tree must run before pull"
-
-    def test_when_worktree_index_clean_then_no_heal(self, tmp_path):
-        """When staged deletions are below threshold (<= 50), no self-healing runs."""
-        # 5 staged deletions — below the 50-entry threshold
-        clean_output = "\n".join(f"file_{i}" for i in range(5))
-        call_log = []
-
-        def fake_run(cmd, *args, **kwargs):
-            if isinstance(cmd, list):
-                call_log.append(cmd)
-            if isinstance(cmd, list) and "diff" in cmd and "--diff-filter=D" in cmd:
-                return MagicMock(returncode=0, stdout=clean_output)
-            return MagicMock(returncode=0, stdout="")
-
-        self._run_c_with_fake_subprocess(tmp_path, fake_run)
-
-        read_tree_calls = [c for c in call_log if isinstance(c, list) and "read-tree" in c]
-        assert not read_tree_calls, "git read-tree must NOT be called when deletion count is below threshold"
-
-    def test_when_index_exactly_at_threshold_then_no_heal(self, tmp_path):
-        """Exactly 50 staged deletions (boundary) must not trigger healing (threshold is >50)."""
-        boundary_output = "\n".join(f"file_{i}" for i in range(50))
-        call_log = []
-
-        def fake_run(cmd, *args, **kwargs):
-            if isinstance(cmd, list):
-                call_log.append(cmd)
-            if isinstance(cmd, list) and "diff" in cmd and "--diff-filter=D" in cmd:
-                return MagicMock(returncode=0, stdout=boundary_output)
-            return MagicMock(returncode=0, stdout="")
-
-        self._run_c_with_fake_subprocess(tmp_path, fake_run)
-
-        read_tree_calls = [c for c in call_log if isinstance(c, list) and "read-tree" in c]
-        assert not read_tree_calls, "exactly 50 deletions must not trigger healing (threshold is >50)"
-
-    def test_when_index_healed_then_update_index_also_called(self, tmp_path):
-        """After git read-tree HEAD, git update-index --refresh must also be called."""
-        corrupt_output = "\n".join(f"file_{i}" for i in range(55))
-        call_log = []
-
-        def fake_run(cmd, *args, **kwargs):
-            if isinstance(cmd, list):
-                call_log.append(cmd)
-            if isinstance(cmd, list) and "diff" in cmd and "--diff-filter=D" in cmd:
-                return MagicMock(returncode=0, stdout=corrupt_output)
-            return MagicMock(returncode=0, stdout="")
-
-        self._run_c_with_fake_subprocess(tmp_path, fake_run)
-
-        update_index_calls = [c for c in call_log if isinstance(c, list) and "update-index" in c]
-        assert update_index_calls, "git update-index --refresh must be called after read-tree"
-        assert any("--refresh" in c for c in update_index_calls)
-
-    def test_when_index_corrupted_then_warning_printed_to_stderr(self, tmp_path, capsys):
-        """Corruption detection prints an info message to stderr."""
-        corrupt_output = "\n".join(f"file_{i}" for i in range(55))
-
-        def fake_run(cmd, *args, **kwargs):
-            if isinstance(cmd, list) and "diff" in cmd and "--diff-filter=D" in cmd:
-                return MagicMock(returncode=0, stdout=corrupt_output)
-            return MagicMock(returncode=0, stdout="")
-
-        self._run_c_with_fake_subprocess(tmp_path, fake_run)
-
-        stderr = capsys.readouterr().err
-        assert "index corruption" in stderr.lower() or "auto-healed" in stderr.lower()
+        for count in (5, 50):
+            assert not [c for c in logs[count][0] if "read-tree" in c], f"{count} deletions must not heal"
+        healed, stderr = logs[55]
+        read_tree = [i for i, c in enumerate(healed) if "read-tree" in c]
+        pull = [i for i, c in enumerate(healed) if "pull" in c]
+        assert read_tree and pull and read_tree[0] < pull[0], "read-tree must run before pull"
+        assert any("update-index" in c and "--refresh" in c for c in healed)
+        assert "index corruption" in stderr or "auto-healed" in stderr
 
 
 class TestCliAttachDispatch:
@@ -1751,15 +1585,6 @@ class TestCliLsDispatch:
         assert exc.value.code == 0
         out = capsys.readouterr().out
         assert "--all" in out
-
-    def test_when_no_sessions_with_all_flag_then_exits_0_with_no_sessions_message(self, capsys):
-        with patch("sys.argv", ["ai", "ls", "--all"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with patch("subprocess.run", return_value=MagicMock(returncode=1, stdout="")):
-                    with pytest.raises(SystemExit) as exc:
-                        cli()
-        assert exc.value.code == 0
-        assert "tmux" in capsys.readouterr().err.lower()
 
     def test_when_fzf_unavailable_then_prints_numbered_list(self, capsys):
         now = int(time.time())
@@ -1829,9 +1654,9 @@ class TestCliLsDispatch:
         out = capsys.readouterr().out
         assert "random-session" in out
 
-    def test_when_tmux_output_has_blank_lines_then_skips_them(self, capsys):
+    def test_when_tmux_output_has_blank_lines_or_a_non_integer_activity_then_every_session_is_listed(self, capsys):
         now = int(time.time())
-        raw_output = f"c-session-tst-1 {now - 300}\n\nc-session-2 {now - 600}\n"
+        raw_output = f"c-session-tst-1 not-a-number\n\nc-session-2 {now - 600}\n"
         tmux_result = MagicMock(returncode=0, stdout=raw_output)
         with patch("sys.argv", ["ai", "ls"]):
             with patch("ai_cli.config.load_config", return_value={}):
@@ -1843,20 +1668,9 @@ class TestCliLsDispatch:
         assert "c-session-tst-1" in out
         assert "c-session-2" in out
 
-    def test_when_tmux_activity_is_non_integer_then_defaults_to_zero(self, capsys):
-        raw_output = "c-session-tst-1 not-a-number\n"
-        tmux_result = MagicMock(returncode=0, stdout=raw_output)
-        with patch("sys.argv", ["ai", "ls"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with patch("subprocess.run", return_value=tmux_result):
-                    with patch("shutil.which", return_value=None):
-                        with pytest.raises(SystemExit):
-                            cli()
-        assert "c-session-tst-1" in capsys.readouterr().out
-
-    def test_when_session_age_is_seconds_then_displays_s_suffix(self, capsys):
+    def test_when_sessions_are_seconds_or_days_old_then_ages_show_s_and_d_suffixes(self, capsys):
         now = int(time.time())
-        raw_output = f"c-session-tst-1 {now - 10}\n"
+        raw_output = f"c-session-tst-1 {now - 10}\nc-session-2 {now - 90000}\n"
         tmux_result = MagicMock(returncode=0, stdout=raw_output)
         with patch("sys.argv", ["ai", "ls"]):
             with patch("ai_cli.config.load_config", return_value={}):
@@ -1864,22 +1678,12 @@ class TestCliLsDispatch:
                     with patch("shutil.which", return_value=None):
                         with pytest.raises(SystemExit):
                             cli()
+        out = capsys.readouterr().out
         # The listing reads the clock after this test does, so a slow runner shows 11s or more.
         # What this pins is the seconds suffix, not the exact count.
-        shown = re.search(r"\b(\d+)s ago\b", capsys.readouterr().out)
+        shown = re.search(r"\b(\d+)s ago\b", out)
         assert shown and 10 <= int(shown.group(1)) < 60
-
-    def test_when_session_age_is_days_then_displays_d_suffix(self, capsys):
-        now = int(time.time())
-        raw_output = f"c-session-tst-1 {now - 90000}\n"
-        tmux_result = MagicMock(returncode=0, stdout=raw_output)
-        with patch("sys.argv", ["ai", "ls"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with patch("subprocess.run", return_value=tmux_result):
-                    with patch("shutil.which", return_value=None):
-                        with pytest.raises(SystemExit):
-                            cli()
-        assert "1d" in capsys.readouterr().out
+        assert "1d" in out
 
     def test_given_fzf_absent_and_a_package_manager_present_when_ls_runs_then_no_install_is_attempted(self, capsys):
         """Listing sessions must never install software as a side effect.
@@ -1921,34 +1725,6 @@ class TestCliLsDispatch:
 
 
 class TestCliInternalMissingArgs:
-    def test_cli_when_internal_publish_event_missing_args_then_exits_1(self):
-        with patch("sys.argv", ["ai", "internal", "publish-event"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with pytest.raises(SystemExit) as exc:
-                    cli()
-                assert exc.value.code == 1
-
-    def test_cli_when_internal_publish_heartbeat_missing_args_then_exits_1(self):
-        with patch("sys.argv", ["ai", "internal", "publish-heartbeat"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with pytest.raises(SystemExit) as exc:
-                    cli()
-                assert exc.value.code == 1
-
-    def test_cli_when_internal_publish_session_event_missing_args_then_exits_1(self):
-        with patch("sys.argv", ["ai", "internal", "publish-session-event"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with pytest.raises(SystemExit) as exc:
-                    cli()
-                assert exc.value.code == 1
-
-    def test_cli_when_internal_publish_missing_args_then_exits_1(self):
-        with patch("sys.argv", ["ai", "internal", "publish"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with pytest.raises(SystemExit) as exc:
-                    cli()
-                assert exc.value.code == 1
-
     def test_cli_when_internal_publish_bad_json_payload_then_uses_empty(self):
         with patch("sys.argv", ["ai", "internal", "publish", "topic", "not-json"]):
             with patch("ai_cli.config.load_config", return_value={}):
@@ -2052,48 +1828,19 @@ class TestCliDaemonDispatch:
         assert exc.value.code == 0
         run.assert_called_once_with({})
 
-    def test_cli_when_memory_watch_then_calls_memory_watch(self):
-        with patch("sys.argv", ["ai", "memory", "watch"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with patch("ai_cli.memory.memory_watch", return_value=0) as mock_watch:
-                    with pytest.raises(SystemExit) as exc:
-                        cli()
-        assert exc.value.code == 0
-        mock_watch.assert_called_once()
-
-    def test_cli_when_telemetry_writer_then_calls_telemetry_writer(self):
-        with patch("sys.argv", ["ai", "telemetry", "writer"]):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with patch("ai_cli.telemetry.telemetry_writer", return_value=0) as mock_writer:
-                    with pytest.raises(SystemExit) as exc:
-                        cli()
-        assert exc.value.code == 0
-        mock_writer.assert_called_once()
-
 
 # --- ai internal get-version ---
 
 
 class TestVersionFlag:
-    def test_given_version_flag_when_called_then_prints_version_and_exits_0(self, capsys):
-        with patch("sys.argv", ["ai", "--version"]):
-            with patch("importlib.metadata.version", return_value="1.2.3"):
-                with pytest.raises(SystemExit) as exc:
-                    cli()
-                assert exc.value.code == 0
-        out = capsys.readouterr().out.strip()
-        assert out
-        assert "." in out
-
-    def test_given_short_version_flag_when_called_then_prints_version_and_exits_0(self, capsys):
-        with patch("sys.argv", ["ai", "-V"]):
-            with patch("importlib.metadata.version", return_value="1.2.3"):
-                with pytest.raises(SystemExit) as exc:
-                    cli()
-                assert exc.value.code == 0
-        out = capsys.readouterr().out.strip()
-        assert out
-        assert "." in out
+    def test_given_long_or_short_version_flag_when_called_then_prints_version_and_exits_0(self, capsys):
+        for flag in ("--version", "-V"):
+            with patch("sys.argv", ["ai", flag]):
+                with patch("importlib.metadata.version", return_value="1.2.3"):
+                    with pytest.raises(SystemExit) as exc:
+                        cli()
+            assert exc.value.code == 0, flag
+            assert "1.2.3" in capsys.readouterr().out, flag
 
     def test_given_version_flag_when_called_then_does_not_load_config(self):
         with patch("sys.argv", ["ai", "--version"]):
@@ -2137,26 +1884,78 @@ class TestGetVersion:
 
 
 class TestGetEngineScript:
-    def test_get_engine_script_when_claude_then_contains_claude_commands(self):
-        script = get_engine_script("c", "session-tst-1", "c-session-tst-1", "c-session-", "session")
-        assert "claude" in script
-        assert "engine=c" in script
-        assert "ai_name=session-tst-1" in script
-        assert "CC_TMUX_SESSION" in script
-
-    def test_given_agy_engine_when_script_is_generated_then_invokes_agy_launcher(self):
-        script = get_engine_script("g", "session-tst-1", "g-session-tst-1", "g-session-", "session")
-        assert "-m ai_cli.agy_session launch" in script
-        assert "--command agy" in script
-        assert '"gemini_cmd"' not in script
-        assert "engine=g" in script
-        assert "GG_TMUX_SESSION" in script
-
-    def test_get_engine_script_when_worktree_then_cds(self):
-        script = get_engine_script(
-            "c", "session-tst-1", "c-session-tst-1", "c-session-", "session", worktree_dir="/tmp/wt"
-        )
-        assert "cd -- /tmp/wt" in script
+    def test_given_launch_options_when_the_engine_script_is_generated_then_it_carries_the_options_wiring(self):
+        """Each row pins one launch option's wiring in the generated supervisor script:
+        the fragment that must appear and the fragment that must not. A renamed
+        supervisor must not kill a replacement that inherits its old name, so the clean
+        exit is fenced on the opaque tmux session id rather than the name."""
+        base = ("session-tst-1", "c-session-tst-1", "c-session-", "session")
+        agy = ("session-tst-1", "g-session-tst-1", "g-session-", "session")
+        uuid = "550e8400-e29b-41d4-a716-446655440000"
+        rows = [
+            ("claude", "c", base, {}, ["claude", "engine=c", "ai_name=session-tst-1", "CC_TMUX_SESSION"], []),
+            (
+                "agy",
+                "g",
+                agy,
+                {},
+                ["-m ai_cli.agy_session launch", "--command agy", "engine=g", "GG_TMUX_SESSION"],
+                ['"gemini_cmd"'],
+            ),
+            ("worktree", "c", base, {"worktree_dir": "/tmp/wt"}, ["cd -- /tmp/wt"], []),
+            ("no worktree", "c", base, {}, ["    :"], []),
+            ("notify", "c", base, {"notify": True}, ["ai internal notify"], []),
+            ("no notify", "c", base, {"notify": False}, [], ["ai internal notify"]),
+            ("sandbox", "g", agy, {"sandbox": True}, ["--sandbox"], []),
+            ("no sandbox", "g", agy, {"sandbox": False}, ["-m ai_cli.agy_session launch"], ["--sandbox"]),
+            ("valid uuid", "c", base, {"session_id_uuid": uuid}, [f"uuid={uuid}"], []),
+            ("invalid uuid", "c", base, {"session_id_uuid": "../../evil; rm -rf /"}, ["uuid=''"], []),
+            ("state dir", "c", base, {}, ["_ai_state_dir", 'mkdir -p "$_ai_state_dir/iterm2"'], ["/tmp/cc-exit"]),
+            ("remote", "c", base, {"is_remote": True}, [], ['"$SHELL"']),
+            ("local", "c", base, {"is_remote": False}, ["exit 0"], []),
+            ("first-run guard", "c", base, {}, ["AI_SESSION_STARTED", "first_run=false"], []),
+            ("set-environment", "c", base, {}, ["tmux set-environment", "AI_SESSION_STARTED 1"], []),
+            (
+                "template version",
+                "c",
+                base,
+                {},
+                ["_template_version=", "ai internal get-version", "_current_ver"],
+                ["exec ai"],
+            ),
+            (
+                "project name",
+                "c",
+                base,
+                {"project_name": "ai-cli-utils"},
+                [f"project_name={shlex.quote('ai-cli-utils')}", "session-meta-$tmux_session.json"],
+                ["handoff"],
+            ),
+            (
+                "generation fence",
+                "c",
+                base,
+                {},
+                [
+                    "tmux display-message -p '#{session_id}'",
+                    'tmux if-shell -F -t "$_supervisor_tmux_session_id"',
+                    "kill-session -t '$_supervisor_tmux_session_id'",
+                ],
+                [
+                    "tmux display-message -p -t \"$tmux_session\" '#{session_id}'",
+                    'tmux kill-session -t "$tmux_session"',
+                ],
+            ),
+        ]
+        wrong = []
+        for name, engine, ids, kwargs, present, absent in rows:
+            script = get_engine_script(engine, *ids, **kwargs)
+            wrong += [(name, "missing", text) for text in present if text not in script]
+            wrong += [(name, "unexpected", text) for text in absent if text in script]
+        remote = get_engine_script("c", *base, is_remote=True)
+        if not remote.rstrip().endswith("exit 77"):
+            wrong.append(("remote", "does not end with", "exit 77"))
+        assert wrong == []
 
     def test_given_shell_metacharacters_when_rendering_then_worktree_is_shell_quoted(self):
         marker = "/tmp/marker"
@@ -2175,60 +1974,6 @@ class TestGetEngineScript:
         assert script.count(f"cd -- '/tmp/project; touch {marker}'") == 1
         assert script.count("touch /tmp/marker") == 4
 
-    def test_get_engine_script_when_no_worktree_then_noop_cd(self):
-        script = get_engine_script("c", "session-tst-1", "c-session-tst-1", "c-session-", "session")
-        assert "    :" in script
-
-    def test_get_engine_script_when_notify_then_includes_notify_cmd(self):
-        script = get_engine_script("c", "session-tst-1", "c-session-tst-1", "c-session-", "session", notify=True)
-        assert "ai internal notify" in script
-
-    def test_get_engine_script_when_no_notify_then_no_notify_cmd(self):
-        script = get_engine_script("c", "session-tst-1", "c-session-tst-1", "c-session-", "session", notify=False)
-        assert "ai internal notify" not in script
-
-    def test_get_engine_script_when_sandbox_then_has_s_flag(self):
-        script = get_engine_script("g", "session-tst-1", "g-session-tst-1", "g-session-", "session", sandbox=True)
-        assert "-s" in script
-
-    def test_get_engine_script_when_no_sandbox_then_explicit_no_sandbox_flag(self):
-        script = get_engine_script("g", "session-tst-1", "g-session-tst-1", "g-session-", "session", sandbox=False)
-        assert "-m ai_cli.agy_session launch" in script
-        assert "--sandbox" not in script
-
-    def test_get_engine_script_when_valid_uuid_then_includes_it(self):
-        valid_uuid = "550e8400-e29b-41d4-a716-446655440000"
-        script = get_engine_script(
-            "c", "session-tst-1", "c-session-tst-1", "c-session-", "session", session_id_uuid=valid_uuid
-        )
-        assert f"uuid={valid_uuid}" in script
-
-    def test_get_engine_script_when_invalid_uuid_then_clears_it(self):
-        script = get_engine_script(
-            "c", "session-tst-1", "c-session-tst-1", "c-session-", "session", session_id_uuid="../../evil; rm -rf /"
-        )
-        assert "uuid=''" in script
-
-    def test_get_engine_script_uses_xdg_state_dir_not_tmp(self):
-        script = get_engine_script("c", "session-tst-1", "c-session-tst-1", "c-session-", "session")
-        assert "/tmp/cc-exit" not in script
-        assert "_ai_state_dir" in script
-        assert 'mkdir -p "$_ai_state_dir/iterm2"' in script
-
-    def test_get_engine_script_when_remote_then_stops_like_a_local_session(self):
-        script = get_engine_script("c", "session-tst-1", "c-session-tst-1", "c-session-", "session", is_remote=True)
-        assert '"$SHELL"' not in script
-        assert script.rstrip().endswith("exit 77")
-
-    def test_get_engine_script_when_local_then_exits(self):
-        script = get_engine_script("c", "session-tst-1", "c-session-tst-1", "c-session-", "session", is_remote=False)
-        assert "exit 0" in script
-
-    def test_get_engine_script_includes_ai_session_started_guard(self):
-        script = get_engine_script("c", "session-tst-1", "c-session-tst-1", "c-session-", "session")
-        assert "AI_SESSION_STARTED" in script
-        assert "first_run=false" in script
-
     def test_get_engine_script_includes_stable_path_mtime_check(self):
         script = get_engine_script("c", "session-tst-1", "c-session-tst-1", "c-session-", "session")
         assert "_script_stable_path" in script
@@ -2245,11 +1990,6 @@ class TestGetEngineScript:
         assert '"$_supervisor_script" --ai-cli-child-body &' not in script
         assert "exit 78" in script
         assert f'exec "{shell}" "$_script_stable_path"' not in script
-
-    def test_get_engine_script_includes_set_environment_after_first_run(self):
-        script = get_engine_script("c", "session-tst-1", "c-session-tst-1", "c-session-", "session")
-        assert "tmux set-environment" in script
-        assert "AI_SESSION_STARTED 1" in script
 
 
 @pytest.mark.usefixtures("tmux_available")
@@ -2313,53 +2053,8 @@ class TestCliSessionStablePath:
         script_path = tmp_path / "sessions" / "c-session-tst-1.sh"
         assert script_path.exists()
         assert "# script" in script_path.read_text()
-
-    def test_stable_path_uses_session_id_as_filename(self, tmp_path):
-        self._run_cli(tmp_path, {"has-session": 0})
-        # File must be named after the tmux session id, not a random tempfile name
-        sessions_dir = tmp_path / "sessions"
-        assert sessions_dir.is_dir()
-        files = list(sessions_dir.iterdir())
-        assert len(files) == 1
-        assert files[0].name == "c-session-tst-1.sh"
-
-
-class TestGetEngineScriptSelfUpdate:
-    def test_engine_script_embeds_template_version(self):
-        script = get_engine_script("c", "c-session-1", "c-session-1", "c", "myapp")
-        assert "_template_version=" in script
-
-    def test_engine_script_contains_version_check_no_exec(self):
-        script = get_engine_script("c", "c-session-1", "c-session-1", "c", "myapp")
-        assert "ai internal get-version" in script
-        assert "_current_ver" in script
-        assert "exec ai" not in script
-
-
-class TestEngineScriptProjectName:
-    def test_get_engine_script_when_project_name_set_then_included_in_template(self):
-        script = get_engine_script(
-            "c", "session-1", "c-session-1", "c-session-", "session", project_name="ai-cli-utils"
-        )
-        assert f"project_name={shlex.quote('ai-cli-utils')}" in script
-
-    def test_get_engine_script_exit_trap_cleans_session_metadata(self):
-        script = get_engine_script("c", "session-1", "c-session-1", "c-session-", "session", project_name="app")
-        assert "session-meta-$tmux_session.json" in script
-
-    def test_given_supervisor_clean_exit_when_generating_script_then_opaque_generation_fence_controls_kill(self):
-        """A renamed supervisor must not kill a replacement that inherits its old name."""
-        script = get_engine_script("c", "session-1", "c-session-1", "c-session-", "session")
-
-        assert "tmux display-message -p '#{session_id}'" in script
-        assert "tmux display-message -p -t \"$tmux_session\" '#{session_id}'" not in script
-        assert 'tmux if-shell -F -t "$_supervisor_tmux_session_id"' in script
-        assert "kill-session -t '$_supervisor_tmux_session_id'" in script
-        assert 'tmux kill-session -t "$tmux_session"' not in script
-
-    def test_get_engine_script_when_generated_then_has_no_handoff_integration(self):
-        script = get_engine_script("c", "session-1", "c-session-1", "c-session-", "session", project_name="app")
-        assert "handoff" not in script
+        # Named after the tmux session id, not a random tempfile name.
+        assert [p.name for p in (tmp_path / "sessions").iterdir()] == ["c-session-tst-1.sh"]
 
 
 # --- Deploy / update ---
@@ -2491,54 +2186,34 @@ class TestDeploy:
         assert checkout_idx < pull_idx, "checkout must run before pull"
         assert "--autostash" in calls[pull_idx], "pull must use --autostash"
 
-    def test_deploy_when_cache_on_other_filesystem_then_uv_install_gets_link_mode_copy(self, tmp_path):
-        """The detection must actually reach uv's argv — a correct helper wired up
-        wrong still leaves the warning on screen, which is the whole defect."""
+    def test_deploy_when_cache_filesystem_differs_or_matches_then_link_mode_copy_follows(self, tmp_path):
+        """The detection must actually reach uv's argv: a correct helper wired up wrong
+        still leaves the warning on screen, which is the whole defect. The same-filesystem
+        row keeps the fast path: no flag when both dirs share a filesystem."""
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text('[project]\nversion = "0.1.0"\n')
-        calls = []
+        installs = {}
+        for other_filesystem in (True, False):
+            calls = []
 
-        def fake_run(cmd, **kwargs):
-            calls.append(list(cmd))
-            return MagicMock(returncode=0, stdout="")
+            def fake_run(cmd, calls=calls, **kwargs):
+                calls.append(list(cmd))
+                return MagicMock(returncode=0, stdout="")
 
-        with (
-            patch("sys.argv", ["ai", "update"]),
-            patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(tmp_path)}}),
-            patch("subprocess.run", side_effect=fake_run),
-            patch("ai_cli.main._should_use_uv_link_mode_copy", return_value=True),
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
+            with (
+                patch("sys.argv", ["ai", "update"]),
+                patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(tmp_path)}}),
+                patch("subprocess.run", side_effect=fake_run),
+                patch("ai_cli.main._should_use_uv_link_mode_copy", return_value=other_filesystem),
+            ):
+                with pytest.raises(SystemExit) as exc:
+                    cli()
             assert exc.value.code == 0
+            installs[other_filesystem] = next((c for c in calls if "tool" in c and "install" in c), None)
 
-        install = next((c for c in calls if "tool" in c and "install" in c), None)
-        assert install is not None, "uv tool install not called"
-        assert "--link-mode=copy" in install, f"--link-mode=copy missing from {install}"
-
-    def test_deploy_when_cache_on_same_filesystem_then_uv_install_omits_link_mode(self, tmp_path):
-        """The fast path must be preserved: no flag when both dirs share a filesystem."""
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text('[project]\nversion = "0.1.0"\n')
-        calls = []
-
-        def fake_run(cmd, **kwargs):
-            calls.append(list(cmd))
-            return MagicMock(returncode=0, stdout="")
-
-        with (
-            patch("sys.argv", ["ai", "update"]),
-            patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(tmp_path)}}),
-            patch("subprocess.run", side_effect=fake_run),
-            patch("ai_cli.main._should_use_uv_link_mode_copy", return_value=False),
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-            assert exc.value.code == 0
-
-        install = next((c for c in calls if "tool" in c and "install" in c), None)
-        assert install is not None, "uv tool install not called"
-        assert not any(a.startswith("--link-mode") for a in install), f"unexpected --link-mode in {install}"
+        assert installs[True] is not None and installs[False] is not None, "uv tool install not called"
+        assert "--link-mode=copy" in installs[True]
+        assert not any(a.startswith("--link-mode") for a in installs[False])
 
     def test_deploy_when_autostash_pop_conflicts_then_aborts_instead_of_installing(self, tmp_path, capsys):
         """The autostash-pop-conflict shape, end to end through the real `ai update` path against
@@ -2835,43 +2510,20 @@ class TestTriggerBackgroundUpdate:
                 trigger_background_update()
         mock_popen.assert_not_called()
 
-    def test_trigger_update_when_no_state_file_then_runs(self, tmp_path):
-        with patch("ai_cli.config.get_xdg_state_home", return_value=tmp_path):
-            with (
-                patch("subprocess.Popen") as mock_popen,
-                patch(
-                    "subprocess.run", return_value=MagicMock(returncode=1)
-                ),  # Make _should_use_uv_link_mode_copy return False
-            ):
-                trigger_background_update()
-        mock_popen.assert_called_once()
-
-
-class TestTriggerBackgroundUpdateBadJson:
-    def test_trigger_background_update_when_bad_json_in_state_then_proceeds(self, tmp_path):
-        state_file = tmp_path / "update_check.json"
-        state_file.write_text("not valid json {{{")
-
-        with patch("ai_cli.config.get_xdg_state_home", return_value=tmp_path):
-            with (
-                patch("subprocess.Popen") as mock_popen,
-                patch(
-                    "subprocess.run", return_value=MagicMock(returncode=1)
-                ),  # Make _should_use_uv_link_mode_copy return False
-            ):
-                trigger_background_update()
-        mock_popen.assert_called_once()
-
-
-class TestTriggerBackgroundUpdateRecent:
-    def test_trigger_background_update_when_recently_checked_then_skips(self, tmp_path):
-        state_file = tmp_path / "update_check.json"
-        state_file.write_text(json.dumps({"last_checked": time.time()}))
-
-        with patch("ai_cli.config.get_xdg_state_home", return_value=tmp_path):
-            with patch("subprocess.Popen") as mock_popen:
-                trigger_background_update()
-        mock_popen.assert_not_called()
+    def test_given_no_or_unreadable_state_file_when_triggered_then_the_upgrade_runs(self, tmp_path):
+        (tmp_path / "bad").mkdir()
+        (tmp_path / "bad" / "update_check.json").write_text("not valid json {{{")
+        (tmp_path / "none").mkdir()
+        for state_home in (tmp_path / "none", tmp_path / "bad"):
+            with patch("ai_cli.config.get_xdg_state_home", return_value=state_home):
+                with (
+                    patch("subprocess.Popen") as mock_popen,
+                    patch(
+                        "subprocess.run", return_value=MagicMock(returncode=1)
+                    ),  # Make _should_use_uv_link_mode_copy return False
+                ):
+                    trigger_background_update()
+            mock_popen.assert_called_once()
 
 
 # --- _auto_update_if_stale ---
@@ -2896,48 +2548,31 @@ class TestAutoUpdateIfStale:
         # Not just "no update": the launch must not shell out to git either.
         assert mock_run.call_args_list == []
 
-    def test_when_fingerprint_differs_then_runs_update(self, tmp_path):
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text('[project]\nversion = "0.1.0"\n')
-        stamp = tmp_path / "last_install_fingerprint.txt"
-        stamp.write_text("a" * 64)
+    def test_when_fingerprint_differs_or_no_stamp_file_then_runs_update(self, tmp_path):
+        called = {}
+        for stamp_text in ("a" * 64, None):
+            case_dir = tmp_path / ("differs" if stamp_text else "no-stamp")
+            case_dir.mkdir()
+            (case_dir / "pyproject.toml").write_text('[project]\nversion = "0.1.0"\n')
+            if stamp_text:
+                (case_dir / "last_install_fingerprint.txt").write_text(stamp_text)
+            update_called = []
 
-        update_called = []
+            def fake_run(cmd, update_called=update_called, **kwargs):
+                if "update" in cmd:
+                    update_called.append(cmd)
+                return MagicMock(returncode=0, stdout="", stderr="")
 
-        def fake_run(cmd, **kwargs):
-            if "update" in cmd:
-                update_called.append(cmd)
-            return MagicMock(returncode=0, stdout="", stderr="")
+            with (
+                patch("ai_cli.config.get_xdg_state_home", return_value=case_dir),
+                patch("subprocess.run", side_effect=fake_run),
+                patch("shutil.which", return_value="/usr/bin/ai"),
+            ):
+                _auto_update_if_stale({"deploy": {"project_path": str(case_dir)}})
+            called[case_dir.name] = update_called
 
-        with (
-            patch("ai_cli.config.get_xdg_state_home", return_value=tmp_path),
-            patch("subprocess.run", side_effect=fake_run),
-            patch("shutil.which", return_value="/usr/bin/ai"),
-        ):
-            _auto_update_if_stale({"deploy": {"project_path": str(tmp_path)}})
-
-        assert len(update_called) == 1
-        assert "--force" in update_called[0]
-
-    def test_when_no_stamp_file_then_runs_update(self, tmp_path):
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text('[project]\nversion = "0.1.0"\n')
-
-        update_called = []
-
-        def fake_run(cmd, **kwargs):
-            if "update" in cmd:
-                update_called.append(cmd)
-            return MagicMock(returncode=0, stdout="abc123\n")
-
-        with (
-            patch("ai_cli.config.get_xdg_state_home", return_value=tmp_path),
-            patch("subprocess.run", side_effect=fake_run),
-            patch("shutil.which", return_value="/usr/bin/ai"),
-        ):
-            _auto_update_if_stale({"deploy": {"project_path": str(tmp_path)}})
-
-        assert len(update_called) == 1
+        assert [len(c) for c in called.values()] == [1, 1]
+        assert "--force" in called["differs"][0]
 
     def test_when_no_pyproject_then_skips(self, tmp_path):
         with (
@@ -3061,6 +2696,9 @@ class TestTunnel:
         assert "-R" not in args
         assert "9222:localhost:9222" in args
         assert json.loads((tmp_path / "tunnel-9222.pid").read_text()) == {"pid": 12345, "port": 9222}
+        kwargs = mock_popen.call_args[1]
+        assert kwargs.get("stdout") == subprocess.DEVNULL
+        assert kwargs.get("stderr") == subprocess.DEVNULL
 
     def test_cmd_tunnel_start_when_reverse_flag_then_uses_dash_R(self, tmp_path):
         mock_proc = MagicMock()
@@ -3098,31 +2736,6 @@ class TestTunnel:
             _cmd_tunnel_start(9222, 9222, config=_TUNNEL_CONFIG)
         mock_popen.assert_called_once()
         assert json.loads((tmp_path / "tunnel-9222.pid").read_text()) == {"pid": 7777, "port": 9222}
-
-    def test_cmd_tunnel_start_suppresses_autossh_output(self, tmp_path):
-        mock_proc = MagicMock()
-        mock_proc.pid = 1
-        with (
-            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
-            patch("shutil.which", return_value="/usr/bin/autossh"),
-            patch("subprocess.Popen", return_value=mock_proc) as mock_popen,
-        ):
-            _cmd_tunnel_start(4222, 4222, config=_TUNNEL_CONFIG)
-        kwargs = mock_popen.call_args[1]
-        assert kwargs.get("stdout") == subprocess.DEVNULL
-        assert kwargs.get("stderr") == subprocess.DEVNULL
-
-    def test_cmd_tunnel_start_when_remote_port_omitted_then_defaults_to_local_port(self, tmp_path):
-        mock_proc = MagicMock()
-        mock_proc.pid = 1
-        with (
-            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
-            patch("shutil.which", return_value="/usr/bin/autossh"),
-            patch("subprocess.Popen", return_value=mock_proc) as mock_popen,
-        ):
-            _cmd_tunnel_start(5000, 5000, config=_TUNNEL_CONFIG)
-        args = mock_popen.call_args[0][0]
-        assert "5000:localhost:5000" in args
 
     def test_cmd_tunnel_start_when_autossh_missing_then_exits_1(self, tmp_path):
         with (
@@ -3213,30 +2826,17 @@ class TestTunnel:
             _ensure_nats_tunnel(cfg)
         mock_popen.assert_called_once()
 
-    def test_ensure_nats_tunnel_when_no_tunnel_port_then_skips(self, tmp_path):
-        with patch("subprocess.Popen") as mock_popen:
-            _ensure_nats_tunnel({"messaging": {}})
-        mock_popen.assert_not_called()
-
-    def test_ensure_nats_tunnel_when_already_running_then_skips(self, tmp_path):
+    def test_ensure_nats_tunnel_when_no_tunnel_port_or_already_running_then_skips(self, tmp_path):
         (tmp_path / "tunnel-4222.pid").write_text("9999")
         cfg = {**_TUNNEL_CONFIG, "messaging": {"tunnel_port": 4222}}
-        with (
-            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
-            patch("ai_cli.tunnel._registered_process", return_value=(MagicMock(pid=9999), MagicMock())),
-            patch("subprocess.Popen") as mock_popen,
-        ):
-            _ensure_nats_tunnel(cfg)
+        with patch("subprocess.Popen") as mock_popen:
+            _ensure_nats_tunnel({"messaging": {}})
+            with (
+                patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
+                patch("ai_cli.tunnel._registered_process", return_value=(MagicMock(pid=9999), MagicMock())),
+            ):
+                _ensure_nats_tunnel(cfg)
         mock_popen.assert_not_called()
-
-    def test_cli_tunnel_missing_args_exits_1(self):
-        with (
-            patch("sys.argv", ["ai", "tunnel", "start"]),
-            patch("ai_cli.config.load_config", return_value=_TUNNEL_CONFIG),
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-            assert exc.value.code == 1
 
 
 def _argv_unreadable_for(pid):
@@ -3432,29 +3032,24 @@ class TestSelfUpdatePreservesEditableInstall:
 
     # --- the predicate ----------------------------------------------------
 
-    def test_given_editable_marker_when_checked_then_reports_editable(self, tmp_path):
-        venv = self._tool_venv(tmp_path, marker=True, receipt=None)
-        assert _install_is_editable(venv) is True
-
-    def test_given_copied_install_when_checked_then_reports_not_editable(self, tmp_path):
-        """Positive control: without this, the marker test above proves nothing."""
-        venv = self._tool_venv(tmp_path, marker=False, receipt='[tool]\nrequirements = [{ name = "x" }]\n')
-        assert _install_is_editable(venv) is False
-
-    def test_given_receipt_records_editable_but_marker_gone_when_checked_then_reports_editable(self, tmp_path):
-        """The state a previous plain self-update leaves behind, and must heal.
-
-        ``uv pip install`` does not rewrite ``uv-receipt.toml``, so the receipt
-        still records the original editable intent after the marker is clobbered.
-        """
-        venv = self._tool_venv(
-            tmp_path, marker=False, receipt='[tool]\nrequirements = [{ name = "x", editable = "/src" }]\n'
-        )
-        assert _install_is_editable(venv) is True
-
-    def test_given_no_receipt_and_no_marker_when_checked_then_reports_not_editable(self, tmp_path):
-        venv = self._tool_venv(tmp_path, marker=False, receipt=None)
-        assert _install_is_editable(venv) is False
+    def test_given_install_layouts_when_checked_then_editable_follows_the_marker_or_the_receipt(self, tmp_path):
+        """The receipt row is the state a previous plain self-update leaves behind, and must
+        heal: ``uv pip install`` does not rewrite ``uv-receipt.toml``, so the receipt still
+        records the original editable intent after the marker is clobbered. The copied rows
+        are the positive control: without them, the marker row proves nothing."""
+        rows = [
+            ("marker", True, None, True),
+            ("copied", False, '[tool]\nrequirements = [{ name = "x" }]\n', False),
+            ("receipt only", False, '[tool]\nrequirements = [{ name = "x", editable = "/src" }]\n', True),
+            ("neither", False, None, False),
+        ]
+        wrong = []
+        for name, marker, receipt, expected in rows:
+            case_dir = tmp_path / name.replace(" ", "-")
+            venv = self._tool_venv(case_dir, marker=marker, receipt=receipt)
+            if _install_is_editable(venv) is not expected:
+                wrong.append(name)
+        assert wrong == []
 
     # --- the command the updater actually builds ---------------------------
 
@@ -3477,7 +3072,7 @@ class TestSelfUpdatePreservesEditableInstall:
                 return cmd
         return None
 
-    def test_given_editable_install_when_self_update_runs_then_command_keeps_editable(self, tmp_path):
+    def test_given_editable_install_when_self_update_runs_then_command_keeps_editable(self, tmp_path, capsys):
         venv = self._tool_venv(tmp_path, marker=True, receipt=None)
 
         cmd = self._run_update(tmp_path, venv)
@@ -3486,12 +3081,6 @@ class TestSelfUpdatePreservesEditableInstall:
         assert "-e" in cmd
         # -e must precede the target, or uv reads the path as a plain requirement.
         assert cmd.index("-e") < cmd.index(str(tmp_path))
-
-    def test_given_editable_install_when_self_update_runs_then_confirms_preservation(self, tmp_path, capsys):
-        venv = self._tool_venv(tmp_path, marker=True, receipt=None)
-
-        self._run_update(tmp_path, venv)
-
         assert "Preserving editable install" in capsys.readouterr().out
 
     def test_given_copied_install_when_self_update_runs_then_command_omits_editable(self, tmp_path):
@@ -3641,22 +3230,17 @@ class TestTmuxEnvForwardingNormalisesXdgStateHome:
         assert value == str(Path.home() / ".local" / "state")
         assert "XDG_STATE_HOME=" not in flags, "the bare empty assignment must never be emitted"
 
-    def test_given_no_xdg_state_home_at_all_when_flags_are_built_then_an_absolute_default_is_forwarded(self):
-        """Unset must behave like empty: still forwarded, still absolute."""
-        flags = build_tmux_env_flags({"PATH": "/usr/bin"})
+    def test_given_unset_or_explicit_xdg_state_home_when_flags_are_built_then_unset_defaults_and_explicit_is_verbatim(
+        self,
+    ):
+        """Unset must behave like empty: still forwarded, still absolute. The explicit row
+        is the negative control: a fix that always substituted the default would pass the
+        empty and unset rows while silently discarding a configured state directory."""
+        unset = build_tmux_env_flags({"PATH": "/usr/bin"})
+        explicit = build_tmux_env_flags({"XDG_STATE_HOME": "/custom/state", "PATH": "/usr/bin"})
 
-        value = self._value_of(flags, "XDG_STATE_HOME")
-        assert value == str(Path.home() / ".local" / "state")
-
-    def test_given_an_explicit_xdg_state_home_when_flags_are_built_then_it_is_forwarded_verbatim(self):
-        """Negative control: a real value must not be rewritten by the normalisation.
-
-        Without this, a fix that always substituted the default would pass the two
-        tests above while silently discarding a user's configured state directory.
-        """
-        flags = build_tmux_env_flags({"XDG_STATE_HOME": "/custom/state", "PATH": "/usr/bin"})
-
-        assert self._value_of(flags, "XDG_STATE_HOME") == "/custom/state"
+        assert self._value_of(unset, "XDG_STATE_HOME") == str(Path.home() / ".local" / "state")
+        assert self._value_of(explicit, "XDG_STATE_HOME") == "/custom/state"
 
     def test_given_other_empty_variables_when_flags_are_built_then_they_are_omitted(self):
         """Only XDG_STATE_HOME gets the always-forward treatment.
@@ -3693,20 +3277,15 @@ class TestTmuxEnvForwardingNormalisesXdgStateHome:
         )
         assert self._value_of(build_tmux_env_flags({"PATH": "/usr/bin"}), "AI_CLI_SKIP_DIRENV") is None
 
-    def test_given_a_relaunch_reason_when_flags_are_built_then_the_pane_receives_it(self):
-        """The relaunch that owns a reason passes it; a running tmux server would not pass it on."""
-        flags = build_tmux_env_flags({"PATH": "/usr/bin"}, launch_reason="host_reboot")
+    def test_given_relaunch_reasons_when_flags_are_built_then_only_the_owned_reason_reaches_the_pane(self):
+        """The relaunch that owns a reason passes it; a running tmux server would not pass it on.
+        A shell inside a relaunched session still carries its reason, and a new session must
+        not inherit it. With no reason an empty one is forwarded, which clears the value the
+        first relaunch after a reboot left in the server's global environment."""
+        owned = build_tmux_env_flags({"PATH": "/usr/bin"}, launch_reason="host_reboot")
+        inherited = build_tmux_env_flags({"PATH": "/usr/bin", "AI_CLI_LAUNCH_REASON": "host_reboot"})
+        none = build_tmux_env_flags({"PATH": "/usr/bin"})
 
-        assert self._value_of(flags, "AI_CLI_LAUNCH_REASON") == "host_reboot"
-
-    def test_given_a_stale_reason_in_the_callers_environment_when_flags_are_built_then_the_pane_gets_none(self):
-        """A shell inside a relaunched session still carries its reason; a new session must not inherit it."""
-        flags = build_tmux_env_flags({"PATH": "/usr/bin", "AI_CLI_LAUNCH_REASON": "host_reboot"})
-
-        assert self._value_of(flags, "AI_CLI_LAUNCH_REASON") == ""
-
-    def test_given_no_relaunch_reason_when_flags_are_built_then_an_empty_one_clears_a_stale_server_value(self):
-        """The first relaunch after a reboot starts the server, whose global env then holds the reason."""
-        flags = build_tmux_env_flags({"PATH": "/usr/bin"})
-
-        assert self._value_of(flags, "AI_CLI_LAUNCH_REASON") == ""
+        assert self._value_of(owned, "AI_CLI_LAUNCH_REASON") == "host_reboot"
+        assert self._value_of(inherited, "AI_CLI_LAUNCH_REASON") == ""
+        assert self._value_of(none, "AI_CLI_LAUNCH_REASON") == ""
