@@ -214,10 +214,13 @@ cd ~/projects/myproject
 ai p ada -r
 ```
 
-If an adapter-backed transfer fails after reserving the name, repeat the same
-command. The local ownership receipt ties the reservation to the selected
-conversation. If the process stopped before writing that receipt, resolve the
-held name through the name registry before retrying.
+Each adapter-backed transfer records the pair in the migration ledger and runs the
+same verification check as a slot rename, so `ai migrate-session --status` reads a
+completed transfer as verified finished. If an adapter-backed transfer fails after
+reserving the name, repeat the same command or finish the remaining parts with
+`ai migrate-session --finish`. The local ownership receipt ties the reservation to
+the selected conversation. If the process stopped before writing that receipt,
+resolve the held name through the name registry before retrying.
 
 ## Repeating a session rename
 

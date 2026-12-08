@@ -2,7 +2,8 @@
 
 Each workflow has a ``plan`` job, shard jobs sized by its outputs, and the required check as
 an aggregator that always runs and judges both. ``push``, ``schedule`` and
-``workflow_dispatch`` plan the full suite at today's shard layout.
+``workflow_dispatch`` plan the full suite at today's shard layout; the macOS workflow has
+no ``push`` trigger, because the merge queue already ran it on the landed tree.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ REQUIRED = [
     ("ci-macos.yml", "test-macos", "test-macos-shard", "macos", 5),
 ]
 FULL_EVENTS = ["push", "schedule", "workflow_dispatch"]
+NOT_TRIGGERED = {("ci-macos.yml", "push")}
 
 
 def workflow(name: str) -> dict:
@@ -70,7 +72,7 @@ def test_given_each_ci_workflow_when_parsed_then_push_schedule_and_dispatch_run_
     config = select_tests.load_config(REPO / select_tests.DEFAULT_CONFIG, select_tests.DEFAULT_CONFIG, REPO)
     for name, *_ in REQUIRED:
         triggers = workflow(name).get("on", workflow(name).get(True))
-        assert event in triggers, f"{name} does not run on {event}"
+        assert (event in triggers) != ((name, event) in NOT_TRIGGERED), f"{name} trigger on {event}"
     assert sorted(config.full_events) == sorted(FULL_EVENTS)
     assert list(config.selected_events) == ["pull_request"]
 

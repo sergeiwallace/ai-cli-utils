@@ -2584,11 +2584,24 @@ def _request_remote_session_allocation(
             raise RuntimeError(f"remote session-name allocation failed: {exhausted}") from exhausted
         result = cut_off.result
     if result.returncode != 0:
+        detail = _remote_allocation_failure_detail(result.stdout or "", result.stderr or "")
+        message = f"remote session-name allocation failed ({_remote_exit_text(result.returncode)}): {detail}"
+        from . import name_prompt as _name_prompt
+
+        requested_name = None
+        for idx, arg in enumerate(naming_args):
+            if arg == "--name" and idx + 1 < len(naming_args):
+                requested_name = naming_args[idx + 1]
+                break
+        refusal = _name_prompt.parse_remote_refusal(
+            result.returncode, result.stdout, result.stderr, requested_name=requested_name
+        )
+        if refusal is not None:
+            raise _name_prompt.RemoteAllocationRefusedError(refusal, message)
         raw_output = "\n".join(part for part in ((result.stderr or "").strip(), (result.stdout or "").strip()) if part)
         if raw_output:
             _launch_reporter.active().detail("session", raw_output)
-        detail = _remote_allocation_failure_detail(result.stdout or "", result.stderr or "")
-        raise RuntimeError(f"remote session-name allocation failed ({_remote_exit_text(result.returncode)}): {detail}")
+        raise RuntimeError(message)
     try:
         allocation = json.loads(result.stdout)
         session_id = allocation["session_id"]
@@ -3164,22 +3177,40 @@ def _dispatch_internal(argv: list[str]) -> None:
             sys.exit(0)
         # The remote host names and reserves the session, so the row's machine is the
         # host that can see the worktree and release the name.
-        session_id, ai_name = _resolve_session_identity(
-            engine,
-            naming_prefix,
-            name,
-            config,
-            is_remote=True,
-            use_tmux=use_tmux,
-            legacy_prefix=launch_naming.legacy_prefix,
-            naming=naming,
-            repo=project or _config.get_current_project_name(),
-            repo_alias=project_prefix,
-            host_alias=launch_naming.host_alias,
-            worktree=bool(config.get("worktree", {}).get("enabled", True)),
-            dry_run=False,
-            reporter=_launch_reporter.active(),
-        )
+        from . import name_prompt as _name_prompt
+
+        try:
+            session_id, ai_name = _resolve_session_identity(
+                engine,
+                naming_prefix,
+                name,
+                config,
+                is_remote=True,
+                use_tmux=use_tmux,
+                legacy_prefix=launch_naming.legacy_prefix,
+                naming=naming,
+                repo=project or _config.get_current_project_name(),
+                repo_alias=project_prefix,
+                host_alias=launch_naming.host_alias,
+                worktree=bool(config.get("worktree", {}).get("enabled", True)),
+                dry_run=False,
+                reporter=_launch_reporter.active(),
+                raise_prompt_exit=True,
+            )
+        except _name_prompt.PromptExit as exc:
+            if exc.code == _name_prompt.EXIT_REFUSED and exc.verdict is not None:
+                _out.raw(
+                    Untagged.INTERNAL_REPLY,
+                    json.dumps(
+                        {
+                            "refused": True,
+                            "verdict": exc.verdict,
+                            "candidate": exc.candidate,
+                            "reason": exc.message,
+                        }
+                    ),
+                )
+            _naming_exit(_launch_reporter.active(), exc.message, exc.code)
         _out.raw(Untagged.INTERNAL_REPLY, json.dumps({"session_id": session_id, "ai_name": ai_name}))
         sys.exit(0)
     elif action == "resolve-chief-session":
@@ -3858,7 +3889,12 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
     started = time.monotonic()
     # Restore pyproject.toml before pull — it may be dirty from an interrupted previous update
     restored = subprocess.run(
-        ["git", "checkout", "--", "pyproject.toml"], cwd=project_path, capture_output=True, text=True, check=False
+        ["git", "checkout", "--", "pyproject.toml"],
+        cwd=project_path,
+        capture_output=True,
+        text=True,
+        env=_git_env(),
+        check=False,
     )
     if not quiet:
         _out.relay(Tag.GIT, "update", f"{restored.stdout or ''}{restored.stderr or ''}", err=True)
@@ -4019,7 +4055,7 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
         # can detect staleness. This is the monotonic update signal — it changes on
         # every update, unlike the package version which is restored to base above.
         head = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=project_path, capture_output=True, text=True, check=False
+            ["git", "rev-parse", "HEAD"], cwd=project_path, capture_output=True, text=True, env=_git_env(), check=False
         )
         if head.returncode == 0:
             stamp_file = _config.get_xdg_state_home() / "last_update_commit.txt"
@@ -5670,6 +5706,7 @@ def _resolve_session_identity(
     worktree: bool,
     dry_run: bool,
     reporter: LaunchReporter,
+    raise_prompt_exit: bool = False,
 ) -> tuple[str, str]:
     """``(tmux session, ai_name)`` for this launch.
 
@@ -5900,6 +5937,8 @@ def _resolve_session_identity(
             reserved_names=reserved_names,
         )
     except name_prompt.PromptExit as exc:
+        if raise_prompt_exit:
+            raise
         _naming_exit(reporter, exc.message, exc.code)
     except (_names.NoNameListError, _names.PolicyUnknownError, _names.NameStatusError) as exc:
         _naming_exit(reporter, str(exc), 1)
@@ -7169,22 +7208,57 @@ def _do_session_launch(
         else:
             # With -r the remote host is asked for the existing session NAME names, and it
             # refuses rather than reserving one when there is none.
+            _effective_naming = naming or _NamingRequest()
             _session_step = "finding the remote session to resume" if resume else "allocating remote session"
+            from . import name_prompt as _name_prompt
+
             with reporter.phase("session", _session_step) as _session_phase:
                 try:
-                    remote_session_id, remote_ai_name = _request_remote_session_allocation(
-                        preflight_ssh_args,
-                        engine,
-                        remote_prefix,
-                        name,
-                        remote_shell,
-                        [
-                            *_naming_cli_args(naming or _NamingRequest()),
-                            "--project",
-                            remote_project,
-                            *(["--resume"] if resume else []),
-                        ],
-                    )
+                    if not resume and _effective_naming.custom:
+                        _io = _name_prompt.PromptIO(
+                            terminal=_config._can_prompt(),
+                            ask=_prompt_line,
+                            say=lambda message: reporter.warning("session", message),
+                        )
+
+                        def _allocate_remote(candidate: str | None, allow_override: bool) -> tuple[str, str]:
+                            req = (
+                                replace(_effective_naming, custom=candidate, allow_name=allow_override)
+                                if candidate is not None
+                                else replace(_effective_naming, custom=None, allow_name=False, session_names=True)
+                            )
+                            return _request_remote_session_allocation(
+                                preflight_ssh_args,
+                                engine,
+                                remote_prefix,
+                                name,
+                                remote_shell,
+                                [*_naming_cli_args(req), "--project", remote_project],
+                            )
+
+                        remote_session_id, remote_ai_name = _name_prompt.choose_remote_by_hand(
+                            _effective_naming.custom,
+                            io=_io,
+                            allocate=_allocate_remote,
+                            allow_name=_effective_naming.allow_name,
+                        )
+                    else:
+                        remote_session_id, remote_ai_name = _request_remote_session_allocation(
+                            preflight_ssh_args,
+                            engine,
+                            remote_prefix,
+                            name,
+                            remote_shell,
+                            [
+                                *_naming_cli_args(_effective_naming),
+                                "--project",
+                                remote_project,
+                                *(["--resume"] if resume else []),
+                            ],
+                        )
+                except _name_prompt.PromptExit as exc:
+                    reporter.error("session", exc.message)
+                    sys.exit(exc.code)
                 except RuntimeError as exc:
                     reporter.error("session", str(exc))
                     sys.exit(1)
@@ -7670,6 +7744,52 @@ def _do_session_launch(
             else None
         )
     reporter.phase("session").outcome(_new_note or f"resolved {ai_name}")
+    if (
+        engine in ("g", "cx")
+        and not bare
+        and not sandbox
+        and not probe
+        and replay_recipe is None
+        and not _tmux_session_has_live_pane(session_id)
+    ):
+        from . import slot_writer_recovery as _slot_writer_recovery
+
+        _slot_suffix = "agy" if engine == "g" else "codex"
+        _slot_record = _config.get_xdg_state_home() / "sessions" / f"{session_id}.{_slot_suffix}.json"
+        _live_owner = _slot_writer_recovery.find_live_writer_tmux_owner(_slot_record)
+        if _live_owner is not None:
+            if detached:
+                _msg = (
+                    f"{_engine_display_name(engine)} writer for {session_id} is already live "
+                    f"(pid {_live_owner.pid}) in tmux session '{_live_owner.session_name}'; "
+                    "detached launch refused to avoid a slot collision"
+                )
+                reporter.error("session", _msg)
+                raise RuntimeError(_msg)
+            if _live_owner.socket is not None:
+                reporter.error(
+                    "session",
+                    f"{_engine_display_name(engine)} writer for {session_id} is already live "
+                    f"(pid {_live_owner.pid}) in tmux session '{_live_owner.session_name}' on socket "
+                    f"{_live_owner.socket}; refusing to create a conflicting session. "
+                    f"Attach with `tmux -S {shlex.quote(_live_owner.socket)} attach -t ={_live_owner.session_name}`.",
+                )
+                sys.exit(1)
+            reporter.warning(
+                "session",
+                f"{_engine_display_name(engine)} writer for {session_id} is already live "
+                f"(pid {_live_owner.pid}) in tmux session '{_live_owner.session_name}'; "
+                "reattaching instead of creating a conflicting session.",
+            )
+            _session_launch_state.reattach(_live_owner.session_name)
+            if not is_remote:
+                _track_launch(reporter, kind="local", name=name, session_name=_live_owner.session_name)
+            reporter.handoff(engine=_engine_display_name(engine), session=_live_owner.session_name)
+            _resume_suspended_panes(_live_owner.session_name)
+            if not attach:
+                _report_detached_launch(_live_owner.session_name, reporter, split=split)
+                return
+            _attach_terminal(_live_owner.session_name)
     if probe and _holds_canonical_record(session_id):
         reporter.error(
             "session",
@@ -7848,6 +7968,9 @@ def _do_session_launch(
                     worktree_path,
                     published_mode=_config.get_worktree_published_branch_sync(),
                     pull_fn=pull_rebase_autostash,
+                    expected_branch=(
+                        f"{_session.PROBE_BRANCH_PREFIX if probe else _session.SESSION_BRANCH_PREFIX}{ai_name}"
+                    ),
                 )
                 pull, stranded = _sync.process, _sync.stranded
                 _detail = ""
@@ -8087,6 +8210,10 @@ def _do_session_launch(
                     probe=probe,
                 )
             )
+            if launch_log_path and engine in ("g", "cx"):
+                from .launch_logging import LAUNCH_LOG_ENV as _LAUNCH_LOG_ENV
+
+                os.environ[_LAUNCH_LOG_ENV] = launch_log_path
             _exec_with_direnv(
                 target_root,
                 command,
@@ -9290,6 +9417,7 @@ def _prepare_chief_launch(
             *(["--machine-key", machine_key] if machine_key else []),
             *(["--fm-home", fm_home] if fm_home else []),
             *(["--name", naming.custom] if naming.custom else []),
+            *(["--allow-name"] if naming.allow_name else []),
         ]
     try:
         instance_key_prefix = _firstmate.required_setting("instance_key_prefix")
