@@ -355,9 +355,9 @@ def pane_session(request, tmp_path, monkeypatch):
             self.after = tmp_path / "after"
             outer_socket = str(sock_dir / "outer.sock")
             assert tmux("new-session", "-d", "-s", "caller", "-c", str(local_dir), shell, "-i").returncode == 0
-            client = shlex.join(["env", "-u", "TMUX", "tmux", "-S", socket, "attach-session", "-t", "=caller"])
+            client = ["env", "-u", "TMUX", "tmux", "-S", socket, "attach-session", "-t", "=caller"]
             outer = ["tmux", "-S", outer_socket, "-f", os.devnull, "new-session", "-d", "-x", "120", "-y", "30"]
-            assert subprocess.run([*outer, client], capture_output=True, check=False, timeout=10).returncode == 0
+            assert subprocess.run([*outer, *client], capture_output=True, check=False, timeout=10).returncode == 0
             assert _wait(lambda: bool(tmux("list-clients", "-t", "=caller").stdout)), self.capture()
             runner = tmp_path / "switch.py"
             runner.write_text(f"from ai_cli.main import _attach_terminal\n_attach_terminal({'=' + self.name!r})\n")

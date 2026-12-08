@@ -442,12 +442,21 @@ def test_given_personal_policy_when_building_bare_codex_command_then_injects_res
 
     monkeypatch.setattr(codex_session, "find_thread", lambda _name: None)
     fresh = main._bare_engine_command("cx", "myproject-ada", tmp_path, None, "", [])
-    assert fresh == ["codex", "--no-daemon", "-m", "gpt-6.1-terra", "-c", 'model_reasoning_effort="medium"']
+    assert fresh == [
+        "codex",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--no-daemon",
+        "-m",
+        "gpt-6.1-terra",
+        "-c",
+        'model_reasoning_effort="medium"',
+    ]
 
     monkeypatch.setattr(codex_session, "find_thread", lambda _name: "11111111-1111-1111-1111-111111111111")
     resumed = main._bare_engine_command("cx", "myproject-ada", tmp_path, None, "", [])
     assert resumed == [
         "codex",
+        "--dangerously-bypass-approvals-and-sandbox",
         "resume",
         "--no-daemon",
         "-m",
@@ -456,12 +465,13 @@ def test_given_personal_policy_when_building_bare_codex_command_then_injects_res
         'model_reasoning_effort="medium"',
         "11111111-1111-1111-1111-111111111111",
     ]
-    assert resumed[:2] == ["codex", "resume"]
+    assert resumed[:3] == ["codex", "--dangerously-bypass-approvals-and-sandbox", "resume"]
 
     monkeypatch.setenv(firstmate.ROLE_ENV, firstmate.ROLE)
     chief = main._bare_engine_command("cx", "myproject-chief-1", tmp_path, None, "", [])
     assert chief == [
         "codex",
+        "--dangerously-bypass-approvals-and-sandbox",
         "resume",
         "--no-daemon",
         "-m",
@@ -474,6 +484,7 @@ def test_given_personal_policy_when_building_bare_codex_command_then_injects_res
     override = main._bare_engine_command("cx", "myproject-chief-1", tmp_path, None, "", ["-m", "gpt-6-luna"])
     assert override == [
         "codex",
+        "--dangerously-bypass-approvals-and-sandbox",
         "resume",
         "--no-daemon",
         "-c",
@@ -551,6 +562,7 @@ def test_given_personal_policy_when_codex_trampoline_launches_then_passes_resolv
         "hooks.SessionStart=[]",
         "-c",
         "check_for_update_on_startup=false",
+        "--dangerously-bypass-approvals-and-sandbox",
         "-m",
         "gpt-6.1-terra",
         "-c",
@@ -563,6 +575,7 @@ def test_given_personal_policy_when_codex_trampoline_launches_then_passes_resolv
         "hooks.SessionStart=[]",
         "-c",
         "check_for_update_on_startup=false",
+        "--dangerously-bypass-approvals-and-sandbox",
         "-m",
         "gpt-6.2-sol",
         "-c",
@@ -575,6 +588,7 @@ def test_given_personal_policy_when_codex_trampoline_launches_then_passes_resolv
         "hooks.SessionStart=[]",
         "-c",
         "check_for_update_on_startup=false",
+        "--dangerously-bypass-approvals-and-sandbox",
         "-c",
         'model_reasoning_effort="medium"',
         "--no-daemon",

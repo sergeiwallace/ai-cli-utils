@@ -1081,6 +1081,16 @@ def prepare(
         return target, str(path), doc["in_flight"]["token"]
 
 
+def _matches_slot_cwd(doc: dict, cwd: str, *, confined: bool = False) -> bool:
+    candidate = Path(cwd) if confined else Path(cwd).resolve()
+    if candidate == Path(doc["cwd"]).resolve():
+        return True
+    adopted_from = doc.get("adopted_from")
+    if isinstance(adopted_from, str) and _is_abs_path(adopted_from):
+        return candidate == Path(adopted_from).resolve()
+    return False
+
+
 def confirm(path: Path, token: str, event: object, *, confined: bool = False) -> None:
     """Bind a native Antigravity confirmation event to the current launch."""
     if not token or not path.is_file():
@@ -1114,7 +1124,7 @@ def confirm(path: Path, token: str, event: object, *, confined: bool = False) ->
             not _is_uuid(conversation_id)
             or not isinstance(cwd, str)
             or not cwd
-            or (Path(cwd) if confined else Path(cwd).resolve()) != Path(doc["cwd"]).resolve()
+            or not _matches_slot_cwd(doc, cwd, confined=confined)
             or not (transcript_path is None or transcript_path == "" or _is_abs_path(transcript_path))
         ):
             raise IdentityError("Antigravity confirmation identity is incompatible with the launch")
@@ -1512,18 +1522,20 @@ def main(argv: list[str] | None = None) -> int:
                 return _run_print_child(exec_argv, stdin_payload)
 
             pane = (os.environ.get("TMUX_PANE") or None) if route != "bare" else None
+            os.environ["AI_TMUX_SESSION"] = slot
+            if launcher:
+                assert bridge is not None
+                os.environ[SLOT_RECORD_ENV] = bridge[1]
             if pane is not None:
                 agy_control.start(Path(record))
-            os.environ["AI_TMUX_SESSION"] = slot
             if launcher:
                 assert bridge is not None
                 assert bridge_child is not None
                 assert bridge_child.stdin is not None
-                bridge_dir, bridge_ref, state = bridge
+                bridge_dir, _bridge_ref, state = bridge
                 pin = agy_confined_bridge.publish_pin(state / "peer-pins", ai_name, pane, token, bridge_child.pid)
                 bridge_child.stdin.write(json.dumps((record, pin, token)).encode())
                 bridge_child.stdin.close()
-                os.environ[SLOT_RECORD_ENV] = bridge_ref
                 os.environ["AGY_RUN_AGY_BIN"] = shutil.which(base_argv[0]) or base_argv[0]
                 exec_argv = _interactive_argv(launcher, cwd_path, bridge_dir, exec_argv[1:])
 
