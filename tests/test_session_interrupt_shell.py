@@ -633,9 +633,15 @@ def test_given_failed_start_when_launch_loop_stops_then_original_shell_returns(p
         "c",
         pytest.param(
             "g",
-            marks=pytest.mark.skipif(
-                sys.platform != "linux", reason="confined Antigravity interactive sessions require Linux"
-            ),
+            marks=[
+                pytest.mark.skipif(
+                    sys.platform != "linux", reason="confined Antigravity interactive sessions require Linux"
+                ),
+                pytest.mark.skipif(
+                    any(Path.cwd().resolve().is_relative_to(Path(root)) for root in ("/tmp", "/run")),
+                    reason="confined Antigravity state needs a checkout outside /tmp and /run",
+                ),
+            ],
         ),
         "cx",
     ],
