@@ -130,7 +130,13 @@ def _assert_styled_reattach(tmp_path: Path, terminal: Terminal) -> None:
 
 
 def _reattach_with_stale_launcher(tmp_path: Path, terminal: Terminal) -> None:
-    with patch("ai_cli.transport._current_update_commit", side_effect=_stale_launcher_commits()):
+    with (
+        patch("ai_cli.transport._current_update_commit", side_effect=_stale_launcher_commits()),
+        patch(
+            "ai_cli.transport._exec_reconnect_handoff",
+            side_effect=OSError("re-exec disabled in PTY styling test"),
+        ),
+    ):
         code = _launch(tmp_path, attempts=2, ssh=lambda *_a, **_k: 255, stdout=terminal.stream, stderr=terminal.stream)
     assert code == 255
 
