@@ -16,13 +16,12 @@ from name_fleet import HOST, HOST_ALIAS, OTHER_HOST, REPO, STEM, build_fleet, qu
 from ai_cli import main, session_title
 from ai_cli import name_registry as reg
 
-pytestmark = pytest.mark.usefixtures("registry_backend")
-
 LIVE_TMUX: list[str] = []
 
 
 @pytest.fixture
-def fleet(tmp_path, monkeypatch):
+def fleet(tmp_path, monkeypatch, registry_backend):
+    """A fleet on each registry backend; a test that needs no registry runs once."""
     monkeypatch.setenv("AI_CLI_SESSION_NAMES", "1")
     monkeypatch.delenv("AI_CLI_SESSION_NAME_WITH_LABEL", raising=False)
     LIVE_TMUX.clear()
@@ -201,24 +200,27 @@ _RULE_KIND = {
 }
 
 
-@pytest.mark.parametrize(
-    ("label", "custom", "flag", "policy"),
-    list(itertools.product([False, True], [False, True], [None, "with", "no"], ["keep", "drop"])),
-)
-def test_given_every_feasible_combination_when_composed_then_exactly_one_rule_decides_it(label, custom, flag, policy):
-    rule = _table(label, custom, flag, policy)
-    arguments = {
-        "label": "probe" if label else None,
-        "custom": "cleo" if custom else None,
-        "flag": flag,
-        "policy": policy,
-    }
+def test_given_every_feasible_combination_when_composed_then_exactly_one_rule_decides_it():
+    wrong = []
+    for label, custom, flag, policy in itertools.product(
+        [False, True], [False, True], [None, "with", "no"], ["keep", "drop"]
+    ):
+        rule = _table(label, custom, flag, policy)
+        arguments = {
+            "label": "probe" if label else None,
+            "custom": "cleo" if custom else None,
+            "flag": flag,
+            "policy": policy,
+        }
+        try:
+            got = session_title.compose_kind(**arguments)
+        except session_title.TitleError:
+            got = "refused"
+        want = "refused" if rule in ("R3", "R9") else _RULE_KIND[rule]
+        if got != want:
+            wrong.append(f"{rule} {arguments}: {got!r}, expected {want!r}")
 
-    if rule in ("R3", "R9"):
-        with pytest.raises(session_title.TitleError):
-            session_title.compose_kind(**arguments)
-    else:
-        assert session_title.compose_kind(**arguments) == _RULE_KIND[rule]
+    assert not wrong, "\n".join(wrong)
 
 
 # --- T-3.5 ------------------------------------------------------------------------------

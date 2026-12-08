@@ -32,11 +32,10 @@ from ai_cli import session_clients
 from ai_cli.cc_migrate import cc_project_dir
 from ai_cli.main import _cli_group
 
-pytestmark = pytest.mark.usefixtures("registry_backend")
-
 
 @pytest.fixture
-def fleet(tmp_path, monkeypatch):
+def fleet(tmp_path, monkeypatch, registry_backend):
+    """A fleet on each registry backend; a test that needs no registry runs once."""
     fleet = build_fleet(tmp_path, monkeypatch)
     monkeypatch.setattr("ai_cli.session._tmux_session_names", list)
     monkeypatch.setattr("ai_cli.session_naming.resolve_host_alias", lambda: "box")
