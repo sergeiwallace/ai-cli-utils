@@ -60,6 +60,7 @@ from pathlib import Path
 
 from .cc_migrate import cc_project_dir
 from .config import _has_valid_git_marker
+from .git_repair import _git_env
 from .session_adopt import (
     AdoptionError,
     AdoptionResult,
@@ -646,6 +647,7 @@ def _audit_naming(*, repos, snapshot, state, claude_home, tmux_names):
                 ["git", "-C", str(path), "symbolic-ref", "--quiet", "--short", "HEAD"],
                 capture_output=True,
                 text=True,
+                env=_git_env(),
                 check=False,
             )
             branch = result.stdout.strip()

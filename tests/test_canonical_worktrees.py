@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import portalocker
 import pytest
 
 from ai_cli.canonical_worktrees import (
@@ -130,3 +135,70 @@ def test_given_registered_canonical_path_when_parent_targeted_then_reports_prote
 
     assert protected
     assert not unrelated
+
+
+def test_given_concurrent_readers_when_reading_canonical_registry_then_both_succeed(registry_path, tmp_path):
+    worktree = tmp_path / "repo" / ".worktrees" / "session-1"
+    worktree.mkdir(parents=True)
+    register_canonical_worktree(worktree, engine="c", session_name="c-myproject-1")
+
+    barrier = threading.Barrier(4)
+
+    def read_once(_index: int) -> set[Path]:
+        barrier.wait(timeout=5)
+        paths, _ = registered_canonical_worktrees()
+        return paths
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(read_once, range(4)))
+
+    expected = {worktree.resolve()}
+    assert results == [expected, expected, expected, expected]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Shared advisory locks require POSIX flock")
+def test_given_shared_lock_held_by_another_reader_when_reading_then_succeeds_without_waiting(registry_path, tmp_path):
+    worktree = tmp_path / "repo" / ".worktrees" / "session-1"
+    worktree.mkdir(parents=True)
+    register_canonical_worktree(worktree, engine="c", session_name="c-myproject-1")
+    lock_path = registry_path.with_suffix(f"{registry_path.suffix}.lock")
+
+    with portalocker.Lock(str(lock_path), mode="a", flags=portalocker.LOCK_SH | portalocker.LOCK_NB, timeout=0):
+        paths, _ = registered_canonical_worktrees(timeout=0)
+
+    assert paths == {worktree.resolve()}
+
+
+def test_given_active_writer_releasing_lock_when_reading_then_reader_waits_and_succeeds(registry_path, tmp_path):
+    worktree = tmp_path / "repo" / ".worktrees" / "session-1"
+    worktree.mkdir(parents=True)
+    register_canonical_worktree(worktree, engine="c", session_name="c-myproject-1")
+    lock_path = registry_path.with_suffix(f"{registry_path.suffix}.lock")
+
+    locked = threading.Event()
+
+    def brief_writer() -> None:
+        with portalocker.Lock(str(lock_path), mode="a", flags=portalocker.LOCK_EX | portalocker.LOCK_NB, timeout=5):
+            locked.set()
+            time.sleep(0.15)
+
+    writer = threading.Thread(target=brief_writer)
+    writer.start()
+    try:
+        assert locked.wait(timeout=5)
+        paths, _ = registered_canonical_worktrees(timeout=5)
+    finally:
+        writer.join(timeout=5)
+
+    assert paths == {worktree.resolve()}
+
+
+def test_given_permanently_held_writer_lock_when_read_timeout_elapses_then_fails_closed(registry_path, tmp_path):
+    worktree = tmp_path / "repo" / ".worktrees" / "session-1"
+    worktree.mkdir(parents=True)
+    register_canonical_worktree(worktree, engine="c", session_name="c-myproject-1")
+    lock_path = registry_path.with_suffix(f"{registry_path.suffix}.lock")
+
+    with portalocker.Lock(str(lock_path), mode="a", flags=portalocker.LOCK_EX | portalocker.LOCK_NB, timeout=5):
+        with pytest.raises(CanonicalWorktreeRegistryError, match="cannot lock"):
+            registered_canonical_worktrees(timeout=0.05)

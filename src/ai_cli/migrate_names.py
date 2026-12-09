@@ -23,6 +23,7 @@ from pathlib import Path
 
 from . import name_list, session_clients, session_naming
 from . import name_registry as reg
+from .git_repair import _git_env
 from .session_migrate import MigrationError, MigrationResult, PartialMigrationError, migrate_session
 
 ENGINES = ("c", "g", "p", "cx")
@@ -285,7 +286,11 @@ def inventory(
 
     worktrees_dir = repo_root / ".worktrees"
     listing = subprocess.run(
-        ["git", "-C", str(repo_root), "worktree", "list", "--porcelain"], capture_output=True, text=True, check=False
+        ["git", "-C", str(repo_root), "worktree", "list", "--porcelain"],
+        capture_output=True,
+        text=True,
+        env=_git_env(),
+        check=False,
     )
     for line in listing.stdout.splitlines():
         if line.startswith("worktree "):

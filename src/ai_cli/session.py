@@ -95,13 +95,23 @@ class SessionSlotAmbiguityError(RuntimeError):
 
 
 def _tmux_session_names() -> list[str]:
-    """Return the live tmux session names, or no names when tmux is unavailable."""
-    res = subprocess.run(
-        tmux_binary.argv("list-sessions", "-F", "#{session_name}"), capture_output=True, text=True, check=False
-    )
-    if res.returncode != 0:
-        return []
-    return [name for name in (res.stdout or "").splitlines() if name]
+    """Return the live tmux session names across discovered sockets, or no names when tmux is unavailable."""
+    names: list[str] = []
+    seen: set[str] = set()
+    for sock in tmux_binary.discover_sockets():
+        res = subprocess.run(
+            tmux_binary.argv_for_socket(sock, "list-sessions", "-F", "#{session_name}"),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            continue
+        for name in (res.stdout or "").splitlines():
+            if name and name not in seen:
+                seen.add(name)
+                names.append(name)
+    return names
 
 
 def _matching_tmux_sessions(engine_short: str, project_prefix: str, slot: str | int) -> list[str]:
@@ -239,22 +249,23 @@ def _worktree_has_live_session(worktree_dir: Path) -> bool:
 
 
 def find_recent_session(prefix: str) -> str:
-    res = subprocess.run(
-        tmux_binary.argv("list-sessions", "-F", "#{session_name} #{session_activity}"),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if res.returncode != 0:
-        return ""
     sessions = []
-    for line in res.stdout.strip().split("\n"):
-        if not line:
+    for sock in tmux_binary.discover_sockets():
+        res = subprocess.run(
+            tmux_binary.argv_for_socket(sock, "list-sessions", "-F", "#{session_name} #{session_activity}"),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
             continue
-        parts = line.split()
-        if len(parts) >= 2 and parts[0].casefold().startswith(prefix.casefold()):
-            with contextlib.suppress(ValueError):
-                sessions.append((parts[0], int(parts[1])))
+        for line in res.stdout.strip().split("\n"):
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) >= 2 and parts[0].casefold().startswith(prefix.casefold()):
+                with contextlib.suppress(ValueError):
+                    sessions.append((parts[0], int(parts[1])))
     if not sessions:
         return ""
     sessions.sort(key=lambda x: x[1], reverse=True)
@@ -359,14 +370,7 @@ def _sweep_stale_iterm2_profiles() -> None:
         if not profile_dir.exists():
             return
 
-        # Get current tmux sessions
-        res = subprocess.run(
-            tmux_binary.argv("list-sessions", "-F", "#{session_name}"),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        active_sessions = set(res.stdout.strip().splitlines()) if res.returncode == 0 else set()
+        active_sessions = set(_tmux_session_names())
 
         for profile_file in profile_dir.glob(f"{_DYNAMIC_PROFILE_PREFIX}*.json"):
             session_name = profile_file.stem[len(_DYNAMIC_PROFILE_PREFIX) :]
@@ -430,9 +434,12 @@ def resolve_session(prefix: str, name: str) -> str:
         return name if name in _tmux_session_names() else ""
     # Exact `=NAME`: a bare name is a unique-PREFIX match in tmux, so slot 1 would
     # answer for a live slot 10 and -r would attach there.
-    res = subprocess.run(tmux_binary.argv("has-session", "-t", f"={target}"), capture_output=True, check=False)
-    if res.returncode == 0:
-        return target
+    for sock in tmux_binary.discover_sockets():
+        res = subprocess.run(
+            tmux_binary.argv_for_socket(sock, "has-session", "-t", f"={target}"), capture_output=True, check=False
+        )
+        if res.returncode == 0:
+            return target
     match = re.fullmatch(_ENGINE_SEGMENT + r"(?:-r)?-(.+)-", prefix)
     # An index or a human name: either one names exactly one session in local or remote form.
     if match and (_is_explicit_slot(name) or name.rsplit("-", 1)[-1].isalpha()):

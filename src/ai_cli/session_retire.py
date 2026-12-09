@@ -64,13 +64,14 @@ from pathlib import Path
 import psutil
 
 from . import config as _config
+from . import session_migrate as _session_migrate
 from . import session_registry as _session_registry
 from .branch_rename import anchor_ref
 from .canonical_worktrees import CanonicalWorktreeRegistryError, unregister_canonical_worktree
 from .cc_migrate import cc_project_dir
 from .git_repair import _git_env
 from .session_adopt import AdoptionError
-from .session_migrate import _names_old_session, _refuse_live, _session_variants, _tmux_names
+from .session_migrate import _names_old_session, _refuse_live, _session_variants
 from .stale_session_reaper import (
     DEFAULT_STALE_AFTER_SECONDS,
     HEARTBEAT_VERSION,
@@ -661,7 +662,7 @@ def retire_session(
             f"{wt} contains other registered worktrees ({', '.join(str(w) for w in nested)}); retire or move each first"
         )
 
-    _refuse_live(name, name, wt, wt, home, proc_dir, (tmux_names or _tmux_names)(), verb="retired")
+    _refuse_live(name, name, wt, wt, home, proc_dir, (tmux_names or _session_migrate._tmux_names)(), verb="retired")
     settings = read_reaper_config(config if config is not None else _config.load_config())
     threshold = settings.stale_after_seconds if settings else DEFAULT_STALE_AFTER_SECONDS
     fresh = _fresh_heartbeats(name, state, threshold, boot_generation(), monotonic_clock())

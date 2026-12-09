@@ -1368,7 +1368,7 @@ def _find_project_worktrees(project_path: Path) -> list[Path]:
 def _git_is_clean(path: Path) -> bool:
     """Return whether a repository working tree has no uncommitted changes."""
     result = subprocess.run(
-        ["git", "-C", str(path), "status", "--porcelain"], capture_output=True, text=True, check=False
+        ["git", "-C", str(path), "status", "--porcelain"], capture_output=True, text=True, env=_git_env(), check=False
     )
     return result.returncode == 0 and not result.stdout.strip()
 
@@ -1453,6 +1453,7 @@ def sync_repos(updated_bare_names: set[str], projects_dir: Path, verbose: bool) 
             or subprocess.run(
                 ["git", "-C", str(project_path), "rev-parse", "--git-dir"],
                 capture_output=True,
+                env=_git_env(),
                 check=False,
             ).returncode
         ):
@@ -2892,6 +2893,30 @@ async def _run_while_pid_file_held(name: str, work) -> None:
         await task
 
 
+@contextlib.contextmanager
+def _neutral_watcher_cwd():
+    """Move a long-lived host watcher out of any launching worktree while it runs."""
+    from .config import get_xdg_state_home
+
+    previous: Path | None = None
+    with contextlib.suppress(OSError):
+        previous = Path.cwd()
+    target = get_xdg_state_home()
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        os.chdir(target)
+    except OSError:
+        target = Path.home()
+        with contextlib.suppress(OSError):
+            os.chdir(target)
+    try:
+        yield target
+    finally:
+        if previous is not None:
+            with contextlib.suppress(OSError):
+                os.chdir(previous)
+
+
 def sync_watch(flags: list[str]) -> int:
     """Subscribe to sync.pull.requested events and auto-run ai sync pull.
 
@@ -2944,7 +2969,8 @@ def sync_watch(flags: list[str]) -> int:
 
     _out.emit(Tag.SYNC, "watch", "ai sync watch — listening for sync.pull.requested (Ctrl+C to stop)")
     try:
-        ok = asyncio.run(run())
+        with _neutral_watcher_cwd():
+            ok = asyncio.run(run())
     except KeyboardInterrupt:
         ok = True
     finally:

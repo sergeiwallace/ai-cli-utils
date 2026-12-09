@@ -14,6 +14,7 @@ import portalocker
 from . import session_reconcile
 from . import session_registry as registry
 from . import session_run_state as state
+from .git_repair import _git_env
 
 LOGGER = logging.getLogger(__name__)
 HOST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -72,6 +73,7 @@ class Publisher:
             input=stdin,
             capture_output=True,
             text=True,
+            env=_git_env(),
             check=False,
             timeout=remaining,
         )
@@ -212,6 +214,7 @@ def read_snapshots() -> Snapshots:
             ["git", "-C", str(repo), *args],
             capture_output=True,
             text=True,
+            env=_git_env(),
             check=False,
             timeout=SNAPSHOT_FETCH_TIMEOUT_SECONDS,
         )

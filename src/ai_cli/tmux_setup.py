@@ -24,6 +24,7 @@ candidates for ``win32``; a Windows host with psmux on PATH, or named by
 """
 
 import contextlib
+import os
 import re
 import secrets
 import subprocess
@@ -321,6 +322,22 @@ class TmuxReport:
             and _comparable(self.client_version) != _comparable(self.server_version)
         )
 
+    @property
+    def client_is_newer(self) -> bool:
+        """True when both versions parse and the client is strictly newer than the running server."""
+        if not self.versions_disagree:
+            return False
+        client_key = parse_version_key(self.client_version)
+        server_key = parse_version_key(self.server_version)
+        return client_key is not None and server_key is not None and client_key > server_key
+
+    @property
+    def upgrade_socket(self) -> str | None:
+        """Version-keyed fallback socket when a newer POSIX client faces an older default server."""
+        if os.name != "posix" or not self.client_is_newer or not self.client_version:
+            return None
+        return tmux_binary.upgrade_socket_name(self.client_version)
+
 
 def _looks_unexpanded(value: str | None) -> bool:
     """True when ``value`` is a format tmux echoed back instead of expanding.
@@ -452,6 +469,24 @@ def _probe_output(argv: list[str], timeout: int) -> str | None:
 
 
 _VERSION_TOKEN = re.compile(r"^(?:next-)?\d+\.\d+(?:\.\d+)?[a-z]?(?:-rc\d*)?$")
+_PARSED_VERSION = re.compile(r"^(next-)?(\d+)\.(\d+)(?:\.(\d+))?([a-z])?(?:-rc(\d*))?$")
+
+
+def parse_version_key(version: str | None) -> tuple[int, int, int, int, int, str] | None:
+    """Parse a tmux version string into a sortable key, or None when unparseable."""
+    if not version or _looks_unexpanded(version):
+        return None
+    match = _PARSED_VERSION.fullmatch(version.strip())
+    if not match:
+        return None
+    next_prefix, major, minor, patch, letter, rc = match.groups()
+    if next_prefix:
+        stage, rc_num = -2, 0
+    elif rc is not None:
+        stage, rc_num = -1, int(rc) if rc else 0
+    else:
+        stage, rc_num = 0, 0
+    return (int(major), int(minor), int(patch or 0), stage, rc_num, letter or "")
 
 
 def parse_client_version(printed: str) -> str | None:
