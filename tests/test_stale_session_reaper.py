@@ -3044,8 +3044,6 @@ if [[ "${{1:-}}" == "--ai-cli-child-body" ]]; then
   count=$((count + 1))
   printf '%s\\n' "$count" > "$count_file"
   if (( count == 1 )); then
-    printf '%s\\n' "$$" > "$AI_CLI_TEST_CHILD_READY"
-    sleep 0.2
     exit 0
   fi
   trap 'printf "TERM\\n" >> "$AI_CLI_TEST_EVENTS"; exit 0' TERM
@@ -3057,11 +3055,6 @@ fi
         tmp_path, supported_session_shell, lease_acquired=False, child_body=child_body
     )
 
-    deadline = time.monotonic() + _PROCESS_WAIT_SECONDS
-    while time.monotonic() < deadline:
-        if (tmp_path / "child-ready.count").read_text(encoding="utf-8").strip() == "2":
-            break
-        time.sleep(0.02)
     try:
         assert (tmp_path / "child-ready.count").read_text(encoding="utf-8").strip() == "2"
         os.kill(process.pid, signal.SIGINT)
