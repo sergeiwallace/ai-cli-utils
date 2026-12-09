@@ -168,6 +168,33 @@ def test_given_its_tmux_session_still_exists_when_retiring_then_it_is_refused(sl
     assert f"tmux session c-r-{NAME} still hosts {NAME}" in err
 
 
+def test_given_session_migrate_tmux_names_monkeypatched_when_retiring_then_retire_reads_live_binding(slot, monkeypatch):
+    from ai_cli import session_retire as _session_retire
+
+    assert _session_retire is not None
+    monkeypatch.setattr("ai_cli.session_migrate._tmux_names", lambda: [f"c-r-{NAME}"])
+    before = _everything(slot)
+    code, out, err = run_cli(["ai", "retire-session", NAME, "-r", str(slot["repo"]), "-n"])
+    assert code == 1, out + err
+    assert _everything(slot) == before
+    assert f"tmux session c-r-{NAME} still hosts {NAME}" in err
+
+
+def test_given_retire_and_delete_imported_under_tmux_names_patch_when_patch_ends_then_tmux_names_recovers():
+    script = (
+        "from ai_cli import session, session_migrate\n"
+        "orig = session_migrate._tmux_names\n"
+        "session_migrate._tmux_names = list\n"
+        "from ai_cli import session_delete, session_retire\n"
+        "session_migrate._tmux_names = orig\n"
+        "session._tmux_session_names = lambda: ['c-r-myrepo-3']\n"
+        "assert session_retire._session_migrate._tmux_names() == ['c-r-myrepo-3']\n"
+        "assert session_delete._session_migrate._tmux_names() == ['c-r-myrepo-3']\n"
+    )
+    res = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
+
+
 def test_given_a_fresh_heartbeat_when_retiring_then_it_is_refused(slot):
     assert write_heartbeat(slot["state"], f"c-{NAME}", "gen1")
     err = _refused(slot, "-y")
