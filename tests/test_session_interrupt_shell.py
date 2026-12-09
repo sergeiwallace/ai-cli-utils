@@ -730,6 +730,21 @@ def test_given_stop_press_while_restart_notice_renders_when_agent_exits_cleanly_
     assert pane_session.count() == 1, "a stop recorded before the window's wait relaunched the engine"
 
 
+def test_given_stalled_clock_during_restart_window_when_interrupted_then_original_shell_returns(pane_session, tmp_path):
+    """Neither the restart-window wait nor its INT handler depends on spawning date or re-truncating the escape file."""
+    pane_session.start(remote=True, mode="raw-clean", caller=True)
+    pane_session.widen_stop_window()
+    time.sleep(3.2)
+    pane_session.interrupt()
+    assert _wait(lambda: "Ctrl+C to stop" in pane_session.capture()), pane_session.capture()
+    stalled_date = tmp_path / "bin" / "date"
+    stalled_date.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    stalled_date.chmod(0o755)
+    pane_session.interrupt()
+    pane_session.assert_caller()
+    assert pane_session.count() == 1, "interrupt during restart window with failing date relaunched the engine"
+
+
 @pytest.mark.parametrize(("window", "notice"), [("0", False), ("1", True)])
 def test_given_stop_window_set_while_running_when_agent_exits_cleanly_then_the_window_it_names_applies(
     pane_session, window, notice
