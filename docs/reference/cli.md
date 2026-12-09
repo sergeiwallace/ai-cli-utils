@@ -46,6 +46,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai layout profiles`](#ai-layout-profiles) | Regenerate a layout's iTerm2 Dynamic Profiles without relaunching it |
 | [`ai layout validate`](#ai-layout-validate) | Check a layout file against the layout schema without applying it |
 | [`ai list-capabilities`](#ai-list-capabilities) | Print the optional behaviours this launcher has enabled, one per line |
+| [`ai list-machines`](#ai-list-machines) | List configured and SSH-discovered remote machines grouped with their aliases |
 | [`ai list-migrations`](#ai-list-migrations) | Session names: list every recorded rename with its state |
 | [`ai list-name-candidates`](#ai-list-name-candidates) | Session names: count the free names per length and the letter tiers the picker would use |
 | [`ai list-names`](#ai-list-names) | Session names: list every held name with its title, host, client, kind and general status |
@@ -823,6 +824,19 @@ Print the optional behaviours this launcher has enabled, one per line
 
 | Short | Long | Value | Description |
 |---|---|---|---|
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai list-machines
+
+```text
+ai list-machines [OPTIONS]
+```
+
+List configured and SSH-discovered remote machines grouped with their aliases
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-j` | `--json` |  | Print machines as JSON |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai list-migrations
@@ -2283,6 +2297,7 @@ Machine-to-machine actions the session scripts, hooks and remote launches run. T
 | `ai internal restart-pin <tmux_session> <title> \| --probe` | Resolve the transcript a restarting child resumes; --probe prints the protocol this build speaks |
 | `ai internal restart-remedy <tmux_session>` | Print the remedy for a fenced restart |
 | `ai internal restore-transcript <session_id>` | Restore an archived Claude Code transcript |
+| `ai internal resume-reconnect <handoff_json_path>` | Resume a remote transport reconnect loop in fresh code after an install update |
 | `ai internal return-tmux-client <tmux_session_id>` | Switch a tmux client back to the session it came from |
 | `ai internal revoke-heartbeat <session_id> <generation_token>` | Remove the heartbeat record a supervisor generation created |
 | `ai internal set-iterm2-name <tmux_session\|tty> <name>` | Rename the iTerm2 pane showing a session |

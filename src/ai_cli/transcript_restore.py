@@ -12,13 +12,13 @@ from __future__ import annotations
 
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 import uuid
 from pathlib import Path
 
 from . import config as _config
+from . import configured_command
 
 CAPABILITY = "transcript-restore"
 ARCHIVE_SUFFIX = ".jsonl.zst"
@@ -43,18 +43,12 @@ def configured() -> bool:
         return False
 
 
-def _argv(command: list[str], session_id: str) -> list[str]:
-    argv = [word.replace(_config.RESUME_RESTORE_PLACEHOLDER, session_id) for word in command]
-    # A bare name is looked up on PATH here, so Windows also finds .cmd and .bat programs.
-    resolved = shutil.which(argv[0]) if Path(argv[0]).name == argv[0] else None
-    return [resolved or argv[0], *argv[1:]]
-
-
 def _run(settings: dict, session_id: str) -> None:
-    argv = _argv(settings["command"], session_id)
+    argv = [word.replace(_config.RESUME_RESTORE_PLACEHOLDER, session_id) for word in settings["command"]]
     timeout = settings["timeout_seconds"]
     stopped = f"Transcript restore for session {session_id} failed"
     try:
+        argv = configured_command.resolve(argv)
         result = subprocess.run(
             argv,
             stdin=subprocess.DEVNULL,

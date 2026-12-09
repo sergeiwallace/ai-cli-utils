@@ -1395,6 +1395,32 @@ def test_cli_given_a_dry_run_when_invoked_then_reports_the_plan_and_exits_zero(c
     code, out, err = run_cli(["ai", "adopt-session", "myrepo-tst-2", "-n"])
     assert code == 0
     assert "Would adopt myrepo-tst-2" in out
+    assert "resume:" not in out
+
+
+def test_cli_given_dry_run_with_resume_artifacts_when_invoked_then_lists_move_conflict_and_stale_lock(
+    cli_world, monkeypatch
+):
+    wt = cli_world["repo"] / ".worktrees" / "myrepo-tst-2"
+    _write_transcript(cc_project_dir(wt, cli_world["home"]), OTHER_UUID, "myrepo-tst-2", wt)
+    _add_worktree(cli_world["repo"], "myrepo-tst-4")
+    root = _adopt_resume_tree(cli_world["home"], "myrepo-tst-2")
+    conflict_target = root / "outbox" / "myrepo-tst-4.md"
+    conflict_target.write_text("existing\n", encoding="utf-8")
+    stale_lock = root / "pollers" / f"myrepo-tst-2__{ATTEMPT}.lock"
+    stale_lock.write_text("", encoding="utf-8")
+    monkeypatch.setattr("ai_cli.session_adopt._lock_state", lambda *_args, **_kwargs: "stale")
+
+    code, out, err = run_cli(["ai", "adopt-session", "myrepo-tst-2", "-c", "retitle", "-I", "4", "-n"])
+
+    assert code == 0, err
+    assert "resume: 5 artifact(s)" in out
+    assert "history/myrepo-tst-2.jsonl -> myrepo-tst-4.jsonl" in out
+    assert "outbox/myrepo-tst-2.md -> myrepo-tst-4.md SKIPPED (target exists)" in out
+    assert f"pollers/myrepo-tst-2__{ATTEMPT}.lock removed (lock, no live holder)" in out
+    assert (root / "history" / "myrepo-tst-2.jsonl").exists()
+    assert not (root / "history" / "myrepo-tst-4.jsonl").exists()
+    assert stale_lock.exists()
 
 
 def test_cli_given_an_adoption_when_confirmed_then_reports_the_resolve_probe(cli_world):
@@ -1444,6 +1470,50 @@ def test_cli_given_no_name_and_no_all_flag_when_invoked_then_refused(cli_world):
     code, out, err = run_cli(["ai", "adopt-session"])
     assert code == 1
     assert "NAME is required" in err
+
+
+def test_cli_given_session_ran_in_worktree_when_adopted_without_source_flag_then_auto_detects_worktree_slug(cli_world):
+    wt = cli_world["repo"] / ".claude" / "worktrees" / "feature-a"
+    _git("worktree", "add", "-q", "-b", "wt-feature-a", str(wt), "origin/main", cwd=cli_world["repo"])
+    wt_slug_dir = cc_project_dir(wt, cli_world["home"])
+    _write_transcript(wt_slug_dir, OTHER_UUID, "myrepo-tst-7", wt)
+
+    code, out, err = run_cli(["ai", "adopt-session", "myrepo-tst-7", "-y"])
+
+    assert code == 0, err
+    assert "Adopted myrepo-tst-7" in out
+    assert probe_resolves(cli_world["repo"] / ".worktrees" / "myrepo-tst-7", "myrepo-tst-7", cli_world["home"])
+
+
+def test_cli_given_matching_title_in_two_worktrees_when_adopted_without_source_then_refuses_listing_both(cli_world):
+    wt_a = cli_world["repo"] / ".claude" / "worktrees" / "feature-a"
+    wt_b = cli_world["repo"] / ".claude" / "worktrees" / "feature-b"
+    _git("worktree", "add", "-q", "-b", "wt-feature-a", str(wt_a), "origin/main", cwd=cli_world["repo"])
+    _git("worktree", "add", "-q", "-b", "wt-feature-b", str(wt_b), "origin/main", cwd=cli_world["repo"])
+    _write_transcript(cc_project_dir(wt_a, cli_world["home"]), OTHER_UUID, "myrepo-tst-7", wt_a)
+    _write_transcript(
+        cc_project_dir(wt_b, cli_world["home"]), "cccccccc-0000-4000-8000-000000000003", "myrepo-tst-7", wt_b
+    )
+
+    code, _out, err = run_cli(["ai", "adopt-session", "myrepo-tst-7", "-y"])
+
+    assert code == 1
+    assert "multiple worktrees" in err
+    assert str(wt_a.resolve()) in err
+    assert str(wt_b.resolve()) in err
+    assert "-s/--source" in err
+
+
+def test_cli_given_wrong_title_in_source_dir_when_adopted_then_error_lists_available_titles(cli_world):
+    wt = cli_world["repo"] / ".claude" / "worktrees" / "feature-a"
+    _git("worktree", "add", "-q", "-b", "wt-feature-a", str(wt), "origin/main", cwd=cli_world["repo"])
+    _write_transcript(cc_project_dir(wt, cli_world["home"]), OTHER_UUID, "actual-title", wt)
+
+    code, _out, err = run_cli(["ai", "adopt-session", "wrong-title", "-s", str(wt), "-y"])
+
+    assert code == 1
+    assert "found titles: 'actual-title'" in err
+    assert "-t/--transcript" in err
 
 
 @pytest.fixture

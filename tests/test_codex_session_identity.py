@@ -421,6 +421,61 @@ def test_given_slot_launcher_that_has_not_exec_d_codex_yet_when_recorded_then_it
         reap_tree(supervisor)
 
 
+def test_given_transient_access_denied_mid_exec_when_recording_agent_identity_then_retries_and_records(
+    codex_session, monkeypatch
+):
+    name, generation, _supervisor, agent = codex_session
+    real_process = psutil.Process
+    outcomes: list[object] = [
+        psutil.AccessDenied(agent.pid),
+        SystemError("KERN_PROCARGS2 transient failure"),
+        [sys.executable, "-c", "pass", "codex", "--no-daemon"],
+    ]
+
+    class FlakyCmdlineProcess:
+        def __init__(self, pid: int):
+            self._inner = real_process(pid)
+
+        def create_time(self) -> float:
+            return self._inner.create_time()
+
+        def cmdline(self) -> list[str]:
+            step = outcomes.pop(0) if len(outcomes) > 1 else outcomes[0]
+            if isinstance(step, BaseException):
+                raise step
+            return list(step)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(psutil, "Process", FlakyCmdlineProcess)
+        refusal = state.record_agent(name, agent.pid, generation)
+
+    assert refusal is None
+    assert _row(name)["agent_identity"]["engine_binding"] == "exclusive"
+
+
+def test_given_persistent_access_denied_past_deadline_when_recording_agent_identity_then_raises(
+    codex_session, monkeypatch
+):
+    name, generation, _supervisor, agent = codex_session
+    real_process = psutil.Process
+
+    class DeniedCmdlineProcess:
+        def __init__(self, pid: int):
+            self._inner = real_process(pid)
+
+        def create_time(self) -> float:
+            return self._inner.create_time()
+
+        def cmdline(self) -> list[str]:
+            raise psutil.AccessDenied(agent.pid)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(psutil, "Process", DeniedCmdlineProcess)
+        scoped.setattr(state, "_EXEC_SETTLE_SECONDS", 0.05)
+        with pytest.raises(psutil.AccessDenied):
+            state.record_agent(name, agent.pid, generation)
+
+
 def test_given_default_codex_on_the_shared_daemon_when_recorded_then_its_binding_is_shared_daemon(
     shared_daemon_session,
 ):

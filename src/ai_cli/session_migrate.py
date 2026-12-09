@@ -1231,6 +1231,7 @@ class _Store:
     state: Path | None = None
     #: Re-keyed by an earlier run of this pair that no publish has confirmed since.
     unpublished: bool = False
+    no_bd: bool = False
 
 
 def _stores(projects_dir: Path, repo_root: Path) -> list[Path]:
@@ -1243,25 +1244,41 @@ def _stores(projects_dir: Path, repo_root: Path) -> list[Path]:
     return found
 
 
-def _held_by(path: Path, old: str) -> tuple[list[str], str | None]:
-    """The store's non-closed issues assigned to exactly ``old``, or why they could not be read."""
+def _held_by_store(path: Path, old: str) -> tuple[list[str], str | None, bool]:
+    """Return ``(issues, error, no_bd)`` for ``path``."""
     try:
         listed = _bd(path, "list", "--assignee", old, "--all", "--brief", "--json", "--limit", "0")
+    except FileNotFoundError as exc:
+        if path.is_dir() and shutil.which(BD_COMMAND[0]) is None:
+            return [], None, True
+        return [], _one_line(str(exc)), False
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return [], _one_line(str(exc))
+        return [], _one_line(str(exc)), False
     if listed.returncode != 0:
-        return [], _one_line(listed.stderr or f"bd exited {listed.returncode}")
+        return [], _one_line(listed.stderr or f"bd exited {listed.returncode}"), False
     try:
         rows = json.loads(listed.stdout or "null")
     except json.JSONDecodeError as exc:
-        return [], f"bd list printed no JSON ({exc})"
+        return [], f"bd list printed no JSON ({exc})", False
     if not isinstance(rows, list):
-        return [], "bd list printed no issue list"
-    return [
-        str(row["id"])
-        for row in rows
-        if isinstance(row, dict) and row.get("id") and row.get("assignee") == old and row.get("status") != "closed"
-    ], None
+        return [], "bd list printed no issue list", False
+    return (
+        [
+            str(row["id"])
+            for row in rows
+            if isinstance(row, dict) and row.get("id") and row.get("assignee") == old and row.get("status") != "closed"
+        ],
+        None,
+        False,
+    )
+
+
+def _held_by(path: Path, old: str) -> tuple[list[str], str | None]:
+    """The store's non-closed issues assigned to exactly ``old``, or why they could not be read."""
+    issues, error, no_bd = _held_by_store(path, old)
+    if no_bd:
+        return [], f"{BD_COMMAND[0]} is not installed on this host"
+    return issues, error
 
 
 def _plan_beads(old: str, new: str, stores: list[Path], state: Path, progress: Progress | None = None) -> list[_Store]:
@@ -1278,7 +1295,10 @@ def _plan_beads(old: str, new: str, stores: list[Path], state: Path, progress: P
         store = _Store(path, state=state, unpublished=path in waiting)
         planned.append(store)
         with timed(progress, f"beads store {path}", f"reading issues on {old}") as step:
-            store.issues, store.error = _held_by(path, old)
+            store.issues, store.error, store.no_bd = _held_by_store(path, old)
+            if store.no_bd:
+                step.outcome = f"{BD_COMMAND[0]} not installed"
+                continue
             if store.error is None:
                 try:
                     inspect_comments(store, old, new, recorded.get(path, set()))
@@ -1290,7 +1310,21 @@ def _plan_beads(old: str, new: str, stores: list[Path], state: Path, progress: P
 
 def _describe_beads(old: str, new: str, stores: list[_Store], result: MigrationResult, *, held: str = "") -> None:
     """Name every issue the run re-keys (or, with ``held``, leaves and why) and every unreadable store."""
+    from .session_migrate_status import command_line
+
     for store in stores:
+        if store.no_bd:
+            listing = command_line(["bd", "list", "--assignee", old, "--all"])
+            updating = command_line(["bd", "update", "ID", "--assignee", new, "--if-assignee", old])
+            result.moves.append(
+                PlannedMove(
+                    "beads store",
+                    str(store.path),
+                    f"`{listing}`, then `{updating}` with each issue it lists as ID",
+                    f"not read: {BD_COMMAND[0]} is not installed on this host; to finish, run there",
+                )
+            )
+            continue
         if store.error is not None:
             result.moves.append(PlannedMove("beads store", str(store.path), store.error, "unreadable"))
             result.warnings.append(
@@ -1355,7 +1389,9 @@ def _apply_beads(
         publish: _hooks.BeadsPublish | Exception | None = _hooks.load_beads_publish()
     except _hooks.HookConfigError as exc:
         publish = exc
-    for store in [s for s in stores if s.error is None and (s.issues or s.comments or (s.unpublished and publish))]:
+    for store in [
+        s for s in stores if not s.no_bd and s.error is None and (s.issues or s.comments or (s.unpublished and publish))
+    ]:
         if store.state is None:
             raise MigrationError(f"missing issue migration intent directory for {store.path}")
         remember(store.state, store.path, old, new, store.issues)

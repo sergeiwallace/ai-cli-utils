@@ -20,8 +20,10 @@ from typing import overload
 
 from . import fleet_registry as _fleet_registry
 from . import output as _out
+from . import remote_machines as _remote_machines
 from .atomic_file import replace_file
 from .output import Tag
+from .remote_machines import RemoteMachineError as RemoteMachineError
 
 _INSPECTION_ONLY = ContextVar("inspection_only", default=False)
 
@@ -1117,12 +1119,12 @@ allow_elevated = false
 # launcher = "agy-run"
 
 [pi]
-## Provider passed to `pi --provider ...` on every launch. pi's own built-in
-## default (google) is silently unready unless you have separately configured
-## Google credentials for it -- ai-cli-utils always passes an explicit provider
-## rather than relying on that default. Run `pi auth check --provider <name>`
-## to see which providers are actually ready on this machine.
+## Provider and optional model passed to `pi` on launch. Newer pi releases require
+## `--model <pattern>` whenever `--provider <name>` is supplied; when `model` is
+## unset on those releases, `--provider` is omitted so pi uses its own configured
+## default. Run `pi auth check --provider <name>` to verify provider readiness.
 # provider = "openai-codex"
+# model = ""
 
 [project_prefixes]
 ## Task-prefix overrides, keyed by project directory name. Consulted before the
@@ -1631,53 +1633,23 @@ def load_config(*, read_only: bool = False, validate_legacy_relaunch: bool = Tru
     return cfg
 
 
-class RemoteMachineError(ValueError):
-    """Raised when a configured remote-machine alias cannot be resolved."""
-
-
 def get_remote_machine(config: dict, alias: str = "") -> dict:
     """Return a named remote machine, or the configured default.
 
     Legacy flat ``[remote]`` configuration remains a single implicit default
-    machine. New configurations use ``[remote.machines.<alias>]`` and select a
-    default with ``[remote] default``.
+    machine. New configurations use ``[remote.machines.<alias>]`` (with optional
+    ``aliases``) and auto-discover concrete ``Host`` entries from ``~/.ssh/config``.
     """
-    selected = resolve_remote_machine_alias(config, alias)
-    remote = config.get("remote", {})
-    return remote["machines"][selected] if selected else remote
+    return _remote_machines.get_remote_machine(config, alias)
 
 
 def resolve_remote_machine_alias(config: dict, alias: str = "") -> str:
-    """Return the ``[remote.machines]`` alias a launch with *alias* selects.
+    """Return the canonical machine name a launch with *alias* selects.
 
     Returns "" for a legacy flat ``[remote]`` table, which has no alias. Raises
     :class:`RemoteMachineError` exactly when :func:`get_remote_machine` would.
     """
-    remote = config.get("remote", {})
-    if not isinstance(remote, dict):
-        raise RemoteMachineError("[remote] must be a table")
-
-    machines = remote.get("machines")
-    if machines is None:
-        if alias:
-            raise RemoteMachineError(
-                f"Remote machine '{alias}' is not configured. Configured aliases: none (legacy [remote] is the default)"
-            )
-        return ""
-    if not isinstance(machines, dict):
-        raise RemoteMachineError("[remote.machines] must be a table")
-
-    aliases = sorted(name for name, machine in machines.items() if isinstance(machine, dict))
-    available = ", ".join(aliases) or "none"
-    selected = alias or remote.get("default", "")
-    if not selected:
-        if len(aliases) == 1:
-            selected = aliases[0]
-        else:
-            raise RemoteMachineError(f"No default remote machine is configured. Configured aliases: {available}")
-    if not isinstance(selected, str) or selected not in machines or not isinstance(machines[selected], dict):
-        raise RemoteMachineError(f"Remote machine '{selected}' is not configured. Configured aliases: {available}")
-    return selected
+    return _remote_machines.resolve_remote_machine_alias(config, alias)
 
 
 # --- Prefix registry ---

@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePath
 
 from . import config as _config
+from . import configured_command
 from .launch_reporter import LaunchReporter
 
 ON_ERROR_POLICIES = ("warn", "fail")
@@ -148,7 +149,10 @@ def _executable(extension: Extension) -> str:
 def _run(extension: Extension, reporter: LaunchReporter) -> None:
     if not extension.directory.is_dir():
         raise _ExtensionError(f"path not found: {extension.directory}")
-    argv = [_executable(extension), *extension.command[1:]]
+    try:
+        argv = configured_command.with_interpreter([_executable(extension), *extension.command[1:]])
+    except OSError as exc:
+        raise _ExtensionError(str(exc)) from exc
     start_detail = (
         f"{extension.name}: running {' '.join(argv)} in {extension.directory} "
         f"(timeout {extension.timeout_seconds:g}s, on_error {extension.on_error})"
