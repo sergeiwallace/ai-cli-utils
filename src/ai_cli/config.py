@@ -1317,6 +1317,7 @@ on_boot = false
 causes = ["host_reboot", "terminal_quit_or_crash"]
 network_wait_seconds = 120
 network_probe = "api.anthropic.com:443"
+boot_after_units = []
 
 [session_relaunch.exit_persistence]
 ## Bounds for final-exit persistence, captured before loading the project environment.
