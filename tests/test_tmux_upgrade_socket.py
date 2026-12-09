@@ -298,3 +298,19 @@ def test_given_tmux_env_on_upgrade_socket_when_building_socket_args_then_default
     sock_dir.mkdir(mode=0o700, exist_ok=True)
     (sock_dir / "ai-cli-not-a-socket").write_text("plain file", encoding="utf-8")
     assert tmux_binary.discover_sockets() == [tmux_binary.DEFAULT_SOCKET]
+
+
+@pytest.mark.parametrize(
+    ("seeded", "expected"),
+    [
+        ({UPGRADE_SOCKET: "session-2"}, True),
+        ({"default": "session-1", UPGRADE_SOCKET: "session-2"}, True),
+        ({"default": "session-1", UPGRADE_SOCKET: "session-3"}, False),
+    ],
+)
+def test_given_session_on_version_socket_when_probing_liveness_then_every_socket_is_asked(tmux_world, seeded, expected):
+    from ai_cli import session_registry
+
+    for socket_name, name in seeded.items():
+        tmux_world.seed(NEW_CLIENT if socket_name == UPGRADE_SOCKET else OLD_CLIENT, name, socket_name)
+    assert session_registry._local_session_alive("session-2") is expected
