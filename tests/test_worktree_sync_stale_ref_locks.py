@@ -1,10 +1,10 @@
-"""The launcher's worktree sync hands a stale ref lock to the harness prover before it fetches.
+"""The launcher's worktree sync hands a stale ref lock to the stale-lock prover before it fetches.
 
 On a Windows host, 2026-12-09, a relaunch's sync failed on ``refs/remotes/origin/inbox/host-a.lock``,
 ``inbox/host-b.lock`` and a ``wt/...`` branch lock, left by a git that
 was killed in its ref update. Every later fetch downloads its pack and then fails on the same
 lock, and git's own message ("reference already exists") does not name the lock. Proving a
-lock may be deleted is ``storage-floor rm-stale-lock``'s job (ai-harness); the sync's job is to
+lock may be deleted is ``storage-floor rm-stale-lock``'s job; the sync's job is to
 hand it the candidates and say what happened.
 """
 
