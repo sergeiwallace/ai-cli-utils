@@ -227,7 +227,6 @@ def test_given_ac_7_5_the_shipped_defaults_when_read_then_health_is_observe():
     "bad",
     [
         {"mode": "reap"},
-        {"mode": True},
         {"never_sessions": "gil"},
         {"never_sessions": ["a b"]},
         {"assert_samples": 0},

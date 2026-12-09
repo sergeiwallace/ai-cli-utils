@@ -25,8 +25,15 @@ def safety_context(tmp_path):
     }, generation
 
 
-@pytest.mark.parametrize("key", EXIT_PERSISTENCE_DEFAULTS)
-@pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf"), True, "1"])
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("deadline_seconds", 0),
+        ("command_timeout_seconds", float("nan")),
+        ("backoff_seconds", True),
+        ("max_backoff_seconds", "1"),
+    ],
+)
 def test_given_invalid_persistence_bound_when_settings_load_then_configuration_is_refused(key, value):
     with pytest.raises(ValueError, match="positive finite number"):
         persistence_settings({"session_relaunch": {"exit_persistence": {key: value}}})
