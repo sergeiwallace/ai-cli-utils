@@ -1273,6 +1273,10 @@ stale_session_timeout = 15
 ## session instead (so does `ai exit-session`). 0 restarts at once. Default 3. Read at
 ## every clean exit, so a change applies at the next one.
 # restart_stop_window_seconds = 3
+## Seconds an `ai c` launch waits while another launch of the same session is between
+## its worktree sync and its tmux handoff. It then reattaches to the session that launch
+## started, or, if the wait runs out, refuses and names the other launch's pid. Default 120.
+# launch_lock_timeout_seconds = 120
 
 [resume_restore]
 ## A command run before every Claude Code resume (`ai c`, its automatic restarts and the
@@ -2265,6 +2269,18 @@ def get_worktree_venv_sync_timeout() -> float:
         return DEFAULT_WORKTREE_VENV_SYNC_TIMEOUT
     if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
         return DEFAULT_WORKTREE_VENV_SYNC_TIMEOUT
+    return float(value)
+
+
+DEFAULT_LAUNCH_LOCK_TIMEOUT = 120.0
+
+
+def get_launch_lock_timeout(config: dict) -> float:
+    """``[session] launch_lock_timeout_seconds`` from ``config``; positive, else the default."""
+    section = config.get("session")
+    value = section.get("launch_lock_timeout_seconds") if isinstance(section, dict) else None
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
+        return DEFAULT_LAUNCH_LOCK_TIMEOUT
     return float(value)
 
 

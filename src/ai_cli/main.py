@@ -37,6 +37,7 @@ from . import firstmate as _firstmate
 from . import iterm2 as _iterm2
 from . import iterm2_restore as _iterm2_restore
 from . import launch_imports as _launch_imports
+from . import launch_lock as _launch_lock
 from . import launch_permissions as _launch_permissions
 from . import launch_reporter as _launch_reporter
 from . import name_reconcile_trigger as _name_reconcile_trigger
@@ -416,6 +417,7 @@ def _exec_handoff(file: str, args: list[str], *, detach_on_windows: bool = False
     ``detach_on_windows`` keeps the emulated exec, for a ``file`` that must not have this
     program still running: an upgrade replacing this program's own files.
     """
+    _launch_lock.release()
     _out.flush_sinks()
     if sys.platform != "win32" or detach_on_windows:
         os.execvp(file, args)
@@ -504,6 +506,7 @@ def _run_remote_tmux_attach(args: list[str], *, session_name: str, launch_log_pa
     from .foreground import run_in_foreground
     from .launch_logging import record_remote_attach_exit
 
+    _launch_lock.release()
     _transport.restore_terminal()
     _transport.flush_terminal_input()
     _out.flush_sinks()
@@ -662,6 +665,7 @@ def _pty_handoff(
     def handoff(file: str, args: list[str]) -> NoReturn:
         from . import pty_host
 
+        _launch_lock.release()
         try:
             sys.exit(
                 pty_host.host(
@@ -7139,6 +7143,7 @@ def _guard_stopped_local_home(
     reporter.warning("session", f"took over the home of {names}; this host's boot relaunch now skips it")
 
 
+@_launch_lock.released_on_return
 def _do_session_launch(
     engine: str,
     name: str,
@@ -8577,6 +8582,21 @@ def _do_session_launch(
     )
     if engine == "c":
         _queue_migration_context(ai_name, session_id, reporter)
+
+    try:
+        _launch_lock.acquire(
+            session_id,
+            timeout=_config.get_launch_lock_timeout(config),
+            on_wait=lambda found: reporter.phase("session").outcome(
+                f"another launch of {session_id} ({found or 'holder not recorded'}) is between its worktree "
+                "sync and its tmux handoff; waiting for it"
+            ),
+        )
+    except _launch_lock.LaunchLockTimeout as exc:
+        reporter.error("session", str(exc))
+        if detached:
+            raise RuntimeError(str(exc)) from exc
+        sys.exit(1)
 
     # Worktree setup
     worktree_path = Path(replay_recipe["cwd"]) if replay_recipe is not None else None

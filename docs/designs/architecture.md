@@ -128,6 +128,7 @@ The tool installs as a single `ai` command. There is no server component — all
 | `internal_actions.py` | Single registry of `ai internal` subcommands read by dispatcher and help screens |
 | `iterm2_restore.py` | Re-attach registered sessions after an iTerm2 restart (macOS) |
 | `launch_imports.py` | Platform import capability map and actionable import-failure diagnostics |
+| `launch_lock.py` | One launch of a session at a time: an OS file lock held from the worktree sync to the tmux handoff, bounded by `[session] launch_lock_timeout_seconds` |
 | `launch_logging.py` | Persistent, bounded log files for session-launch and remote-attach diagnostics |
 | `launch_permissions.py` | Permission mode and Antigravity option resolution for session launches |
 | `live_sessions.py` | Read-only census of launcher-managed Codex sessions |
