@@ -972,6 +972,16 @@ re-authenticate and retries on a 30s backoff doubling to 15 minutes, for up to `
 reconnect_auth_wait_seconds` (default 14400, four hours) of continuous credential failure,
 then reattaches by itself once a login succeeds.
 
+**A local network outage is not a dropped link either.** When this machine's own network is
+down, every attempt fails at once with `Network is unreachable`, `No route to host`, `Could
+not resolve hostname` or a connect timeout. After a laptop wakes, wifi or VPN can take
+longer to return than the whole attempt budget lasts. An attempt whose stderr matches
+`[remote] reconnect_network_patterns` does not spend `reconnect_attempts`. It retries on a
+5s backoff doubling to 60s for up to `[remote] reconnect_network_wait_seconds` (default
+14400) of continuous network failure, then reattaches by itself. While it waits, the outcome
+record reads verdict `awaiting_network`, cause `network`. When the wait runs out it says so
+under `network-wait:` and leaves verdict `gave_up`, cause `network`.
+
 **A remote launch that refuses is not a dropped link.** When the remote `ai`
 refuses to launch (a chief home it cannot find, a session that must be migrated first), it
 exits 78 rather than 1. ssh relays that status, and the ladder stops on it with one message
