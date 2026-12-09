@@ -17,6 +17,7 @@ from name_fleet import REPO, build_fleet, git
 
 from ai_cli import config, pi_adopt, session, session_naming
 from ai_cli import name_registry as reg
+from ai_cli.git_repair import WorktreeSyncResult
 
 HOST = "test-host"
 STEM = f"{REPO}-tst"
@@ -142,7 +143,7 @@ def pi_env(tmp_path, monkeypatch, interactive_terminal, register_repo):
 
     def fake_sync_worktree(*_args, **_kwargs):
         state.worktree_synced = True
-        return SimpleNamespace(process=make_subprocess_result(0, ""), stranded=None, summary="", arm="local")
+        return WorktreeSyncResult(arm="local", process=make_subprocess_result(0, ""), stranded=None, summary="")
 
     patches: list[tuple[str, dict[str, Any]]] = [
         (
