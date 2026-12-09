@@ -964,6 +964,20 @@ def test_given_the_repository_index_when_listed_then_no_claude_code_install_lock
     )
 
 
+def test_given_the_work_queue_docket_when_the_index_is_read_then_it_is_ignored_and_untracked():
+    """The docket is a local cache: its rows copy task titles, which can name private hosts."""
+    docket = "docs/ai-cli-docket.md"
+    tracked = subprocess.run(
+        ["git", "ls-files", "--", docket], capture_output=True, text=True, check=True, cwd=_repo_root()
+    ).stdout
+    ignored = subprocess.run(
+        ["git", "check-ignore", "--no-index", "--quiet", docket], check=False, cwd=_repo_root()
+    ).returncode
+
+    assert not tracked.strip(), f"{docket} is tracked in a public repository; untrack it with `git rm --cached`"
+    assert ignored == 0, f"{docket} is not ignored, so the next refresh could be committed"
+
+
 def _tracked_top_level_dirs(repo_root: Path) -> set[str]:
     """Return the name of every top-level directory with a tracked file under it."""
     listing = subprocess.run(

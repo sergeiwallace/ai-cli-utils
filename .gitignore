@@ -80,6 +80,7 @@ htmlcov/
 # Exported conversation transcripts (generated output)
 docs/conversations/*
 !docs/conversations/README.md
+docs/ai-cli-docket.md
 
 # Scratch / working notes
 SCRATCH.md
