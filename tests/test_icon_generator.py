@@ -295,6 +295,14 @@ class TestGenerateDynamicProfile:
         key_maps = json.loads(out.read_text())["Profiles"][0]["Keyboard Map"]
         assert set(key_maps) == {"0xd-0x20000-0x24", "0x7f-0x100000-0x33"}
 
+    def test_given_generated_profile_when_written_then_option_keys_send_esc_plus(self, tmp_path):
+        """Pin iTerm2's Esc+ enum value (2) for both Option keys so word-skip works automatically."""
+        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
+            out = generate_dynamic_profile("test-session", "#5e35b1", "cc")
+        profile = json.loads(out.read_text())["Profiles"][0]
+        assert profile["Option Key Sends"] == 2
+        assert profile["Right Option Key Sends"] == 2
+
     def test_write_is_atomic_no_tmp_files_left(self, tmp_path):
         # Atomic write must not leave .json.tmp files behind.
         with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
