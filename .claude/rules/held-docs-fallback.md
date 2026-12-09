@@ -7,6 +7,7 @@ paths:
   # byte for byte into project-template, so it carries no private tracking id.
   - "docs/held/**"
   - "**/docs/held/**"
+codex_roles: []
 ---
 
 # Held docs: read the canonical README first
