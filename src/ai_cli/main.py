@@ -42,6 +42,7 @@ from . import launch_reporter as _launch_reporter
 from . import name_reconcile_trigger as _name_reconcile_trigger
 from . import native_deps as _native_deps
 from . import output as _out
+from . import pi_session as _pi_session
 from . import process_manager as _process_manager
 from . import remote_machines as _remote_machines
 from . import retry as _retry
@@ -1459,6 +1460,7 @@ def _bare_engine_command(
     resume: bool = False,
     pi_provider: str = "openai-codex",
     *,
+    pi_model: str | None = None,
     session_id: str | None = None,
     agy_cmd: str | None = None,
     sandbox: bool | None = None,
@@ -1514,7 +1516,8 @@ def _bare_engine_command(
         # Pi's own default provider (google) is silently unready on
         # a fresh/typical setup, so an explicit --provider is required on every
         # launch -- omitting it makes pi fail (near-)silently on every attempt.
-        return ["pi", "--continue", "--provider", pi_provider, "--name", ai_name, *extra_args]
+        pi_flags = _pi_session.launch_flags(pi_provider, pi_model, extra_args=extra_args)
+        return ["pi", "--continue", *pi_flags, "--name", ai_name, *extra_args]
 
     if engine == "cx":
         # Codex has no launch-time name option: resume the thread this session's name
@@ -2179,6 +2182,8 @@ def _engine_script_from_meta(meta: dict, *, expected_session: str | None = None)
         claude_args=meta.get("claude_args"),
         codex_args=meta.get("codex_args"),
         pi_provider=meta.get("pi_provider", "openai-codex"),
+        pi_model=meta.get("pi_model") or None,
+        pi_args=meta.get("pi_args"),
         launch_log_path=meta.get("launch_log_path") or None,
         probe=meta.get("probe", False),
         probe_repo=probe_repo,
@@ -7298,7 +7303,10 @@ def _do_session_launch(
         reporter.phase("mode").outcome(_perm_log)
     else:
         reporter.phase("mode").outcome(permissions.log_summary())
-    pi_provider = config.get("pi", {}).get("provider", "openai-codex")
+    pi_cfg = config.get("pi", {})
+    configured_pi_provider = pi_cfg.get("provider")
+    pi_provider = configured_pi_provider or "openai-codex"
+    pi_model = pi_cfg.get("model") or None
     if agy_print_mode:
         # Headless print runs are synchronous and non-interactive; even a detached
         # invocation that passed the tmux gates above must run bare rather than in tmux.
@@ -7325,6 +7333,19 @@ def _do_session_launch(
     if engine == "p" and not shutil.which("pi"):
         reporter.error("request", "pi executable not found on PATH. Install pi, then retry.")
         sys.exit(1)
+    if engine == "p":
+        try:
+            _pi_session.validate_launch_args(pi_model=pi_model, extra_args=extra_args)
+        except _pi_session.PiLaunchArgError as exc:
+            reporter.error("request", str(exc))
+            sys.exit(1)
+        pi_warning = _pi_session.omitted_provider_warning(
+            configured_provider=configured_pi_provider,
+            pi_model=pi_model,
+            extra_args=extra_args,
+        )
+        if pi_warning:
+            reporter.warning("mode", pi_warning)
     if engine == "cx" and not shutil.which("codex"):
         reporter.error("request", "codex executable not found on PATH. Install Codex, then retry.")
         sys.exit(1)
@@ -8519,6 +8540,7 @@ def _do_session_launch(
                 effective_agy_args if engine == "g" else extra_args,
                 resume=resume,
                 pi_provider=pi_provider,
+                pi_model=pi_model,
                 session_id=session_id,
                 agy_cmd=agy_cmd,
                 sandbox=use_sandbox,
@@ -8639,6 +8661,7 @@ def _do_session_launch(
                 sandbox_flag,
                 effective_agy_args if engine == "g" else extra_args,
                 pi_provider=pi_provider,
+                pi_model=pi_model,
                 session_id=session_id,
                 agy_cmd=agy_cmd,
                 sandbox=use_sandbox,
@@ -8677,8 +8700,9 @@ def _do_session_launch(
                 target_root,
                 uuid,
                 sandbox_flag,
-                [],
+                list(extra_args) if engine == "p" else [],
                 pi_provider=pi_provider,
+                pi_model=pi_model,
                 sandbox=use_sandbox,
             )
             if engine == "cx":
@@ -8838,6 +8862,8 @@ def _do_session_launch(
         codex_args=list(extra_args) if engine == "cx" and extra_args else None,
         resume=resume,
         pi_provider=pi_provider,
+        pi_model=pi_model,
+        pi_args=list(extra_args) if engine == "p" and extra_args else None,
         launch_log_path=launch_log_path,
         probe=probe,
         probe_repo=probe_repo,

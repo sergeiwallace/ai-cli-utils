@@ -1119,12 +1119,12 @@ allow_elevated = false
 # launcher = "agy-run"
 
 [pi]
-## Provider passed to `pi --provider ...` on every launch. pi's own built-in
-## default (google) is silently unready unless you have separately configured
-## Google credentials for it -- ai-cli-utils always passes an explicit provider
-## rather than relying on that default. Run `pi auth check --provider <name>`
-## to see which providers are actually ready on this machine.
+## Provider and optional model passed to `pi` on launch. Newer pi releases require
+## `--model <pattern>` whenever `--provider <name>` is supplied; when `model` is
+## unset on those releases, `--provider` is omitted so pi uses its own configured
+## default. Run `pi auth check --provider <name>` to verify provider readiness.
 # provider = "openai-codex"
+# model = ""
 
 [project_prefixes]
 ## Task-prefix overrides, keyed by project directory name. Consulted before the

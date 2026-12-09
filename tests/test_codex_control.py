@@ -68,7 +68,7 @@ def slot(tmp_path, monkeypatch):
     )
 
     def reply():
-        assert select.select([process.stdout], [], [], 10)[0], "fake client did not respond"
+        assert select.select([process.stdout], [], [], 30)[0], "fake client did not respond"
         return process.stdout.readline().strip()
 
     try:

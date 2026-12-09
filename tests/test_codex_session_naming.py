@@ -375,7 +375,8 @@ def test_given_resume_prompt_and_no_named_thread_when_launching_then_namer_deliv
 
 @posix_only
 def test_given_existing_pi_session_when_relaunching_ai_p_then_continues_it(tmp_path):
-    calls = _run_dispatch(tmp_path, "p", first_run=True)
+    with patch("ai_cli.pi_session.provider_requires_model", return_value=False):
+        calls = _run_dispatch(tmp_path, "p", first_run=True)
 
     assert f"RUN pi --continue --provider openai-codex --name {NAME}" in calls
 
@@ -525,7 +526,8 @@ def test_given_named_codex_thread_when_bare_launching_ai_cx_then_resumes_that_th
 
 
 def test_given_pi_bare_launch_without_resume_flag_when_launching_then_continues_its_session():
-    command = _bare_engine_command("p", NAME, Path.cwd(), None, "--no-sandbox", [])
+    with patch("ai_cli.pi_session.provider_requires_model", return_value=False):
+        command = _bare_engine_command("p", NAME, Path.cwd(), None, "--no-sandbox", [])
 
     assert command == ["pi", "--continue", "--provider", "openai-codex", "--name", NAME]
 

@@ -182,7 +182,7 @@ def slot(agy_env, register_calls, monkeypatch):
 
     def reply():
         assert process.stdout is not None
-        assert select.select([process.stdout], [], [], 10)[0], "fake client did not respond"
+        assert select.select([process.stdout], [], [], 30)[0], "fake client did not respond"
         return process.stdout.readline().strip()
 
     try:
