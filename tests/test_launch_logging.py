@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -224,3 +225,158 @@ def test_given_cli_dry_run_with_two_project_prefixes_and_same_number_when_invoke
     assert any("alpha-demo-" in name for name in names), names
     assert any("beta-demo-" in name for name in names), names
     assert not any(name.startswith("c-2") for name in names), names
+
+
+def test_given_remote_attach_exits_cleanly_when_recorded_then_launch_log_has_end_time_and_status(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    from ai_cli.launch_logging import record_remote_attach_exit
+
+    monkeypatch.setattr("ai_cli.config.get_xdg_state_home", lambda: tmp_path)
+    log = create_launch_log("c-r-myproject-1")
+    assert log.path is not None
+    log.close()
+
+    ended = datetime(2026, 12, 9, 6, 30, 0, 123456, tzinfo=UTC)
+    record_remote_attach_exit(str(log.path), "c-r-myproject-1", 0, 12.5, ended_at=ended)
+
+    text = log.path.read_text(encoding="utf-8")
+    assert "[session] exit: c-r-myproject-1: remote attach client exited with status 0" in text
+    assert "after 12.5s" in text
+    assert "ended=2026-12-09T06:30:00.123456Z" in text
+
+
+def test_given_remote_attach_killed_by_signal_when_recorded_then_launch_log_names_signal(tmp_path, monkeypatch):
+    import signal
+
+    from ai_cli.launch_logging import record_remote_attach_exit
+
+    monkeypatch.setattr("ai_cli.config.get_xdg_state_home", lambda: tmp_path)
+    log = create_launch_log("c-r-myproject-1")
+    assert log.path is not None
+    log.close()
+
+    sig = getattr(signal, "SIGHUP", signal.SIGTERM)
+    record_remote_attach_exit(str(log.path), "c-r-myproject-1", -sig, 7.5)
+
+    text = log.path.read_text(encoding="utf-8")
+    assert sig.name in text
+    assert f"exit {128 + sig}" in text
+    assert "after 7.5s" in text
+
+
+def test_given_remote_attach_process_when_run_remote_tmux_attach_exits_then_status_and_end_time_logged(
+    tmp_path, monkeypatch
+):
+    from ai_cli import main
+
+    monkeypatch.setattr("ai_cli.config.get_xdg_state_home", lambda: tmp_path)
+    monkeypatch.setattr(main._transport, "restore_terminal", lambda: None)
+    monkeypatch.setattr(main._transport, "flush_terminal_input", lambda: None)
+    log = create_launch_log("c-r-myproject-1")
+    assert log.path is not None
+    log_path = log.path
+    log.close()
+
+    with pytest.raises(SystemExit) as exc_info:
+        main._run_remote_tmux_attach(
+            [sys.executable, "-c", "import sys; sys.exit(23)"],
+            session_name="c-r-myproject-1",
+            launch_log_path=str(log_path),
+        )
+
+    assert exc_info.value.code == 23
+    text = log_path.read_text(encoding="utf-8")
+    assert "c-r-myproject-1: remote attach client exited with status 23" in text
+    assert "(ended=" in text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal forwarding")
+def test_given_remote_attach_receives_sigterm_when_run_remote_tmux_attach_then_signal_and_exit_logged(
+    tmp_path, monkeypatch
+):
+    import os
+    import signal
+
+    from ai_cli import main
+
+    monkeypatch.setattr("ai_cli.config.get_xdg_state_home", lambda: tmp_path)
+    monkeypatch.setattr(main._transport, "restore_terminal", lambda: None)
+    monkeypatch.setattr(main._transport, "flush_terminal_input", lambda: None)
+    log = create_launch_log("c-r-myproject-2")
+    assert log.path is not None
+    log_path = log.path
+    log.close()
+
+    child_code = f"import os, signal, time; os.kill({os.getpid()}, signal.SIGTERM); time.sleep(10)"
+    with pytest.raises(SystemExit) as exc_info:
+        main._run_remote_tmux_attach(
+            [sys.executable, "-c", child_code],
+            session_name="c-r-myproject-2",
+            launch_log_path=str(log_path),
+        )
+
+    assert exc_info.value.code == 128 + signal.SIGTERM
+    text = log_path.read_text(encoding="utf-8")
+    assert "c-r-myproject-2: remote attach client ended by SIGTERM" in text
+    assert f"exit {128 + signal.SIGTERM}" in text
+    assert "(ended=" in text
+
+
+def test_given_missing_tmux_binary_when_run_remote_tmux_attach_then_error_surfaces_in_log_and_stderr(
+    tmp_path, monkeypatch, capsys
+):
+    from ai_cli import main
+
+    monkeypatch.setattr("ai_cli.config.get_xdg_state_home", lambda: tmp_path)
+    monkeypatch.setattr(main._transport, "restore_terminal", lambda: None)
+    monkeypatch.setattr(main._transport, "flush_terminal_input", lambda: None)
+    log = create_launch_log("c-r-myproject-3")
+    assert log.path is not None
+    log_path = log.path
+    log.close()
+
+    missing = str(tmp_path / "nonexistent-tmux-binary")
+    with pytest.raises(SystemExit) as exc_info:
+        main._run_remote_tmux_attach(
+            [missing, "attach-session", "-t", "c-r-myproject-3"],
+            session_name="c-r-myproject-3",
+            launch_log_path=str(log_path),
+        )
+
+    assert exc_info.value.code == 127
+    text = log_path.read_text(encoding="utf-8")
+    captured = capsys.readouterr()
+    assert "remote attach client could not be started" in text
+    assert "remote attach client could not be started" in captured.err
+
+
+def test_given_remote_launch_when_attach_for_launch_runs_then_routes_to_logged_remote_attach(monkeypatch):
+    from ai_cli import main
+
+    monkeypatch.delenv("TMUX", raising=False)
+    calls: list[tuple[list[str], str, str]] = []
+    monkeypatch.setattr(
+        main,
+        "_run_remote_tmux_attach",
+        lambda args, *, session_name, launch_log_path: (
+            calls.append((list(args), session_name, launch_log_path)),
+            sys.exit(0),
+        ),
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        main._attach_for_launch(
+            "c-r-myproject-1",
+            session_name="c-r-myproject-1",
+            is_remote=True,
+            launch_log_path="/tmp/c-r-myproject-1.log",
+            detach_others=True,
+        )
+
+    assert exc_info.value.code == 0
+    assert len(calls) == 1
+    args, session_name, launch_log_path = calls[0]
+    assert args[-4:] == ["attach-session", "-d", "-t", "c-r-myproject-1"]
+    assert session_name == "c-r-myproject-1"
+    assert launch_log_path == "/tmp/c-r-myproject-1.log"

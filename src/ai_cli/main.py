@@ -493,6 +493,83 @@ def _tmux_client_here() -> "tuple[str, str] | str | None":
     return session_id, max(clients)[1]
 
 
+def _run_remote_tmux_attach(args: list[str], *, session_name: str, launch_log_path: str) -> NoReturn:
+    """Run ``tmux attach-session`` as a direct foreground child and log its end status on exit.
+
+    Used on the ``--is-remote`` server side so a remote attach client's end time, exit status,
+    and terminating signal are persisted to that session's launch log instead of disappearing
+    behind ``execvp``. Stdin, stdout, and stderr remain directly inherited by ``tmux`` with no
+    intermediary PTY.
+    """
+    from .foreground import run_in_foreground
+    from .launch_logging import record_remote_attach_exit
+
+    _transport.restore_terminal()
+    _transport.flush_terminal_input()
+    _out.flush_sinks()
+    started = time.monotonic()
+    received_signal: int | None = None
+
+    def _note_signal(signum: int) -> None:
+        nonlocal received_signal
+        if received_signal is None:
+            received_signal = signum
+
+    try:
+        rc = run_in_foreground(
+            args,
+            executable=args[0],
+            forward_signals=("SIGHUP", "SIGTERM"),
+            on_signal=_note_signal,
+        )
+    except OSError as exc:
+        record_remote_attach_exit(
+            launch_log_path,
+            session_name,
+            127,
+            time.monotonic() - started,
+            failure=exc,
+        )
+        sys.exit(127)
+
+    with contextlib.suppress(Exception):
+        record_remote_attach_exit(
+            launch_log_path,
+            session_name,
+            rc,
+            time.monotonic() - started,
+            received_signal=received_signal,
+        )
+    sys.exit(128 + (-rc) if rc < 0 else rc)
+
+
+def _attach_for_launch(
+    target: str,
+    *,
+    session_name: str,
+    is_remote: bool,
+    launch_log_path: str | None,
+    detach_others: bool = False,
+    socket: str | None = None,
+) -> NoReturn:
+    """Attach the terminal for a session launch, logging attach-client exit on remote launches."""
+    nested_same_socket = bool(os.environ.get("TMUX")) and (not socket or tmux_binary.active_socket_name() == socket)
+    if is_remote and launch_log_path and not nested_same_socket:
+        _run_remote_tmux_attach(
+            tmux_binary.argv_for_socket(socket, "attach-session", *(["-d"] if detach_others else []), "-t", target),
+            session_name=session_name,
+            launch_log_path=launch_log_path,
+        )
+    if detach_others and socket:
+        _attach_terminal(target, detach_others=True, socket=socket)
+    elif detach_others:
+        _attach_terminal(target, detach_others=True)
+    elif socket:
+        _attach_terminal(target, socket=socket)
+    else:
+        _attach_terminal(target)
+
+
 def _attach_terminal(target: str, *, detach_others: bool = False, socket: str | None = None) -> NoReturn:
     """Put this terminal on tmux session ``target``: the one way a launch enters a session.
 
@@ -8241,6 +8318,10 @@ def _do_session_launch(
         )
     if resume_target is not None and resume_target.session:
         session = resume_target.session
+        if launch_log is not None and session:
+            rekeyed = launch_log.rekey(session)
+            if rekeyed is not None:
+                launch_log_path = str(rekeyed)
         _resume_socket: str | None = None
         _discovered = tmux_binary.discover_sockets()
         if len(_discovered) > 1:
@@ -8277,10 +8358,13 @@ def _do_session_launch(
             else:
                 _report_detached_launch(session, reporter, split=split)
             return
-        if _resume_socket:
-            _attach_terminal(session, socket=_resume_socket)
-        else:
-            _attach_terminal(session)
+        _attach_for_launch(
+            session,
+            session_name=session,
+            is_remote=is_remote,
+            launch_log_path=launch_log_path,
+            socket=_resume_socket,
+        )
 
     # Stale-session sweeping and index discovery both drive tmux. In bare mode
     # there is no tmux server to query (it may not even be installed), so skip
@@ -8362,6 +8446,10 @@ def _do_session_launch(
                 f"(pid {_live_owner.pid}) in tmux session '{_live_owner.session_name}'; "
                 "reattaching instead of creating a conflicting session.",
             )
+            if launch_log is not None and _live_owner.session_name:
+                rekeyed = launch_log.rekey(_live_owner.session_name)
+                if rekeyed is not None:
+                    launch_log_path = str(rekeyed)
             _session_launch_state.reattach(_live_owner.session_name)
             if not is_remote:
                 _track_launch(reporter, kind="local", name=name, session_name=_live_owner.session_name)
@@ -8370,7 +8458,12 @@ def _do_session_launch(
             if not attach:
                 _report_detached_launch(_live_owner.session_name, reporter, split=split)
                 return
-            _attach_terminal(_live_owner.session_name)
+            _attach_for_launch(
+                _live_owner.session_name,
+                session_name=_live_owner.session_name,
+                is_remote=is_remote,
+                launch_log_path=launch_log_path,
+            )
     if probe and _holds_canonical_record(session_id):
         reporter.error(
             "session",
@@ -8998,6 +9091,12 @@ def _do_session_launch(
                 _handle_once_session_exited_before_attach(session_id, launch_log_path, reporter)
                 return
             reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
+            if is_remote and launch_log_path:
+                _run_remote_tmux_attach(
+                    tmux_binary.argv_for_socket(_tmux_socket, "attach-session", "-t", once_identity.session_id),
+                    session_name=session_id,
+                    launch_log_path=launch_log_path,
+                )
             _exec_tmux(tmux_binary.argv_for_socket(_tmux_socket, "attach-session", "-t", once_identity.session_id))
             return
         identity_flags = ["-e", f"AI_SESSION_NAME={ai_name}"]
@@ -9030,6 +9129,8 @@ def _do_session_launch(
         loop = _session_wake_watch_loop(config, ai_name) if not is_remote else None
         if loop is None and attach and not os.environ.get("TMUX"):
             reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
+            if is_remote and launch_log_path:
+                _run_remote_tmux_attach(once_argv, session_name=session_id, launch_log_path=launch_log_path)
             _exec_tmux(once_argv)
         result = subprocess.run(
             once_detached_argv,
@@ -9050,10 +9151,13 @@ def _do_session_launch(
                 _report_detached_launch(session_id, reporter, split=split)
             return
         reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
-        if _tmux_socket:
-            _attach_terminal(f"={session_id}", socket=_tmux_socket)
-        else:
-            _attach_terminal(f"={session_id}")
+        _attach_for_launch(
+            f"={session_id}",
+            session_name=session_id,
+            is_remote=is_remote,
+            launch_log_path=launch_log_path,
+            socket=_tmux_socket,
+        )
 
     # Assign iTerm2 color slot before generating the script so both the pre-launch
     # emission and the embedded bash variables use the same slot.
@@ -9250,10 +9354,14 @@ def _do_session_launch(
             else:
                 _report_detached_launch(session_id, reporter, split=split)
             return
-        if _tmux_socket:
-            _attach_terminal(session_id, detach_others=True, socket=_tmux_socket)
-        else:
-            _attach_terminal(session_id, detach_others=True)
+        _attach_for_launch(
+            session_id,
+            session_name=session_id,
+            is_remote=is_remote,
+            launch_log_path=launch_log_path,
+            detach_others=True,
+            socket=_tmux_socket,
+        )
     else:
         # New session: create detached so tmux options can be set before attaching.
         # tmux always allocates a PTY for the pane regardless of client attachment,
@@ -9459,10 +9567,14 @@ def _do_session_launch(
                 _report_detached_launch(session_id, reporter, split=split)
             return
         reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
-        if _tmux_socket:
-            _attach_terminal(identity.session_id, detach_others=True, socket=_tmux_socket)
-        else:
-            _attach_terminal(identity.session_id, detach_others=True)
+        _attach_for_launch(
+            identity.session_id,
+            session_name=session_id,
+            is_remote=is_remote,
+            launch_log_path=launch_log_path,
+            detach_others=True,
+            socket=_tmux_socket,
+        )
 
 
 # --- Click command tree ---
