@@ -64,6 +64,45 @@ def _carrying(text):
     return found
 
 
+def _safe_pgid(pid: int) -> int | None:
+    with contextlib.suppress(OSError):
+        return os.getpgid(pid)
+    return None
+
+
+def _session_survivors(supervisor_pid: int | None, root: str | None, started: float) -> list[psutil.Process]:
+    """Return live processes still belonging to ``supervisor_pid``'s session/group or rooted in ``root``."""
+    if supervisor_pid is None and root is None:
+        return []
+    found: list[psutil.Process] = []
+    own_pid = os.getpid()
+    own_group = os.getpgrp()
+    own_session = os.getsid(0)
+    for process in psutil.process_iter():
+        try:
+            if process.pid == own_pid or not _alive(process):
+                continue
+            if float(process.create_time()) < started:
+                continue
+            pgid = os.getpgid(process.pid)
+            sid = os.getsid(process.pid)
+            in_supervisor_session = (
+                supervisor_pid is not None
+                and supervisor_pid not in {own_group, own_session}
+                and (pgid == supervisor_pid or sid == supervisor_pid)
+            )
+            in_root_cwd = False
+            if root is not None:
+                with contextlib.suppress(psutil.Error, OSError):
+                    cwd = process.cwd() or ""
+                    in_root_cwd = cwd == root or cwd.startswith(root + os.sep)
+            if in_supervisor_session or in_root_cwd:
+                found.append(process)
+        except (OSError, psutil.Error):
+            continue
+    return found
+
+
 def _describe(processes):
     lines = []
     for process in processes:
@@ -176,6 +215,7 @@ def test_given_a_running_supervisor_fixture_when_its_test_ends_then_no_wrapper_p
     members = []
     supervisor_pid = None
     root = None
+    started = time.time() - 1.0
     with (tmp_path / "output").open("w+") as output:
         runner = subprocess.Popen(command, env=env, stdout=output, stderr=subprocess.STDOUT)
         try:
@@ -204,11 +244,15 @@ def test_given_a_running_supervisor_fixture_when_its_test_ends_then_no_wrapper_p
 
             def assert_gone():
                 assert _wait(
-                    lambda: not any(_alive(p) for p in members) and not _carrying(root),
+                    lambda: (
+                        not any(_alive(p) for p in members)
+                        and not _carrying(root)
+                        and not _session_survivors(supervisor_pid, root, started)
+                    ),
                     lifetime + 2 if lifetime_test else _WAIT,
                 ), (
                     "the supervisor fixture left its wrapper running",
-                    _describe([*members, *_carrying(root)]),
+                    _describe([*members, *_carrying(root), *_session_survivors(supervisor_pid, root, started)]),
                 )
 
             if outcome == "long-lifetime":
@@ -225,12 +269,19 @@ def test_given_a_running_supervisor_fixture_when_its_test_ends_then_no_wrapper_p
                 runner.wait(timeout=_WAIT)
             # The fixture has no terminal or reaper heartbeat, so its entire payload
             # stays in the supervisor's group, including children launched after ready.
-            for process in members:
-                with contextlib.suppress(ProcessLookupError):
-                    if _alive(process) and os.getpgid(process.pid) == supervisor_pid:
+            deadline = time.monotonic() + _WAIT
+            while time.monotonic() < deadline:
+                survivors = _session_survivors(supervisor_pid, root, started)
+                live_members = [p for p in members if _alive(p)]
+                if not survivors and not live_members:
+                    break
+                if supervisor_pid is not None and any(
+                    _alive(p) and _safe_pgid(p.pid) == supervisor_pid for p in [*live_members, *survivors]
+                ):
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
                         os.killpg(supervisor_pid, signal.SIGKILL)
-                        break
-            for process in members:
-                with contextlib.suppress(psutil.Error):
-                    if _alive(process):
-                        process.kill()
+                for process in [*live_members, *survivors]:
+                    with contextlib.suppress(psutil.Error):
+                        if _alive(process):
+                            process.kill()
+                time.sleep(0.05)

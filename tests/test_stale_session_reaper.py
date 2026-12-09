@@ -2259,13 +2259,16 @@ fi
 
 
 def _finish_supervisor(process: subprocess.Popen[str]) -> tuple[str, str]:
-    owned = _SPAWNED_SUPERVISORS.get(process.pid)
-    if owned is not None:
-        owned.note_tree()
-    if process.poll() is None:
-        os.kill(process.pid, signal.SIGTERM)
-    stdout, stderr = _communicate_supervisor(process)
-    return stdout, stderr
+    owned = _SPAWNED_SUPERVISORS.pop(process.pid, None)
+    try:
+        if owned is not None:
+            owned.note_tree()
+        if process.poll() is None:
+            os.kill(process.pid, signal.SIGTERM)
+        return _communicate_supervisor(process)
+    finally:
+        if owned is not None:
+            owned.reap()
 
 
 _READY_WRITE = '> "$AI_CLI_TEST_CHILD_READY"'
