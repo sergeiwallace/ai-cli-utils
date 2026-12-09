@@ -2401,8 +2401,8 @@ def _discard_script_of_killed_session(script_path: Path, identity: Any, tmux_cmd
     """Kill the session a failed launch created, and delete its stable script only if it died.
 
     The script is the command of that session's pane. While the session may still be alive,
-    its pane may still start or restart on the script, so the file stays (bms-win,
-    2026-12-09: a deleted ``c-aih-bmsw-knox.sh`` left a relaunch looping on "No such file or
+    its pane may still start or restart on the script, so the file stays (a Windows host,
+    2026-12-09: a deleted ``c-myrepo-tst-1.sh`` left a relaunch looping on "No such file or
     directory"). A leftover script is harmless: every launch rewrites it.
     """
     if tmux_cmd:

@@ -1,7 +1,7 @@
 """The launcher's worktree sync hands a stale ref lock to the harness prover before it fetches.
 
-bms-win, 2026-12-09: a relaunch's sync failed on ``refs/remotes/origin/fleet-inbox/cpp-ec2.lock``,
-``fleet-inbox/sem-kg-ec2.lock`` and ``wt/aih-ec2-lou/aih-6iq1ea-p4-win.lock``, left by a git that
+On a Windows host, 2026-12-09, a relaunch's sync failed on ``refs/remotes/origin/inbox/host-a.lock``,
+``inbox/host-b.lock`` and a ``wt/...`` branch lock, left by a git that
 was killed in its ref update. Every later fetch downloads its pack and then fails on the same
 lock, and git's own message ("reference already exists") does not name the lock. Proving a
 lock may be deleted is ``storage-floor rm-stale-lock``'s job (ai-harness); the sync's job is to
@@ -24,7 +24,7 @@ from ai_cli.git_repair import sync_worktree_branch
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
-LOCK = Path("refs/remotes/origin/fleet-inbox/cpp-ec2.lock")
+LOCK = Path("refs/remotes/origin/inbox/host-a.lock")
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -41,13 +41,13 @@ def _session_clone(tmp_path: Path) -> tuple[Path, Path]:
         _git(repo, "config", "user.name", "Test User")
     _git(seed, "checkout", "-q", "-b", "main")
     _git(seed, "commit", "-q", "--allow-empty", "-m", "initial")
-    _git(seed, "push", "-q", "-u", "origin", "main", "main:fleet-inbox/cpp-ec2")
+    _git(seed, "push", "-q", "-u", "origin", "main", "main:inbox/host-a")
     _git(remote, "symbolic-ref", "HEAD", "refs/heads/main")
     local = tmp_path / "local"
     subprocess.run(["git", "clone", "-q", "--no-local", str(remote), str(local)], check=True)
     _git(local, "checkout", "-q", "--track", "-b", "wt-myproject-1", "origin/main")
     _git(seed, "commit", "-q", "--allow-empty", "-m", "advance")
-    _git(seed, "push", "-q", "origin", "main", "main:fleet-inbox/cpp-ec2")
+    _git(seed, "push", "-q", "origin", "main", "main:inbox/host-a")
     return seed, local
 
 

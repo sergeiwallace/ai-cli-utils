@@ -962,7 +962,7 @@ def clear_stale_ref_locks(repo_root: Path) -> str | None:
     """Hand every stale ref lock to ``storage-floor rm-stale-lock`` and report what it said.
 
     A git killed inside its ref update leaves ``<ref>.lock`` behind, and every later fetch then
-    downloads its pack and fails on it (bms-win, 2026-12-09: the launcher's sync failed on three
+    downloads its pack and fails on it (a Windows host, 2026-12-09: the launcher's sync failed on three
     ``refs/remotes/origin/...lock`` files). Whether a lock may be deleted is the ai-harness
     prover's decision (age, no open handle, no git that could hold it); this only finds the
     candidates. Without the prover the locks stay and the report names them and the remedy.

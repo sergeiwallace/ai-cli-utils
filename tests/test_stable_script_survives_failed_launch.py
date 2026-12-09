@@ -1,14 +1,14 @@
 """A failed launch never deletes a stable session script a tmux session may still run.
 
-bms-win, 2026-12-09: a relaunch of ``c-aih-bmsw-knox`` looped 13 times on
-``bash ...\\sessions\\c-aih-bmsw-knox.sh: No such file or directory`` while the other
+On a Windows host, 2026-12-09, a relaunch of ``c-myrepo-tst-1`` looped 13 times on
+``bash ...\\sessions\\c-myrepo-tst-1.sh: No such file or directory`` while the other
 sessions' scripts survived. The launcher writes ``sessions/<session>.sh``, asks tmux for a
 session whose pane runs it, and on several failures after that deleted the script while
 leaving the session alive (it deliberately does not kill a session it cannot fence), so the
 pane started on a deleted file. When ``new-session`` itself fails, the session of that name
 may belong to a launcher that raced this one, and its pane runs the same path.
 
-The same day ``ai internal write-stable-script c-aih-bmsw-knox`` exited 1 and printed
+The same day ``ai internal write-stable-script c-myrepo-tst-1`` exited 1 and printed
 nothing, so nobody could tell why the script could not be rewritten.
 """
 
@@ -86,12 +86,12 @@ def test_given_no_session_metadata_when_write_stable_script_runs_then_it_says_wh
     state = tmp_path / "state"
     state.mkdir()
     with (
-        patch("sys.argv", ["ai", "internal", "write-stable-script", "c-aih-bmsw-knox"]),
+        patch("sys.argv", ["ai", "internal", "write-stable-script", "c-myrepo-tst-1"]),
         patch("ai_cli.config.get_xdg_state_home", return_value=state),
     ):
         with pytest.raises(SystemExit) as exc:
             main.cli()
     assert exc.value.code == 1
     err = capsys.readouterr().err
-    assert "c-aih-bmsw-knox" in err
-    assert "session-meta-c-aih-bmsw-knox.json" in err
+    assert "c-myrepo-tst-1" in err
+    assert "session-meta-c-myrepo-tst-1.json" in err
