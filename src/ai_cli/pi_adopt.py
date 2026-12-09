@@ -42,6 +42,62 @@ def _session_directory(workspace: Path, agent: Path) -> tuple[Path, bool]:
     return directory, directory != default
 
 
+def _is_pi_process(name: str, argv: list[str]) -> bool:
+    launchers = [Path(arg.replace("\\", "/")).stem.lower() for arg in argv[:2]]
+    is_pi = Path(name or "").stem.lower() == "pi" or "pi" in launchers
+    if len(argv) > 1 and launchers[0] in {"node", "nodejs"}:
+        is_pi |= "/pi-coding-agent/" in argv[1].replace("\\", "/")
+    return is_pi
+
+
+def _argv_session_name(argv: list[str]) -> str | None:
+    for index, arg in enumerate(argv[1:], start=1):
+        if arg == "--name" and index + 1 < len(argv):
+            return argv[index + 1]
+        if arg.startswith("--name="):
+            return arg.partition("=")[2]
+    return None
+
+
+def find_live_pi_pids(*workspaces: Path, session_name: str = "") -> list[int]:
+    """Return sorted PIDs of live Pi processes in ``workspaces`` or carrying ``--name session_name``."""
+    targets: set[Path] = set()
+    for workspace in workspaces:
+        try:
+            targets.add(workspace.resolve())
+        except OSError:
+            continue
+    wanted_name = session_name.casefold() if session_name else ""
+    pids: list[int] = []
+    current_pid = os.getpid()
+    try:
+        iterator = psutil.process_iter()
+    except (psutil.Error, OSError, SystemError):
+        return []
+    for process in iterator:
+        try:
+            if process.pid == current_pid:
+                continue
+            if process.status() in {psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD}:
+                continue
+            name = process.name() or ""
+            argv = process.cmdline() or []
+            if not _is_pi_process(name, argv):
+                continue
+            if wanted_name:
+                proc_name = _argv_session_name(argv)
+                if proc_name and proc_name.casefold() == wanted_name:
+                    pids.append(process.pid)
+                    continue
+            if targets:
+                cwd = Path(process.cwd()).resolve()
+                if cwd in targets:
+                    pids.append(process.pid)
+        except (psutil.Error, OSError, SystemError):
+            continue
+    return sorted(pids)
+
+
 def _require_stopped(path: Path, identity: str, *workspaces: Path) -> None:
     """Pi may also open an exact record from a different working directory."""
     try:
@@ -50,11 +106,7 @@ def _require_stopped(path: Path, identity: str, *workspaces: Path) -> None:
             if info["status"] in {psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD}:
                 continue
             argv = info["cmdline"] or []
-            launchers = [Path(arg.replace("\\", "/")).stem.lower() for arg in argv[:2]]
-            is_pi = Path(info["name"] or "").stem.lower() == "pi" or "pi" in launchers
-            if len(argv) > 1 and launchers[0] in {"node", "nodejs"}:
-                is_pi |= "/pi-coding-agent/" in argv[1].replace("\\", "/")
-            if not is_pi:
+            if not _is_pi_process(info["name"] or "", argv):
                 continue
             if not argv:
                 raise AdoptionError(
