@@ -1395,6 +1395,32 @@ def test_cli_given_a_dry_run_when_invoked_then_reports_the_plan_and_exits_zero(c
     code, out, err = run_cli(["ai", "adopt-session", "myrepo-tst-2", "-n"])
     assert code == 0
     assert "Would adopt myrepo-tst-2" in out
+    assert "resume:" not in out
+
+
+def test_cli_given_dry_run_with_resume_artifacts_when_invoked_then_lists_move_conflict_and_stale_lock(
+    cli_world, monkeypatch
+):
+    wt = cli_world["repo"] / ".worktrees" / "myrepo-tst-2"
+    _write_transcript(cc_project_dir(wt, cli_world["home"]), OTHER_UUID, "myrepo-tst-2", wt)
+    _add_worktree(cli_world["repo"], "myrepo-tst-4")
+    root = _adopt_resume_tree(cli_world["home"], "myrepo-tst-2")
+    conflict_target = root / "outbox" / "myrepo-tst-4.md"
+    conflict_target.write_text("existing\n", encoding="utf-8")
+    stale_lock = root / "pollers" / f"myrepo-tst-2__{ATTEMPT}.lock"
+    stale_lock.write_text("", encoding="utf-8")
+    monkeypatch.setattr("ai_cli.session_adopt._lock_state", lambda *_args, **_kwargs: "stale")
+
+    code, out, err = run_cli(["ai", "adopt-session", "myrepo-tst-2", "-c", "retitle", "-I", "4", "-n"])
+
+    assert code == 0, err
+    assert "resume: 5 artifact(s)" in out
+    assert "history/myrepo-tst-2.jsonl -> myrepo-tst-4.jsonl" in out
+    assert "outbox/myrepo-tst-2.md -> myrepo-tst-4.md SKIPPED (target exists)" in out
+    assert f"pollers/myrepo-tst-2__{ATTEMPT}.lock removed (lock, no live holder)" in out
+    assert (root / "history" / "myrepo-tst-2.jsonl").exists()
+    assert not (root / "history" / "myrepo-tst-4.jsonl").exists()
+    assert stale_lock.exists()
 
 
 def test_cli_given_an_adoption_when_confirmed_then_reports_the_resolve_probe(cli_world):

@@ -11265,6 +11265,15 @@ def _print_adoption(result, out=None) -> None:
     )
     for conflict in result.memory_conflicts:
         _out.emit(Tag.ADOPT, "adopt", f"    kept existing {conflict}", file=stream)
+    if result.resume_moves:
+        _out.emit(
+            Tag.ADOPT,
+            "adopt",
+            f"  resume: {len(result.resume_moves)} artifact(s)",
+            file=stream,
+        )
+        for move in result.resume_moves:
+            _out.emit(Tag.ADOPT, "adopt", f"    {move.describe()}", file=stream)
     for line in result.rename_lines:
         _out.emit(Tag.ADOPT, "adopt", f"  {line}", file=stream)
     for line in result.hook_lines:
