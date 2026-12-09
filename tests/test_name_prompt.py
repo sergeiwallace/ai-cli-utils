@@ -17,12 +17,12 @@ import textwrap
 import time
 
 import pytest
-from name_fleet import HOST, OTHER_HOST, REPO, build_fleet
+from name_fleet import FLOW_BACKEND, HOST, OTHER_HOST, REPO, build_fleet
 
 from ai_cli import name_prompt
 from ai_cli import name_registry as reg
 
-pytestmark = pytest.mark.usefixtures("registry_backend")
+pytestmark = [pytest.mark.usefixtures("registry_backend"), FLOW_BACKEND]
 
 WORDS = frozenset({"may", "sun", "dirk", "valleys"})
 SLOT = reg.Slot(repo=REPO, repo_alias=REPO, host_alias="box", label=None, machine=HOST, client="claude-code")

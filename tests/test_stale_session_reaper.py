@@ -689,6 +689,43 @@ fi
 
 
 @pytest.mark.real_tmux
+def test_given_real_supervisor_clean_exit_when_the_ticker_is_detached_then_the_ticker_process_is_reaped(
+    real_tmux_socket: str, tmp_path: Path, real_supervisor_shell: str
+):
+    """A clean supervisor exit must reap its detached heartbeat ticker promptly via SIGTERM."""
+    stop_file = tmp_path / "stop-child"
+    child_body = f"""#!{real_supervisor_shell}
+if [[ "${{1:-}}" == "--ai-cli-child-body" ]]; then
+  printf '%s\\n' "$$" > "$AI_CLI_TEST_CHILD_READY"
+  while [[ ! -f {shlex.quote(str(stop_file))} ]]; do
+    sleep 0.05
+  done
+  exit 77
+fi
+"""
+    session_id, state_home, _ = _start_real_tmux_supervisor(
+        real_tmux_socket, tmp_path, real_supervisor_shell, is_remote=False, child_body=child_body
+    )
+    _wait_for_condition("the live child", lambda: (tmp_path / "child-ready").exists())
+    generation = _tmux_generation(real_tmux_socket, session_id)
+    hb = heartbeat_path(state_home, session_id, generation)
+    _wait_for_condition("the initial heartbeat", hb.exists)
+    ticker = _find_detached_ticker(tmp_path / "supervisor.sh")
+
+    try:
+        stop_file.write_text("stop\n", encoding="utf-8")
+        _wait_for_missing_session(real_tmux_socket, session_id)
+        _wait_for_condition(
+            "the detached heartbeat ticker to exit on clean supervisor exit",
+            lambda: _process_gone(ticker),
+        )
+        assert not hb.exists(), "heartbeat record must be revoked after clean supervisor exit"
+    finally:
+        with contextlib.suppress(psutil.Error):
+            ticker.kill()
+
+
+@pytest.mark.real_tmux
 def test_given_renamed_supervisor_during_ownership_bootstrap_when_clean_exit_then_replacement_survives(
     real_tmux_socket: str, tmp_path: Path, real_supervisor_shell: str
 ):

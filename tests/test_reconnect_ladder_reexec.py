@@ -112,7 +112,7 @@ def test_given_update_installed_during_remote_ssh_when_link_drops_then_reexecs_i
 
     with (
         patch("sys.argv", ["ai", "internal", "resume-reconnect", str(handoff_path)]),
-        patch("ai_cli.main._mark_session_ended", side_effect=lambda _rep, rid: ended_records.append(rid)),
+        patch("ai_cli.main._mark_session_ended", side_effect=lambda _rep, rid, **_kw: ended_records.append(rid)),
         patch("ai_cli.main._receive_remote_exit", return_value=False),
         patch("ai_cli.transport.subprocess.call", side_effect=fake_ssh),
         patch("subprocess.run", side_effect=capture_cleanup),

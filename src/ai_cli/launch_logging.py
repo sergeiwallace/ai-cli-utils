@@ -24,6 +24,7 @@ from typing import TextIO
 
 from . import config
 from . import output as _out
+from .atomic_file import replace_file
 from .output import inert
 
 _LOG_DIRECTORY = "launch-logs"
@@ -43,12 +44,36 @@ _MAX_LOGS_PER_SESSION = 20
 
 # Breaks a launch-log path tie when the clock cannot. See create_launch_log.
 _PATH_UNIQUIFIER = itertools.count()
+_LOG_SUFFIX_RE = re.compile(r"^\d{8}T\d{6}\.\d{6}Z-\d+(?:-\d+)?\.log$")
 
 
 def _safe_session_name(session_name: str) -> str:
     """Return a filename-safe session identifier without exposing a path."""
     normalized = re.sub(r"[^A-Za-z0-9_.-]+", "-", session_name).strip(".-")
     return normalized[:64] or "launch"
+
+
+def _log_bucket_entries(log_dir: Path, safe_name: str) -> list[Path]:
+    prefix = f"{safe_name}-"
+    return [
+        item
+        for item in log_dir.glob(f"{prefix}*.log")
+        if _LOG_SUFFIX_RE.fullmatch(item.name.removeprefix(prefix)) is not None
+    ]
+
+
+def _prune_session_logs(log_dir: Path, safe_name: str, *, keep: int, exclude: Path | None = None) -> None:
+    entries = [item for item in _log_bucket_entries(log_dir, safe_name) if item != exclude]
+    for stale in sorted(entries, key=lambda item: item.stat().st_mtime, reverse=True)[keep:]:
+        # A log that cannot be removed is one another process still holds open, which
+        # means it is still being written -- so keeping it is the correct outcome, not
+        # a concession to one platform. POSIX unlinks an open file happily (the inode
+        # outlives the directory entry), which is exactly why this was invisible there.
+        # Windows raises `PermissionError: [WinError 32]`, which `missing_ok` does not
+        # suppress, so `ai c` died inside log setup before launching anything as soon
+        # as a prune candidate belonged to a live session.
+        with contextlib.suppress(OSError):
+            stale.unlink(missing_ok=True)
 
 
 class _LoggingStderr(_out.MirroredStream):
@@ -108,6 +133,7 @@ class LaunchLog:
     path: Path | None
     stderr: TextIO = field(init=False)
     _file: TextIO | None = field(default=None, repr=False)
+    _session_name: str = field(default="", repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _mirror: TextIO | None = field(default=None, repr=False)
     #: The :data:`REMOTE_DIAGNOSTIC_ENV` file this log copies its lines into, or "".
@@ -147,6 +173,46 @@ class LaunchLog:
     def install_stderr(self) -> None:
         """Capture subsequent launch diagnostics while preserving live stderr."""
         sys.stderr = self.stderr  # type: ignore[assignment]
+
+    def rekey(self, session_name: str) -> Path | None:
+        """Rename this log to the resolved session name and apply that session's retention bucket."""
+        safe_name = _safe_session_name(session_name)
+        with self._lock:
+            if self.path is None or self._file is None or not safe_name or safe_name == self._session_name:
+                return self.path
+            log_dir = self.path.parent
+            old_prefix = f"{self._session_name}-" if self._session_name else ""
+            if old_prefix and self.path.name.startswith(old_prefix):
+                suffix = self.path.name.removeprefix(old_prefix)
+            else:
+                suffix = f"{datetime.now(UTC).strftime('%Y%m%dT%H%M%S.%fZ')}-{os.getpid()}.log"
+            new_path = log_dir / f"{safe_name}-{suffix}"
+            stem_base = suffix.removesuffix(".log")
+            while new_path.exists():
+                new_path = log_dir / f"{safe_name}-{stem_base}-{next(_PATH_UNIQUIFIER)}.log"
+            try:
+                self._file.flush()
+                self._file.close()
+            except (OSError, ValueError):
+                self._file = None
+                return self.path
+            self._file = None
+            target = self.path
+            try:
+                replace_file(self.path, new_path)
+                target = new_path
+                self.path = new_path
+                self._session_name = safe_name
+            except OSError:
+                pass
+            try:
+                fd = os.open(target, os.O_WRONLY | os.O_APPEND)
+                self._file = os.fdopen(fd, "a", encoding="utf-8")
+            except OSError:
+                self._file = None
+            if self.path == new_path:
+                _prune_session_logs(log_dir, safe_name, keep=_MAX_LOGS_PER_SESSION - 1, exclude=new_path)
+            return self.path
 
     def close(self) -> None:
         with self._lock:
@@ -188,25 +254,14 @@ def create_launch_log(session_name: str) -> LaunchLog:
         # files than the limit because several of them were the same file.
         path = log_dir / f"{safe_name}-{timestamp}-{os.getpid()}-{next(_PATH_UNIQUIFIER)}.log"
 
-    for stale in sorted(log_dir.glob(f"{safe_name}-*.log"), key=lambda item: item.stat().st_mtime, reverse=True)[
-        _MAX_LOGS_PER_SESSION - 1 :
-    ]:
-        # A log that cannot be removed is one another process still holds open, which
-        # means it is still being written -- so keeping it is the correct outcome, not
-        # a concession to one platform. POSIX unlinks an open file happily (the inode
-        # outlives the directory entry), which is exactly why this was invisible there.
-        # Windows raises `PermissionError: [WinError 32]`, which `missing_ok` does not
-        # suppress, so `ai c` died inside log setup before launching anything as soon
-        # as a prune candidate belonged to a live session.
-        with contextlib.suppress(OSError):
-            stale.unlink(missing_ok=True)
+    _prune_session_logs(log_dir, safe_name, keep=_MAX_LOGS_PER_SESSION - 1)
 
     try:
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL, 0o600)
         log_file = os.fdopen(fd, "a", encoding="utf-8")
     except OSError:
         return LaunchLog(path=None)
-    launch_log = LaunchLog(path=path, _file=log_file)
+    launch_log = LaunchLog(path=path, _file=log_file, _session_name=safe_name)
     launch_log.write_line(_out.file_text_line(f"launch log started for session {safe_name}"))
     return launch_log
 

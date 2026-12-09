@@ -548,6 +548,44 @@ def test_given_ac_7_9_two_evaluations_when_folded_then_the_streak_persists_betwe
     assert entry["triggers"]["rss"] is True
 
 
+def test_given_health_log_exceeds_limit_when_evaluated_then_rotates_and_caps_backups(home, monkeypatch):
+    monkeypatch.setattr(restart, "HEALTH_LOG_BACKUP_COUNT", 2)
+    first = evaluate(home, monkeypatch)
+    log_path = home / "restart-session" / "health.log"
+    entry_size = log_path.stat().st_size
+    monkeypatch.setattr(restart, "HEALTH_LOG_MAX_BYTES", entry_size)
+
+    second = evaluate(home, monkeypatch)
+    third = evaluate(home, monkeypatch)
+    fourth = evaluate(home, monkeypatch)
+
+    active = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    backup1 = [json.loads(line) for line in log_path.with_name("health.log.1").read_text(encoding="utf-8").splitlines()]
+    backup2 = [json.loads(line) for line in log_path.with_name("health.log.2").read_text(encoding="utf-8").splitlines()]
+
+    assert active == [fourth]
+    assert backup1 == [third]
+    assert backup2 == [second]
+    assert not log_path.with_name("health.log.3").exists()
+    assert first["session"] == "session-1"
+
+
+def test_given_action_log_exceeds_limit_when_appended_then_rotates_via_shared_helper(home, monkeypatch):
+    monkeypatch.setattr(restart, "HEALTH_LOG_MAX_BYTES", 40)
+    monkeypatch.setattr(restart, "HEALTH_LOG_BACKUP_COUNT", 1)
+
+    restart._health_log({"event": "first", "payload": "a" * 30})
+    restart._health_log({"event": "second", "payload": "b" * 30})
+
+    log_path = home / "restart-session" / "health.log"
+    active = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    backup1 = [json.loads(line) for line in log_path.with_name("health.log.1").read_text(encoding="utf-8").splitlines()]
+
+    assert active == [{"event": "second", "payload": "b" * 30}]
+    assert backup1 == [{"event": "first", "payload": "a" * 30}]
+    assert not log_path.with_name("health.log.2").exists()
+
+
 def heartbeat_spawns(home, configuration):
     with patch.object(restart.subprocess, "Popen") as spawn:
         restart.schedule_auto("session-1", configuration)

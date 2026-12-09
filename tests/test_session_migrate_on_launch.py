@@ -345,7 +345,7 @@ def test_given_the_override_when_a_partial_new_is_launched_then_it_starts_with_o
 ):
     hooks("10-notes", "notes", fail="live")
     logs = migrated["state"] / "launch-logs"
-    before = set(logs.glob("3-*.log"))
+    before = set(logs.glob(f"c-{NEW}-*.log"))
 
     code, out, err, launched = _launch(migrated, None, flag)
 
@@ -355,7 +355,7 @@ def test_given_the_override_when_a_partial_new_is_launched_then_it_starts_with_o
     assert len(warnings) == 1, err
     assert "parts left: hook notes (failed:" in warnings[0]
     assert "refusing" not in err
-    (log,) = set(logs.glob("3-*.log")) - before
+    (log,) = set(logs.glob(f"c-{NEW}-*.log")) - before
     assert "parts left: hook notes (failed:" in log.read_text(encoding="utf-8")
     assert not [r for r in _ledger(migrated) if r.get("finished")], "the pair stays partial on the ledger"
 

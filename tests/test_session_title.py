@@ -11,10 +11,12 @@ import itertools
 
 import pytest
 from launch_naming import record_stopped_session
-from name_fleet import HOST, HOST_ALIAS, OTHER_HOST, REPO, STEM, build_fleet, quiet_reporter
+from name_fleet import FLOW_BACKEND, HOST, HOST_ALIAS, OTHER_HOST, REPO, STEM, build_fleet, quiet_reporter
 
 from ai_cli import main, session_title
 from ai_cli import name_registry as reg
+
+pytestmark = FLOW_BACKEND
 
 LIVE_TMUX: list[str] = []
 

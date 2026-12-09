@@ -165,7 +165,7 @@ def _remote_preflight(command, **_kwargs):
     return subprocess.CompletedProcess(command, 0, stdout="current", stderr="")
 
 
-def _launch_remote(argv, *, runner=None, ssh_exit_codes=None, real_iterm2_setup=False, run=None):
+def _launch_remote(argv, *, runner=None, ssh_exit_codes=None, ssh_call=None, real_iterm2_setup=False, run=None):
     """Drive ``ai c -R`` over the pure-ssh transport through ``cli()``.
 
     With ``runner``, it replaces ``run_ssh_with_reconnect``. With ``ssh_exit_codes``, the
@@ -176,7 +176,10 @@ def _launch_remote(argv, *, runner=None, ssh_exit_codes=None, real_iterm2_setup=
     handoff = (
         patch("ai_cli.transport.run_ssh_with_reconnect", side_effect=runner)
         if runner is not None
-        else patch("ai_cli.transport.subprocess.call", side_effect=list(ssh_exit_codes or [0]))
+        else patch(
+            "ai_cli.transport.subprocess.call",
+            side_effect=ssh_call if ssh_call is not None else list(ssh_exit_codes or [0]),
+        )
     )
     with (
         patch("sys.argv", argv),
@@ -660,6 +663,114 @@ def test_given_no_record_written_when_ssh_exits_zero_then_the_launch_still_exits
 
     assert _launch_remote(["ai", "c", "-R", "2"], ssh_exit_codes=[0]) == 0
     assert not _registry_file(state_home).exists()
+
+
+def _launch_remote_mosh(argv, *, vpn_active: bool, exit_code: int = 0, elapsed: float = 5.0):
+    mosh_config = {
+        "remote": {
+            "default": "example-box",
+            "machines": {
+                "example-box": {
+                    **_REMOTE_CONFIG["remote"]["machines"]["example-box"],
+                    "transport": "mosh",
+                }
+            },
+        }
+    }
+    proc = MagicMock()
+    proc.pid = 42424
+    proc.returncode = exit_code
+    proc.poll.return_value = exit_code
+    proc.wait.return_value = exit_code
+    clock = iter([100.0, 100.0 + elapsed, 100.0 + elapsed])
+
+    def mosh_run(cmd, *args, **kwargs):
+        if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "ai":
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if isinstance(cmd, (list, tuple)) and cmd and "diagnostic_file=" in str(cmd[-1]):
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return _remote_preflight(cmd, **kwargs)
+
+    with (
+        patch("sys.argv", argv),
+        patch("ai_cli.main.sys.platform", "linux"),
+        patch("ai_cli.main.shutil.which", return_value="/usr/bin/tmux"),
+        patch("ai_cli.config.load_config", return_value=mosh_config),
+        patch("ai_cli.session.get_project_prefix", return_value="myproject"),
+        patch("ai_cli.session.is_current_project_resolved", return_value=True),
+        patch("ai_cli.config.get_project_aliases", return_value={}),
+        patch("ai_cli.config.get_current_project_name", return_value="myproject"),
+        patch("ai_cli.main.trigger_background_update"),
+        patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
+        patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
+        patch("ai_cli.iterm2._current_pane_tty", return_value=_PANE_TTY),
+        patch("ai_cli.transport._ensure_vpn_watcher"),
+        patch("ai_cli.transport._maybe_stop_vpn_watcher"),
+        patch("ai_cli.event_bus.open_bus", side_effect=RuntimeError("no bus")),
+        patch("ai_cli.transport._is_vpn_active", return_value=vpn_active),
+        patch("ai_cli.transport.subprocess.Popen", return_value=proc),
+        patch("subprocess.run", side_effect=mosh_run),
+        patch("ai_cli.transport._monotonic", side_effect=lambda: next(clock, 100.0 + elapsed)),
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            cli()
+    return exc_info.value.code
+
+
+def test_given_mosh_transport_runs_ssh_under_vpn_when_ssh_exits_zero_then_the_record_is_marked_ended(
+    state_home, iterm2_toml, outside_iterm2
+):
+    code = _launch_remote_mosh(["ai", "c", "-R", "2"], vpn_active=True, exit_code=0)
+
+    assert code == 0
+    outcome = json.loads((state_home / "ai-cli-utils" / "transport-outcomes" / "c-r-myproject-2.json").read_text())
+    assert outcome["verdict"] == "clean_exit"
+    assert outcome["pid"] == os.getpid()
+    (record,) = _sessions(state_home)
+    assert record["ended_at"] is not None
+    assert record["exit"]["cause"] == "manual_exit"
+    assert record["exit"]["evidence"] == {"source": "on_clean_exit"}
+
+
+def test_given_mosh_transport_exits_cleanly_when_the_loop_returns_then_the_record_is_marked_ended(
+    state_home, iterm2_toml, outside_iterm2
+):
+    code = _launch_remote_mosh(["ai", "c", "-R", "2"], vpn_active=False, exit_code=0, elapsed=20.0)
+
+    assert code == 0
+    (record,) = _sessions(state_home)
+    assert record["ended_at"] is not None
+    assert record["exit"]["cause"] == "manual_exit"
+    assert record["exit"]["evidence"] == {"source": "on_clean_exit"}
+
+
+def test_given_record_replaced_by_reattach_when_ssh_exits_zero_then_the_replacement_record_is_marked_ended(
+    state_home, iterm2_toml, outside_iterm2
+):
+    def ssh_call_with_reattach(*_args, **_kwargs):
+        original = _sessions(state_home)[0]
+        replacement = session_registry.record_launch(
+            kind="remote",
+            name="c-r-myproject-2",
+            relaunch_argv=["ai", "c", "-R", "2"],
+            cwd=None,
+            remote={"alias": "example-box", "session": "c-r-myproject-2"},
+            tty=_PANE_TTY,
+            iterm_session_id=_ITERM_SESSION_ID,
+            launcher_pid=os.getpid() + 1000,
+            config=_PERSISTENCE_DEFAULTS,
+        )
+        assert replacement is not None
+        assert replacement["id"] != original["id"]
+        return 0
+
+    code = _launch_remote(["ai", "c", "-R", "2"], ssh_call=ssh_call_with_reattach)
+
+    assert code == 0
+    (record,) = _sessions(state_home)
+    assert record["ended_at"] is not None
+    assert record["exit"]["cause"] == "manual_exit"
+    assert record["exit"]["evidence"] == {"source": "on_clean_exit"}
 
 
 def test_remote_dial_argv_is_unchanged_by_tracking(state_home, iterm2_toml, outside_iterm2):

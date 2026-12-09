@@ -126,7 +126,7 @@ from .iterm2 import (  # noqa: F401
     _resolve_iterm2_config,
     _set_iterm2_name_by_tty,
 )
-from .launch_logging import AGENT_DIAGNOSTIC_ENV, REMOTE_DIAGNOSTIC_ENV, create_launch_log
+from .launch_logging import AGENT_DIAGNOSTIC_ENV, REMOTE_DIAGNOSTIC_ENV, LaunchLog, create_launch_log
 from .launch_reporter import InstallOrigin, LaunchReporter
 from .name_commands import COMMANDS as _NAME_COMMANDS
 from .output import Tag, Untagged
@@ -3492,7 +3492,20 @@ def _dispatch_internal(argv: list[str]) -> None:
                 launch_log.install_stderr()
         reporter = _launch_reporter.active()
         record_id = state.get("record_id") or None
-        on_clean_exit = functools.partial(_mark_session_ended, reporter, record_id) if record_id else None
+        handoff_session_name = str(state.get("session_name") or "") or None
+        on_clean_exit = (
+            functools.partial(
+                _mark_session_ended,
+                reporter,
+                record_id,
+                kind="remote",
+                name=handoff_session_name,
+                remote_session=handoff_session_name,
+                launcher_pid=os.getpid(),
+            )
+            if record_id
+            else None
+        )
         on_exit_receipt = (lambda: _receive_remote_exit(record_id)) if record_id else None
         try:
             if state["mode"] == "ssh":
@@ -3542,6 +3555,7 @@ def _dispatch_internal(argv: list[str]) -> None:
                             else None,
                             remote_diagnostic_file=str(state.get("remote_diagnostic_file") or ""),
                             on_exit_receipt=on_exit_receipt,
+                            on_clean_exit=on_clean_exit,
                             ssh_diagnostic_args=list(state["ssh_diagnostic_args"])
                             if state.get("ssh_diagnostic_args")
                             else None,
@@ -4019,6 +4033,35 @@ def _project_name(pyproject: bytes) -> str | None:
     return name if isinstance(name, str) and name.strip() else None
 
 
+def _run_update_step(
+    cmd: list[str],
+    *,
+    tag: Tag,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    quiet: bool = False,
+) -> tuple[int, str]:
+    """Run one update subprocess; stream tagged lines live when verbose, capture when quiet."""
+    if quiet:
+        result = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, check=False)
+        return result.returncode, f"{result.stdout or ''}{result.stderr or ''}"
+    with subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    ) as proc:
+        captured: list[str] = []
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            captured.append(line)
+            _out.relay(tag, "update", line, err=False)
+        return proc.wait(), "".join(captured)
+
+
 def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = False, package_only: bool = False) -> None:
     """Pull, bump the version so uv cannot serve a cached build, and install.
 
@@ -4052,16 +4095,13 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
         sys.exit(1)
     started = time.monotonic()
     # Restore pyproject.toml before pull — it may be dirty from an interrupted previous update
-    restored = subprocess.run(
+    _run_update_step(
         ["git", "checkout", "--", "pyproject.toml"],
+        tag=Tag.GIT,
         cwd=project_path,
-        capture_output=True,
-        text=True,
         env=_git_env(),
-        check=False,
+        quiet=quiet,
     )
-    if not quiet:
-        _out.relay(Tag.GIT, "update", f"{restored.stdout or ''}{restored.stderr or ''}", err=True)
     if not quiet:
         _out.emit(Tag.UPDATE, "update", "Pulling latest from origin...")
     # Shape B: `git pull --rebase --autostash` exits 0 even when its
@@ -4185,12 +4225,15 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
             uv_cmd.extend([str(project_path), "--force", *full_reinstall])
             if _should_use_uv_link_mode_copy(uv_bin):
                 uv_cmd.append("--link-mode=copy")
-        result = subprocess.run(uv_cmd, cwd=project_path, capture_output=True, text=True, check=False)
-        exit_code = result.returncode
-        captured = f"{result.stdout or ''}{result.stderr or ''}"
+        exit_code, captured = _run_update_step(
+            uv_cmd,
+            tag=Tag.UPDATE,
+            cwd=project_path,
+            quiet=quiet,
+        )
     finally:
         pyproject.write_bytes(original)
-    if (exit_code != 0 or not quiet) and captured.strip():
+    if quiet and exit_code != 0 and captured.strip():
         # Quiet mode hides uv's progress, never its diagnosis.
         _out.relay(Tag.UPDATE, "update", captured, err=True)
     if exit_code == 0:
@@ -4207,21 +4250,17 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
                 pip_cmd.extend([str(project_path), *reinstall])
                 if _should_use_uv_link_mode_copy(uv_bin, venv_path):
                     pip_cmd.append("--link-mode=copy")
-                pip_result = subprocess.run(
+                pip_rc, pip_out = _run_update_step(
                     pip_cmd,
+                    tag=Tag.UPDATE,
                     env={**os.environ, "VIRTUAL_ENV": str(venv_path)},
-                    capture_output=True,
-                    text=True,
-                    check=False,
+                    quiet=quiet,
                 )
-                if not quiet:
-                    _out.relay(Tag.UPDATE, "update", f"{pip_result.stdout or ''}{pip_result.stderr or ''}", err=True)
-                elif pip_result.returncode != 0:
+                if quiet and pip_rc != 0:
                     _out.warning(
                         Tag.UPDATE,
                         "update",
-                        f"installing into {venv_path} failed (exit {pip_result.returncode}):\n"
-                        f"{(pip_result.stdout or '') + (pip_result.stderr or '')}".rstrip(),
+                        f"installing into {venv_path} failed (exit {pip_rc}):\n{pip_out}".rstrip(),
                     )
         installed = time.monotonic()
         for _cache_dir in (project_path / "src").rglob("__pycache__"):
@@ -5350,9 +5389,25 @@ def _track_launch(
     return outcome.record_id
 
 
-def _mark_session_ended(reporter: LaunchReporter, record_id: str) -> None:
+def _mark_session_ended(
+    reporter: LaunchReporter,
+    record_id: str,
+    *,
+    kind: str | None = None,
+    name: str | None = None,
+    remote_alias: str | None = None,
+    remote_session: str | None = None,
+    launcher_pid: int | None = None,
+) -> None:
     try:
-        _session_registry.mark_ended(record_id)
+        _session_registry.mark_ended(
+            record_id,
+            kind=kind,
+            name=name,
+            remote_alias=remote_alias,
+            remote_session=remote_session,
+            launcher_pid=launcher_pid,
+        )
     except Exception as exc:
         reporter.warning("terminal", f"iTerm2 session registry not updated after a clean exit ({exc})")
 
@@ -6842,6 +6897,7 @@ def _do_session_launch(
     no_direnv: bool = False,
     reporter: LaunchReporter | None = None,
     launch_log_path: str | None = None,
+    launch_log: LaunchLog | None = None,
     dry_run: bool = False,
     remote_args: "list[str] | None" = None,
     detached: bool = False,
@@ -7606,6 +7662,10 @@ def _do_session_launch(
                     sys.exit(1)
                 _new_note = None if resume else _new_session_note(engine, name, remote_prefix, remote_ai_name)
                 _session_phase.outcome(_new_note or f"resolved {remote_session_id}")
+        if launch_log is not None and remote_session_id:
+            rekeyed = launch_log.rekey(remote_session_id)
+            if rekeyed is not None:
+                launch_log_path = str(rekeyed)
         if remote_session_id:
             for _naming_arg in _remote_launch_naming_args(naming or _NamingRequest()):
                 remote_cmd += f" {_naming_arg}"
@@ -7675,6 +7735,20 @@ def _do_session_launch(
             _record_id = _track_launch(
                 reporter, kind="remote", name=name, session_name=_r_ai_name, remote=_registry_remote
             )
+            _on_clean_exit = (
+                functools.partial(
+                    _mark_session_ended,
+                    reporter,
+                    _record_id,
+                    kind="remote",
+                    name=_r_ai_name,
+                    remote_alias=_registry_remote.get("alias"),
+                    remote_session=_registry_remote.get("session"),
+                    launcher_pid=os.getpid(),
+                )
+                if _record_id
+                else None
+            )
             try:
                 reporter.handoff(engine=_engine_display_name(engine), session=_r_ai_name)
                 _transport_code = _asyncio.run(
@@ -7688,6 +7762,7 @@ def _do_session_launch(
                         diagnostic_ssh_args=diagnostic_ssh_args,
                         remote_diagnostic_file=remote_diagnostic_file,
                         on_exit_receipt=(lambda: _receive_remote_exit(_record_id)) if _record_id else None,
+                        on_clean_exit=_on_clean_exit,
                         ssh_diagnostic_args=ssh_diagnostic_args,
                         terminal_exit_codes=_remote_terminal_exits,
                         record_id=_record_id,
@@ -7732,7 +7807,18 @@ def _do_session_launch(
                     # A partial, not a lambda: pyright narrows `_record_id` here in the
                     # conditional, but not inside a closure in a function this large.
                     on_clean_exit=(
-                        functools.partial(_mark_session_ended, reporter, _record_id) if _record_id else None
+                        functools.partial(
+                            _mark_session_ended,
+                            reporter,
+                            _record_id,
+                            kind="remote",
+                            name=_r_ai_name,
+                            remote_alias=_registry_remote.get("alias"),
+                            remote_session=_registry_remote.get("session"),
+                            launcher_pid=os.getpid(),
+                        )
+                        if _record_id
+                        else None
                     ),
                     on_exit_receipt=(lambda: _receive_remote_exit(_record_id)) if _record_id else None,
                     diagnostic_ssh_args=ssh_diagnostic_args,
@@ -7984,6 +8070,10 @@ def _do_session_launch(
         except _session.SessionSlotAmbiguityError as exc:
             reporter.error("session", str(exc))
             sys.exit(1)
+        if launch_log is not None and session_id:
+            rekeyed = launch_log.rekey(session_id)
+            if rekeyed is not None:
+                launch_log_path = str(rekeyed)
         _dry_run_saved_no_worktree = (
             engine == "g"
             and not no_worktree
@@ -8119,6 +8209,10 @@ def _do_session_launch(
             else None
         )
     reporter.phase("session").outcome(_new_note or f"resolved {ai_name}")
+    if launch_log is not None and session_id:
+        rekeyed = launch_log.rekey(session_id)
+        if rekeyed is not None:
+            launch_log_path = str(rekeyed)
     if (
         engine in ("g", "cx")
         and not bare
@@ -9358,6 +9452,7 @@ def _session_command(engine: str):
                 no_direnv=no_direnv,
                 reporter=reporter,
                 launch_log_path=str(launch_log.path) if launch_log.path is not None else None,
+                launch_log=launch_log,
                 dry_run=dry_run,
                 remote_args=list(remote_args),
                 attach=_out.stdin_is_tty() and not split,

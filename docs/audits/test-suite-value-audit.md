@@ -9,7 +9,7 @@ template_version: "audit-1.0.0"
 
 # Test suite value audit
 
-The suite collects 10,893 tests from 412 files at `11fec8e1`. They come from 7,069 test functions; parametrize cases account for the other 3,824. All four batches together are projected to remove about 1,540 tests and leave about 9,360 collected. Batch 1 is done in this change and removes 369 tests.
+The suite collects 10,893 tests from 412 files at `11fec8e1`. They come from 7,069 test functions; parametrize cases account for the other 3,824. All four batches together are projected to remove about 1,580 tests and leave about 9,307 collected. Batch 1 removed 369 tests and batch 2 removed 445; both counts are measured.
 
 A suite of roughly 9,000 tests is still large. Most remaining tests are given/when/then behaviour tests that drive a CLI command or a real subprocess, and each one guards a separate rule. Getting far below 9,000 would mean dropping coverage of behaviour that ships, and this audit does not recommend that without a decision about which features need less coverage. Wall-clock time is a separate problem from the test count. It was not measured per file here. The slow tests are the ones that run real `dolt`, `git` and `tmux` processes, and batch 2 removes most of the repeated `dolt` runs.
 
@@ -55,10 +55,10 @@ Some real-tmux tests run every case under both `bash` and `zsh` (54 `zsh` cases 
 |---|---|---|---|---|
 | 1 | Inventory fan-outs and registry-free tests in the backend matrix (F-1, F-2) | 5 | 369 (measured) | done in this change |
 | 3 | Pre-standard function-level tests (F-4) | 28 | part A: 569 (measured, 14 files); part B: not measured | split into two PRs; part A done, part B (the other 14 files) planned |
-| 2 | Backend matrix on front-end naming tests (F-3) | 8 | ~395 (estimate) | planned |
+| 2 | Backend matrix on front-end naming tests (F-3) | 8, plus 1 contract file | 445 (measured) | done |
 | 4 | Wide matrices and refusal tables (F-5) | 10 | ~189 (estimate) | planned |
 
-The planned batches are ordered by saving. The whole-batch 3 estimate was ~583; part A alone saved 569, so the estimate was low. Projected collected count after batches 1, 2, 3 part A and 4: 10,893 - 369 - 569 - 395 - 189 = about 9,371, before part B's saving.
+The planned batches are ordered by saving. The whole-batch 3 estimate was ~583; part A alone saved 569, so the estimate was low. Projected collected count after batches 1, 2, 3 part A and 4: 10,893 - 369 - 445 - 569 - 189 = about 9,321, before part B's saving.
 
 ## Batch 1: removed tests and the tests that cover them
 
@@ -183,6 +183,28 @@ Kept although the audit marked the file for cuts:
 - `test_cdp.py` keeps `test_when_readiness_poll_times_out_then_prints_warning` and `test_when_readiness_poll_retries_then_sleeps_and_succeeds`. They are pre-standard mocked-clock tests, but they are the only guards of the readiness poll.
 
 Batch 3 part A changes nothing under `src/`.
+
+## Batch 2: backend cases removed and the contract tests that cover them
+
+The eight front-end modules now run on the git registry only. That is the backend `name_registry.discover()` builds for a fleet policy that names none. The shared `FLOW_BACKEND` mark in `tests/name_fleet.py` selects it. A test with its own `registry_backends` mark keeps the backends that mark names, because the closest mark wins. Every test that already carried one keeps it: the publish-race tests (git and Dolt), the name-status tests (SQLite and Dolt), and the git-only and SQLite-only cases.
+
+The covering tests were found by measurement, not by reading test names. One coverage run (`--cov=ai_cli --cov-branch`) took all 722 front-end cases plus the three contract files. A second run took the kept set only. 43 branch arcs were reached only by the dropped cases. Each is accounted for below. The per-test attribution comes from coverage contexts, which Python 3.14's `sys.monitoring` core records only for the first test that runs a line, so a row names a reaching test, not every one. After the contract cases and the two kept matrices, a third run reached every one of them except the three rows marked "not a backend behaviour".
+
+| Removed or collapsed | Cases | Covering test (kept) |
+|---|---|---|
+| `test_name_prompt.py`, every test without its own mark, `[sqlite]` and `[dolt]` | 110 | the same tests on git. The storage they reach (reserve, hold, add a hand-chosen name, refusal reasons) is pinned per backend by `test_name_backend_parity.py` and `test_name_dolt.py`. |
+| `test_session_title.py`, the same | 92 | the same tests on git |
+| `test_migrate_to_name.py`, the same | 64 | the same tests on git. The rename record is a table of its own on both database backends (insert, update, delete in `name_schema.compile_change`), and only these cases wrote it there. New contract cases, on SQLite and Dolt: `test_given_a_rename_reserved_when_completed_then_its_record_goes_from_intent_to_complete`, `test_given_a_failed_rename_when_released_then_its_record_and_row_are_gone`, and `test_given_a_rename_held_incomplete_when_completed_then_its_recovery_is_cleared_and_the_row_active`, which updates a row whose JSON recovery column is set (`name_schema._comparable`). |
+| `test_migrate_to_name.py::test_given_a_refused_target_when_migration_dry_runs_then_real_refusal_is_reported[dolt-*]`, `..._session_adopted_with_a_name_..._then_the_name_is_reserved_and_index_adoption_is_unchanged[dolt]` | 6 | the same tests on git and SQLite. They keep SQLite because a dry run and an adoption plan read a local SQLite registry without creating it (`SqliteRegistry.inspect`, `session_naming.naming_snapshot`, `adopt_migrate._plan`), a path only that backend takes. On Dolt they take the same `snapshot(fetch=False)` path as git. |
+| `test_name_release.py`, every test without its own mark, `[sqlite]` and `[dolt]` | 60 | the same tests on git |
+| `test_session_name_launch.py`, the same | 46 | the same tests on git |
+| a Dolt read whose fetch fails (`DoltRegistry._fetch_once`), reached by dropped `[dolt]` cases in the title and launch modules | - | new contract case `test_given_the_remote_gone_when_the_registry_is_read_then_it_is_unreachable_naming_the_ref` (Dolt) |
+| `test_locate_session.py`, the same | 44 | the same tests on git |
+| `test_migrate_to_name_resume.py`, `[sqlite]` and `[dolt]` | 22 | the same tests on git |
+| `test_hand_chosen_own_spare.py`, `[sqlite]` and `[dolt]` | 14 | the same tests on git |
+| not a backend behaviour: the `dolt sql` time-out message (`name_dolt.DoltRegistry.dolt`), a read refusal re-raised (`DoltRegistry._read`), and the launch heartbeat (`launch_reporter`) | - | reached only by `test_session_name_launch.py::..._reserve_fails_with_a_spare_left_..._name_the_cause[dolt-contended]`, which failed in the baseline run because `dolt sql` ran past its 170 s budget on a host at load 70. No passing case reaches these lines by design. The time-out message keeps its own contract test, `test_name_dolt.py::test_given_a_clone_that_overruns_its_budget_when_it_is_stopped_then_the_error_names_the_setting_and_dolts_output`. |
+
+Front-end collected cases went from 737 to 285 (counted after merging main, whose five new prompt tests also run once), and the parity file from 24 to 31: 445 fewer in total. In the baseline run, the dropped cases took 4,280 s of the 5,215 s the eight front-end files spent, measured serially (`-n 0`) at host load 65 to 70. Batch 2 changes nothing under `src/`.
 
 ## Per-file verdicts
 
