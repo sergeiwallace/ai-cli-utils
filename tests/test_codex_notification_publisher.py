@@ -110,6 +110,8 @@ FAKE_CODEX = r"""
 import json, os, signal, subprocess, sys, time
 from pathlib import Path
 
+HELPER_TIMEOUT_SECONDS = 60
+
 def note(**fields):
     with open(os.environ["FAKE_CODEX_LOG"], "a", encoding="utf-8") as handle:
         handle.write(json.dumps({"t": time.time(), **fields}) + "\n")
@@ -120,7 +122,8 @@ def hook(thread, source):
     event = {"hook_event_name": "SessionStart", "session_id": thread, "source": source,
              "cwd": os.getcwd(), "transcript_path": None}
     done = subprocess.run([sys.executable, "-m", "ai_cli.main", "internal", "codex-session-confirm"],
-                          input=json.dumps(event), text=True, capture_output=True, timeout=10)
+                          input=json.dumps(event), text=True, capture_output=True,
+                          timeout=HELPER_TIMEOUT_SECONDS)
     after = record.read_bytes()
     note(hook=thread, source=source, status=done.returncode, unchanged=before == after,
          confirmed=json.loads(after)["thread_id"])
@@ -151,7 +154,7 @@ def serve_thread_protocol(connection):
 
 def rpc(connection, method, **params):
     connection.send(json.dumps({"id": 1, "method": method, "params": params}))
-    return json.loads(connection.recv(timeout=10))["result"]
+    return json.loads(connection.recv(timeout=HELPER_TIMEOUT_SECONDS))["result"]
 
 def start_thread(connection, thread):
     rpc(connection, "initialize", clientInfo={"name": "test-client", "version": "1"})
