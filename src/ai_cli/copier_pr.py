@@ -82,6 +82,32 @@ class PendingUpdatePR:
     url: str
 
 
+def _resolve_ssh_hostname(host: str, *, username: str | None, cwd: Path, env: dict[str, str]) -> str:
+    """Resolve an OpenSSH Host alias to its effective HostName, falling back to ``host``."""
+    target = f"{username}@{host}" if username else host
+    try:
+        result = subprocess.run(
+            ["ssh", "-G", "--", target],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=_STEP_TIMEOUT,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return host
+    if result.returncode != 0:
+        return host
+    for line in result.stdout.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == "hostname":
+            resolved = parts[1].strip()
+            if resolved:
+                return resolved
+    return host
+
+
 def _open_update_pr(wt_dir: Path, project_name: str, source: str) -> PendingUpdatePR:
     """Reuse an open PR or publish a versioned branch and open a PR for it."""
     _, short = _template_tip(source)
@@ -109,7 +135,8 @@ def _open_update_pr(wt_dir: Path, project_name: str, source: str) -> PendingUpda
 
     git = ["git", "-C", str(wt_dir)]
     origin = run([*git, "remote", "get-url", "origin"], "Origin lookup").stdout.strip()
-    if "://" not in origin:
+    is_ssh = "://" not in origin
+    if is_ssh:
         # Git also accepts SSH remotes in the form git@host:owner/repo.git.
         origin = re.sub(r"^([^/@]+@)?([^/:]+):", r"ssh://\1\2/", origin)
     try:
@@ -117,7 +144,10 @@ def _open_update_pr(wt_dir: Path, project_name: str, source: str) -> PendingUpda
         repo = parsed.path.strip("/").removesuffix(".git")
         if parsed.hostname is None or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
             raise ValueError("expected host and repository path")
-        env["GH_REPO"] = f"{parsed.hostname}/{repo}"
+        host = parsed.hostname
+        if is_ssh or parsed.scheme == "ssh":
+            host = _resolve_ssh_hostname(host, username=parsed.username, cwd=wt_dir, env=env)
+        env["GH_REPO"] = f"{host}/{repo}"
     except ValueError as exc:
         raise RuntimeError("Origin does not identify a GitHub repository") from exc
 
