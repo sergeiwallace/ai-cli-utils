@@ -66,6 +66,7 @@ import psutil
 from . import config as _config
 from . import session_migrate as _session_migrate
 from . import session_registry as _session_registry
+from . import vscode_interpreter_state as _vscode
 from .branch_rename import anchor_ref
 from .canonical_worktrees import CanonicalWorktreeRegistryError, unregister_canonical_worktree
 from .cc_migrate import cc_project_dir
@@ -711,6 +712,7 @@ def retire_session(
         result.session_rows = _drop_session_rows(name, dry_run=True)
     except _session_registry.RegistryError as exc:
         result.warnings.append(f"the session registry cannot be read, so its rows for {name} stay: {exc}")
+    result.warnings.extend(_vscode.find_removed_worktree_references([wt]))
     if dry_run:
         return result
 
