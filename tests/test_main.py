@@ -63,31 +63,21 @@ class TestXdgHelpers:
     code under test was behaving exactly as specified.
     """
 
-    def test_get_xdg_state_home_when_env_var_set_then_uses_it(self, monkeypatch, tmp_path):
+    def test_given_xdg_variables_set_or_unset_when_resolving_state_and_cache_homes_then_each_falls_back_to_its_default(
+        self, monkeypatch, tmp_path
+    ):
         monkeypatch.setattr("sys.platform", "linux")
-        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-        result = get_xdg_state_home()
-        assert result == tmp_path / "ai-cli-utils"
-
-    def test_get_xdg_state_home_when_no_env_var_then_uses_default(self, monkeypatch):
-        monkeypatch.setattr("sys.platform", "linux")
-        monkeypatch.delenv("XDG_STATE_HOME", raising=False)
-        result = get_xdg_state_home()
-        assert result.name == "ai-cli-utils"
-        assert ".local/state" in result.as_posix()
-
-    def test_get_xdg_cache_home_when_env_var_set_then_uses_it(self, monkeypatch, tmp_path):
-        monkeypatch.setattr("sys.platform", "linux")
-        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-        result = get_xdg_cache_home()
-        assert result == tmp_path / "ai-cli-utils"
-
-    def test_get_xdg_cache_home_when_no_env_var_then_uses_default(self, monkeypatch):
-        monkeypatch.setattr("sys.platform", "linux")
-        monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
-        result = get_xdg_cache_home()
-        assert result.name == "ai-cli-utils"
-        assert ".cache" in result.as_posix()
+        resolved = {}
+        for var, getter, default in (
+            ("XDG_STATE_HOME", get_xdg_state_home, ".local/state"),
+            ("XDG_CACHE_HOME", get_xdg_cache_home, ".cache"),
+        ):
+            monkeypatch.setenv(var, str(tmp_path))
+            resolved[(var, "set")] = getter() == tmp_path / "ai-cli-utils"
+            monkeypatch.delenv(var)
+            unset = getter()
+            resolved[(var, "unset")] = unset.name == "ai-cli-utils" and default in unset.as_posix()
+        assert [key for key, ok in resolved.items() if not ok] == []
 
 
 # --- load_config tests ---
@@ -135,19 +125,15 @@ class TestMigrateXdgDir:
 
 
 class TestSweepStaleIterm2Profiles:
-    def test_when_profile_dir_does_not_exist_then_returns(self, tmp_path):
-        nonexistent = tmp_path / "no-such-dir"
-        mock_ig = MagicMock()
-        mock_ig._dynamic_profile_dir.return_value = nonexistent
-        mock_ig._DYNAMIC_PROFILE_PREFIX = "ai-cli-"
-        with patch.dict("sys.modules", {"ai_cli.icon_generator": mock_ig}):
-            _sweep_stale_iterm2_profiles()
-
-    def test_when_exception_occurs_then_suppressed(self):
-        mock_ig = MagicMock()
-        mock_ig._dynamic_profile_dir.side_effect = RuntimeError("broken")
-        with patch.dict("sys.modules", {"ai_cli.icon_generator": mock_ig}):
-            _sweep_stale_iterm2_profiles()
+    def test_when_the_profile_dir_is_missing_or_unreadable_then_the_sweep_does_not_raise(self, tmp_path):
+        missing = MagicMock()
+        missing._dynamic_profile_dir.return_value = tmp_path / "no-such-dir"
+        missing._DYNAMIC_PROFILE_PREFIX = "ai-cli-"
+        broken = MagicMock()
+        broken._dynamic_profile_dir.side_effect = RuntimeError("broken")
+        for module in (missing, broken):
+            with patch.dict("sys.modules", {"ai_cli.icon_generator": module}):
+                _sweep_stale_iterm2_profiles()
 
 
 # --- Group 3: _load_iterm2_config ---
@@ -171,44 +157,20 @@ class TestLoadIterm2Config:
 
 
 class TestAssignIterm2ColorSlot:
-    def test_when_iterm2_disabled_via_config_then_returns_none(self):
-        with (
-            patch("ai_cli.iterm2._is_iterm2", return_value=True),
-            patch(
-                "ai_cli.iterm2._load_iterm2_config",
-                return_value={"iterm2": {"enabled": False}},
-            ),
-        ):
-            result = _assign_iterm2_color_slot("session-1", "c", "myproject")
-        assert result is None
-
-    def test_when_color_disabled_via_config_then_returns_none(self):
-        with (
-            patch("ai_cli.iterm2._is_iterm2", return_value=True),
-            patch(
-                "ai_cli.iterm2._load_iterm2_config",
-                return_value={"iterm2": {"enabled": True, "color": {"enabled": False}}},
-            ),
-        ):
-            result = _assign_iterm2_color_slot("session-1", "c", "myproject")
-        assert result is None
-
-    def test_when_palette_empty_then_returns_none(self):
-        with (
-            patch("ai_cli.iterm2._is_iterm2", return_value=True),
-            patch(
-                "ai_cli.iterm2._load_iterm2_config",
-                return_value={
-                    "iterm2": {
-                        "enabled": True,
-                        "color": {"enabled": True},
-                        "palette": {},
-                    }
-                },
-            ),
-        ):
-            result = _assign_iterm2_color_slot("session-1", "c", "myproject")
-        assert result is None
+    def test_when_iterm2_or_colour_is_disabled_or_the_palette_is_empty_then_no_slot_is_assigned(self):
+        configs = {
+            "iterm2 disabled": {"iterm2": {"enabled": False}},
+            "colour disabled": {"iterm2": {"enabled": True, "color": {"enabled": False}}},
+            "empty palette": {"iterm2": {"enabled": True, "color": {"enabled": True}, "palette": {}}},
+        }
+        assigned = {}
+        for name, config in configs.items():
+            with (
+                patch("ai_cli.iterm2._is_iterm2", return_value=True),
+                patch("ai_cli.iterm2._load_iterm2_config", return_value=config),
+            ):
+                assigned[name] = _assign_iterm2_color_slot("session-1", "c", "myproject")
+        assert {name: slot for name, slot in assigned.items() if slot is not None} == {}
 
     # Group 5: corrupt lease file
     def test_when_lease_file_is_corrupt_json_then_uses_empty_leases(self, tmp_path):
@@ -719,43 +681,28 @@ class TestGetEngineScript:
         assert done.returncode == 0, done.stderr
 
 
-def test_given_pi_bare_launch_when_not_resuming_then_still_continues_named_session():
-    with patch("ai_cli.pi_session.provider_requires_model", return_value=False):
-        command = _bare_engine_command("p", "myproject-1", Path.cwd(), None, "--no-sandbox", [])
-
-    assert command == ["pi", "--continue", "--provider", "openai-codex", "--name", "myproject-1"]
-
-
-def test_given_pi_bare_launch_when_resuming_then_continues_named_session():
-    with patch("ai_cli.pi_session.provider_requires_model", return_value=False):
-        command = _bare_engine_command("p", "myproject-1", Path.cwd(), None, "--no-sandbox", [], resume=True)
-
-    assert command == ["pi", "--continue", "--provider", "openai-codex", "--name", "myproject-1"]
-
-
-def test_given_pi_bare_launch_when_provider_configured_then_uses_configured_provider():
-    # pi's own default provider (google) is silently unready almost
-    # everywhere -- ai-cli-utils must never launch pi without an explicit --provider.
-    with patch("ai_cli.pi_session.provider_requires_model", return_value=False):
-        command = _bare_engine_command(
-            "p", "myproject-1", Path.cwd(), None, "--no-sandbox", [], pi_provider="anthropic"
-        )
-
-    assert command == ["pi", "--continue", "--provider", "anthropic", "--name", "myproject-1"]
-
-
-def test_given_codex_bare_launch_when_not_resuming_then_starts_interactive_codex():
-    with patch("ai_cli.codex_session.exclusive_process_flags", return_value=[]):
-        command = _bare_engine_command("cx", "myproject-1", Path.cwd(), None, "--no-sandbox", [])
-
-    assert command == ["codex", "--dangerously-bypass-approvals-and-sandbox"]
-
-
-def test_given_codex_bare_launch_when_resuming_then_resumes_last_session_in_worktree():
-    with patch("ai_cli.codex_session.exclusive_process_flags", return_value=[]):
-        command = _bare_engine_command("cx", "myproject-1", Path.cwd(), None, "--no-sandbox", [], resume=True)
-
-    assert command == ["codex", "--dangerously-bypass-approvals-and-sandbox", "resume", "--last"]
+def test_given_pi_or_codex_bare_launches_when_building_the_command_then_each_matches_its_engine_contract():
+    """pi always continues its named session, with an explicit --provider: pi's own
+    default provider is silently unready almost everywhere. codex starts unlocked and
+    resumes the last session in the worktree."""
+    pi_default = ["pi", "--continue", "--provider", "openai-codex", "--name", "myproject-1"]
+    rows = [
+        (("p", {}), pi_default),
+        (("p", {"resume": True}), pi_default),
+        (("p", {"pi_provider": "anthropic"}), ["pi", "--continue", "--provider", "anthropic", "--name", "myproject-1"]),
+        (("cx", {}), ["codex", "--dangerously-bypass-approvals-and-sandbox"]),
+        (("cx", {"resume": True}), ["codex", "--dangerously-bypass-approvals-and-sandbox", "resume", "--last"]),
+    ]
+    wrong = []
+    with (
+        patch("ai_cli.codex_session.exclusive_process_flags", return_value=[]),
+        patch("ai_cli.pi_session.provider_requires_model", return_value=False),
+    ):
+        for (engine, kwargs), expected in rows:
+            command = _bare_engine_command(engine, "myproject-1", Path.cwd(), None, "--no-sandbox", [], **kwargs)
+            if command != expected:
+                wrong.append((engine, kwargs, command))
+    assert wrong == []
 
 
 def test_given_matching_claude_transcript_when_bare_launching_then_resumes_its_session_id():
@@ -1342,70 +1289,35 @@ class TestCmdTunnelStatus:
 
 
 class TestCliDispatchExtended:
-    def test_when_quota_status_subcommand_then_dispatches(self):
-        with (
-            patch("sys.argv", ["ai", "quota", "status"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.quota.quota_status", return_value=0),
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-            assert exc.value.code == 0
+    def test_given_quota_and_copier_update_subcommands_when_invoked_then_their_handlers_run(self):
+        rows = [
+            (["quota", "status"], "ai_cli.quota.quota_status"),
+            (["quota", "history"], "ai_cli.quota.quota_history"),
+            (["quota", "publish"], "ai_cli.quota.quota_publish"),
+            (["quota", "record", "sid1", "mac1", "claude-sonnet", "1000"], "ai_cli.quota.quota_record"),
+            (["copier-update"], "ai_cli.copier_update.run_copier_update"),
+            (["copier-update", "--project", "myproject"], "ai_cli.copier_update.run_copier_update"),
+        ]
+        wrong = []
+        for argv, handler in rows:
+            with patch(handler, return_value=0) as mock_handler, patch.dict(os.environ, {"AI_HOST": "server-1"}):
+                exit_code, _, _ = run_cli(["ai", *argv])
+            if exit_code != 0 or mock_handler.call_count != 1:
+                wrong.append((argv, exit_code, mock_handler.call_count))
+        assert wrong == []
 
-    def test_when_quota_history_subcommand_then_dispatches(self):
-        with (
-            patch("sys.argv", ["ai", "quota", "history"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.quota.quota_history", return_value=0),
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-            assert exc.value.code == 0
-
-    def test_when_quota_publish_subcommand_then_dispatches(self):
-        with (
-            patch("sys.argv", ["ai", "quota", "publish"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.quota.quota_publish", return_value=0),
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-            assert exc.value.code == 0
-
-    def test_when_quota_record_subcommand_then_dispatches(self):
-        with (
-            patch("sys.argv", ["ai", "quota", "record", "sid1", "mac1", "claude-sonnet", "1000"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.quota.quota_record", return_value=0),
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-            assert exc.value.code == 0
-
-    def test_when_quota_record_missing_args_then_exits_1(self):
-        with (
-            patch("sys.argv", ["ai", "quota", "record"]),
-            patch("ai_cli.config.load_config", return_value={}),
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-            assert exc.value.code == 1
-
-    def test_when_copier_update_dispatches_on_any_host(self):
-        with (
-            patch("sys.argv", ["ai", "copier-update"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-            patch.dict(os.environ, {"AI_HOST": "hetzner"}),
-            patch("ai_cli.copier_update.run_copier_update", return_value=0),
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-            assert exc.value.code == 0
-
-    def test_when_color_subcommand_no_arg_then_exits_1(self):
-        exit_code, _, _ = run_cli(["ai", "color"])
-        assert exit_code == 1
+    def test_given_incomplete_quota_color_tunnel_or_remote_commands_when_invoked_then_each_exits_1(self):
+        argvs = [
+            ["quota", "record"],
+            ["color"],
+            ["tunnel"],
+            ["tunnel", "stop"],
+            ["tunnel", "unknown"],
+            ["c", "--project-prefix", "myprefix", "-R"],
+            ["c", "--project-prefix", "myprefix", "-R", "--unrecognized"],
+        ]
+        codes = {" ".join(argv): run_cli(["ai", *argv])[0] for argv in argvs}
+        assert {argv: code for argv, code in codes.items() if code != 1} == {}
 
     def test_when_color_subcommand_no_session_env_then_exits_1(self, monkeypatch):
         monkeypatch.delenv("AI_TMUX_SESSION", raising=False)
@@ -1432,10 +1344,6 @@ class TestCliDispatchExtended:
                 cli()
             assert exc.value.code == 0
 
-    def test_when_tunnel_no_args_then_exits_1(self):
-        exit_code, _, _ = run_cli(["ai", "tunnel"])
-        assert exit_code == 1
-
     def test_when_tunnel_stop_dispatches(self, tmp_path):
         with (
             patch("sys.argv", ["ai", "tunnel", "stop", "9222"]),
@@ -1448,10 +1356,6 @@ class TestCliDispatchExtended:
             assert exc.value.code == 0
             mock_stop.assert_called_once_with(9222)
 
-    def test_when_tunnel_stop_no_port_then_exits_1(self):
-        exit_code, _, _ = run_cli(["ai", "tunnel", "stop"])
-        assert exit_code == 1
-
     def test_when_tunnel_status_dispatches(self):
         with (
             patch("sys.argv", ["ai", "tunnel", "status"]),
@@ -1463,21 +1367,6 @@ class TestCliDispatchExtended:
                 cli()
             assert exc.value.code == 0
             mock_status.assert_called_once()
-
-    def test_when_tunnel_unknown_action_exits_1(self):
-        exit_code, _, _ = run_cli(["ai", "tunnel", "unknown"])
-        assert exit_code == 1
-
-    def test_when_copier_update_with_project_flag_then_dispatches(self, tmp_path):
-        with (
-            patch("sys.argv", ["ai", "copier-update", "--project", "myproject"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.copier_update.run_copier_update", return_value=0),
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-            assert exc.value.code == 0
 
     def test_when_color_known_palette_name_then_resolves_hex(self):
         """lines 2304-2305: palette name resolves to hex."""
@@ -1531,29 +1420,6 @@ class TestCliDispatchExtended:
             assert exc.value.code == 0  # exception is caught, execution continues
             assert "icon generation failed" in capsys.readouterr().err
 
-    def test_when_project_prefix_flag_then_uses_it(self):
-        """line 2665: --project-prefix arg is used directly as project_prefix."""
-        with (
-            patch("sys.argv", ["ai", "c", "--project-prefix", "myprefix", "-R"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-            assert exc.value.code == 1  # exits because -R requires remote host
-
-    def test_when_unknown_arg_then_used_as_session_name(self):
-        """line 2685: unrecognized arg in unknown → used as name when args.name is empty."""
-        # args.name is empty (no positional); --unrecognized-flag lands in unknown
-        with (
-            patch("sys.argv", ["ai", "c", "--project-prefix", "myprefix", "-R", "--unrecognized"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-            assert exc.value.code == 1  # exits because -R requires remote host
-
     def test_when_keyboard_interrupt_raised_then_exits_cleanly_without_traceback(self):
         """A raw Ctrl-C (e.g. from the registry-sync input() prompt) must not
         propagate past cli() as an unhandled KeyboardInterrupt — standalone_mode=False
@@ -1565,37 +1431,22 @@ class TestCliDispatchExtended:
 
 
 class TestResolveIsRemote:
-    def test_when_flag_true_then_returns_true_regardless_of_host(self):
-        with patch.dict(os.environ, {"AI_HOST": "mac"}):
-            assert _resolve_is_remote(True) is True
-
-    def test_when_flag_false_and_mac_host_then_returns_false(self):
-        with patch.dict(os.environ, {"AI_HOST": "mac"}):
-            assert _resolve_is_remote(False) is False
-
-    def test_when_flag_false_and_named_linux_host_then_returns_false(self):
-        """A named host is NOT evidence of a remote session.
-
-        This previously returned True for any AI_HOST != "mac", which made every
-        ordinary local launch on a Linux workstation take the remote branch and
-        create its worktree inside the configured main project instead of the
-        repo the user was in.
-        """
-        with patch.dict(os.environ, {"AI_HOST": "my-linux-box"}):
-            assert _resolve_is_remote(False) is False
-
-    def test_when_flag_false_and_arbitrary_host_then_returns_false(self):
-        with patch.dict(os.environ, {"AI_HOST": "devserver"}):
-            assert _resolve_is_remote(False) is False
-
-    def test_when_flag_false_and_no_host_env_then_returns_false(self):
-        env = {k: v for k, v in os.environ.items() if k != "AI_HOST"}
-        with patch.dict(os.environ, env, clear=True):
-            assert _resolve_is_remote(False) is False
-
-    def test_when_flag_false_and_empty_host_then_returns_false(self):
-        with patch.dict(os.environ, {"AI_HOST": ""}):
-            assert _resolve_is_remote(False) is False
+    def test_given_the_remote_flag_and_host_names_when_resolving_then_only_the_flag_makes_a_session_remote(self):
+        """A named host is NOT evidence of a remote session. This previously returned True
+        for any AI_HOST other than mac, which made every ordinary local launch on a Linux
+        workstation take the remote branch and create its worktree inside the configured
+        main project instead of the repo the user was in."""
+        rows = [(True, "mac", True), (False, "mac", False), (False, "my-linux-box", False), (False, "devserver", False)]
+        rows += [(False, "", False), (False, None, False)]
+        wrong = []
+        for flag, host, expected in rows:
+            env = {k: v for k, v in os.environ.items() if k != "AI_HOST"}
+            if host is not None:
+                env["AI_HOST"] = host
+            with patch.dict(os.environ, env, clear=True):
+                if _resolve_is_remote(flag) is not expected:
+                    wrong.append((flag, host))
+        assert wrong == []
 
 
 class TestEnsureNatsTunnel:

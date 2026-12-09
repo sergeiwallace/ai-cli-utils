@@ -39,53 +39,43 @@ def _clean_terminal_env(monkeypatch):
 class TestResolveIterm2Config:
     """Tests for _resolve_iterm2_config."""
 
-    def test_when_no_overrides_then_returns_empty(self):
-        cfg = make_iterm2_config()
-        result = _resolve_iterm2_config(cfg, "c-session-1")
-        assert result == {}
-
-    def test_when_codex_engine_then_uses_codex_profile_type(self):
+    def test_given_layered_configs_when_resolving_then_session_beats_project_beats_defaults(self):
+        rows = [
+            ({}, "", {}),
+            ({"defaults": {"tab_color": "blue"}}, "", {"tab_color": "blue"}),
+            (
+                {"defaults": {"tab_color": "blue"}, "projects": {"myproject": {"tab_color": "green"}}},
+                "myproject",
+                {"tab_color": "green"},
+            ),
+            (
+                {"projects": {"myproject": {"tab_color": "green"}}, "sessions": {"c-session-1": {"tab_color": "red"}}},
+                "myproject",
+                {"tab_color": "red"},
+            ),
+            (
+                {"sessions": {"c-session-1": {"tab_color": "orange", "icon_color": "#4a7535"}}},
+                "",
+                {"tab_color": "orange", "icon_color": "#4a7535"},
+            ),
+            ({"projects": {"myproject": {"tab_color": "teal"}}}, "", {}),
+            (
+                {
+                    "defaults": {"tab_color": "purple"},
+                    "projects": {"other": {"tab_color": "teal"}},
+                    "sessions": {"other-session": {"tab_color": "red"}},
+                },
+                "myproject",
+                {"tab_color": "purple"},
+            ),
+        ]
+        wrong = []
+        for layers, project, expected in rows:
+            got = _resolve_iterm2_config(make_iterm2_config(**layers), "c-session-1", project_name=project)
+            if got != expected:
+                wrong.append((layers, project, got))
+        assert wrong == []
         assert _iterm2_session_type("cx") == "codex"
-
-    def test_defaults_returned_when_no_project_or_session(self):
-        cfg = make_iterm2_config(defaults={"tab_color": "blue"})
-        result = _resolve_iterm2_config(cfg, "c-session-1")
-        assert result["tab_color"] == "blue"
-
-    def test_project_overrides_defaults(self):
-        cfg = make_iterm2_config(
-            defaults={"tab_color": "blue"},
-            projects={"myproject": {"tab_color": "green"}},
-        )
-        result = _resolve_iterm2_config(cfg, "c-session-1", project_name="myproject")
-        assert result["tab_color"] == "green"
-
-    def test_session_overrides_project(self):
-        cfg = make_iterm2_config(
-            projects={"myproject": {"tab_color": "green"}},
-            sessions={"c-session-1": {"tab_color": "red"}},
-        )
-        result = _resolve_iterm2_config(cfg, "c-session-1", project_name="myproject")
-        assert result["tab_color"] == "red"
-
-    def test_session_icon_color_returned(self):
-        cfg = make_iterm2_config(sessions={"c-session-1": {"tab_color": "orange", "icon_color": "#4a7535"}})
-        result = _resolve_iterm2_config(cfg, "c-session-1")
-        assert result["icon_color"] == "#4a7535"
-
-    def test_project_name_empty_skips_project_lookup(self):
-        cfg = make_iterm2_config(projects={"myproject": {"tab_color": "teal"}})
-        result = _resolve_iterm2_config(cfg, "c-session-1", project_name="")
-        assert "tab_color" not in result
-
-    def test_unknown_session_and_project_returns_defaults_only(self):
-        cfg = make_iterm2_config(
-            defaults={"tab_color": "purple"},
-            projects={"other": {"tab_color": "teal"}},
-            sessions={"other-session": {"tab_color": "red"}},
-        )
-        result = _resolve_iterm2_config(cfg, "c-session-1", project_name="myproject")
-        assert result["tab_color"] == "purple"
 
 
 class TestEmitIterm2ProfileSetup:
@@ -96,15 +86,46 @@ class TestEmitIterm2ProfileSetup:
             _emit_iterm2_profile_setup("session-1", "c")
         assert capsys.readouterr().out == ""
 
-    def test_when_lc_terminal_is_iterm2_and_claude_engine_then_emits_dynamic_profile_and_color(self, capsys):
-        with patch.dict(os.environ, {"LC_TERMINAL": "iTerm2"}, clear=False):
-            with patch("ai_cli.iterm2._load_iterm2_config", return_value={}):
-                with patch("ai_cli.icon_generator.generate_session_icon", return_value=None):
-                    with patch("ai_cli.icon_generator.generate_dynamic_profile"):
-                        _emit_iterm2_profile_setup("session-3", "c")
-        out = capsys.readouterr().out
-        assert "SetProfile=ai-cli:session-3" in out
-        assert "SetColors=tab=" in out
+    def test_given_an_iterm2_terminal_when_emitting_then_the_ai_name_profile_colour_and_osc1_title_are_set(
+        self, capsys
+    ):
+        """Either terminal marker activates it; the profile is named for the ai_name, not
+        the tmux session; a slot colour wins; the title uses OSC 1, never OSC 0."""
+        rows = [
+            ({"LC_TERMINAL": "iTerm2"}, ("session-3", "c"), {}, "SetProfile=ai-cli:session-3", "SetColors=tab="),
+            (
+                {"LC_TERMINAL": "", "TERM_PROGRAM": "iTerm.app"},
+                ("session-1", "c"),
+                {},
+                "SetProfile=ai-cli:session-1",
+                "SetColors=tab=",
+            ),
+            (
+                {"LC_TERMINAL": "iTerm2"},
+                ("session-1", "c"),
+                {"session": "c-session-1"},
+                "SetProfile=ai-cli:session-1",
+                "\033]1;",
+            ),
+            (
+                {"LC_TERMINAL": "iTerm2"},
+                ("session-5", "c"),
+                {"session": "c-session-5", "slot": "#1abc9c"},
+                "SetProfile=ai-cli:session-5",
+                "SetColors=tab=1abc9c",
+            ),
+        ]
+        wrong = []
+        for env, args, kwargs, profile, colour in rows:
+            with patch.dict(os.environ, env, clear=False):
+                with patch("ai_cli.iterm2._load_iterm2_config", return_value={}):
+                    with patch("ai_cli.icon_generator.generate_session_icon", return_value=None):
+                        with patch("ai_cli.icon_generator.generate_dynamic_profile"):
+                            _emit_iterm2_profile_setup(*args, **kwargs)
+            out = capsys.readouterr().out
+            if profile not in out or colour not in out or "\033]0;" in out:
+                wrong.append((env, args, kwargs, out))
+        assert wrong == []
 
     def test_given_iterm2_when_agy_profile_setup_runs_then_emits_profile(self, capsys):
         with patch.dict(os.environ, {"LC_TERMINAL": "iTerm2"}, clear=False):
@@ -116,44 +137,6 @@ class TestEmitIterm2ProfileSetup:
         assert "SetProfile=ai-cli:session-1" in out
         assert "SetColors=tab=" in out
         assert generate_profile.call_args.args[2] == "agy"
-
-    def test_when_term_program_is_iterm_app_then_also_activates(self, capsys):
-        with patch.dict(os.environ, {"LC_TERMINAL": "", "TERM_PROGRAM": "iTerm.app"}, clear=False):
-            with patch("ai_cli.iterm2._load_iterm2_config", return_value={}):
-                with patch("ai_cli.icon_generator.generate_session_icon", return_value=None):
-                    with patch("ai_cli.icon_generator.generate_dynamic_profile"):
-                        _emit_iterm2_profile_setup("session-1", "c")
-        assert "SetProfile=ai-cli:session-1" in capsys.readouterr().out
-
-    def test_when_session_arg_provided_then_profile_uses_ai_name_not_session(self, capsys):
-        with patch.dict(os.environ, {"LC_TERMINAL": "iTerm2"}, clear=False):
-            with patch("ai_cli.iterm2._load_iterm2_config", return_value={}):
-                with patch("ai_cli.icon_generator.generate_session_icon", return_value=None):
-                    with patch("ai_cli.icon_generator.generate_dynamic_profile"):
-                        _emit_iterm2_profile_setup("session-1", "c", session="c-session-1")
-        out = capsys.readouterr().out
-        assert "SetProfile=ai-cli:session-1" in out
-        assert "SetColors=tab=" in out
-
-    def test_uses_osc1_not_osc0_for_title(self, capsys):
-        with patch.dict(os.environ, {"LC_TERMINAL": "iTerm2"}, clear=False):
-            with patch("ai_cli.iterm2._load_iterm2_config", return_value={}):
-                with patch("ai_cli.icon_generator.generate_session_icon", return_value=None):
-                    with patch("ai_cli.icon_generator.generate_dynamic_profile"):
-                        _emit_iterm2_profile_setup("session-1", "c", session="c-session-1")
-        out = capsys.readouterr().out
-        assert "\033]1;" in out
-        assert "\033]0;" not in out
-
-    def test_when_slot_provided_then_uses_slot_color(self, capsys):
-        with patch.dict(os.environ, {"LC_TERMINAL": "iTerm2"}, clear=False):
-            with patch("ai_cli.iterm2._load_iterm2_config", return_value={}):
-                with patch("ai_cli.icon_generator.generate_session_icon", return_value=None):
-                    with patch("ai_cli.icon_generator.generate_dynamic_profile"):
-                        _emit_iterm2_profile_setup("session-5", "c", session="c-session-5", slot="#1abc9c")
-        out = capsys.readouterr().out
-        assert "SetProfile=ai-cli:session-5" in out
-        assert "SetColors=tab=1abc9c" in out
 
     def test_icon_generation_failure_does_not_block_launch(self, capsys):
         with patch.dict(os.environ, {"LC_TERMINAL": "iTerm2"}, clear=False):
@@ -174,35 +157,15 @@ class TestEmitIterm2ProfileSetup:
         assert generate_profile.call_args.kwargs["vscode_authority"] == "framework"
 
 
-class TestEmitIterm2ProfileSetupAgyWithIterm2Env:
-    """Tests for the Antigravity engine + ITERM_SESSION_ID in _emit_iterm2_profile_setup."""
-
-    def test_given_agy_and_iterm_session_id_when_profile_setup_runs_then_emits_profile(self, capsys):
-        with patch.dict(os.environ, {"LC_TERMINAL": "iTerm2", "ITERM_SESSION_ID": "w0t0p0:abc"}, clear=False):
-            with patch("ai_cli.iterm2._load_iterm2_config", return_value={}):
-                with patch("ai_cli.icon_generator.generate_session_icon", return_value=None):
-                    with patch("ai_cli.icon_generator.generate_dynamic_profile"):
-                        _emit_iterm2_profile_setup("research-1", "g")
-        out = capsys.readouterr().out
-        assert "SetProfile=ai-cli:research-1" in out
-        assert "\033]1;" in out
-        assert "research-1" in out
-
-
 class TestIterm2StateDir:
     """Tests for _iterm2_state_dir."""
 
-    def test_returns_xdg_state_iterm2_subdir(self, monkeypatch, tmp_path):
-        with patch("ai_cli.iterm2.get_xdg_state_home", return_value=tmp_path / "ai-cli-utils"):
-            result = _iterm2_state_dir()
-        assert result == tmp_path / "ai-cli-utils" / "iterm2"
-        assert result.is_dir()
-
-    def test_creates_directory_if_absent(self, monkeypatch, tmp_path):
+    def test_given_no_state_dir_when_resolved_then_the_iterm2_subdir_is_created(self, tmp_path):
         target = tmp_path / "ai-cli-utils" / "iterm2"
         assert not target.exists()
         with patch("ai_cli.iterm2.get_xdg_state_home", return_value=tmp_path / "ai-cli-utils"):
-            _iterm2_state_dir()
+            result = _iterm2_state_dir()
+        assert result == target
         assert target.is_dir()
 
 
@@ -230,17 +193,11 @@ class TestLoadIterm2Config:
 
 
 class TestIterm2Palette:
-    def test_returns_list_of_name_hex_tuples(self):
-        cfg = {"iterm2": {"palette": {"red": "#e74c3c", "blue": "#1e88e5"}}}
-        result = _iterm2_palette(cfg)
-        assert result == [("red", "e74c3c"), ("blue", "1e88e5")]
-
-    def test_strips_hash_prefix_from_hex(self):
-        cfg = {"iterm2": {"palette": {"teal": "#1abc9c"}}}
-        result = _iterm2_palette(cfg)
-        assert result[0] == ("teal", "1abc9c")
-
-    def test_when_palette_missing_then_returns_empty_list(self):
+    def test_given_palettes_when_read_then_ordered_name_hex_pairs_without_hash(self):
+        assert _iterm2_palette({"iterm2": {"palette": {"red": "#e74c3c", "blue": "#1e88e5"}}}) == [
+            ("red", "e74c3c"),
+            ("blue", "1e88e5"),
+        ]
         assert _iterm2_palette({}) == []
 
 
@@ -249,16 +206,6 @@ class TestAssignIterm2ColorSlot:
         with patch.dict(os.environ, {"LC_TERMINAL": "", "TERM_PROGRAM": ""}, clear=False):
             result = _assign_iterm2_color_slot("session-1", "c")
         assert result is None
-
-    def test_when_iterm2_then_returns_hex_string(self, tmp_path):
-        cfg = make_iterm2_config()
-        with patch.dict(os.environ, {"LC_TERMINAL": "iTerm2"}, clear=False):
-            with patch("ai_cli.iterm2._iterm2_state_dir", return_value=tmp_path):
-                with patch("ai_cli.iterm2._load_iterm2_config", return_value=cfg):
-                    result = _assign_iterm2_color_slot("session-1", "c")
-        assert result is not None
-        assert isinstance(result, str)
-        assert len(result.lstrip("#")) == 6
 
     def test_when_collision_avoidance_assigns_unique_slots(self, tmp_path):
         cfg = make_iterm2_config()
@@ -308,14 +255,29 @@ class TestAssignIterm2ColorSlot:
         assert slot is not None
         assert slot.lstrip("#") == "1e88e5"
 
-    def test_project_tab_color_pins_preferred_slot(self, tmp_path):
-        cfg = make_iterm2_config(projects={"myproject": {"tab_color": "green"}})
-        with patch.dict(os.environ, {"LC_TERMINAL": "iTerm2"}, clear=False):
-            with patch("ai_cli.iterm2._iterm2_state_dir", return_value=tmp_path):
-                with patch("ai_cli.iterm2._load_iterm2_config", return_value=cfg):
-                    slot = _assign_iterm2_color_slot("session-1", "c", project_name="myproject")
-        assert slot is not None
-        assert slot.lstrip("#") == "2ecc71"
+    def test_given_a_configured_tab_colour_when_assigning_then_session_beats_project_beats_defaults(self, tmp_path):
+        rows = [
+            ({"projects": {"myproject": {"tab_color": "green"}}}, "c-session-1", "myproject", "2ecc71"),
+            ({"sessions": {"c-session-1": {"tab_color": "blue"}}}, "c-session-1", "", "1e88e5"),
+            (
+                {"projects": {"myproject": {"tab_color": "red"}}, "sessions": {"c-session-1": {"tab_color": "blue"}}},
+                "c-session-1",
+                "myproject",
+                "1e88e5",
+            ),
+            ({"defaults": {"tab_color": "green"}}, "c-session-1", "", "2ecc71"),
+        ]
+        wrong = []
+        for i, (layers, name, project, expected) in enumerate(rows):
+            state = tmp_path / str(i)
+            state.mkdir()
+            with patch.dict(os.environ, {"LC_TERMINAL": "iTerm2"}, clear=False):
+                with patch("ai_cli.iterm2._iterm2_state_dir", return_value=state):
+                    with patch("ai_cli.iterm2._load_iterm2_config", return_value=make_iterm2_config(**layers)):
+                        slot = _assign_iterm2_color_slot(name, "c", project_name=project)
+            if slot is None or slot.lstrip("#") != expected:
+                wrong.append((layers, slot))
+        assert wrong == []
 
     def test_project_tab_color_falls_back_when_preferred_occupied(self, tmp_path):
         cfg = make_iterm2_config(projects={"myproject": {"tab_color": "red"}})
@@ -328,36 +290,6 @@ class TestAssignIterm2ColorSlot:
         assert slot is not None
         assert slot.lstrip("#") != "e74c3c"
 
-    def test_session_tab_color_pins_preferred_slot(self, tmp_path):
-        cfg = make_iterm2_config(sessions={"c-session-1": {"tab_color": "blue"}})
-        with patch.dict(os.environ, {"LC_TERMINAL": "iTerm2"}, clear=False):
-            with patch("ai_cli.iterm2._iterm2_state_dir", return_value=tmp_path):
-                with patch("ai_cli.iterm2._load_iterm2_config", return_value=cfg):
-                    slot = _assign_iterm2_color_slot("c-session-1", "c")
-        assert slot is not None
-        assert slot.lstrip("#") == "1e88e5"
-
-    def test_session_overrides_project_tab_color(self, tmp_path):
-        cfg = make_iterm2_config(
-            projects={"myproject": {"tab_color": "red"}},
-            sessions={"c-session-1": {"tab_color": "blue"}},
-        )
-        with patch.dict(os.environ, {"LC_TERMINAL": "iTerm2"}, clear=False):
-            with patch("ai_cli.iterm2._iterm2_state_dir", return_value=tmp_path):
-                with patch("ai_cli.iterm2._load_iterm2_config", return_value=cfg):
-                    slot = _assign_iterm2_color_slot("c-session-1", "c", project_name="myproject")
-        assert slot is not None
-        assert slot.lstrip("#") == "1e88e5"  # session wins over project
-
-    def test_defaults_tab_color_used_when_no_project_or_session(self, tmp_path):
-        cfg = make_iterm2_config(defaults={"tab_color": "green"})
-        with patch.dict(os.environ, {"LC_TERMINAL": "iTerm2"}, clear=False):
-            with patch("ai_cli.iterm2._iterm2_state_dir", return_value=tmp_path):
-                with patch("ai_cli.iterm2._load_iterm2_config", return_value=cfg):
-                    slot = _assign_iterm2_color_slot("c-session-1", "c")
-        assert slot is not None
-        assert slot.lstrip("#") == "2ecc71"
-
 
 class TestReleaseIterm2ColorSlot:
     def test_when_lease_exists_then_removes_it(self, tmp_path):
@@ -368,15 +300,14 @@ class TestReleaseIterm2ColorSlot:
         leases = json.loads(lease_file.read_text())["leases"]
         assert "session-5" not in leases
 
-    def test_when_lease_missing_then_no_error(self, tmp_path):
+    def test_given_no_lease_or_no_lease_file_when_releasing_then_nothing_fails(self, tmp_path):
+        with patch("ai_cli.iterm2._iterm2_state_dir", return_value=tmp_path):
+            _release_iterm2_color_slot("session-1")
         lease_file = tmp_path / "color-leases.json"
         lease_file.write_text(json.dumps({"leases": {}}))
         with patch("ai_cli.iterm2._iterm2_state_dir", return_value=tmp_path):
             _release_iterm2_color_slot("session-99")
-
-    def test_when_file_missing_then_no_error(self, tmp_path):
-        with patch("ai_cli.iterm2._iterm2_state_dir", return_value=tmp_path):
-            _release_iterm2_color_slot("session-1")
+        assert json.loads(lease_file.read_text()) == {"leases": {}}
 
 
 class TestReleaseColorSlotCommand:
@@ -399,161 +330,98 @@ class TestReleaseColorSlotCommand:
 
 
 class TestIsIterm2:
-    def test_when_lc_terminal_iterm2_then_true(self):
-        with patch.dict(os.environ, {"LC_TERMINAL": "iTerm2", "TERM_PROGRAM": ""}, clear=False):
-            assert _is_iterm2() is True
-
-    def test_when_term_program_iterm_app_then_true(self):
-        with patch.dict(os.environ, {"LC_TERMINAL": "", "TERM_PROGRAM": "iTerm.app"}, clear=False):
-            assert _is_iterm2() is True
-
-    def test_when_neither_set_then_false(self):
-        with patch.dict(os.environ, {"LC_TERMINAL": "", "TERM_PROGRAM": ""}, clear=False):
-            assert _is_iterm2() is False
-
-    def test_when_other_terminal_then_false(self):
-        with patch.dict(os.environ, {"LC_TERMINAL": "xterm-256color", "TERM_PROGRAM": "Terminal"}, clear=False):
-            assert _is_iterm2() is False
+    def test_given_terminal_markers_when_detecting_iterm2_then_each_maps_as_tabled(self):
+        rows = [
+            ("iTerm2", "", True),
+            ("", "iTerm.app", True),
+            ("", "", False),
+            ("xterm-256color", "Terminal", False),
+        ]
+        wrong = []
+        for lc_terminal, term_program, expected in rows:
+            with patch.dict(os.environ, {"LC_TERMINAL": lc_terminal, "TERM_PROGRAM": term_program}, clear=False):
+                if _is_iterm2() is not expected:
+                    wrong.append((lc_terminal, term_program))
+        assert wrong == []
 
 
 class TestGetEngineScriptIterm2Slot:
-    def test_when_slot_provided_then_color_embedded_in_script(self):
-        cfg = {"iterm2": {"tab_title": {"show_type_symbol": True, "show_status_symbol": True}}}
-        script = get_engine_script(
-            "c",
-            "session-1",
-            "c-session-1",
-            "c-session-",
-            "session",
-            iterm2_slot="#ff5722",
-            iterm2_cfg=cfg,
-        )
-        assert '_iterm2_color="ff5722"' in script
-
-    def test_slot_with_hash_prefix_stripped_in_script(self):
-        script = get_engine_script("c", "session-1", "c-session-1", "c-session-", "session", iterm2_slot="#1e88e5")
-        assert '_iterm2_color="1e88e5"' in script
-
-    def test_when_show_type_symbol_false_then_flag_is_0_in_script(self):
-        cfg = {"iterm2": {"tab_title": {"show_type_symbol": False, "show_status_symbol": True}}}
-        script = get_engine_script("c", "session-1", "c-session-1", "c-session-", "session", iterm2_cfg=cfg)
-        assert '_iterm2_show_type_sym="0"' in script
-
-    def test_when_show_status_symbol_false_then_flag_is_0_in_script(self):
-        cfg = {"iterm2": {"tab_title": {"show_type_symbol": True, "show_status_symbol": False}}}
-        script = get_engine_script("c", "session-1", "c-session-1", "c-session-", "session", iterm2_cfg=cfg)
-        assert '_iterm2_show_status_sym="0"' in script
-
-    def test_when_no_slot_then_fallback_color_embedded(self):
-        script = get_engine_script("c", "session-1", "c-session-1", "c-session-", "session")
-        assert '_iterm2_color="e74c3c"' in script
-
-    def test_no_static_profile_vars_in_script(self):
-        script = get_engine_script("c", "session-1", "c-session-1", "c-session-", "session")
-        assert "_iterm2_claude_profile" not in script
-        assert "_iterm2_agy_profile" not in script
-
-    def test_iterm2_status_function_does_not_use_local_status_variable(self):
-        # zsh treats `status` as a read-only special variable; using `local status=`
-        # causes an immediate error in zsh sessions, breaking `ai g` launch.
-        script = get_engine_script("c", "session-1", "c-session-1", "c-session-", "session")
-        assert "local status=" not in script
-
-    def test_script_calls_fleet_setup_with_prefixed_session_name(self):
-        # Display the full engine-prefixed session id (c-session-1 for Claude, g-… for
-        # Antigravity) so panes are distinguishable by engine — NOT the stripped ai_name.
-        script = get_engine_script("c", "session-1", "c-session-1", "c-session-", "session")
-        assert '_iterm2_fleet_setup "$tmux_session"' in script
-
-    def test_script_release_color_slot_in_exit_trap(self):
-        script = get_engine_script("c", "session-1", "c-session-1", "c-session-", "session")
-        assert 'ai internal release-color-slot "$ai_name"' in script
-
-    def test_given_agy_engine_when_script_uses_default_command_then_invokes_agy(self):
-        script = get_engine_script("g", "g-proj-1", "g-proj-1", "g-proj-", "proj")
-        assert "-m ai_cli.agy_session launch" in script
-        assert "--command agy" in script
-
-    def test_given_agy_engine_when_script_uses_custom_command_then_invokes_configured_path(self):
-        script = get_engine_script("g", "g-proj-1", "g-proj-1", "g-proj-", "proj", agy_cmd="/opt/bin/agy")
-        assert "-m ai_cli.agy_session launch" in script
-        assert "--command /opt/bin/agy" in script
-
-    def test_script_cleanup_session_files_in_exit_trap(self):
-        script = get_engine_script("c", "session-1", "c-session-1", "c-session-", "session")
-        assert 'ai internal cleanup-session-files "$ai_name"' in script
-
-    def test_fleet_setup_uses_osc1_not_osc0(self):
-        script = get_engine_script("c", "session-1", "c-session-1", "c-session-", "session")
-        assert "\\033]1;" in script
-        assert "\\033]0;" not in script
-
-    def test_script_waits_for_tmux_client_on_first_run_before_fleet_setup(self):
-        script = get_engine_script("c", "session-1", "c-session-1", "c-session-", "session")
-        assert "tmux list-clients -t" in script
-        assert "$first_run" in script
-
-    def test_script_uses_stable_path_not_self_delete(self):
-        # Script no longer self-deletes (stable path persists for mtime-based hot-reload).
-        # The stable path lives under the XDG state dir, not /tmp.
-        script = get_engine_script("c", "session-1", "c-session-1", "c-session-", "session")
-        assert "/tmp/ai-session-" not in script
-        assert "_script_stable_path" in script
-
-    def test_script_set_iterm2_name_targets_tmux_session_not_guid_env(self):
-        # set-iterm2-name must resolve the pane by the tmux session's live client
-        # tty — never a stored/inherited $ITERM_SESSION_ID GUID (the root
-        # cause of panes renamed in the wrong session).  The script passes "$tmux_session" so the pane is resolved live.
-        script = get_engine_script("c", "session-1", "c-session-1", "c-session-", "session")
-        assert 'ai internal set-iterm2-name "$tmux_session"' in script
-        # No GUID plumbing left in the script.
-        assert "$ITERM_SESSION_ID" not in script
-        assert "_live_iterm_id" not in script
-        assert "show-environment ITERM_SESSION_ID" not in script
-
-    def test_script_displays_engine_prefixed_session_id(self):
-        # The pane label must be the engine-prefixed session id (c-session-1 / g-…),
-        # not the stripped short name — so Claude and Antigravity sessions are
-        # visually distinguishable. Callers pass "$tmux_session".
-        script = get_engine_script("c", "session-1", "c-session-1", "c-session-", "session")
-        assert '_iterm2_fleet_setup "$tmux_session"' in script
-        assert '_iterm2_status "running" "$_session_type" "$tmux_session"' in script
-        # The stripped short-name form must be gone.
-        assert '_iterm2_fleet_setup "$ai_name"' not in script
+    def test_given_iterm2_options_when_generating_the_session_script_then_each_fragment_is_as_tabled(self):
+        """Each row names a script property and the bug its absence or presence caused."""
+        base = ("c", "session-1", "c-session-1", "c-session-", "session")
+        no_symbols = {"iterm2": {"tab_title": {"show_type_symbol": True, "show_status_symbol": False}}}
+        rows = {
+            "slot colour, hash stripped": (
+                base,
+                {"iterm2_slot": "#ff5722", "iterm2_cfg": {"iterm2": {"tab_title": {"show_type_symbol": True}}}},
+                ['_iterm2_color="ff5722"'],
+                [],
+            ),
+            "fallback colour": (base, {}, ['_iterm2_color="e74c3c"'], []),
+            "type symbol off": (
+                base,
+                {"iterm2_cfg": {"iterm2": {"tab_title": {"show_type_symbol": False, "show_status_symbol": True}}}},
+                ['_iterm2_show_type_sym="0"'],
+                [],
+            ),
+            "status symbol off": (base, {"iterm2_cfg": no_symbols}, ['_iterm2_show_status_sym="0"'], []),
+            "no static profile vars": (base, {}, [], ["_iterm2_claude_profile", "_iterm2_agy_profile"]),
+            # zsh treats `status` as read-only; `local status=` broke `ai g` launch.
+            "no zsh-reserved status local": (base, {}, [], ["local status="]),
+            "engine-prefixed pane label": (
+                base,
+                {},
+                ['_iterm2_fleet_setup "$tmux_session"', '_iterm2_status "running" "$_session_type" "$tmux_session"'],
+                ['_iterm2_fleet_setup "$ai_name"'],
+            ),
+            "exit trap releases colour and files": (
+                base,
+                {},
+                ['ai internal release-color-slot "$ai_name"', 'ai internal cleanup-session-files "$ai_name"'],
+                [],
+            ),
+            "agy default command": (
+                ("g", "g-proj-1", "g-proj-1", "g-proj-", "proj"),
+                {},
+                ["-m ai_cli.agy_session launch", "--command agy"],
+                [],
+            ),
+            "agy configured command": (
+                ("g", "g-proj-1", "g-proj-1", "g-proj-", "proj"),
+                {"agy_cmd": "/opt/bin/agy"},
+                ["-m ai_cli.agy_session launch", "--command /opt/bin/agy"],
+                [],
+            ),
+            "OSC 1 title only": (base, {}, ["\\033]1;"], ["\\033]0;"]),
+            "first run waits for a client": (base, {}, ["tmux list-clients -t", "$first_run"], []),
+            "stable script path": (base, {}, ["_script_stable_path"], ["/tmp/ai-session-"]),
+            # Renaming by a stored GUID renamed panes in the wrong session.
+            "rename by live tty, no GUID": (
+                base,
+                {},
+                ['ai internal set-iterm2-name "$tmux_session"'],
+                ["$ITERM_SESSION_ID", "_live_iterm_id", "show-environment ITERM_SESSION_ID"],
+            ),
+        }
+        wrong = {}
+        for label, (args, kwargs, present, absent) in rows.items():
+            script = get_engine_script(*args, **kwargs)
+            bad = [s for s in present if s not in script] + [f"!{s}" for s in absent if s in script]
+            if bad:
+                wrong[label] = bad
+        assert wrong == {}
 
 
 class TestSetIterm2NameByTty:
     """Tests for _set_iterm2_name_by_tty — renames the iTerm pane on a given tty."""
 
-    def test_given_non_darwin_when_called_then_no_subprocess(self):
-        with patch("ai_cli.iterm2.subprocess") as mock_sp:
+    def test_given_non_darwin_or_no_tty_when_renaming_then_no_subprocess_runs(self):
+        for platform, tty in (("linux", "/dev/ttys000"), ("darwin", "")):
             with patch("ai_cli.iterm2.sys") as mock_sys:
-                mock_sys.platform = "linux"
-                _set_iterm2_name_by_tty("/dev/ttys000", "session-1")
-        mock_sp.run.assert_not_called()
-
-    def test_given_empty_tty_when_called_then_no_subprocess(self):
-        with patch("ai_cli.iterm2.sys") as mock_sys:
-            mock_sys.platform = "darwin"
-            with patch("ai_cli.iterm2.subprocess") as mock_sp:
-                _set_iterm2_name_by_tty("", "session-1")
-        mock_sp.run.assert_not_called()
-
-    def test_given_darwin_with_tty_then_runs_osascript_matching_tty(self):
-        from unittest.mock import MagicMock
-
-        with patch("ai_cli.iterm2.sys") as mock_sys:
-            mock_sys.platform = "darwin"
-            with patch("ai_cli.iterm2.subprocess") as mock_sp:
-                mock_sp.run.return_value = MagicMock(stdout="ok")
-                result = _set_iterm2_name_by_tty("/dev/ttys007", "session-1")
-        mock_sp.run.assert_called_once()
-        cmd = mock_sp.run.call_args[0][0]
-        assert cmd[0] == "osascript"
-        assert "/dev/ttys007" in cmd[2]
-        assert "tty of s" in cmd[2]  # matches on tty, not unique id
-        assert "session-1" in cmd[2]
-        assert result is True
+                mock_sys.platform = platform
+                with patch("ai_cli.iterm2.subprocess") as mock_sp:
+                    _set_iterm2_name_by_tty(tty, "session-1")
+            mock_sp.run.assert_not_called()
 
     def test_given_osascript_exceeds_its_deadline_when_renaming_then_warns_and_returns_false(self):
         """A timed-out rename is survivable, and says why.
@@ -606,7 +474,11 @@ class TestSetIterm2NameByTty:
             launch_reporter.activate(previous)
 
         assert result is True
-        script = mock_run.call_args[0][0][2]
+        cmd = mock_run.call_args[0][0]
+        script = cmd[2]
+        assert cmd[0] == "osascript"
+        assert "/dev/ttys007" in script
+        assert "tty of s" in script
         assert 'set name of s to "c-session-1"' in script
         assert "Warning" not in stream.getvalue()
 
@@ -634,21 +506,15 @@ class TestItermPaneTtyForTmuxSession:
         cmd = mock_run.call_args[0][0]
         assert cmd[:4] == ["tmux", "list-clients", "-t", "c-session-3"]
 
-    def test_returns_empty_when_detached(self):
+    def test_given_no_attached_client_when_resolving_the_tty_then_it_is_empty(self):
         from unittest.mock import MagicMock
 
-        with patch("ai_cli.iterm2.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="\n")
-            assert _iterm_pane_tty_for_tmux_session("c-session-3") == ""
-
-    def test_returns_empty_when_tmux_fails(self):
-        from unittest.mock import MagicMock
-
-        with patch("ai_cli.iterm2.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=1, stdout="")
-            assert _iterm_pane_tty_for_tmux_session("nope") == ""
-
-    def test_returns_empty_for_empty_session(self):
+        for session, result in (
+            ("c-session-3", MagicMock(returncode=0, stdout="\n")),
+            ("nope", MagicMock(returncode=1, stdout="")),
+        ):
+            with patch("ai_cli.iterm2.subprocess.run", return_value=result):
+                assert _iterm_pane_tty_for_tmux_session(session) == ""
         with patch("ai_cli.iterm2.subprocess.run") as mock_run:
             assert _iterm_pane_tty_for_tmux_session("") == ""
         mock_run.assert_not_called()
@@ -675,11 +541,9 @@ class TestCurrentPaneTty:
         # Tries stdout (fd 1) first.
         assert mock_tty.call_args_list[0][0][0] == 1
 
-    def test_falls_through_fds_and_returns_empty_when_no_tty(self):
+    def test_given_no_tty_or_no_ttyname_when_called_then_returns_empty(self, monkeypatch):
         with patch("ai_cli.iterm2.os.ttyname", side_effect=OSError, create=True):
             assert _current_pane_tty() == ""
-
-    def test_given_platform_without_ttyname_when_called_then_returns_empty(self, monkeypatch):
         monkeypatch.delattr(os, "ttyname", raising=False)
         assert _current_pane_tty() == ""
 
@@ -717,27 +581,17 @@ class TestSetIterm2NameInternalCommand:
 class TestEmitIterm2ProfileSetupRenamesByTty:
     """_emit_iterm2_profile_setup renames the launching pane by its own tty."""
 
-    def test_given_an_iterm2_pane_when_emitting_setup_then_the_rename_is_deferred_by_its_tty(self):
+    def test_given_a_pane_tty_or_none_when_emitting_setup_then_the_rename_is_deferred_with_it(self):
         env = {"LC_TERMINAL": "iTerm2", "TMUX": ""}
-        with patch.dict(os.environ, env, clear=False):
-            with patch("ai_cli.iterm2._load_iterm2_config", return_value={}):
-                with patch("ai_cli.icon_generator.generate_session_icon", return_value=None):
-                    with patch("ai_cli.icon_generator.generate_dynamic_profile"):
-                        with patch("ai_cli.iterm2._current_pane_tty", return_value="/dev/ttys002"):
-                            with patch("ai_cli.iterm2._defer_iterm2_name_by_tty") as mock_fn:
-                                _emit_iterm2_profile_setup("session-1", "c", session="c-session-1")
-        mock_fn.assert_called_once_with("/dev/ttys002", "c-session-1")
-
-    def test_given_no_terminal_when_emitting_setup_then_the_deferred_rename_gets_an_empty_tty(self):
-        env = {"LC_TERMINAL": "iTerm2", "TMUX": ""}
-        with patch.dict(os.environ, env, clear=False):
-            with patch("ai_cli.iterm2._load_iterm2_config", return_value={}):
-                with patch("ai_cli.icon_generator.generate_session_icon", return_value=None):
-                    with patch("ai_cli.icon_generator.generate_dynamic_profile"):
-                        with patch("ai_cli.iterm2._current_pane_tty", return_value=""):
-                            with patch("ai_cli.iterm2._defer_iterm2_name_by_tty") as mock_fn:
-                                _emit_iterm2_profile_setup("session-1", "c", session="c-session-1")
-        mock_fn.assert_called_once_with("", "c-session-1")
+        for tty in ("/dev/ttys002", ""):
+            with patch.dict(os.environ, env, clear=False):
+                with patch("ai_cli.iterm2._load_iterm2_config", return_value={}):
+                    with patch("ai_cli.icon_generator.generate_session_icon", return_value=None):
+                        with patch("ai_cli.icon_generator.generate_dynamic_profile"):
+                            with patch("ai_cli.iterm2._current_pane_tty", return_value=tty):
+                                with patch("ai_cli.iterm2._defer_iterm2_name_by_tty") as mock_fn:
+                                    _emit_iterm2_profile_setup("session-1", "c", session="c-session-1")
+            mock_fn.assert_called_once_with(tty, "c-session-1")
 
 
 class TestRenameAttachmentGuard:
@@ -761,10 +615,7 @@ class TestRenameAttachmentGuard:
         guard_offset = body.index('tmux list-clients -t "$tmux_session"')
         rename_offset = body.index("ai internal set-iterm2-name")
         assert guard_offset < rename_offset, "attachment guard must precede set-iterm2-name"
-
-    def test_rename_guard_requires_at_least_one_client(self):
-        script = get_engine_script("c", "session-1", "c-session-1", "c-session-", "session")
-        assert "-gt 0" in self._rename_body(script)
+        assert "-gt 0" in body
 
     def test_rename_falls_back_to_osc1_when_detached(self):
         script = get_engine_script("c", "session-1", "c-session-1", "c-session-", "session")

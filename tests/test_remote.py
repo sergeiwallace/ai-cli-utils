@@ -211,48 +211,36 @@ def test_given_ssh_binary_missing_when_remote_flag_used_then_exits_naming_it(cap
 
 
 def test_remote_flag_when_host_configured_then_sshs_to_host():
-    config = {"remote": {"host": "1.2.3.4", "user": "ubuntu", "port": 22, "identity_file": "", "transport": "ssh"}}
+    config = {"remote": {"host": "192.0.2.10", "user": "ubuntu", "port": 22, "identity_file": "", "transport": "ssh"}}
     # Asserted against the ssh argv list rather than a joined shell string: this
     # path runs in-process now so a dropped link can be reattached.
     runner = _run_cli_with_args(["ai", "c", "1", "--remote"], config, capture_ssh_runner=True)
     runner.assert_called_once()
     ssh_args = runner.call_args[0][0]
     assert ssh_args[0] == "ssh"
-    assert "ubuntu@1.2.3.4" in ssh_args
+    assert "ubuntu@192.0.2.10" in ssh_args
     assert "-t" in ssh_args
     assert "--is-remote" in ssh_args[-1] and "1" in ssh_args[-1]
 
 
-def test_given_named_remote_default_when_remote_flag_used_then_ssh_uses_default_machine():
+def test_given_named_remote_machines_when_remote_flag_used_then_ssh_uses_the_default_or_the_selected_one():
     config = {
         "remote": {
             "default": "fw",
             "machines": {
                 "fw": {"host": "framework.example.com", "user": "dev", "port": 2222, "transport": "ssh"},
-                "hz": {"host": "server.example.com", "user": "root", "transport": "ssh"},
-            },
-        }
-    }
-    runner = _run_cli_with_args(["ai", "c", "1", "-R"], config, capture_ssh_runner=True)
-    ssh_args = runner.call_args[0][0]
-    assert "dev@framework.example.com" in ssh_args
-    assert ssh_args[ssh_args.index("-p") + 1] == "2222"
-
-
-def test_given_named_remote_alias_when_remote_machine_selected_then_ssh_uses_selected_machine():
-    config = {
-        "remote": {
-            "default": "fw",
-            "machines": {
-                "fw": {"host": "framework.example.com", "user": "dev", "transport": "ssh"},
                 "hz": {"host": "server.example.com", "user": "root", "port": 2200, "transport": "ssh"},
             },
         }
     }
-    runner = _run_cli_with_args(["ai", "c", "1", "-R", "-m", "hz"], config, capture_ssh_runner=True)
-    ssh_args = runner.call_args[0][0]
-    assert "root@server.example.com" in ssh_args
-    assert ssh_args[ssh_args.index("-p") + 1] == "2200"
+    rows = [([], "dev@framework.example.com", "2222"), (["-m", "hz"], "root@server.example.com", "2200")]
+    wrong = []
+    for extra, target, port in rows:
+        runner = _run_cli_with_args(["ai", "c", "1", "-R", *extra], config, capture_ssh_runner=True)
+        ssh_args = runner.call_args[0][0]
+        if target not in ssh_args or ssh_args[ssh_args.index("-p") + 1] != port:
+            wrong.append((extra, ssh_args))
+    assert wrong == []
 
 
 def test_given_unknown_remote_alias_when_remote_machine_selected_then_prints_configured_aliases(capsys):
@@ -273,7 +261,7 @@ def test_given_unknown_remote_alias_when_remote_machine_selected_then_prints_con
     assert "Remote machine 'missing' is not configured. Configured aliases: fw, hz" in capsys.readouterr().err
 
 
-def test_given_default_remote_alias_when_ssh_called_then_execs_configured_machine():
+def test_given_remote_aliases_when_ssh_called_then_execs_the_default_or_the_named_machine():
     config = {
         "remote": {
             "default": "primary",
@@ -283,23 +271,7 @@ def test_given_default_remote_alias_when_ssh_called_then_execs_configured_machin
                     "user": "user",
                     "port": 2222,
                     "identity_file": "~/.ssh/id_primary",
-                }
-            },
-        }
-    }
-    mock_exec = _run_cli_with_args(["ai", "ssh"], config)
-
-    mock_exec.assert_called_once_with(
-        "ssh", ["ssh", "-p", "2222", "-i", str(Path("~/.ssh/id_primary").expanduser()), "user@primary.example.com"]
-    )
-
-
-def test_given_explicit_remote_alias_when_ssh_called_then_execs_selected_machine():
-    config = {
-        "remote": {
-            "default": "primary",
-            "machines": {
-                "primary": {"host": "primary.example.com"},
+                },
                 "backup": {
                     "host": "backup.example.com",
                     "user": "admin",
@@ -309,11 +281,16 @@ def test_given_explicit_remote_alias_when_ssh_called_then_execs_selected_machine
             },
         }
     }
-    mock_exec = _run_cli_with_args(["ai", "ssh", "backup"], config)
-
-    mock_exec.assert_called_once_with(
-        "ssh", ["ssh", "-p", "2200", "-i", str(Path("~/.ssh/id_backup").expanduser()), "admin@backup.example.com"]
-    )
+    rows = [
+        ([], ["ssh", "-p", "2222", "-i", str(Path("~/.ssh/id_primary").expanduser()), "user@primary.example.com"]),
+        (
+            ["backup"],
+            ["ssh", "-p", "2200", "-i", str(Path("~/.ssh/id_backup").expanduser()), "admin@backup.example.com"],
+        ),
+    ]
+    for extra, argv in rows:
+        mock_exec = _run_cli_with_args(["ai", "ssh", *extra], config)
+        mock_exec.assert_called_once_with("ssh", argv)
 
 
 def test_given_unknown_remote_alias_when_ssh_called_then_exits_without_exec(capsys):
@@ -389,17 +366,17 @@ def test_given_alias_with_no_host_when_ssh_called_then_exits_without_exec(capsys
 
 
 def test_remote_flag_when_host_configured_then_passes_is_remote_flag():
-    config = {"remote": {"host": "hetzner-dev", "user": "ubuntu", "port": 22, "identity_file": "", "transport": "ssh"}}
+    config = {"remote": {"host": "server-dev", "user": "ubuntu", "port": 22, "identity_file": "", "transport": "ssh"}}
     runner = _run_cli_with_args(["ai", "g", "research", "--remote"], config, capture_ssh_runner=True)
     runner.assert_called_once()
     ssh_args = runner.call_args[0][0]
-    assert "ubuntu@hetzner-dev" in ssh_args
+    assert "ubuntu@server-dev" in ssh_args
     assert "ai g --is-remote" in ssh_args[-1] and "research" in ssh_args[-1]
 
 
 def test_remote_flag_when_called_then_passes_project_prefix_to_server():
     """Server receives --project-prefix so session uses local project tag, not remote cwd."""
-    config = {"remote": {"host": "1.2.3.4", "user": "ubuntu", "port": 22, "identity_file": "", "transport": "ssh"}}
+    config = {"remote": {"host": "192.0.2.10", "user": "ubuntu", "port": 22, "identity_file": "", "transport": "ssh"}}
     with (
         patch("sys.argv", ["ai", "c", "1", "--remote"]),
         patch("ai_cli.config.load_config", return_value=config),
@@ -419,12 +396,12 @@ def test_remote_flag_when_called_then_passes_project_prefix_to_server():
     assert any("--project-prefix session" in a for a in ssh_args)
 
 
-def test_remote_flag_with_resume_when_called_then_forwards_resume_to_server():
-    config = {"remote": {"host": "1.2.3.4", "user": "ubuntu", "port": 22, "identity_file": "", "transport": "ssh"}}
-    runner = _run_cli_with_args(["ai", "c", "-r", "1", "--remote"], config, capture_ssh_runner=True)
-    runner.assert_called_once()
-    ssh_args = runner.call_args[0][0]
-    assert any("--resume" in a for a in ssh_args)
+def test_given_resume_or_not_when_remote_launched_then_resume_is_forwarded_only_when_asked():
+    config = {"remote": {"host": "192.0.2.10", "user": "ubuntu", "port": 22, "identity_file": "", "transport": "ssh"}}
+    for argv, forwarded in ((["ai", "c", "-r", "1", "--remote"], True), (["ai", "c", "1", "--remote"], False)):
+        runner = _run_cli_with_args(argv, config, capture_ssh_runner=True)
+        runner.assert_called_once()
+        assert any("--resume" in a for a in runner.call_args[0][0]) is forwarded
 
 
 # --- remote shell resolution (regression) ---
@@ -438,41 +415,22 @@ def test_remote_flag_with_resume_when_called_then_forwards_resume_to_server():
 
 
 class TestResolveRemoteShell:
-    def test_given_probe_finds_zsh_when_resolved_then_returns_zsh(self):
-        with patch(
-            "ai_cli.main.subprocess.run",
-            return_value=MagicMock(returncode=0, stdout="/usr/bin/zsh\n", stderr=""),
-        ) as mock_run:
-            result = _resolve_remote_shell(["ssh", "-T", "user@host"])
-        assert result == "/usr/bin/zsh"
-        assert mock_run.call_args[0][0][-1] == _REMOTE_SHELL_PROBE_CMD
-
-    def test_given_probe_finds_only_bash_when_resolved_then_returns_bash(self):
-        with patch(
-            "ai_cli.main.subprocess.run",
-            return_value=MagicMock(returncode=0, stdout="/usr/bin/bash\n", stderr=""),
-        ):
-            result = _resolve_remote_shell(["ssh", "-T", "user@host"])
-        assert result == "/usr/bin/bash"
-
-    def test_given_probe_raises_when_resolved_then_falls_back_to_bash(self):
-        with patch("ai_cli.main.subprocess.run", side_effect=TimeoutError("no route")):
-            result = _resolve_remote_shell(["ssh", "-T", "user@host"])
-        assert result == "bash"
-
-    def test_given_probe_returns_empty_stdout_when_resolved_then_falls_back_to_bash(self):
-        with patch(
-            "ai_cli.main.subprocess.run",
-            return_value=MagicMock(returncode=0, stdout="", stderr=""),
-        ):
-            result = _resolve_remote_shell(["ssh", "-T", "user@host"])
-        assert result == "bash"
-
-    def test_given_probe_returns_non_string_stdout_when_resolved_then_falls_back_to_bash(self):
+    def test_given_probe_answers_when_resolved_then_the_found_shell_or_bash_is_used(self):
         """An unconfigured MagicMock().stdout must never be treated as a real shell path."""
-        with patch("ai_cli.main.subprocess.run", return_value=MagicMock()):
-            result = _resolve_remote_shell(["ssh", "-T", "user@host"])
-        assert result == "bash"
+        rows = [
+            ({"return_value": MagicMock(returncode=0, stdout="/usr/bin/zsh\n", stderr="")}, "/usr/bin/zsh"),
+            ({"return_value": MagicMock(returncode=0, stdout="/usr/bin/bash\n", stderr="")}, "/usr/bin/bash"),
+            ({"side_effect": TimeoutError("no route")}, "bash"),
+            ({"return_value": MagicMock(returncode=0, stdout="", stderr="")}, "bash"),
+            ({"return_value": MagicMock()}, "bash"),
+        ]
+        wrong = []
+        for run, expected in rows:
+            with patch("ai_cli.main.subprocess.run", **run) as mock_run:
+                got = _resolve_remote_shell(["ssh", "-T", "user@host"])
+            if got != expected or mock_run.call_args[0][0][-1] != _REMOTE_SHELL_PROBE_CMD:
+                wrong.append((expected, got))
+        assert wrong == []
 
 
 # --- remote host auto-update (deployment-gap follow-up) ---
@@ -498,27 +456,20 @@ class TestUpdateRemoteAiCli:
         remote_command = mock_run.call_args[0][0][-1]
         assert "ai update --quiet" in remote_command
 
-    def test_given_update_fails_when_called_then_returns_false_without_raising(self):
-        with patch(
-            "ai_cli.main.subprocess.run",
-            return_value=MagicMock(returncode=1, stdout="", stderr="git pull failed: no network"),
-        ):
-            ok, detail = _update_remote_ai_cli(["ssh", "-T", "user@host"], "zsh")
-        assert ok is False
-        assert "no network" in detail
-
-    def test_given_update_times_out_when_called_then_returns_false_without_raising(self):
-        with patch("ai_cli.main.subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="ssh", timeout=30)):
-            ok, detail = _update_remote_ai_cli(["ssh", "-T", "user@host"], "zsh")
-        assert ok is False
-        assert "timed out" in detail
-
-    def test_given_update_raises_unexpectedly_when_called_then_returns_false_without_raising(self):
+    def test_given_update_failing_timing_out_or_raising_when_called_then_returns_false_with_why(self):
         """A preflight step must never crash the launch -- any failure degrades, never raises."""
-        with patch("ai_cli.main.subprocess.run", side_effect=RuntimeError("unexpected")):
-            ok, detail = _update_remote_ai_cli(["ssh", "-T", "user@host"], "zsh")
-        assert ok is False
-        assert "unexpected" in detail
+        rows = [
+            ({"return_value": MagicMock(returncode=1, stdout="", stderr="git pull failed: no network")}, "no network"),
+            ({"side_effect": subprocess.TimeoutExpired(cmd="ssh", timeout=30)}, "timed out"),
+            ({"side_effect": RuntimeError("unexpected")}, "unexpected"),
+        ]
+        wrong = []
+        for run, reason in rows:
+            with patch("ai_cli.main.subprocess.run", **run):
+                ok, detail = _update_remote_ai_cli(["ssh", "-T", "user@host"], "zsh")
+            if ok is not False or reason not in detail:
+                wrong.append((reason, ok, detail))
+        assert wrong == []
 
 
 def test_given_dry_run_when_remote_launch_previewed_then_remote_update_is_not_attempted():
@@ -528,7 +479,7 @@ def test_given_dry_run_when_remote_launch_previewed_then_remote_update_is_not_at
     in ``test_session_dry_run.py`` alongside its local-path sibling; this test
     pins the cli()-level integration through ``_run_cli_with_args``.
     """
-    config = {"remote": {"host": "1.2.3.4", "user": "ubuntu", "port": 22, "identity_file": "", "transport": "ssh"}}
+    config = {"remote": {"host": "192.0.2.10", "user": "ubuntu", "port": 22, "identity_file": "", "transport": "ssh"}}
     with patch("ai_cli.main._update_remote_ai_cli") as mock_update:
         _run_cli_with_args(["ai", "c", "1", "--remote", "--dry-run"], config)
     mock_update.assert_not_called()
@@ -563,17 +514,10 @@ def test_given_remote_host_lacks_zsh_when_launched_then_uses_probed_shell_not_ha
     assert not any("zsh" in a for a in ssh_args)
 
 
-def test_remote_flag_without_resume_when_called_then_no_resume_in_cmd():
-    config = {"remote": {"host": "1.2.3.4", "user": "ubuntu", "port": 22, "identity_file": "", "transport": "ssh"}}
-    runner = _run_cli_with_args(["ai", "c", "1", "--remote"], config, capture_ssh_runner=True)
-    ssh_args = runner.call_args[0][0]
-    assert not any("--resume" in a for a in ssh_args)
-
-
 def test_remote_flag_when_identity_file_set_then_passes_i_flag():
     config = {
         "remote": {
-            "host": "1.2.3.4",
+            "host": "192.0.2.10",
             "user": "ubuntu",
             "port": 22,
             "identity_file": "~/.ssh/id_ed25519",
@@ -606,56 +550,35 @@ def test_remote_flag_when_host_not_configured_then_exits_with_error():
 class TestIsVpnActive:
     """Unit tests for _is_vpn_active VPN detection."""
 
-    def test_when_mullvad_connected_then_returns_true(self):
+    def test_given_vpn_client_or_interface_state_when_checked_then_each_maps_as_tabled(self):
         from ai_cli.main import _is_vpn_active
 
-        with (
-            patch("shutil.which", return_value="/usr/local/bin/mullvad"),
-            patch("subprocess.run", return_value=MagicMock(stdout="Connected\n", returncode=0)),
-        ):
-            assert _is_vpn_active() is True
-
-    def test_when_mullvad_disconnected_then_returns_false(self):
-        from ai_cli.main import _is_vpn_active
-
-        with (
-            patch("shutil.which", return_value="/usr/local/bin/mullvad"),
-            patch("subprocess.run", return_value=MagicMock(stdout="Disconnected\n", returncode=0)),
-        ):
-            assert _is_vpn_active() is False
-
-    def test_when_mullvad_not_installed_and_no_tunnel_ifaces_then_returns_false(self):
-        from ai_cli.main import _is_vpn_active
-
-        ifconfig_output = "lo0: flags=8049 ...\nen0: flags=8863 ...\n  inet 192.168.1.5\n"
-        with (
-            patch("shutil.which", return_value=None),
-            patch("subprocess.run", return_value=MagicMock(stdout=ifconfig_output, returncode=0)),
-        ):
-            assert _is_vpn_active() is False
-
-    def test_when_mullvad_not_installed_and_utun_with_inet_then_returns_true(self):
-        from ai_cli.main import _is_vpn_active
-
-        ifconfig_output = "en0: flags=8863\n  inet 192.168.1.5\nutun3: flags=8051\n  inet 10.64.0.1\n"
-        with (
-            patch("shutil.which", return_value=None),
-            patch("subprocess.run", return_value=MagicMock(stdout=ifconfig_output, returncode=0)),
-        ):
-            assert _is_vpn_active() is True
-
-    def test_when_exception_raised_then_returns_false(self):
-        from ai_cli.main import _is_vpn_active
-
-        with patch("shutil.which", side_effect=Exception("boom")):
-            assert _is_vpn_active() is False
+        no_tunnel = "lo0: flags=8049 ...\nen0: flags=8863 ...\n  inet 192.0.2.5\n"
+        utun = "en0: flags=8863\n  inet 192.0.2.5\nutun3: flags=8051\n  inet 198.51.100.1\n"
+        rows = {
+            "client connected": ({"return_value": "/usr/local/bin/mullvad"}, "Connected\n", True),
+            "client disconnected": ({"return_value": "/usr/local/bin/mullvad"}, "Disconnected\n", False),
+            "no client, no tunnel": ({"return_value": None}, no_tunnel, False),
+            "no client, utun with inet": ({"return_value": None}, utun, True),
+            "probe raises": ({"side_effect": Exception("boom")}, "", False),
+        }
+        wrong = {}
+        for label, (which, stdout, expected) in rows.items():
+            with (
+                patch("shutil.which", **which),
+                patch("subprocess.run", return_value=MagicMock(stdout=stdout, returncode=0)),
+            ):
+                got = _is_vpn_active()
+            if got is not expected:
+                wrong[label] = got
+        assert wrong == {}
 
 
 class TestRemoteSessionIterm2Emit:
     """Verify iTerm2 profile/color is emitted before mosh/ssh connects for remote sessions."""
 
     def _run_remote(self, argv, transport="mosh", preflight_run=None, vscode_authority=None):
-        config = {"remote": {"host": "1.2.3.4", "user": "ubuntu", "transport": transport}}
+        config = {"remote": {"host": "192.0.2.10", "user": "ubuntu", "transport": transport}}
         if vscode_authority is not None:
             config["remote"]["vscode_authority"] = vscode_authority
         call_order = []
@@ -790,21 +713,16 @@ class TestRemoteSessionIterm2Emit:
         assert captured["remote_diagnostic_file"].endswith(".stderr")
         assert captured["diagnostic_ssh_args"][-1] == "dev@server.example.com"
 
-    def test_when_remote_mosh_then_emit_called_before_execvp(self):
-        _, mock_emit, _, call_order = self._run_remote(["ai", "c", "4", "--remote"], transport="mosh")
-        assert mock_emit.called
-        assert call_order.index("emit") < call_order.index("exec")
-
-    def test_when_remote_ssh_then_emit_called_before_execvp(self):
-        _, mock_emit, _, call_order = self._run_remote(["ai", "c", "4", "--remote"], transport="ssh")
-        assert mock_emit.called
-        assert call_order.index("emit") < call_order.index("exec")
-
-    def test_when_remote_then_slot_uses_remote_session_name(self):
-        mock_slot, _, _, _ = self._run_remote(["ai", "c", "4", "--remote"])
-        slot_ai_name = mock_slot.call_args[0][0]
-        assert "r" in slot_ai_name
-        assert "4" in slot_ai_name
+    def test_given_either_transport_when_remote_launched_then_the_profile_is_emitted_before_handoff(self):
+        wrong = []
+        for transport in ("mosh", "ssh"):
+            mock_slot, mock_emit, _, call_order = self._run_remote(["ai", "c", "4", "--remote"], transport=transport)
+            if not mock_emit.called or call_order.index("emit") > call_order.index("exec"):
+                wrong.append((transport, call_order))
+            slot_ai_name = mock_slot.call_args[0][0]
+            if "r" not in slot_ai_name or "4" not in slot_ai_name:
+                wrong.append((transport, slot_ai_name))
+        assert wrong == []
 
     def test_given_named_remote_launch_when_previewed_then_local_identity_matches_remote_allocation(self):
         """The client preview must use the server's canonical named-session ID."""
@@ -860,7 +778,7 @@ class TestRemoteSessionIterm2Emit:
         async def fake_transport_loop(_ssh_args, _mosh_args, cleanup_cmd, session_name, _config, **_kwargs):
             transport_calls.append((session_name, cleanup_cmd))
 
-        config = {"remote": {"host": "1.2.3.4", "user": "ubuntu", "transport": "mosh"}}
+        config = {"remote": {"host": "192.0.2.10", "user": "ubuntu", "transport": "mosh"}}
         with (
             patch("sys.argv", ["ai", "c", "-R"]),
             patch("ai_cli.config.load_config", return_value=config),
@@ -927,7 +845,7 @@ def _run_remote_named_launch(
     negative status, so both run on every OS. A failure of ``"hang"`` is a call that
     overran its timeout; ``timeouts`` collects each allocation call's timeout.
     """
-    config = {"remote": {"host": "1.2.3.4", "user": "ubuntu", "transport": "ssh"}}
+    config = {"remote": {"host": "192.0.2.10", "user": "ubuntu", "transport": "ssh"}}
     failures = list(allocator_failures)
     real_run = subprocess.run
 
