@@ -1323,6 +1323,7 @@ def _boot_unit_command(action):
             result = session_boot_unit.manage(action, on_boot=on_boot, dry_run=dry_run)
         except (OSError, RuntimeError, ValueError) as exc:
             message = str(exc) if isinstance(exc, (RuntimeError, ValueError)) else type(exc).__name__
+            state.LOGGER.error("boot unit %s failed: %s", action, message)
             raise click.ClickException(f"boot unit failed: {message}") from exc
         if dry_run:
             output.raw(Untagged.SERVICE_UNIT, result)
