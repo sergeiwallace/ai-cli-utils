@@ -8755,6 +8755,11 @@ def _do_session_launch(
                 _in_progress_before: str | None = operation_in_progress(worktree_path)
             except GitProbeError:
                 _in_progress_before = "unknown"
+            try:
+                _stale_ref_lock_prover = _config.read_stale_ref_lock_config(_config.load_config())
+            except ValueError as exc:
+                reporter.warning("worktree", f"{exc}; stale ref locks are not cleared before this sync")
+                _stale_ref_lock_prover = None
             with reporter.phase("worktree", "synchronizing") as _sync_phase:
                 _sync = sync_worktree_branch(
                     worktree_path,
@@ -8763,6 +8768,7 @@ def _do_session_launch(
                     expected_branch=(
                         f"{_session.PROBE_BRANCH_PREFIX if probe else _session.SESSION_BRANCH_PREFIX}{ai_name}"
                     ),
+                    stale_ref_lock_prover=_stale_ref_lock_prover,
                 )
                 pull, stranded = _sync.process, _sync.stranded
                 if _sync.ref_locks:
