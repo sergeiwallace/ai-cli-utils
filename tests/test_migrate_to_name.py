@@ -14,7 +14,7 @@ import pytest
 from click.testing import CliRunner
 from name_fleet import FLOW_BACKEND, HOST, OTHER_HOST, build_fleet, git
 from test_session_auto_migrate import _launch
-from test_session_migrate import NEW, OLD, run_cli, slot  # noqa: F401  (slot is a fixture)
+from test_session_migrate import NEW, OLD, run_cli, slot, stores  # noqa: F401  (slot and stores are fixtures)
 
 from ai_cli import main
 from ai_cli import name_registry as reg
@@ -737,3 +737,45 @@ def test_given_a_name_held_by_another_holder_when_a_session_migrates_to_it_then_
     assert code != 0
     assert "cleo is held by" in out + err
     assert fleet.tip() == tip
+
+
+def test_given_a_first_named_session_when_migrated_to_a_new_label_with_the_same_name_then_name_chief_and_beads_follow(
+    fleet,
+    stores,  # noqa: F811
+):
+    """A chief whose label changed (``firstmate`` to ``fm``) keeps its first name, its registration and its issues."""
+    from test_session_migrate import _seed_chief
+
+    repo = fleet.slot["repo"]
+    labelled, old, new = f"{STEM}-firstmate-3", f"{STEM}-firstmate-ada", f"{STEM}-fm-ada"
+    assert migrate(fleet, OLD, labelled)[0] == 0
+    code, out, err = migrate(fleet, labelled, "--to-name", "ada")
+    assert code == 0, out + err
+    assert (repo / ".worktrees" / old).is_dir()
+    chief = _seed_chief(name=old)
+
+    code, out, err = migrate(fleet, old, new)
+
+    assert code == 0, out + err
+    assert (repo / ".worktrees" / new / "uncommitted.txt").read_text(encoding="utf-8") == "work in progress\n"
+    assert not (repo / ".worktrees" / old).exists()
+    row = fleet.rows()["ada"]
+    assert (row["title"], row["label"]) == (new, "fm")
+    registration = json.loads(chief["registration"].read_text(encoding="utf-8"))
+    assert (registration["native_agent_name"], registration["tmux_target"]) == (new, f"c-r-{new}")
+    registry = json.loads(chief["registry"].read_text(encoding="utf-8"))
+    assert registry["firstmate_session"] == f"{new}@host"
+    assignees = {i["id"]: i["assignee"] for s in json.loads(stores["db"].read_text())["stores"].values() for i in s}
+    assert (assignees["TST-1"], assignees["TST-2"]) == (new, new)
+
+
+def test_given_a_first_named_session_when_migrated_to_another_first_name_by_hand_then_it_is_still_refused(fleet):
+    repo = fleet.slot["repo"]
+    assert migrate(fleet, OLD, f"{STEM}-firstmate-3")[0] == 0
+    assert migrate(fleet, f"{STEM}-firstmate-3", "--to-name", "ada")[0] == 0
+
+    code, out, err = migrate(fleet, f"{STEM}-firstmate-ada", f"{STEM}-fm-cleo")
+
+    assert code != 0
+    assert "--to-name" in out + err
+    assert (repo / ".worktrees" / f"{STEM}-firstmate-ada").is_dir()

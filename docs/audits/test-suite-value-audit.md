@@ -54,11 +54,11 @@ Some real-tmux tests run every case under both `bash` and `zsh` (54 `zsh` cases 
 | Batch | Theme | Files | Saving | Status |
 |---|---|---|---|---|
 | 1 | Inventory fan-outs and registry-free tests in the backend matrix (F-1, F-2) | 5 | 369 (measured) | done in this change |
-| 3 | Pre-standard function-level tests (F-4) | 28 | part A: 569 (measured, 14 files); part B: not measured | split into two PRs; part A done, part B (the other 14 files) planned |
+| 3 | Pre-standard function-level tests (F-4) | 28 | part A: 567 (measured, 14 files); part B: not measured | split into two PRs; part A done, part B (the other 14 files) planned |
 | 2 | Backend matrix on front-end naming tests (F-3) | 8, plus 1 contract file | 445 (measured) | done |
 | 4 | Wide matrices and refusal tables (F-5) | 10 | ~189 (estimate) | planned |
 
-The planned batches are ordered by saving. The whole-batch 3 estimate was ~583; part A alone saved 569, so the estimate was low. Projected collected count after batches 1, 2, 3 part A and 4: 10,893 - 369 - 445 - 569 - 189 = about 9,321, before part B's saving.
+The planned batches are ordered by saving. The whole-batch 3 estimate was ~583; part A alone saved 567, so the estimate was low. Projected collected count after batches 1, 2, 3 part A and 4: 10,893 - 369 - 445 - 567 - 189 = about 9,323, before part B's saving.
 
 ## Batch 1: removed tests and the tests that cover them
 
@@ -78,7 +78,7 @@ Batch 1 changes nothing under `src/`.
 
 ## Batch 3 part A: removed tests and the tests that cover them
 
-Part A covers 14 of the 28 batch 3 files. Collected tests in those files went from 1,570 to 1,001, a saving of 569 (measured with `pytest --collect-only`). Each row names the tests removed or collapsed and the kept test that now covers their behaviour. "N to 1" means N tests became one table-driven test that loops over the same rows and reports every wrong row. A folded assertion is one added to the named kept test. Where a removed test checked only a verbose trace line, that line is now asserted inside the kept behaviour test.
+Part A covers 14 of the 28 batch 3 files. Collected tests in those files went from 1,577 to 1,010, a saving of 567 (measured with `pytest --collect-only` against main at `adc96da9`). Each row names the tests removed or collapsed and the kept test that now covers their behaviour. "N to 1" means N tests became one table-driven test that loops over the same rows and reports every wrong row. A folded assertion is one added to the named kept test. Where a removed test checked only a verbose trace line, that line is now asserted inside the kept behaviour test.
 
 | Removed or collapsed | Cases | Covering test (kept) |
 |---|---|---|
@@ -90,7 +90,7 @@ Part A covers 14 of the 28 batch 3 files. Collected tests in those files went fr
 | `test_sync.py`: `detect_jsonl_divergence` cases | 7 to 1 | `test_given_local_and_staged_transcripts_when_compared_then_divergence_is_classified` |
 | `test_sync.py`: `is_cc_active_on_server` and `is_cc_active_locally` cases, two of them duplicated | 10 to 1 | `test_given_process_probe_answers_when_asking_whether_cc_is_active_then_each_maps_as_tabled` |
 | `test_sync.py`: `notify_conflicts` exactly-three and writes-log | 3 to 1 | `test_given_conflict_counts_when_notifying_then_only_more_than_three_are_truncated` |
-| `test_sync.py`: `get_source_machine`, `default_remote_bare_url`, `parse_flags` and `load_sync_config` cases | 11 to 5 | the source-machine, bare-url, parse-flags and two `load_sync_config` table tests |
+| `test_sync.py`: `default_remote_bare_url`, `parse_flags` and `load_sync_config` remote-host cases | 9 to 3 | `test_given_remote_hosts_when_deriving_the_bare_url_then_home_follows_the_user`, `test_given_flag_lists_when_parsed_then_each_flag_maps_to_its_position`, `test_given_sync_and_remote_config_when_loaded_then_the_remote_host_resolves_as_tabled`; the source-machine and sync-URL role tests are kept as written, since the role now comes from config |
 | `test_sync.py`: `replicate_history_to_worktrees` skip cases (empty and blank lines, bad JSON, missing dirs, existing entry, verbose) | 9 to 1 | `test_given_history_with_nothing_to_replicate_when_replicating_then_no_entry_is_added`; verbose is asserted in the kept `worktrees_exist` test |
 | `test_sync.py`: `replicate_to_worktrees` skip cases and `_find_project_worktrees` with no dir | 7 to 1 | `test_given_cc_dirs_with_nothing_to_replicate_when_replicating_to_worktrees_then_none_is_copied` |
 | `test_sync.py`: `remote_newer_files` cases | 6 to 1 | `test_given_staging_states_when_checking_for_remote_newer_files_then_only_a_newer_remote_is_reported` |

@@ -1324,6 +1324,7 @@ on_boot = false
 causes = ["host_reboot", "terminal_quit_or_crash"]
 network_wait_seconds = 120
 network_probe = "api.anthropic.com:443"
+boot_after_units = []
 
 [session_relaunch.exit_persistence]
 ## Bounds for final-exit persistence, captured before loading the project environment.
@@ -1462,6 +1463,7 @@ stale_after_seconds = 600
 # project = "myenv"
 ## The session-name segment that marks a chief: `ai c chief`, `ai c chief-ada`.
 # session_name = "chief"
+retired_session_names = []
 ## The registry records the chief as <instance_key_prefix>/<machine-key>.
 # instance_key_prefix = "example-chief"
 ## Directory holding one chief home per machine key; relative to $XDG_STATE_HOME unless

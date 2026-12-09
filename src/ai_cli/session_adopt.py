@@ -534,7 +534,7 @@ def retitle_transcript(path: Path, old_title: str, new_title: str) -> int:
     return changed
 
 
-def _neutralise_worktree_record(raw: str, dest: str) -> str:
+def _neutralise_worktree_record(raw: str, dest: str | None) -> str:
     try:
         record = json.loads(raw)
     except ValueError:
@@ -544,14 +544,24 @@ def _neutralise_worktree_record(raw: str, dest: str) -> str:
     kind = record.get("type")
     if kind == "worktree-state" and record.get("worktreeSession") is not None:
         record["worktreeSession"] = None
-    elif kind == "relocated" and record.get("relocatedCwd") not in (None, dest):
+    elif dest is not None and kind == "relocated" and record.get("relocatedCwd") not in (None, dest):
         record["relocatedCwd"] = dest
     else:
         return raw
     return json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
 
 
-def neutralise_worktree_state(path: Path, dest_root: Path) -> int:
+def _worktree_records_to_change(path: Path, dest: str | None) -> int:
+    """How many records :func:`neutralise_worktree_state` would rewrite, read-only."""
+    changed = 0
+    with path.open("r", encoding="utf-8") as src:
+        for raw in src:
+            if '"worktree-state"' in raw or '"relocated"' in raw:
+                changed += _neutralise_worktree_record(raw, dest) is not raw
+    return changed
+
+
+def neutralise_worktree_state(path: Path, dest_root: Path | None) -> int:
     """Clear a transcript's stale worktree binding so Claude Code stops relocating it.
 
     Why this is necessary, and why nothing weaker works
@@ -581,10 +591,20 @@ def neutralise_worktree_state(path: Path, dest_root: Path) -> int:
     file now sits. Conversation content is untouched: these are session-metadata
     records, and the worktree they referred to is transient anyway.
 
-    Written to a sibling temp file and atomically replaced, so an interrupted call
-    leaves the original transcript intact. Returns the number of records changed.
+    ``dest_root=None`` clears the binding only and leaves ``relocated`` stamps as
+    they are, for a transcript that is not being moved (see
+    :func:`clear_stale_worktree_binding`).
+
+    A transcript with nothing to change is not written at all, not even to a temp
+    file: a rewrite that changes nothing is still a filesystem event to anything
+    watching the path, and the read-only pass that proves it is cheap. Otherwise it
+    is written to a sibling temp file and atomically replaced, so an interrupted
+    call leaves the original transcript intact. Returns the number of records
+    changed.
     """
-    dest = str(dest_root)
+    dest = None if dest_root is None else str(dest_root)
+    if not _worktree_records_to_change(path, dest):
+        return 0
     temp = path.with_name(path.name + ".worktree-tmp")
     changed = 0
     try:
@@ -600,6 +620,105 @@ def neutralise_worktree_state(path: Path, dest_root: Path) -> int:
         temp.unlink(missing_ok=True)
         raise
     return changed
+
+
+@dataclass(frozen=True)
+class WorktreeBinding:
+    """The worktree binding a transcript's last ``worktree-state`` record holds.
+
+    ``live`` is True when the binding is in real use: the recorded
+    ``worktreePath`` still exists **and** the transcript's most recent ``cwd`` lies
+    inside it. Claude Code stamps every conversation record with the directory
+    the session was in when it wrote it, so the last stamp is where the session
+    actually is (or was when it stopped). Both halves are needed: an existing
+    worktree the session has since left is not in use, and a session whose last
+    cwd is inside a deleted worktree has nowhere to return to.
+    """
+
+    worktree_path: str
+    original_cwd: str
+    last_cwd: str
+    live: bool
+
+
+def _is_within(child: Path, parent: Path) -> bool:
+    try:
+        return child.resolve(strict=False).is_relative_to(parent.resolve(strict=False))
+    except (OSError, ValueError):
+        return False
+
+
+def read_worktree_binding(path: Path) -> WorktreeBinding | None:
+    """The active worktree binding ``path`` carries, or None when there is none.
+
+    Claude Code reads the *last* ``worktree-state`` record, so that is the one
+    that counts: a null there means no binding, however many non-null records
+    precede it. Streamed line by line, parsing only lines that can matter,
+    because live transcripts exceed 1 GB.
+    """
+    binding: object = None
+    last_cwd = ""
+    with path.open("rb") as fh:
+        for raw in fh:
+            if b'"worktree-state"' not in raw and b'"cwd"' not in raw:
+                continue
+            try:
+                record = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            if record.get("type") == "worktree-state":
+                binding = record.get("worktreeSession")
+            elif record.get("cwd"):
+                last_cwd = str(record["cwd"])
+    if not isinstance(binding, dict):
+        return None
+    worktree = str(binding.get("worktreePath") or "")
+    original = str(binding.get("preEnterOriginalCwd") or binding.get("originalCwd") or "")
+    live = bool(worktree and last_cwd) and Path(worktree).is_dir() and _is_within(Path(last_cwd), Path(worktree))
+    return WorktreeBinding(worktree_path=worktree, original_cwd=original, last_cwd=last_cwd, live=live)
+
+
+@dataclass(frozen=True)
+class BindingRepair:
+    """What :func:`clear_stale_worktree_binding` did to one transcript."""
+
+    transcript: Path
+    binding: WorktreeBinding | None
+    cleared: int = 0
+    refused: str = ""
+    failed: bool = False
+
+
+def clear_stale_worktree_binding(path: Path, *, running: bool = False) -> BindingRepair:
+    """Clear a stale worktree binding in place, without adopting the session.
+
+    The adoption-time fix (:func:`neutralise_worktree_state`) only runs as part
+    of a full adoption. A session already in the right project directory can
+    still carry a stale binding, and on the next worktree exit Claude Code will
+    rename its transcript to the binding's original cwd. This clears the binding
+    alone: the transcript is not moved and no ``cwd`` or ``relocated`` field is
+    rewritten.
+
+    Refused, writing nothing, when ``running`` (a live process owns the file and
+    would race the rewrite) or when the binding is live (see
+    :class:`WorktreeBinding`). A transcript with no active binding is not opened
+    for writing, so a second run reports zero records cleared.
+
+    Observed against Claude Code 2.1.223. If a later version moves the rename
+    from the worktree-exit path into the resume path, re-verify this.
+    """
+    binding = read_worktree_binding(path)
+    if binding is None:
+        return BindingRepair(path, None)
+    if running:
+        return BindingRepair(path, binding, refused="a Claude Code process is running this session")
+    if binding.live:
+        return BindingRepair(
+            path, binding, refused=f"live binding: the session is inside {binding.worktree_path}, which exists"
+        )
+    return BindingRepair(path, binding, cleared=neutralise_worktree_state(path, None))
 
 
 # --- task namespaces --------------------------------------------------------

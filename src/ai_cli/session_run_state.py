@@ -17,11 +17,13 @@ from . import session_registry as registry
 
 LOGGER = logging.getLogger(__name__)
 WIND_DOWN_CAUSE = "maintenance_wind_down"
+_SYSTEMD_UNIT_RE = re.compile(r"[A-Za-z0-9:_@.\\-]+")
 DEFAULTS = {
     "on_boot": False,
     "causes": ["host_reboot", "terminal_quit_or_crash", "maintenance_wind_down"],
     "network_wait_seconds": 120,
     "network_probe": "api.anthropic.com:443",
+    "boot_after_units": [],
 }
 PUBLISH_DEFAULTS = {
     "repo": "",
@@ -32,12 +34,25 @@ PUBLISH_DEFAULTS = {
 }
 
 
+def validate_boot_after_units(value: object) -> list[str]:
+    """Validate and deduplicate systemd unit names for boot-unit After= ordering."""
+    if not isinstance(value, list) or any(
+        not isinstance(unit, str) or not _SYSTEMD_UNIT_RE.fullmatch(unit) for unit in value
+    ):
+        raise ValueError(
+            "session_relaunch.boot_after_units must be a list of systemd unit names "
+            "(non-empty strings with no whitespace or control characters)"
+        )
+    return list(dict.fromkeys(value))
+
+
 def settings() -> dict:
     """Read configuration on every operation; unsafe boot causes are refused."""
     cfg = config.load_config()
     result = DEFAULTS | cfg.get("session_relaunch", {})
     if not isinstance(result["causes"], list) or any(c not in DEFAULTS["causes"] for c in result["causes"]):
         raise ValueError(f"session_relaunch.causes permits only {', '.join(DEFAULTS['causes'])}")
+    result["boot_after_units"] = validate_boot_after_units(result["boot_after_units"])
     result["publish"] = PUBLISH_DEFAULTS | result.get("publish", {})
     result["publish"]["host"] = result["publish"]["host"] or cfg.get("machine", {}).get("host_id", "")
     return result

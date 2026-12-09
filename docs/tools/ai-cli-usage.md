@@ -112,7 +112,7 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai iterm2`](../reference/cli.md#ai-iterm2) | iTerm2 session tracking |
 | [`ai iterm2 restore`](../reference/cli.md#ai-iterm2-restore) | Re-attach the recorded sessions in iTerm2 (macOS) |
 | [`ai iterm2 sessions`](../reference/cli.md#ai-iterm2-sessions) | List the sessions recorded for iTerm2 restore; prune or refresh them |
-| [`ai layout`](../reference/cli.md#ai-layout) | Apply a tmux pane layout. |
+| [`ai layout`](../reference/cli.md#ai-layout) | Apply an iTerm2 pane layout. |
 | [`ai layout list`](../reference/cli.md#ai-layout-list) | List the available layout files |
 | [`ai layout profiles`](../reference/cli.md#ai-layout-profiles) | Regenerate a layout's iTerm2 Dynamic Profiles without relaunching it |
 | [`ai layout validate`](../reference/cli.md#ai-layout-validate) | Check a layout file against the layout schema without applying it |
@@ -568,6 +568,7 @@ built-in default, and a launch that needs one that is unset exits 1 and names it
 |---|---|
 | `project` | the repository every chief launches into, whatever the cwd; `-p` may name it but no other project |
 | `session_name` | the session-name segment that marks a chief: `ai c <session_name>[-N]` is the chief launch itself |
+| `retired_session_names` | optional: segments that marked a chief before `session_name`; a chief registered under one still attaches and is told to `ai migrate-session` when relaunched, and a new session named with one is refused |
 | `instance_key_prefix` | the registry's `chief_instance_key`, written as `<instance_key_prefix>/<machine-key>` |
 | `homes_dir` | the directory of per-machine chief homes, relative to `$XDG_STATE_HOME` unless absolute or `~`; not needed with `-H` |
 

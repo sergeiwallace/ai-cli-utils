@@ -29,6 +29,7 @@ from pathlib import Path
 
 import psutil
 import pytest
+from cc_worktree_replay import cc_relocation_on_exit, worktree_state_record
 from conftest import run_cli
 from process_ownership import reap, spawn_owned_python, spawn_owned_sleeper
 
@@ -1644,24 +1645,6 @@ def test_cli_given_every_option_when_help_requested_then_each_has_a_short_and_lo
 # alone; adoption-only coverage is precisely what let the defect ship.
 
 
-def _worktree_state_record(uuid: str, original_cwd: Path, worktree_path: Path) -> str:
-    """A ``worktree-state`` record shaped as Claude Code writes one."""
-    return _record(
-        type="worktree-state",
-        worktreeSession={
-            "originalCwd": str(original_cwd),
-            "preEnterOriginalCwd": str(original_cwd),
-            "worktreePath": str(worktree_path),
-            "worktreeName": worktree_path.name,
-            "worktreeBranch": f"worktree-{worktree_path.name}",
-            "originalBranch": "main",
-            "originalHeadCommit": "0" * 40,
-            "sessionId": uuid,
-        },
-        sessionId=uuid,
-    )
-
-
 def _write_worktree_transcript(project_dir: Path, uuid: str, title: str, cwd: Path) -> Path:
     """A transcript that entered a since-deleted agent worktree mid-session.
 
@@ -1674,7 +1657,7 @@ def _write_worktree_transcript(project_dir: Path, uuid: str, title: str, cwd: Pa
     lines = [
         _record(type="user", sessionId=uuid, cwd=str(cwd), customTitle=title),
         _record(type="assistant", sessionId=uuid, cwd=str(cwd), customTitle=title),
-        _worktree_state_record(uuid, cwd, stale_worktree),
+        worktree_state_record(uuid, cwd, stale_worktree),
         _record(type="relocated", relocatedCwd=str(stale_worktree), sessionId=uuid),
         _record(type="assistant", sessionId=uuid, cwd=str(stale_worktree)),
         _record(type="relocated", relocatedCwd=str(cwd), sessionId=uuid),
@@ -1682,41 +1665,6 @@ def _write_worktree_transcript(project_dir: Path, uuid: str, title: str, cwd: Pa
     path = project_dir / f"{uuid}.jsonl"
     path.write_text("\n".join(lines) + "\n")
     return path
-
-
-def _cc_relocation_on_exit(transcript: Path, home: Path) -> Path:
-    """Replay Claude Code's relocate-on-worktree-exit against a transcript.
-
-    Faithful to the real client's observed behaviour, confirmed empirically
-    against it before this was written: the *last* ``worktree-state`` record
-    decides. A non-null ``worktreeSession`` means a binding is restored on
-    resume, and leaving that worktree renames the transcript into the project
-    directory of the recorded original cwd. A null one means no worktree session
-    is active, so nothing is renamed.
-
-    Returns the transcript's path afterwards — unchanged when no relocation is
-    due, which is what the fix must produce.
-    """
-    binding = None
-    for raw in transcript.read_text(encoding="utf-8").splitlines():
-        if not raw.strip():
-            continue
-        try:
-            record = json.loads(raw)
-        except (json.JSONDecodeError, ValueError):
-            continue
-        if isinstance(record, dict) and record.get("type") == "worktree-state":
-            binding = record.get("worktreeSession")
-    if not isinstance(binding, dict):
-        return transcript
-    target = binding.get("preEnterOriginalCwd") or binding.get("originalCwd")
-    if not target:
-        return transcript
-    dest_dir = cc_project_dir(Path(target), home)
-    dest_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    dest = dest_dir / transcript.name
-    transcript.replace(dest)
-    return dest
 
 
 @pytest.fixture
@@ -1739,7 +1687,7 @@ def test_relocation_replay_given_an_unadopted_worktree_transcript_when_resumed_t
     slot_dir = cc_project_dir(existing_worktree, home)
     planted = _write_worktree_transcript(slot_dir, UUID, "myrepo-tst-2", worktree_world["repo"])
 
-    after = _cc_relocation_on_exit(planted, home)
+    after = cc_relocation_on_exit(planted, home)
 
     assert after != planted
     assert after.parent == cc_project_dir(worktree_world["repo"], home)
@@ -1771,7 +1719,7 @@ def test_adopt_given_a_worktree_state_session_when_resumed_after_adoption_then_t
     home = worktree_world["home"]
     adopted = adopt().migration.dest_jsonl
 
-    after = _cc_relocation_on_exit(adopted, home)
+    after = cc_relocation_on_exit(adopted, home)
 
     assert after == adopted
     assert adopted.is_file()
@@ -1787,7 +1735,7 @@ def test_adopt_given_a_worktree_state_session_when_resumed_twice_then_it_stays_i
     adopted = adopt().migration.dest_jsonl
 
     for _ in range(2):
-        assert _cc_relocation_on_exit(adopted, home) == adopted
+        assert cc_relocation_on_exit(adopted, home) == adopted
         assert probe_resolves(existing_worktree, "myrepo-tst-2", home) == adopted
 
 
@@ -1809,12 +1757,16 @@ def test_adopt_given_a_worktree_state_session_when_adopted_then_the_conversation
 
 
 def test_neutralise_given_a_transcript_without_worktree_state_when_called_then_nothing_changes(world):
-    """A session that never entered a worktree is left byte-identical."""
+    """A session that never entered a worktree is not rewritten, not even to a temp file."""
     path = world["src_dir"] / f"{UUID}.jsonl"
     before = path.read_bytes()
+    identity = (path.stat().st_ino, path.stat().st_mtime_ns)
+    listing = sorted(path.parent.iterdir())
 
     assert neutralise_worktree_state(path, world["repo"] / ".worktrees" / "myrepo-tst-2") == 0
     assert path.read_bytes() == before
+    assert (path.stat().st_ino, path.stat().st_mtime_ns) == identity, "a no-op must not replace the file"
+    assert sorted(path.parent.iterdir()) == listing
 
 
 def test_neutralise_given_an_unparseable_line_when_called_then_it_survives_byte_identical(world):
@@ -1822,7 +1774,7 @@ def test_neutralise_given_an_unparseable_line_when_called_then_it_survives_byte_
     slot = world["repo"] / ".worktrees" / "myrepo-tst-2"
     path = world["src_dir"] / "broken.jsonl"
     path.write_text(
-        "not json at all\n" + _worktree_state_record(UUID, world["repo"], world["repo"] / "wt") + "\n",
+        "not json at all\n" + worktree_state_record(UUID, world["repo"], world["repo"] / "wt") + "\n",
         encoding="utf-8",
     )
 

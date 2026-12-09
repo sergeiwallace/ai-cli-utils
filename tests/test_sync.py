@@ -1437,12 +1437,28 @@ def test_sync_watch_when_nats_available_runs_pull_on_message(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_given_platforms_when_naming_the_source_machine_then_mac_is_mac_and_others_are_server():
-    names = {}
-    for is_mac in (True, False):
-        with patch("ai_cli.sync._is_mac", return_value=is_mac):
-            names[is_mac] = get_source_machine()
-    assert names == {True: "mac", False: "server"}
+def test_given_configured_remote_host_when_get_source_machine_then_returns_client():
+    config = {"sync": {"remote_host": "user@host.example.com"}, "remote": {}}
+    with patch("ai_cli.config.load_config", return_value=config), patch("ai_cli.sync._is_mac", return_value=False):
+        assert get_source_machine() == "client"
+
+
+def test_given_no_configured_remote_when_get_source_machine_then_returns_server():
+    config = {"sync": {}, "remote": {}}
+    with patch("ai_cli.config.load_config", return_value=config), patch("ai_cli.sync._is_mac", return_value=True):
+        assert get_source_machine() == "server"
+
+
+def test_given_explicit_file_remote_url_when_get_source_machine_then_returns_server():
+    config = {
+        "sync": {
+            "remote_host": "user@host.example.com",
+            "remote_url": "file:///home/user/.claude-sync-staging.git",
+        },
+        "remote": {},
+    }
+    with patch("ai_cli.config.load_config", return_value=config), patch("ai_cli.sync._is_mac", return_value=True):
+        assert get_source_machine() == "server"
 
 
 # ---------------------------------------------------------------------------
@@ -1507,21 +1523,89 @@ def test_given_sync_and_remote_config_when_loaded_then_the_remote_host_resolves_
     assert wrong == []
 
 
-def test_load_sync_config_when_no_host_at_all_then_exits():
+def test_given_no_remote_and_no_local_bare_repo_when_load_sync_config_then_exits(tmp_path, capsys):
     config = {"sync": {}, "remote": {}}
-    with patch("ai_cli.config.load_config", return_value=config):
-        with pytest.raises(SystemExit):
+    with (
+        patch("ai_cli.config.load_config", return_value=config),
+        patch("ai_cli.sync.Path.home", return_value=tmp_path),
+    ):
+        with pytest.raises(SystemExit) as exc_info:
             load_sync_config()
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "remote_host not set" in captured.err
+    assert ".claude-sync-staging.git" in captured.err
 
 
-def test_given_the_platform_when_loading_sync_config_then_server_uses_file_and_mac_uses_ssh():
-    config = {"sync": {"remote_host": "user@host"}, "remote": {}}
-    seen = {}
-    for is_mac in (False, True):
-        with patch("ai_cli.config.load_config", return_value=config), patch("ai_cli.sync._is_mac", return_value=is_mac):
-            cfg = load_sync_config()
-        seen[is_mac] = (cfg.remote_url.split(":", 1)[0], cfg.source_machine)
-    assert seen == {False: ("file", "server"), True: ("ssh", "mac")}
+def test_given_linux_client_with_remote_host_when_load_sync_config_then_uses_ssh_url():
+    config = {
+        "sync": {"remote_host": "user@host.example.com"},
+        "remote": {},
+    }
+    with patch("ai_cli.config.load_config", return_value=config), patch("ai_cli.sync._is_mac", return_value=False):
+        cfg = load_sync_config()
+    assert cfg.remote_url == "ssh://user@host.example.com/home/user/.claude-sync-staging.git"
+    assert cfg.source_machine == "client"
+
+
+def test_given_server_with_local_bare_repo_and_no_remote_when_load_sync_config_then_uses_file_url(tmp_path):
+    bare_repo = tmp_path / ".claude-sync-staging.git"
+    bare_repo.mkdir()
+    config = {"sync": {}, "remote": {}}
+    with (
+        patch("ai_cli.config.load_config", return_value=config),
+        patch("ai_cli.sync.Path.home", return_value=tmp_path),
+        patch("ai_cli.sync._is_mac", return_value=True),
+    ):
+        cfg = load_sync_config()
+    assert cfg.remote_url == bare_repo.as_uri()
+    assert cfg.remote_host == ""
+    assert cfg.source_machine == "server"
+
+
+def test_given_explicit_file_url_with_remote_when_load_sync_config_then_server_keeps_file_url():
+    config = {
+        "sync": {"remote_url": "file:///home/user/.claude-sync-staging.git"},
+        "remote": {"host": "peer.example.com", "user": "dev"},
+    }
+    with patch("ai_cli.config.load_config", return_value=config), patch("ai_cli.sync._is_mac", return_value=True):
+        cfg = load_sync_config()
+    assert cfg.remote_url == "file:///home/user/.claude-sync-staging.git"
+    assert cfg.source_machine == "server"
+
+
+def test_given_server_role_with_empty_remote_host_when_sync_push_then_skips_ssh_server_checks(tmp_path):
+    staging = tmp_path / "staging"
+    cc_projects = tmp_path / "projects"
+    cc_projects.mkdir()
+    cfg = SyncConfig(
+        staging_dir=staging,
+        remote_url=(tmp_path / ".claude-sync-staging.git").as_uri(),
+        local_prefix="-home-user-projects-",
+        remote_host="",
+        source_machine="server",
+    )
+    with (
+        patch("ai_cli.sync.load_sync_config", return_value=cfg),
+        patch("ai_cli.sync.init_server_bare_repo") as mock_init_bare,
+        patch("ai_cli.sync.init_staging_repo"),
+        patch("ai_cli.sync.is_cc_active_on_server") as mock_cc_active,
+        patch("ai_cli.sync._wait_for_dream_completion"),
+        patch("ai_cli.sync._cc_projects_dir", return_value=cc_projects),
+        patch("ai_cli.sync._cc_tasks_dir", return_value=tmp_path / "tasks"),
+        patch(
+            "ai_cli.sync.stage_project_files",
+            return_value={"staged_files": [], "project_names": [], "memory_count": 0, "jsonl_count": 0},
+        ),
+        patch("ai_cli.sync.stage_task_files", return_value=[]),
+        patch("ai_cli.sync.stage_history_file", return_value=[]),
+        patch("ai_cli.sync._remote_newer_files", return_value=[]),
+        patch("ai_cli.sync.git_commit_staged", return_value=False),
+    ):
+        rc = sync_push([])
+    assert rc == 0
+    mock_init_bare.assert_not_called()
+    mock_cc_active.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

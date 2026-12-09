@@ -993,6 +993,11 @@ def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migr
             ),
             agy_overrides=AgyLaunchOverrides.from_recipe_dict(options.get("agy_options")),
         )
+    except (Exception, SystemExit) as exc:
+        detail = _launch_failure(exc)
+        output.error(output.Tag.SESSIONS, "session", f"{record['name']}: {detail}")
+        state.LOGGER.error("%s: %s", record["name"], detail)
+        raise
     finally:
         output.attach_file_sink(previous_sink)
         launch_log.close()
@@ -1010,6 +1015,11 @@ def _launch_failure(exc: BaseException) -> str:
 
     if isinstance(exc, PartialMigrationRefusal):
         return f"refused: {exc.reason}"
+    detail = " ".join(str(exc).split()).strip()
+    if len(detail) > 500:
+        detail = detail[:497] + "..."
+    if detail:
+        return f"launch failed ({type(exc).__name__}: {detail})"
     return f"launch failed ({type(exc).__name__})"
 
 
@@ -1139,9 +1149,10 @@ def _relaunch_named(slug: str, *, dry_run: bool, allow_partial_migration: bool =
         return True
 
     registry._mutate(finish, timeout=2)
-    state.LOGGER.info("%s: %s", slug, reason)
     if failed:
+        state.LOGGER.error("%s: %s", slug, reason)
         raise click.ClickException(f"{slug}: {reason}")
+    state.LOGGER.info("%s: %s", slug, reason)
     output.emit(output.Tag.SESSIONS, "session", f"{slug}: {reason}")
 
 
@@ -1323,6 +1334,7 @@ def _boot_unit_command(action):
             result = session_boot_unit.manage(action, on_boot=on_boot, dry_run=dry_run)
         except (OSError, RuntimeError, ValueError) as exc:
             message = str(exc) if isinstance(exc, (RuntimeError, ValueError)) else type(exc).__name__
+            state.LOGGER.error("boot unit %s failed: %s", action, message)
             raise click.ClickException(f"boot unit failed: {message}") from exc
         if dry_run:
             output.raw(Untagged.SERVICE_UNIT, result)

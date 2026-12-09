@@ -40,7 +40,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai iterm2`](#ai-iterm2) | iTerm2 session tracking |
 | [`ai iterm2 restore`](#ai-iterm2-restore) | Re-attach the recorded sessions in iTerm2 (macOS) |
 | [`ai iterm2 sessions`](#ai-iterm2-sessions) | List the sessions recorded for iTerm2 restore; prune or refresh them |
-| [`ai layout`](#ai-layout) | Apply a tmux pane layout. |
+| [`ai layout`](#ai-layout) | Apply an iTerm2 pane layout. |
 | [`ai layout _apply`](#ai-layout-_apply) |  |
 | [`ai layout list`](#ai-layout-list) | List the available layout files |
 | [`ai layout profiles`](#ai-layout-profiles) | Regenerate a layout's iTerm2 Dynamic Profiles without relaunching it |
@@ -255,6 +255,7 @@ Survey titled Claude Code sessions fleet-wide and report which `ai c <n>` cannot
 | `-n` | `--dry-run` |  | With -a: show what would be adopted without writing anything |
 | `-y` | `--yes` |  | Skip the confirmation prompt (never covers a title collision) |
 | `-N` | `--naming` |  | Read-only naming census across slots, registry and launch artifacts |
+| `-b` | `--clear-stale-bindings` |  | Clear stale worktree bindings in place, without adopting (live bindings are left alone) |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai backfill-trust
@@ -750,7 +751,7 @@ List the sessions recorded for iTerm2 restore; prune or refresh them
 ai layout [OPTIONS] NAME | COMMAND [ARGS]...
 ```
 
-Apply a tmux pane layout. `ai layout NAME` applies the layout file NAME; the commands below list, validate or regenerate profiles for a layout instead.
+Apply an iTerm2 pane layout. `ai layout NAME` applies the layout file NAME (requires the optional `iterm2` Python package); the commands below list, validate or regenerate profiles for a layout instead.
 
 | Short | Long | Value | Description |
 |---|---|---|---|
@@ -965,6 +966,8 @@ A run that finishes then looks for references to OLD left behind. It runs the `[
 -s/--status [NAME] lists, read-only, each migration this host records that is not verified finished or has an accepted kept hold (-a/--all: every one), re-planned as complete or partial with the parts left and the --finish command; NAME narrows it to one pair. It runs while NEW is live, writes nothing, and exits 1 if any pair is partial, 2 on a usage error. -R/--remote runs it on the default remote machine.
 
 -f/--finish -a/--all re-plans every recorded migration on this host, verified or not, and finishes each partial one whose sessions are stopped, so a migration recorded before a fix (or stuck on a refusal since fixed) needs no hand run. A live pair, or one it cannot plan, is skipped and named. It checks the installed `ai` once, lists what it would finish and asks unless -y is given, and with -n/--dry-run writes nothing. It prints one row per pair and exits 1 if any pair is left partial or skipped.
+
+A NEW that only changes OLD's label and keeps its first name (`myrepo-box-chief-ada` to `myrepo-box-fm-ada`) is retitled in the name registry like -t/--to-name.
 
 With -t/--to-name [NAME], reserve a first name (NAME, or the shortest free one) and migrate OLD to it; with -a/--all -T/--to-names, list every index-named session of the repo on this host, and with -y migrate each stopped one. -L/--max-length N picks names of at most N letters, within the configured limits; -O/--over-limit selects this host's sessions whose name is longer than max_name_length.
 

@@ -158,8 +158,8 @@ Two narrower lessons:
 - A `click` option default cannot read configuration, because it is evaluated at import. Any
   default that should follow configuration has to be `None` plus a resolution at invocation.
 
-One sibling case is deliberately still open: `sync.get_source_machine` and
-`messaging.NATSClient._open_ssh_tunnel` derive this machine's role in the fleet from
-`sys.platform` and the literal name `"mac"`. Fixing them needs a configured notion of role, and
-the tunnel case changes which machines open an outbound SSH connection, so the options and a
-recommendation live on the issue rather than in a commit.
+The two sibling role-derivation cases have also been resolved:
+`messaging.NATSClient._open_ssh_tunnel` gates outbound SSH tunneling on the explicit
+per-machine `[messaging] tunnel_hosts` allowlist rather than checking `AI_HOST == "mac"`,
+and `sync.get_source_machine` / `load_sync_config` derive `"client"` versus `"server"`
+from configured sync/remote settings rather than `sys.platform`.
