@@ -2,7 +2,7 @@
 
 Note: the Gemini CLI was deprecated; `ai g` now launches the Antigravity CLI (agy).
 
-**Status:** IN PROGRESS
+**Status:** IMPLEMENTED (v0.2.0 shipped; package is now past v0.8.0)
 **Created:** 2026-04-04
 **Updated:** 2026-04-05
 **Target version:** `0.2.0` (current: `0.1.1`)
