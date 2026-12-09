@@ -172,6 +172,7 @@ A separate long-running process outside Circus.
 ##### Recommendation
 
 **✅ Approved: (a) Circus watcher.** Circus is a core architecture foundation (alongside NATS and ntfy), not an incidental dependency. A single global `watch-vpn` Circus watcher polls `_is_vpn_active()` every 3 seconds and publishes `vpn.state.changed` to NATS on transition. Each transport loop subscribes to that NATS subject and self-terminates its child transport process in response. The watcher is started lazily when the first `ai c -R` session launches and torn down when the last session exits (via reference counting in the state files). Circus supervision ensures the watcher restarts on crash.
+<!-- decision-record: chosen-option=(a); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 ---
 
@@ -205,6 +206,7 @@ Install a signal handler in the Python process that kills the child and sets a f
 ##### Recommendation
 
 **(a) Send SIGTERM to the child.** Switch from `subprocess.run()` to `subprocess.Popen()` + `proc.wait()` so we have the child PID available. The background thread stores a reference to the `Popen` object and calls `proc.terminate()` on VPN state change.
+<!-- decision-record: chosen-option=(a); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 ---
 
@@ -246,6 +248,7 @@ The background thread and transport loop share state via a threading.Event or si
 ##### Recommendation
 
 **(a) PID files.** The overhead is negligible, and external visibility (for `ai ps`, debugging, and potential Circus upgrade) is worth it. Write on transport start, delete on exit via `atexit`.
+<!-- decision-record: chosen-option=(a); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 ---
 
@@ -278,6 +281,7 @@ Each `ai c -R` process runs its own background thread.
 ##### Recommendation
 
 **✅ Approved: (a) One global Circus watcher.** Started lazily when first `ai c -R` session launches. Each session registers itself in a state file; the watcher reads these to know which sessions are active. When the last session exits it de-registers, and the watcher shuts itself down (or a Circus `stop` call removes it). VPN state is machine-wide — one poll loop is correct and efficient regardless of session count (5-10+ sessions common).
+<!-- decision-record: chosen-option=(a); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 ---
 
