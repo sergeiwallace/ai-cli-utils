@@ -31,7 +31,22 @@ Two points differ from what the design's store table recorded on the other host:
   session's working directory is therefore found through `projects.json`, never
   through the chat record.
 
-The Linux build host still needs the same measurement for every client installed there.
+Measured 2026-12-09 on a Linux x86_64 host. Field names and SQLite column names only: no
+transcript content was read. Gemini CLI had no active chat sessions on the host and was
+verified from its installed bundle.
+
+| Client | Version | Store root | Record holding the working directory | Working-directory field | Id field | Title field |
+|---|---|---|---|---|---|---|
+| Claude Code | 2.1.340 | `~/.claude/projects/<slug>/`, one `*.jsonl` per session | every `user`, `assistant`, `system` and `attachment` record | `cwd`; the slug is derived from it by `cc_migrate.cc_project_dir` | `sessionId` | a `custom-title` record's `customTitle` (an `agent-name` record's `agentName` beside it) |
+| Codex | 0.174.0 | `~/.codex/sessions/YYYY/MM/DD/rollout-<timestamp>-<uuid>.jsonl` | the first record, `type = "session_meta"` | `payload.cwd` | `payload.id` (`payload.session_id` also present) | none |
+| Pi | 1.8.0 | `~/.pi/agent/sessions/--<cwd with each /, \ and : as ->--/<timestamp>_<uuid>.jsonl` | the first record, `type = "session"` | `cwd` | `id` | a `session_info` record's `name`, the latest one wins |
+| Antigravity CLI (`agy`) | 1.5.27 | `~/.gemini/antigravity-cli/` (`conversation_summaries.db`, `cache/last_conversations.json`) | SQLite table `conversation_summaries` (and `cache/last_conversations.json` workspace keys) | `workspace_uris` | `conversation_id` | `title` |
+| Gemini CLI | 0.62.0 | `~/.gemini/tmp/<project id>/chats/*.json` or `*.jsonl` | none in the record: `~/.gemini/projects.json` maps each absolute project path to its project id under `projects` | the `projects.json` key | `sessionId` | none (`summary` is generated, not a title) |
+
+Every Linux store matches its macOS layout and field names, and `src/ai_cli/session_clients.py`
+already reads the exact `conversation_summaries` columns (`conversation_id`, `workspace_uris`,
+`title`) and `cache/last_conversations.json` cache for Antigravity CLI as well as the four
+other adapters, so no Linux-specific code change is needed in `session_clients.py`.
 
 ### Codex slot identity contract
 
