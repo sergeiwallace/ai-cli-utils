@@ -1855,7 +1855,7 @@ def _launch_path(session: str, request: dict) -> Path:
 
 
 def child_pin(session: str, title: str) -> tuple[int, str]:
-    """Internal child protocol: 3 ordinary launch, 0 exact transcript, 1 fenced.
+    """Internal child protocol: 3 ordinary launch, 0 exact transcript, 4 exact transcript (event-completion), 1 fenced.
 
     A request is not consumed. A per-request exclusive launch receipt prohibits
     relaunching even the pinned conversation twice after a failed resume.
@@ -1898,8 +1898,7 @@ def child_pin(session: str, title: str) -> tuple[int, str]:
             )
             output.flush()
             os.fsync(output.fileno())
-        suffix = "\nevent-completion" if request.get("event_completion") else ""
-        return 0, request["transcript"] + suffix
+        return (4 if request.get("event_completion") else 0), request["transcript"]
     except (Refusal, OSError, KeyError, TypeError, ValueError, psutil.Error):
         return 1, ""
 

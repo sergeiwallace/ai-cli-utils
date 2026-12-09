@@ -1634,8 +1634,8 @@ def test_given_event_request_when_child_pins_then_exact_transcript_and_exec_mode
         monkeypatch.setattr(restart.os, "getppid", lambda: 104)
         monkeypatch.chdir(world.cwd)
         assert restart.child_pin(world.session, world.record["name"]) == (
-            0,
-            str(world.transcript) + "\nevent-completion",
+            4,
+            str(world.transcript),
         )
         assert restart.child_pin(world.session, world.record["name"])[0] == 1
 
