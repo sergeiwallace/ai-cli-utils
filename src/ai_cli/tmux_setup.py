@@ -282,11 +282,22 @@ class TmuxReport:
     # Set when ``[tmux] binary`` names an executable that does not exist: the message
     # that refuses it by name. ``present`` is False then, and PATH's tmux was not probed.
     refusal: str | None = None
+    server_socket: str | None = None
+    server_error: str | None = None
 
     @property
     def runs(self) -> bool:
         """Present AND able to report its own version. Not the same as present."""
         return self.client_version is not None
+
+    @property
+    def server_unreachable(self) -> bool:
+        """True when a known client could not query a live server socket."""
+        return (
+            self.client_version is not None
+            and self.server_version is None
+            and (self.server_socket is not None or self.server_error is not None)
+        )
 
     @property
     def formats_unexpanded(self) -> bool:
@@ -447,6 +458,70 @@ def formats_expand(
     return formats_expand_probe(timeout=max(timeout, 20), runner=runner)
 
 
+_NO_SERVER_ERROR_MARKERS = (
+    "no server running",
+    "no current client",
+    "connection refused",
+    "no such file or directory",
+    "can't find",
+)
+_INCOMPATIBLE_SERVER_ERROR_MARKERS = (
+    "server exited unexpectedly",
+    "protocol version mismatch",
+)
+
+
+def _is_no_server_error(stderr: str | None) -> bool:
+    if not stderr:
+        return False
+    lowered = stderr.lower()
+    return any(marker in lowered for marker in _NO_SERVER_ERROR_MARKERS)
+
+
+def _is_incompatible_server_error(stderr: str | None) -> bool:
+    if not stderr:
+        return False
+    lowered = stderr.lower()
+    return any(marker in lowered for marker in _INCOMPATIBLE_SERVER_ERROR_MARKERS)
+
+
+def _default_server_socket() -> str | None:
+    """Return the default POSIX tmux server socket path when a socket exists on disk, else None."""
+    if os.name != "posix" or not hasattr(os, "getuid"):
+        return None
+    tmux_env = os.environ.get("TMUX", "").strip()
+    if tmux_env:
+        candidate = Path(tmux_env.split(",", 1)[0])
+    else:
+        tmpdir = os.environ.get("TMUX_TMPDIR") or "/tmp"
+        candidate = Path(tmpdir) / f"tmux-{os.getuid()}" / "default"
+    try:
+        return str(candidate) if candidate.is_socket() else None
+    except OSError:
+        return None
+
+
+def _probe_command(argv: list[str], timeout: int) -> tuple[str | None, str | None]:
+    """Run one bounded probe, returning ``(stripped stdout, stripped stderr)``."""
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None, None
+    if proc.returncode != 0:
+        err = (proc.stderr or "").strip()
+        return None, err or None
+    value = (proc.stdout or "").strip()
+    return value or None, None
+
+
+def _tmux_probe_with_error(*args: str, timeout: int) -> tuple[str | None, str | None]:
+    try:
+        argv = tmux_binary.argv(*args)
+    except tmux_binary.TmuxBinaryMissing:
+        return None, None
+    return _probe_command(argv, timeout)
+
+
 def _tmux_probe(*args: str, timeout: int) -> str | None:
     """One bounded tmux probe through the resolved executable. None for a missing configured binary."""
     try:
@@ -458,14 +533,11 @@ def _tmux_probe(*args: str, timeout: int) -> str | None:
 
 def _probe_output(argv: list[str], timeout: int) -> str | None:
     """Run one bounded probe, returning stripped stdout or None. Never raises."""
-    try:
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0:
-        return None
-    value = (proc.stdout or "").strip()
-    return value or None
+    stdout, _ = _probe_command(argv, timeout)
+    return stdout
+
+
+_DEFAULT_PROBE_OUTPUT = _probe_output
 
 
 _VERSION_TOKEN = re.compile(r"^(?:next-)?\d+\.\d+(?:\.\d+)?[a-z]?(?:-rc\d*)?$")
@@ -545,9 +617,28 @@ def probe(timeout: int = 10, *, query_versions: bool = True) -> TmuxReport:
     client = parse_client_version(printed) if printed is not None else None
     kind = parse_kind(printed) if printed is not None else "tmux"
 
-    server = _tmux_probe("display-message", "-p", "#{version}", timeout=timeout)
+    if _probe_output is _DEFAULT_PROBE_OUTPUT:
+        server, raw_server_err = _tmux_probe_with_error("display-message", "-p", "#{version}", timeout=timeout)
+    else:
+        server = _tmux_probe("display-message", "-p", "#{version}", timeout=timeout)
+        raw_server_err = None
 
-    return TmuxReport(present=True, path=path, client_version=client, server_version=server, kind=kind)
+    server_socket: str | None = None
+    server_error: str | None = None
+    if client is not None and server is None and not _is_no_server_error(raw_server_err):
+        server_socket = _default_server_socket()
+        if raw_server_err and (server_socket is not None or _is_incompatible_server_error(raw_server_err)):
+            server_error = raw_server_err
+
+    return TmuxReport(
+        present=True,
+        path=path,
+        client_version=client,
+        server_version=server,
+        kind=kind,
+        server_socket=server_socket,
+        server_error=server_error,
+    )
 
 
 def report_lines(
@@ -608,6 +699,17 @@ def report_lines(
                 f"server is {report.server_version}. The server answers every "
                 f"format query, so it decides compatibility; relaunch every session "
                 f"to converge.",
+            )
+        )
+    if report.server_unreachable:
+        location = f" at {report.server_socket}" if report.server_socket else ""
+        detail_err = f" ({report.server_error})" if report.server_error else ""
+        lines.append(
+            (
+                "Warning",
+                f"{report.kind} client {report.client_version} ({report.path}) could not reach the "
+                f"running server{location}{detail_err}. Another tmux build is likely hosting the "
+                f"server; point PATH or [tmux] binary at the matching tmux executable.",
             )
         )
 
