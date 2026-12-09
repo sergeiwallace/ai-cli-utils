@@ -101,3 +101,33 @@ Each fails on the unfixed tree on every run, at any load:
   product: 4 of 4 fail.
 * The exit-persistence test's sequence call answers after `scaled(0.5)` seconds,
   longer than the old 0.4 s timeout at any load, as a slow process start does.
+
+## Follow-up: residual restart-window SIGINT race on loaded hosts
+
+### Symptoms
+
+After the initial fix deployed, `test_given_running_engine_when_terminal_interrupt_exits_then_original_shell_returns`
+still failed intermittently on heavily loaded Linux CI runners in its `raw-clean` modes: the pane printed
+`Agent exited; restarting in 50s. Press Ctrl+C to stop.` followed by the echoed `^C`, and the caller shell
+never returned within the scaled wait.
+
+### Root cause
+
+Two races remained inside the restart-window wait:
+
+1. **Non-atomic overwrite after the notice**: the wrapper wrote `$_child_int_escape_file` once before
+   `_ai_emit`, then immediately overwrote it with `printf ... > "$_child_int_escape_file"` after the notice
+   rendered. The `>` redirect truncates the file to zero bytes before `printf` writes the new deadline; a
+   `SIGINT` arriving in that window caused `_child_record_int` to read an empty escape file and miss the stop.
+2. **Foreground external commands in the wait loop**: the loop spawned foreground `$(date +%s)` and `sleep 0.2`
+   processes in a non-interactive shell, where `SIGINT` landing as a foreground child finishes can be dropped
+   without running the `INT` trap.
+
+### Fix
+
+* Arm `$_child_int_escape_file` once as `pending` before `_ai_emit` and never truncate it again until the window
+  expires.
+* Short-circuit `pending` at the top of `_child_record_int` with shell builtins (`read` and `printf`), avoiding
+  `date` and `cat` subprocesses inside the trap handler.
+* Track the restart-window deadline with shell builtin `SECONDS` and wait via backgrounded `sleep 0.2 &` plus
+  `wait`, so `SIGINT` always interrupts `wait` and runs the `INT` trap immediately.
