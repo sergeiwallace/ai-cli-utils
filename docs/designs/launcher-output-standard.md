@@ -391,7 +391,8 @@ Phase 2, T-3, as built:
   Decision: of (a) accept and ignore the two keys, (b) render them in T-3, and
   (c) refuse `true` until T-4/T-5, the driver chose (c) (Claude Opus 5.5, 2026-10-14):
   (a) leaves keys that silently do nothing, and (b) pulls T-4/T-5 rendering into T-3.
-  <!-- decision-record: chosen-option=(c); ai-family=claude; ai-model=claude-opus-5-5; ai-profile=driver; decision-id=datetime-required-before-t4-t5 --> The `[output.sinks.*]`
+  <!-- decision-record: chosen-option=(c); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=PENDING; ai-profile=interactive -->
+  The `[output.sinks.*]`
   and `[output.progress.reload]` tables were not in T-3's schema, so a user table that set
   them was refused as unknown keys. T-6 added `[output.progress.reload]` and T-7 added
   `[output.sinks.*]`, each with its behaviour.
@@ -1435,7 +1436,7 @@ makes it visible and does not fix it.
       connection attempt, not a reconnect notice. Decision: of (a) `connect:` for the relayed ssh
       stderr and (b) `reconnect:` on every tee line, the driver chose (a) (Claude Opus 5.5,
       2026-10-14): those lines are the connection attempt's own output.
-      <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-profile=driver; decision-id=tee-stderr-operation -->
+      <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=PENDING; ai-profile=interactive -->
     - [x] Where `operation.required = true` (the default), an op-less record from a named adapter (a
       stdlib logging record) shall render with the configured `default`. Where it is `false`, the
       record shall render without the operation element. Proved by

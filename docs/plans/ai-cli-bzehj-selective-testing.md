@@ -527,7 +527,7 @@ smaller and needs no change here.
 ##### Amendment: deleted definitions and a bounded caller walk
 
 > **Decision:** ✅ Resolved by Opus driver (2026-11-28): map an unreferenced deleted definition, and replace the one-hop caller step with a walk to the first tested ancestor, capped at 3 calls
-<!-- decision-record: chosen-option=(a)-amended; ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=driver -->
+<!-- decision-record: chosen-option=(a)-amended; ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=interactive -->
 
 Evidence. The built planner was replayed over the 149 first-parent commits
 `a33bc8c4..910098e3`. Under (a) as first written, 13 of them failed the plan on a `main.py`
@@ -590,7 +590,7 @@ other 5 still fail:
 ##### Amendment: removed and annotation-only imports in a hub
 
 > **Decision:** ✅ Resolved by Opus driver (2026-11-28): map a name removed from a hub's imports when nothing names it through the hub, and map an import used only in annotations; keep failing a symbol that still reaches no test
-<!-- decision-record: chosen-option=(a)-amended; ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=driver -->
+<!-- decision-record: chosen-option=(a)-amended; ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=interactive -->
 
 Three rules settle the five remaining replay failures.
 
@@ -717,7 +717,7 @@ an honest report. The externally installed `test-gate` collection pass is left a
 ##### Amendment: the local hook ships at the manual stage
 
 > **Decision:** ✅ Resolved by Opus driver (2026-11-28): ship the `selected-tests` hook at pre-commit's `manual` stage until the machines that serialise test runs have `SELECT_TESTS_WRAPPER` installed
-<!-- decision-record: chosen-option=(a)-amended; ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=driver -->
+<!-- decision-record: chosen-option=(a)-amended; ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=interactive -->
 
 The hook runs test bodies. The machines that work on this repository serialise test runs behind
 a host-wide lock, and none of them has a `SELECT_TESTS_WRAPPER` installed yet. At the pre-push
@@ -1168,7 +1168,7 @@ apart, and the batch's own global paths need dispatched runs of the batch head m
 ##### Recommendation
 
 > **Decision:** ✅ Resolved by Opus chief (2026-12-01, the contract shared with the companion planner): (c) the verdict is the ordinary plan of the candidate's whole diff; attribution of each refusal to its queued pull request is diagnostics only
-<!-- decision-record: chosen-option=(c); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
+<!-- decision-record: chosen-option=(c); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=interactive -->
 <!-- decision-lineage: decision-id=D-11; decision-topic=merge-queue-candidate-disposition; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a merge-queue candidate's verdict is the ordinary plan of its whole diff, and naming the queued pull request behind each refusal is diagnostics that never change the verdict; applicability=scope:ci; outcome-id=union-verdict-attribution-diagnostics; relation=amends; related-decision-id=D-10; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 > **Post-build review:** the commits-API read this section once declared as a deviation from the shared contract ("Keep REST only for each queued PR's base and head shas") is gone: a refusal no listed pull request carries is now named from a plan of the `queue_base_sha`..`checking_base_sha` span, which is local git history. REST stays limited to each listed pull request's record.
@@ -1299,7 +1299,7 @@ The planner assumes:
 ##### Recommendation
 
 > **Decision:** ✅ Resolved by Opus chief (2026-12-01): (a) derive a selected set for root-conftest name reach and the selection plugin; global and unknown impact fail closed, and no dispatched run is accepted
-<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=interactive -->
 <!-- decision-lineage: decision-id=D-12; decision-topic=derived-selection-for-global-rows; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a change to a name the root conftest uses selects the tests reaching it through non-autouse fixtures and helpers and a change to the selection plugin selects its own tests while global and unknown impact fail closed with no dispatched-run acceptance; applicability=scope:ci; outcome-id=derived-selection; relation=supersedes; related-decision-id=D-10; supersedes=D-10; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) follows the contract: nothing on a pull request or a candidate runs the full suite, and the
@@ -1386,7 +1386,7 @@ The planner assumes:
 ##### Recommendation
 
 > **Decision:** ✅ Resolved by Opus chief (2026-12-01): (a) a replace-only conftest reference reaches a change only when it removes the name, and an edit to the root conftest is planned from its changed statements, with hooks, autouse fixtures, import-time code and unresolvable references failing closed
-<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=interactive -->
 <!-- decision-lineage: decision-id=D-13; decision-topic=patched-out-targets-and-conftest-edits; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a conftest reference that only patches a name out reaches a change only when the change removes that name, and an edit to the root conftest selects the tests naming its changed plain helpers and fixtures while hooks autouse fixtures import-time code and unresolvable references fail closed; applicability=scope:ci; outcome-id=replace-only-and-conftest-edits; relation=amends; related-decision-id=D-12; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) keeps D-12's rule that nothing on a pull request runs the full suite, and every case it
@@ -1484,7 +1484,7 @@ The planner assumes:
 ##### Recommendation
 
 > **Decision:** ✅ Resolved by Opus chief (2026-12-01): (a) a modified uv.lock selects the tests reaching each changed package through its importers, and a modified pyproject.toml is planned per table; the runner closure, the conftest's imports, pytest's options, the build and unmapped packages or tables fail closed
-<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=interactive -->
 <!-- decision-lineage: decision-id=D-14; decision-topic=lock-and-pyproject-derivation; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a modified uv.lock selects the tests importing each changed package or a package depending on it while the test-runner closure conftest imports and unmapped packages fail closed and a modified pyproject.toml is planned per table with pytest options and the build global; applicability=scope:ci; outcome-id=lock-and-pyproject-per-change; relation=amends; related-decision-id=D-10; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) keeps every unbounded case failing closed. The first Con is bounded by the unknown-impact
@@ -1543,7 +1543,7 @@ Give the module a bounded row, as D-12 does for the selection plugin.
 ##### Recommendation
 
 > **Decision:** ✅ Resolved by Opus driver (2026-12-01): (a) code that only the session-end hooks `pytest_sessionfinish`, `pytest_unconfigure` and `pytest_terminal_summary` reach selects the tests naming it, with the pull request's own selected run exercising the hooks; any other hook, an autouse fixture or import-time code stays global
-<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=driver -->
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=interactive -->
 <!-- decision-lineage: decision-id=D-15; decision-topic=session-end-hook-reach; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a change only root-conftest session-end hooks reach selects the tests naming it with the pull request's own selected run as the exercise while reach by any other hook an autouse fixture or import-time code stays global; applicability=scope:ci; outcome-id=session-end-reach-selected; relation=amends; related-decision-id=D-12; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) keeps every hook that can change a test's run failing closed. (b) cannot pass the planner
@@ -1610,7 +1610,7 @@ conftest or a root plugin imports).
 ##### Recommendation
 
 > **Decision:** ✅ Resolved by Opus chief (2026-12-01): (a) a `[[lock_packages]]` row maps a lock package nothing imports to the tests that run it; an undeclared one stays unknown impact
-<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=chief -->
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=interactive -->
 <!-- decision-lineage: decision-id=D-16; decision-topic=declared-lock-packages; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a changed uv.lock package nothing imports selects the tests a lock_packages row declares for it and stays unknown impact when no row declares it; applicability=scope:ci; outcome-id=declared-lock-package-rows; relation=amends; related-decision-id=D-14; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) keeps the unknown case failing closed and names the remedy. The Con is the same cost a
