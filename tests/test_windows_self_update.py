@@ -8,6 +8,7 @@ the tool environment with no packages at all -- while the caller printed
 "auto-update failed, continuing with current version".
 """
 
+import io
 import os
 import shutil
 import subprocess
@@ -22,6 +23,21 @@ from ai_cli.main import _auto_update_if_stale, cli
 
 BIN_DIR = "Scripts" if sys.platform == "win32" else "bin"
 PY_EXE = "python.exe" if sys.platform == "win32" else "python"
+
+
+def _popen_from_run(fake_run):
+    def fake_popen(cmd, **kwargs):
+        result = fake_run(cmd, **kwargs)
+        stdout = result.stdout if isinstance(result.stdout, str) else ""
+        stderr = result.stderr if isinstance(result.stderr, str) else ""
+        proc = MagicMock()
+        proc.stdout = io.StringIO(stdout + stderr)
+        proc.wait.return_value = result.returncode
+        proc.__enter__.return_value = proc
+        proc.__exit__.return_value = False
+        return proc
+
+    return fake_popen
 
 
 def _fake_uv_tool_venv(root: Path) -> Path:
@@ -62,6 +78,7 @@ class TestSelfUpdateDoesNotRecreateItsOwnEnvironment:
             patch.object(sys, "prefix", str(venv)),
             patch.object(sys, "base_prefix", str(tmp_path / "system-python")),
             patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
@@ -104,6 +121,7 @@ class TestSelfUpdateDoesNotRecreateItsOwnEnvironment:
             patch.object(sys, "prefix", str(tmp_path / "sysroot")),
             patch.object(sys, "base_prefix", str(tmp_path / "sysroot")),
             patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
