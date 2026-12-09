@@ -1151,6 +1151,7 @@ async def _run_transport_loop(
     diagnostic_ssh_args: list[str] | None = None,
     remote_diagnostic_file: str = "",
     on_exit_receipt: Callable[[], bool] | None = None,
+    on_clean_exit: Callable[[], None] | None = None,
     ssh_diagnostic_args: list[str] | None = None,
     terminal_exit_codes: Collection[int] = DEFAULT_REMOTE_TERMINAL_EXIT_CODES,
     record_id: str | None = None,
@@ -1393,6 +1394,8 @@ async def _run_transport_loop(
                 if on_exit_receipt is not None and await asyncio.to_thread(on_exit_receipt):
                     ssh_last_exit = 0
                     ssh_verdict = "clean_exit"
+                    if on_clean_exit is not None:
+                        on_clean_exit()
                     return 0
                 if vpn_changed.is_set():
                     _out.emit(Tag.TRANSPORT, "reconnect", "\nVPN state changed — switching transport...", err=True)
@@ -1494,6 +1497,8 @@ async def _run_transport_loop(
                                 if on_exit_receipt is not None and await asyncio.to_thread(on_exit_receipt):
                                     ssh_last_exit = 0
                                     ssh_verdict = "clean_exit"
+                                    if on_clean_exit is not None:
+                                        on_clean_exit()
                                     return 0
                                 ssh_last_exit = proc2.returncode if proc2.returncode is not None else 1
                                 if ssh_last_exit in _SSH_OPERATOR_EXIT_CODES:
@@ -1503,6 +1508,8 @@ async def _run_transport_loop(
                                         )
                                     ssh_verdict = "clean_exit" if ssh_last_exit == 0 else "interrupted"
                                     ssh_cause = None
+                                    if ssh_last_exit == 0 and on_clean_exit is not None:
+                                        on_clean_exit()
                                     return ssh_last_exit
                                 if ssh_last_exit in terminal_exits:
                                     ssh_verdict = "refused"
@@ -1823,6 +1830,8 @@ async def _run_transport_loop(
                     exit_code = proc.returncode
 
                 break  # Normal exit (user detached or session ended)
+            if exit_code == 0 and on_clean_exit is not None:
+                on_clean_exit()
         except _Terminated:
             ssh_verdict = "terminated"
             raise
