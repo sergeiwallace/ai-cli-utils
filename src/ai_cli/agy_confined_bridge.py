@@ -12,7 +12,6 @@ import json
 import os
 import re
 import secrets
-import select
 import shlex
 import signal
 import socket
@@ -28,6 +27,7 @@ import psutil
 
 from . import output
 from .agy_control import _peer, identity, live
+from .control_bridge import await_bridge_ready
 from .output import Untagged
 
 BRIDGE_SANDBOX_PATH = "/agy-bridge"
@@ -72,7 +72,7 @@ print('{{}}')
     return f"exec python3 -B -c {shlex.quote(source)}"
 
 
-def start_confined(directory: Path, reference: str) -> subprocess.Popen[bytes]:
+def start_confined(directory: Path, reference: str, *, timeout: float | None = None) -> subprocess.Popen[bytes]:
     child = subprocess.Popen(
         [sys.executable, "-m", "ai_cli.agy_confined_bridge", str(directory), reference],
         stdin=subprocess.PIPE,
@@ -81,8 +81,12 @@ def start_confined(directory: Path, reference: str) -> subprocess.Popen[bytes]:
     )
     assert child.stdout is not None
     try:
-        if not select.select([child.stdout], [], [], 5)[0] or child.stdout.readline(32) != b"ready\n":
-            raise ValueError("confined confirmation bridge unavailable")
+        await_bridge_ready(
+            child,
+            {b"ready\n"},
+            timeout=timeout,
+            label="confined confirmation bridge",
+        )
     except BaseException:
         stop_confined(child)
         raise

@@ -13,10 +13,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import select
 import socket
 import struct
-import subprocess
 import sys
 import tempfile
 import threading
@@ -26,6 +24,7 @@ from pathlib import Path
 import psutil
 
 from . import output
+from .control_bridge import spawn_and_await_ready
 from .output import Untagged
 
 _ACCEPT_TIMEOUT_SECONDS = 0.2
@@ -105,32 +104,16 @@ def notify(record: Path, token: str) -> None:
         raise ValueError("live control confirmation refused")
 
 
-def start(record: Path) -> bool:
+def start(record: Path, *, timeout: float | None = None) -> bool:
     """Start the listener before exec and report whether it pre-bound the resume target."""
     if os.name != "posix" or not os.environ.get("TMUX_PANE"):
         return False
-    child = subprocess.Popen(
+    reply = spawn_and_await_ready(
         [sys.executable, "-m", "ai_cli.agy_control", str(record)],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
+        {b"ready\n", b"ready bound\n"},
+        timeout=timeout,
     )
-    try:
-        assert child.stdout is not None
-        ready, _, _ = select.select([child.stdout], [], [], 5)
-        reply = child.stdout.readline(32) if ready else b""
-        if reply not in {b"ready\n", b"ready bound\n"}:
-            raise ValueError("live control bridge unavailable")
-        return reply == b"ready bound\n"
-    except BaseException:
-        if child.poll() is None:
-            child.terminate()
-        child.wait(timeout=5)
-        raise
-    finally:
-        if child.stdout is not None:
-            child.stdout.close()
+    return reply == b"ready bound\n"
 
 
 def _binding_from(doc: dict) -> dict | None:
