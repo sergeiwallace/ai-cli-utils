@@ -9,7 +9,7 @@ template_version: "audit-1.0.0"
 
 # Test suite value audit
 
-The suite collects 10,893 tests from 412 files at `11fec8e1`. They come from 7,069 test functions; parametrize cases account for the other 3,824. All four batches together are projected to remove about 1,806 tests and leave about 9,087 collected. Batch 1 removed 369 tests, batch 2 removed 445 and batch 3 removed 803; all three counts are measured.
+The suite collects 10,893 tests from 412 files at `11fec8e1`. They come from 7,069 test functions; parametrize cases account for the other 3,824. All four batches together removed 1,812 tests and leave 9,081 collected. Batch 1 removed 369 tests, batch 2 removed 445, batch 3 removed 803 and batch 4 removed 195; all four counts are measured.
 
 A suite of roughly 9,000 tests is still large. Most remaining tests are given/when/then behaviour tests that drive a CLI command or a real subprocess, and each one guards a separate rule. Getting far below 9,000 would mean dropping coverage of behaviour that ships, and this audit does not recommend that without a decision about which features need less coverage. Wall-clock time is a separate problem from the test count. It was not measured per file here. The slow tests are the ones that run real `dolt`, `git` and `tmux` processes, and batch 2 removes most of the repeated `dolt` runs.
 
@@ -56,9 +56,9 @@ Some real-tmux tests run every case under both `bash` and `zsh` (54 `zsh` cases 
 | 1 | Inventory fan-outs and registry-free tests in the backend matrix (F-1, F-2) | 5 | 369 (measured) | done in this change |
 | 3 | Pre-standard function-level tests (F-4) | 28 | 803 (measured): part A 567 (14 files), part B 236 (14 files) | done in two PRs |
 | 2 | Backend matrix on front-end naming tests (F-3) | 8, plus 1 contract file | 445 (measured) | done |
-| 4 | Wide matrices and refusal tables (F-5) | 10 | ~189 (estimate) | planned |
+| 4 | Wide matrices and refusal tables (F-5) | 10 | 195 (measured) | done |
 
-The planned batches are ordered by saving. The whole-batch 3 estimate was ~583; the two parts saved 803, so the estimate was low. Projected collected count after batches 1 to 4: 10,893 - 369 - 445 - 567 - 236 - 189 = about 9,087.
+The batches are ordered by saving. The whole-batch 3 estimate was ~583; the two parts saved 803, so the estimate was low. Collected count after batches 1 to 4: 10,893 - 369 - 445 - 567 - 236 - 195 = 9,081.
 
 ## Batch 1: removed tests and the tests that cover them
 
@@ -292,6 +292,39 @@ The covering tests were found by measurement, not by reading test names. One cov
 | not a backend behaviour: the `dolt sql` time-out message (`name_dolt.DoltRegistry.dolt`), a read refusal re-raised (`DoltRegistry._read`), and the launch heartbeat (`launch_reporter`) | - | reached only by `test_session_name_launch.py::..._reserve_fails_with_a_spare_left_..._name_the_cause[dolt-contended]`, which failed in the baseline run because `dolt sql` ran past its 170 s budget on a host at load 70. No passing case reaches these lines by design. The time-out message keeps its own contract test, `test_name_dolt.py::test_given_a_clone_that_overruns_its_budget_when_it_is_stopped_then_the_error_names_the_setting_and_dolts_output`. |
 
 Front-end collected cases went from 737 to 285 (counted after merging main, whose five new prompt tests also run once), and the parity file from 24 to 31: 445 fewer in total. In the baseline run, the dropped cases took 4,280 s of the 5,215 s the eight front-end files spent, measured serially (`-n 0`) at host load 65 to 70. Batch 2 changes nothing under `src/`.
+
+## Batch 4: collapsed cases and the cases that cover them
+
+Collected tests in the 10 batch 4 files went from 1,107 to 912, a saving of 195, measured with `pytest --collect-only` at `3a2d914d`. Each wide table keeps one case per validation branch. A row stays when it guards a separate condition, such as a bound, a type check, a `fullmatch` anchor or a case-sensitive suffix. A case is dropped when another kept row already goes through the same check. In `test_session_interrupt_shell.py`, a test keeps both shells when it presses Ctrl+C or sends a signal to the wrapper, because bash and zsh handle traps, `wait` and job control differently. Every other test there runs under bash, the shell every POSIX host has. "N to M" means the table went from N cases to M.
+
+| Removed or collapsed | Cases | Covering test (kept) |
+|---|---|---|
+| `test_session_restart.py::test_given_failed_request_when_replacement_unproven_then_fence_and_files_preserved`, the `-X` flag for 14 of the 15 faults | 30 to 16 | the same test: all 15 faults under `-Y`, and `-X` with the `ancestry` fault. Both flags call the same `_reconcile_failed_request`, so the 15 `-Y` rows cover every fault. |
+| `test_session_restart.py::test_given_untrusted_requested_model_when_context_checked_then_message_window_applies`: `False`, `1`, `[]`, `{}`, `" "`, `[2m]` and `/extra` rows | 30 to 16 | the same test: `None` (not a string), `""` (empty), a leading space (outside the character class), a trailing newline (`fullmatch`), `[1M]` (case), `[1m][1m]` (suffix once, at the end), and the two other-model rows (base mismatch), each with and without `[1m]` on the message model |
+| `test_session_restart.py::test_given_invalid_token_count_when_restart_then_context_refuses` (3 keys x 6 values) | 18 to 4 | the same test, one row per rejected class (bool, string, negative, non-finite), each on a different key; `None` on each key is `test_given_missing_token_count_when_restart_then_context_refuses` |
+| `test_session_restart.py::test_given_malformed_target_agent_when_replacement_verified_then_refusal_names_field`, the `missing` axis on the four `pid` rows | 12 to 8 | the same test: five malformed-value rows, and a missing row for each of `pid`, `sessionId` and `name` |
+| `test_restart_evidence.py::test_given_ac_f3_model_window_when_context_checked_then_known_or_configured_window_applies` (3 models x 2 overrides x 6 token counts) | 36 to 9 | the same test, now explicit rows: each window's limit and limit + 1, the unknown model refused without an override and allowed with one, and the override beating a `[1m]` model |
+| `test_restart_evidence.py::test_given_manual_compaction_without_usage_when_context_checked_then_post_tokens_threshold_applies`: `15397`, `"15397"` and `inf`, and every no-window row but one | 18 to 7 | the same test: the limit and limit + 1, `None`, `True`, `-1`, `nan`, and one row with no window |
+| `test_restart_evidence.py::test_given_wrapped_mcp_when_birth_and_config_checked_then_only_startup_server_allowed` (3 locations x 5 delays) | 15 to 7 | the same test: each config location found once, and the birth window's edges (60, 61, -1, unknown) on the project file |
+| `test_session_boot_relaunch.py::test_given_one_bad_recipe_field_when_named_relaunch_then_refusal_names_that_field`, the dry-run axis | 20 to 11 | the same test: all 10 field rows, and one dry-run row |
+| `test_session_boot_relaunch.py::test_given_invalid_slug_when_named_relaunch_then_ac_4_3_refuses_before_registry_read`: `bad.name`, `bad name` and `bad;name` | 7 to 4 | the same test: empty, `bad/name` (a character outside the class), a trailing newline (`fullmatch`) and a non-ASCII letter |
+| `test_session_interrupt_shell.py::test_given_running_engine_when_terminal_interrupt_exits_then_original_shell_returns` (2 shells x 3 engines x 2 transports x 3 modes) | 36 to 13 | the same test: each mode under both shells on a local `c` session, each mode on a remote session, and the `g` and `cx` engines on both transports under bash |
+| `test_session_interrupt_shell.py`: the zsh cases of the attached-launcher, early raw interrupt, unregistered session, clean-exit window, notice-render press and stop tests, except the base row | 28 to 20 | the same tests: one zsh row each (local `c`) and the full engine and transport rows under bash |
+| `test_session_interrupt_shell.py`: the zsh cases of the failed-start, crash restart, healthy restart, stop-window setting, restarts-off (both), cannot-begin, dead-pane and both probe tests | 40 to 20 | the same tests under bash. They test restart policy and tmux end-of-session handling, not signal handling. The kept zsh rows still run the wrapper's start, clean exit, restart window and teardown under zsh. The policy refusal paths (`never`, `auto_restart = false`) now run under bash only. |
+| `test_session_health.py::test_given_ac_7_5_an_invalid_health_value_when_read_then_it_is_refused`: `{"mode": True}` | 11 to 10 | the `{"mode": "reap"}` row: both fail the same membership check |
+| `test_xdg_base_resolution.py`: the `./relative-dir` and `../relative-dir` values in the three tables that use them, and `test_given_a_nonstring_environ_value_when_resolving_then_it_does_not_crash` | 24 to 12, 1 | the same tables with `""` and `relative-dir`, which reach the same `is_absolute` check. The removed test set `"   "`, a non-empty relative value, which `bare-relative` already covers. |
+| `test_session_lifecycle.py::test_given_invalid_persistence_bound_when_settings_load_then_configuration_is_refused` (4 keys x 6 values) | 24 to 4 | the same test, one row per rejected class (zero, non-finite, bool, string) on a different key; one loop checks every key |
+| `test_session_restart_policy.py::test_given_invalid_setting_when_checked_then_refusal_logs_the_value`: `reattach=False` and `if_running_after=["other"]` | 10 to 6 | the same test: `relaunch="auto"` (the mode check both keys share), `["manual_exit"]` (an exit cause that is not an interruption) and a string where a list is required, from both sources |
+| `test_restart_config.py::test_given_invalid_setting_when_read_then_restart_refuses`: `pre_step=1` and `request_lifetime_floor_seconds="1"` | 11 to 9 | `auto="true"` (the same boolean check) and `cooldown_seconds="0"` (the same type check) |
+
+`test_output_config.py` is unchanged. Each of the 21 rows in its invalid-config table adds a different error in `output_validation.py`: unknown keys and elements, each order rule, the type check, the description rule, the regex and tag-pattern checks, both style maps, the vocabulary, the default, each datetime check, the timezone, and two errors at once. No row is a duplicate.
+
+Kept although the audit marked them for collapse:
+
+- In `test_session_restart.py`, the `[1M]` and `[1m][1m]` rows stay. Each one fails under a different regex change (case-insensitive matching, a repeated suffix).
+- In `test_session_health.py`, 10 of the 11 rows stay. Each row fails a different part of the validator: the name-list type, the name pattern, the positive-integer type and bound, both `clear_ratio` bounds, the finite and non-negative checks, and the bool exclusion.
+
+Batch 4 changes nothing under `src/`.
 
 ## Per-file verdicts
 

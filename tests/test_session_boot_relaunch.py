@@ -584,7 +584,7 @@ def test_given_ineligible_session_when_named_relaunch_then_ac_p_2_refuses_withou
     named_cli.publish.assert_not_called()
 
 
-@pytest.mark.parametrize("slug", ["", "bad.name", "bad/name", "bad name", "bad;name", "bad\n", "é"])
+@pytest.mark.parametrize("slug", ["", "bad/name", "bad\n", "é"])
 def test_given_invalid_slug_when_named_relaunch_then_ac_4_3_refuses_before_registry_read(named_cli, monkeypatch, slug):
     monkeypatch.setattr(registry, "load_registry", lambda: pytest.fail("invalid name read registry"))
     result = named_cli.invoke(slug)
@@ -772,26 +772,28 @@ def test_given_the_override_when_relaunch_runs_then_the_partial_session_starts_a
     assert "parts left: migration (failed:" in logs[0].read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("dry_run", [[], ["--dry-run"]])
 @pytest.mark.parametrize(
-    ("recipe_change", "reason"),
+    ("recipe_change", "reason", "dry_run"),
     [
+        ({"engine": "x"}, "engine 'x' is not one of c, g, p, cx", ["--dry-run"]),
         (
             {"session_name": "c-myproject-old-1"},
             "session_name 'c-myproject-old-1' differs from the record name 'c-myproject-host-1'",
+            [],
         ),
-        ({"engine": "x"}, "engine 'x' is not one of c, g, p, cx"),
+        ({"engine": "x"}, "engine 'x' is not one of c, g, p, cx", []),
         (
             {"engine": "g", "argv": ["ai", "g", "c-myproject-host-1"]},
             "session_name 'c-myproject-host-1' does not start with the engine prefix 'g-'",
+            [],
         ),
-        ({"owning_host": "host-old"}, "owning_host 'host-old' differs from the record's owning_host 'host-a'"),
-        ({"cwd": "relative/dir"}, "cwd 'relative/dir' is not an absolute path"),
-        ({"project": None}, "project is not a string"),
-        ({"options": {"remote": True}}, "options.remote is set"),
-        ({"argv": ["ai", "g", "c-myproject-host-1"]}, "argv does not start with 'ai c'"),
-        ({"extra_args": "--model"}, "extra_args is not a list of strings"),
-        ({"options": {"bare": True}}, "a bare recipe needs a non-empty shell and command list"),
+        ({"owning_host": "host-old"}, "owning_host 'host-old' differs from the record's owning_host 'host-a'", []),
+        ({"cwd": "relative/dir"}, "cwd 'relative/dir' is not an absolute path", []),
+        ({"project": None}, "project is not a string", []),
+        ({"options": {"remote": True}}, "options.remote is set", []),
+        ({"argv": ["ai", "g", "c-myproject-host-1"]}, "argv does not start with 'ai c'", []),
+        ({"extra_args": "--model"}, "extra_args is not a list of strings", []),
+        ({"options": {"bare": True}}, "a bare recipe needs a non-empty shell and command list", []),
     ],
 )
 def test_given_one_bad_recipe_field_when_named_relaunch_then_refusal_names_that_field(
