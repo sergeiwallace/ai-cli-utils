@@ -3094,6 +3094,51 @@ def test_given_modified_template_file_when_the_copy_already_has_the_new_content_
         assert error.startswith("template parity failed")
 
 
+@pytest.mark.parametrize(
+    ("project_content", "passes"),
+    [
+        pytest.param(b"own: local\nhooks:\n  rev: v2\n  id: check\n", True, id="already-carries-the-change"),
+        pytest.param(b"own: local\nhooks:\n  rev: v1\n  id: check\n", False, id="still-old"),
+        pytest.param(b"own: local\nhooks:\n  rev: v1\n  rev: v2\n", False, id="old-line-still-present"),
+    ],
+)
+def test_given_a_project_file_that_differs_from_the_template_when_it_already_carries_the_template_change_then_parity_passes(
+    tmp_path, project_content, passes
+):
+    template = tmp_path / "template"
+    template.mkdir()
+    (template / "copier.yml").write_text("_subdirectory: files\n")
+    source = template / "files" / "hooks.yaml"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"hooks:\n  rev: v1\n  id: check\n")
+    _init_git_repo(template)
+    previous = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=template, text=True).strip()
+    source.write_bytes(b"hooks:\n  rev: v2\n  id: check\n")
+    subprocess.run(["git", "add", "."], cwd=template, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "bump rev"], cwd=template, check=True, capture_output=True)
+    project = tmp_path / "myproject"
+    project.mkdir()
+    (project / "hooks.yaml").write_bytes(project_content)
+    _init_git_repo(project)
+    porcelain = subprocess.check_output(["git", "status", "--porcelain"], cwd=project, text=True)
+    changes = _template_diff(str(template), previous, {})
+    assert changes is not None
+
+    error = _verify_update_parity(
+        project,
+        porcelain,
+        changes.paths,
+        changes.hunks,
+        previous_template_paths=changes.previous_paths,
+        new_file_contents=changes.new_file_contents,
+    )
+
+    if passes:
+        assert error is None
+    else:
+        assert error == "template parity failed: missing changed file(s): hooks.yaml"
+
+
 def _write_fleet_manifest(source: Path, text: str) -> None:
     manifest = source / "config" / "bd_fleet_prefixes.yaml"
     manifest.parent.mkdir(exist_ok=True)
