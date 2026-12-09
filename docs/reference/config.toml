@@ -273,6 +273,17 @@ stale_session_timeout = 15
 ## Seconds the command may run before it is stopped. Default 15.
 # timeout_seconds = 15
 
+[stale_ref_lock]
+## A command that proves a stale git ref lock may be deleted, and deletes it. Before a launch
+## syncs its worktree, every ref lock at least an hour old in the worktree's git dirs
+## (packed-refs.lock, refs/**/*.lock) is appended to the command as an argument. A git killed
+## inside its ref update leaves such a lock, and every later fetch fails on it. The command
+## runs without a shell; its output is reported on one warning line and the sync goes on.
+## Unset: the locks stay and the warning names them.
+# command = ["prove-stale-lock", "rm"]
+## Seconds the command may run before it is stopped. Default 180.
+# timeout_seconds = 180
+
 [tmux]
 ## The multiplexer executable every tmux call runs: the launch, attach, ls and every
 ## query. Read on every call. Unset or empty: `tmux`, found on PATH. Set it where more
