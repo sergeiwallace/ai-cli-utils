@@ -112,7 +112,7 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai iterm2`](../reference/cli.md#ai-iterm2) | iTerm2 session tracking |
 | [`ai iterm2 restore`](../reference/cli.md#ai-iterm2-restore) | Re-attach the recorded sessions in iTerm2 (macOS) |
 | [`ai iterm2 sessions`](../reference/cli.md#ai-iterm2-sessions) | List the sessions recorded for iTerm2 restore; prune or refresh them |
-| [`ai layout`](../reference/cli.md#ai-layout) | Apply a tmux pane layout. |
+| [`ai layout`](../reference/cli.md#ai-layout) | Apply an iTerm2 pane layout. |
 | [`ai layout list`](../reference/cli.md#ai-layout-list) | List the available layout files |
 | [`ai layout profiles`](../reference/cli.md#ai-layout-profiles) | Regenerate a layout's iTerm2 Dynamic Profiles without relaunching it |
 | [`ai layout validate`](../reference/cli.md#ai-layout-validate) | Check a layout file against the layout schema without applying it |

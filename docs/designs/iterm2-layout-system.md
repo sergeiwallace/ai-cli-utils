@@ -2,19 +2,19 @@
 title: "iTerm2 YAML Layout Templating System — Design"
 category: design
 tags: [iterm2, layout, yaml, dynamic-profiles, panes, tmux, templates]
-status: implemented
+status: active
 source: ai-cli-utils
 ---
 
 # iTerm2 YAML Layout Templating System — Design
 
-**Status:** IMPLEMENTED — 2026-04-04
+**Status:** PARTIALLY IMPLEMENTED — 2026-04-04 (standalone `ai layout` CLI shipped; Phase 2 `ai c N` auto-apply hook not wired)
 
 **Created:** 2026-04-04
 
 **Related:**
 - `docs/designs/iterm2-title-color-system.md` — color slot assignment system this integrates with
-- `docs/roadmap/master-roadmap.md` — the per-project color preference and UX redesign tasks
+- `docs/roadmap/archive/master-roadmap.DO-NOT-EDIT.md` — archived roadmap history for the original UX redesign tasks
 
 ## Table of Contents
 
@@ -36,7 +36,7 @@ source: ai-cli-utils
 
 With 12–16 panes per tab across multiple projects, the current setup has no file-driven way to define, reproduce, or fine-tune layouts. Each session is hand-assembled. Colors are buried in iTerm2's binary plist preferences. There's no way to template a "session-dev" workspace with consistent splits, directories, and colors and spin it up in one command.
 
-Goal: define workspaces in YAML files. Running `ai layout session-dev` (or launching `ai c 5` when a matching layout file exists) builds the full iTerm2 window — tabs, pane splits, profiles, colors, working directories, startup commands — exactly as specified. Colors and profile overrides are file-driven via iTerm2 Dynamic Profiles (JSON, hot-reloaded, no plist editing required).
+Goal: define workspaces in YAML files. Running `ai layout session-dev` builds the full iTerm2 window — tabs, pane splits, profiles, colors, working directories, startup commands — as specified. Colors and profile overrides are file-driven via iTerm2 Dynamic Profiles (JSON, hot-reloaded, no plist editing required). Automatic layout application from `ai c N` was scoped as Phase 2 and is not currently wired.
 
 ---
 
@@ -49,7 +49,7 @@ Goal: define workspaces in YAML files. Running `ai layout session-dev` (or launc
 | 1 | Config file location | User home vs project repo vs XDG | XDG (`~/.config/iterm2/layouts/`) | Machine-local, easily symlinked to a dotfiles repo, consistent with existing iTerm2 config convention | Pending |
 | 2 | Color override mechanism | iTerm2 Python API per-session vs Dynamic Profiles | Dynamic Profiles (generated JSON) | Persistent across restarts; can be committed; works without a running script | Pending |
 | 3 | Pane split model | Flat list with `split` fields vs nested tree | Nested tree | Matches iTerm2's actual split hierarchy; avoids ambiguity in >2 splits | Pending |
-| 4 | `ai c N` auto-apply | Always auto-apply if layout exists vs explicit flag | Auto-apply if `session-N.yaml` exists, skip silently if not | Zero friction for configured sessions; no change for unconfigured ones | Pending |
+| 4 | `ai c N` auto-apply | Always auto-apply if layout exists vs explicit flag | Auto-apply if `session-N.yaml` exists, skip silently if not | Zero friction for configured sessions; no change for unconfigured ones | Deferred (not wired) |
 | 5 | Profile inheritance | All colors inline vs inherit from named base profile | Inherit from base + only override what differs | Avoids duplication; one base profile change propagates | Pending |
 
 ### Decision Details
@@ -260,7 +260,9 @@ Color key mapping (hex → iTerm2 RGB dict) is handled by a small utility functi
 
 ## Python API Launch Script
 
-The launch script (`~/.config/iterm2/scripts/ai_layout_runner.py` or invoked directly via iTerm2 Python API) does:
+`src/ai_cli/layout.py` generates a temporary Python script that runs `import iterm2` under `sys.executable`. Note that `iterm2` is **not** declared as a dependency in `pyproject.toml`: `ai layout list`, `ai layout validate`, and `ai layout profiles` work without it, while `ai layout <name>` requires the `iterm2` Python package to be installed separately in the active interpreter.
+
+The generated script does:
 
 1. Parse the YAML layout file
 2. Generate Dynamic Profile JSON for any tabs with color overrides
@@ -288,7 +290,11 @@ Implementation: new `layout.py` module in `src/ai_cli/`, registered as `ai layou
 
 ---
 
-## Integration with `ai c N`
+## Integration with `ai c N` (Deferred — Not Wired)
+
+**Current shipped behavior:** `run_layout_command` is wired only to the standalone `ai layout` command group (`src/ai_cli/main.py`). Launching `ai c N` does **not** check `~/.config/iterm2/layouts/` or auto-apply layouts.
+
+**Original Phase 2 design (not implemented):**
 
 When `ai c 5` launches:
 
@@ -296,7 +302,7 @@ When `ai c 5` launches:
 2. If yes: run layout apply instead of bare `ai c` launch
 3. If no: existing behavior unchanged
 
-The `ai c N` → layout integration happens in `main.py`'s session launch path. The layout YAML can embed `command: "ai c 5"` for the primary pane, so the CC session still starts normally inside the templated layout.
+The `ai c N` → layout integration would live in `main.py`'s session launch path. The layout YAML could embed `command: "ai c 5"` for the primary pane, so the session still starts normally inside the templated layout.
 
 ---
 
@@ -306,30 +312,29 @@ The `ai c N` → layout integration happens in `main.py`'s session launch path. 
 |------|---------|
 | `~/.config/iterm2/layouts/*.yaml` | User layout definitions |
 | `~/Library/Application Support/iTerm2/DynamicProfiles/ai-cli-generated/` | Generated Dynamic Profile JSON (auto-managed, do not edit manually) |
-| `src/ai_cli/layout.py` | Layout parser, Dynamic Profile writer, CLI handlers |
-| `src/ai_cli/iterm2_api.py` | iTerm2 Python API wrappers (new or extend existing) |
+| `src/ai_cli/layout.py` | Layout parser, Dynamic Profile writer, temporary iTerm2 Python API script generator, CLI handlers |
 
 ---
 
 ## Implementation Phases
 
-### Phase 1 — Core (MVP)
+### Phase 1 — Core (MVP) *(Shipped)*
 
-- YAML parser + schema validation (pydantic)
+- YAML parser + schema validation
 - Dynamic Profile JSON generation from color overrides
-- Python API launch script: build window from YAML (tabs + recursive pane splits)
+- Python API launch script generation: build window from YAML (tabs + recursive pane splits); requires optional `iterm2` package at runtime
 - `ai layout <name>` CLI command
 - `ai layout list` and `ai layout validate`
-- Tests: schema validation, profile generation, pane tree builder (unit); one integration test with a minimal YAML
+- Tests: `tests/test_layout.py`
 
-### Phase 2 — `ai c N` integration
+### Phase 2 — `ai c N` integration *(Deferred — Not Implemented)*
 
 - Auto-detect `session-N.yaml` on `ai c N` launch
 - Apply layout transparently if file exists
 
-### Phase 3 — Fine-tuning UX
+### Phase 3 — Fine-tuning UX *(Partially Shipped)*
 
-- `ai layout profiles <name>` — regenerate profiles without rebuilding window (for live color tweaks)
+- `ai layout profiles <name>` — regenerate profiles without rebuilding window (for live color tweaks) *(Shipped)*
 - Support `env` map per pane (environment variables injected before startup command)
 - Support `maximize` flag per pane (opens pane maximized, toggles back on focus)
 - Support `title` override per pane (sets session name)
