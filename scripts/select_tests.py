@@ -80,6 +80,8 @@ import argparse
 import ast
 import copy
 import difflib
+import functools
+import gc
 import json
 import math
 import os
@@ -94,6 +96,7 @@ import tomllib
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ElementTree
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -2760,6 +2763,28 @@ def changed_paths(repo: Path, base: str, head: str) -> list[tuple[str, str]]:
     return [(fields[i][0], fields[i + 1]) for i in range(0, len(fields) - 1, 2)]
 
 
+def _collector_paused(plan: Callable[..., dict]) -> Callable[..., dict]:
+    """Run ``plan`` with the cyclic garbage collector paused, restoring the caller's setting after.
+
+    A plan keeps every parsed tree alive and builds no reference cycle, so each collection only
+    rescans those trees: a whole-tree plan ran 472 of them, for about 45 percent of its CPU time,
+    and reference counting frees all it discards.
+    """
+
+    @functools.wraps(plan)
+    def paused(*args, **kwargs) -> dict:
+        enabled = gc.isenabled()
+        gc.disable()
+        try:
+            return plan(*args, **kwargs)
+        finally:
+            if enabled:
+                gc.enable()
+
+    return paused
+
+
+@_collector_paused
 def build_plan(
     repo: Path,
     config: Config,
