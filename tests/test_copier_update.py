@@ -1303,7 +1303,7 @@ def test_given_pre_commit_hook_that_keeps_rewriting_and_failing_when_committing_
         tmp_path,
         'echo x >> .git/hook-count; echo y >> skills/lint/SKILL.md; echo "hook says no" >&2; exit 1\n',
     )
-    assert status == "failed"
+    assert status == "commitfail"
     assert "hook says no" in detail
     assert (project / ".git" / "hook-count").read_text().count("x") == 2
 
@@ -1314,7 +1314,7 @@ def test_given_pre_commit_hook_that_fails_without_rewriting_when_committing_upda
     status, detail, project = _update_with_pre_commit_hook(
         tmp_path, 'echo x >> .git/hook-count; echo "hook says no" >&2; exit 1\n'
     )
-    assert status == "failed"
+    assert status == "commitfail"
     assert "hook says no" in detail
     assert (project / ".git" / "hook-count").read_text().count("x") == 1
 
@@ -1450,7 +1450,7 @@ def test_given_no_package_json_when_committing_update_then_nothing_is_installed(
     """Without a package.json the update behaves as before: no installer runs."""
     status, detail, _, installs = _js_consumer_update(tmp_path, lockfile=None, with_package_json=False)
     assert installs == []
-    assert status == "failed"
+    assert status == "commitfail"
     assert "lint-tool: not found" in detail
 
 
@@ -1663,7 +1663,7 @@ def test_given_pyproject_without_uv_lock_when_committing_update_then_nothing_is_
     """Without a uv.lock the update behaves as before: uv never runs and the hook's own result stands."""
     status, detail, _, syncs = _uv_consumer_update(tmp_path, with_lockfile=False)
     assert syncs == []
-    assert status == "failed"
+    assert status == "commitfail"
     assert "ModuleNotFoundError" in detail
 
 
