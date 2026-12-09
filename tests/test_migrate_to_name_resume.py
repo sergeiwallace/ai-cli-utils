@@ -8,6 +8,7 @@ import pytest
 import test_migrate_to_name
 import test_session_migrate
 import test_session_migrate_hooks
+from name_fleet import FLOW_BACKEND
 from test_migrate_to_name import STEM, migrate
 from test_session_migrate import OLD, _everything
 
@@ -17,7 +18,7 @@ fleet = test_migrate_to_name.fleet
 slot = test_session_migrate.slot
 hooks = test_session_migrate_hooks.hooks
 
-pytestmark = pytest.mark.usefixtures("registry_backend")
+pytestmark = [pytest.mark.usefixtures("registry_backend"), FLOW_BACKEND]
 
 
 def test_given_a_named_plan_with_a_conflicting_artifact_when_previewed_then_completion_is_not_reported(fleet):

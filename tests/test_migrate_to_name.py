@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 from click.testing import CliRunner
-from name_fleet import HOST, OTHER_HOST, build_fleet, git
+from name_fleet import FLOW_BACKEND, HOST, OTHER_HOST, build_fleet, git
 from test_session_auto_migrate import _launch
 from test_session_migrate import NEW, OLD, run_cli, slot  # noqa: F401  (slot is a fixture)
 
@@ -21,7 +21,7 @@ from ai_cli import name_registry as reg
 
 STEM = "myrepo-box"  # the legacy slot myrepo-3 predates the host alias in names
 
-pytestmark = pytest.mark.usefixtures("registry_backend")
+pytestmark = [pytest.mark.usefixtures("registry_backend"), FLOW_BACKEND]
 
 
 @pytest.fixture
@@ -40,8 +40,10 @@ def migrate(fleet, *args):
         return run_cli(["ai", "migrate-session", *args, "-r", str(fleet.slot["repo"]), "-y"])
 
 
+@pytest.mark.registry_backends("git", "sqlite")
 @pytest.mark.parametrize("refusal", ["held", "unknown", "word", "destination", "live"])
 def test_given_a_refused_target_when_migration_dry_runs_then_real_refusal_is_reported(fleet, monkeypatch, refusal):
+    """Git and SQLite: a dry run reads a local SQLite registry without creating it, a fleet registry without fetching."""
     candidate = "cleo"
     monkeypatch.setattr(reg, "common_words", lambda policy: frozenset({"cleo"}) if refusal == "word" else frozenset())
     if refusal == "held":
@@ -484,9 +486,11 @@ def test_given_an_intent_with_artifacts_under_both_titles_when_reconciled_then_t
     assert json.loads(fleet.file(f"migrations/{OLD}.json"))["status"] == "intent"
 
 
+@pytest.mark.registry_backends("git", "sqlite")
 def test_given_a_session_adopted_with_a_name_when_adopted_then_the_name_is_reserved_and_index_adoption_is_unchanged(
     fleet, tmp_path
 ):
+    """Git and SQLite: the adoption plan reads a local SQLite registry without creating it, a fleet registry without fetching."""
 
     from ai_cli.cc_migrate import cc_project_dir
 
