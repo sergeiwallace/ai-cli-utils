@@ -11034,7 +11034,8 @@ class _LayoutGroup(HelpGroup):
     "layout",
     cls=_LayoutGroup,
     subcommand_metavar="NAME | COMMAND [ARGS]...",
-    help="Apply a tmux pane layout. `ai layout NAME` applies the layout file NAME; "
+    help="Apply an iTerm2 pane layout. `ai layout NAME` applies the layout file NAME "
+    "(requires the optional `iterm2` Python package); "
     "the commands below list, validate or regenerate profiles for a layout instead.",
 )
 def cmd_layout():
