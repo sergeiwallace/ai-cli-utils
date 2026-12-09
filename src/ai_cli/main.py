@@ -12972,10 +12972,8 @@ def cmd_audit_sessions(repo, title, run_adopt, dry_run, yes, naming_audit=False,
 
         repairs = clear_stale_bindings(survey(repo=repo, title=title or None))
         cleared = sum(repair.cleared for repair in repairs)
-        failed = 0
         for repair in repairs:
             if repair.refused:
-                failed += repair.refused.startswith("write failed")
                 _out.emit(Tag.AUDIT, "audit", f"Left {repair.transcript}: {repair.refused}")
             elif repair.cleared:
                 _out.emit(
@@ -12991,7 +12989,7 @@ def cmd_audit_sessions(repo, title, run_adopt, dry_run, yes, naming_audit=False,
             f"Worktree bindings: {cleared} record(s) cleared in {repaired} session(s), "
             f"{len(repairs) - repaired} left unchanged.",
         )
-        sys.exit(1 if failed else 0)
+        sys.exit(1 if any(repair.failed for repair in repairs) else 0)
 
     from .session_adopt import AdoptionError, TitleCollision
     from .session_audit import adopt_ready, survey, triage

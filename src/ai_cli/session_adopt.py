@@ -688,6 +688,7 @@ class BindingRepair:
     binding: WorktreeBinding | None
     cleared: int = 0
     refused: str = ""
+    failed: bool = False
 
 
 def clear_stale_worktree_binding(path: Path, *, running: bool = False) -> BindingRepair:

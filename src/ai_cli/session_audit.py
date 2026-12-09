@@ -388,7 +388,9 @@ def clear_stale_bindings(report: AuditReport) -> list[BindingRepair]:
         try:
             repairs.append(clear_stale_worktree_binding(record.transcript, running=record.live))
         except OSError as exc:
-            repairs.append(BindingRepair(record.transcript, record.binding, refused=f"write failed: {exc}"))
+            repairs.append(
+                BindingRepair(record.transcript, record.binding, refused=f"write failed: {exc}", failed=True)
+            )
     return repairs
 
 
