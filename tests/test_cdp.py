@@ -1,5 +1,6 @@
 """Tests for ai cdp start/stop/status subcommand."""
 
+import dataclasses
 import json
 import os
 import shutil
@@ -40,14 +41,47 @@ def _make_config(binary_path="", port=9222):
     return cfg
 
 
+_REAL_WRITE_PROCESS_IDENTITY = tunnel._write_process_identity
+
+
+def _write_stub_process_identity(path: Path, pid: int, port: int) -> bool:
+    identity = tunnel._ManagedProcessIdentity(
+        version=tunnel._PROCESS_STATE_VERSION,
+        pid=pid,
+        create_time=1.0,
+        executable="/usr/bin/chrome",
+        command=("/usr/bin/chrome", f"--remote-debugging-port={port}"),
+        port=port,
+    )
+    payload = dataclasses.asdict(identity)
+    payload["command"] = list(identity.command)
+    path.write_text(json.dumps(payload, sort_keys=True))
+    return True
+
+
 @pytest.fixture(autouse=True)
 def _managed_process_state_writer():
-    def write_identity(path, pid, port):
-        path.write_text(json.dumps({"pid": pid, "port": port}))
-        return True
-
-    with patch("ai_cli.tunnel._write_process_identity", side_effect=write_identity):
+    with patch("ai_cli.tunnel._write_process_identity", side_effect=_write_stub_process_identity):
         yield
+
+
+def test_given_cdp_identity_stub_when_compared_to_real_writer_then_shape_matches_and_reader_accepts_it(tmp_path):
+    stub_path = tmp_path / "stub.pid"
+    real_path = tmp_path / "real.pid"
+
+    assert tunnel._write_process_identity(stub_path, os.getpid(), 9222) is True
+    assert _REAL_WRITE_PROCESS_IDENTITY(real_path, os.getpid(), 9222) is True
+
+    stub_payload = json.loads(stub_path.read_text())
+    real_payload = json.loads(real_path.read_text())
+    stub_identity = tunnel._read_process_identity(stub_path, 9222)
+    real_identity = tunnel._read_process_identity(real_path, 9222)
+
+    assert stub_identity is not None
+    assert real_identity is not None
+    assert (stub_identity.pid, stub_identity.port) == (os.getpid(), 9222)
+    assert set(stub_payload) == set(real_payload)
+    assert {k: type(v) for k, v in stub_payload.items()} == {k: type(v) for k, v in real_payload.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -201,7 +235,9 @@ class TestCmdCdpStart:
 
         pid_file = tmp_path / "cdp-9222.pid"
         assert pid_file.exists()
-        assert json.loads(pid_file.read_text()) == {"pid": 12345, "port": 9222}
+        identity = tunnel._read_process_identity(pid_file, 9222)
+        assert identity is not None
+        assert (identity.pid, identity.port) == (12345, 9222)
 
     def test_launch_args_carry_remote_allow_origins_exactly_once(self, tmp_path):
         # Chromium and Edge 111+ reject a DevTools handshake whose Origin is not allowed,
@@ -311,7 +347,9 @@ class TestCmdCdpStart:
         ):
             _cmd_cdp_start(9222, True, {})
 
-        assert json.loads(pid_file.read_text()) == {"pid": 66666, "port": 9222}
+        identity = tunnel._read_process_identity(pid_file, 9222)
+        assert identity is not None
+        assert (identity.pid, identity.port) == (66666, 9222)
 
     def test_when_no_browser_found_then_exits_1_naming_all_three(self, tmp_path, capsys):
         with (
@@ -499,7 +537,9 @@ class TestCmdCdpStartMacOS:
 
         pid_file = tmp_path / "cdp-9222.pid"
         assert pid_file.exists()
-        assert json.loads(pid_file.read_text()) == {"pid": 55555, "port": 9222}
+        identity = tunnel._read_process_identity(pid_file, 9222)
+        assert identity is not None
+        assert (identity.pid, identity.port) == (55555, 9222)
 
     @pytest.mark.skipif(
         sys.platform == "win32",
@@ -533,7 +573,9 @@ class TestCmdCdpStartMacOS:
         finally:
             reap(browser)
 
-        assert json.loads((tmp_path / "cdp-9222.pid").read_text()) == {"pid": browser.pid, "port": 9222}
+        identity = tunnel._read_process_identity(tmp_path / "cdp-9222.pid", 9222)
+        assert identity is not None
+        assert (identity.pid, identity.port) == (browser.pid, 9222)
 
     def test_when_on_macos_and_no_pid_found_then_no_pid_file(self, tmp_path, capsys):
         with (
@@ -1513,7 +1555,9 @@ class TestCmdCdpStartPortConflict:
         assert "9222 is in use" in out
         assert "starting CDP on 9223" in out
         assert (tmp_path / "cdp-9223.pid").exists()
-        assert json.loads((tmp_path / "cdp-9223.pid").read_text()) == {"pid": 777, "port": 9223}
+        identity = tunnel._read_process_identity(tmp_path / "cdp-9223.pid", 9223)
+        assert identity is not None
+        assert (identity.pid, identity.port) == (777, 9223)
         assert not (tmp_path / "cdp-9222.pid").exists()
 
     def test_when_no_free_port_then_exits_nonzero(self, tmp_path):
