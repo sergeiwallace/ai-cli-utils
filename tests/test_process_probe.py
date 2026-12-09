@@ -757,14 +757,27 @@ def test_given_another_sessions_stopped_process_without_procfs_when_liveness_che
 def test_given_a_dead_pid_without_procfs_when_liveness_checked_then_the_record_is_pruned(
     tmp_path, monkeypatch, sleeper, no_procfs
 ):
-    """The record outlives the process, and nothing else ages it out."""
-    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
-    proc, _ = sleeper()
-    proc.kill()
-    proc.wait(timeout=15)
-    entry = _write_registry(tmp_path, proc.pid, "11111111-0000-4000-8000-000000000117", proc_start=_filetime(0))
+    """The record outlives the process, and nothing else ages it out.
 
-    assert _cc_session_is_live(Path("/x/22222222-0000-4000-8000-000000000228.jsonl")) == (False, None)
+    Windows gives a freed pid to a new process quickly, and a record whose pid a
+    stranger now holds is kept as ``unproven`` by design. So an attempt counts only
+    when the pid was still free after the check, and a reused one is retried with
+    a fresh sleeper.
+    """
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+    for _attempt in range(5):
+        proc, _ = sleeper()
+        proc.kill()
+        proc.wait(timeout=15)
+        entry = _write_registry(tmp_path, proc.pid, "11111111-0000-4000-8000-000000000117", proc_start=_filetime(0))
+        result = _cc_session_is_live(Path("/x/22222222-0000-4000-8000-000000000228.jsonl"))
+        if not psutil.pid_exists(proc.pid):
+            break
+        entry.unlink(missing_ok=True)
+    else:
+        pytest.fail("the killed sleeper's pid was reused on every attempt")
+
+    assert result == (False, None)
     assert not entry.exists()
 
 
