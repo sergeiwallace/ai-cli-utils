@@ -8765,6 +8765,8 @@ def _do_session_launch(
                     ),
                 )
                 pull, stranded = _sync.process, _sync.stranded
+                if _sync.ref_locks:
+                    reporter.warning("worktree", f"{_sync.ref_locks} (in {worktree_path.name})")
                 _detail = ""
                 if pull.returncode and not stranded:
                     _detail = _format_git_failure_detail(pull.stderr, pull.stdout)

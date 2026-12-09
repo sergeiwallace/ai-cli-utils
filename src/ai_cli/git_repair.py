@@ -72,9 +72,12 @@ status`` reports a tracked path as deleted, with no error anywhere:
    so nothing is left to replay.
 """
 
+import dataclasses
 import os
+import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -644,6 +647,7 @@ class WorktreeSyncResult:
     process: subprocess.CompletedProcess
     stranded: str | None
     summary: str
+    ref_locks: str | None = None
 
 
 def _git_query(repo_root: Path, *args: str) -> subprocess.CompletedProcess:
@@ -885,7 +889,7 @@ def _sync_detached_head(
     if expected_branch and branch_sha == head_sha and tree_clean:
         reattach = _git_query(repo_root, "checkout", "--quiet", expected_branch)
         if reattach.returncode == 0:
-            synced = sync_worktree_branch(
+            synced = _sync_worktree_branch(
                 repo_root,
                 published_mode=published_mode,
                 pull_fn=pull_fn,
@@ -924,7 +928,85 @@ def _sync_detached_head(
     )
 
 
+STALE_REF_LOCK_AGE_S = 3600.0
+STALE_REF_LOCK_PROVER = ("storage-floor", "rm-stale-lock")
+STALE_REF_LOCK_PROVER_TIMEOUT_S = 180.0
+
+
+def _stale_ref_locks(repo_root: Path) -> list[Path]:
+    """Ref locks in *repo_root*'s git dirs (its own and the common one) older than the bound.
+
+    A live git holds a ref lock for milliseconds, and the prover refuses anything younger than
+    :data:`STALE_REF_LOCK_AGE_S` anyway.
+    """
+    probe = _git_query(repo_root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+    if probe.returncode != 0:
+        return []
+    roots = list(dict.fromkeys(Path(line) for line in probe.stdout.splitlines() if line.strip()))
+    cutoff = time.time() - STALE_REF_LOCK_AGE_S
+    found: list[Path] = []
+    for root in roots:
+        candidates = [root / "packed-refs.lock"]
+        for dirpath, _dirs, files in os.walk(root / "refs"):
+            candidates += [Path(dirpath) / name for name in files if name.endswith(".lock")]
+        for path in candidates:
+            try:
+                if path.stat().st_mtime <= cutoff:
+                    found.append(path)
+            except OSError:
+                continue
+    return found
+
+
+def clear_stale_ref_locks(repo_root: Path) -> str | None:
+    """Hand every stale ref lock to ``storage-floor rm-stale-lock`` and report what it said.
+
+    A git killed inside its ref update leaves ``<ref>.lock`` behind, and every later fetch then
+    downloads its pack and fails on it (bms-win, 2026-12-09: the launcher's sync failed on three
+    ``refs/remotes/origin/...lock`` files). Whether a lock may be deleted is the ai-harness
+    prover's decision (age, no open handle, no git that could hold it); this only finds the
+    candidates. Without the prover the locks stay and the report names them and the remedy.
+    The report is :attr:`WorktreeSyncResult.ref_locks`; None means no stale lock was found.
+    """
+    locks = _stale_ref_locks(repo_root)
+    if not locks:
+        return None
+    named = ", ".join(str(lock) for lock in locks)
+    prover = shutil.which(STALE_REF_LOCK_PROVER[0])
+    if prover is None:
+        return f"stale ref lock(s) left in place, no prover on PATH: {named}; run `{' '.join(STALE_REF_LOCK_PROVER)} <path>`"
+    try:
+        proved = subprocess.run(
+            [prover, *STALE_REF_LOCK_PROVER[1:], *map(str, locks)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=STALE_REF_LOCK_PROVER_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"stale ref lock(s) {named}: `{' '.join(STALE_REF_LOCK_PROVER)}` did not finish ({type(exc).__name__})"
+    said = " ".join(line.strip() for line in (proved.stdout + proved.stderr).splitlines() if line.strip())
+    return f"stale ref lock(s) {named}: {' '.join(STALE_REF_LOCK_PROVER)} exit {proved.returncode}: {said}"
+
+
 def sync_worktree_branch(
+    repo_root: Path,
+    *,
+    published_mode: str = "report",
+    pull_fn: Callable[[Path], tuple[subprocess.CompletedProcess, str | None]] | None = None,
+    expected_branch: str | None = None,
+) -> WorktreeSyncResult:
+    """:func:`_sync_worktree_branch`, after stale ref locks have been handed to the prover."""
+    ref_locks = clear_stale_ref_locks(repo_root)
+    result = _sync_worktree_branch(
+        repo_root, published_mode=published_mode, pull_fn=pull_fn, expected_branch=expected_branch
+    )
+    return dataclasses.replace(result, ref_locks=ref_locks) if ref_locks else result
+
+
+def _sync_worktree_branch(
     repo_root: Path,
     *,
     published_mode: str = "report",
