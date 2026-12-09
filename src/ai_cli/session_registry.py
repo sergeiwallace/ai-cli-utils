@@ -486,13 +486,24 @@ def _tmux_absent_without_binary() -> bool | None:
 
 
 def _local_session_alive(name: str, *, missing_binary_is_absent: bool = True) -> bool | None:
-    """Probe exact tmux liveness, optionally proving absence after executable removal.
+    """Probe exact tmux liveness on every discovered socket, optionally proving absence after executable removal.
 
-    Prune requires a tmux reply and disables the process-table fallback.
+    A session on a version-keyed upgrade socket is live too, so absence needs every socket's
+    reply. Prune requires a tmux reply and disables the process-table fallback.
     """
+    answers = []
+    for socket in tmux_binary.discover_sockets():
+        answer = _socket_session_alive(socket, name, missing_binary_is_absent=missing_binary_is_absent)
+        if answer is True:
+            return True
+        answers.append(answer)
+    return False if all(answer is False for answer in answers) else None
+
+
+def _socket_session_alive(socket: str, name: str, *, missing_binary_is_absent: bool) -> bool | None:
     try:
         result = subprocess.run(
-            tmux_binary.argv("has-session", "-t", f"={name}"),
+            tmux_binary.argv_for_socket(socket, "has-session", "-t", f"={name}"),
             capture_output=True,
             check=False,
             timeout=PROBE_TIMEOUT_SECONDS,
