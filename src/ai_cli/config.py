@@ -931,6 +931,29 @@ def read_session_register_config(config: dict) -> dict | None:
     return {"command": command, "timeout_seconds": float(timeout)}
 
 
+DEFAULT_STALE_REF_LOCK_TIMEOUT = 180.0
+
+
+def read_stale_ref_lock_config(config: dict) -> dict | None:
+    """``[stale_ref_lock]``: the command that proves and deletes stale git ref locks, or ``None``.
+
+    The launcher's worktree sync appends each candidate lock path to ``command`` and runs it
+    before it fetches. Raises ``ValueError`` for a setting that is present but unusable.
+    """
+    section = config.get("stale_ref_lock", {})
+    if not isinstance(section, dict):
+        raise ValueError("stale_ref_lock must be a table")
+    command = section.get("command")
+    if command is None or command == []:
+        return None
+    if not isinstance(command, list) or not all(isinstance(word, str) and word for word in command):
+        raise ValueError("invalid stale_ref_lock.command: use a list of non-empty strings")
+    timeout = section.get("timeout_seconds", DEFAULT_STALE_REF_LOCK_TIMEOUT)
+    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("invalid stale_ref_lock.timeout_seconds: use a positive number")
+    return {"command": command, "timeout_seconds": float(timeout)}
+
+
 CODEX_PUBLISHER_DEFAULTS: dict = {
     "command": [],
     "timeout_ms": 15000,
@@ -1276,6 +1299,17 @@ stale_session_timeout = 15
 # command = ["register-session", "--client", "{client}"]
 ## Seconds the command may run before it is stopped. Default 15.
 # timeout_seconds = 15
+
+[stale_ref_lock]
+## A command that proves a stale git ref lock may be deleted, and deletes it. Before a launch
+## syncs its worktree, every ref lock at least an hour old in the worktree's git dirs
+## (packed-refs.lock, refs/**/*.lock) is appended to the command as an argument. A git killed
+## inside its ref update leaves such a lock, and every later fetch fails on it. The command
+## runs without a shell; its output is reported on one warning line and the sync goes on.
+## Unset: the locks stay and the warning names them.
+# command = ["prove-stale-lock", "rm"]
+## Seconds the command may run before it is stopped. Default 180.
+# timeout_seconds = 180
 
 [tmux]
 ## The multiplexer executable every tmux call runs: the launch, attach, ls and every

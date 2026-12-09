@@ -2397,6 +2397,22 @@ def _write_launch_script_if_changed(script_path: Path, script: str) -> bool:
     return True
 
 
+def _discard_script_of_killed_session(script_path: Path, identity: Any, tmux_cmd: Any) -> None:
+    """Kill the session a failed launch created, and delete its stable script only if it died.
+
+    The script is the command of that session's pane. While the session may still be alive,
+    its pane may still start or restart on the script, so the file stays (a Windows host,
+    2026-12-09: a deleted ``c-myrepo-tst-1.sh`` left a relaunch looping on "No such file or
+    directory"). A leftover script is harmless: every launch rewrites it.
+    """
+    if tmux_cmd:
+        killed = _tmux_ownership.kill_owned_tmux_session(identity, tmux_command=tmux_cmd)
+    else:
+        killed = _tmux_ownership.kill_owned_tmux_session(identity)
+    if killed:
+        script_path.unlink(missing_ok=True)
+
+
 def _decode_tmux_stderr(raw: str | bytes) -> str:
     """Decode captured tmux stderr without hiding the original diagnostic."""
     if isinstance(raw, bytes):
@@ -3447,7 +3463,18 @@ def _dispatch_internal(argv: list[str]) -> None:
         if len(argv) < 2:
             _out.emit(Tag.INTERNAL, "usage", internal_usage("write-stable-script"), err=True)
             sys.exit(1)
-        sys.exit(0 if _write_stable_session_script(argv[1]) else 1)
+        if _write_stable_session_script(argv[1]):
+            sys.exit(0)
+        meta_path = _config.get_xdg_state_home() / f"session-meta-{argv[1]}.json"
+        if meta_path.exists():
+            reason = f"could not regenerate {argv[1]} from {meta_path}"
+        else:
+            reason = (
+                f"no session metadata for {argv[1]} at {meta_path}: the session's supervisor writes it at "
+                "start and removes it when it exits, so relaunch the session to rewrite its script"
+            )
+        _out.emit(Tag.INTERNAL, "refresh", reason, err=True)
+        sys.exit(1)
     elif action == "notify":
         if len(argv) < 3:
             _out.emit(Tag.INTERNAL, "usage", internal_usage("notify"), err=True)
@@ -8728,6 +8755,11 @@ def _do_session_launch(
                 _in_progress_before: str | None = operation_in_progress(worktree_path)
             except GitProbeError:
                 _in_progress_before = "unknown"
+            try:
+                _stale_ref_lock_prover = _config.read_stale_ref_lock_config(_config.load_config())
+            except ValueError as exc:
+                reporter.warning("worktree", f"{exc}; stale ref locks are not cleared before this sync")
+                _stale_ref_lock_prover = None
             with reporter.phase("worktree", "synchronizing") as _sync_phase:
                 _sync = sync_worktree_branch(
                     worktree_path,
@@ -8736,8 +8768,11 @@ def _do_session_launch(
                     expected_branch=(
                         f"{_session.PROBE_BRANCH_PREFIX if probe else _session.SESSION_BRANCH_PREFIX}{ai_name}"
                     ),
+                    stale_ref_lock_prover=_stale_ref_lock_prover,
                 )
                 pull, stranded = _sync.process, _sync.stranded
+                if _sync.ref_locks:
+                    reporter.warning("worktree", f"{_sync.ref_locks} (in {worktree_path.name})")
                 _detail = ""
                 if pull.returncode and not stranded:
                     _detail = _format_git_failure_detail(pull.stderr, pull.stdout)
@@ -9466,7 +9501,6 @@ def _do_session_launch(
             if result2.returncode != 0:
                 raw2 = result2.stderr
                 stderr2 = _decode_tmux_stderr(raw2).strip()
-                Path(_script_path).unlink()
                 reporter.error(
                     "tmux",
                     f"failed to create tmux session '{session_id}'\n  (with --): {stderr}\n  (without --): {stderr2}",
@@ -9477,7 +9511,6 @@ def _do_session_launch(
             result.stdout if isinstance(result.stdout, str) else ""
         )
         if _id_status != "ok":
-            Path(_script_path).unlink(missing_ok=True)
             _ownership_lines = [f"failed to establish ownership of tmux session '{session_id}'"]
             if _id_status == "format-not-expanded":
                 _ownership_lines += [
@@ -9515,7 +9548,6 @@ def _do_session_launch(
             check=False,
         )
         if marked.returncode != 0:
-            Path(_script_path).unlink(missing_ok=True)
             reporter.error("tmux", f"failed to establish ownership of tmux session '{session_id}'")
             sys.exit(1)
         identity = (
@@ -9526,7 +9558,6 @@ def _do_session_launch(
             else _tmux_ownership.capture_tmux_session_identity(created_session_id, expected_generation=generation)
         )
         if identity is None:
-            Path(_script_path).unlink(missing_ok=True)
             reporter.error("tmux", f"failed to establish ownership of tmux session '{session_id}'")
             sys.exit(1)
         if engine == "g":
@@ -9536,11 +9567,7 @@ def _do_session_launch(
                 else _tmux_ownership.set_owned_tmux_option(identity, _TMUX_CLIENT_OPTION, "agy")
             )
             if not _marked_agy:
-                if _tmux_cmd:
-                    _tmux_ownership.kill_owned_tmux_session(identity, tmux_command=_tmux_cmd)
-                else:
-                    _tmux_ownership.kill_owned_tmux_session(identity)
-                Path(_script_path).unlink(missing_ok=True)
+                _discard_script_of_killed_session(Path(_script_path), identity, _tmux_cmd)
                 reporter.error("tmux", f"failed to mark tmux session '{session_id}' as Antigravity (agy)")
                 sys.exit(1)
         tmux_mouse_mode = "off" if engine == "p" else "on"
@@ -9569,11 +9596,7 @@ def _do_session_launch(
             for tmux_option in tmux_options
         )
         if not configured_ok:
-            if _tmux_cmd:
-                _tmux_ownership.kill_owned_tmux_session(identity, tmux_command=_tmux_cmd)
-            else:
-                _tmux_ownership.kill_owned_tmux_session(identity)
-            Path(_script_path).unlink(missing_ok=True)
+            _discard_script_of_killed_session(Path(_script_path), identity, _tmux_cmd)
             reporter.error("tmux", f"failed to configure tmux session '{session_id}'")
             sys.exit(1)
         if _end_refused:
@@ -9591,11 +9614,7 @@ def _do_session_launch(
                 else _tmux_ownership.respawn_owned_tmux_pane(identity, (_session_shell, _script_path))
             )
             if not _respawned:
-                if _tmux_cmd:
-                    _tmux_ownership.kill_owned_tmux_session(identity, tmux_command=_tmux_cmd)
-                else:
-                    _tmux_ownership.kill_owned_tmux_session(identity)
-                Path(_script_path).unlink(missing_ok=True)
+                _discard_script_of_killed_session(Path(_script_path), identity, _tmux_cmd)
                 reporter.error("tmux", f"failed to start Antigravity session in tmux session '{session_id}'")
                 sys.exit(1)
         if detached:
