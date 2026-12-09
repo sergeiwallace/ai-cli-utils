@@ -2036,7 +2036,7 @@ style = "bold cyan"
 pattern = '^[a-z][a-z0-9-]*$'
 vocabulary = [
     "start", "request", "host", "install", "update", "reexec", "remote", "probe", "transport", "extension",
-    "connect", "reconnect", "auth-wait", "session", "worktree", "terminal", "tmux", "direnv",
+    "connect", "reconnect", "auth-wait", "network-wait", "session", "worktree", "terminal", "tmux", "direnv",
     "mode", "handoff", "ensure", "reload", "config", "load", "plan", "cleanup", "exit", "general",
     "adopt", "allocate", "apply", "attach", "audit", "check", "compact", "configure", "heartbeat",
     "fetch", "history", "lease", "list", "migrate", "notify", "open", "profiles", "prune", "pull", "push",

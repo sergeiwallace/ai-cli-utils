@@ -1425,10 +1425,11 @@ makes it visible and does not fix it.
       with the mutation control
       `test_given_an_output_call_without_a_vocabulary_operation_when_scanned_then_it_is_reported`. At
       run time: `test_given_an_operation_outside_the_vocabulary_when_a_producer_emits_then_it_is_refused`.
-    - [x] When `ai c -R` reattaches, `[transport]` lines shall render `reconnect:` (or `auth-wait:`)
-      and `[dolt_server]` lines `ensure:`. Proved by
+    - [x] When `ai c -R` reattaches, `[transport]` lines shall render `reconnect:` (or `auth-wait:`,
+      or `network-wait:` while this machine's network is down) and `[dolt_server]` lines `ensure:`. Proved by
       `test_given_a_dropped_link_when_ai_c_r_reattaches_then_transport_and_dolt_lines_carry_operations`.
-      The reconnect and credential notices carry `reconnect:` and `auth-wait:`. ssh's own stderr,
+      The reconnect, credential and network-down notices carry `reconnect:`, `auth-wait:` and
+      `network-wait:`. ssh's own stderr,
       which the tee relays while an attempt runs, carries `connect:`, because it is output of the
       connection attempt, not a reconnect notice. Decision: of (a) `connect:` for the relayed ssh
       stderr and (b) `reconnect:` on every tee line, the driver chose (a) (Claude Opus 5.5,
