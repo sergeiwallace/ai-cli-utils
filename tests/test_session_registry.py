@@ -945,6 +945,7 @@ def test_given_remote_session_renamed_on_host_when_pruned_with_probe_remote_then
     assert len(sessions) == 1
     assert sessions[0]["name"] == "c-r-myproject-22"
     assert sessions[0]["remote"]["session"] == "c-r-myproject-22"
+    assert sessions[0]["relaunch_argv"] == ["ai", "c", "c-r-myproject-22"]
 
 
 def test_given_remote_tmux_version_mismatch_when_probed_then_retries_with_local_bin_on_path(state_home):

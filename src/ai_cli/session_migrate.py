@@ -2838,22 +2838,45 @@ def _apply_session_maps(moves: list[PlannedMove], old: str, new: str, home: Path
 
 def _apply_iterm2(old: str, new: str, old_wt: Path, new_wt: Path) -> None:
     renames = dict(zip(_session_variants(old), _session_variants(new), strict=True))
+    new_names = set(renames.values())
 
     def change(doc: dict) -> bool:
         changed = False
+        active_targets: set[tuple[object, str]] = set()
         for record in doc["sessions"]:
-            if not _restore_record_needs_rename(record, old, new, old_wt):
+            name = record.get("name")
+            if not isinstance(name, str):
                 continue
-            if record.get("name") in renames:
-                record["name"] = renames[record["name"]]
-            argv = record.get("relaunch_argv")
-            if isinstance(argv, list) and argv:
-                record["relaunch_argv"] = _rename_relaunch_argv(argv, new, renames)
-            if record.get("cwd") == str(old_wt):
-                record["cwd"] = str(new_wt)
-            # A record renamed before boot recipes were renamed too still carries the old recipe; --finish repairs it.
-            _rename_boot_recipe(record.get("boot_recipe"), renames, old_wt, new_wt)
-            changed = True
+            kind = record.get("kind")
+            if name in new_names:
+                active_targets.add((kind, name))
+            elif name in renames and record.get("run_state") != "exited" and not record.get("ended_at"):
+                active_targets.add((kind, renames[name]))
+        kept = []
+        for record in doc["sessions"]:
+            name = record.get("name")
+            is_exited_old = (
+                isinstance(name, str)
+                and name in renames
+                and (record.get("run_state") == "exited" or bool(record.get("ended_at")))
+            )
+            if is_exited_old and (record.get("kind"), renames[name]) in active_targets:
+                changed = True
+                continue
+            if _restore_record_needs_rename(record, old, new, old_wt):
+                if name in renames:
+                    record["name"] = renames[name]
+                argv = record.get("relaunch_argv")
+                if isinstance(argv, list) and argv:
+                    record["relaunch_argv"] = _rename_relaunch_argv(argv, new, renames)
+                if record.get("cwd") == str(old_wt):
+                    record["cwd"] = str(new_wt)
+                # A record renamed before boot recipes were renamed too still carries the old recipe; --finish repairs it.
+                _rename_boot_recipe(record.get("boot_recipe"), renames, old_wt, new_wt)
+                changed = True
+            kept.append(record)
+        if len(kept) != len(doc["sessions"]):
+            doc["sessions"] = kept
         return changed
 
     _session_registry._mutate(change)

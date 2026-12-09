@@ -237,3 +237,26 @@ def test_given_remote_row_with_a_clean_exit_past_retention_when_worker_ticks_the
     _tick()
     assert _names() == []
     assert calls == []
+
+
+def test_given_recent_exited_row_for_renamed_session_when_listed_then_it_is_pruned_immediately(gone):
+    ledger = registry.registry_path().parent / "session-migrations.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text(json.dumps({"old": "session-49", "new": "myproject-alpha"}) + "\n", encoding="utf-8")
+    gone["c-r-myproject-alpha"] = True
+    _write(
+        _exited("c-r-session-49", hours=1),
+        _row("c-r-myproject-alpha", hours=1, run_state="running"),
+    )
+    assert _list() == ["c-r-myproject-alpha"]
+    assert _names() == ["c-r-myproject-alpha"]
+
+
+def test_given_live_row_for_renamed_session_when_listed_then_it_is_kept(gone):
+    ledger = registry.registry_path().parent / "session-migrations.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text(json.dumps({"old": "session-49", "new": "myproject-alpha"}) + "\n", encoding="utf-8")
+    gone["c-r-session-49"] = True
+    _write(_exited("c-r-session-49", hours=1))
+    assert _list() == ["c-r-session-49"]
+    assert _names() == ["c-r-session-49"]
