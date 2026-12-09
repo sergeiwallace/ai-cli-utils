@@ -1,9 +1,10 @@
 # Release v1.0.0 — Plan
 
-**Status:** DRAFT
+**Status:** DRAFT (criteria refreshed 2026-12-09 at v0.9.0)
 **Created:** 2026-04-04
+**Last refreshed:** 2026-12-09
 **Target version:** `1.0.0`
-**Context:** Follows `docs/plans/pre-release-v0.2.0-plan.md`. v1.0.0 is a stability and feature-completeness declaration — the point at which the public API is stable, the core workflows are reliable and tested, and a new user on any platform can install and use the tool without manual configuration.
+**Context:** Follows `docs/plans/pre-release-v0.2.0-plan.md`. Current release is `0.9.0` (`pyproject.toml`). v1.0.0 is a stability and feature-completeness declaration — the point at which the public API is stable, the core workflows are reliable and tested, and a new user on any platform can install and use the tool without manual configuration.
 
 <!-- COMP-128 / D5 (c): list EVERY `## ` and EVERY `### ` heading in the real doc,
   with GitHub-style anchors (lowercase, spaces→hyphens, punctuation stripped) so
@@ -34,43 +35,38 @@ v1.0.0 is not a feature dump — it's a quality gate. The package should be cros
 
 ## v1.0.0 Readiness Criteria
 
-All of the following must be true before tagging v1.0.0:
+All open criteria below must be met before tagging v1.0.0. Refreshed 2026-12-09 against `0.9.0`; the release-tracking issue depends on every open criterion's issue so it becomes ready only once all blockers are closed.
 
-| # | Criterion | Tracking |
-|---|-----------|---------|
-| C1 | Test coverage ≥95%, no lazily-added `# pragma: no cover` | Test quality and coverage plan |
-| C2 | ~~Handoff queue: same-machine and cross-machine scenarios tested and reliable~~ *(Note 2026-12-09: retired — the handoff queue was removed in v0.8.0)* | Retired in v0.8.0 |
-| C3 | Claude usage telemetry working end-to-end (quota scrape → DB → Slack alert) | Claude usage telemetry |
-| C4 | Windows out-of-box: installs and runs without manual env var config | Windows support plan |
-| C5 | Privacy clean: zero proprietary/personal identifiers in src/ and tests/ | Privacy audit |
-| C6 | CLI interface stable — no known planned breaking changes post-1.0 | — |
-| C7 | First-run UX: new user can install and use core commands from README alone | First-run UX audit |
-| C8 | Demo GIF in README | Professionalization (demo GIF) |
-| C9 | No known P0/P1 bugs | — |
-| C11 | AI provider support is config-driven — adding a new provider requires no code changes | Config-driven providers |
-| C10 | Security hardening complete | Security hardening ✅ |
+| # | Criterion | Status (2026-12-09) | Evidence / Tracking |
+|---|---|---|---|
+| C1 | Test coverage ≥95%, no lazily-added `# pragma: no cover` | Met | Coverage gap resolved in `main.py`; only 3 justified `# pragma: no cover` lines exist across `src/` (POSIX-only import guard, optional Pillow import, `__main__` entry guard), enforced by pre-commit and review gates. |
+| C2 | Session-lifecycle & multi-client reliability (replaces retired handoff queue removed in v0.8.0) | Met | Handoff queue retired in v0.8.0; replaced by cross-client adoption (`claude`, `cx`, `agy`, `pi`), durable supervisor exit persistence, and the session-leak/reaper test suites enforced on Linux, macOS, and Windows CI. |
+| C3 | Usage telemetry & alerting working end-to-end | Open | Phase 3 alerting gaps remain open (tracked by the Phase 3 alerting task). |
+| C4 | Windows out-of-box: installs and runs without manual env var config | Open | Prior POSIX `SIGQUIT` launch blocker is resolved, but bare-mode Windows TUI/keyboard handling, automated Windows tmux/zsh provisioning, and full OS-agnostic CLI work remain open. |
+| C5 | Privacy clean: zero proprietary/personal identifiers in `src/`, `tests/`, and `docs/` | Open | `src/` and `tests/` are gated at 0 violations by `tests/test_public_repo_hygiene.py` in CI; final `docs/` scrub and guard widening remain open. |
+| C6 | CLI interface stable — no known planned breaking changes post-1.0 | Open | Planned Click-to-Typer CLI consolidation decision/parity task remains open; single-source CLI docs (`scripts/generate_docs.py`) and `{verb}-{noun}` / short+long flag conventions are enforced. |
+| C7 | First-run UX: new user can install and use core commands from README alone | Open | Tracked by the CLI ergonomics and first-run UX audit task. |
+| C8 | Demo GIF in README | Open | Tracked by the README/portfolio demo recording task. |
+| C9 | No known P0/P1 bugs | Open | Release-time gate: verify zero open P0/P1 bugs before cutting the v1.0.0 tag. |
+| C10 | Security hardening complete | Met | Verified by CodeQL (`actions` + `python`), gitleaks, credential environment scrubbing in `tests/conftest.py`, atomic `replace_file` state writes, `tests/test_desktop_escape_guard.py`, and `tests/test_public_repo_hygiene.py`. |
+| C11 | AI provider support is config-driven — adding a new provider requires no code changes | Deferred (post-1.0) | Deferred to post-v1.0.0; not a v1.0.0 release blocker. |
 
 ## Version Milestone Map
 
 ```text
-0.1.1 (current)
+0.2.0 – 0.9.0  Shipped (foundations, process hygiene, multi-client c/g/p/cx,
+               session naming/adoption/migration, selective CI, Windows/macOS/Linux matrix;
+               handoff queue retired in v0.8.0)
   ↓
-0.2.0  Test quality · Process hygiene · Privacy audit · CLAUDE/GEMINI alignment · Git squash
-         (test quality, process hygiene, privacy audit, config alignment)
+0.9.x  Close remaining v1.0.0 readiness criteria:
+         - C3: Phase 3 alerting gaps
+         - C4: Windows bare-mode TUI/keyboard, automated tmux/zsh provisioning, OS-agnostic CLI
+         - C5: Final docs/ hygiene scrub and guard widening
+         - C6: CLI interface stability / Typer decision
+         - C7 & C8: First-run UX audit and updated README demo
+         - C9: Zero open P0/P1 bugs
   ↓
-0.3.0  Handoff queue reliability + testing
-         (handoff reliability testing, handoff pickup folded in)
-  ↓
-0.4.0  Usage telemetry complete
-         (usage telemetry, native usage API investigation)
-  ↓
-0.5.0  Windows + cross-platform
-         (Windows support)
-  ↓
-0.6.0  Polish + UX + provider extensibility
-         (demo GIF, logo polish, first-run UX, config-driven providers)
-  ↓
-1.0.0  Stability declaration — all criteria met
+1.0.0  Stability declaration — all open criteria met, tagged via release workflow
 ```
 
 ## Milestone Breakdown
