@@ -318,6 +318,7 @@ Roadmap + a short procedure note updated in the same commit.
 <a id="d-1"></a>
 
 #### D-1: Detection architecture / where detection runs — Recommended (AI): (a-narrowed) library + on-demand CLI; sweep deferred
+<!-- decision-record: chosen-option=(d); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 **Context.** The failure is silent and happens *mid-session* to an already-running session. That
 single fact constrains the whole architecture: whatever detects it must be able to look at a live
@@ -388,6 +389,7 @@ session *after* a daemon restart, without the session itself having to notice.
 <a id="d-2"></a>
 
 #### D-2: Where the periodic sweep runs — Recommended (AI): dedicated watcher, but the sweep is deferred
+<!-- decision-record: chosen-option=(a); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 **Context.** *If/when* a sweep is built (deferred per D-1), it must run *on the Mac*, because
 `~/.claude/daemon.log` and `~/.claude/sessions/*.json` are local to the host running the sessions.
@@ -440,6 +442,7 @@ session *after* a daemon restart, without the session itself having to notice.
 <a id="d-3"></a>
 
 #### D-3: Remediation level — Recommended (AI): truthful exit-and-relaunch guidance; reject (c); defer a confirmed restart command
+<!-- decision-record: chosen-option=PENDING; ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 **Context.** Once detected, how forcefully should the system respond? The recovery action is
 "restart the affected session," which means terminating a live foreground CC client — and detection
@@ -524,6 +527,7 @@ is a *proxy* heuristic that can be wrong. DV-4 additionally proved the originall
 <a id="d-4"></a>
 
 #### D-4: Detection confidence model (false-positive control) — Recommended (AI): reason-coded evidence tiers
+<!-- decision-record: chosen-option=(d); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 **Context.** The heuristic is a proxy, not certain. The audit (DV-1) showed the original three-signal
 *boolean* over-claims: continued unrelated tool use after a restart does not prove the `Task*`
