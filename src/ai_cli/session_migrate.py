@@ -898,14 +898,14 @@ def _same_filesystem(path: Path, target: Path) -> bool:
         return False
 
 
-def _entry_archive(container: Path, state: Path, old: str, new: str) -> Path:
-    """Where an unregistered entry of ``container`` is archived, always by a rename on its own filesystem.
+def _entry_archive(container: Path, state: Path, old: str, new: str, *, part: str = "agent-container") -> Path:
+    """Where entries of ``container`` are archived, always by a rename on its own filesystem.
 
     The session-migration archive (:func:`archive_dir`) when it shares the container's
-    filesystem; otherwise the same layout under ``<repo>/.worktrees/<archive>``, since a move
+    filesystem; otherwise the same layout next to the container, since a move
     across filesystems would copy the entry and delete the original.
     """
-    archive = archive_dir(state, old, new) / "agent-container"
+    archive = archive_dir(state, old, new) / part
     if _same_filesystem(container, archive):
         return archive
     return container.parent / MIGRATION_ARCHIVE / archive.relative_to(state / MIGRATION_ARCHIVE)
@@ -2645,7 +2645,7 @@ def finish_session(
     moves = result.moves
     from .session_migrate_resume import apply_home, plan_home
 
-    home_plan = plan_home(repo_root, old_wt, new_wt, old, new, home, link_pairs=agent_plan.link_pairs)
+    home_plan = plan_home(repo_root, old_wt, new_wt, old, new, home, state, link_pairs=agent_plan.link_pairs)
     moves += home_plan.moves
     markers = _session_home_markers(repo_root, old_wt.resolve(strict=False))
     home_renames = {f"wt-{old}": f"wt-{new}"} if any(move.kind == "branch" for move in home_plan.moves) else {}
@@ -2661,13 +2661,13 @@ def finish_session(
     moved = _moved_paths(
         old, new, old_wt.resolve(strict=False), new_wt, agent_plan, _agents._repos(projects, repo_root)
     )
-    record_project = old_pd if old_pd.is_dir() else new_pd
+    record_project = home_plan.project_dir
     records = _plan_subagent_records(record_project, moved)
     records += _plan_job_records(record_project, old_pd, new_pd, moved, home)
     moves += [record.planned() for record in records]
     project_dirs: list[tuple[Path, Path | None]] = [
         (cc_project_dir(repo_root, home), None),
-        (old_pd, new_pd) if old_pd.is_dir() else (new_pd, None),
+        (record_project, new_pd if record_project == old_pd else None),
     ]
     held_moves = _plan_held_output(old, new, project_dirs)
     memory_moves, index_moves = _plan_memory(old, new, project_dirs, _session_names(home, repo_root, old, new))

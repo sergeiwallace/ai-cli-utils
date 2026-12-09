@@ -5352,9 +5352,12 @@ def _mosh_remote_command(remote_cmd: str, remote_diagnostic_file: str) -> str:
     and it carries no exit status back. Copy stderr to a file while also showing it live.
     This captures errors even before the remote launch log is initialized. Keep stdout on
     the terminal and record a failed command's own status separately from the pipe's status.
+    The launch log mirror captures reporter lines independently of the shared terminal.
     """
     return (
         _remote_agent_diagnostic_setup(remote_diagnostic_file) + f'diagnostic_file="$HOME/{remote_diagnostic_file}"; '
+        f'export {REMOTE_DIAGNOSTIC_ENV}="$diagnostic_file.launch"; '
+        f'( umask 077; : > "${REMOTE_DIAGNOSTIC_ENV}" ); '
         'rm -f "$diagnostic_file" "$diagnostic_file.status"; '
         "exec 3>&1; "
         f"{{ ( {remote_cmd} ) 3>&-; "
@@ -5363,7 +5366,8 @@ def _mosh_remote_command(remote_cmd: str, remote_diagnostic_file: str) -> str:
         '} 2>&1 1>&3 | ( umask 077; tee "$diagnostic_file" >&2 ); '
         'remote_exit_code=0; if [ -f "$diagnostic_file.status" ]; '
         'then IFS= read -r remote_exit_code < "$diagnostic_file.status"; '
-        'else rm -f "$diagnostic_file"; fi; '
+        'else rm -f "$diagnostic_file"; '
+        'if [ -f "$diagnostic_file.launch" ]; then rm -f "$diagnostic_file.launch"; fi; fi; '
         'if [ ! -s "$diagnostic_file.agent" ]; then rm -f "$diagnostic_file.agent"; fi; '
         'exit "$remote_exit_code"'
     )

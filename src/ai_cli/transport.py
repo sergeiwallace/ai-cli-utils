@@ -350,6 +350,7 @@ def check_local_sshd_max_startups(
 
 def _emit_terminal_remote_exit(returncode: int, diagnostic: str = "") -> None:
     """Emit an actionable error for a deterministic remote refusal or terminal exit."""
+    restore_terminal()
     failure = _remote_failure_line(diagnostic)
     if returncode == REMOTE_LAUNCH_REFUSED_EXIT:
         if failure:
@@ -597,7 +598,6 @@ def run_ssh_with_reconnect(
     cause: str | None = _handoff.get("cause") if _handoff else None
     last_error = str(_handoff.get("last_error", "")) if _handoff else ""
     pending_drop: dict[str, Any] | None = _handoff.get("pending_drop") if _handoff else None
-    diagnostic_reported = False
     with _terminate_after_child() as raise_if_terminated:
         try:
             while True:
@@ -636,7 +636,6 @@ def run_ssh_with_reconnect(
                         diagnostic = ""
                         if diagnostic_ssh_args and remote_diagnostic_file:
                             _, diagnostic = _report_remote_diagnostic(diagnostic_ssh_args, remote_diagnostic_file)
-                            diagnostic_reported = True
                             if diagnostic:
                                 last_error = diagnostic
                         _emit_terminal_remote_exit(returncode, diagnostic)
@@ -762,26 +761,15 @@ def run_ssh_with_reconnect(
                 )
                 time.sleep(wait_delay)
                 delay = min(delay * 2, max_backoff_seconds)
-            if (
-                not diagnostic_reported
-                and returncode in (0, *terminal_exits)
-                and diagnostic_ssh_args
-                and remote_diagnostic_file
-            ):
-                diag_status, diag_text, diag_interrupted = _report_remote_diagnostic_detail(
-                    diagnostic_ssh_args, remote_diagnostic_file
+            if returncode == 0:
+                returncode, diagnostic = _report_ssh_clean_exit(
+                    diagnostic_ssh_args, remote_diagnostic_file, terminal_exits, last_error
                 )
-                if returncode == 0 and (diag_status or diag_interrupted):
-                    step = _last_step_line(diag_text, last_error)
-                    step_note = f" after {step!r}" if step else ""
-                    _out.error(
-                        Tag.TRANSPORT,
-                        "connect",
-                        f"Remote launch was interrupted before a session started{step_note} "
-                        f"({_transport_exit_label(diag_status)}).",
-                    )
-                    returncode = diag_status or 1
-                    verdict = "interrupted"
+                if diagnostic:
+                    last_error = diagnostic
+                if returncode:
+                    verdict = "refused" if returncode in terminal_exits else "interrupted"
+                    cause = "remote_launch"
             if returncode == 0 and on_clean_exit is not None:
                 on_clean_exit()
         except _Terminated:
@@ -1041,6 +1029,7 @@ async def _ensure_tailscale_up(host: str, timeout: int = 20) -> bool:
 #: The first line the diagnostic read prints when the remote command recorded a nonzero exit.
 _REMOTE_STATUS_PREFIX = "remote-exit-status: "
 _REMOTE_INTERRUPTED_PREFIX = "remote-interrupted: "
+_REMOTE_LAUNCH_LOG_MARKER = "remote-launch-log:"
 _SIGNAL_NAMES = {1: "SIGHUP", 2: "SIGINT", 3: "SIGQUIT", 6: "SIGABRT", 9: "SIGKILL", 13: "SIGPIPE", 15: "SIGTERM"}
 
 
@@ -1067,8 +1056,8 @@ def _last_step_line(*sources: str) -> str:
 
 def _read_remote_diagnostic_detail(
     diagnostic_ssh_args: list[str], remote_diagnostic_file: str
-) -> tuple[int | None, str, bool]:
-    """``(recorded exit status or None, saved diagnostic, interrupted without clean exit)``, removing files."""
+) -> tuple[int | None, str, bool, bool]:
+    """Consume the remote status and diagnostics. The last flag marks a captured launcher refusal."""
     diagnostic_command = (
         f'diagnostic_file="$HOME/{remote_diagnostic_file}"; '
         'if test -f "$diagnostic_file.status"; then '
@@ -1079,7 +1068,10 @@ def _read_remote_diagnostic_detail(
         'if test -f "$diagnostic_file"; then '
         'tail -n 50 "$diagnostic_file" && rm -f "$diagnostic_file"; fi; '
         'if test -f "$diagnostic_file.agent"; then '
-        'tail -n 50 "$diagnostic_file.agent" && rm -f "$diagnostic_file.agent"; fi'
+        'tail -n 50 "$diagnostic_file.agent" && rm -f "$diagnostic_file.agent"; fi; '
+        'if test -f "$diagnostic_file.launch"; then '
+        f'printf "\\n%s\\n" "{_REMOTE_LAUNCH_LOG_MARKER}"; '
+        'tail -n 50 "$diagnostic_file.launch" && rm -f "$diagnostic_file.launch"; fi'
     )
     try:
         result = subprocess.run(
@@ -1090,9 +1082,9 @@ def _read_remote_diagnostic_detail(
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
-        return None, "", False
+        return None, "", False, False
     if not isinstance(result.stdout, str):
-        return None, "", False
+        return None, "", False, False
     lines = result.stdout.strip().splitlines()
     status: int | None = None
     interrupted = False
@@ -1102,7 +1094,14 @@ def _read_remote_diagnostic_detail(
     elif lines and lines[0].startswith(_REMOTE_INTERRUPTED_PREFIX):
         lines.pop(0)
         interrupted = True
-    return status, "\n".join(lines).strip(), interrupted
+    raw = "\n".join(lines).strip()
+    if _REMOTE_LAUNCH_LOG_MARKER in lines:
+        boundary = lines.index(_REMOTE_LAUNCH_LOG_MARKER)
+        raw = "\n".join(lines[:boundary]).strip()
+        failure = _remote_failure_line("\n".join(lines[boundary + 1 :]))
+        if status == REMOTE_LAUNCH_REFUSED_EXIT and re.search(r"\berror:|\brefusing\b", failure, re.IGNORECASE):
+            return status, failure, interrupted, True
+    return status, raw, interrupted, False
 
 
 def _read_remote_diagnostic(diagnostic_ssh_args: list[str], remote_diagnostic_file: str) -> tuple[int | None, str]:
@@ -1112,13 +1111,13 @@ def _read_remote_diagnostic(diagnostic_ssh_args: list[str], remote_diagnostic_fi
     the ``.status`` file a nonzero exit writes, the last 50 stderr lines, and the recorded
     agent startup diagnostic. tmux can exit successfully even when the agent did not.
     """
-    status, diagnostic, _ = _read_remote_diagnostic_detail(diagnostic_ssh_args, remote_diagnostic_file)
+    status, diagnostic, _, _ = _read_remote_diagnostic_detail(diagnostic_ssh_args, remote_diagnostic_file)
     return status, diagnostic
 
 
 def _report_remote_diagnostic_detail(ssh_args: list[str], path: str) -> tuple[int | None, str, bool]:
-    status, diagnostic, interrupted = _read_remote_diagnostic_detail(ssh_args, path)
-    if diagnostic:
+    status, diagnostic, interrupted, captured_refusal = _read_remote_diagnostic_detail(ssh_args, path)
+    if diagnostic and not captured_refusal:
         restore_terminal()
         kind = "error" if (status or interrupted) else "diagnostic"
         _out.emit(Tag.TRANSPORT, "connect", f"\nRemote command {kind}:\n{diagnostic}", err=True)
@@ -1137,8 +1136,30 @@ def _remote_failure_line(diagnostic: str) -> str:
     (a daemon that did not start) printed after the failure that ended the launch.
     """
     lines = [line.strip() for line in diagnostic.splitlines() if line.strip()]
-    errors = [line for line in lines if re.search(r"\berror\b", line, re.IGNORECASE)]
+    errors = [line for line in lines if re.search(r"\berror:", line, re.IGNORECASE)]
+    if not errors:
+        errors = [line for line in lines if re.search(r"\berror\b", line, re.IGNORECASE)]
     return (errors or lines or [""])[-1]
+
+
+def _report_ssh_clean_exit(
+    diagnostic_args: list[str] | None, diagnostic_file: str, terminal_exits: Collection[int], stderr: str
+) -> tuple[int, str]:
+    """Check whether SSH's zero status hid a remote failure."""
+    if not diagnostic_args or not diagnostic_file:
+        return 0, ""
+    status, diagnostic, interrupted = _report_remote_diagnostic_detail(diagnostic_args, diagnostic_file)
+    if status and status in terminal_exits:
+        _emit_terminal_remote_exit(status, diagnostic)
+    elif status or interrupted:
+        step = _last_step_line(diagnostic, stderr)
+        step_note = f" after {step!r}" if step else ""
+        _out.error(
+            Tag.TRANSPORT,
+            "connect",
+            f"Remote launch was interrupted before a session started{step_note} ({_transport_exit_label(status)}).",
+        )
+    return status or int(interrupted), diagnostic
 
 
 async def _run_transport_loop(
@@ -1227,6 +1248,25 @@ async def _run_transport_loop(
                 last_error=ssh_last_error,
                 **identity,
             )
+
+    async def finish_ssh_operator_exit(stderr: str) -> int:
+        nonlocal ssh_last_exit, ssh_last_error, ssh_verdict, ssh_cause
+        ssh_cause = None
+        if ssh_last_exit == 0 and ssh_diagnostic_args and remote_diagnostic_file:
+            ssh_last_exit, diagnostic = await asyncio.to_thread(
+                _report_ssh_clean_exit, ssh_diagnostic_args, remote_diagnostic_file, terminal_exits, stderr
+            )
+            if diagnostic:
+                ssh_last_error = diagnostic
+            if ssh_last_exit:
+                ssh_cause = "remote_launch"
+        if ssh_last_exit in terminal_exits:
+            ssh_verdict = "refused"
+        elif ssh_last_exit:
+            ssh_verdict = "interrupted"
+        else:
+            ssh_verdict = "clean_exit"
+        return ssh_last_exit
 
     vpn_changed = asyncio.Event()
 
@@ -1407,13 +1447,7 @@ async def _run_transport_loop(
                     if stderr_tail:
                         ssh_last_error = stderr_tail
                     if ssh_last_exit in _SSH_OPERATOR_EXIT_CODES:
-                        if ssh_last_exit == 0 and ssh_diagnostic_args and remote_diagnostic_file:
-                            await asyncio.to_thread(
-                                _report_remote_diagnostic, ssh_diagnostic_args, remote_diagnostic_file
-                            )
-                        ssh_verdict = "clean_exit" if ssh_last_exit == 0 else "interrupted"
-                        ssh_cause = None
-                        exit_code = ssh_last_exit
+                        exit_code = await finish_ssh_operator_exit(stderr_tail)
                         break
                     if ssh_last_exit in terminal_exits:
                         ssh_verdict = "refused"
@@ -1502,15 +1536,10 @@ async def _run_transport_loop(
                                     return 0
                                 ssh_last_exit = proc2.returncode if proc2.returncode is not None else 1
                                 if ssh_last_exit in _SSH_OPERATOR_EXIT_CODES:
-                                    if ssh_last_exit == 0 and ssh_diagnostic_args and remote_diagnostic_file:
-                                        await asyncio.to_thread(
-                                            _report_remote_diagnostic, ssh_diagnostic_args, remote_diagnostic_file
-                                        )
-                                    ssh_verdict = "clean_exit" if ssh_last_exit == 0 else "interrupted"
-                                    ssh_cause = None
-                                    if ssh_last_exit == 0 and on_clean_exit is not None:
+                                    final_status = await finish_ssh_operator_exit(retry_stderr)
+                                    if final_status == 0 and on_clean_exit is not None:
                                         on_clean_exit()
-                                    return ssh_last_exit
+                                    return final_status
                                 if ssh_last_exit in terminal_exits:
                                     ssh_verdict = "refused"
                                     ssh_cause = "remote_launch"

@@ -111,6 +111,22 @@ stderr, so the clients' diagnostics bypassed the launch log. Both now use
 the same stderr relay as the dedicated SSH runner. A test subprocess writes
 an unterminated diagnostic and checks that it reaches the terminal and log.
 
+### Project-directory conflicts
+
+An unfinished migration could refuse a fresh launch even when one project
+directory was empty or both histories were identical. Recovery now archives
+the redundant directory by rename and uses the existing project migration
+plan for the retained history. Different histories stay in place. The
+launcher identifies both paths and gives the exact `migrate-session --finish`
+command to run after reconciling their contents.
+
+SSH with a PTY and mosh share terminal output. The remote wrapper now also
+uses the launcher’s existing diagnostic mirror to capture complete records
+independently of terminal writes. The transport uses that copy for the
+refusal summary and recovers a recorded failure even when SSH returns zero.
+The regression drives `ai c -R` through the generated wrapper with fake SSH
+and mosh and verifies one intact refusal with a nonzero exit.
+
 ### Supervisor lifecycle regression assertion
 
 The quick-failure command now persists both its reason and the agent's exit
