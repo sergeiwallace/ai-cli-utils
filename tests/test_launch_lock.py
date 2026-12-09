@@ -22,7 +22,6 @@ def test_given_a_launch_holding_the_lock_when_it_is_killed_then_the_next_launch_
         with pytest.raises(launch_lock.LaunchLockTimeout):
             launch_lock.acquire("test-session", timeout=0.2)
         child.kill()
-        child.wait()
 
     waited = []
     launch_lock.acquire("test-session", timeout=0, on_wait=waited.append)

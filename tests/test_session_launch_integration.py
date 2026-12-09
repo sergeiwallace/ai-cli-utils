@@ -2179,7 +2179,6 @@ def test_given_a_launch_in_flight_when_the_same_session_is_launched_then_it_wait
             time.sleep(1.0)
             _new_live_session(server, target, start_directory=str(worktree))
             first.kill()
-            first.wait()
             released.set()
 
         finisher = threading.Thread(target=first_launch_finishes)
@@ -2228,7 +2227,6 @@ def test_given_a_launch_killed_holding_the_lock_when_the_session_is_launched_the
 
     with launch_lock_held_by_child(target) as first:
         first.kill()
-        first.wait()
 
     with _launch_patches(), pytest.raises(SystemExit):
         _do_session_launch(**kwargs)
