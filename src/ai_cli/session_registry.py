@@ -632,6 +632,32 @@ def _remote_session_alive(record: dict, config: dict) -> bool | None:
     return None
 
 
+def _parse_migration_renames(text: str) -> dict[str, str]:
+    """Parse ``session-migrations.jsonl`` content into an ``old -> new`` rename map."""
+    renames: dict[str, str] = {}
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict):
+            old = row.get("old")
+            new = row.get("new")
+            if isinstance(old, str) and isinstance(new, str) and old and new and old != new:
+                renames[old] = new
+    return renames
+
+
+def local_migration_renames() -> dict[str, str]:
+    """Read this host's ``session-migrations.jsonl`` ledger as an ``old -> new`` map."""
+    ledger = get_xdg_state_home() / "session-migrations.jsonl"
+    try:
+        text = ledger.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    return _parse_migration_renames(text)
+
+
 def _remote_migration_renames(alias: str, config: dict) -> dict[str, str]:
     """Read the remote host's session-migrations ledger as an ``old -> new`` map."""
     ssh_prefix = _remote_ssh_prefix(config, alias)
@@ -654,18 +680,7 @@ def _remote_migration_renames(alias: str, config: dict) -> dict[str, str]:
         text = raw
     else:
         return {}
-    renames: dict[str, str] = {}
-    for line in text.splitlines():
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(row, dict):
-            old = row.get("old")
-            new = row.get("new")
-            if isinstance(old, str) and isinstance(new, str) and old and new and old != new:
-                renames[old] = new
-    return renames
+    return _parse_migration_renames(text)
 
 
 def _follow_rename_chain(name: str, renames: dict[str, str]) -> str | None:
@@ -799,6 +814,22 @@ def prune(
                     record["remote"]["session"] = new_session
                     if record.get("name") == old_session:
                         record["name"] = new_session
+                    argv = record.get("relaunch_argv")
+                    if isinstance(argv, list) and argv:
+                        old_base = old_session
+                        new_base = new_session
+                        for prefix in _SESSION_PREFIXES:
+                            if old_session.startswith(prefix):
+                                old_base = old_session.removeprefix(prefix)
+                                break
+                        for prefix in _SESSION_PREFIXES:
+                            if new_session.startswith(prefix):
+                                new_base = new_session.removeprefix(prefix)
+                                break
+                        replacements = {old_session: new_session, old_base: new_base}
+                        record["relaunch_argv"] = [
+                            replacements.get(arg, arg) if isinstance(arg, str) else arg for arg in argv
+                        ]
                     changed = True
             kept.append(record)
         doc["sessions"] = kept
