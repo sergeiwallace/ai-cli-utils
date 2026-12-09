@@ -2,7 +2,7 @@
 title: iTerm2 Cross-Machine VS Code File Routing
 category: design
 tags: [design, iterm2, vscode, remote-ssh, macos]
-status: draft
+status: implemented
 source: "tier-1-founding-ask"
 template_version: "design-1.0.0"
 delegation_provenance:
@@ -43,7 +43,7 @@ The following index is non-authoritative; the raw dispatch governs.
 | FAR-2 | Original build sequence: existing research was read first; this design records the resulting approach and implementation plan. |
 | FAR-3 | Current-cycle follow-up: D-1 is self-resolved under the required authority test; implementation proceeds through Phase 1, while physical Cmd-click UAT remains blocked as G1. |
 
-**Status:** DRAFT — Phase 1 scaffolding is implemented; G1 remains a blocking physical UAT.
+**Status:** IMPLEMENTED (`vscode.py` and `open-vscode-remote` shipped; physical Cmd-click UAT remains G1).
 
 **Created:** 2026-09-21
 

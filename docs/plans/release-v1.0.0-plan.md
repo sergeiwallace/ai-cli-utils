@@ -39,7 +39,7 @@ All of the following must be true before tagging v1.0.0:
 | # | Criterion | Tracking |
 |---|-----------|---------|
 | C1 | Test coverage ≥95%, no lazily-added `# pragma: no cover` | Test quality and coverage plan |
-| C2 | Handoff queue: same-machine and cross-machine scenarios tested and reliable | Handoff reliability testing (handoff pickup task folded in) |
+| C2 | ~~Handoff queue: same-machine and cross-machine scenarios tested and reliable~~ *(Note 2026-12-09: retired — the handoff queue was removed in v0.8.0)* | Retired in v0.8.0 |
 | C3 | Claude usage telemetry working end-to-end (quota scrape → DB → Slack alert) | Claude usage telemetry |
 | C4 | Windows out-of-box: installs and runs without manual env var config | Windows support plan |
 | C5 | Privacy clean: zero proprietary/personal identifiers in src/ and tests/ | Privacy audit |

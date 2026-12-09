@@ -14,7 +14,7 @@ source: ai-cli-utils
 
 **Related:**
 - `docs/designs/iterm2-title-color-system.md` — color slot assignment system this integrates with
-- `docs/roadmap/archive/master-roadmap.DO-NOT-EDIT.md` — archived roadmap history for the original UX redesign tasks
+- `docs/roadmap/archive/master-roadmap.DO-NOT-EDIT.md` — archived roadmap history for the original UX redesign tasks (live task tracking moved to Beads)
 
 ## Table of Contents
 

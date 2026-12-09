@@ -2,7 +2,7 @@
 title: "Single-source CLI help, CLI reference and wiki pages"
 category: design
 tags: [design, cli, help, documentation, wiki, generation, click]
-status: draft
+status: implemented
 source: "claude-opus-5-5-2026-11-11"
 template_version: "design-1.0.0"
 ---
@@ -29,7 +29,7 @@ private operational metadata. This index is non-authoritative; the captured requ
 | Originating request: link task records to GitHub issues and Projects, template-standard, kept in sync and rolled out with each wiki | Not dropped: the request itself directs this work into separate epics in the owner's private task store, where it is filed and tracked (measured 2026-11-11: one open parent epic with three open sub-epics, for the template-standard GitHub Project and issue setup, the two-way sync with `external_ref`, and the rollout with each repository's wiki). It is not part of this design; the wiki generator here is written so a template can reuse it ([Integration](#integration)) |
 | Originating request: GitHub Discussions for public repositories, standard configuration and first post | Not dropped: the request directs it into its own epic in the same private task store, where it is filed and tracked (measured 2026-11-11: one open epic), and says "we can worry about the discussions feature later". It is not part of this design |
 
-**Status:** DRAFT
+**Status:** IMPLEMENTED
 
 **Created:** 2026-11-11
 

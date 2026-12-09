@@ -2,7 +2,7 @@
 title: "Quota Notification System"
 category: design
 tags: [quota, notifications, circus, discord, process-management]
-status: approved
+status: implemented
 source: session-2026-04-20
 template_version: "design-1.0.0"
 ---
@@ -10,7 +10,7 @@ template_version: "design-1.0.0"
 
 # Quota Notification System
 
-**Status:** Approved
+**Status:** IMPLEMENTED
 
 **Created:** 2026-04-20
 
@@ -388,8 +388,8 @@ Options:
                               natural: "2h", "yesterday", "2026-04-01")
   -f, --from DATE             Start of date range (inclusive)
   -t, --to DATE               End of date range (inclusive)
-      --source TEXT           Filter by source (e.g. "quota-watch")
-      --failed                Show only notifications where at least one
+  -S, --source TEXT           Filter by source (e.g. "quota-watch")
+  -F, --failed                Show only notifications where at least one
                               channel failed
 ```
 
