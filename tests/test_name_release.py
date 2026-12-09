@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 from name_fleet import (
+    FLOW_BACKEND,
     HOST,
     OTHER_HOST,
     REPO,
@@ -31,6 +32,8 @@ from ai_cli import name_registry as reg
 from ai_cli import session_clients
 from ai_cli.cc_migrate import cc_project_dir
 from ai_cli.main import _cli_group
+
+pytestmark = FLOW_BACKEND
 
 
 @pytest.fixture
