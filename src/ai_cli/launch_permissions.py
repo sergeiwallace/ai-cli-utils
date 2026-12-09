@@ -508,6 +508,21 @@ def codex_permission_flags(*, sandbox: bool, extra_args: Sequence[str] = ()) -> 
     return list(CODEX_SANDBOX_FLAGS if sandbox else CODEX_UNLOCKED_FLAGS)
 
 
+def codex_permission_config(*, sandbox: bool, extra_args: Sequence[str] = ()) -> list[str]:
+    """Return the ``-c`` overrides equivalent to :func:`codex_permission_flags`.
+
+    A TUI attached to a separate app-server (``--remote``) cannot take permission flags: Codex
+    refuses them when resuming, because the server owns the permissions. The same policy is
+    therefore handed to the server's own configuration. Empty when ``extra_args`` already
+    selects a permission mode, as for the flags.
+    """
+    if not codex_permission_flags(sandbox=sandbox, extra_args=extra_args):
+        return []
+    if sandbox:
+        return ["-c", 'sandbox_mode="workspace-write"']
+    return ["-c", 'approval_policy="never"', "-c", 'sandbox_mode="danger-full-access"']
+
+
 def remote_permission_args(
     *,
     engine: str,

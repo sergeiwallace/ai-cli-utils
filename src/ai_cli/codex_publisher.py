@@ -31,7 +31,7 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -408,7 +408,13 @@ def _begin(settings: Settings, path: Path, state: dict, generation: str, request
     return None
 
 
-def attach(launch: str, tmux_session: str, ai_name: str, hook_config: str) -> list[str] | None:
+def attach(
+    launch: str,
+    tmux_session: str,
+    ai_name: str,
+    hook_config: str,
+    server_config: Sequence[str] = (),
+) -> list[str] | None:
     """The TUI's attach arguments once the publisher accepts this launch, else ``None``.
 
     ``launch`` is the session script's ``<wrapper pid>:<launch id>``. Run by the trampoline
@@ -453,7 +459,7 @@ def attach(launch: str, tmux_session: str, ai_name: str, hook_config: str) -> li
     socket_path = record["socketPath"]
     try:
         engine = subprocess.Popen(
-            ["codex", "-c", hook_config, "app-server", "--listen", f"unix://{socket_path}"],
+            ["codex", "-c", hook_config, *server_config, "app-server", "--listen", f"unix://{socket_path}"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
