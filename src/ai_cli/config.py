@@ -657,6 +657,7 @@ RESTART_SESSION_DEFAULTS = {
     "compaction_wait_seconds": 1800,
     "auto": False,
     "auto_interval_seconds": 600,
+    "require_remote_control": True,
 }
 
 
@@ -1048,6 +1049,7 @@ allow_elevated = false
 # compaction_wait_seconds = 1800
 # auto = false
 # auto_interval_seconds = 600
+require_remote_control = true
 
 [naming]
 ## Which session-name conventions `ai` accepts, read on every launch. During a cutover
