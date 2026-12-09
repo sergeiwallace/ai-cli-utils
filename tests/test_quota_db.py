@@ -42,10 +42,15 @@ def _clear_snapshots() -> None:
 
 
 def test_given_times_around_the_reset_anchor_when_placing_them_then_week_start_and_next_reset_are_as_tabled():
-    """Week boundaries are whole weeks from the anchor, before and after it."""
+    """Week boundaries are whole weeks from the anchor, before and after it.
+
+    A reset time is the start of its own week, so a reset exactly one week before the
+    anchor starts the week that ends at the anchor.
+    """
     rows = [
         # now, week start, next reset
         (datetime(2026, 4, 2, 12, 0, 0, tzinfo=UTC), "2026-03-28T06:00:00Z", "2026-04-04T06:00:00Z"),
+        (_ANCHOR - timedelta(weeks=1), "2026-03-28T06:00:00Z", "2026-04-04T06:00:00Z"),
         (datetime(2026, 4, 5, 12, 0, 0, tzinfo=UTC), "2026-04-04T06:00:00Z", "2026-04-11T06:00:00Z"),
         (_ANCHOR, "2026-04-04T06:00:00Z", "2026-04-11T06:00:00Z"),
         (datetime(2026, 4, 15, 12, 0, 0, tzinfo=UTC), "2026-04-11T06:00:00Z", "2026-04-18T06:00:00Z"),
@@ -53,12 +58,6 @@ def test_given_times_around_the_reset_anchor_when_placing_them_then_week_start_a
     with patch("ai_cli.quota_db._get_reset_anchor_utc", return_value=_ANCHOR):
         got = [(now, quota_db._get_current_week_start(now), quota_db._get_reset_at(now)) for now, _, _ in rows]
     assert got == rows
-
-
-def test_given_a_reset_exactly_one_week_before_the_anchor_when_asking_the_next_reset_then_it_is_the_anchor():
-    now = _ANCHOR - timedelta(seconds=quota_db._WEEK_SECONDS)
-    with patch("ai_cli.quota_db._get_reset_anchor_utc", return_value=_ANCHOR):
-        assert quota_db._get_reset_at(now) == "2026-04-04T06:00:00Z"
 
 
 # --- usage and snapshots ---
