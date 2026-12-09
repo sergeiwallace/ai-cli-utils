@@ -3693,6 +3693,12 @@ def _dispatch_internal(argv: list[str]) -> None:
                     auth_fault_patterns=tuple(
                         state.get("auth_fault_patterns") or _transport.DEFAULT_AUTH_FAULT_PATTERNS
                     ),
+                    network_wait_seconds=float(state.get("network_wait_seconds", 4 * 3600.0)),
+                    network_backoff_seconds=float(state.get("network_backoff_seconds", 5.0)),
+                    max_network_backoff_seconds=float(state.get("max_network_backoff_seconds", 60.0)),
+                    network_fault_patterns=tuple(
+                        state.get("network_fault_patterns") or _transport.DEFAULT_NETWORK_FAULT_PATTERNS
+                    ),
                     on_exit_receipt=on_exit_receipt,
                     diagnostic_ssh_args=list(state["diagnostic_ssh_args"])
                     if state.get("diagnostic_ssh_args")
@@ -8001,6 +8007,10 @@ def _do_session_launch(
                     auth_wait_seconds=remote_cfg.get("reconnect_auth_wait_seconds", 4 * 3600),
                     auth_fault_patterns=remote_cfg.get(
                         "reconnect_auth_patterns", _transport.DEFAULT_AUTH_FAULT_PATTERNS
+                    ),
+                    network_wait_seconds=remote_cfg.get("reconnect_network_wait_seconds", 4 * 3600),
+                    network_fault_patterns=remote_cfg.get(
+                        "reconnect_network_patterns", _transport.DEFAULT_NETWORK_FAULT_PATTERNS
                     ),
                     # A partial, not a lambda: pyright narrows `_record_id` here in the
                     # conditional, but not inside a closure in a function this large.

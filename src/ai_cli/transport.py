@@ -160,6 +160,21 @@ DEFAULT_AUTH_FAULT_PATTERNS = (
     r"permission denied \(",
 )
 
+DEFAULT_NETWORK_FAULT_PATTERNS = (
+    r"network is unreachable",
+    r"network is down",
+    r"no route to host",
+    r"host is down",
+    r"could not resolve hostname",
+    r"temporary failure in name resolution",
+    r"name or service not known",
+    r"nodename nor servname provided",
+    r"no such host is known",
+    r"connection timed out",
+    r"operation timed out",
+    r"could not connect to the endpoint url",
+)
+
 _STDERR_TAIL_LINES = 20
 
 
@@ -283,8 +298,122 @@ def _terminate_after_child():
             signal.signal(signum, handler)
 
 
-def _is_auth_fault(stderr_tail: str, patterns: Sequence[str]) -> bool:
+def _matches_any(stderr_tail: str, patterns: Sequence[str]) -> bool:
     return any(re.search(pattern, stderr_tail, re.IGNORECASE) for pattern in patterns)
+
+
+class _OutageWait:
+    """A fault class that waits on its own bounded clock instead of spending the attempt budget.
+
+    A credential fault and a down local network both fail every reattach in seconds, and
+    neither is fixed by retrying sooner, so each gets a slower backoff for up to
+    ``wait_seconds`` of continuous failure. Any other outcome resets it.
+    """
+
+    def __init__(
+        self,
+        cause: str,
+        patterns: Sequence[str],
+        wait_seconds: float,
+        backoff_seconds: float,
+        max_backoff_seconds: float,
+        *,
+        faults: int = 0,
+        elapsed: float | None = None,
+        delay: float | None = None,
+    ) -> None:
+        self.cause = cause
+        self.patterns = tuple(patterns)
+        self.wait_seconds = float(wait_seconds)
+        self.backoff_seconds = float(backoff_seconds)
+        self.max_backoff_seconds = float(max_backoff_seconds)
+        self.faults = faults
+        self.since: float | None = (_monotonic() - float(elapsed)) if elapsed is not None else None
+        self.delay = float(delay) if delay is not None else self.backoff_seconds
+
+    @property
+    def verdict(self) -> str:
+        return f"awaiting_{self.cause}"
+
+    def elapsed(self) -> float | None:
+        return (_monotonic() - self.since) if self.since is not None else None
+
+    def reset(self) -> None:
+        self.since = None
+        self.delay = self.backoff_seconds
+
+    def begin(self) -> float:
+        """Count one more fault and return how long this outage has lasted."""
+        self.faults += 1
+        if self.since is None:
+            self.since = _monotonic()
+        return _monotonic() - self.since
+
+    def advance(self) -> None:
+        self.delay = min(self.delay * 2, self.max_backoff_seconds)
+
+
+def _outage_wait_handoff(waits: Sequence[_OutageWait]) -> dict[str, Any]:
+    """Each wait's progress, for a reconnect ladder handed to a re-exec'd launcher."""
+    fields: dict[str, Any] = {}
+    for wait in waits:
+        fields[f"{wait.cause}_faults"] = wait.faults
+        fields[f"{wait.cause}_elapsed"] = wait.elapsed()
+        fields[f"{wait.cause}_delay"] = wait.delay
+    return fields
+
+
+def _match_outage_wait(waits: Sequence[_OutageWait], stderr_tail: str) -> _OutageWait | None:
+    """The first wait whose patterns match *stderr_tail*; every other wait's outage ends."""
+    matched = next((wait for wait in waits if _matches_any(stderr_tail, wait.patterns)), None)
+    for wait in waits:
+        if wait is not matched:
+            wait.reset()
+    return matched
+
+
+def _emit_outage_wait(wait: _OutageWait, returncode: int, connected: str, stderr_tail: str) -> None:
+    retry = (
+        f"retrying in {wait.delay:.0f}s, for up to {wait.wait_seconds / 60:.0f} minutes. "
+        "This does not use the reconnect budget."
+    )
+    if wait.cause == "auth":
+        _out.emit(
+            Tag.TRANSPORT,
+            "auth-wait",
+            f"\nConnection refused on expired or rejected credentials (ssh exit {returncode}) "
+            f"after {connected} connected. Re-authenticate (see the message above); {retry}",
+            err=True,
+        )
+        return
+    reason = _remote_failure_line(stderr_tail)
+    reason_note = f" ({reason})" if reason else ""
+    _out.emit(
+        Tag.TRANSPORT,
+        "network-wait",
+        f"\nNetwork unreachable from this machine (ssh exit {returncode}) after {connected} "
+        f"connected{reason_note}. Waiting for the network to return; {retry}",
+        err=True,
+    )
+
+
+def _emit_outage_gave_up(wait: _OutageWait, returncode: int, waited: float) -> None:
+    if wait.cause == "auth":
+        _out.error(
+            Tag.TRANSPORT,
+            "auth-wait",
+            f"\nConnection refused on expired or rejected credentials (ssh exit {returncode}) "
+            f"for {waited / 60:.0f} minutes — giving up. The remote session is most likely "
+            "still running; re-authenticate, then reattach with the same command.",
+        )
+        return
+    _out.error(
+        Tag.TRANSPORT,
+        "network-wait",
+        f"\nNetwork unreachable from this machine (ssh exit {returncode}) for {waited / 60:.0f} "
+        "minutes — giving up. The remote session is most likely still running; reattach with "
+        "the same command once the network is back.",
+    )
 
 
 def _jittered_backoff(delay: float, spread: float = 0.25) -> float:
@@ -507,6 +636,10 @@ def run_ssh_with_reconnect(
     auth_backoff_seconds: float = 30.0,
     max_auth_backoff_seconds: float = 900.0,
     auth_fault_patterns: Sequence[str] = DEFAULT_AUTH_FAULT_PATTERNS,
+    network_wait_seconds: float = 4 * 3600.0,
+    network_backoff_seconds: float = 5.0,
+    max_network_backoff_seconds: float = 60.0,
+    network_fault_patterns: Sequence[str] = DEFAULT_NETWORK_FAULT_PATTERNS,
     on_exit_receipt: Callable[[], bool] | None = None,
     diagnostic_ssh_args: list[str] | None = None,
     remote_diagnostic_file: str = "",
@@ -541,7 +674,7 @@ def run_ssh_with_reconnect(
     sessions that had reattached cleanly for days on their tenth brief blip.
 
     ``outcome_path``, when given, receives a JSON record of how the runner ended (verdict,
-    exit code, attempt and drop counts, the resolved cause and the last stderr ssh or its
+    exit code, attempt, drop, credential-fault and network-fault counts, the resolved cause and the last stderr ssh or its
     ``ProxyCommand`` printed). It is written on every way out and never deleted, so the
     outcome survives the process that reported it.
 
@@ -552,9 +685,15 @@ def run_ssh_with_reconnect(
     own slower backoff for up to ``auth_wait_seconds`` of continuous credential failure,
     which must outlast the credential's own lifetime.
 
+    A failed attempt whose stderr instead matches ``network_fault_patterns`` (no route, no
+    name resolution, a connect timeout) is THIS machine's network being down, as after a
+    laptop wakes before its wifi or VPN is back. It waits the same way, on its own
+    ``network_wait_seconds`` clock, records cause ``network`` and gives up visibly when that
+    clock runs out.
+
     The outcome record also carries this process's id, launch time and the ``ai update``
-    commit it started on, and it is rewritten at every drop (verdict ``reconnecting`` or
-    ``awaiting_auth``), so a ladder still running has its budget on disk. A running process
+    commit it started on, and it is rewritten at every drop (verdict ``reconnecting``,
+    ``awaiting_auth`` or ``awaiting_network``), so a ladder still running has its budget on disk. A running process
     keeps the code it imported: when the installed commit has moved past the loaded one, the
     next drop says so once per installed commit, since a fix to this very ladder reaches an
     existing session only through a fresh launch.
@@ -580,19 +719,38 @@ def run_ssh_with_reconnect(
                 last_exit_code=returncode,
                 failed_attempts=attempt,
                 drops=drops,
-                auth_faults=auth_faults,
+                auth_faults=auth_wait.faults,
+                network_faults=network_wait.faults,
                 cause=cause,
                 last_error=last_error,
                 **identity,
             )
 
-    attempt = int(_handoff.get("attempt", 0)) if _handoff else 0
-    drops = int(_handoff.get("drops", 0)) if _handoff else 0
-    auth_faults = int(_handoff.get("auth_faults", 0)) if _handoff else 0
-    auth_elapsed = _handoff.get("auth_elapsed") if _handoff else None
-    auth_since: float | None = (_monotonic() - float(auth_elapsed)) if auth_elapsed is not None else None
+    handoff = _handoff or {}
+    attempt = int(handoff.get("attempt", 0))
+    drops = int(handoff.get("drops", 0))
+    auth_wait = _OutageWait(
+        "auth",
+        auth_fault_patterns,
+        auth_wait_seconds,
+        auth_backoff_seconds,
+        max_auth_backoff_seconds,
+        faults=int(handoff.get("auth_faults", 0)),
+        elapsed=handoff.get("auth_elapsed"),
+        delay=handoff.get("auth_delay"),
+    )
+    network_wait = _OutageWait(
+        "network",
+        network_fault_patterns,
+        network_wait_seconds,
+        network_backoff_seconds,
+        max_network_backoff_seconds,
+        faults=int(handoff.get("network_faults", 0)),
+        elapsed=handoff.get("network_elapsed"),
+        delay=handoff.get("network_delay"),
+    )
+    outage_waits = (auth_wait, network_wait)
     delay = float(_handoff.get("delay", backoff_seconds)) if _handoff else backoff_seconds
-    auth_delay = float(_handoff.get("auth_delay", auth_backoff_seconds)) if _handoff else auth_backoff_seconds
     returncode = int(_handoff.get("last_exit_code", 0)) if _handoff else 0
     verdict = "error"
     cause: str | None = _handoff.get("cause") if _handoff else None
@@ -663,6 +821,10 @@ def run_ssh_with_reconnect(
                             "auth_backoff_seconds": auth_backoff_seconds,
                             "max_auth_backoff_seconds": max_auth_backoff_seconds,
                             "auth_fault_patterns": list(auth_fault_patterns),
+                            "network_wait_seconds": network_wait_seconds,
+                            "network_backoff_seconds": network_backoff_seconds,
+                            "max_network_backoff_seconds": max_network_backoff_seconds,
+                            "network_fault_patterns": list(network_fault_patterns),
                             "diagnostic_ssh_args": list(diagnostic_ssh_args) if diagnostic_ssh_args else None,
                             "remote_diagnostic_file": remote_diagnostic_file,
                             "terminal_exit_codes": sorted(terminal_exits),
@@ -670,10 +832,8 @@ def run_ssh_with_reconnect(
                             "launch_log_path": os.environ.get("AI_CLI_LAUNCH_LOG", ""),
                             "attempt": attempt,
                             "drops": drops,
-                            "auth_faults": auth_faults,
-                            "auth_elapsed": (_monotonic() - auth_since) if auth_since is not None else None,
+                            **_outage_wait_handoff(outage_waits),
                             "delay": delay,
-                            "auth_delay": auth_delay,
                             "last_error": last_error,
                             "last_exit_code": returncode,
                             "cause": cause,
@@ -698,44 +858,26 @@ def run_ssh_with_reconnect(
                 drops += 1
                 connected = _format_uptime(elapsed)
                 # A run that stayed up was a working connection: whatever ended it starts a
-                # fresh outage, for the transport budget and the credential wait alike.
+                # fresh outage, for the transport budget and every outage wait alike.
                 if elapsed >= stable_seconds:
                     attempt = 0
                     delay = backoff_seconds
-                    auth_since = None
-                    auth_delay = auth_backoff_seconds
-                if _is_auth_fault(stderr_tail, auth_fault_patterns):
-                    cause = "auth"
-                    auth_faults += 1
-                    if auth_since is None:
-                        auth_since = _monotonic()
-                    waited = _monotonic() - auth_since
-                    if waited >= auth_wait_seconds:
+                    for outage in outage_waits:
+                        outage.reset()
+                outage = _match_outage_wait(outage_waits, stderr_tail)
+                if outage is not None:
+                    cause = outage.cause
+                    waited = outage.begin()
+                    if waited >= outage.wait_seconds:
                         verdict = "gave_up"
-                        _out.error(
-                            Tag.TRANSPORT,
-                            "auth-wait",
-                            f"\nConnection refused on expired or rejected credentials (ssh exit {returncode}) "
-                            f"for {waited / 60:.0f} minutes — giving up. The remote session is most likely "
-                            "still running; re-authenticate, then reattach with the same command.",
-                        )
+                        _emit_outage_gave_up(outage, returncode, waited)
                         break
-                    record("awaiting_auth")
-                    _out.emit(
-                        Tag.TRANSPORT,
-                        "auth-wait",
-                        f"\nConnection refused on expired or rejected credentials (ssh exit {returncode}) "
-                        f"after {connected} connected. "
-                        f"Re-authenticate (see the message above); retrying in {auth_delay:.0f}s, for up to "
-                        f"{auth_wait_seconds / 60:.0f} minutes. This does not use the reconnect budget.",
-                        err=True,
-                    )
-                    time.sleep(auth_delay)
-                    auth_delay = min(auth_delay * 2, max_auth_backoff_seconds)
+                    record(outage.verdict)
+                    _emit_outage_wait(outage, returncode, connected, stderr_tail)
+                    time.sleep(outage.delay)
+                    outage.advance()
                     continue
                 cause = "transport"
-                auth_since = None
-                auth_delay = auth_backoff_seconds
                 attempt += 1
                 if attempt >= max_attempts:
                     verdict = "gave_up"
@@ -1205,6 +1347,8 @@ async def _run_transport_loop(
     auth_backoff_seconds = 30.0
     max_auth_backoff_seconds = 900.0
     auth_fault_patterns = remote_cfg.get("reconnect_auth_patterns", DEFAULT_AUTH_FAULT_PATTERNS)
+    network_wait_seconds = float(remote_cfg.get("reconnect_network_wait_seconds", 4 * 3600))
+    network_fault_patterns = remote_cfg.get("reconnect_network_patterns", DEFAULT_NETWORK_FAULT_PATTERNS)
     terminal_exits = frozenset(terminal_exit_codes) | DEFAULT_REMOTE_TERMINAL_EXIT_CODES
 
     state_dir = get_xdg_state_home()
@@ -1223,11 +1367,29 @@ async def _run_transport_loop(
     stale_reported_for = str(_handoff.get("target_commit") or "") if _handoff else ""
     ssh_attempt = int(_handoff.get("attempt", 0)) if _handoff else 0
     ssh_drops = int(_handoff.get("drops", 0)) if _handoff else 0
-    ssh_auth_faults = int(_handoff.get("auth_faults", 0)) if _handoff else 0
-    ssh_auth_elapsed = _handoff.get("auth_elapsed") if _handoff else None
-    ssh_auth_since: float | None = (_monotonic() - float(ssh_auth_elapsed)) if ssh_auth_elapsed is not None else None
+    handoff = _handoff or {}
+    ssh_auth_wait = _OutageWait(
+        "auth",
+        auth_fault_patterns,
+        auth_wait_seconds,
+        auth_backoff_seconds,
+        max_auth_backoff_seconds,
+        faults=int(handoff.get("auth_faults", 0)),
+        elapsed=handoff.get("auth_elapsed"),
+        delay=handoff.get("auth_delay"),
+    )
+    ssh_network_wait = _OutageWait(
+        "network",
+        network_fault_patterns,
+        network_wait_seconds,
+        5.0,
+        60.0,
+        faults=int(handoff.get("network_faults", 0)),
+        elapsed=handoff.get("network_elapsed"),
+        delay=handoff.get("network_delay"),
+    )
+    ssh_outage_waits = (ssh_auth_wait, ssh_network_wait)
     ssh_delay = float(_handoff.get("delay", backoff_seconds)) if _handoff else backoff_seconds
-    ssh_auth_delay = float(_handoff.get("auth_delay", auth_backoff_seconds)) if _handoff else auth_backoff_seconds
     ssh_last_error = str(_handoff.get("last_error", "")) if _handoff else ""
     ssh_last_exit = int(_handoff.get("last_exit_code", 0)) if _handoff else 0
     ssh_verdict = "clean_exit"
@@ -1243,7 +1405,8 @@ async def _run_transport_loop(
                 last_exit_code=ssh_last_exit,
                 failed_attempts=ssh_attempt,
                 drops=ssh_drops,
-                auth_faults=ssh_auth_faults,
+                auth_faults=ssh_auth_wait.faults,
+                network_faults=ssh_network_wait.faults,
                 cause=ssh_cause,
                 last_error=ssh_last_error,
                 **identity,
@@ -1309,41 +1472,23 @@ async def _run_transport_loop(
                     if elapsed >= stable_seconds:
                         ssh_attempt = 0
                         ssh_delay = backoff_seconds
-                        ssh_auth_since = None
-                        ssh_auth_delay = auth_backoff_seconds
-                    if _is_auth_fault(stderr_tail, auth_fault_patterns):
-                        ssh_cause = "auth"
-                        ssh_auth_faults += 1
-                        if ssh_auth_since is None:
-                            ssh_auth_since = _monotonic()
-                        waited = _monotonic() - ssh_auth_since
-                        if waited >= auth_wait_seconds:
+                        for outage in ssh_outage_waits:
+                            outage.reset()
+                    outage = _match_outage_wait(ssh_outage_waits, stderr_tail)
+                    if outage is not None:
+                        ssh_cause = outage.cause
+                        waited = outage.begin()
+                        if waited >= outage.wait_seconds:
                             ssh_verdict = "gave_up"
-                            _out.error(
-                                Tag.TRANSPORT,
-                                "auth-wait",
-                                f"\nConnection refused on expired or rejected credentials (ssh exit {ssh_last_exit}) "
-                                f"for {waited / 60:.0f} minutes — giving up. The remote session is most likely "
-                                "still running; re-authenticate, then reattach with the same command.",
-                            )
+                            _emit_outage_gave_up(outage, ssh_last_exit, waited)
                             exit_code = ssh_last_exit
                             break
-                        record_ssh_outcome("awaiting_auth")
-                        _out.emit(
-                            Tag.TRANSPORT,
-                            "auth-wait",
-                            f"\nConnection refused on expired or rejected credentials (ssh exit {ssh_last_exit}) "
-                            f"after {connected} connected. "
-                            f"Re-authenticate (see the message above); retrying in {ssh_auth_delay:.0f}s, for up to "
-                            f"{auth_wait_seconds / 60:.0f} minutes. This does not use the reconnect budget.",
-                            err=True,
-                        )
-                        await asyncio.sleep(ssh_auth_delay)
-                        ssh_auth_delay = min(ssh_auth_delay * 2, max_auth_backoff_seconds)
+                        record_ssh_outcome(outage.verdict)
+                        _emit_outage_wait(outage, ssh_last_exit, connected, stderr_tail)
+                        await asyncio.sleep(outage.delay)
+                        outage.advance()
                         continue
                     ssh_cause = "transport"
-                    ssh_auth_since = None
-                    ssh_auth_delay = auth_backoff_seconds
                     ssh_attempt += 1
                     if ssh_attempt >= max_attempts:
                         ssh_verdict = "gave_up"
@@ -1603,10 +1748,8 @@ async def _run_transport_loop(
                             "ssh_ran": ssh_ran,
                             "attempt": ssh_attempt,
                             "drops": ssh_drops,
-                            "auth_faults": ssh_auth_faults,
-                            "auth_elapsed": (_monotonic() - ssh_auth_since) if ssh_auth_since is not None else None,
+                            **_outage_wait_handoff(ssh_outage_waits),
                             "delay": ssh_delay,
-                            "auth_delay": ssh_auth_delay,
                             "last_error": ssh_last_error,
                             "last_exit_code": ssh_last_exit,
                             "cause": ssh_cause,
@@ -1633,41 +1776,23 @@ async def _run_transport_loop(
                     if elapsed >= stable_seconds:
                         ssh_attempt = 0
                         ssh_delay = backoff_seconds
-                        ssh_auth_since = None
-                        ssh_auth_delay = auth_backoff_seconds
-                    if _is_auth_fault(stderr_tail, auth_fault_patterns):
-                        ssh_cause = "auth"
-                        ssh_auth_faults += 1
-                        if ssh_auth_since is None:
-                            ssh_auth_since = _monotonic()
-                        waited = _monotonic() - ssh_auth_since
-                        if waited >= auth_wait_seconds:
+                        for outage in ssh_outage_waits:
+                            outage.reset()
+                    outage = _match_outage_wait(ssh_outage_waits, stderr_tail)
+                    if outage is not None:
+                        ssh_cause = outage.cause
+                        waited = outage.begin()
+                        if waited >= outage.wait_seconds:
                             ssh_verdict = "gave_up"
-                            _out.error(
-                                Tag.TRANSPORT,
-                                "auth-wait",
-                                f"\nConnection refused on expired or rejected credentials (ssh exit {ssh_last_exit}) "
-                                f"for {waited / 60:.0f} minutes — giving up. The remote session is most likely "
-                                "still running; re-authenticate, then reattach with the same command.",
-                            )
+                            _emit_outage_gave_up(outage, ssh_last_exit, waited)
                             exit_code = ssh_last_exit
                             break
-                        record_ssh_outcome("awaiting_auth")
-                        _out.emit(
-                            Tag.TRANSPORT,
-                            "auth-wait",
-                            f"\nConnection refused on expired or rejected credentials (ssh exit {ssh_last_exit}) "
-                            f"after {connected} connected. "
-                            f"Re-authenticate (see the message above); retrying in {ssh_auth_delay:.0f}s, for up to "
-                            f"{auth_wait_seconds / 60:.0f} minutes. This does not use the reconnect budget.",
-                            err=True,
-                        )
-                        await asyncio.sleep(ssh_auth_delay)
-                        ssh_auth_delay = min(ssh_auth_delay * 2, max_auth_backoff_seconds)
+                        record_ssh_outcome(outage.verdict)
+                        _emit_outage_wait(outage, ssh_last_exit, connected, stderr_tail)
+                        await asyncio.sleep(outage.delay)
+                        outage.advance()
                         continue
                     ssh_cause = "transport"
-                    ssh_auth_since = None
-                    ssh_auth_delay = auth_backoff_seconds
                     ssh_attempt += 1
                     if ssh_attempt >= max_attempts:
                         if ssh_last_exit != 255 and ssh_diagnostic_args and remote_diagnostic_file:

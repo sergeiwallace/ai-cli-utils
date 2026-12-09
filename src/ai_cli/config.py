@@ -1421,6 +1421,16 @@ stale_after_seconds = 600
 ## Case-insensitive regexes that mark stderr as a credential fault. Replaces the built-in
 ## list (expired tokens, failed SSO refresh, "Permission denied (") when set.
 # reconnect_auth_patterns = ["token (has |is )?expired", "permission denied \\("]
+## A failed attempt whose stderr says this machine's network is down (no route, no name
+## resolution, a connect timeout) does not spend reconnect_attempts either: after a laptop
+## wakes, wifi or VPN can take longer to return than the whole attempt budget lasts. It
+## retries (5s backoff, doubling to 60s) for up to this many seconds of continuous network
+## failure, then gives up with a message naming the network.
+# reconnect_network_wait_seconds = 14400
+## Case-insensitive regexes that mark stderr as a network-down fault. Replaces the built-in
+## list ("Network is unreachable", "No route to host", "Could not resolve hostname", connect
+## timeouts and similar) when set. Credential patterns are checked first.
+# reconnect_network_patterns = ["network is unreachable", "no route to host"]
 
 [sync]
 ## Remote host for cc sync (SSH user@host format). Derived from the default remote machine if not set.
