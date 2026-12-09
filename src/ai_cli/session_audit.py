@@ -64,10 +64,14 @@ from .git_repair import _git_env
 from .session_adopt import (
     AdoptionError,
     AdoptionResult,
+    BindingRepair,
+    WorktreeBinding,
     adopt_session,
+    clear_stale_worktree_binding,
     describe_candidate,
     live_sessions,
     probe_resolves,
+    read_worktree_binding,
     split_ai_name,
     split_human_name,
 )
@@ -117,6 +121,7 @@ class SessionRecord:
     claimants: int = 1
     name: str | None = None
     label: str | None = None
+    binding: WorktreeBinding | None = None
 
     @property
     def live(self) -> bool:
@@ -141,6 +146,8 @@ class SessionRecord:
             flags.append(f"COLLIDES x{self.claimants}")
         if not self.slug_matches:
             flags.append("slug-mismatch")
+        if self.binding is not None:
+            flags.append("LIVE-worktree-binding" if self.binding.live else "stale-worktree-binding")
         flags.append("in-slot" if self.in_correct_slot else "not-in-slot")
         flags.append("resolvable" if self.resolves else "NOT-resolvable")
         if self.name:
@@ -355,7 +362,36 @@ def _build_record(candidate, project_dir: Path, home: Path, live: list) -> Sessi
         index=split[1] if split else None,
         name=human[1] if human else None,
         label=_label_of(human[0], repo_root) if human else None,
+        binding=_binding_of(candidate.path),
     )
+
+
+def _binding_of(path: Path) -> WorktreeBinding | None:
+    try:
+        return read_worktree_binding(path)
+    except OSError:
+        return None
+
+
+def clear_stale_bindings(report: AuditReport) -> list[BindingRepair]:
+    """Clear every stale worktree binding among the reported sessions.
+
+    Only sessions the survey found carrying a binding are touched, and each is
+    re-read at write time rather than trusted from the survey. A running session
+    or a live binding is a reported refusal, never a write. An unreadable or
+    unwritable transcript is reported as a refusal and the batch continues.
+    """
+    repairs: list[BindingRepair] = []
+    for record in report.sessions:
+        if record.binding is None:
+            continue
+        try:
+            repairs.append(clear_stale_worktree_binding(record.transcript, running=record.live))
+        except OSError as exc:
+            repairs.append(
+                BindingRepair(record.transcript, record.binding, refused=f"write failed: {exc}", failed=True)
+            )
+    return repairs
 
 
 def _session_names() -> frozenset[str]:

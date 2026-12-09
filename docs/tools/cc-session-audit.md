@@ -18,6 +18,7 @@ ai audit-sessions -t myproject-2         # only one title
 ai audit-sessions -a -n                  # show what adoption would do, write nothing
 ai audit-sessions -a                     # adopt, after a confirmation prompt
 ai audit-sessions -a -y                  # adopt without the prompt
+ai audit-sessions -t myproject-2 -b      # clear a stale worktree binding, nothing else
 ```
 
 ## Options
@@ -29,6 +30,8 @@ ai audit-sessions -a -y                  # adopt without the prompt
 | `-a` | `--adopt` | Adopt every session that is safe to adopt |
 | `-n` | `--dry-run` | With `-a`: show what would be adopted without writing anything |
 | `-y` | `--yes` | Skip the confirmation prompt (never covers a title collision) |
+| `-N` | `--naming` | Read-only naming census across slots, registry and launch artifacts |
+| `-b` | `--clear-stale-bindings` | Clear stale worktree bindings in place, without adopting (live bindings are left alone) |
 
 ## What it reports
 
@@ -102,6 +105,46 @@ against its containing directory by re-slugifying it; a mismatch is reported as
 `slug-mismatch`, which means the transcript was moved without its cwd fields being
 rewritten.
 
+## Worktree bindings
+
+A session that ever entered a worktree mid-conversation records a
+`worktree-state` entry whose `worktreeSession` holds the worktree path and the
+directory to return to (`originalCwd`). While that binding is non-null, leaving
+the worktree makes Claude Code rename the transcript into the project directory
+of `originalCwd`. Adoption clears it (see
+[`cc-session-adoption.md`](cc-session-adoption.md) step 2b), but a session that
+is already in the right project directory and was never adopted can still carry
+one, and the next worktree exit moves it out.
+
+The survey reports every session whose **last** `worktree-state` record is
+non-null, under `Worktree bindings`, with the worktree path, the directory it
+returns to, and whether the binding is live or stale. The session line carries
+`LIVE-worktree-binding` or `stale-worktree-binding`.
+
+`-b/--clear-stale-bindings` rewrites each stale binding to
+`worktreeSession: null`, which is what Claude Code writes on a clean exit. It does
+not move the transcript and does not touch any `cwd` or `relocated` field. Combine
+it with `-t` or `-r` to narrow it to one session or one repo. The survey without
+`-b` is the preview, so `-b` cannot be combined with `-n`, `-a` or `-N`.
+
+A binding is **live**, and left alone, when its `worktreePath` still exists **and**
+the transcript's most recent `cwd` lies inside it. Claude Code stamps each
+conversation record with the directory the session was in, so the last stamp is
+where the session is, or was when it stopped. An existing worktree the session has
+since left is not in use, and a worktree that no longer exists cannot be returned
+to, so either half failing makes the binding stale. A session with a running
+process is refused as well, live or stale, because rewriting a transcript under
+its writer races it.
+
+The rewrite goes to a sibling temp file followed by an atomic replace, so a
+failure leaves the original intact and the temp file is removed. A transcript with
+nothing to change is not written at all, so a second run reports
+`0 record(s) cleared` and leaves the file's inode and mtime as they were.
+
+The relocation behaviour this relies on was observed against Claude Code
+2.1.223. If a later version moves the rename from the worktree-exit path into
+the resume path, re-verify both this repair and the adoption-time fix.
+
 ## Refusals are reported, never routed around
 
 Two refusals belong to the adoption module and stay there:
@@ -126,7 +169,8 @@ anywhere is a human decision.
 
 `0` when nothing was skipped and nothing refused; `1` when any session was skipped
 or any adoption was refused, so a script can tell "all clean" from "needs a human".
-A survey with no `-a` exits `0`.
+A survey with no `-a` exits `0`. With `-b`, `0` unless a rewrite failed; a
+refused live binding or running session is an expected skip.
 
 ## See also
 
