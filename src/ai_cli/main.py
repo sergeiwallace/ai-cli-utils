@@ -3304,8 +3304,6 @@ def _dispatch_internal(argv: list[str]) -> None:
         use_tmux = not _tmux_setup.config_opts_out(config)
         try:
             _session_naming.validate_session_text(name, partial=True)
-            if "--firstmate" in argv[4:]:
-                name = _firstmate.chief_session_name(name)
             owner = (
                 _config._find_project_dir(
                     _config.resolve_project_alias(
@@ -3331,7 +3329,7 @@ def _dispatch_internal(argv: list[str]) -> None:
             )
             if naming.custom:
                 _session_naming.validate_session_text(naming.custom)
-        except (_session_naming.HostAliasError, _firstmate.FirstmateError) as exc:
+        except _session_naming.HostAliasError as exc:
             _out.emit(Tag.INTERNAL, "allocate", str(exc), err=True)
             sys.exit(1)
         naming_prefix = launch_naming.prefix
@@ -7795,11 +7793,9 @@ def _do_session_launch(
         # allocated here would be the next free index, a second chief the remote refuses.
         # A -N/--name chief is left to the remote host too, which checks its running chief
         # before it reserves the name; the name rides in remote_args.
-        remote_firstmate = "--firstmate" in (remote_args or [])
-        remote_chief_slot = _firstmate.chief_slot(_firstmate.chief_session_name(name)) if remote_firstmate else ""
-        specific_chief = _firstmate.is_numbered_slot(remote_chief_slot)
-        remote_picks_chief = remote_firstmate and (bool(naming and naming.custom) or not specific_chief)
-        named_reattach = specific_chief and not remote_chief_slot.rsplit("-", 1)[-1].isdigit()
+        remote_picks_chief = "--firstmate" in (remote_args or []) and (
+            bool(naming and naming.custom) or not _firstmate.is_numbered_slot(_firstmate.chief_slot(name))
+        )
         # The tmux session the pane is titled after. For an unnumbered chief only the remote
         # host knows it, so it is asked; the placeholder below stands in when it cannot say.
         remote_pane_session = ""
@@ -7854,7 +7850,6 @@ def _do_session_launch(
                                 *_naming_cli_args(_effective_naming),
                                 "--project",
                                 remote_project,
-                                *(["--firstmate"] if named_reattach else []),
                                 *(["--resume"] if resume else []),
                             ],
                         )
@@ -10310,9 +10305,7 @@ def _prepare_chief_launch(
     options["project"] = chief_project
     naming = naming or _NamingRequest()
     if options.get("remote"):
-        slot = _firstmate.chief_slot(session_name)
-        if naming.custom or slot.rsplit("-", 1)[-1].isdigit() or not _firstmate.is_numbered_slot(slot):
-            options["name"] = session_name
+        options["name"] = session_name
         # -N/--name picks the chief, so the remote host must see it to check its running chief.
         return [
             "--firstmate",
