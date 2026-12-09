@@ -1281,7 +1281,7 @@ def test_given_conflict_counts_when_notifying_then_only_more_than_three_are_trun
         with (
             patch("subprocess.run") as mock_run,
             patch("ai_cli.sync.CONFLICT_LOG", tmp_path / f"conflicts{count}.log"),
-            patch("ai_cli.sync._is_mac", return_value=True),
+            patch("sys.platform", "darwin"),
         ):
             notify_conflicts(list("abcde")[:count])
         osascript_calls = [c for c in mock_run.call_args_list if c[0][0][0] == "osascript"]
@@ -1439,13 +1439,13 @@ def test_sync_watch_when_nats_available_runs_pull_on_message(tmp_path):
 
 def test_given_configured_remote_host_when_get_source_machine_then_returns_client():
     config = {"sync": {"remote_host": "user@host.example.com"}, "remote": {}}
-    with patch("ai_cli.config.load_config", return_value=config), patch("ai_cli.sync._is_mac", return_value=False):
+    with patch("ai_cli.config.load_config", return_value=config), patch("sys.platform", "linux"):
         assert get_source_machine() == "client"
 
 
 def test_given_no_configured_remote_when_get_source_machine_then_returns_server():
     config = {"sync": {}, "remote": {}}
-    with patch("ai_cli.config.load_config", return_value=config), patch("ai_cli.sync._is_mac", return_value=True):
+    with patch("ai_cli.config.load_config", return_value=config), patch("sys.platform", "darwin"):
         assert get_source_machine() == "server"
 
 
@@ -1457,7 +1457,7 @@ def test_given_explicit_file_remote_url_when_get_source_machine_then_returns_ser
         },
         "remote": {},
     }
-    with patch("ai_cli.config.load_config", return_value=config), patch("ai_cli.sync._is_mac", return_value=True):
+    with patch("ai_cli.config.load_config", return_value=config), patch("sys.platform", "darwin"):
         assert get_source_machine() == "server"
 
 
@@ -1542,7 +1542,7 @@ def test_given_linux_client_with_remote_host_when_load_sync_config_then_uses_ssh
         "sync": {"remote_host": "user@host.example.com"},
         "remote": {},
     }
-    with patch("ai_cli.config.load_config", return_value=config), patch("ai_cli.sync._is_mac", return_value=False):
+    with patch("ai_cli.config.load_config", return_value=config), patch("sys.platform", "linux"):
         cfg = load_sync_config()
     assert cfg.remote_url == "ssh://user@host.example.com/home/user/.claude-sync-staging.git"
     assert cfg.source_machine == "client"
@@ -1555,7 +1555,7 @@ def test_given_server_with_local_bare_repo_and_no_remote_when_load_sync_config_t
     with (
         patch("ai_cli.config.load_config", return_value=config),
         patch("ai_cli.sync.Path.home", return_value=tmp_path),
-        patch("ai_cli.sync._is_mac", return_value=True),
+        patch("sys.platform", "darwin"),
     ):
         cfg = load_sync_config()
     assert cfg.remote_url == bare_repo.as_uri()
@@ -1568,7 +1568,7 @@ def test_given_explicit_file_url_with_remote_when_load_sync_config_then_server_k
         "sync": {"remote_url": "file:///home/user/.claude-sync-staging.git"},
         "remote": {"host": "peer.example.com", "user": "dev"},
     }
-    with patch("ai_cli.config.load_config", return_value=config), patch("ai_cli.sync._is_mac", return_value=True):
+    with patch("ai_cli.config.load_config", return_value=config), patch("sys.platform", "darwin"):
         cfg = load_sync_config()
     assert cfg.remote_url == "file:///home/user/.claude-sync-staging.git"
     assert cfg.source_machine == "server"
@@ -1763,7 +1763,7 @@ def test_notify_conflicts_when_empty_then_no_notification_and_no_log(tmp_path):
     with (
         patch("subprocess.run") as mock_run,
         patch("ai_cli.sync.CONFLICT_LOG", log_path),
-        patch("ai_cli.sync._is_mac", return_value=True),
+        patch("sys.platform", "darwin"),
     ):
         notify_conflicts([])
 
@@ -1779,7 +1779,7 @@ def test_notify_conflicts_when_notifying_then_log_is_written_first(tmp_path):
     with (
         patch("subprocess.run", side_effect=lambda *a, **k: existed_at_notify_time.append(log_path.exists())),
         patch("ai_cli.sync.CONFLICT_LOG", log_path),
-        patch("ai_cli.sync._is_mac", return_value=True),
+        patch("sys.platform", "darwin"),
     ):
         notify_conflicts(["memory myproject/memory/MEMORY.md — .conflict file written"])
 
@@ -1792,12 +1792,12 @@ def test_notify_conflicts_when_log_relocated_then_notification_names_the_real_pa
     with (
         patch("subprocess.run") as mock_run,
         patch("ai_cli.sync.CONFLICT_LOG", log_path),
-        patch("ai_cli.sync._is_mac", return_value=True),
+        patch("sys.platform", "darwin"),
     ):
         notify_conflicts(["a"])
 
-    subtitle = mock_run.call_args_list[0][0][0][-2]
-    assert subtitle.endswith(str(log_path))
+    body = mock_run.call_args_list[0][0][0][-1]
+    assert body.endswith(str(log_path))
 
 
 def test_given_paths_when_shown_home_relative_then_only_paths_under_home_collapse_to_tilde(tmp_path):

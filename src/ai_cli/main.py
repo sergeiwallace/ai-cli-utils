@@ -11148,11 +11148,18 @@ def cmd_notifications_list():
     help="Only attempt this channel (repeatable); the OS fallback still fires when every channel fails",
 )
 @click.option("-S", "--source", default=None, help="Source recorded in the notification log (e.g. nightly-job)")
-def cmd_notifications_send(title, body, url, priority, channels, source):
+@click.option(
+    "-f",
+    "--feature",
+    default="general",
+    show_default=True,
+    help="Feature class passed to a configured [notifications] command as {feature}",
+)
+def cmd_notifications_send(title, body, url, priority, channels, source, feature):
     from .notifications import Notifier
 
     results = Notifier().send(
-        title, body, priority=priority, channels=list(channels) or None, source=source or "", url=url
+        title, body, priority=priority, channels=list(channels) or None, source=source or "", url=url, feature=feature
     )
     if not results:
         _out.error(Tag.NOTIFY, "notify", "no channel was attempted: none is configured and os_fallback is off")

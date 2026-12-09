@@ -270,7 +270,7 @@ _TMUX_BINARY = shutil.which("tmux")
 # pytest run in this repo raised a real desktop notification, for weeks, and once
 # when tests wrote the real iTerm2 profile directory.
 #
-# ``osascript`` covers both, and on purpose: ``notifications.py`` uses it for the
+# ``osascript`` covers both, and on purpose: ``native_banner.py`` uses it for the
 # banner and ``iterm2.py:313`` uses it to script the running terminal, which is the
 # same kind of escape. ``notify-send`` is the non-macOS branch of the same function,
 # so it is reached on Linux AND Windows and is guarded everywhere rather than only
