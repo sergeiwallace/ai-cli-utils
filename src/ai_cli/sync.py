@@ -40,6 +40,7 @@ from . import output as _out
 from . import tmux_binary
 from .cc_migrate import _rewrite_line
 from .git_repair import _git_env
+from .notifications import notify_desktop
 from .output import Tag
 
 # ---------------------------------------------------------------------------
@@ -199,10 +200,6 @@ def _replace_serialized_path(line: str, source: str, destination: str) -> str:
     source_json = json.dumps(source)[1:-1]
     destination_json = json.dumps(destination)[1:-1]
     return line.replace(source_json, destination_json).replace(source, destination)
-
-
-def _is_mac() -> bool:
-    return sys.platform == "darwin"
 
 
 def _home_relative(path: Path) -> str:
@@ -2050,22 +2047,14 @@ def notify_conflicts(conflicts: list[str], events: list[dict[str, str]] | None =
     if len(conflicts) > 3:
         summary += f" (+{len(conflicts) - 3} more)"
 
-    if _is_mac():
-        subprocess.run(
-            [
-                "osascript",
-                "-e",
-                "on run argv\n"
-                "display notification (item 3 of argv) with title (item 1 of argv) "
-                "subtitle (item 2 of argv)\n"
-                "end run",
-                "ai sync: conflict detected",
-                f"Review .conflict files or check {_home_relative(CONFLICT_LOG)}",
-                summary,
-            ],
-            capture_output=True,
-            check=False,
-        )
+    result = notify_desktop(
+        "ai sync: conflict detected",
+        f"{summary}\nReview .conflict files or check {_home_relative(CONFLICT_LOG)}",
+        feature="build",
+        macos_banner_only=True,
+    )
+    if result is not None and not result.success:
+        _out.warning(Tag.SYNC, "notify", f"conflict notification not posted: {result.error}")
 
 
 # ---------------------------------------------------------------------------
