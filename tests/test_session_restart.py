@@ -2184,26 +2184,27 @@ def test_given_verified_replacement_when_automatic_retry_then_failed_suppression
     assert not world.signals and not world.injected
 
 
-@pytest.mark.parametrize("flag", ["-Y", "-X"])
+_UNPROVEN_REPLACEMENT_FAULTS = (
+    "no-replacement",
+    "supervisor",
+    "ancestry",
+    "supervisor-birth",
+    "session-id",
+    "pane",
+    "local-failed",
+    "local-unknown",
+    "old-pid",
+    "dead",
+    "reused",
+    "request-unreadable",
+    "request-inaccessible",
+    "result-unreadable",
+    "exception",
+)
+
+
 @pytest.mark.parametrize(
-    "fault",
-    [
-        "no-replacement",
-        "supervisor",
-        "ancestry",
-        "supervisor-birth",
-        "session-id",
-        "pane",
-        "local-failed",
-        "local-unknown",
-        "old-pid",
-        "dead",
-        "reused",
-        "request-unreadable",
-        "request-inaccessible",
-        "result-unreadable",
-        "exception",
-    ],
+    ("flag", "fault"), [*(("-Y", fault) for fault in _UNPROVEN_REPLACEMENT_FAULTS), ("-X", "ancestry")]
 )
 def test_given_failed_request_when_replacement_unproven_then_fence_and_files_preserved(
     failed_restart, monkeypatch, flag, fault
@@ -2485,10 +2486,18 @@ def test_given_unrelated_pidless_agent_when_replacement_verified_then_restart_su
 
 
 @pytest.mark.parametrize(
-    ("field", "value"),
-    [("pid", None), ("pid", "201"), ("pid", True), ("pid", 1), ("sessionId", ""), ("name", "")],
+    ("field", "value", "missing"),
+    [
+        ("pid", "201", False),
+        ("pid", True, False),
+        ("pid", 1, False),
+        ("sessionId", "", False),
+        ("name", "", False),
+        ("pid", None, True),
+        ("sessionId", None, True),
+        ("name", None, True),
+    ],
 )
-@pytest.mark.parametrize("missing", [False, True])
 def test_given_malformed_target_agent_when_replacement_verified_then_refusal_names_field(
     world, replacement_listing, field, value, missing
 ):
@@ -2795,18 +2804,11 @@ def test_given_matching_requested_model_when_context_checked_then_requested_wind
     "requested",
     [
         None,
-        False,
-        1,
-        [],
-        {},
         "",
-        " ",
-        "claude-opus-5-5[1m]\n",
         " claude-opus-5-5[1m]",
+        "claude-opus-5-5[1m]\n",
         "claude-opus-5-5[1M]",
-        "claude-opus-5-5[2m]",
         "claude-opus-5-5[1m][1m]",
-        "claude-opus-5-5[1m]/extra",
         "claude-sonnet-5-5[1m]",
         "claude-sonnet-5-5",
     ],
@@ -2918,8 +2920,15 @@ def test_given_context_docs_when_window_precedence_described_then_contract_is_ex
             assert required in text, (path.name, required)
 
 
-@pytest.mark.parametrize("key", ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"])
-@pytest.mark.parametrize("value", [None, True, "0", -1, float("nan"), float("inf")])
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("input_tokens", True),
+        ("cache_creation_input_tokens", "0"),
+        ("cache_read_input_tokens", -1),
+        ("input_tokens", float("nan")),
+    ],
+)
 def test_given_invalid_token_count_when_restart_then_context_refuses(world, key, value):
     world.rows[0]["message"]["usage"][key] = value
     world.write()

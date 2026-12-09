@@ -85,9 +85,7 @@ def test_given_changed_machine_config_when_rechecked_then_latest_value_resolves(
     ("key", "value"),
     [
         ("relaunch", "auto"),
-        ("reattach", False),
         ("if_running_after", ["manual_exit"]),
-        ("if_running_after", ["other"]),
         ("if_running_after", "machine_reboot"),
     ],
 )

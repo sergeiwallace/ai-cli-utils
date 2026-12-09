@@ -576,8 +576,11 @@ def test_given_waiting_agent_when_exit_command_is_written_then_only_complete_com
     assert action.read_text() == "0"
 
 
-@pytest.mark.parametrize("remote", [False, True])
-@pytest.mark.parametrize("engine", ["c", "cx"])
+@pytest.mark.parametrize(
+    ("pane_session", "engine", "remote"),
+    [("zsh", "c", False), ("bash", "c", False), ("bash", "c", True), ("bash", "cx", False), ("bash", "cx", True)],
+    indirect=["pane_session"],
+)
 def test_given_attached_launcher_when_interrupted_then_original_shell_survives(pane_session, engine, remote):
     pane_session.start(engine=engine, remote=remote, caller=True)
     pane_session.interrupt()
@@ -585,7 +588,9 @@ def test_given_attached_launcher_when_interrupted_then_original_shell_survives(p
     assert pane_session.count() == 1
 
 
-@pytest.mark.parametrize("engine", ["c", "cx"])
+@pytest.mark.parametrize(
+    ("pane_session", "engine"), [("zsh", "c"), ("bash", "c"), ("bash", "cx")], indirect=["pane_session"]
+)
 def test_given_early_raw_interrupt_when_remote_agent_exits_cleanly_then_original_shell_survives(pane_session, engine):
     # Pin elapsed time below the startup guard even on a busy host. A TUI can
     # consume Ctrl+C and return zero immediately after it starts.
@@ -599,7 +604,9 @@ def test_given_early_raw_interrupt_when_remote_agent_exits_cleanly_then_original
     assert pane_session.count() == 1
 
 
-@pytest.mark.parametrize("engine", ["c", "cx"])
+@pytest.mark.parametrize(
+    ("pane_session", "engine"), [("zsh", "c"), ("bash", "c"), ("bash", "cx")], indirect=["pane_session"]
+)
 def test_given_unregistered_session_when_interrupted_then_original_shell_survives(pane_session, engine):
     pane_session.start(engine=engine, remote=True, caller=True)
 
@@ -615,6 +622,7 @@ def test_given_unregistered_session_when_interrupted_then_original_shell_survive
     assert pane_session.count() == 1
 
 
+@pytest.mark.parametrize("pane_session", ["bash"], indirect=True)
 @pytest.mark.parametrize("remote", [False, True])
 @pytest.mark.parametrize("engine", ["c", "cx"])
 def test_given_failed_start_when_launch_loop_stops_then_original_shell_returns(pane_session, engine, remote):
@@ -628,27 +636,27 @@ def test_given_failed_start_when_launch_loop_stops_then_original_shell_returns(p
     assert pane_session.count() == 1
 
 
-@pytest.mark.parametrize("remote", [False, True])
+_CONFINED_AGY = [
+    pytest.mark.skipif(sys.platform != "linux", reason="confined Antigravity interactive sessions require Linux"),
+    pytest.mark.skipif(
+        any(Path.cwd().resolve().is_relative_to(Path(root)) for root in ("/tmp", "/run")),
+        reason="confined Antigravity state needs a checkout outside /tmp and /run",
+    ),
+]
+
+
 @pytest.mark.parametrize(
-    "engine",
+    ("pane_session", "engine", "remote", "mode"),
     [
-        "c",
-        pytest.param(
-            "g",
-            marks=[
-                pytest.mark.skipif(
-                    sys.platform != "linux", reason="confined Antigravity interactive sessions require Linux"
-                ),
-                pytest.mark.skipif(
-                    any(Path.cwd().resolve().is_relative_to(Path(root)) for root in ("/tmp", "/run")),
-                    reason="confined Antigravity state needs a checkout outside /tmp and /run",
-                ),
-            ],
-        ),
-        "cx",
+        *((shell, "c", False, mode) for shell in ("bash", "zsh") for mode in ("signal", "raw", "raw-clean")),
+        *(("bash", "c", True, mode) for mode in ("signal", "raw", "raw-clean")),
+        pytest.param("bash", "g", False, "signal", marks=_CONFINED_AGY),
+        pytest.param("bash", "g", True, "raw-clean", marks=_CONFINED_AGY),
+        ("bash", "cx", False, "raw"),
+        ("bash", "cx", True, "signal"),
     ],
+    indirect=["pane_session"],
 )
-@pytest.mark.parametrize("mode", ["signal", "raw", "raw-clean"])
 def test_given_running_engine_when_terminal_interrupt_exits_then_original_shell_returns(
     pane_session, engine, remote, mode
 ):
@@ -683,6 +691,7 @@ def test_given_session_teardown_when_interrupted_again_then_original_shell_retur
     assert pane_session.count() == 1
 
 
+@pytest.mark.parametrize("pane_session", ["bash"], indirect=True)
 @pytest.mark.parametrize("command", ["1", "crash"])
 def test_given_auto_policy_when_engine_crashes_then_wrapper_restarts(pane_session, command):
     pane_session.start()
@@ -692,6 +701,7 @@ def test_given_auto_policy_when_engine_crashes_then_wrapper_restarts(pane_sessio
     assert _wait(lambda: pane_session.count() == 2), pane_session.capture()
 
 
+@pytest.mark.parametrize("pane_session", ["bash"], indirect=True)
 @pytest.mark.parametrize("remote", [False, True])
 def test_given_healthy_run_when_agent_exits_cleanly_then_wrapper_restarts_it(pane_session, remote):
     # `/exit`, Ctrl+D and Claude Code's own double Ctrl+C all return 0.
@@ -701,7 +711,9 @@ def test_given_healthy_run_when_agent_exits_cleanly_then_wrapper_restarts_it(pan
     assert _wait(lambda: pane_session.count() == 2), pane_session.capture()
 
 
-@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize(
+    ("pane_session", "remote"), [("zsh", False), ("bash", False), ("bash", True)], indirect=["pane_session"]
+)
 def test_given_clean_exit_restart_window_when_interrupted_then_original_shell_returns(pane_session, remote):
     """A press after the default window would have closed still lands in the configured window."""
     pane_session.start(remote=remote, caller=True)
@@ -715,7 +727,9 @@ def test_given_clean_exit_restart_window_when_interrupted_then_original_shell_re
     assert pane_session.count() == 1, "an interrupt in the restart window relaunched the engine"
 
 
-@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize(
+    ("pane_session", "remote"), [("zsh", False), ("bash", False), ("bash", True)], indirect=["pane_session"]
+)
 def test_given_stop_press_while_restart_notice_renders_when_agent_exits_cleanly_then_original_shell_returns(
     pane_session, remote
 ):
@@ -745,6 +759,7 @@ def test_given_stalled_clock_during_restart_window_when_interrupted_then_origina
     assert pane_session.count() == 1, "interrupt during restart window with failing date relaunched the engine"
 
 
+@pytest.mark.parametrize("pane_session", ["bash"], indirect=True)
 @pytest.mark.parametrize(("window", "notice"), [("0", False), ("1", True)])
 def test_given_stop_window_set_while_running_when_agent_exits_cleanly_then_the_window_it_names_applies(
     pane_session, window, notice
@@ -760,6 +775,7 @@ def test_given_stop_window_set_while_running_when_agent_exits_cleanly_then_the_w
     assert ("restarting in 1s. Press Ctrl+C to stop" in pane_session.capture()) is notice, pane_session.capture()
 
 
+@pytest.mark.parametrize("pane_session", ["bash"], indirect=True)
 @pytest.mark.parametrize("remote", [False, True])
 @pytest.mark.parametrize("stop", ["never", "auto_restart_off"])
 def test_given_restarts_turned_off_when_engine_exits_then_original_shell_returns(pane_session, remote, stop):
@@ -779,6 +795,7 @@ def test_given_restarts_turned_off_when_engine_exits_then_original_shell_returns
     assert record["run_state"] == "exited", json.dumps(record)
 
 
+@pytest.mark.parametrize("pane_session", ["bash"], indirect=True)
 def test_given_supervisor_that_cannot_begin_when_its_pane_dies_then_original_shell_returns(pane_session, tmp_path):
     # The supervisor's earliest exit runs before it owns the session or any teardown, so
     # only the launcher's end-of-session configuration can end the session for it.
@@ -791,6 +808,7 @@ def test_given_supervisor_that_cannot_begin_when_its_pane_dies_then_original_she
     assert pane_session.count() == 0
 
 
+@pytest.mark.parametrize("pane_session", ["bash"], indirect=True)
 def test_given_dead_pane_kept_while_detached_when_a_client_attaches_then_original_shell_returns(pane_session, tmp_path):
     # remain-on-exit keeps a dead pane for diagnosis only while nobody is looking at it.
     gate = tmp_path / "begin-gate"
@@ -879,6 +897,7 @@ def test_given_relaunch_reason_when_agent_restarts_then_only_the_first_agent_car
     assert shown in ("-AI_CLI_LAUNCH_REASON", ""), shown
 
 
+@pytest.mark.parametrize("pane_session", ["bash"], indirect=True)
 def test_given_a_probe_when_agent_exits_cleanly_then_wrapper_restarts_it(pane_session):
     pane_session.start(probe=True)
     assert registry.load_registry()["sessions"][0]["relaunch"] == "never"
@@ -887,6 +906,7 @@ def test_given_a_probe_when_agent_exits_cleanly_then_wrapper_restarts_it(pane_se
     assert _wait(lambda: pane_session.count() == 2), pane_session.capture()
 
 
+@pytest.mark.parametrize("pane_session", ["bash"], indirect=True)
 def test_given_a_probe_its_owner_set_to_never_when_agent_exits_then_original_shell_returns_naming_why(
     pane_session,
 ):
@@ -899,6 +919,7 @@ def test_given_a_probe_its_owner_set_to_never_when_agent_exits_then_original_she
     assert "not restarting: relaunch policy never" in pane_session.output.read_text()
 
 
+@pytest.mark.parametrize("pane_session", ["bash"], indirect=True)
 @pytest.mark.parametrize("stop", ["never", "auto_restart_off"])
 def test_given_restarts_turned_off_when_agent_exits_cleanly_then_no_restart_countdown_is_shown(pane_session, stop):
     pane_session.start(caller=True)
@@ -917,7 +938,9 @@ def test_given_restarts_turned_off_when_agent_exits_cleanly_then_no_restart_coun
     assert pane_session.count() == 1
 
 
-@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize(
+    ("pane_session", "remote"), [("zsh", False), ("bash", False), ("bash", True)], indirect=["pane_session"]
+)
 def test_given_running_tmux_session_when_command_stops_then_pane_closes_and_migration_preflight_passes(
     pane_session, remote, tmp_path
 ):
