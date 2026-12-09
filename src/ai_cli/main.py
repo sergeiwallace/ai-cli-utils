@@ -12975,7 +12975,7 @@ def cmd_audit_sessions(repo, title, run_adopt, dry_run, yes, naming_audit=False,
         for repair in repairs:
             if repair.refused:
                 _out.emit(Tag.AUDIT, "audit", f"Left {repair.transcript}: {repair.refused}")
-            elif repair.cleared:
+            elif repair.cleared and repair.binding is not None:
                 _out.emit(
                     Tag.AUDIT,
                     "audit",
