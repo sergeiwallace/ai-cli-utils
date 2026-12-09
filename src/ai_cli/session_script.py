@@ -1503,7 +1503,20 @@ def get_engine_script(
     # startups. Mirrors the supervisor's own double-press window
     # so a second Ctrl+C within 3s reliably exits instead.
     _child_record_int() {{
-{_child_int_windows}      _child_int_now=$(date +%s)
+{_child_int_windows}    # BEGIN RUN STATE child-int-pending-fastpath
+      _child_saved_int_deadline=""
+      {{ read -r _child_saved_int_deadline < "$_child_int_escape_file"; }} 2>/dev/null || _child_saved_int_deadline=""
+      if [[ "$_child_saved_int_deadline" == "pending" ]]; then
+        printf '%s\n' "exit" > "$_child_int_exit_file"
+        rm -f "$_child_int_escape_file"
+        if [[ -n "$active_agent_pid" ]] && kill -0 "$active_agent_pid" 2>/dev/null; then
+          kill -TERM "$active_agent_pid" 2>/dev/null || true
+          wait "$active_agent_pid" 2>/dev/null || true
+        fi
+        return
+      fi
+    # END RUN STATE
+      _child_int_now=$(date +%s)
       _child_saved_int_deadline=$(cat "$_child_int_escape_file" 2>/dev/null || echo "")
       if [[ "$_child_saved_int_deadline" == "pending" ]] || \
         ( [[ "$_child_saved_int_deadline" =~ ^[0-9]+$ ]] && (( _child_int_now <= _child_saved_int_deadline )) ); then
@@ -2450,21 +2463,23 @@ with open(path, 'w') as f:
       fi
     # END RUN STATE
       if (( _restart_window > 0 )); then
-        # Armed twice on purpose. The first write makes a Ctrl+C during the notice's
-        # Python start count as a stop, not as a first press that would only arm the
-        # double-press prompt. The second starts the full window once the notice is
-        # on screen, since rendering it can take seconds on a loaded host.
-        printf '%s\\n' "$(( $(date +%s) + _restart_window ))" > "$_child_int_escape_file"
+        # Arm once as "pending" before printing the notice and never overwrite it
+        # in place: a second `>` redirect after `_ai_emit` truncates the file to
+        # zero bytes right when a press lands, and foreground `date`/`sleep`
+        # calls can drop SIGINT in non-interactive bash. Use builtin SECONDS and
+        # backgrounded `sleep` + `wait` so SIGINT always invokes the INT trap.
+        printf '%s\\n' "pending" > "$_child_int_escape_file"
         _ai_emit info exit "Agent exited; restarting in ${{_restart_window}}s. Press Ctrl+C to stop."
-        _restart_window_deadline=$(( $(date +%s) + _restart_window ))
-        printf '%s\\n' "$_restart_window_deadline" > "$_child_int_escape_file"
-        # Poll rather than sleep the whole window: a press that lands before the wait
-        # starts has already recorded the stop, and must not wait out the window.
-        while [[ ! -f "$_child_int_exit_file" ]]; do
-          _restart_window_now=$(date +%s 2>/dev/null) || _restart_window_now=""
-          [[ "$_restart_window_now" =~ ^[0-9]+$ ]] || break
-          (( _restart_window_now <= _restart_window_deadline )) || break
-          sleep 0.2 2>/dev/null || true
+        _restart_window_deadline=$(( SECONDS + _restart_window ))
+        while [[ ! -f "$_child_int_exit_file" ]] && (( SECONDS <= _restart_window_deadline )); do
+          sleep 0.2 </dev/null >/dev/null 2>&1 &
+          _restart_window_sleep_pid=$!
+          wait "$_restart_window_sleep_pid" 2>/dev/null || true
+          if [[ -f "$_child_int_exit_file" ]]; then
+            kill "$_restart_window_sleep_pid" 2>/dev/null || true
+            wait "$_restart_window_sleep_pid" 2>/dev/null || true
+            break
+          fi
         done
         if [[ -f "$_child_int_exit_file" ]]; then
           _ai_final_manual_exit
