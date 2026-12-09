@@ -622,8 +622,32 @@ def test_given_named_launch_failure_when_requested_then_failure_is_recorded_and_
     assert result.exit_code != 0
     record = registry.load_registry()["sessions"][0]
     assert record["relaunch_decision"]["cause"] == "remote_request"
-    assert record["relaunch_decision"]["reason"] == "launch failed (RuntimeError)"
-    assert "launch failed (RuntimeError)" in result.output
+    assert record["relaunch_decision"]["reason"] == "launch failed (RuntimeError: example failure)"
+    assert "launch failed (RuntimeError: example failure)" in result.output
+
+
+def test_given_launch_recipe_raises_runtime_error_when_relaunched_then_error_text_lands_in_launch_log_and_output(
+    named_cli, monkeypatch, caplog
+):
+    from ai_cli import launch_logging
+
+    def boom(**kwargs):
+        raise RuntimeError("slot collision: writer pid 42 alive")
+
+    monkeypatch.setattr(session_commands, "_launch_recipe", named_cli.real_launch)
+    monkeypatch.setattr(main, "_do_session_launch", boom)
+    with caplog.at_level("ERROR", logger=state.LOGGER.name):
+        result = named_cli.invoke("c-myproject-host-1")
+    assert result.exit_code != 0
+    expected = "launch failed (RuntimeError: slot collision: writer pid 42 alive)"
+    record = registry.load_registry()["sessions"][0]
+    assert record["relaunch_decision"]["reason"] == expected
+    assert expected in result.output
+    assert any(expected in rec.getMessage() for rec in caplog.records)
+    log_dir = state.config.get_xdg_state_home() / launch_logging._LOG_DIRECTORY
+    logs = list(log_dir.glob("*.log"))
+    assert logs, f"expected launch log under {log_dir}"
+    assert any(expected in path.read_text(encoding="utf-8") for path in logs)
 
 
 def test_given_named_reservation_write_failure_when_requested_then_no_launch(named_cli, monkeypatch):
