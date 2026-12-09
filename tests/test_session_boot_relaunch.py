@@ -996,3 +996,18 @@ def test_given_home_taken_over_when_its_session_is_started_again_here_then_boot_
     record = registry.load_registry()["sessions"][0]
     assert "remote_takeover" not in record
     assert decide(record) is None
+
+
+def test_given_a_boot_and_a_requested_relaunch_when_both_run_then_their_launch_logs_name_different_callers(
+    boot_record, monkeypatch
+):
+    from ai_cli import launch_logging
+
+    monkeypatch.setattr(main, "_do_session_launch", lambda **kwargs: None)
+    session_commands._launch_recipe(boot_record)
+    session_commands._launch_recipe(boot_record, cause="remote_request")
+
+    log_dir = state.config.get_xdg_state_home() / launch_logging._LOG_DIRECTORY
+    headers = sorted(path.read_text(encoding="utf-8").splitlines()[0] for path in log_dir.glob("*.log"))
+    callers = sorted(header.split(" by ", 1)[1].split(";", 1)[0] for header in headers)
+    assert callers == ["boot relaunch", "relaunch (remote_request)"]

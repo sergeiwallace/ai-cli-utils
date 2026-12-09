@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import sys
 from datetime import UTC, datetime
@@ -7,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from ai_cli import launch_logging
 from ai_cli import output as _out
 from ai_cli.launch_logging import _MAX_LOGS_PER_SESSION, create_launch_log, record_agent_exit
 from ai_cli.launch_reporter import LaunchReporter
@@ -65,7 +67,9 @@ def test_given_launch_reporter_when_a_launch_log_is_created_then_it_persists_tim
     assert launch_log.path.name.startswith("session-1-")
     # The file always leads with the time, even while the terminal's datetime is off.
     assert re.fullmatch(
-        r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [A-Z]{2,5} launch log started for session session-1", lines[0]
+        r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [A-Z]{2,5} launch log started for session session-1"
+        rf" by ai c; parent pid {os.getppid()} \(.+\)",
+        lines[0],
     )
     assert lines[1].endswith(" [launch] start: Starting Claude Code session (local, tmux)")
     assert lines[2].endswith(" [launch] request: configuration loaded")
@@ -380,3 +384,22 @@ def test_given_remote_launch_when_attach_for_launch_runs_then_routes_to_logged_r
     assert args[-4:] == ["attach-session", "-d", "-t", "c-r-myproject-1"]
     assert session_name == "c-r-myproject-1"
     assert launch_log_path == "/tmp/c-r-myproject-1.log"
+
+
+def test_given_a_parent_the_os_will_not_describe_when_a_launch_log_is_created_then_its_caller_reads_unknown(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(launch_logging.config, "get_xdg_state_home", lambda: tmp_path)
+
+    def refuse(pid):
+        raise launch_logging.psutil.AccessDenied(pid)
+
+    monkeypatch.setattr(launch_logging.psutil, "Process", refuse)
+    launch_log = launch_logging.create_launch_log("session-1", entry="boot relaunch")
+    launch_log.close()
+
+    assert launch_log.path is not None
+    first = launch_log.path.read_text(encoding="utf-8").splitlines()[0]
+    assert first.endswith(
+        f"launch log started for session session-1 by boot relaunch; parent pid {os.getppid()} (unknown)"
+    )
