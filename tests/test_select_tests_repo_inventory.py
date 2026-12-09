@@ -32,12 +32,22 @@ def whole_tree_plan(tmp_path_factory: pytest.TempPathFactory) -> tuple[int, dict
     out = tmp_path_factory.mktemp("select-plan") / "plan.json"
     on_runner = os.environ.get("GITHUB_ACTIONS") == "true"
     before = None if on_runner else _parse_seconds()
+    planning = []
     collections = []
+    build_plan = select_tests.build_plan
+
+    def watched(*args, **kwargs) -> dict:
+        planning.append(True)
+        try:
+            return build_plan(*args, **kwargs)
+        finally:
+            planning.pop()
 
     def record(phase: str, info: dict) -> None:
-        if phase == "start":
+        if phase == "start" and planning:
             collections.append(info)
 
+    select_tests.build_plan = watched
     gc.callbacks.append(record)
     try:
         started = _cpu_seconds()
@@ -45,6 +55,7 @@ def whole_tree_plan(tmp_path_factory: pytest.TempPathFactory) -> tuple[int, dict
         elapsed = _cpu_seconds() - started
     finally:
         gc.callbacks.remove(record)
+        select_tests.build_plan = build_plan
     parse_seconds = None if before is None else (before + _parse_seconds()) / 2
     return code, json.loads(out.read_text(encoding="utf-8")), elapsed, parse_seconds, len(collections)
 
@@ -66,9 +77,10 @@ def _time_bound(parse_seconds: float | None) -> float:
     A plan job runs on the CI runner, so the fixed bound is the contract there. A slower host
     plans the same tree in proportionally more CPU time, and its parse floor scales with it. The
     floor is the mean of a parse before and after the plan, so load that changes during the plan
-    moves both readings. A healthy plan measures 4.6 to 6.2 times its floor, quiet or loaded, so the
-    multiple leaves headroom over that spread while a plan doing twice the work, 8.8 to 11 times
-    its floor, still fails.
+    moves both readings. A healthy plan measured 4.6 to 6.2 times its floor before each row's tests
+    were matched once, 3.5 to 3.6 times after that, and 1.8 to 2.0 times once the cyclic collector
+    was also paused during it. The multiple stays at 8 so a loaded host does not fail a healthy
+    plan; the fixed bound, not the multiple, is what a CI runner enforces.
     """
     if parse_seconds is None:
         return RUNNER_BOUND_SECONDS
@@ -254,8 +266,8 @@ def test_given_the_whole_tree_when_planned_then_it_finishes_within_the_time_boun
 def test_given_the_whole_tree_when_planned_then_the_cyclic_collector_never_runs_during_the_plan(whole_tree_plan):
     """The plan keeps every parsed tree alive and builds no reference cycle, so a collection only rescans them.
 
-    Before the plan paused the collector, a whole-tree plan ran about 700 collections, 5 of them
-    full, and they took about a third of its CPU time.
+    Before the plan paused the collector, a whole-tree plan ran 472 collections, and they took about
+    45 percent of its CPU time.
     """
     *_, collections = whole_tree_plan
 
