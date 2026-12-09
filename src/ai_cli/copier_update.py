@@ -140,6 +140,14 @@ class RecoveredPushFailure:
     push_error: str
 
 
+@dataclass(frozen=True)
+class RecoveredCommitFailure:
+    """A rejected update commit preserved under a verified backup ref."""
+
+    anchor_ref: str
+    commit_error: str
+
+
 def write_copier_update_inspection(inspection: CopierUpdateInspection, output_path: Path) -> None:
     """Write an inspection result as JSON for a subprocess caller.
 
@@ -1575,8 +1583,9 @@ def _do_update_in_worktree(
       conflict  — merge conflicts — detail = list[str] of relative paths
       parityfail — a template file or hunk did not land — detail = str (message)
       prpending: update has an open pull request, detail = PendingUpdatePR
+      commitfail — commit hook rejected the update — detail = str (diagnostics)
       pushfail  — committed but push or PR failed — detail = str (diagnostics)
-      failed    — copier or commit failed — detail = str (message)
+      failed    — copier or prerequisite step failed — detail = str (message)
     """
     update_error, original_answers, template_changes = _run_copier_update(
         wt_dir, copier_bin, resolved_source, mirror_excludes=mirror_excludes
@@ -1653,8 +1662,9 @@ def _do_update_in_worktree(
         if commit.returncode == 0 or attempt == 1 or not _hooks_rewrote_files(wt_dir):
             break
     if commit.returncode != 0:
-        # A commit failure is retried as transient; the isolated target is discarded.
-        return "failed", (commit.stderr.strip() or commit.stdout.strip() or "commit failed")
+        # Preserve hook-rejected updates under a backup anchor instead of discarding them.
+        commit_report = "\n".join(part for part in (commit.stdout.strip(), commit.stderr.strip()) if part)
+        return "commitfail", (commit_report or "commit failed")
 
     if inspect:
         commit_hash = subprocess.run(
@@ -1676,6 +1686,10 @@ def _do_update_in_worktree(
         sync_locked_environment(wt_dir)
     except EnvironmentSyncError as exc:
         return "failed", str(exc)
+
+    head_subject = _git_read(["-C", str(wt_dir), "log", "-1", "--format=%s", "HEAD"])
+    if head_subject is not None and head_subject.strip() == "Backup failed template update":
+        return "pushfail", "Refusing to push a backup anchor commit to main; re-commit with a conventional message."
 
     report = "Direct push to main is gated by the fleet project registry."
     if not pr_only and _has_merge_queue(wt_dir):
@@ -1725,12 +1739,12 @@ def _update_one_isolated(
     *,
     mirror_excludes: tuple[str, ...] = (),
     pr_only: bool = False,
-) -> tuple[str, str | list[str] | DeliveredUpdate | RecoveredPushFailure | PendingUpdatePR]:
+) -> tuple[str, str | list[str] | DeliveredUpdate | RecoveredPushFailure | RecoveredCommitFailure | PendingUpdatePR]:
     """Update one repo in an isolated temp worktree. Returns (status, detail).
 
-    On ok/nochange/failed/prpending the temp worktree is removed. Conflicts and semantic
-    failures and rejected pushes are anchored and removed. Recovery failures keep
-    the checkout and return ``recoveryfail``. A
+    On ok/nochange/failed/prpending the temp worktree is removed. Conflicts, semantic
+    failures, commit hook rejections, and rejected pushes are anchored and removed.
+    Recovery failures keep the checkout and return ``recoveryfail``. A
     leftover from a prior run that is not provably disposable returns ``kept`` with
     its path and reason, and nothing is removed. When inspect=True, an ok result
     contains copied content before that cleanup.
@@ -1807,7 +1821,7 @@ def _update_one_isolated(
         assert isinstance(detail, DeliveredUpdate)
         detail = DeliveredUpdate(project_dir, detail.commit_hash, detail.changed_files)
 
-    if status in ("conflict", "parityfail", "pushfail"):
+    if status in ("conflict", "parityfail", "pushfail", "commitfail"):
         dirty = _git_read(["-C", str(wt_dir), "status", "--porcelain"])
         if dirty is None:
             return "recoveryfail", f"{wt_dir}: backup anchor: could not inspect failed update; nothing removed"
@@ -1850,6 +1864,20 @@ def _update_one_isolated(
                     _report_unfiled_recovery_issue(filed)
                 except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
                     filing_error = str(exc)
+            elif status == "commitfail":
+                assert isinstance(detail, str)
+                try:
+                    filed = _file_recovery_issue(
+                        root,
+                        ref,
+                        [],
+                        f"{project_answers.get('_commit')}..{template_commit}",
+                        detail,
+                        failure_label="Commit failure output:",
+                    )
+                    _report_unfiled_recovery_issue(filed)
+                except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                    filing_error = str(exc)
             if keep_commit:
                 _clean_anchored_pushfail(root, wt_dir, branch, ref)
             else:
@@ -1864,6 +1892,9 @@ def _update_one_isolated(
             if status == "pushfail":
                 assert isinstance(detail, str)
                 detail = RecoveredPushFailure(ref, detail)
+            elif status == "commitfail":
+                assert isinstance(detail, str)
+                detail = RecoveredCommitFailure(ref, detail)
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
             return "recoveryfail", f"{wt_dir}: recovery failed: {exc}"
 
@@ -2037,6 +2068,17 @@ def _run_isolated_prepared(
                 "✗ TEMPLATE PARITY FAILED — saved in backup anchor; see recovery issue" + note,
             )
             _out.emit(Tag.COPIER, "update", f"    {detail}")
+            failed += 1
+            has_partial_mutation = True
+        elif status == "commitfail":
+            assert isinstance(detail, RecoveredCommitFailure)
+            _out.cont(
+                Tag.COPIER,
+                "update",
+                f"✗ COMMIT FAILED — saved in backup anchor {detail.anchor_ref}; see recovery issue" + note,
+            )
+            for line in detail.commit_error.splitlines():
+                _out.emit(Tag.COPIER, "update", f"    {line}")
             failed += 1
             has_partial_mutation = True
         elif status == "pushfail":
