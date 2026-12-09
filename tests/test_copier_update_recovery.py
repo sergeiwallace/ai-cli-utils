@@ -174,7 +174,7 @@ def _run(project, current, *, mode="conflict", inject=None, file_issue=None):
             observed["commit"] = _git(wt, "rev-parse", "HEAD").stdout.strip()
             if mode == "anchor-push-fail" and any("refs/backup/" in arg for arg in command):
                 return subprocess.CompletedProcess(command, 1, "", "anchor push rejected")
-            if mode in ("reject-push", "anchor-push-fail"):
+            if mode in ("reject-push", "anchor-push-fail", "commit-fail"):
                 return real_run(command, **kwargs)
             if mode == "dirty-push":
                 (wt / "other.txt").write_text("post-commit edit\n")
@@ -658,3 +658,114 @@ def test_given_project_has_its_own_store_when_registry_names_another_then_its_ow
     ((command, _body),) = calls
     assert command[command.index("--repo") + 1] == str(project)
     assert "--store" not in command
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fixture hook is a POSIX shell script")
+def test_given_failing_pre_commit_hook_when_entry_runs_then_update_is_anchored_cleaned_and_rerunnable(
+    recovery_project, tmp_path, capsys
+):
+    project, previous, current = recovery_project
+    (project / "message.txt").write_text("original\n")
+    _git(project, "commit", "-qam", "Use template content before update")
+    _git(project, "push", "-q", "origin", "main")
+    hooks_dir = tmp_path / "failing-hooks"
+    hooks_dir.mkdir()
+    hook = hooks_dir / "pre-commit"
+    hook.write_text(
+        '#!/bin/sh\necho "hook stdout: missing dev tool"\necho "hook stderr: install deps first" >&2\nexit 1\n'
+    )
+    hook.chmod(0o755)
+    _git(project, "config", "core.hooksPath", str(hooks_dir))
+    issue = Mock(return_value="issue-commit-1")
+
+    code, _ = _run(project, current, mode="commit-fail", file_issue=issue)
+
+    assert code == copier_update.EX_PARTIAL_MUTATION
+    _assert_removed(project)
+    (anchor,) = _anchors(project)
+    assert _git(project, "show", f"{anchor}:message.txt").stdout == "template update\n"
+    assert _git(project, "show", f"{anchor}:other.txt").stdout == "updated\n"
+    assert _git(project, "show", f"{anchor}:new.txt").stdout == "untracked content\n"
+    tree = _git(project, "ls-tree", "-r", "--name-only", anchor).stdout.splitlines()
+    assert "removed.txt" not in tree
+    issue.assert_called_once()
+    call_args, call_kwargs = issue.call_args
+    assert call_args[:4] == (project, anchor, [], f"{previous}..{current}")
+    assert "hook stdout: missing dev tool" in call_args[4]
+    assert "hook stderr: install deps first" in call_args[4]
+    assert call_kwargs == {"failure_label": "Commit failure output:"}
+    output = capsys.readouterr().out
+    assert f"COMMIT FAILED — saved in backup anchor {anchor}" in output
+    assert "hook stdout: missing dev tool" in output
+    assert "hook stderr: install deps first" in output
+    assert "Backup failed template update" not in _git(project, "log", "--format=%s", "origin/main").stdout
+
+    hook.write_text("#!/bin/sh\nexit 0\n")
+    hook.chmod(0o755)
+    code_retry, _ = _run(project, current, mode="commit-fail", file_issue=Mock())
+    assert code_retry == 0
+    _assert_removed(project)
+    assert "LEFTOVER KEPT" not in capsys.readouterr().out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fixture hook is a POSIX shell script")
+def test_given_anchor_failure_on_commit_hook_error_when_entry_runs_then_worktree_is_retained(
+    recovery_project, tmp_path, capsys
+):
+    project, _, current = recovery_project
+    (project / "message.txt").write_text("original\n")
+    _git(project, "commit", "-qam", "Use template content before update")
+    _git(project, "push", "-q", "origin", "main")
+    hooks_dir = tmp_path / "failing-hooks-2"
+    hooks_dir.mkdir()
+    hook = hooks_dir / "pre-commit"
+    hook.write_text('#!/bin/sh\necho "hook rejected" >&2\nexit 1\n')
+    hook.chmod(0o755)
+    _git(project, "config", "core.hooksPath", str(hooks_dir))
+
+    with patch.object(copier_update, "_anchor_failed_update", side_effect=RuntimeError("disk full")):
+        code, observed = _run(project, current, mode="commit-fail", file_issue=Mock())
+
+    assert code == copier_update.EX_PARTIAL_MUTATION
+    wt = observed["worktree"]
+    assert wt.is_dir()
+    assert (wt / "message.txt").read_text() == "template update\n"
+    assert "RECOVERY FAILED" in capsys.readouterr().out
+
+
+def test_given_backup_anchor_commit_on_head_when_pushing_then_refuses_to_push_to_main(recovery_project):
+    project, _, current = recovery_project
+    (project / "message.txt").write_text("original\n")
+    _git(project, "commit", "-qam", "Use template content before update")
+    _git(project, "push", "-q", "origin", "main")
+    real_run = subprocess.run
+
+    def fake_run(command, **kwargs):
+        if command[0] == "test-copier":
+            wt = Path(kwargs["cwd"])
+            (wt / "message.txt").write_text("template update\n")
+            (wt / "other.txt").write_text("updated\n")
+            _git(wt, "rm", "removed.txt")
+            answers = yaml.safe_load((wt / ".copier-answers.yml").read_text())
+            answers["_commit"] = current
+            (wt / ".copier-answers.yml").write_text(yaml.safe_dump(answers))
+            return subprocess.CompletedProcess(command, 0, "", "")
+        if "commit" in command and "-m" in command:
+            idx = command.index("-m")
+            rewritten = [*command[: idx + 1], "Backup failed template update"]
+            return real_run(rewritten, **kwargs)
+        return real_run(command, **kwargs)
+
+    wt = project / ".worktrees" / "copier-update"
+    _git(project, "worktree", "add", "-q", str(wt), "-b", "copier-update-tmp", "origin/main")
+    try:
+        with patch.object(copier_update.subprocess, "run", side_effect=fake_run):
+            status, detail = copier_update._do_update_in_worktree(
+                wt, project, "test-copier", push=True, resolved_source=str(project.parent.parent / "project-template")
+            )
+    finally:
+        copier_update._cleanup_worktree(project, wt, "copier-update-tmp")
+
+    assert status == "pushfail"
+    assert "Refusing to push a backup anchor commit to main" in str(detail)
+    assert "Backup failed template update" not in _git(project, "log", "--format=%s", "origin/main").stdout
