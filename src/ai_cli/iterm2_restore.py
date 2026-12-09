@@ -92,10 +92,14 @@ def _skip_rule(record: dict, settings: dict, only: str | None) -> str | None:
     for glob in settings["exclude"]:
         if fnmatch.fnmatchcase(name, glob):
             return f"exclude glob {glob!r} matches"
-    if kind == "remote" and settings["remote_hosts"]:
-        alias = _session_registry._remote_alias(record) or ""
-        if alias not in settings["remote_hosts"]:
-            return f"remote_hosts does not list {alias!r}"
+    if kind == "remote":
+        remote = record.get("remote")
+        if not isinstance(remote, dict) or not remote.get("session"):
+            return "remote session unknown; re-dial it by hand"
+        if settings["remote_hosts"]:
+            alias = _session_registry._remote_alias(record) or ""
+            if alias not in settings["remote_hosts"]:
+                return f"remote_hosts does not list {alias!r}"
     return None
 
 
