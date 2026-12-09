@@ -45,7 +45,7 @@ The tool installs as a single `ai` command. There is no server component — all
 
 | File | Description |
 |------|-------------|
-| `main.py` | CLI entrypoint (`ai` command); command dispatch, session-launch plumbing, update/deploy helpers. Thin after the `main.py` refactor — most subsystems now live in dedicated modules below |
+| `main.py` | Primary Click CLI entrypoint (`ai` command; ~13,700 lines): command dispatch, session-launch orchestration, internal subcommand dispatch, adoption/migration wiring, and update/deploy helpers; delegates subsystem logic to the dedicated modules below |
 | `output.py` | The one terminal-output interface: `emit(tag, op, message)` requires a `Tag` enum member and an operation from the configured vocabulary, and prefixes every line `[<tag>] <op>: `; `warning`/`error`, tagged prompts, `run_relayed` for child-process output, and `raw(Untagged.<reason>, ...)` for the named machine-readable exceptions. structlog builds one `Record` per line and Rich renders each element; owns TTY / `NO_COLOR` styling and the structured relay of a child `ai`'s records. Each record also goes to the per-launch log file (plain, datetime first, at or above `[output.sinks.file] min_level`) and, at or above `[output.sinks.telemetry] min_level`, to a telemetry buffer stored in one batch by `flush_sinks()` before a handoff or exit ([launcher-output-standard.md](launcher-output-standard.md) T-7). `store()` sends a record to those two sinks only, for the session script's lines, whose `ai internal emit` reply the script prints itself |
 | `output_settings.py` | The `[output]` table of `config.toml`: schema, load-time validation and call-time reading for every log-line element (enabled, order, delimiters, styles, patterns, operation vocabulary, datetime format and zone), layered over `data/output.toml`. An invalid table is set aside whole and each error names the file and dotted key; the file is re-read whenever it changes. Without a user table it never imports pydantic ([launcher-output-standard.md](launcher-output-standard.md) T-3) |
 | `output_validation.py` | The pydantic schema and checks for a user's `[output]` table, imported only when one exists ([launcher-output-standard.md](launcher-output-standard.md) T-3) |
@@ -88,8 +88,107 @@ The tool installs as a single `ai` command. There is no server component — all
 | `suspended_session.py` | Launcher-side resume of a session Ctrl+Z left stopped: continues a pane foreground group before re-attach, and tells a process suspended in its own terminal (resumed) from an abandoned one left by session exit (reclaimed) |
 | `transcript_restore.py` | Runs the configured `[resume_restore] command` before every Claude Code resume, so a transcript a deployment archived (for example `<session-id>.jsonl.zst`) is back in place first; a failure stops the resume ([resume-restore-hook.md](resume-restore-hook.md)) |
 | `session_register.py` | Runs the configured `[session_register] command` from the Codex and agy session-start hooks once a launch is confirmed, so a deployment's session registry learns each new session; a failure is one warning line and never refuses the session |
-| `trust.py` | Claude Code workspace-trust registration and backfill |
+| `trust.py` | Claude Code and Antigravity workspace-trust registration and backfill |
 | `workspace.py` | Workspace-wide git pull/rebase operations across repositories and worktrees |
+| `_claude_registration.py` | Read-only Claude registration digest computed over caller-supplied identities |
+| `adopt_migrate.py` | Plan and adopt an unmanaged conversation into a named session slot |
+| `agy_adopt.py` | Adopt an exact Antigravity UUID without modifying its native store |
+| `agy_confined_bridge.py` | One-shot confined confirmation bridge for interactive Antigravity sessions |
+| `agy_control.py` | Live Antigravity (`agy`) slot attestation bridge; delivery remains on the TUI pane |
+| `agy_quota.py` | Antigravity (`agy`) quota ingestion, freshness tracking, NATS sync, and statusline rendering |
+| `atomic_file.py` | Cross-platform atomic replacement for state files another process may read |
+| `background_attach.py` | Select the live background Claude Code session an `ai c` relaunch should attach to |
+| `bounded_run.py` | Run a command under a timeout that terminates the full process tree it started |
+| `branch_rename.py` | Rename a local branch after creating a durable backup anchor at its tip |
+| `canonical_worktrees.py` | Durable registry for canonical AI session worktrees |
+| `cc_adopt.py` | Adopt a stopped, unmanaged Claude Code conversation into a named slot |
+| `cli_help.py` | Shared command help text for `ai -h` and generated CLI reference docs |
+| `client_checkout.py` | Bring an editable client checkout up to its upstream target before a remote launch |
+| `codex_adopt.py` | Adopt a stopped thread from Codex's local session store |
+| `codex_control.py` | Live Codex slot attestation bridge; delivery remains on the TUI pane |
+| `codex_display.py` | Pass the verified local graphical session display environment to a Codex child |
+| `codex_publisher.py` | Launcher side of the Codex notification publisher |
+| `codex_session.py` | Codex session identity: confirmed thread per slot and session name management |
+| `compact_transport.py` | Resolve the transport used to submit an auto-compact prompt into a session |
+| `configured_command.py` | Cross-platform launcher for user-configured commands |
+| `control_bridge.py` | Shared readiness wait and diagnostics for POSIX slot control bridges |
+| `copier_mirror_lock.py` | Serialize Copier subprocesses sharing a git mirror cache |
+| `copier_pr.py` | Publish an isolated template update as a pull request |
+| `copier_recovery.py` | Verified local backup snapshots and recovery issue filing for failed template updates |
+| `direnv_exec.py` | Run an agent under a project's direnv environment across operating systems |
+| `event_bus.py` | Event-bus abstraction providing one interface for publishers and subscribers across backends |
+| `extensions.py` | Launch extensions: `config.toml` commands executed once before a session starts |
+| `firstmate.py` | Chief/firstmate session launch support (`ai c -F`) |
+| `fleet_registry.py` | Read-only lookup of machine display names from the machine registry |
+| `foreground.py` | Run an interactive program in the terminal foreground and forward signals |
+| `git_transport.py` | Classify failed git or Dolt remote output as credential refusal, lost connection, or other |
+| `health_pacing.py` | Host-wide pacing for acting health recycles |
+| `host_env.py` | Resolve the current launch host from a login shell and the tmux server |
+| `internal_actions.py` | Single registry of `ai internal` subcommands read by dispatcher and help screens |
+| `iterm2_restore.py` | Re-attach registered sessions after an iTerm2 restart (macOS) |
+| `launch_imports.py` | Platform import capability map and actionable import-failure diagnostics |
+| `launch_logging.py` | Persistent, bounded log files for session-launch and remote-attach diagnostics |
+| `launch_permissions.py` | Permission mode and Antigravity option resolution for session launches |
+| `live_sessions.py` | Read-only census of launcher-managed Codex sessions |
+| `migrate_names.py` | Human-name migration (`ai migrate-session OLD --to-name`) and host sweeps |
+| `name_commands.py` | `ai` CLI commands that manage session names |
+| `name_list.py` | Available-name list download, digest verification, filtering, and generation records |
+| `name_prompt.py` | Interactive manual session-name selection (`-N`/`--name`) |
+| `name_reconcile_trigger.py` | Rate-limited background trigger for `ai reconcile-names` |
+| `native_deps.py` | Shared detection and installer machinery for native dependencies outside pip/uv |
+| `pi_adopt.py` | Transfer a saved Pi conversation into the store read by `pi --continue` |
+| `pi_session.py` | Pi CLI launch-flag probing and validation |
+| `planned_reset.py` | Planned weekly quota reset schedules and banked-credit budget normalization |
+| `plugin_refresh.py` | Best-effort Claude Code plugin refresh before interactive agent start |
+| `pty_host.py` | Run a bare session's agent on a launcher-owned PTY for prompt submission |
+| `remote_machines.py` | Remote machine discovery, alias resolution, grouped views, and interactive picking |
+| `retry.py` | Shared bounded retry policy with growing per-attempt timeouts and jittered backoff |
+| `session_adopt_renames.py` | Name-keyed migration steps shared with retitling `ai adopt-session` |
+| `session_bare_owner.py` | Observe a directly exec'd bare agent without changing its terminal process |
+| `session_boot_unit.py` | Install a terminal-independent, one-shot boot relaunch service |
+| `session_clients.py` | Unified contract (find, probe, rename, roll back) across AI client session stores |
+| `session_commands.py` | Session lifecycle, relaunch, and publication commands |
+| `session_delete.py` | Delete every artifact of one session and free its name (`ai delete-session`) |
+| `session_enrol.py` | Validate live launch evidence before enrolling relaunch recipes and refreshing scripts |
+| `session_exit.py` | Durable, generation-fenced teardown for owning-host sessions |
+| `session_health.py` | Read-only health samples for supervised sessions and trigger streak evaluation |
+| `session_launch_state.py` | Owning-host launch registration and lifecycle handoff adapters |
+| `session_lifecycle.py` | Bound lifecycle CLI subprocesses and retain final-exit veto state |
+| `session_lifecycle_script.py` | Shell helpers shared by the persistent supervisor and replaceable child body |
+| `session_list_view.py` | Row selection, ordering, grouping, and defaults for `ai sessions list` |
+| `session_locate.py` | Locate a session by name: owning host, liveness, and reachability |
+| `session_migrate.py` | Migrate a registered `ai` session to a new name (`ai migrate-session OLD NEW`) |
+| `session_migrate_agents.py` | Carry a migrated session's agent worktrees and branches across repositories |
+| `session_migrate_hooks.py` | External rekey hooks for `ai migrate-session` |
+| `session_migrate_issues.py` | Persist issue intent before assignee rekeying and verify comments on retry |
+| `session_migrate_links.py` | Inspect and rewrite symlinks inside migrated worktrees referencing the old name |
+| `session_migrate_progress.py` | Progress output for slow steps during session migration |
+| `session_migrate_references.py` | Rewrite or report remaining references to an old session name after migration |
+| `session_migrate_resume.py` | Recover a moved session home from live artifacts rather than completion stamps |
+| `session_migrate_status.py` | Determine whether a recorded migration is complete via read-only re-planning |
+| `session_migrate_tasks.py` | Preserve task-ID mappings across interrupted copies without trusting stamps |
+| `session_model.py` | Default model policy reader and per-client launch flag builders |
+| `session_naming.py` | Session name formatting and validation for numbered and human-named slots |
+| `session_publish_timer.py` | Install the durable session-publication timer independently of boot relaunch |
+| `session_reconcile.py` | Settle vanished local runs without destroying evidence from an earlier boot |
+| `session_registry.py` | Machine-local registry of live `ai` sessions and associated terminal panes |
+| `session_restart.py` | Restart an idle, supervised Claude Code process without replacing its pane |
+| `session_restart_policy.py` | Resolve restart settings and record decisions without dispatching recovery |
+| `session_retire.py` | Retire a defunct `ai` session's worktree (`ai retire-session`) |
+| `session_run_state.py` | Durable supervisor run state independent of terminal tracking and hook evidence |
+| `session_state_publish.py` | Publish durable registry snapshots with Git plumbing and no checkout changes |
+| `session_title.py` | Compute new session titles when human names are enabled |
+| `slot_writer_recovery.py` | Shared slot-writer verification, tmux pane ownership probe, and orphan recovery |
+| `tmux_binary.py` | Single configured multiplexer executable used by every launcher tmux call |
+| `tmux_ownership.py` | Generation-fenced ownership checks for destructive tmux operations |
+| `tmux_setup.py` | Cross-platform tmux bootstrap: detect, version probe, install, or bare fallback |
+| `transcript_repath.py` | Bulk repath Claude Code transcripts between filesystem roots |
+| `venv_relocate.py` | Rewrite a moved virtual environment so scripts reference its new location |
+| `vscode.py` | Validated VS Code Remote-SSH file opening |
+| `vscode_interpreter_state.py` | Rewrite or report VS Code per-folder Python interpreter selections on worktree move or retire |
+| `windows_ownership.py` | Prevent elevated Windows processes from leaving files unreadable to normal shells |
+| `worktree_move.py` | Move a linked git worktree, including ones with initialized submodules |
+| `zsh_setup.py` | Cross-platform zsh detection and provisioning for session scripts |
 | `data/statusline-command.sh` | Shell script deployed by `ai update`; called by the iTerm2 statusline |
 
 ---
