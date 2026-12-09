@@ -12888,6 +12888,19 @@ def _print_audit(report, ready, skipped, out=None) -> None:
         for record in report.sessions:
             _out.emit(Tag.AUDIT, "audit", f"  {record.describe()}", file=stream)
 
+    bound = [record for record in report.sessions if record.binding is not None]
+    if bound:
+        _out.emit(Tag.AUDIT, "audit", f"\nWorktree bindings ({len(bound)}):", file=stream)
+        for record in bound:
+            state = "LIVE, left alone" if record.binding.live else "stale, clear with -b/--clear-stale-bindings"
+            _out.emit(
+                Tag.AUDIT,
+                "audit",
+                f"  {record.title}: worktree={record.binding.worktree_path} "
+                f"returns-to={record.binding.original_cwd or '<unrecorded>'} [{state}]",
+                file=stream,
+            )
+
     if ready:
         _out.emit(Tag.AUDIT, "audit", f"\nAdoptable ({len(ready)}):", file=stream)
         for record in ready:
@@ -12920,7 +12933,14 @@ def _print_audit(report, ready, skipped, out=None) -> None:
     is_flag=True,
     help="Read-only naming census across slots, registry and launch artifacts",
 )
-def cmd_audit_sessions(repo, title, run_adopt, dry_run, yes, naming_audit=False):
+@click.option(
+    "-b",
+    "--clear-stale-bindings",
+    "clear_bindings",
+    is_flag=True,
+    help="Clear stale worktree bindings in place, without adopting (live bindings are left alone)",
+)
+def cmd_audit_sessions(repo, title, run_adopt, dry_run, yes, naming_audit=False, clear_bindings=False):
     """Survey every titled CC session, then optionally drive their adoption.
 
     The survey scans outward from ``~/.claude/projects/`` rather than inward from
@@ -12941,6 +12961,37 @@ def cmd_audit_sessions(repo, title, run_adopt, dry_run, yes, naming_audit=False)
             _out.emit(Tag.AUDIT, "audit", f"{finding.rule}: {finding.name}: {finding.artifact}: {finding.detail}")
         _out.emit(Tag.AUDIT, "audit", f"Naming audit: {len(findings)} violation(s); read-only local snapshot.")
         sys.exit(1 if findings else 0)
+
+    if clear_bindings:
+        if run_adopt or naming_audit or dry_run:
+            raise click.UsageError(
+                "--clear-stale-bindings cannot be combined with --adopt, --naming or --dry-run; "
+                "the survey without it is the preview"
+            )
+        from .session_audit import clear_stale_bindings, survey
+
+        repairs = clear_stale_bindings(survey(repo=repo, title=title or None))
+        cleared = sum(repair.cleared for repair in repairs)
+        failed = 0
+        for repair in repairs:
+            if repair.refused:
+                failed += repair.refused.startswith("write failed")
+                _out.emit(Tag.AUDIT, "audit", f"Left {repair.transcript}: {repair.refused}")
+            elif repair.cleared:
+                _out.emit(
+                    Tag.AUDIT,
+                    "audit",
+                    f"Cleared {repair.cleared} worktree-state record(s) in {repair.transcript} "
+                    f"(was bound to {repair.binding.worktree_path})",
+                )
+        repaired = sum(1 for repair in repairs if repair.cleared)
+        _out.emit(
+            Tag.AUDIT,
+            "audit",
+            f"Worktree bindings: {cleared} record(s) cleared in {repaired} session(s), "
+            f"{len(repairs) - repaired} left unchanged.",
+        )
+        sys.exit(1 if failed else 0)
 
     from .session_adopt import AdoptionError, TitleCollision
     from .session_audit import adopt_ready, survey, triage

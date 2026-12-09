@@ -29,6 +29,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from cc_worktree_replay import cc_relocation_on_exit, worktree_state_record
 from conftest import run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
@@ -1190,3 +1191,208 @@ def test_cli_given_a_filter_matching_nothing_when_invoked_then_says_so(cli_audit
     code, out, err = run_cli(["ai", "audit-sessions", "-t", "absent-1"])
     assert code == 0
     assert "matching the filters" in out
+
+
+UUID_W = "eeeeeeee-2222-4333-8444-555555555555"
+
+
+def _write_bound_transcript(
+    home: Path, title: str, project_cwd: Path, original_cwd: Path, worktree: Path, last_cwd: Path | None = None
+) -> Path:
+    """A transcript in ``project_cwd``'s project dir carrying a binding to ``worktree``.
+
+    The binding's ``originalCwd`` is ``original_cwd``, which is where Claude Code
+    renames the transcript to when the worktree is left. ``last_cwd`` is where the
+    session's final record says it was; it defaults to ``project_cwd``.
+    """
+    project_cwd.mkdir(parents=True, exist_ok=True)
+    project_dir = cc_project_dir(project_cwd, home)
+    project_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lines = [
+        _record(type="user", sessionId=UUID_W, cwd=str(project_cwd), customTitle=title),
+        worktree_state_record(UUID_W, original_cwd, worktree),
+        _record(type="relocated", relocatedCwd=str(worktree), sessionId=UUID_W),
+        _record(type="assistant", sessionId=UUID_W, cwd=str(worktree)),
+        _record(type="relocated", relocatedCwd=str(project_cwd), sessionId=UUID_W),
+        _record(type="assistant", sessionId=UUID_W, cwd=str(last_cwd or project_cwd)),
+    ]
+    path = project_dir / f"{UUID_W}.jsonl"
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+@pytest.fixture
+def bound(fleet):
+    """An UN-adopted session in its own slot whose binding still returns it to the repo root.
+
+    The shape left by moving a transcript without clearing its binding: the file
+    and every cwd already point at the slot, but the binding's ``originalCwd`` is
+    the repo root and its agent worktree has been deleted.
+    """
+    slot = _add_worktree(fleet["myproject"], "myrepo-tst-7")
+    gone = fleet["myproject"] / ".claude" / "worktrees" / "agent-gone"
+    path = _write_bound_transcript(fleet["home"], "myrepo-tst-7", slot, fleet["myproject"], gone)
+    return {**fleet, "slot": slot, "gone": gone, "bound": path}
+
+
+def _bindings(path: Path) -> list:
+    return [
+        json.loads(line)["worktreeSession"]
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if json.loads(line).get("type") == "worktree-state"
+    ]
+
+
+def _identity(path: Path) -> tuple[int, int, bytes]:
+    stat = path.stat()
+    return stat.st_ino, stat.st_mtime_ns, path.read_bytes()
+
+
+def test_cli_given_a_stale_binding_when_cleared_then_only_the_binding_changes(cli_audit, bound):
+    """B-1: no transcript move, and every record other than the binding is byte-identical."""
+    path = bound["bound"]
+    before = path.read_text(encoding="utf-8").splitlines()
+
+    code, out, err = run_cli(["ai", "audit-sessions", "-t", "myrepo-tst-7", "--clear-stale-bindings"])
+
+    assert code == 0, err
+    assert "Cleared 1 worktree-state record(s)" in out
+    assert path.is_file() and sorted(path.parent.iterdir()) == [path]
+    after = path.read_text(encoding="utf-8").splitlines()
+    assert _bindings(path) == [None]
+    changed = [i for i, (old, new) in enumerate(zip(before, after, strict=True)) if old != new]
+    assert changed == [1], "only the worktree-state record may change; cwd and relocated fields stay"
+
+
+def test_cli_given_a_live_binding_when_clearing_then_it_is_refused_and_nothing_is_written(cli_audit, fleet):
+    """B-2: the worktree exists and the session's last cwd is inside it."""
+    slot = _add_worktree(fleet["myproject"], "myrepo-tst-7")
+    inside = fleet["myproject"] / ".claude" / "worktrees" / "agent-live"
+    inside.mkdir(parents=True)
+    path = _write_bound_transcript(fleet["home"], "myrepo-tst-7", slot, fleet["myproject"], inside, last_cwd=inside)
+    before = _identity(path)
+
+    code, out, err = run_cli(["ai", "audit-sessions", "-t", "myrepo-tst-7", "-b"])
+
+    assert code == 0, err
+    assert f"live binding: the session is inside {inside}" in out
+    assert "0 record(s) cleared" in out
+    assert _identity(path) == before
+
+
+def test_cli_given_an_existing_worktree_the_session_has_left_when_clearing_then_the_binding_is_cleared(
+    cli_audit, fleet
+):
+    """B-2 signal: an existing worktree alone does not make a binding live."""
+    slot = _add_worktree(fleet["myproject"], "myrepo-tst-7")
+    left = fleet["myproject"] / ".claude" / "worktrees" / "agent-left"
+    left.mkdir(parents=True)
+    path = _write_bound_transcript(fleet["home"], "myrepo-tst-7", slot, fleet["myproject"], left)
+
+    code, out, err = run_cli(["ai", "audit-sessions", "-t", "myrepo-tst-7", "-b"])
+
+    assert code == 0, err
+    assert _bindings(path) == [None]
+
+
+def test_cli_given_a_running_session_with_a_stale_binding_when_clearing_then_it_is_refused(cli_audit, bound):
+    """B-2: a process writing the transcript would race the rewrite."""
+    _mark_live(bound, 6161, "myrepo-tst-7", bound["slot"], session_id=UUID_W)
+    before = _identity(bound["bound"])
+
+    code, out, err = run_cli(["ai", "audit-sessions", "-t", "myrepo-tst-7", "-b"])
+
+    assert code == 0, err
+    assert "a Claude Code process is running this session" in out
+    assert _identity(bound["bound"]) == before
+
+
+def test_cli_given_a_cleared_binding_when_cleared_again_then_nothing_is_written(cli_audit, bound):
+    """B-3: the second run reports zero and does not replace the file (same inode, same mtime)."""
+    path = bound["bound"]
+    run_cli(["ai", "audit-sessions", "-t", "myrepo-tst-7", "-b"])
+    before = _identity(path)
+    listing = sorted(path.parent.iterdir())
+
+    code, out, err = run_cli(["ai", "audit-sessions", "-t", "myrepo-tst-7", "-b"])
+
+    assert code == 0, err
+    assert "Worktree bindings: 0 record(s) cleared in 0 session(s)" in out
+    assert _identity(path) == before
+    assert sorted(path.parent.iterdir()) == listing
+
+
+def test_replay_given_the_unrepaired_bound_session_when_the_worktree_is_left_then_it_is_relocated(bound):
+    """B-4 positive control: without the repair the transcript leaves its project directory."""
+    path = bound["bound"]
+
+    after = cc_relocation_on_exit(path, bound["home"])
+
+    assert after != path and not path.exists()
+    assert after.parent == cc_project_dir(bound["myproject"], bound["home"])
+
+
+def test_cli_given_the_repaired_bound_session_when_the_worktree_is_left_then_it_stays(cli_audit, bound):
+    """B-4: repaired in place, the transcript does not move now or on a later worktree exit."""
+    path = bound["bound"]
+    run_cli(["ai", "audit-sessions", "-t", "myrepo-tst-7", "-b"])
+    assert path.is_file()
+
+    for _ in range(2):
+        assert cc_relocation_on_exit(path, bound["home"]) == path
+    assert path.parent == cc_project_dir(bound["slot"], bound["home"])
+    assert not cc_project_dir(bound["myproject"], bound["home"]).joinpath(path.name).exists()
+
+
+def test_cli_given_live_and_stale_bindings_when_surveyed_then_both_are_reported(cli_audit, bound):
+    """B-5: the read-only survey names every binding and whether it is live."""
+    slot = _add_worktree(bound["myapp"], "app-tst-4")
+    inside = bound["myapp"] / ".claude" / "worktrees" / "agent-live"
+    inside.mkdir(parents=True)
+    live_uuid = UUID_W
+    project = cc_project_dir(slot, bound["home"])
+    project.mkdir(mode=0o700, parents=True)
+    (project / f"{live_uuid}.jsonl").write_text(
+        "\n".join(
+            [
+                _record(type="user", sessionId=live_uuid, cwd=str(inside), customTitle="app-tst-4"),
+                worktree_state_record(live_uuid, slot, inside),
+            ]
+        )
+        + "\n"
+    )
+
+    code, out, err = run_cli(["ai", "audit-sessions"])
+
+    assert code == 0, err
+    assert "Worktree bindings (2):" in out
+    assert f"myrepo-tst-7: worktree={bound['gone']}" in out and "stale, clear with -b/--clear-stale-bindings" in out
+    assert f"app-tst-4: worktree={inside}" in out and "LIVE, left alone" in out
+    assert "stale-worktree-binding" in out and "LIVE-worktree-binding" in out
+
+
+def test_cli_given_clear_bindings_with_adopt_when_invoked_then_it_is_a_usage_error(cli_audit, bound):
+    before = _identity(bound["bound"])
+    code, out, err = run_cli(["ai", "audit-sessions", "-b", "-a"])
+    assert code != 0
+    assert "cannot be combined with --adopt" in err
+    assert _identity(bound["bound"]) == before
+
+
+def test_cli_given_a_failing_replace_when_clearing_then_the_original_is_intact_and_no_debris_is_left(
+    cli_audit, bound, monkeypatch
+):
+    """B-6 failure path: the atomic replace fails, so the original stays and the temp file is removed."""
+    path = bound["bound"]
+    before = path.read_bytes()
+
+    def _fail(src, dst):
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr("ai_cli.session_adopt.replace_file", _fail)
+    code, out, err = run_cli(["ai", "audit-sessions", "-t", "myrepo-tst-7", "-b"])
+
+    assert code == 1
+    assert "write failed: simulated replace failure" in out
+    assert path.read_bytes() == before
+    assert sorted(path.parent.iterdir()) == [path]
