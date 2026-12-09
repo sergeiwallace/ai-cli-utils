@@ -136,6 +136,10 @@ pattern = "comment-skip.txt"
 reason = "Comment ratchet configuration listing installer-managed hooks"
 
 [[exclude]]
+pattern = "comment-skip.local.txt"
+reason = "Comment ratchet configuration listing this repository's own skipped files"
+
+[[exclude]]
 pattern = "comment-directives.txt"
 reason = "Comment ratchet configuration listing the directive comments the ratchet ignores"
 

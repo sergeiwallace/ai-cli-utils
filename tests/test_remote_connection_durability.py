@@ -626,13 +626,14 @@ class TestACredentialOutageDoesNotSpendTheReconnectBudget:
     AUTH_REASON = "[proxy] SSO token is expired -- Token has expired and refresh failed\n"
     LINK_REASON = "Connection closed by 192.0.2.10 port 22\n"
 
-    def _launch(self, fault_until, reason, config_extra=None, first_runs=()):
+    def _launch(self, fault_until, reason, config_extra=None, first_runs=(), snapshots=None):
         """Drive ``ai c 1 --remote`` where every ssh run fails with *reason* until the clock
         passes *fault_until* seconds, and then exits cleanly.
 
         ``time.sleep`` advances the same clock, so the simulated outage is measured in the
         runner's own backoff rather than in a count of calls chosen by the test.
         ``first_runs`` are ``(exit_code, stderr, seconds_connected)`` runs played first.
+        ``snapshots``, when given, collects the on-disk outcome record at every sleep.
         """
         clock = {"now": 0.0}
         calls = []
@@ -661,6 +662,10 @@ class TestACredentialOutageDoesNotSpendTheReconnectBudget:
             return 0
 
         def fake_sleep(seconds):
+            if snapshots is not None:
+                outcomes = list((_transport.get_xdg_state_home() / "transport-outcomes").glob("*.json"))
+                if outcomes:
+                    snapshots.append(json.loads(outcomes[0].read_text()))
             clock["now"] += seconds
 
         remote = {"host": "h.example.com", "user": "dev", "transport": "ssh", **(config_extra or {})}
@@ -770,6 +775,98 @@ class TestACredentialOutageDoesNotSpendTheReconnectBudget:
             fault_until=30 * 60,
             reason="vault: lease revoked\n",
             config_extra={"reconnect_auth_patterns": ["lease revoked"]},
+        )
+
+        assert rc == 0
+        assert self._outcome()["failed_attempts"] == 0
+
+
+class TestANetworkOutageDoesNotSpendTheReconnectBudget:
+    """A client whose own network is down is not a dropped link the host can fix either.
+
+    A laptop that wakes before its wifi or VPN is back fails every reattach in milliseconds
+    with ssh exit 255 and a reason such as ``Network is unreachable`` or ``Could not resolve
+    hostname``. Ten backed-off attempts last about three and a half minutes, so an outage
+    longer than that ended the launcher at the local prompt while the remote tmux session
+    was still running. Those reasons now wait on their own bounded clock, like a credential
+    fault, without spending the attempt budget.
+
+    Every test drives a real ``ai c --remote`` launch through the real reconnect loop; the
+    ssh child, its stderr and the clock are the only fakes.
+    """
+
+    NETWORK_REASON = "ssh: connect to host h.example.com port 22: Network is unreachable\n"
+    DNS_REASON = "ssh: Could not resolve hostname h.example.com: Temporary failure in name resolution\n"
+
+    _launch = TestACredentialOutageDoesNotSpendTheReconnectBudget._launch
+    _outcome = staticmethod(TestACredentialOutageDoesNotSpendTheReconnectBudget._outcome)
+
+    @pytest.mark.parametrize("reason", [NETWORK_REASON, DNS_REASON])
+    def test_given_a_network_outage_longer_than_the_ladder_when_the_network_returns_then_the_session_reattaches(
+        self, reason
+    ):
+        """The reproduction. A 30-minute outage of the client's own network, far longer than
+        the ~3.5 minutes ten backed-off attempts last. Before the fix the ladder spent all
+        ten attempts and exited 255 with the remote session intact."""
+        rc, calls, elapsed = self._launch(fault_until=30 * 60, reason=reason)
+
+        assert rc == 0, "the session gave up during a network outage instead of waiting it out"
+        assert elapsed >= 30 * 60
+        outcome = self._outcome()
+        assert outcome["verdict"] == "clean_exit"
+        assert outcome["failed_attempts"] == 0, "network faults consumed the transport attempt budget"
+        assert outcome["network_faults"] == len(calls) - 1
+
+    def test_given_a_network_that_never_returns_when_the_network_wait_expires_then_it_gives_up_visibly(self, capsys):
+        """The wait is bounded too: it gives up on its own clock, says so on the terminal and
+        leaves a record naming the network as the cause."""
+        rc, _, elapsed = self._launch(
+            fault_until=float("inf"),
+            reason=self.NETWORK_REASON,
+            config_extra={"reconnect_network_wait_seconds": 1800},
+        )
+
+        assert rc == 255
+        assert 1800 <= elapsed < 1800 + 5 * 60
+        err = capsys.readouterr().err
+        assert "giving up" in err
+        assert "network" in err.lower()
+        outcome = self._outcome()
+        assert outcome["verdict"] == "gave_up"
+        assert outcome["cause"] == "network"
+        assert outcome["failed_attempts"] == 0
+        assert "Network is unreachable" in outcome["last_error"]
+
+    def test_given_a_network_outage_when_the_runner_waits_then_each_wait_is_recorded_with_its_cause(self, capsys):
+        """While it waits, the durable record says it is waiting on the network, so a launcher
+        found mid-outage is distinguishable from one spending its transport budget."""
+        snapshots: list[dict] = []
+        self._launch(fault_until=10 * 60, reason=self.NETWORK_REASON, snapshots=snapshots)
+
+        waiting = [s for s in snapshots if s["verdict"] == "awaiting_network"]
+        assert waiting, f"no awaiting_network record was written; saw {[s['verdict'] for s in snapshots]}"
+        assert all(s["cause"] == "network" for s in waiting)
+        assert waiting[-1]["network_faults"] == len(waiting)
+        err = capsys.readouterr().err
+        assert "does not use the reconnect budget" in err
+        assert "attempt 1/10" not in err
+
+    def test_given_a_network_outage_when_it_reattaches_then_every_attempt_targets_the_first_session(self):
+        """A reattach must join the session the launch created, never allocate a second one: every
+        retry replays the first ssh command, which names the one remote session already resolved."""
+        rc, calls, _ = self._launch(fault_until=10 * 60, reason=self.NETWORK_REASON)
+
+        assert rc == 0
+        assert len(calls) > 2
+        assert all(call == calls[0] for call in calls), "a reattach ran a different remote command"
+        assert "c-r-session-1" in calls[0][-1]
+
+    def test_given_custom_network_patterns_when_the_reason_matches_one_then_it_is_treated_as_a_network_fault(self):
+        """Config over code: a network stack with its own wording is reachable from config."""
+        rc, _, _ = self._launch(
+            fault_until=30 * 60,
+            reason="tunnel: uplink offline\n",
+            config_extra={"reconnect_network_patterns": ["uplink offline"]},
         )
 
         assert rc == 0
