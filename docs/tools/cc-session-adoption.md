@@ -386,8 +386,13 @@ Rewriting `cwd` fields does *not* cover this: the binding lives inside
 `worktreeSession`, which is not a top-level cwd field, so step 2's rewrite never
 reached it. Reported as `worktree binding: N stale record(s) cleared`.
 
-Sessions that never entered a worktree carry no such record and are left
-byte-identical.
+Sessions that never entered a worktree carry no such record and are not
+rewritten at all.
+
+A session that does not need adopting but still carries a stale binding can have
+it cleared on its own with `ai audit-sessions -t <title> -b`, which moves nothing
+(see [`cc-session-audit.md`](cc-session-audit.md#worktree-bindings)). This
+behaviour was observed against Claude Code 2.1.223.
 
 ### 3. Merge the CC task namespace
 
