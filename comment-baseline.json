@@ -243,7 +243,7 @@
   "tests/test_project.py": 16,
   "tests/test_project_dir_required.py": 6,
   "tests/test_public_api.py": 13,
-  "tests/test_public_repo_hygiene.py": 158,
+  "tests/test_public_repo_hygiene.py": 153,
   "tests/test_pytest_ci_shard.py": 5,
   "tests/test_quota.py": 89,
   "tests/test_quota_db.py": 11,
