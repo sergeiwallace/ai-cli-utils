@@ -9780,11 +9780,7 @@ def _restart_cli(restart_session, restart_check, restart_json, options=None, *, 
             target = _restart_launch_target(
                 target, check, options, json_output=restart_json, event_completion=event_completion
             )
-        report = (
-            restart.restart(target or None, check=check, event_completion=True)
-            if event_completion
-            else restart.restart(target or None, check=check)
-        )
+        report = restart.restart(target or None, check=check, event_completion=event_completion)
     except (
         restart.Refusal,
         _config.ProjectPrefixError,
