@@ -1295,6 +1295,18 @@ def test_cli_given_an_existing_worktree_the_session_has_left_when_clearing_then_
     assert _bindings(path) == [None]
 
 
+def test_cli_given_a_session_last_inside_a_deleted_worktree_when_clearing_then_the_binding_is_cleared(cli_audit, bound):
+    """B-2 signal: a last cwd inside a worktree that no longer exists does not make a binding live."""
+    path = _write_bound_transcript(
+        bound["home"], "myrepo-tst-7", bound["slot"], bound["myproject"], bound["gone"], last_cwd=bound["gone"]
+    )
+
+    code, out, err = run_cli(["ai", "audit-sessions", "-t", "myrepo-tst-7", "-b"])
+
+    assert code == 0, err
+    assert _bindings(path) == [None]
+
+
 def test_cli_given_a_running_session_with_a_stale_binding_when_clearing_then_it_is_refused(cli_audit, bound):
     """B-2: a process writing the transcript would race the rewrite."""
     _mark_live(bound, 6161, "myrepo-tst-7", bound["slot"], session_id=UUID_W)

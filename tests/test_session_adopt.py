@@ -1757,12 +1757,16 @@ def test_adopt_given_a_worktree_state_session_when_adopted_then_the_conversation
 
 
 def test_neutralise_given_a_transcript_without_worktree_state_when_called_then_nothing_changes(world):
-    """A session that never entered a worktree is left byte-identical."""
+    """A session that never entered a worktree is not rewritten, not even to a temp file."""
     path = world["src_dir"] / f"{UUID}.jsonl"
     before = path.read_bytes()
+    identity = (path.stat().st_ino, path.stat().st_mtime_ns)
+    listing = sorted(path.parent.iterdir())
 
     assert neutralise_worktree_state(path, world["repo"] / ".worktrees" / "myrepo-tst-2") == 0
     assert path.read_bytes() == before
+    assert (path.stat().st_ino, path.stat().st_mtime_ns) == identity, "a no-op must not replace the file"
+    assert sorted(path.parent.iterdir()) == listing
 
 
 def test_neutralise_given_an_unparseable_line_when_called_then_it_survives_byte_identical(world):
