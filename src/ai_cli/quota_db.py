@@ -8,6 +8,7 @@ quota tracking subsystem; quota.py owns rendering and publishing.
 from __future__ import annotations
 
 import contextlib
+import math
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -200,7 +201,7 @@ def _get_current_week_start(now: datetime | None = None) -> str:
     anchor = _get_reset_anchor_utc()
     diff = (anchor - now).total_seconds()
     if diff > 0:
-        periods_back = int(diff / _WEEK_SECONDS) + 1
+        periods_back = math.ceil(diff / _WEEK_SECONDS)
         week_start = anchor - timedelta(seconds=periods_back * _WEEK_SECONDS)
     else:
         elapsed = -diff

@@ -18,54 +18,39 @@ def _completed(returncode=0, stdout="tmux 3.6\n", stderr=""):
     return subprocess.CompletedProcess(args=["tmux", "-V"], returncode=returncode, stdout=stdout, stderr=stderr)
 
 
-class TestPresenceVersusUsable:
+def test_given_tmux_on_path_or_not_when_probed_then_present_and_runs_are_separate_answers():
     """On PATH and actually running are different questions.
 
     A hand-placed or half-installed tmux resolves and then dies on a missing
     shared library — measured on a SageMaker space, where `tmux` was on PATH and
     `tmux -V` exited 127 for want of libutempter.so.0, and `ai doctor` reported
-    `OK tmux` throughout while no session could start.
+    `OK tmux` throughout while no session could start. A probe that raises reports
+    unusable, not an error, and an absent tmux is never spawned at all.
+
+    Each row: the PATH lookup, the `tmux -V` result or exception, present, runs, probe spawned.
     """
-
-    def test_when_tmux_is_absent_from_path_then_not_present_and_not_runnable(self):
-        with patch("shutil.which", return_value=None):
-            assert tmux_setup.tmux_present() is False
-            assert tmux_setup.tmux_runs() is False
-
-    def test_when_tmux_is_on_path_and_runs_then_usable(self):
-        with (
-            patch("shutil.which", return_value="/usr/bin/tmux"),
-            patch("subprocess.run", return_value=_completed()) as run,
-        ):
-            assert tmux_setup.tmux_present() is True
-            assert tmux_setup.tmux_runs() is True
-        assert run.call_args[0][0] == ["tmux", "-V"]
-
-    def test_when_tmux_is_on_path_but_cannot_execute_then_present_but_not_runnable(self):
-        """The exact observed failure: present, exit 127, no usable tmux."""
-        with (
-            patch("shutil.which", return_value="/home/u/.local/bin/tmux"),
-            patch("subprocess.run", return_value=_completed(returncode=127, stdout="", stderr="libutempter.so.0")),
-        ):
-            assert tmux_setup.tmux_present() is True
-            assert tmux_setup.tmux_runs() is False
-
-    def test_when_the_version_probe_raises_then_it_reports_unusable_not_an_error(self):
-        for boom in (OSError("bad exec"), subprocess.TimeoutExpired(cmd="tmux", timeout=10)):
-            with (
-                patch("shutil.which", return_value="/usr/bin/tmux"),
-                patch("subprocess.run", side_effect=boom),
-            ):
-                assert tmux_setup.tmux_runs() is False
-
-    def test_the_version_probe_is_skipped_entirely_when_tmux_is_absent(self):
-        """No point spawning a process to ask a binary that is not there."""
-        with (
-            patch("shutil.which", return_value=None),
-            patch("subprocess.run") as run,
-        ):
-            assert tmux_setup.tmux_runs() is False
-        run.assert_not_called()
+    rows = [
+        (None, _completed(), False, False, False),
+        ("/usr/bin/tmux", _completed(), True, True, True),
+        (
+            "/home/u/.local/bin/tmux",
+            _completed(returncode=127, stdout="", stderr="libutempter.so.0"),
+            True,
+            False,
+            True,
+        ),
+        ("/usr/bin/tmux", OSError("bad exec"), True, False, True),
+        ("/usr/bin/tmux", subprocess.TimeoutExpired(cmd="tmux", timeout=10), True, False, True),
+    ]
+    wrong = []
+    for which, probe, present, runs, spawned in rows:
+        answer = {"side_effect": probe} if isinstance(probe, Exception) else {"return_value": probe}
+        with patch("shutil.which", return_value=which), patch("subprocess.run", **answer) as run:
+            got = (tmux_setup.tmux_present(), tmux_setup.tmux_runs())
+        probed = [c.args[0] for c in run.call_args_list]
+        if got != (present, runs) or probed != ([["tmux", "-V"]] if spawned else []):
+            wrong.append((which, probe, got, probed))
+    assert wrong == []
 
 
 class TestInstallCandidates:
@@ -105,108 +90,87 @@ class TestInstallCandidates:
                     continue
                 assert any(flag in argv for flag in non_interactive), (platform, argv)
 
-    def test_when_the_manager_cannot_even_be_spawned_then_it_reports_failure_not_an_error(self):
-        """Mid-launch, a raising bootstrap helper IS the outage it exists to avoid."""
-        with (
-            patch.object(sys, "platform", "linux"),
-            patch("shutil.which", side_effect=lambda tool: "/usr/bin/conda" if tool == "conda" else None),
-            patch("subprocess.run", side_effect=OSError("exec format error")),
-        ):
-            result = tmux_setup.install_tmux()
-        assert result.installed is False
-        assert "OSError" in result.detail
+    def test_given_a_manager_that_cannot_spawn_or_lands_no_binary_when_installing_then_it_is_a_failure_not_an_error(
+        self,
+    ):
+        """Mid-launch, a raising bootstrap helper IS the outage it exists to avoid, and
+        some managers exit 0 having only staged a pending install."""
+        rows = [
+            ({"side_effect": OSError("exec format error")}, "OSError"),
+            ({"return_value": MagicMock(returncode=0, stdout="", stderr="")}, ""),
+        ]
+        wrong = []
+        for answer, fragment in rows:
+            with (
+                patch.object(sys, "platform", "linux"),
+                patch("shutil.which", side_effect=lambda tool: "/usr/bin/conda" if tool == "conda" else None),
+                patch("subprocess.run", **answer),
+            ):
+                result = tmux_setup.install_tmux()
+            if result.installed is not False or fragment not in result.detail:
+                wrong.append((answer, result))
+        assert wrong == []
 
-    def test_when_a_manager_reports_success_but_no_binary_landed_then_it_is_a_failure(self):
-        """Some managers exit 0 having only staged a pending install."""
-        with (
-            patch.object(sys, "platform", "linux"),
-            patch("shutil.which", side_effect=lambda tool: "/usr/bin/conda" if tool == "conda" else None),
-            patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")),
-        ):
-            result = tmux_setup.install_tmux()
-        assert result.installed is False
 
-
-class TestEnsureTmux:
-    def test_when_tmux_is_already_present_then_nothing_is_installed(self):
+def test_given_tmux_states_and_install_outcomes_when_ensured_then_the_verdict_and_notice_follow_them(capsys):
+    """Each row: tmux present, the install result (None: no install attempted), the
+    ensure_tmux kwargs, the verdict, and the stderr fragments (None: silent)."""
+    rows = [
+        (True, None, {}, True, None),
+        (False, InstallResult(True, tool="micromamba"), {}, True, ["[launch] tmux: installed via micromamba"]),
+        (
+            False,
+            InstallResult(False, detail="conda exit 1"),
+            {},
+            False,
+            ["launching in bare mode instead", "conda exit 1"],
+        ),
+        (False, InstallResult(False, detail="nope"), {"quiet": True}, False, None),
+        (False, None, {"auto_install": False, "quiet": True}, False, None),
+    ]
+    wrong = []
+    for present, install_result, kwargs, installed, fragments in rows:
         with (
-            patch("ai_cli.tmux_setup.tmux_present", return_value=True),
-            patch("ai_cli.tmux_setup.install_tmux") as install,
+            patch("ai_cli.tmux_setup.tmux_present", return_value=present),
+            patch("ai_cli.tmux_setup.install_tmux", return_value=install_result) as install,
         ):
-            result = tmux_setup.ensure_tmux()
-        assert result.installed is True
-        install.assert_not_called()
-
-    def test_when_the_install_succeeds_then_it_says_so_on_stderr(self, capsys):
-        with (
-            patch("ai_cli.tmux_setup.tmux_present", return_value=False),
-            patch("ai_cli.tmux_setup.install_tmux", return_value=InstallResult(True, tool="micromamba")),
-        ):
-            result = tmux_setup.ensure_tmux()
-        assert result.installed is True
-        assert "[launch] tmux: installed via micromamba" in capsys.readouterr().err
-
-    def test_when_the_install_fails_then_it_returns_false_and_prints_remediation(self, capsys):
-        with (
-            patch("ai_cli.tmux_setup.tmux_present", return_value=False),
-            patch("ai_cli.tmux_setup.install_tmux", return_value=InstallResult(False, detail="conda exit 1")),
-        ):
-            result = tmux_setup.ensure_tmux()
-        assert result.installed is False
+            result = tmux_setup.ensure_tmux(**kwargs)
         err = capsys.readouterr().err
-        assert "launching in bare mode instead" in err
-        assert "conda exit 1" in err
-
-    def test_quiet_suppresses_the_notice_without_changing_the_verdict(self, capsys):
-        with (
-            patch("ai_cli.tmux_setup.tmux_present", return_value=False),
-            patch("ai_cli.tmux_setup.install_tmux", return_value=InstallResult(False, detail="nope")),
-        ):
-            result = tmux_setup.ensure_tmux(quiet=True)
-        assert result.installed is False
-        assert capsys.readouterr().err == ""
-
-    def test_auto_install_false_probes_but_installs_nothing(self):
-        with (
-            patch("ai_cli.tmux_setup.tmux_present", return_value=False),
-            patch("ai_cli.tmux_setup.install_tmux") as install,
-        ):
-            result = tmux_setup.ensure_tmux(auto_install=False, quiet=True)
-        assert result.installed is False
-        install.assert_not_called()
+        notice_ok = err == "" if fragments is None else all(f in err for f in fragments)
+        if result.installed is not installed or install.called is (install_result is None) or not notice_ok:
+            wrong.append((present, install_result, kwargs, result, err))
+    assert wrong == []
 
 
-class TestConfigOptOut:
+def test_given_session_configs_when_checking_use_tmux_then_only_an_explicit_false_opts_out():
     """`[session] use_tmux` is the per-machine setting, and it wins outright."""
-
-    def test_absent_setting_means_tmux_is_wanted(self):
-        assert tmux_setup.config_opts_out({}) is False
-        assert tmux_setup.config_opts_out(None) is False
-        assert tmux_setup.config_opts_out({"session": {}}) is False
-
-    def test_explicit_false_opts_out(self):
-        assert tmux_setup.config_opts_out({"session": {"use_tmux": False}}) is True
-
-    def test_explicit_true_opts_in(self):
-        assert tmux_setup.config_opts_out({"session": {"use_tmux": True}}) is False
+    rows = [
+        ({}, False),
+        (None, False),
+        ({"session": {}}, False),
+        ({"session": {"use_tmux": False}}, True),
+        ({"session": {"use_tmux": True}}, False),
+    ]
+    assert [(cfg, tmux_setup.config_opts_out(cfg)) for cfg, _ in rows] == rows
 
 
-class TestRemediation:
-    def test_it_names_the_platform_command_and_the_permanent_opt_out(self):
-        with patch.object(sys, "platform", "linux"):
-            text = tmux_setup.remediation(InstallResult(False, detail="apt-get needs root"))
-        assert "apt install tmux" in text
-        assert "conda install -c conda-forge tmux" in text  # the rootless route
-        assert "use_tmux = false" in text
-        assert "apt-get needs root" in text
-
-    def test_it_says_what_bare_mode_costs_rather_than_only_that_it_happened(self):
-        """An operator who does not know what tmux was doing cannot judge the loss."""
-        text = tmux_setup.remediation()
-        assert "ai attach" in text
-        assert "dropped SSH connection" in text
-
-    def test_windows_is_told_about_wsl_not_a_nonexistent_native_install(self):
-        with patch.object(sys, "platform", "win32"):
-            text = tmux_setup.remediation()
-        assert "wsl --install" in text
+def test_given_platforms_and_install_failures_when_building_remediation_then_it_names_the_fix_and_the_cost():
+    """An operator who does not know what tmux was doing cannot judge the loss, so the
+    text says what bare mode costs; Windows is told about WSL, not a nonexistent native install."""
+    rows = [
+        (
+            "linux",
+            InstallResult(False, detail="apt-get needs root"),
+            ["apt install tmux", "conda install -c conda-forge tmux", "use_tmux = false", "apt-get needs root"],
+        ),
+        ("linux", None, ["ai attach", "dropped SSH connection"]),
+        ("win32", None, ["wsl --install"]),
+    ]
+    wrong = []
+    for platform, failure, fragments in rows:
+        with patch.object(sys, "platform", platform):
+            text = tmux_setup.remediation(failure) if failure else tmux_setup.remediation()
+        missing = [f for f in fragments if f not in text]
+        if missing:
+            wrong.append((platform, missing))
+    assert wrong == []

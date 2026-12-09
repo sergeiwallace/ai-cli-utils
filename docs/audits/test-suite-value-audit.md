@@ -9,7 +9,7 @@ template_version: "audit-1.0.0"
 
 # Test suite value audit
 
-The suite collects 10,893 tests from 412 files at `11fec8e1`. They come from 7,069 test functions; parametrize cases account for the other 3,824. All four batches together are projected to remove about 1,580 tests and leave about 9,307 collected. Batch 1 removed 369 tests and batch 2 removed 445; both counts are measured.
+The suite collects 10,893 tests from 412 files at `11fec8e1`. They come from 7,069 test functions; parametrize cases account for the other 3,824. All four batches together removed 1,812 tests and leave 9,081 collected. Batch 1 removed 369 tests, batch 2 removed 445, batch 3 removed 803 and batch 4 removed 195; all four counts are measured.
 
 A suite of roughly 9,000 tests is still large. Most remaining tests are given/when/then behaviour tests that drive a CLI command or a real subprocess, and each one guards a separate rule. Getting far below 9,000 would mean dropping coverage of behaviour that ships, and this audit does not recommend that without a decision about which features need less coverage. Wall-clock time is a separate problem from the test count. It was not measured per file here. The slow tests are the ones that run real `dolt`, `git` and `tmux` processes, and batch 2 removes most of the repeated `dolt` runs.
 
@@ -54,11 +54,11 @@ Some real-tmux tests run every case under both `bash` and `zsh` (54 `zsh` cases 
 | Batch | Theme | Files | Saving | Status |
 |---|---|---|---|---|
 | 1 | Inventory fan-outs and registry-free tests in the backend matrix (F-1, F-2) | 5 | 369 (measured) | done in this change |
-| 3 | Pre-standard function-level tests (F-4) | 28 | part A: 567 (measured, 14 files); part B: not measured | split into two PRs; part A done, part B (the other 14 files) planned |
+| 3 | Pre-standard function-level tests (F-4) | 28 | 803 (measured): part A 567 (14 files), part B 236 (14 files) | done in two PRs |
 | 2 | Backend matrix on front-end naming tests (F-3) | 8, plus 1 contract file | 445 (measured) | done |
 | 4 | Wide matrices and refusal tables (F-5) | 10 | 195 (measured) | done |
 
-The planned batches are ordered by saving. The whole-batch 3 estimate was ~583; part A alone saved 567, so the estimate was low. Collected count after batches 1, 2, 3 part A and 4: 10,893 - 369 - 445 - 567 - 195 = 9,317, before part B's saving.
+The batches are ordered by saving. The whole-batch 3 estimate was ~583; the two parts saved 803, so the estimate was low. Collected count after batches 1 to 4: 10,893 - 369 - 445 - 567 - 236 - 195 = 9,081.
 
 ## Batch 1: removed tests and the tests that cover them
 
@@ -183,6 +183,93 @@ Kept although the audit marked the file for cuts:
 - `test_cdp.py` keeps `test_when_readiness_poll_times_out_then_prints_warning` and `test_when_readiness_poll_retries_then_sleeps_and_succeeds`. They are pre-standard mocked-clock tests, but they are the only guards of the readiness poll.
 
 Batch 3 part A changes nothing under `src/`.
+
+## Batch 3 part B: removed tests and the tests that cover them
+
+Part B covers the other 14 batch 3 files. Collected tests in those files went from 416 to 180, a saving of 236 (measured with `pytest --collect-only` on main at `48c678a9` and on the branch). The per-file estimates for these files added up to 159. The row shapes follow part A: "N to 1" means N tests became one table-driven test that reports every wrong row, and a folded assertion is one added to the named kept test.
+
+| File | Before | After |
+|---|---|---|
+| `test_layout.py` | 60 | 11 |
+| `test_quota_db.py` | 50 | 14 |
+| `test_cc_usage.py` | 42 | 17 |
+| `test_transport.py` | 39 | 28 |
+| `test_messaging.py` | 34 | 15 |
+| `test_workspace.py` | 31 | 11 |
+| `test_transcript_repath.py` | 28 | 15 |
+| `test_session_exit.py` | 27 | 27 |
+| `test_setup.py` | 24 | 5 |
+| `test_tmux_setup.py` | 21 | 8 |
+| `test_messaging_jetstream.py` | 18 | 7 |
+| `test_telemetry.py` | 18 | 11 |
+| `test_memory.py` | 17 | 8 |
+| `test_sync_watch.py` | 7 | 3 |
+
+| Removed or collapsed | Cases | Covering test (kept) |
+|---|---|---|
+| `test_layout.py`: `Pane`, `PaneSplit`, `Tab` and `Layout` rejection cases and the two unsupported session types | 8 to 1 | `test_given_invalid_layout_parts_when_validated_then_each_is_rejected` |
+| `test_layout.py`: schema field echoes (minimal pane, pane with command, valid split, tab with colours, valid minimal layout, default session type) | 6 to 1 | `test_given_a_tab_with_only_a_name_and_root_when_validated_then_it_is_a_cc_tab_in_home` keeps the defaults; the other five only read back the constructor's arguments |
+| `test_layout.py`: `load_layout` valid, name injection, not found, bad YAML, schema violation, non-mapping YAML | 6 to 2 | `test_given_a_layout_file_without_a_name_when_loaded_then_the_file_stem_names_it`, `test_given_unusable_layout_files_when_loaded_then_each_raises_naming_the_problem` |
+| `test_layout.py`: profile generation (one file per tab, deterministic name and guid, Default parent, tab colour, icon present and absent, title components, multiple tabs, every session type, session type to icon, background and foreground) and the `_layouts_dir` and `_dynamic_profile_dir` helpers | 14 to 2 | `test_given_a_tab_per_session_type_when_generating_profiles_then_each_gets_one_default_parented_profile` (exact Name and Guid, and the profile directory created under a redirected home) and `test_given_tab_colours_and_an_icon_when_generating_then_the_profile_carries_them` |
+| `test_layout.py`: `_pane_to_python` substring checks and `_write_launch_script` substring checks | 7 to 1 | `test_given_split_panes_and_two_tabs_when_the_launch_script_runs_then_iterm2_gets_each_pane_and_tab`, which runs the generated script against a recording stand-in for the iTerm2 API and asserts every call in order, including a quoted command. It is skipped on Windows, where iTerm2 does not run. |
+| `test_layout.py`: `cmd_layout_list` directory states; validate, profiles and apply refusals | 9 to 2 | `test_given_layouts_dir_states_when_listing_then_each_is_reported_and_exits_0`, `test_given_a_missing_or_invalid_layout_when_validated_profiled_or_applied_then_each_exits_1_with_nothing_run` |
+| `test_layout.py`: `run_layout_command` and `ai layout` dispatch for list, validate, profiles and apply; missing-argument refusals | 10 to 2 | `test_given_layout_commands_when_run_through_ai_layout_then_each_does_its_job_and_exits_0` (through `cli()`, each row asserting its own output or the script run), `test_given_incomplete_layout_args_when_dispatched_then_each_exits_1` |
+| `test_quota_db.py`: week start and next reset cases, including the `now=None` runs that only checked the string format | 9 to 1 | `test_given_times_around_the_reset_anchor_when_placing_them_then_week_start_and_next_reset_are_as_tabled`. The `now=None` default stays in `src/`, since other test files call it. |
+| `test_quota_db.py`: `record_usage` deltas, decrease, weekly state and accumulation; status per-session breakdown | 6 to 1 | `test_given_usage_reports_from_two_sessions_when_recorded_then_deltas_never_go_negative_and_the_week_sums_them` |
+| `test_quota_db.py`: snapshot stored, weekly state updated, optional fields null | 3 to 1 | `test_given_full_and_partial_snapshots_when_recorded_then_fields_are_stored_and_omitted_ones_are_null` |
+| `test_quota_db.py`: burn rate cases | 3 to 1 | `test_given_snapshot_histories_when_computing_the_burn_rate_then_the_rate_follows_the_snapshots` |
+| `test_quota_db.py`: status empty state and days remaining; snapshot returned and the three alert bands; history empty and grouped | 8 to 3 | `test_given_no_data_when_reading_status_then_it_is_empty_with_time_left_in_the_week`, `test_given_usage_levels_when_reading_status_then_the_alert_names_the_band` (adds a below-50 row), `test_given_no_snapshots_or_two_in_one_week_when_reading_history_then_one_row_per_week` |
+| `test_quota_db.py`: notification log insert, multiple rows, null tags, channel lists; query empty, last N, source, failed-only and since filters | 9 to 2 | `test_given_a_logged_notification_when_queried_then_it_reads_back_with_channel_lists`, `test_given_logged_notifications_when_filtered_then_each_filter_keeps_only_its_rows` |
+| `test_quota_db.py`: `_parse_since_datetime` cases | 7 to 1 | `test_given_since_strings_when_parsed_then_each_maps_to_a_utc_cutoff` |
+| `test_quota_db.py`: repeated `_init_db` idempotence | 1 | `TestMigrateSnapshotColumns::test_when_weekly_sonnet_pct_absent_then_added_by_init_db`, which now runs `_init_db` twice |
+| `test_cc_usage.py`: `_parse_iso`, `_decode_project_path`, `_extract_event` rejection cases | 13 to 4 | `test_given_timestamps_when_parsed_then_each_is_utc_aware_or_none`, `test_given_project_dir_names_when_decoded_then_only_dash_encoded_ones_become_paths`, `test_given_an_assistant_entry_when_extracted_then_every_field_maps_and_cwd_backs_up_the_project` (cwd fallback folded in), `test_given_entries_without_usage_data_when_extracted_then_none_is_an_event` |
+| `test_cc_usage.py`: `_read_jsonl` cases and cursor load, save and corrupt cases | 6 to 2 | `test_given_jsonl_files_when_read_then_good_lines_return_and_missing_files_are_empty`, `test_given_cursor_files_when_loaded_then_missing_or_corrupt_read_empty_and_a_save_round_trips` |
+| `test_cc_usage.py`: `scan_new_events` cases (valid session, cursor, memory file, human entries, multiple sessions, `AI_HOST`, no projects dir, nothing new) | 8 to 2 | `test_given_sessions_a_memory_file_and_a_cursor_when_scanned_then_only_new_assistant_events_return` (also carries a malformed line), `test_given_no_projects_dir_or_nothing_new_when_scanned_then_no_events_and_the_cursor_is_unchanged` |
+| `test_cc_usage.py`: `_push_to_api` counts, network error, bearer header, trailing slash | 4 to 1 | `test_given_an_api_url_and_key_when_pushing_then_it_posts_with_bearer_auth_and_returns_the_counts` |
+| `test_cc_usage.py`: `scan_and_push` no events and dry run; `ai cc-usage push` config and transient exits; cursor summary pair | 6 to 3 | `TestScanAndPush::test_given_no_new_events_or_a_dry_run_when_scan_and_push_runs_then_nothing_is_pushed_or_saved`, `..._config_or_transient_errors_when_push_command_runs_then_each_exits_with_its_code`, `test_given_empty_or_filled_cursors_when_summarised_then_counts_and_latest_push_follow_them` |
+| `test_transport.py`: transport state with ssh; loop picks mosh, picks ssh, NATS unavailable, exits normally (asserted nothing), writes state file, deletes state file, runs cleanup | 8 to 1 | `TestRunTransportLoop::test_given_vpn_and_nats_states_when_a_transport_runs_and_exits_then_it_is_chosen_recorded_and_cleaned_up`; the state-file fields stay in `TestWriteTransportState::test_when_called_then_writes_json_file` |
+| `test_transport.py`: clean mosh exit after 8 s and after 20 s | 2 to 1 | `TestRunTransportLoop::test_given_a_clean_mosh_exit_when_it_was_quick_or_long_then_only_the_quick_one_gets_a_diagnostic` |
+| `test_transport.py`: fast mosh failure without VPN, and with a Tailscale host that stays down | 2 to 1 | `TestRunTransportLoop::test_given_no_tailscale_host_or_one_that_stays_down_when_mosh_fails_fast_then_it_falls_back_to_ssh`, which now asserts the mosh-then-ssh launch order |
+| `test_transport.py`: `_ensure_tailscale_up` reachable and off-macOS pair; app-opened and already-running pair | 4 to 2 | `TestEnsureTailscaleUp::test_given_a_reachable_host_or_an_unreachable_one_off_macos_when_ensured_then_only_reachable_is_up`, `..._tailscale_stopped_or_running_on_macos_when_the_host_comes_up_then_only_a_stopped_app_is_opened` |
+| `test_messaging.py`: connect sets `nc` on success | 1 | `TestNATSClientConnect::test_connect_retries_then_succeeds`, which asserts the same `nc` after its retries |
+| `test_messaging.py`: heartbeat, event and arbitrary-subject publishes | 3 to 1 | `TestNATSClientPublish::test_given_each_publish_call_when_connected_then_it_sends_its_subject_and_payload` |
+| `test_messaging.py`: close drains, close with nothing open, close terminates the tunnel, close with no tunnel | 4 to 1 | `test_given_a_connection_a_tunnel_or_neither_when_closed_then_each_is_shut_and_cleared` |
+| `test_messaging.py`: subscribe message and malformed JSON | 2 to 1 | `TestNATSClientSubscribe::test_given_json_and_malformed_messages_when_subscribed_then_the_callback_gets_each_as_a_dict` |
+| `test_messaging.py`: no-tunnel cases (five-row parametrize, port reachable twice, host not listed, config load fails) | 9 to 1 | `TestSshTunnel::test_given_hosts_configs_and_port_states_that_need_no_tunnel_when_opening_then_none_is_started` |
+| `test_messaging.py`: tunnel argv (direct host, VPN host, VPN host with VPN off, identity file) | 4 to 1 | `TestSshTunnel::test_given_remote_configs_when_the_port_is_down_then_the_tunnel_goes_to_the_right_host`, which compares the whole argv for every row |
+| `test_messaging.py`: `ssh -f` parent reaped by poll and by wait | 2 to 1 | `TestSshTunnel::test_given_the_ssh_f_parent_exited_or_still_running_when_the_tunnel_opens_then_it_is_reaped` |
+| `test_workspace.py`: `_parse_workspace_folders` cases | 7 to 1 | `test_given_workspace_files_when_parsed_then_folders_resolve_through_comments_and_trailing_commas` |
+| `test_workspace.py`: clean main pull, clean worktree pull, summary counts, return code; dirty-main warning | 5 to 2 | `TestWsPull::test_given_a_clean_main_tree_and_worktree_when_pulling_then_both_are_pulled_and_counted`, `..._a_dirty_main_tree_when_pulling_then_it_is_stashed_pulled_and_popped_in_order` (warning folded in) |
+| `test_workspace.py`: missing and non-git folders; dry run without pull and without stash | 4 to 2 | `TestWsPull::test_given_a_missing_or_non_git_folder_when_pulling_then_it_is_skipped_and_only_non_git_is_named`, `..._clean_or_dirty_trees_when_dry_run_then_nothing_is_pulled_or_stashed` |
+| `test_workspace.py`: `_upstream_drift` cases; `ws_pull` drift and no-drift reporting | 10 to 2 | `test_given_branch_upstream_and_expected_upstream_when_checking_drift_then_only_real_drift_warns`, `test_given_a_drifted_or_tracking_worktree_when_pulling_then_only_drift_is_reported_and_the_pull_succeeds` |
+| `test_transcript_repath.py`: `_rewrite_jsonl_line` cases (cwd, embedded, no match, blank, malformed, nested, dict key, longer token) | 8 to 1 | `test_given_transcript_lines_when_rewritten_then_every_string_value_holding_the_old_root_moves` |
+| `test_transcript_repath.py`: plan with no projects dir and with one match | 2 to 1 | `test_given_no_projects_dir_or_one_matching_dir_when_planning_then_only_the_match_is_planned` |
+| `test_transcript_repath.py`: real-run rewrite, mtime, sidecar, untouched originals, memory and nested transcripts | 5 to 1 | `test_given_a_project_dir_with_sidecars_and_memory_when_repathed_then_a_rewritten_copy_keeps_mtimes_and_the_source` |
+| `test_transcript_repath.py`: `repath_all` with `dest_base` | 1 | `test_repath_all_mixed_store_repaths_only_the_reachable_dirs`, whose repathed copy lands under `dest_base` at the new slug |
+| `test_setup.py`: `_is_managed_platform` cases | 3 to 1 | `test_given_home_layouts_when_detecting_a_managed_platform_then_only_a_projects_claude_md_counts` |
+| `test_setup.py`: `_repo_root_from` cases | 3 | none needed: `run_setup` from a subdirectory and outside any repo cover the root, the subdirectory and the no-repo answers |
+| `test_setup.py`: managed-platform return code, messages, unchanged files, untouched index | 5 to 1 | `test_given_a_managed_platform_when_setup_runs_then_the_lean_config_and_git_index_stay_untouched` (reads the index with `git ls-files -v` instead of a wrapped `subprocess.run`) |
+| `test_setup.py`: external return code, swap, preserved full config, messages, assume-unchanged, idempotence, subdirectory | 7 to 1 | `test_given_no_managed_platform_when_setup_runs_from_a_subdirectory_and_again_then_the_full_config_is_swapped_in` |
+| `test_setup.py`: no repo, missing `CLAUDE-full.md` (error and unchanged file), missing `CLAUDE.md`; `ai setup` exit 0 and non-zero | 6 to 2 | `test_given_no_repo_or_a_missing_config_file_when_setup_runs_then_it_fails_naming_why_and_changes_nothing`, `test_given_setup_results_when_ai_setup_runs_then_it_exits_with_the_setup_code` |
+| `test_tmux_setup.py`: presence and runnability cases | 5 to 1 | `test_given_tmux_on_path_or_not_when_probed_then_present_and_runs_are_separate_answers` |
+| `test_tmux_setup.py`: manager cannot spawn, manager lands no binary | 2 to 1 | `TestInstallCandidates::test_given_a_manager_that_cannot_spawn_or_lands_no_binary_when_installing_then_it_is_a_failure_not_an_error` |
+| `test_tmux_setup.py`: `ensure_tmux` cases, `config_opts_out` cases, `remediation` cases | 11 to 3 | `test_given_tmux_states_and_install_outcomes_when_ensured_then_the_verdict_and_notice_follow_them`, `test_given_session_configs_when_checking_use_tmux_then_only_an_explicit_false_opts_out`, `test_given_platforms_and_install_failures_when_building_remediation_then_it_names_the_fix_and_the_cost` |
+| `test_messaging_jetstream.py`: `_stream_for_subject` cases and the `STREAM_CONFIG` key-set check (a constant) | 6 to 1 | `test_given_subjects_when_mapped_to_streams_then_each_design_stream_is_reached_and_unknowns_have_none`, which routes a subject to each of the eight streams |
+| `test_messaging_jetstream.py`: JetStream publish and core fallback; durable subscribe via JetStream, without JetStream, after an ensure failure, with invalid JSON; `_ensure_stream` cases | 9 to 3 | `test_given_jetstream_working_or_failing_when_publishing_then_one_path_delivers_it`, `TestNATSClientDurableSubscribe::test_given_jetstream_states_when_subscribing_durably_then_each_message_reaches_the_callback`, `test_given_jetstream_states_when_ensuring_a_stream_then_it_is_ensured_only_with_jetstream` (now also asserts the stream's subjects) |
+| `test_telemetry.py`: `init_db` table and WAL mode, `write_event` one and many | 4 to 1 | `test_given_a_new_db_when_events_are_written_then_each_persists_with_its_fields_in_wal_mode` |
+| `test_telemetry.py`: `_is_enabled` cases, `_get_machine_id` pair | 6 to 2 | `test_given_telemetry_configs_when_checking_enabled_then_only_an_explicit_false_disables_it`, `test_given_ai_host_set_or_nothing_identifying_the_machine_when_naming_it_then_never_the_hostname` |
+| `test_memory.py`: handler event filtering (MEMORY.md, other file, created event); duplicate start, settle, still writing, not dreaming | 7 to 2 | `TestMemoryFileHandler::test_given_file_events_when_handled_then_only_a_modified_memory_md_starts_a_dream`, `..._repeated_writes_when_checking_settle_then_one_dream_starts_and_ends_after_the_debounce` |
+| `test_memory.py`: `_find_memory_dirs` cases; `memory_watch` publish and publish-error | 6 to 2 | `test_given_a_projects_tree_when_finding_memory_dirs_then_memory_subdirs_win_and_bare_memory_md_falls_back`, `TestMemoryWatch::test_given_publish_working_or_failing_when_a_dream_starts_and_settles_then_both_events_go_out_or_are_logged` |
+| `test_sync_watch.py`: acquire cases, release cases | 6 to 2 | `TestPidFileGuard::test_given_no_stale_or_live_pid_files_when_acquiring_then_only_a_live_holder_blocks`, `..._own_taken_over_or_absent_pid_files_when_releasing_then_only_our_own_is_removed` |
+
+Kept although the audit marked the file for cuts:
+
+- `test_session_exit.py` is unchanged (estimate 10). Every test drives `exit_session` with real processes, and each is the only guard of a distinct refusal or signal-ordering path. A refused exit commits state that the next call reads, so the refusal cases cannot share one table without rebuilding the run between rows.
+- `test_transport.py` saved 11 against an estimate of 14. The remaining loop tests each drive a different branch of the transport loop: a VPN change by NATS or by poll, the diagnostic read, the retry limits and the give-up paths.
+- `test_telemetry.py` and `test_memory.py` keep their daemon tests for already-running, NATS-unavailable, no-memory-dirs, interrupt and write-error. They are pre-standard mocked tests, but each is the only guard of its exit code or error line.
+- `test_quota_db.py` keeps `TestGetQuotaDbPath`. The statusline script opens that path directly, so the default location is a contract.
+
+Batch 3 part B deletes nothing under `src/`. Collapsing the quota week tests found a boundary bug in `quota_db._get_current_week_start`: a time exactly one week before the reset anchor was placed in the week before its own. That fix is a separate commit with its own reproduction row.
 
 ## Batch 2: backend cases removed and the contract tests that cover them
 
