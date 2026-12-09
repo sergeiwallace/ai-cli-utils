@@ -126,7 +126,7 @@ from .iterm2 import (  # noqa: F401
     _resolve_iterm2_config,
     _set_iterm2_name_by_tty,
 )
-from .launch_logging import AGENT_DIAGNOSTIC_ENV, REMOTE_DIAGNOSTIC_ENV, create_launch_log
+from .launch_logging import AGENT_DIAGNOSTIC_ENV, REMOTE_DIAGNOSTIC_ENV, LaunchLog, create_launch_log
 from .launch_reporter import InstallOrigin, LaunchReporter
 from .name_commands import COMMANDS as _NAME_COMMANDS
 from .output import Tag, Untagged
@@ -6842,6 +6842,7 @@ def _do_session_launch(
     no_direnv: bool = False,
     reporter: LaunchReporter | None = None,
     launch_log_path: str | None = None,
+    launch_log: LaunchLog | None = None,
     dry_run: bool = False,
     remote_args: "list[str] | None" = None,
     detached: bool = False,
@@ -7606,6 +7607,10 @@ def _do_session_launch(
                     sys.exit(1)
                 _new_note = None if resume else _new_session_note(engine, name, remote_prefix, remote_ai_name)
                 _session_phase.outcome(_new_note or f"resolved {remote_session_id}")
+        if launch_log is not None and remote_session_id:
+            rekeyed = launch_log.rekey(remote_session_id)
+            if rekeyed is not None:
+                launch_log_path = str(rekeyed)
         if remote_session_id:
             for _naming_arg in _remote_launch_naming_args(naming or _NamingRequest()):
                 remote_cmd += f" {_naming_arg}"
@@ -7984,6 +7989,10 @@ def _do_session_launch(
         except _session.SessionSlotAmbiguityError as exc:
             reporter.error("session", str(exc))
             sys.exit(1)
+        if launch_log is not None and session_id:
+            rekeyed = launch_log.rekey(session_id)
+            if rekeyed is not None:
+                launch_log_path = str(rekeyed)
         _dry_run_saved_no_worktree = (
             engine == "g"
             and not no_worktree
@@ -8119,6 +8128,10 @@ def _do_session_launch(
             else None
         )
     reporter.phase("session").outcome(_new_note or f"resolved {ai_name}")
+    if launch_log is not None and session_id:
+        rekeyed = launch_log.rekey(session_id)
+        if rekeyed is not None:
+            launch_log_path = str(rekeyed)
     if (
         engine in ("g", "cx")
         and not bare
@@ -9358,6 +9371,7 @@ def _session_command(engine: str):
                 no_direnv=no_direnv,
                 reporter=reporter,
                 launch_log_path=str(launch_log.path) if launch_log.path is not None else None,
+                launch_log=launch_log,
                 dry_run=dry_run,
                 remote_args=list(remote_args),
                 attach=_out.stdin_is_tty() and not split,
