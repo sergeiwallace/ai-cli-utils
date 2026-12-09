@@ -308,13 +308,14 @@ class TestGetEngineScript:
         assert "exit 79" in script
 
     def test_given_pi_engine_when_generating_script_then_launches_named_pi_session(self):
-        script = get_engine_script(
-            engine="p",
-            ai_name="myproject-1",
-            session="p-myproject-1",
-            prefix="p-myproject-",
-            project_prefix="myproject",
-        )
+        with patch("ai_cli.pi_session.provider_requires_model", return_value=False):
+            script = get_engine_script(
+                engine="p",
+                ai_name="myproject-1",
+                session="p-myproject-1",
+                prefix="p-myproject-",
+                project_prefix="myproject",
+            )
 
         assert 'export PI_TMUX_SESSION="$tmux_session"' in script
         assert 'if true; then run_agent pi --continue --provider openai-codex --name "$ai_name"; else' in script
@@ -323,14 +324,15 @@ class TestGetEngineScript:
     def test_given_pi_provider_configured_when_generating_script_then_uses_configured_provider(self):
         # pi's own default provider (google) is silently unready on a
         # typical setup, so every pi launch must carry an explicit --provider.
-        script = get_engine_script(
-            engine="p",
-            ai_name="myproject-1",
-            session="p-myproject-1",
-            prefix="p-myproject-",
-            project_prefix="myproject",
-            pi_provider="anthropic",
-        )
+        with patch("ai_cli.pi_session.provider_requires_model", return_value=False):
+            script = get_engine_script(
+                engine="p",
+                ai_name="myproject-1",
+                session="p-myproject-1",
+                prefix="p-myproject-",
+                project_prefix="myproject",
+                pi_provider="anthropic",
+            )
 
         assert 'run_agent pi --continue --provider anthropic --name "$ai_name"' in script
 
@@ -692,7 +694,10 @@ def test_given_pi_or_codex_bare_launches_when_building_the_command_then_each_mat
         (("cx", {"resume": True}), ["codex", "--dangerously-bypass-approvals-and-sandbox", "resume", "--last"]),
     ]
     wrong = []
-    with patch("ai_cli.codex_session.exclusive_process_flags", return_value=[]):
+    with (
+        patch("ai_cli.codex_session.exclusive_process_flags", return_value=[]),
+        patch("ai_cli.pi_session.provider_requires_model", return_value=False),
+    ):
         for (engine, kwargs), expected in rows:
             command = _bare_engine_command(engine, "myproject-1", Path.cwd(), None, "--no-sandbox", [], **kwargs)
             if command != expected:

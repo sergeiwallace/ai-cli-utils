@@ -343,6 +343,26 @@ def test_given_remote_hosts_when_a_remote_alias_is_not_listed_then_that_session_
     assert "ai c -R -m devbox 1" in only[1]
 
 
+def test_given_adopted_remote_record_with_null_session_when_restoring_then_skipped_not_relaunched(machine):
+    machine.config("")
+    unknown = _record("c-r-myproject-2", kind="remote", alias="devbox")
+    unknown["remote"] = {"alias": "devbox", "session": None}
+    known = _record("c-r-myproject-1", kind="remote", alias="devbox")
+    machine.seat(known, unknown)
+
+    dry_code, dry_out, _ = _restore("--dry-run")
+    assert dry_code == 0
+    assert "c-r-myproject-2: skipped (remote session unknown; re-dial it by hand)" in dry_out
+    assert "c-r-myproject-2: would restore" not in dry_out
+
+    code, out, _ = _restore()
+    assert code == 0
+    assert "c-r-myproject-1: restored (window 0 tab 0 pane 0)" in out
+    assert "c-r-myproject-2: skipped (remote session unknown; re-dial it by hand)" in out
+    (only,) = machine.system.typed()
+    assert "ai c -R -m devbox 1" in only[1]
+
+
 @pytest.mark.parametrize(
     ("restore_keys", "flags", "skipped_line"),
     [

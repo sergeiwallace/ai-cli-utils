@@ -70,6 +70,13 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         qdb.set_db_path(None)  # type: ignore[arg-type]
 
 
+def _assert_reset_bound_takes_the_total_colour(raw: str, total: str, bound: str) -> None:
+    """The reset-bound (N%) carries the same colour as the total multiplied %."""
+    match = re.search(r"(\x1b\[[0-9;]*m)" + re.escape(total), raw)
+    assert match, raw
+    assert f"({match.group(1)}{bound}\033[0m)" in raw, raw
+
+
 def test_given_codex_planned_reset_toml_when_rendered_then_dual_reading_and_merged_reset_appear(
     tmp_path: Path, isolated_env: Path
 ):
@@ -441,6 +448,7 @@ def test_given_claude_state_and_planned_reset_toml_when_rendered_then_ccwk_dual_
     clean = _strip_ansi(raw)
     assert "ccWk 96% → +1% (93%) 🔄(1/1) ↻" in clean
     assert "\033[1;38;2;217;119;87mccWk\033[0m" in raw
+    _assert_reset_bound_takes_the_total_colour(raw, "96%", "93%")
 
 
 def test_given_claude_quota_cache_dual_reading_when_rendered_then_preserves_dual_reading_and_appends_reset(
@@ -484,6 +492,7 @@ def test_given_claude_quota_cache_dual_reading_when_rendered_then_preserves_dual
     clean = _strip_ansi(raw)
     assert "ccWk 96% → +1% (93%) 🔄(1/1) ↻" in clean
     assert "\033[1;38;2;217;119;87mccWk\033[0m" in raw
+    _assert_reset_bound_takes_the_total_colour(raw, "96%", "93%")
 
 
 def test_given_claude_cache_single_reading_and_active_schedule_when_rendered_then_upgrades_to_dual_reading(

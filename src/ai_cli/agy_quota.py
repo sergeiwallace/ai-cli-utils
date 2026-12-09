@@ -83,6 +83,7 @@ _MODEL_SUFFIX_EFFORT_RE = re.compile(
 _PLAIN_CCWK_RE = re.compile(r"^ccWk\s+(\d+)%(.*)$")
 _PLAIN_CCWK_PACE_RE = re.compile(r"^ccWk\s+(\d+)%\s+([↑↓→])\s+([+-]\d+)%(.*)$")
 _LEGACY_RESET_ICON_RE = re.compile(r"🔄(?!\()")
+_PLAIN_RESET_BOUND_RE = re.compile(r"^(\s+)\((\d+)%\)")
 _EFFORT_ALIASES: dict[str, str] = {
     "low": "low",
     "med": "med",
@@ -1184,7 +1185,7 @@ def _render_planned_weekly_segment(
         f"{segment.adapter.identity_color}{segment.adapter.label}{_RESET} "
         f"{pace_color}{round(budget_pct)}%{_RESET} "
         f"{arrow} {pace_color}{round(delta):+d}%{_RESET} "
-        f"({round(used_pct)}%) \U0001f504({budget.redeemed}/{budget.planned})"
+        f"({pace_color}{round(used_pct)}%{_RESET}) \U0001f504({budget.redeemed}/{budget.planned})"
     )
 
 
@@ -1197,6 +1198,7 @@ def _format_cached_ccwk(raw_text: str, quota_thresholds: dict[str, float]) -> st
         rest = pace_match.group(4)
         seg = _quota.QuotaStatuslineSegment(_quota.CLAUDE_WEEKLY_QUOTA)
         pace_color = seg.color_for_delta(float(delta_int))
+        rest = _PLAIN_RESET_BOUND_RE.sub(lambda m: f"{m.group(1)}({pace_color}{m.group(2)}%{_RESET})", rest, count=1)
         return (
             f"{_ANTHROPIC_ORANGE}ccWk{_RESET} "
             f"{pace_color}{pct_int}%{_RESET} "

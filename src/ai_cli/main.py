@@ -42,6 +42,7 @@ from . import launch_reporter as _launch_reporter
 from . import name_reconcile_trigger as _name_reconcile_trigger
 from . import native_deps as _native_deps
 from . import output as _out
+from . import pi_session as _pi_session
 from . import process_manager as _process_manager
 from . import remote_machines as _remote_machines
 from . import retry as _retry
@@ -372,7 +373,9 @@ def _session_wake_watch_loop(config: dict, slug: str) -> str | None:
         return None
 
 
-def _start_session_wake_watcher(config: dict, tmux_session: str, slug: str, *, loop: str | None = None) -> None:
+def _start_session_wake_watcher(
+    config: dict, tmux_session: str, slug: str, *, loop: str | None = None, socket: str | None = None
+) -> None:
     """Run the optional session watcher under tmux, independent of the agent.
 
     The new-window call is bounded by one attempt's timeout and never retried: a second
@@ -383,7 +386,9 @@ def _start_session_wake_watcher(config: dict, tmux_session: str, slug: str, *, l
         return
     try:
         created = subprocess.run(
-            tmux_binary.argv("new-window", "-d", "-t", f"{tmux_session}:", "-n", "wake-watch", "sh", "-c", loop),
+            tmux_binary.argv_for_socket(
+                socket, "new-window", "-d", "-t", f"{tmux_session}:", "-n", "wake-watch", "sh", "-c", loop
+            ),
             capture_output=True,
             timeout=_retry.policy("wake_sidecar").timeout_for(1),
             check=False,
@@ -488,7 +493,7 @@ def _tmux_client_here() -> "tuple[str, str] | str | None":
     return session_id, max(clients)[1]
 
 
-def _attach_terminal(target: str, *, detach_others: bool = False) -> NoReturn:
+def _attach_terminal(target: str, *, detach_others: bool = False, socket: str | None = None) -> NoReturn:
     """Put this terminal on tmux session ``target``: the one way a launch enters a session.
 
     Outside tmux the terminal becomes the session's client (``attach-session``, exec'd), so
@@ -498,13 +503,15 @@ def _attach_terminal(target: str, *, detach_others: bool = False) -> NoReturn:
     teardown sends it back there, to the shell that ran ``ai`` in its own pane
     (:func:`tmux_ownership.return_switched_client`).
     """
-    if os.environ.get("TMUX"):
-        _switch_tmux_client(target)
+    if os.environ.get("TMUX") and (not socket or tmux_binary.active_socket_name() == socket):
+        _switch_tmux_client(target, socket=socket)
     else:
-        _exec_tmux(tmux_binary.argv("attach-session", *(["-d"] if detach_others else []), "-t", target))
+        _exec_tmux(
+            tmux_binary.argv_for_socket(socket, "attach-session", *(["-d"] if detach_others else []), "-t", target)
+        )
 
 
-def _switch_tmux_client(target: str) -> NoReturn:
+def _switch_tmux_client(target: str, *, socket: str | None = None) -> NoReturn:
     """Switch the tmux client showing this pane to ``target``, recording where it came from; exit."""
     here = _tmux_client_here()
     if here is None:
@@ -512,11 +519,17 @@ def _switch_tmux_client(target: str) -> NoReturn:
     refusal = here if isinstance(here, str) else ""
     if not refusal:
         origin, client = here
-        if not _tmux_ownership.record_return(target, origin, client):
+        tmux_cmd = tmux_binary.command(socket=socket) if socket else None
+        recorded = (
+            _tmux_ownership.record_return(target, origin, client, tmux_command=tmux_cmd)
+            if tmux_cmd
+            else _tmux_ownership.record_return(target, origin, client)
+        )
+        if not recorded:
             refusal = f"this pane is already in {target}, or tmux would not record where its client came from"
         else:
             switched = subprocess.run(
-                tmux_binary.argv("switch-client", "-c", client, "-t", target),
+                tmux_binary.argv_for_socket(socket, "switch-client", "-c", client, "-t", target),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -1087,14 +1100,14 @@ def _settle_stopped_cc_session(entry: Path, record: dict) -> bool:
     return True
 
 
-def _resume_suspended_panes(session: str) -> None:
+def _resume_suspended_panes(session: str, *, socket: str | None = None) -> None:
     """Continue any pane of ``session`` that Ctrl+Z left stopped, before attaching to it.
 
     A session whose pane foreground is stopped cannot respond to anything typed into
     it, so attaching alone would hand the operator a frozen pane.
     """
     listed = subprocess.run(
-        tmux_binary.argv("list-panes", "-s", "-t", session, "-F", "#{pane_pid}"),
+        tmux_binary.argv_for_socket(socket, "list-panes", "-s", "-t", session, "-F", "#{pane_pid}"),
         capture_output=True,
         text=True,
         check=False,
@@ -1447,6 +1460,7 @@ def _bare_engine_command(
     resume: bool = False,
     pi_provider: str = "openai-codex",
     *,
+    pi_model: str | None = None,
     session_id: str | None = None,
     agy_cmd: str | None = None,
     sandbox: bool | None = None,
@@ -1502,7 +1516,8 @@ def _bare_engine_command(
         # Pi's own default provider (google) is silently unready on
         # a fresh/typical setup, so an explicit --provider is required on every
         # launch -- omitting it makes pi fail (near-)silently on every attempt.
-        return ["pi", "--continue", "--provider", pi_provider, "--name", ai_name, *extra_args]
+        pi_flags = _pi_session.launch_flags(pi_provider, pi_model, extra_args=extra_args)
+        return ["pi", "--continue", *pi_flags, "--name", ai_name, *extra_args]
 
     if engine == "cx":
         # Codex has no launch-time name option: resume the thread this session's name
@@ -2167,6 +2182,8 @@ def _engine_script_from_meta(meta: dict, *, expected_session: str | None = None)
         claude_args=meta.get("claude_args"),
         codex_args=meta.get("codex_args"),
         pi_provider=meta.get("pi_provider", "openai-codex"),
+        pi_model=meta.get("pi_model") or None,
+        pi_args=meta.get("pi_args"),
         launch_log_path=meta.get("launch_log_path") or None,
         probe=meta.get("probe", False),
         probe_repo=probe_repo,
@@ -3743,7 +3760,67 @@ def _take_launch_reason(env: "MutableMapping[str, str]") -> str:
     return "" if inherited is not None and reason == inherited else reason
 
 
-def _install_is_editable(venv: "Path") -> bool:
+def _normalized_dist_name(package: str) -> str:
+    return re.sub(r"[-_.]+", "_", package).lower()
+
+
+def _site_packages_dirs(venv: "Path") -> list["Path"]:
+    dirs: list[Path] = []
+    for pattern in ("lib/python*/site-packages", "Lib/site-packages"):
+        for candidate in venv.glob(pattern):
+            if candidate.is_dir():
+                dirs.append(candidate)
+    return dirs
+
+
+def _direct_url_is_editable(site: "Path", dist: str | None) -> bool:
+    for dist_info in site.glob("*.dist-info"):
+        if dist is not None:
+            stem = dist_info.name.removesuffix(".dist-info")
+            pkg_part = stem.split("-", 1)[0]
+            if _normalized_dist_name(pkg_part) != dist:
+                continue
+        direct_url = dist_info / "direct_url.json"
+        if not direct_url.is_file():
+            continue
+        try:
+            payload = json.loads(direct_url.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        dir_info = payload.get("dir_info") if isinstance(payload, dict) else None
+        if isinstance(dir_info, dict) and dir_info.get("editable") is True:
+            return True
+    return False
+
+
+def _uv_tool_dir(uv_bin: str) -> "Path":
+    override = os.environ.get("UV_TOOL_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
+    try:
+        tool_result = subprocess.run([uv_bin, "tool", "dir"], capture_output=True, text=True, timeout=5, check=False)
+        tool_dir_str = tool_result.stdout.strip() if tool_result.returncode == 0 else ""
+        if tool_dir_str:
+            return Path(tool_dir_str)
+    except OSError:
+        pass
+    return _config.get_xdg_data_home().parent / "uv" / "tools"
+
+
+def _find_uv_tool_venv(uv_bin: str, package: str) -> "Path | None":
+    tool_dir = _uv_tool_dir(uv_bin)
+    candidates = [package]
+    lowered = package.lower()
+    if lowered != package:
+        candidates.append(lowered)
+    for name in candidates:
+        candidate = tool_dir / name
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def _install_is_editable(venv: "Path", package: str | None = None) -> bool:
     """Whether this tool environment holds (or is recorded as) an editable install.
 
     Self-update must preserve editability, and NOT because editable is nicer.  A
@@ -3755,20 +3832,24 @@ def _install_is_editable(venv: "Path") -> bool:
     shell cannot resolve ``ai`` at all.
 
     Both evidence sources are consulted because they answer different questions.
-    A marker in ``site-packages`` is ground truth about the CURRENT state.  uv's
-    own ``uv-receipt.toml`` records the ORIGINAL intent and is not rewritten by
-    ``uv pip install``, so it still reads ``editable`` after a plain install has
-    already clobbered the marker — which is exactly the state that needs healing,
-    so either being true means install editably.
+    A marker in ``site-packages`` (or PEP 610 ``direct_url.json``) is ground
+    truth about the CURRENT state.  uv's own ``uv-receipt.toml`` records the
+    ORIGINAL intent and is not rewritten by ``uv pip install``, so it still
+    reads ``editable`` after a plain install has already clobbered the marker —
+    which is exactly the state that needs healing, so either being true means
+    install editably.
     """
-    for pattern in (
-        "lib/python*/site-packages/__editable__*",
-        "lib/python*/site-packages/*_editable_impl_*",
-        "Lib/site-packages/__editable__*",
-        "Lib/site-packages/*_editable_impl_*",
-    ):
-        if any(venv.glob(pattern)):
+    dist = _normalized_dist_name(package) if package else None
+    for site in _site_packages_dirs(venv):
+        if _direct_url_is_editable(site, dist):
             return True
+        if dist is None:
+            if any(site.glob("__editable__*")) or any(site.glob("*_editable_impl_*")):
+                return True
+        else:
+            for marker in (*site.glob("__editable__*"), *site.glob("*_editable_impl_*")):
+                if dist in _normalized_dist_name(marker.name):
+                    return True
     try:
         receipt = (venv / "uv-receipt.toml").read_text(encoding="utf-8")
     except OSError:
@@ -4084,7 +4165,7 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
             # Keep an editable install editable.  Dropping ``-e`` here is what
             # hands the environment back and forth with the fleet installer, and
             # its repair path is destructive — see `_install_is_editable`.
-            editable_install = _install_is_editable(self_venv)
+            editable_install = _install_is_editable(self_venv, package=package)
             if editable_install:
                 if not quiet:
                     _out.emit(Tag.UPDATE, "update", "Preserving editable install.")
@@ -4094,7 +4175,14 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
             if _should_use_uv_link_mode_copy(uv_bin, self_venv):
                 uv_cmd.append("--link-mode=copy")
         else:
-            uv_cmd = [uv_bin, "tool", "install", str(project_path), "--force", *full_reinstall]
+            tool_venv = _find_uv_tool_venv(uv_bin, package)
+            editable_install = tool_venv is not None and _install_is_editable(tool_venv, package=package)
+            uv_cmd = [uv_bin, "tool", "install"]
+            if editable_install:
+                if not quiet:
+                    _out.emit(Tag.UPDATE, "update", "Preserving editable install.")
+                uv_cmd.append("--editable")
+            uv_cmd.extend([str(project_path), "--force", *full_reinstall])
             if _should_use_uv_link_mode_copy(uv_bin):
                 uv_cmd.append("--link-mode=copy")
         result = subprocess.run(uv_cmd, cwd=project_path, capture_output=True, text=True, check=False)
@@ -4111,7 +4199,12 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
         for venv_path_str in extra_venvs:
             venv_path = Path(venv_path_str).expanduser()
             if venv_path.exists():
-                pip_cmd = [uv_bin, "pip", "install", str(project_path), *reinstall]
+                pip_cmd = [uv_bin, "pip", "install"]
+                if _install_is_editable(venv_path, package=package):
+                    if not quiet:
+                        _out.emit(Tag.UPDATE, "update", f"Preserving editable install in {venv_path}.")
+                    pip_cmd.append("-e")
+                pip_cmd.extend([str(project_path), *reinstall])
                 if _should_use_uv_link_mode_copy(uv_bin, venv_path):
                     pip_cmd.append("--link-mode=copy")
                 pip_result = subprocess.run(
@@ -4290,11 +4383,13 @@ def _client_from_pane_rows(rows: Sequence[tuple[str, str]]) -> str | None:
     return next(iter(found)) if len(found) == 1 else None
 
 
-def _probe_g_session_client_from_tmux(session_name: str) -> str | None:
+def _probe_g_session_client_from_tmux(session_name: str, *, socket: str | None = None) -> str | None:
     """Fallback client detection for a live ``g-`` tmux session lacking metadata files."""
     try:
         res = subprocess.run(
-            tmux_binary.argv("list-panes", "-s", "-t", f"={session_name}:", "-F", _G_PANE_QUERY_FORMAT),
+            tmux_binary.argv_for_socket(
+                socket, "list-panes", "-s", "-t", f"={session_name}:", "-F", _G_PANE_QUERY_FORMAT
+            ),
             capture_output=True,
             text=False,
             check=False,
@@ -4319,32 +4414,32 @@ def _probe_g_session_client_from_tmux(session_name: str) -> str | None:
     return _client_from_pane_rows(rows)
 
 
-def _probe_all_g_session_clients_from_tmux() -> dict[str, str | None]:
-    """Batch-probe live ``g-`` tmux sessions in a single ``list-panes -a`` call."""
-    try:
-        res = subprocess.run(
-            tmux_binary.argv("list-panes", "-a", "-F", _G_ALL_PANES_QUERY_FORMAT),
-            capture_output=True,
-            text=False,
-            check=False,
-            timeout=5,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return {}
-    if res.returncode != 0:
-        return {}
-    stdout = _decode_tmux_stdout(res.stdout)
-    if stdout is None:
-        return {}
-
+def _probe_all_g_session_clients_from_tmux(sockets: Sequence[str] | None = None) -> dict[str, str | None]:
+    """Batch-probe live ``g-`` tmux sessions across sockets in one ``list-panes -a`` call per socket."""
     grouped: dict[str, list[tuple[str, str]]] = {}
-    for line in stdout.splitlines():
-        if not line:
+    for sock in sockets or (tmux_binary.DEFAULT_SOCKET,):
+        try:
+            res = subprocess.run(
+                tmux_binary.argv_for_socket(sock, "list-panes", "-a", "-F", _G_ALL_PANES_QUERY_FORMAT),
+                capture_output=True,
+                text=False,
+                check=False,
+                timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
             continue
-        parts = line.split("\t")
-        if len(parts) != 3 or not parts[0].startswith("g-"):
+        if res.returncode != 0:
             continue
-        grouped.setdefault(parts[0], []).append((parts[1], parts[2]))
+        stdout = _decode_tmux_stdout(res.stdout)
+        if stdout is None:
+            continue
+        for line in stdout.splitlines():
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) != 3 or not parts[0].startswith("g-"):
+                continue
+            grouped.setdefault(parts[0], []).append((parts[1], parts[2]))
     return {name: _client_from_pane_rows(rows) for name, rows in grouped.items()}
 
 
@@ -4366,7 +4461,12 @@ def _g_session_client_from_files(session_name: str) -> str | None:
     return None
 
 
-def _g_session_client(session_name: str, *, live_pane_clients: Mapping[str, str | None] | None = None) -> str | None:
+def _g_session_client(
+    session_name: str,
+    *,
+    live_pane_clients: Mapping[str, str | None] | None = None,
+    socket: str | None = None,
+) -> str | None:
     """Identify whether a ``g-`` tmux session belongs to Antigravity (``agy``) or legacy ``gemini``."""
     if not session_name.startswith("g-"):
         return None
@@ -4375,10 +4475,10 @@ def _g_session_client(session_name: str, *, live_pane_clients: Mapping[str, str 
         return from_files
     if live_pane_clients is not None:
         return live_pane_clients.get(session_name)
-    return _probe_g_session_client_from_tmux(session_name)
+    return _probe_g_session_client_from_tmux(session_name, socket=socket)
 
 
-def _verify_live_agy_tmux_session(session_name: str) -> str | None:
+def _verify_live_agy_tmux_session(session_name: str, *, socket: str | None = None) -> str | None:
     """Verify a live ``g-`` tmux session carries the authoritative ``@ai_cli_client agy`` marker.
 
     Trusts only the tmux session option written by ``ai g`` at creation time; refuses when
@@ -4387,7 +4487,7 @@ def _verify_live_agy_tmux_session(session_name: str) -> str | None:
     """
     try:
         res = subprocess.run(
-            tmux_binary.argv("show-options", "-t", f"={session_name}:", "-v", _TMUX_CLIENT_OPTION),
+            tmux_binary.argv_for_socket(socket, "show-options", "-t", f"={session_name}:", "-v", _TMUX_CLIENT_OPTION),
             capture_output=True,
             text=False,
             check=False,
@@ -4438,29 +4538,47 @@ def _cleanup_failed_agy_once_session(
     created_session_id: str | None,
     generation: str | None,
     identity: _tmux_ownership.TmuxSessionIdentity | None,
+    socket: str | None = None,
 ) -> None:
     """Tear down an unstarted one-shot placeholder session without touching unrelated sessions."""
+    tmux_cmd = tmux_binary.command(socket=socket) if socket else None
     if identity is not None:
         with contextlib.suppress(OSError, subprocess.SubprocessError):
-            _tmux_ownership.kill_owned_tmux_session(identity)
+            if tmux_cmd:
+                _tmux_ownership.kill_owned_tmux_session(identity, tmux_command=tmux_cmd)
+            else:
+                _tmux_ownership.kill_owned_tmux_session(identity)
         return
     if created_session_id is not None:
         if generation is not None:
             provisional = _tmux_ownership.TmuxSessionIdentity(created_session_id, session_name, generation)
             with contextlib.suppress(OSError, subprocess.SubprocessError):
-                if _tmux_ownership.kill_owned_tmux_session(provisional):
+                killed_provisional = (
+                    _tmux_ownership.kill_owned_tmux_session(provisional, tmux_command=tmux_cmd)
+                    if tmux_cmd
+                    else _tmux_ownership.kill_owned_tmux_session(provisional)
+                )
+                if killed_provisional:
                     return
-        _tmux_ownership.kill_unmarked_tmux_placeholder(
-            created_session_id,
-            session_name,
-            timeout=_TMUX_ONCE_SETUP_TIMEOUT_SECONDS,
-        )
+        if tmux_cmd:
+            _tmux_ownership.kill_unmarked_tmux_placeholder(
+                created_session_id,
+                session_name,
+                tmux_command=tmux_cmd,
+                timeout=_TMUX_ONCE_SETUP_TIMEOUT_SECONDS,
+            )
+        else:
+            _tmux_ownership.kill_unmarked_tmux_placeholder(
+                created_session_id,
+                session_name,
+                timeout=_TMUX_ONCE_SETUP_TIMEOUT_SECONDS,
+            )
         return
     # new-session -d -s <session_name> just returned 0 (so the name did not exist before),
     # but tmux returned an unexpanded or unusable session id.
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         subprocess.run(
-            tmux_binary.argv("kill-session", "-t", f"={session_name}"),
+            tmux_binary.argv_for_socket(socket, "kill-session", "-t", f"={session_name}"),
             capture_output=True,
             check=False,
             timeout=_TMUX_ONCE_SETUP_TIMEOUT_SECONDS,
@@ -4525,11 +4643,14 @@ def _create_marked_agy_once_session(
     pane_command: str,
     *,
     pre_respawn: Callable[[_tmux_ownership.TmuxSessionIdentity], None] | None = None,
+    socket: str | None = None,
 ) -> _tmux_ownership.TmuxSessionIdentity:
     """Create a detached one-shot ``ai g`` tmux session with ownership-fenced ``@ai_cli_client agy`` before startup."""
+    tmux_cmd = tmux_binary.command(socket=socket) if socket else None
     try:
         result = subprocess.run(
-            tmux_binary.argv(
+            tmux_binary.argv_for_socket(
+                socket,
                 "new-session",
                 "-d",
                 "-P",
@@ -4550,7 +4671,8 @@ def _create_marked_agy_once_session(
         )
         if result.returncode != 0:
             result = subprocess.run(
-                tmux_binary.argv(
+                tmux_binary.argv_for_socket(
+                    socket,
                     "new-session",
                     "-d",
                     "-P",
@@ -4586,21 +4708,41 @@ def _create_marked_agy_once_session(
         created_session_id = candidate_id
         generation = secrets.token_urlsafe(32)
         gen_marked = subprocess.run(
-            tmux_binary.argv("set-option", "-t", created_session_id, "@ai_cli_session_generation", generation),
+            tmux_binary.argv_for_socket(
+                socket, "set-option", "-t", created_session_id, "@ai_cli_session_generation", generation
+            ),
             capture_output=True,
             check=False,
             timeout=_TMUX_ONCE_SETUP_TIMEOUT_SECONDS,
         )
         if gen_marked.returncode != 0:
             raise RuntimeError(f"failed to establish ownership of tmux session '{session_id}'")
-        identity = _tmux_ownership.capture_tmux_session_identity(created_session_id, expected_generation=generation)
+        identity = (
+            _tmux_ownership.capture_tmux_session_identity(
+                created_session_id, expected_generation=generation, tmux_command=tmux_cmd
+            )
+            if tmux_cmd
+            else _tmux_ownership.capture_tmux_session_identity(created_session_id, expected_generation=generation)
+        )
         if identity is None:
             raise RuntimeError(f"failed to establish ownership of tmux session '{session_id}'")
-        if not _tmux_ownership.set_owned_tmux_option(identity, _TMUX_CLIENT_OPTION, "agy"):
+        marked_client = (
+            _tmux_ownership.set_owned_tmux_option(identity, _TMUX_CLIENT_OPTION, "agy", tmux_command=tmux_cmd)
+            if tmux_cmd
+            else _tmux_ownership.set_owned_tmux_option(identity, _TMUX_CLIENT_OPTION, "agy")
+        )
+        if not marked_client:
             raise RuntimeError(f"failed to mark tmux session '{session_id}' as Antigravity (agy)")
         if pre_respawn is not None:
             pre_respawn(identity)
-        if not _tmux_ownership.respawn_owned_tmux_pane(identity, (session_shell, "-c", pane_command)):
+        respawned = (
+            _tmux_ownership.respawn_owned_tmux_pane(
+                identity, (session_shell, "-c", pane_command), tmux_command=tmux_cmd
+            )
+            if tmux_cmd
+            else _tmux_ownership.respawn_owned_tmux_pane(identity, (session_shell, "-c", pane_command))
+        )
+        if not respawned:
             raise RuntimeError(f"failed to start Antigravity one-shot session in tmux session '{session_id}'")
         started = True
         return identity
@@ -4611,6 +4753,7 @@ def _create_marked_agy_once_session(
                 created_session_id=created_session_id,
                 generation=generation,
                 identity=identity,
+                socket=socket,
             )
         if isinstance(exc, (OSError, subprocess.SubprocessError)):
             raise RuntimeError(f"failed to initialize one-shot tmux session '{session_id}': {exc}") from exc
@@ -4619,86 +4762,124 @@ def _create_marked_agy_once_session(
 
 def _do_attach(session_name: str) -> NoReturn:
     tmux_target = f"={session_name}" if session_name.startswith("g-") else session_name
-    try:
-        argv = tmux_binary.argv("has-session", "-t", tmux_target)
-    except tmux_binary.TmuxBinaryMissing as exc:
-        _out.emit(Tag.ATTACH, "attach", str(exc), err=True)
-        sys.exit(1)
-    try:
-        check = subprocess.run(argv, capture_output=True, text=True, check=False)
-    except FileNotFoundError:
-        _out.emit(Tag.ATTACH, "attach", f"tmux executable not found: {argv[0]}", err=True)
-        sys.exit(1)
-    if check.returncode != 0:
-        stderr = getattr(check, "stderr", None)
-        if check.returncode == 1 and tmux_binary.is_session_absent_error(stderr):
-            _out.emit(Tag.ATTACH, "attach", f"No tmux session named '{session_name}'", err=True)
+    matched_sockets: list[str] = []
+    first_error: tuple[str, int, object] | None = None
+    for sock in tmux_binary.discover_sockets():
+        try:
+            argv = tmux_binary.argv_for_socket(sock, "has-session", "-t", tmux_target)
+        except tmux_binary.TmuxBinaryMissing as exc:
+            _out.emit(Tag.ATTACH, "attach", str(exc), err=True)
             sys.exit(1)
-        detail = tmux_binary.stderr_text(stderr) or f"exit status {check.returncode}"
-        resolved = tmux_binary.which() or argv[0]
+        try:
+            check = subprocess.run(argv, capture_output=True, text=True, check=False)
+        except FileNotFoundError:
+            _out.emit(Tag.ATTACH, "attach", f"tmux executable not found: {argv[0]}", err=True)
+            sys.exit(1)
+        if check.returncode == 0:
+            matched_sockets.append(sock)
+            continue
+        stderr = getattr(check, "stderr", None)
+        if not (check.returncode == 1 and tmux_binary.is_session_absent_error(stderr)) and first_error is None:
+            first_error = (argv[0], check.returncode, stderr)
+    if len(matched_sockets) > 1:
+        names = ", ".join(matched_sockets)
         _out.emit(
             Tag.ATTACH,
             "attach",
-            f"tmux ({resolved}) failed while checking '{session_name}': {detail}. "
-            "If another tmux build started the running server, set [tmux] binary in config.toml.",
+            f"Session '{session_name}' exists on multiple tmux sockets ({names}). "
+            f"Attach explicitly with: tmux -L <socket> attach-session -t {tmux_target}",
             err=True,
         )
         sys.exit(1)
-    client = _g_session_client(session_name)
+    if not matched_sockets:
+        if first_error is not None:
+            err_bin, err_code, err_stderr = first_error
+            detail = tmux_binary.stderr_text(err_stderr) or f"exit status {err_code}"
+            resolved = tmux_binary.which() or err_bin
+            _out.emit(
+                Tag.ATTACH,
+                "attach",
+                f"tmux ({resolved}) failed while checking '{session_name}': {detail}. "
+                "If another tmux build started the running server, set [tmux] binary in config.toml.",
+                err=True,
+            )
+            sys.exit(1)
+        _out.emit(Tag.ATTACH, "attach", f"No tmux session named '{session_name}'", err=True)
+        sys.exit(1)
+    target_socket = None if matched_sockets[0] == tmux_binary.DEFAULT_SOCKET else matched_sockets[0]
+    client = _g_session_client(session_name, socket=target_socket) if target_socket else _g_session_client(session_name)
     if client == "agy":
         _out.emit(Tag.ATTACH, "attach", f"Attaching to {session_name} [agy]")
     elif client == "gemini":
         _out.emit(Tag.ATTACH, "attach", f"Attaching to {session_name} [legacy gemini]")
-    _resume_suspended_panes(session_name)
-    _attach_terminal(tmux_target)
+    if target_socket:
+        _resume_suspended_panes(session_name, socket=target_socket)
+        _attach_terminal(tmux_target, socket=target_socket)
+    else:
+        _resume_suspended_panes(session_name)
+        _attach_terminal(tmux_target)
 
 
 def _do_ls(show_all: bool) -> None:
-    try:
-        argv = tmux_binary.argv("list-sessions", "-F", "#{session_name} #{session_activity}")
-    except tmux_binary.TmuxBinaryMissing as exc:
-        _out.emit(Tag.SESSIONS, "list", str(exc), err=True)
-        sys.exit(1)
-    try:
-        res = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except FileNotFoundError:
-        _out.emit(Tag.SESSIONS, "list", f"tmux executable not found: {argv[0]}", err=True)
-        sys.exit(1)
-    if res.returncode != 0:
-        stderr = getattr(res, "stderr", None)
-        if res.returncode == 1 and tmux_binary.is_no_server_error(stderr):
-            _out.emit(Tag.SESSIONS, "list", "No tmux sessions found (is tmux running?)", err=True)
-            sys.exit(0)
-        detail = tmux_binary.stderr_text(stderr) or f"exit status {res.returncode}"
-        resolved = tmux_binary.which() or argv[0]
-        _out.emit(
-            Tag.SESSIONS,
-            "list",
-            f"tmux ({resolved}) failed: {detail}. "
-            "If another tmux build started the running server, set [tmux] binary in config.toml.",
-            err=True,
-        )
-        sys.exit(1)
+    sockets = tmux_binary.discover_sockets()
+    any_server_ok = False
+    first_error: tuple[str, int, object] | None = None
+    sessions_by_name: dict[str, int] = {}
+    session_sockets: dict[str, list[str]] = {}
+    for sock in sockets:
+        try:
+            argv = tmux_binary.argv_for_socket(sock, "list-sessions", "-F", "#{session_name} #{session_activity}")
+        except tmux_binary.TmuxBinaryMissing as exc:
+            _out.emit(Tag.SESSIONS, "list", str(exc), err=True)
+            sys.exit(1)
+        try:
+            res = subprocess.run(
+                argv,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except FileNotFoundError:
+            _out.emit(Tag.SESSIONS, "list", f"tmux executable not found: {argv[0]}", err=True)
+            sys.exit(1)
+        if res.returncode != 0:
+            stderr = getattr(res, "stderr", None)
+            if not (res.returncode == 1 and tmux_binary.is_no_server_error(stderr)) and first_error is None:
+                first_error = (argv[0], res.returncode, stderr)
+            continue
+        any_server_ok = True
+        for line in res.stdout.strip().splitlines():
+            if not line:
+                continue
+            parts = line.split()
+            name = parts[0]
+            try:
+                activity = int(parts[1]) if len(parts) > 1 else 0
+            except ValueError:
+                activity = 0
+            if not show_all and not _AI_SESSION_RE.match(name):
+                continue
+            session_sockets.setdefault(name, []).append(sock)
+            if name not in sessions_by_name or activity > sessions_by_name[name]:
+                sessions_by_name[name] = activity
+    if not any_server_ok:
+        if first_error is not None:
+            err_bin, err_code, err_stderr = first_error
+            detail = tmux_binary.stderr_text(err_stderr) or f"exit status {err_code}"
+            resolved = tmux_binary.which() or err_bin
+            _out.emit(
+                Tag.SESSIONS,
+                "list",
+                f"tmux ({resolved}) failed: {detail}. "
+                "If another tmux build started the running server, set [tmux] binary in config.toml.",
+                err=True,
+            )
+            sys.exit(1)
+        _out.emit(Tag.SESSIONS, "list", "No tmux sessions found (is tmux running?)", err=True)
+        sys.exit(0)
 
     now = int(time.time())
-    sessions = []
-    for line in res.stdout.strip().splitlines():
-        if not line:
-            continue
-        parts = line.split()
-        name = parts[0]
-        try:
-            activity = int(parts[1]) if len(parts) > 1 else 0
-        except ValueError:
-            activity = 0
-        if not show_all and not _AI_SESSION_RE.match(name):
-            continue
-        sessions.append((name, activity))
+    sessions = list(sessions_by_name.items())
 
     if not sessions:
         msg = (
@@ -4738,7 +4919,9 @@ def _do_ls(show_all: bool) -> None:
 
     file_clients = {name: _g_session_client_from_files(name) for name, _ in sessions if name.startswith("g-")}
     live_pane_clients: dict[str, str | None] = (
-        _probe_all_g_session_clients_from_tmux() if any(client is None for client in file_clients.values()) else {}
+        _probe_all_g_session_clients_from_tmux(sockets)
+        if any(client is None for client in file_clients.values())
+        else {}
     )
 
     def _client_tag(name: str) -> str:
@@ -4776,14 +4959,31 @@ def _do_ls(show_all: bool) -> None:
         if result.returncode != 0 or not result.stdout.strip():
             sys.exit(0)
         selected = result.stdout.strip().split("\t")[0]
-        _resume_suspended_panes(selected)
-        _attach_terminal(selected)
+        matched = session_sockets.get(selected, [tmux_binary.DEFAULT_SOCKET])
+        if len(matched) > 1:
+            names = ", ".join(matched)
+            _out.emit(
+                Tag.ATTACH,
+                "attach",
+                f"Session '{selected}' exists on multiple tmux sockets ({names}). "
+                f"Attach explicitly with: tmux -L <socket> attach-session -t {selected}",
+                err=True,
+            )
+            sys.exit(1)
+        selected_socket = None if matched[0] == tmux_binary.DEFAULT_SOCKET else matched[0]
+        if selected_socket:
+            _resume_suspended_panes(selected, socket=selected_socket)
+            _attach_terminal(selected, socket=selected_socket)
+        else:
+            _resume_suspended_panes(selected)
+            _attach_terminal(selected)
     else:
         # Plain list fallback
         for i, (name, activity) in enumerate(sessions, 1):
             project = _project_from_session(name)
+            project_label = f"  ({project})" if project != name else ""
             _out.emit(
-                Tag.SESSIONS, "list", f"  {i}. {name}  ({project}){_client_tag(name)}  {_human_age(activity)} ago"
+                Tag.SESSIONS, "list", f"  {i}. {name}{project_label}{_client_tag(name)}  {_human_age(activity)} ago"
             )
         _out.emit(Tag.SESSIONS, "list", "\nTo attach: ai attach <name>")
         _out.emit(Tag.SESSIONS, "list", "Install fzf for an interactive picker.", err=True)
@@ -5200,7 +5400,7 @@ def _launch_hosts_text(
     )
 
 
-def _tmux_session_has_live_pane(session_name: str) -> bool:
+def _tmux_session_has_live_pane(session_name: str, *, socket: str | None = None) -> bool:
     """True when tmux has a session named exactly ``session_name`` with a live pane.
 
     The ``=name:`` target is load-bearing: a bare name is a PREFIX match in tmux, so
@@ -5208,7 +5408,7 @@ def _tmux_session_has_live_pane(session_name: str) -> bool:
     resolves a window called ``name`` in another session.
     """
     result = subprocess.run(
-        tmux_binary.argv("list-panes", "-s", "-t", f"={session_name}:", "-F", "#{pane_dead}"),
+        tmux_binary.argv_for_socket(socket, "list-panes", "-s", "-t", f"={session_name}:", "-F", "#{pane_dead}"),
         capture_output=True,
         text=True,
         check=False,
@@ -5216,12 +5416,22 @@ def _tmux_session_has_live_pane(session_name: str) -> bool:
     return result.returncode == 0 and "0" in (result.stdout or "").split()
 
 
-def _report_detached_launch(session_name: str, reporter: LaunchReporter, split: bool = False) -> None:
+def _report_detached_launch(
+    session_name: str, reporter: LaunchReporter, split: bool = False, *, socket: str | None = None
+) -> None:
     """Report success only after tmux confirms a live pane; with ``split``, attach it in an iTerm2 split."""
-    if not _tmux_session_has_live_pane(session_name):
+    has_live = (
+        _tmux_session_has_live_pane(session_name, socket=socket)
+        if socket
+        else _tmux_session_has_live_pane(session_name)
+    )
+    if not has_live:
         reporter.error("tmux", f"session '{session_name}' has no live pane after launch")
         sys.exit(1)
-    reporter.phase("session").outcome(f"{session_name} running detached; attach with `tmux attach -t ={session_name}`")
+    socket_hint = f"-L {socket} " if socket else ""
+    reporter.phase("session").outcome(
+        f"{session_name} running detached; attach with `tmux {socket_hint}attach -t ={session_name}`"
+    )
     if split:
         _split_attach(session_name, reporter)
 
@@ -6945,6 +7155,7 @@ def _do_session_launch(
     # anything parsing stdout. Client and server are separate lines on purpose --
     # the server answers every format query, so a client-only version would state
     # a compatibility that may not hold mid-upgrade.
+    _tmux_socket: str | None = None
     if tmux_report_wanted:
         # A bare launch queries no version: it must invoke tmux zero times,
         # which test_bare_worktree pins and which is the right contract --
@@ -6984,24 +7195,30 @@ def _do_session_launch(
         # beside a successful-looking launch is the shape that produced the
         # incident.
         if _tmux_report.versions_disagree:
-            reporter.error(
-                "tmux",
-                f"{_tmux_report.kind} client is "
-                f"{_tmux_report.client_version} ({_tmux_report.path}) but the running server is "
-                f"{_tmux_report.server_version}.\n"
-                "  With more than one tmux installed, the server may belong to the other one: stop it\n"
-                "  with that tmux's own `tmux kill-server`, and keep one tmux first on PATH.\n"
-                "  A session created now would be unattachable: the server "
-                "accepts new-session, then the\n"
-                "  attach fails with 'open terminal failed: not a terminal', "
-                "leaving a session you cannot enter.\n"
-                "  A tmux server keeps its version until its LAST session "
-                "exits, so either:\n"
-                "    - exit every session on the running server, then relaunch "
-                "(it restarts at the client's version), or\n"
-                "    - launch with -b/--bare, which uses no tmux at all.",
+            _tmux_socket = None if bare else _tmux_report.upgrade_socket
+            if _tmux_socket is None:
+                reporter.error(
+                    "tmux",
+                    f"{_tmux_report.kind} client is "
+                    f"{_tmux_report.client_version} ({_tmux_report.path}) but the running server is "
+                    f"{_tmux_report.server_version}.\n"
+                    "  With more than one tmux installed, the server may belong to the other one: stop it\n"
+                    "  with that tmux's own `tmux kill-server`, and keep one tmux first on PATH.\n"
+                    "  A session created now would be unattachable: the server "
+                    "accepts new-session, then the\n"
+                    "  attach fails with 'open terminal failed: not a terminal', "
+                    "leaving a session you cannot enter.\n"
+                    "  A tmux server keeps its version until its LAST session "
+                    "exits, so either:\n"
+                    "    - exit every session on the running server, then relaunch "
+                    "(it restarts at the client's version), or\n"
+                    "    - launch with -b/--bare, which uses no tmux at all.",
+                )
+                sys.exit(1)
+            reporter.phase("tmux").outcome(
+                f"launching on fallback socket {_tmux_socket} while default server stays on {_tmux_report.server_version}"
             )
-            sys.exit(1)
+    _tmux_cmd = tmux_binary.command(socket=_tmux_socket) if _tmux_socket else None
 
     # tmux refuses to nest a client, so an attached launch from inside a tmux pane switches
     # the client already showing this pane to the new session (_attach_terminal), and the
@@ -7086,7 +7303,10 @@ def _do_session_launch(
         reporter.phase("mode").outcome(_perm_log)
     else:
         reporter.phase("mode").outcome(permissions.log_summary())
-    pi_provider = config.get("pi", {}).get("provider", "openai-codex")
+    pi_cfg = config.get("pi", {})
+    configured_pi_provider = pi_cfg.get("provider")
+    pi_provider = configured_pi_provider or "openai-codex"
+    pi_model = pi_cfg.get("model") or None
     if agy_print_mode:
         # Headless print runs are synchronous and non-interactive; even a detached
         # invocation that passed the tmux gates above must run bare rather than in tmux.
@@ -7113,6 +7333,19 @@ def _do_session_launch(
     if engine == "p" and not shutil.which("pi"):
         reporter.error("request", "pi executable not found on PATH. Install pi, then retry.")
         sys.exit(1)
+    if engine == "p":
+        try:
+            _pi_session.validate_launch_args(pi_model=pi_model, extra_args=extra_args)
+        except _pi_session.PiLaunchArgError as exc:
+            reporter.error("request", str(exc))
+            sys.exit(1)
+        pi_warning = _pi_session.omitted_provider_warning(
+            configured_provider=configured_pi_provider,
+            pi_model=pi_model,
+            extra_args=extra_args,
+        )
+        if pi_warning:
+            reporter.warning("mode", pi_warning)
     if engine == "cx" and not shutil.which("codex"):
         reporter.error("request", "codex executable not found on PATH. Install Codex, then retry.")
         sys.exit(1)
@@ -7806,15 +8039,46 @@ def _do_session_launch(
         )
     if resume_target is not None and resume_target.session:
         session = resume_target.session
+        _resume_socket: str | None = None
+        _discovered = tmux_binary.discover_sockets()
+        if len(_discovered) > 1:
+            _resume_sockets = [
+                sock
+                for sock in _discovered
+                if subprocess.run(
+                    tmux_binary.argv_for_socket(sock, "has-session", "-t", f"={session}"),
+                    capture_output=True,
+                    check=False,
+                ).returncode
+                == 0
+            ]
+            if len(_resume_sockets) > 1:
+                reporter.error(
+                    "resume",
+                    f"session '{session}' exists on multiple tmux sockets ({', '.join(_resume_sockets)}); "
+                    f"attach explicitly with: tmux -L <socket> attach-session -t ={session}",
+                )
+                sys.exit(1)
+            if _resume_sockets and _resume_sockets[0] != tmux_binary.DEFAULT_SOCKET:
+                _resume_socket = _resume_sockets[0]
         _session_launch_state.reattach(session)
         if not is_remote:
             _track_launch(reporter, kind="local", name=name, session_name=session)
         reporter.handoff(engine=_engine_display_name(engine), session=session)
-        _resume_suspended_panes(session)
+        if _resume_socket:
+            _resume_suspended_panes(session, socket=_resume_socket)
+        else:
+            _resume_suspended_panes(session)
         if not attach:
-            _report_detached_launch(session, reporter, split=split)
+            if _resume_socket:
+                _report_detached_launch(session, reporter, split=split, socket=_resume_socket)
+            else:
+                _report_detached_launch(session, reporter, split=split)
             return
-        _attach_terminal(session)
+        if _resume_socket:
+            _attach_terminal(session, socket=_resume_socket)
+        else:
+            _attach_terminal(session)
 
     # Stale-session sweeping and index discovery both drive tmux. In bare mode
     # there is no tmux server to query (it may not even be installed), so skip
@@ -7921,7 +8185,14 @@ def _do_session_launch(
         allow_partial=allow_partial_migration,
         offer_override=replay_recipe is None,
         attaching_live=lambda: (
-            replay_recipe is None and not bare and not sandbox and _tmux_session_has_live_pane(session_id)
+            replay_recipe is None
+            and not bare
+            and not sandbox
+            and (
+                _tmux_session_has_live_pane(session_id, socket=_tmux_socket)
+                if _tmux_socket
+                else _tmux_session_has_live_pane(session_id)
+            )
         ),
     )
     if engine == "c":
@@ -8030,7 +8301,16 @@ def _do_session_launch(
         # has-session check further down that knows the session is live. A session
         # with only dead panes is replaced rather than attached, and --sandbox replaces
         # a live one, so both of those are still synchronized for the engine they start.
-        _attaching_live = bool(worktree_path) and not bare and not sandbox and _tmux_session_has_live_pane(session_id)
+        _attaching_live = (
+            bool(worktree_path)
+            and not bare
+            and not sandbox
+            and (
+                _tmux_session_has_live_pane(session_id, socket=_tmux_socket)
+                if _tmux_socket
+                else _tmux_session_has_live_pane(session_id)
+            )
+        )
         if _attaching_live:
             reporter.phase("worktree").outcome(
                 f"sync skipped: {session_id} is running in {worktree_path.name if worktree_path else ''}; "
@@ -8260,6 +8540,7 @@ def _do_session_launch(
                 effective_agy_args if engine == "g" else extra_args,
                 resume=resume,
                 pi_provider=pi_provider,
+                pi_model=pi_model,
                 session_id=session_id,
                 agy_cmd=agy_cmd,
                 sandbox=use_sandbox,
@@ -8380,6 +8661,7 @@ def _do_session_launch(
                 sandbox_flag,
                 effective_agy_args if engine == "g" else extra_args,
                 pi_provider=pi_provider,
+                pi_model=pi_model,
                 session_id=session_id,
                 agy_cmd=agy_cmd,
                 sandbox=use_sandbox,
@@ -8418,8 +8700,9 @@ def _do_session_launch(
                 target_root,
                 uuid,
                 sandbox_flag,
-                [],
+                list(extra_args) if engine == "p" else [],
                 pi_provider=pi_provider,
+                pi_model=pi_model,
                 sandbox=use_sandbox,
             )
             if engine == "cx":
@@ -8432,7 +8715,13 @@ def _do_session_launch(
                 raise RuntimeError("session already exists or tmux could not be checked")
             loop = _session_wake_watch_loop(config, ai_name) if not is_remote and not detached else None
             pre_respawn = (
-                (lambda ident: _start_session_wake_watcher(config, ident.session_id, ai_name, loop=loop))
+                (
+                    lambda ident: (
+                        _start_session_wake_watcher(config, ident.session_id, ai_name, loop=loop, socket=_tmux_socket)
+                        if _tmux_socket
+                        else _start_session_wake_watcher(config, ident.session_id, ai_name, loop=loop)
+                    )
+                )
                 if loop is not None
                 else None
             )
@@ -8443,6 +8732,7 @@ def _do_session_launch(
                     _session_shell,
                     once_pane_cmd,
                     pre_respawn=pre_respawn,
+                    socket=_tmux_socket,
                 )
             except RuntimeError as exc:
                 if detached:
@@ -8452,24 +8742,30 @@ def _do_session_launch(
             if detached:
                 return
             if not attach:
-                _report_detached_launch(session_id, reporter, split=split)
+                if _tmux_socket:
+                    _report_detached_launch(session_id, reporter, split=split, socket=_tmux_socket)
+                else:
+                    _report_detached_launch(session_id, reporter, split=split)
                 return
-            if (
+            once_live = (
                 _tmux_ownership.capture_tmux_session_identity(
+                    once_identity.session_id, expected_generation=once_identity.generation, tmux_command=_tmux_cmd
+                )
+                if _tmux_cmd
+                else _tmux_ownership.capture_tmux_session_identity(
                     once_identity.session_id, expected_generation=once_identity.generation
                 )
-                is None
-            ):
+            )
+            if once_live is None:
                 _handle_once_session_exited_before_attach(session_id, launch_log_path, reporter)
                 return
             reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
-            _exec_tmux(tmux_binary.argv("attach-session", "-t", once_identity.session_id))
+            _exec_tmux(tmux_binary.argv_for_socket(_tmux_socket, "attach-session", "-t", once_identity.session_id))
             return
         identity_flags = ["-e", f"AI_SESSION_NAME={ai_name}"]
         if engine in ("c", "cx"):
             identity_flags += ["-e", f"CLAUDE_CODE_TASK_LIST_ID={ai_name}"]
-        once_argv = tmux_binary.argv(
-            "new-session",
+        once_args = (
             "-s",
             session_id,
             *_tmux_env_flags,
@@ -8479,11 +8775,13 @@ def _do_session_launch(
             "-c",
             once_pane_cmd,
         )
+        once_argv = tmux_binary.argv_for_socket(_tmux_socket, "new-session", *once_args)
+        once_detached_argv = tmux_binary.argv_for_socket(_tmux_socket, "new-session", "-d", *once_args)
         if detached:
             if _session_registry._local_session_alive(session_id) is not False:
                 raise RuntimeError("session already exists or tmux could not be checked")
             result = subprocess.run(
-                [*once_argv[:2], "-d", *once_argv[2:]],
+                once_detached_argv,
                 capture_output=True,
                 check=False,
             )
@@ -8496,19 +8794,28 @@ def _do_session_launch(
             reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
             _exec_tmux(once_argv)
         result = subprocess.run(
-            [*once_argv[:2], "-d", *once_argv[2:]],
+            once_detached_argv,
             capture_output=True,
             check=False,
         )
         if result.returncode != 0:
             reporter.error("tmux", "could not create one-shot session")
             sys.exit(1)
-        _start_session_wake_watcher(config, f"={session_id}", ai_name, loop=loop)
+        if _tmux_socket:
+            _start_session_wake_watcher(config, f"={session_id}", ai_name, loop=loop, socket=_tmux_socket)
+        else:
+            _start_session_wake_watcher(config, f"={session_id}", ai_name, loop=loop)
         if not attach:
-            _report_detached_launch(session_id, reporter, split=split)
+            if _tmux_socket:
+                _report_detached_launch(session_id, reporter, split=split, socket=_tmux_socket)
+            else:
+                _report_detached_launch(session_id, reporter, split=split)
             return
         reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
-        _attach_terminal(f"={session_id}")
+        if _tmux_socket:
+            _attach_terminal(f"={session_id}", socket=_tmux_socket)
+        else:
+            _attach_terminal(f"={session_id}")
 
     # Assign iTerm2 color slot before generating the script so both the pre-launch
     # emission and the embedded bash variables use the same slot.
@@ -8555,6 +8862,8 @@ def _do_session_launch(
         codex_args=list(extra_args) if engine == "cx" and extra_args else None,
         resume=resume,
         pi_provider=pi_provider,
+        pi_model=pi_model,
+        pi_args=list(extra_args) if engine == "p" and extra_args else None,
         launch_log_path=launch_log_path,
         probe=probe,
         probe_repo=probe_repo,
@@ -8572,21 +8881,36 @@ def _do_session_launch(
     # bare name is a unique-PREFIX match in tmux, so with slot 1 free and slot 10 live
     # `-t c-x-1` answers for c-x-10 -- which attached to slot 10, and under --sandbox
     # killed it as the session "to replace".
-    existing = subprocess.run(tmux_binary.argv("has-session", "-t", f"={session_id}"), capture_output=True, check=False)
+    existing = subprocess.run(
+        tmux_binary.argv_for_socket(_tmux_socket, "has-session", "-t", f"={session_id}"),
+        capture_output=True,
+        check=False,
+    )
     if detached and existing.returncode == 0:
         raise RuntimeError("session already exists; detached replay refuses a duplicate")
     if existing.returncode == 0 and sandbox:
-        identity = _tmux_ownership.capture_tmux_session_identity(f"={session_id}:")
+        identity = (
+            _tmux_ownership.capture_tmux_session_identity(f"={session_id}:", tmux_command=_tmux_cmd)
+            if _tmux_cmd
+            else _tmux_ownership.capture_tmux_session_identity(f"={session_id}:")
+        )
         if identity is None:
             reporter.error(
                 "tmux", f"tmux session '{session_id}' exists but is not owned by this tool; refusing to replace it"
             )
             sys.exit(1)
-        if not _tmux_ownership.kill_owned_tmux_session(identity):
+        replaced = (
+            _tmux_ownership.kill_owned_tmux_session(identity, tmux_command=_tmux_cmd)
+            if _tmux_cmd
+            else _tmux_ownership.kill_owned_tmux_session(identity)
+        )
+        if not replaced:
             reporter.error("tmux", f"tmux session '{session_id}' changed before replacement; refusing to kill it")
             sys.exit(1)
         existing = subprocess.run(
-            tmux_binary.argv("has-session", "-t", f"={session_id}"), capture_output=True, check=False
+            tmux_binary.argv_for_socket(_tmux_socket, "has-session", "-t", f"={session_id}"),
+            capture_output=True,
+            check=False,
         )
     if existing.returncode == 0:
         # A supervisor crash leaves the tmux session alive with
@@ -8595,7 +8919,11 @@ def _do_session_launch(
         # treat an all-dead-pane session as absent and let it recreate below. The
         # fingerprint captures that all-dead state and the exact opaque session
         # identity together, then fences both atomically before any kill.
-        adapter = _stale_session_reaper.SubprocessTmuxAdapter()
+        adapter = (
+            _stale_session_reaper.SubprocessTmuxAdapter(tmux_command=_tmux_cmd)
+            if _tmux_cmd
+            else _stale_session_reaper.SubprocessTmuxAdapter()
+        )
         try:
             candidate = next(
                 (item for item in adapter.sessions() if item.session_name == session_id),
@@ -8611,10 +8939,16 @@ def _do_session_launch(
             and adapter.fence_and_kill(candidate.session_id, fingerprint)
         ):
             existing = subprocess.run(
-                tmux_binary.argv("has-session", "-t", f"={session_id}"), capture_output=True, check=False
+                tmux_binary.argv_for_socket(_tmux_socket, "has-session", "-t", f"={session_id}"),
+                capture_output=True,
+                check=False,
             )
     if engine == "g" and existing.returncode == 0:
-        live_refusal = _verify_live_agy_tmux_session(session_id)
+        live_refusal = (
+            _verify_live_agy_tmux_session(session_id, socket=_tmux_socket)
+            if _tmux_socket
+            else _verify_live_agy_tmux_session(session_id)
+        )
         if live_refusal:
             reporter.error("session", live_refusal)
             sys.exit(1)
@@ -8632,23 +8966,40 @@ def _do_session_launch(
         # for iTerm2, then attach (detach stale clients). The pane is renamed by
         # live client tty inside the session script, so there is no GUID to
         # reconcile here on re-attach.
-        _iterm2._configure_tmux_for_iterm2(session_id)
+        if _tmux_socket:
+            _iterm2._configure_tmux_for_iterm2(session_id, socket=_tmux_socket)
+        else:
+            _iterm2._configure_tmux_for_iterm2(session_id)
         active_window = subprocess.run(
-            tmux_binary.argv("display-message", "-p", "-t", f"={session_id}", "#{window_name}"),
+            tmux_binary.argv_for_socket(
+                _tmux_socket, "display-message", "-p", "-t", f"={session_id}", "#{window_name}"
+            ),
             capture_output=True,
             text=True,
             check=False,
         )
         if (active_window.stdout or "").strip() != "wake-watch":
-            _iterm2._rename_tmux_window(session_id, ai_name)
+            if _tmux_socket:
+                _iterm2._rename_tmux_window(session_id, ai_name, socket=_tmux_socket)
+            else:
+                _iterm2._rename_tmux_window(session_id, ai_name)
         if not is_remote and not probe:
             _track_launch(reporter, kind="local", name=name, session_name=session_id)
         reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
-        _resume_suspended_panes(session_id)
+        if _tmux_socket:
+            _resume_suspended_panes(session_id, socket=_tmux_socket)
+        else:
+            _resume_suspended_panes(session_id)
         if not attach:
-            _report_detached_launch(session_id, reporter, split=split)
+            if _tmux_socket:
+                _report_detached_launch(session_id, reporter, split=split, socket=_tmux_socket)
+            else:
+                _report_detached_launch(session_id, reporter, split=split)
             return
-        _attach_terminal(session_id, detach_others=True)
+        if _tmux_socket:
+            _attach_terminal(session_id, detach_others=True, socket=_tmux_socket)
+        else:
+            _attach_terminal(session_id, detach_others=True)
     else:
         # New session: create detached so tmux options can be set before attaching.
         # tmux always allocates a PTY for the pane regardless of client attachment,
@@ -8658,7 +9009,8 @@ def _do_session_launch(
         # supervisor/agent never starts until @ai_cli_client=agy is durably written.
         _initial_pane_cmd = (_session_shell, "-c", "sleep 60") if engine == "g" else (_session_shell, _script_path)
         result = subprocess.run(
-            tmux_binary.argv(
+            tmux_binary.argv_for_socket(
+                _tmux_socket,
                 "new-session",
                 "-d",
                 "-P",
@@ -8679,7 +9031,8 @@ def _do_session_launch(
             stderr = _decode_tmux_stderr(raw).strip()
             # Mac tmux may not support `--` separator — retry without it
             result2 = subprocess.run(
-                tmux_binary.argv(
+                tmux_binary.argv_for_socket(
+                    _tmux_socket,
                     "new-session",
                     "-d",
                     "-P",
@@ -8731,14 +9084,17 @@ def _do_session_launch(
             # it cannot be fenced, and an unfenced `kill-session -t <name>` would destroy a
             # replacement another process created in the interim -- the exact race the
             # *_replacement_survives_* launch tests pin. Report it and let the operator act.
+            _socket_hint = f"-L {_tmux_socket} " if _tmux_socket else ""
             _ownership_lines.append(
-                f"  A session named '{session_id}' may remain; remove it with: tmux kill-session -t {session_id}"
+                f"  A session named '{session_id}' may remain; remove it with: tmux {_socket_hint}kill-session -t {session_id}"
             )
             reporter.error("tmux", "\n".join(_ownership_lines))
             sys.exit(1)
         generation = secrets.token_urlsafe(32)
         marked = subprocess.run(
-            tmux_binary.argv("set-option", "-t", created_session_id, "@ai_cli_session_generation", generation),
+            tmux_binary.argv_for_socket(
+                _tmux_socket, "set-option", "-t", created_session_id, "@ai_cli_session_generation", generation
+            ),
             capture_output=True,
             check=False,
         )
@@ -8746,33 +9102,61 @@ def _do_session_launch(
             Path(_script_path).unlink(missing_ok=True)
             reporter.error("tmux", f"failed to establish ownership of tmux session '{session_id}'")
             sys.exit(1)
-        identity = _tmux_ownership.capture_tmux_session_identity(created_session_id, expected_generation=generation)
+        identity = (
+            _tmux_ownership.capture_tmux_session_identity(
+                created_session_id, expected_generation=generation, tmux_command=_tmux_cmd
+            )
+            if _tmux_cmd
+            else _tmux_ownership.capture_tmux_session_identity(created_session_id, expected_generation=generation)
+        )
         if identity is None:
             Path(_script_path).unlink(missing_ok=True)
             reporter.error("tmux", f"failed to establish ownership of tmux session '{session_id}'")
             sys.exit(1)
-        if engine == "g" and not _tmux_ownership.set_owned_tmux_option(identity, _TMUX_CLIENT_OPTION, "agy"):
-            _tmux_ownership.kill_owned_tmux_session(identity)
-            Path(_script_path).unlink(missing_ok=True)
-            reporter.error("tmux", f"failed to mark tmux session '{session_id}' as Antigravity (agy)")
-            sys.exit(1)
+        if engine == "g":
+            _marked_agy = (
+                _tmux_ownership.set_owned_tmux_option(identity, _TMUX_CLIENT_OPTION, "agy", tmux_command=_tmux_cmd)
+                if _tmux_cmd
+                else _tmux_ownership.set_owned_tmux_option(identity, _TMUX_CLIENT_OPTION, "agy")
+            )
+            if not _marked_agy:
+                if _tmux_cmd:
+                    _tmux_ownership.kill_owned_tmux_session(identity, tmux_command=_tmux_cmd)
+                else:
+                    _tmux_ownership.kill_owned_tmux_session(identity)
+                Path(_script_path).unlink(missing_ok=True)
+                reporter.error("tmux", f"failed to mark tmux session '{session_id}' as Antigravity (agy)")
+                sys.exit(1)
         tmux_mouse_mode = "off" if engine == "p" else "on"
         # How the session ends when its supervisor cannot end it (tmux_ownership.configure_session_end).
         # remain-on-exit is required, as it always was; the rest backs up the supervisor's own
         # teardown, so a tmux that refuses it (one older than 2.2) is reported and the launch goes on.
         # Captured before anything else can split it: the session's only pane is its supervisor's.
-        _supervisor_pane = _tmux_ownership.pane_id_of(f"{identity.session_id}:")
-        _end_refused = _tmux_ownership.configure_session_end(identity.session_id, _supervisor_pane)
+        _supervisor_pane = (
+            _tmux_ownership.pane_id_of(f"{identity.session_id}:", tmux_command=_tmux_cmd)
+            if _tmux_cmd
+            else _tmux_ownership.pane_id_of(f"{identity.session_id}:")
+        )
+        _end_refused = (
+            _tmux_ownership.configure_session_end(identity.session_id, _supervisor_pane, tmux_command=_tmux_cmd)
+            if _tmux_cmd
+            else _tmux_ownership.configure_session_end(identity.session_id, _supervisor_pane)
+        )
         tmux_options = (
-            tmux_binary.argv("set-option", "-t", identity.session_id, "mouse", tmux_mouse_mode),
-            tmux_binary.argv("set-option", "-s", "set-clipboard", "on"),
+            tmux_binary.argv_for_socket(
+                _tmux_socket, "set-option", "-t", identity.session_id, "mouse", tmux_mouse_mode
+            ),
+            tmux_binary.argv_for_socket(_tmux_socket, "set-option", "-s", "set-clipboard", "on"),
         )
         configured_ok = "remain-on-exit" not in _end_refused and all(
             subprocess.run(tmux_option, capture_output=True, check=False).returncode == 0
             for tmux_option in tmux_options
         )
         if not configured_ok:
-            _tmux_ownership.kill_owned_tmux_session(identity)
+            if _tmux_cmd:
+                _tmux_ownership.kill_owned_tmux_session(identity, tmux_command=_tmux_cmd)
+            else:
+                _tmux_ownership.kill_owned_tmux_session(identity)
             Path(_script_path).unlink(missing_ok=True)
             reporter.error("tmux", f"failed to configure tmux session '{session_id}'")
             sys.exit(1)
@@ -8782,25 +9166,49 @@ def _do_session_launch(
                 f"tmux refused {', '.join(_end_refused)} for session '{session_id}': if its supervisor dies "
                 "without ending it, an attached terminal stays on the dead pane until it detaches",
             )
-        if engine == "g" and not _tmux_ownership.respawn_owned_tmux_pane(identity, (_session_shell, _script_path)):
-            _tmux_ownership.kill_owned_tmux_session(identity)
-            Path(_script_path).unlink(missing_ok=True)
-            reporter.error("tmux", f"failed to start Antigravity session in tmux session '{session_id}'")
-            sys.exit(1)
+        if engine == "g":
+            _respawned = (
+                _tmux_ownership.respawn_owned_tmux_pane(
+                    identity, (_session_shell, _script_path), tmux_command=_tmux_cmd
+                )
+                if _tmux_cmd
+                else _tmux_ownership.respawn_owned_tmux_pane(identity, (_session_shell, _script_path))
+            )
+            if not _respawned:
+                if _tmux_cmd:
+                    _tmux_ownership.kill_owned_tmux_session(identity, tmux_command=_tmux_cmd)
+                else:
+                    _tmux_ownership.kill_owned_tmux_session(identity)
+                Path(_script_path).unlink(missing_ok=True)
+                reporter.error("tmux", f"failed to start Antigravity session in tmux session '{session_id}'")
+                sys.exit(1)
         if detached:
             reporter.phase("session").outcome(f"{session_id} running detached")
             return
-        _iterm2._configure_tmux_for_iterm2(identity.session_id)
-        _iterm2._rename_tmux_window(identity.session_id, ai_name)
+        if _tmux_socket:
+            _iterm2._configure_tmux_for_iterm2(identity.session_id, socket=_tmux_socket)
+            _iterm2._rename_tmux_window(identity.session_id, ai_name, socket=_tmux_socket)
+        else:
+            _iterm2._configure_tmux_for_iterm2(identity.session_id)
+            _iterm2._rename_tmux_window(identity.session_id, ai_name)
         if not is_remote:
-            _start_session_wake_watcher(config, identity.session_id, ai_name)
+            if _tmux_socket:
+                _start_session_wake_watcher(config, identity.session_id, ai_name, socket=_tmux_socket)
+            else:
+                _start_session_wake_watcher(config, identity.session_id, ai_name)
         if not is_remote and not probe:
             _track_launch(reporter, kind="local", name=name, session_name=session_id)
         if not attach:
-            _report_detached_launch(session_id, reporter, split=split)
+            if _tmux_socket:
+                _report_detached_launch(session_id, reporter, split=split, socket=_tmux_socket)
+            else:
+                _report_detached_launch(session_id, reporter, split=split)
             return
         reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
-        _attach_terminal(identity.session_id, detach_others=True)
+        if _tmux_socket:
+            _attach_terminal(identity.session_id, detach_others=True, socket=_tmux_socket)
+        else:
+            _attach_terminal(identity.session_id, detach_others=True)
 
 
 # --- Click command tree ---
@@ -10883,6 +11291,15 @@ def _print_adoption(result, out=None) -> None:
     )
     for conflict in result.memory_conflicts:
         _out.emit(Tag.ADOPT, "adopt", f"    kept existing {conflict}", file=stream)
+    if result.resume_moves:
+        _out.emit(
+            Tag.ADOPT,
+            "adopt",
+            f"  resume: {len(result.resume_moves)} artifact(s)",
+            file=stream,
+        )
+        for move in result.resume_moves:
+            _out.emit(Tag.ADOPT, "adopt", f"    {move.describe()}", file=stream)
     for line in result.rename_lines:
         _out.emit(Tag.ADOPT, "adopt", f"  {line}", file=stream)
     for line in result.hook_lines:

@@ -449,4 +449,28 @@ def test_given_rejected_program_when_compared_then_each_rebuilt_template_is_norm
     edited = windows_program.replace(WINDOWS_AGENT_RUN, WINDOWS_AGENT_RUN.replace('"$@"\n', '"$@" &\n'))
 
     assert not session_restart._compatible(edited, windows_program)
-    assert len(normalized) <= 1 + 3 * 2**9
+    assert len(normalized) <= 3
+
+
+def test_given_rejected_programs_when_compared_then_decides_under_one_second_with_constant_normalizations(
+    programs, monkeypatch
+):
+    import time
+
+    legacy, current = programs
+    normalize = session_restart._normalize_program
+    calls = 0
+
+    def counted_normalize(text):
+        nonlocal calls
+        calls += 1
+        return normalize(text)
+
+    monkeypatch.setattr(session_restart, "_normalize_program", counted_normalize)
+    for tampered in (current + "\necho tampered\n", legacy + "\necho tampered\n"):
+        calls = 0
+        started = time.perf_counter()
+        assert not session_restart._compatible(tampered, current)
+        elapsed = time.perf_counter() - started
+        assert calls <= 3
+        assert elapsed < 1.0
