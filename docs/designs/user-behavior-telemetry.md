@@ -18,9 +18,11 @@ template_version: "design-1.0.0"
 
 **Status:** DRAFT
 
+> **Scope note (2026-12-09):** This design was migrated from a multi-surface platform repo. The web dashboard and agent-API surfaces described below are not present in this CLI repository; only CLI-scoped telemetry applies here.
+
 **Created:** 2026-03-18
 
-**Research:** [docs/research/telemetry-event-design-early-stage-apps.md](../research/telemetry-event-design-early-stage-apps.md)
+**Research:** `telemetry-event-design-early-stage-apps.md` (not migrated into this repository)
 
 <!-- FEEDBACK RULES (for AI agents):
   1. Never edit, rewrite, or remove user-written feedback. It is permanent record.

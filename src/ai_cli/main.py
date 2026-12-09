@@ -493,6 +493,83 @@ def _tmux_client_here() -> "tuple[str, str] | str | None":
     return session_id, max(clients)[1]
 
 
+def _run_remote_tmux_attach(args: list[str], *, session_name: str, launch_log_path: str) -> NoReturn:
+    """Run ``tmux attach-session`` as a direct foreground child and log its end status on exit.
+
+    Used on the ``--is-remote`` server side so a remote attach client's end time, exit status,
+    and terminating signal are persisted to that session's launch log instead of disappearing
+    behind ``execvp``. Stdin, stdout, and stderr remain directly inherited by ``tmux`` with no
+    intermediary PTY.
+    """
+    from .foreground import run_in_foreground
+    from .launch_logging import record_remote_attach_exit
+
+    _transport.restore_terminal()
+    _transport.flush_terminal_input()
+    _out.flush_sinks()
+    started = time.monotonic()
+    received_signal: int | None = None
+
+    def _note_signal(signum: int) -> None:
+        nonlocal received_signal
+        if received_signal is None:
+            received_signal = signum
+
+    try:
+        rc = run_in_foreground(
+            args,
+            executable=args[0],
+            forward_signals=("SIGHUP", "SIGTERM"),
+            on_signal=_note_signal,
+        )
+    except OSError as exc:
+        record_remote_attach_exit(
+            launch_log_path,
+            session_name,
+            127,
+            time.monotonic() - started,
+            failure=exc,
+        )
+        sys.exit(127)
+
+    with contextlib.suppress(Exception):
+        record_remote_attach_exit(
+            launch_log_path,
+            session_name,
+            rc,
+            time.monotonic() - started,
+            received_signal=received_signal,
+        )
+    sys.exit(128 + (-rc) if rc < 0 else rc)
+
+
+def _attach_for_launch(
+    target: str,
+    *,
+    session_name: str,
+    is_remote: bool,
+    launch_log_path: str | None,
+    detach_others: bool = False,
+    socket: str | None = None,
+) -> NoReturn:
+    """Attach the terminal for a session launch, logging attach-client exit on remote launches."""
+    nested_same_socket = bool(os.environ.get("TMUX")) and (not socket or tmux_binary.active_socket_name() == socket)
+    if is_remote and launch_log_path and not nested_same_socket:
+        _run_remote_tmux_attach(
+            tmux_binary.argv_for_socket(socket, "attach-session", *(["-d"] if detach_others else []), "-t", target),
+            session_name=session_name,
+            launch_log_path=launch_log_path,
+        )
+    if detach_others and socket:
+        _attach_terminal(target, detach_others=True, socket=socket)
+    elif detach_others:
+        _attach_terminal(target, detach_others=True)
+    elif socket:
+        _attach_terminal(target, socket=socket)
+    else:
+        _attach_terminal(target)
+
+
 def _attach_terminal(target: str, *, detach_others: bool = False, socket: str | None = None) -> NoReturn:
     """Put this terminal on tmux session ``target``: the one way a launch enters a session.
 
@@ -1214,6 +1291,90 @@ class _LiveClaudeSessionError(RuntimeError):
         self.transcript = transcript
 
 
+class _LivePiSessionError(RuntimeError):
+    """A launch found a live Pi process it cannot reattach to."""
+
+    def __init__(self, title: str, pids: list[int], workspace: Path):
+        self.title = title
+        self.pids = pids
+        self.workspace = workspace
+
+
+def _find_live_pi_tmux_session(session_id: str, ai_name: str) -> str | None:
+    """Return a live tmux session matching this Pi slot (exact, local, or remote form)."""
+    if not tmux_binary.which():
+        return None
+    live_names = _session._tmux_session_names()
+    by_folded = {name.casefold(): name for name in live_names}
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for raw in (session_id, f"p-{ai_name}", f"p-r-{ai_name}"):
+        resolved = by_folded.get(raw.casefold(), raw)
+        key = resolved.casefold()
+        if resolved and key not in seen:
+            seen.add(key)
+            candidates.append(resolved)
+    for candidate in candidates:
+        if _tmux_session_has_live_pane(candidate):
+            return candidate
+    return None
+
+
+def _tmux_session_hosting_pids(pids: Sequence[int]) -> str | None:
+    """Best-effort lookup of the tmux session hosting any of ``pids``."""
+    if not pids or not tmux_binary.which():
+        return None
+    res = subprocess.run(
+        tmux_binary.argv("list-panes", "-a", "-F", "#{session_name}\t#{pane_pid}"),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0 or not res.stdout:
+        return None
+    pane_to_session: dict[int, str] = {}
+    for line in res.stdout.splitlines():
+        session_name, sep, pane_pid_raw = line.partition("\t")
+        if sep and session_name and pane_pid_raw.isdigit():
+            pane_to_session[int(pane_pid_raw)] = session_name
+    if not pane_to_session:
+        return None
+    try:
+        import psutil
+    except Exception:
+        return None
+    for pid in pids:
+        if pid in pane_to_session:
+            return pane_to_session[pid]
+        try:
+            for parent in psutil.Process(pid).parents():
+                if parent.pid in pane_to_session:
+                    return pane_to_session[parent.pid]
+        except (psutil.Error, OSError, SystemError):
+            continue
+    return None
+
+
+def _live_pi_refusal_message(title: str, pids: Sequence[int], workspace: Path, *, bare: bool) -> str:
+    pid_label = "pid " + ", ".join(str(pid) for pid in pids) if pids else "unknown pid"
+    hosting_tmux = _tmux_session_hosting_pids(pids)
+    mode_detail = "bare mode cannot reattach" if bare else "cannot attach to a Pi process outside its tmux session"
+    if hosting_tmux:
+        next_step = (
+            f"It is running inside tmux session '{hosting_tmux}'. "
+            f"Attach with `tmux attach -t {hosting_tmux}`, or stop the existing Pi process ({pid_label}) "
+            "before relaunching."
+        )
+    else:
+        next_step = (
+            f"Return to the terminal running the existing Pi process ({pid_label}), or stop it before relaunching."
+        )
+    return (
+        f"Pi session '{title}' is already running ({pid_label}) in {workspace}; {mode_detail}.\n"
+        f"Launch aborted to avoid starting a duplicate Pi process. {next_step}"
+    )
+
+
 def _find_lone_mismatched_cc_session(cwd: Path, title: str) -> "Path | None":
     """Return ``cwd``'s one eligible transcript when no candidate matches ``title``.
 
@@ -1511,6 +1672,11 @@ def _bare_engine_command(
         return command + extra_args
 
     if engine == "p":
+        from . import pi_adopt as _pi_adopt
+
+        live_pids = _pi_adopt.find_live_pi_pids(target_root, session_name=ai_name)
+        if live_pids:
+            raise _LivePiSessionError(ai_name, live_pids, target_root)
         # Pi scopes its saved sessions to the current worktree, and --continue starts a
         # fresh session when the worktree holds none, so every launch continues.
         # Pi's own default provider (google) is silently unready on
@@ -6527,7 +6693,12 @@ def _resolve_resume_target(
                 if not session and has_legacy:
                     assert legacy_prefix is not None
                     # Migration window: a session named before the host alias joined the name.
-                    session = _session.resolve_session(f"{engine_prefix}{legacy_prefix}-", name)
+                    legacy_tmux_prefix = f"{engine_prefix}{legacy_prefix}-"
+                    legacy_clean = _session._slot_name(name, legacy_prefix) if name else ""
+                    legacy_query = (
+                        name if name and _session.session_name_for(legacy_tmux_prefix, name) == name else legacy_clean
+                    )
+                    session = _session.resolve_session(legacy_tmux_prefix, legacy_query)
         except _session.SessionSlotAmbiguityError as exc:
             _naming_exit(reporter, str(exc), 1)
         if session:
@@ -6548,6 +6719,19 @@ def _resolve_resume_target(
                 "Nothing was reserved or created, and no new name is allocated in its place.",
                 1,
             )
+        if not bare and held:
+            held_slot = _session._slot_name(held, naming_prefix)
+            if held_slot.casefold() != query.casefold():
+                try:
+                    existing_held = _session.resolve_session(prefix, held_slot)
+                except _session.SessionSlotAmbiguityError as exc:
+                    _naming_exit(reporter, str(exc), 1)
+                if existing_held:
+                    if engine == "g":
+                        refusal = _verify_live_agy_tmux_session(existing_held)
+                        if refusal:
+                            _naming_exit(reporter, refusal, 1)
+                    return _ResumeTarget(session=existing_held)
         candidates = [held, wanted]
         if has_legacy:
             assert legacy_prefix is not None
@@ -6665,6 +6849,11 @@ def _reattach_title(
         return _session._new_session_display_name(engine, naming_prefix, positional.value, is_remote), title
     held_title = _title_held_here(snapshot, naming_prefix, positional, host)
     if held_title:
+        if use_tmux:
+            held_slot = _session._slot_name(held_title, naming_prefix)
+            existing_held = _session._resolve_explicit_tmux_slot(engine, naming_prefix, held_slot)
+            if existing_held:
+                return existing_held
         return _session_id(engine, held_title, is_remote), held_title
     holder = snapshot.holder(positional.name)
     held = f"{positional.name} is held by {holder}" if holder else f"no session on {host} is named {title}"
@@ -8129,6 +8318,10 @@ def _do_session_launch(
         )
     if resume_target is not None and resume_target.session:
         session = resume_target.session
+        if launch_log is not None and session:
+            rekeyed = launch_log.rekey(session)
+            if rekeyed is not None:
+                launch_log_path = str(rekeyed)
         _resume_socket: str | None = None
         _discovered = tmux_binary.discover_sockets()
         if len(_discovered) > 1:
@@ -8165,10 +8358,13 @@ def _do_session_launch(
             else:
                 _report_detached_launch(session, reporter, split=split)
             return
-        if _resume_socket:
-            _attach_terminal(session, socket=_resume_socket)
-        else:
-            _attach_terminal(session)
+        _attach_for_launch(
+            session,
+            session_name=session,
+            is_remote=is_remote,
+            launch_log_path=launch_log_path,
+            socket=_resume_socket,
+        )
 
     # Stale-session sweeping and index discovery both drive tmux. In bare mode
     # there is no tmux server to query (it may not even be installed), so skip
@@ -8250,6 +8446,10 @@ def _do_session_launch(
                 f"(pid {_live_owner.pid}) in tmux session '{_live_owner.session_name}'; "
                 "reattaching instead of creating a conflicting session.",
             )
+            if launch_log is not None and _live_owner.session_name:
+                rekeyed = launch_log.rekey(_live_owner.session_name)
+                if rekeyed is not None:
+                    launch_log_path = str(rekeyed)
             _session_launch_state.reattach(_live_owner.session_name)
             if not is_remote:
                 _track_launch(reporter, kind="local", name=name, session_name=_live_owner.session_name)
@@ -8258,7 +8458,12 @@ def _do_session_launch(
             if not attach:
                 _report_detached_launch(_live_owner.session_name, reporter, split=split)
                 return
-            _attach_terminal(_live_owner.session_name)
+            _attach_for_launch(
+                _live_owner.session_name,
+                session_name=_live_owner.session_name,
+                is_remote=is_remote,
+                launch_log_path=launch_log_path,
+            )
     if probe and _holds_canonical_record(session_id):
         reporter.error(
             "session",
@@ -8395,6 +8600,27 @@ def _do_session_launch(
         # has-session check further down that knows the session is live. A session
         # with only dead panes is replaced rather than attached, and --sandbox replaces
         # a live one, so both of those are still synchronized for the engine they start.
+        if engine == "p" and worktree_path and not sandbox:
+            from . import pi_adopt as _pi_adopt
+
+            _has_live_pi_pane = (
+                _tmux_session_has_live_pane(session_id, socket=_tmux_socket)
+                if _tmux_socket
+                else _tmux_session_has_live_pane(session_id)
+            )
+            if not (not bare and _has_live_pi_pane):
+                live_pids = _pi_adopt.find_live_pi_pids(worktree_path, session_name=ai_name)
+                if live_pids:
+                    live_tmux = _find_live_pi_tmux_session(session_id, ai_name)
+                    if live_tmux is not None:
+                        session_id = live_tmux
+                        bare = False
+                    else:
+                        reporter.error(
+                            "resume",
+                            _live_pi_refusal_message(ai_name, live_pids, worktree_path, bare=bare),
+                        )
+                        sys.exit(1)
         _attaching_live = (
             bool(worktree_path)
             and not bare
@@ -8666,6 +8892,17 @@ def _do_session_launch(
                     "Return to the terminal running the existing session.",
                 )
                 sys.exit(1)
+        except _LivePiSessionError as exc:
+            live_tmux = _find_live_pi_tmux_session(session_id, ai_name)
+            if live_tmux is not None:
+                session_id = live_tmux
+                bare = False
+            else:
+                reporter.error(
+                    "resume",
+                    _live_pi_refusal_message(exc.title, exc.pids, exc.workspace, bare=True),
+                )
+                sys.exit(1)
         else:
             _register_run_state(new_start=True)
             if agy_sign_in_token:
@@ -8854,6 +9091,12 @@ def _do_session_launch(
                 _handle_once_session_exited_before_attach(session_id, launch_log_path, reporter)
                 return
             reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
+            if is_remote and launch_log_path:
+                _run_remote_tmux_attach(
+                    tmux_binary.argv_for_socket(_tmux_socket, "attach-session", "-t", once_identity.session_id),
+                    session_name=session_id,
+                    launch_log_path=launch_log_path,
+                )
             _exec_tmux(tmux_binary.argv_for_socket(_tmux_socket, "attach-session", "-t", once_identity.session_id))
             return
         identity_flags = ["-e", f"AI_SESSION_NAME={ai_name}"]
@@ -8886,6 +9129,8 @@ def _do_session_launch(
         loop = _session_wake_watch_loop(config, ai_name) if not is_remote else None
         if loop is None and attach and not os.environ.get("TMUX"):
             reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
+            if is_remote and launch_log_path:
+                _run_remote_tmux_attach(once_argv, session_name=session_id, launch_log_path=launch_log_path)
             _exec_tmux(once_argv)
         result = subprocess.run(
             once_detached_argv,
@@ -8906,20 +9151,23 @@ def _do_session_launch(
                 _report_detached_launch(session_id, reporter, split=split)
             return
         reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
-        if _tmux_socket:
-            _attach_terminal(f"={session_id}", socket=_tmux_socket)
-        else:
-            _attach_terminal(f"={session_id}")
+        _attach_for_launch(
+            f"={session_id}",
+            session_name=session_id,
+            is_remote=is_remote,
+            launch_log_path=launch_log_path,
+            socket=_tmux_socket,
+        )
 
     # Assign iTerm2 color slot before generating the script so both the pre-launch
     # emission and the embedded bash variables use the same slot.
     _iterm2_cfg = _iterm2._load_iterm2_config()
     _iterm2_slot = _iterm2._assign_iterm2_color_slot(ai_name, engine, project_name=current_project_name)
 
-    # The session name records who launched it: attaching from another machine to a
-    # session this host launched itself (no ``-r-``) must regenerate that session's
-    # own local script, not convert it into a remote one.
-    script_is_remote = is_remote and session_id.casefold().startswith(f"{engine}-r-")
+    # The session name records who launched it: reattaching to an existing session
+    # from either locality keeps that session's own local or remote script identity
+    # rather than converting it or failing metadata agreement.
+    script_is_remote = session_id.casefold().startswith(f"{engine}-r-")
     script_family = f"{engine}{'-r' if script_is_remote else ''}-"
     # A legacy-named session reattached in the migration window keeps the prefix it was named with.
     script_prefix = (
@@ -9046,6 +9294,22 @@ def _do_session_launch(
         if live_refusal:
             reporter.error("session", live_refusal)
             sys.exit(1)
+    if engine == "p" and existing.returncode != 0:
+        from . import pi_adopt as _pi_adopt
+
+        pi_workspace = worktree_path or Path.cwd()
+        live_pids = _pi_adopt.find_live_pi_pids(pi_workspace, session_name=ai_name)
+        if live_pids:
+            live_tmux = None if (sandbox or detached) else _find_live_pi_tmux_session(session_id, ai_name)
+            if live_tmux is not None:
+                session_id = live_tmux
+                existing = subprocess.CompletedProcess(tmux_binary.argv("has-session", "-t", f"={session_id}"), 0)
+            else:
+                reporter.error(
+                    "resume",
+                    _live_pi_refusal_message(ai_name, live_pids, pi_workspace, bare=False),
+                )
+                sys.exit(1)
     # Stable script path: refreshed on every launch/re-attach so the session script's
     # mtime check detects updates (e.g. after `ai update`) and hot-reloads. Written
     # only when the template actually changed — otherwise a plain re-attach would bump
@@ -9090,10 +9354,14 @@ def _do_session_launch(
             else:
                 _report_detached_launch(session_id, reporter, split=split)
             return
-        if _tmux_socket:
-            _attach_terminal(session_id, detach_others=True, socket=_tmux_socket)
-        else:
-            _attach_terminal(session_id, detach_others=True)
+        _attach_for_launch(
+            session_id,
+            session_name=session_id,
+            is_remote=is_remote,
+            launch_log_path=launch_log_path,
+            detach_others=True,
+            socket=_tmux_socket,
+        )
     else:
         # New session: create detached so tmux options can be set before attaching.
         # tmux always allocates a PTY for the pane regardless of client attachment,
@@ -9299,10 +9567,14 @@ def _do_session_launch(
                 _report_detached_launch(session_id, reporter, split=split)
             return
         reporter.handoff(engine=_engine_display_name(engine), session=ai_name)
-        if _tmux_socket:
-            _attach_terminal(identity.session_id, detach_others=True, socket=_tmux_socket)
-        else:
-            _attach_terminal(identity.session_id, detach_others=True)
+        _attach_for_launch(
+            identity.session_id,
+            session_name=session_id,
+            is_remote=is_remote,
+            launch_log_path=launch_log_path,
+            detach_others=True,
+            socket=_tmux_socket,
+        )
 
 
 # --- Click command tree ---

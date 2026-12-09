@@ -491,6 +491,10 @@ class TestCmdCdpStartMacOS:
 # asserts against whatever the runner happens to be.
 @_simulate_linux
 class TestLinuxDisplayEnv:
+    @pytest.fixture(autouse=True)
+    def _isolated_x11_dir(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(tunnel, "_X11_SOCKET_DIR", tmp_path / "no-x11-unix")
+
     def test_when_runtime_dir_has_wayland_socket_and_xauth_then_all_resolved(self, tmp_path, monkeypatch):
         monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
         monkeypatch.delenv("DISPLAY", raising=False)
@@ -528,11 +532,55 @@ class TestLinuxDisplayEnv:
         assert "DISPLAY" not in env
         assert "XAUTHORITY" not in env
 
+    def test_given_non_zero_wayland_and_kde_xauth_when_resolved_then_discovers_active_session_vars(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+        monkeypatch.delenv("DISPLAY", raising=False)
+        monkeypatch.delenv("XAUTHORITY", raising=False)
+        monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+        runtime_dir = tmp_path / "run"
+        runtime_dir.mkdir()
+        (runtime_dir / "wayland-1").touch()
+        (runtime_dir / "wayland-1.lock").touch()
+        (runtime_dir / "xauth_KDE123").touch()
+        (runtime_dir / "bus").touch()
+        x11_dir = tmp_path / "x11"
+        x11_dir.mkdir()
+        (x11_dir / "X1").touch()
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
+
+        env = tunnel._linux_display_env(x11_socket_dir=x11_dir)
+
+        assert env["WAYLAND_DISPLAY"] == "wayland-1"
+        assert env["DISPLAY"] == ":1"
+        assert env["XAUTHORITY"] == str(runtime_dir / "xauth_KDE123")
+        assert env["DBUS_SESSION_BUS_ADDRESS"] == f"unix:path={runtime_dir / 'bus'}"
+
+    def test_given_home_xauthority_only_when_resolved_then_falls_back_to_home_xauthority(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+        monkeypatch.delenv("DISPLAY", raising=False)
+        monkeypatch.delenv("XAUTHORITY", raising=False)
+        home_dir = tmp_path / "home"
+        home_dir.mkdir()
+        xauth = home_dir / ".Xauthority"
+        xauth.write_text("cookie", encoding="utf-8")
+        runtime_dir = tmp_path / "run"
+        runtime_dir.mkdir()
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home_dir))
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
+
+        env = tunnel._linux_display_env(x11_socket_dir=tmp_path / "empty-x11")
+
+        assert env["XAUTHORITY"] == str(xauth)
+        assert env["DISPLAY"] == ":0"
+
 
 @_simulate_linux
 class TestCmdCdpStartLinuxDisplayEnv:
     @pytest.fixture(autouse=True)
-    def _requested_port_free(self):
+    def _requested_port_free(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(tunnel, "_X11_SOCKET_DIR", tmp_path / "no-x11-unix")
         with patch("ai_cli.tunnel._port_in_use", return_value=False):
             yield
 
@@ -560,6 +608,34 @@ class TestCmdCdpStartLinuxDisplayEnv:
         assert kwargs["env"]["WAYLAND_DISPLAY"] == "wayland-0"
         assert kwargs["env"]["DISPLAY"] == ":0"
         assert kwargs["env"]["XAUTHORITY"] == str(tmp_path / ".mutter-Xwaylandauth.ABC123")
+
+    def test_given_browser_exits_before_identity_capture_when_cdp_start_fails_then_error_includes_exit_and_display_env(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+        monkeypatch.delenv("DISPLAY", raising=False)
+        monkeypatch.delenv("XAUTHORITY", raising=False)
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+        (tmp_path / "wayland-0").touch()
+
+        mock_proc = MagicMock()
+        mock_proc.pid = 12345
+        mock_proc.poll.return_value = 1
+        with (
+            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path / "state"),
+            patch("ai_cli.tunnel._find_chrome_binary", return_value="/usr/bin/chromium"),
+            patch("subprocess.Popen", return_value=mock_proc),
+            patch("ai_cli.tunnel._write_process_identity", return_value=False),
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            _cmd_cdp_start(9222, True, {})
+
+        assert exc_info.value.code == 1
+        err = capsys.readouterr().err
+        assert "could not capture CDP process identity; browser was stopped" in err
+        assert "browser exited with status 1" in err
+        assert "WAYLAND_DISPLAY=wayland-0" in err
+        assert "DISPLAY=:0" in err
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux display-env resolution only applies on Linux")

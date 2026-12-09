@@ -24,6 +24,7 @@ from .output import Tag
 from .transport import _is_vpn_active
 
 _PROCESS_STATE_VERSION = 1
+_X11_SOCKET_DIR = Path("/tmp/.X11-unix")
 
 
 @dataclass(frozen=True)
@@ -356,7 +357,7 @@ def _next_free_port(start: int, limit: int = 20) -> int | None:
     return None
 
 
-def _linux_display_env() -> dict[str, str]:
+def _linux_display_env(x11_socket_dir: Path | None = None) -> dict[str, str]:
     """Resolve the active desktop session's display vars for a Chrome subprocess.
 
     ``ai cdp start`` is often invoked from a process (an agent tool shell, a cron
@@ -372,8 +373,8 @@ def _linux_display_env() -> dict[str, str]:
     ``os.getuid`` does not exist on Windows -- so ``ai cdp start`` died there with
     ``AttributeError: module 'os' has no attribute 'getuid'`` before Chrome was ever
     launched. Everything composed below is Linux-only by construction anyway
-    (``XDG_RUNTIME_DIR``, a ``wayland-0`` socket, ``DISPLAY=:0``, Xwayland's
-    ``.mutter-Xwaylandauth.*``), so there is nothing here for another platform to
+    (``XDG_RUNTIME_DIR``, Wayland sockets, X11 display sockets, Xauthority files,
+    and the session D-Bus socket), so there is nothing here for another platform to
     want: on macOS it was additionally handing Chrome a ``/run/user/<uid>`` path
     that does not exist and a ``DISPLAY`` that means nothing.
     """
@@ -384,16 +385,34 @@ def _linux_display_env() -> dict[str, str]:
     runtime_path = resolve_base_dir("XDG_RUNTIME_DIR", Path(f"/run/user/{os.getuid()}"))
     env.setdefault("XDG_RUNTIME_DIR", str(runtime_path))
 
-    if not os.environ.get("WAYLAND_DISPLAY") and (runtime_path / "wayland-0").exists():
-        env["WAYLAND_DISPLAY"] = "wayland-0"
+    if not os.environ.get("WAYLAND_DISPLAY", "").strip():
+        if (runtime_path / "wayland-0").exists():
+            env["WAYLAND_DISPLAY"] = "wayland-0"
+        else:
+            wayland_sockets = sorted(p.name for p in runtime_path.glob("wayland-*") if not p.name.endswith(".lock"))
+            if wayland_sockets:
+                env["WAYLAND_DISPLAY"] = wayland_sockets[0]
 
-    if not os.environ.get("DISPLAY"):
-        env["DISPLAY"] = ":0"
+    if not os.environ.get("DISPLAY", "").strip():
+        x11_dir = x11_socket_dir if x11_socket_dir is not None else _X11_SOCKET_DIR
+        display = ":0"
+        if not (x11_dir / "X0").exists() and x11_dir.is_dir():
+            x11_nums = sorted(
+                (int(p.name[1:]), p.name[1:]) for p in x11_dir.glob("X*") if len(p.name) > 1 and p.name[1:].isdigit()
+            )
+            if x11_nums:
+                display = f":{x11_nums[0][1]}"
+        env["DISPLAY"] = display
 
-    if not os.environ.get("XAUTHORITY"):
-        xauth_candidates = sorted(runtime_path.glob(".mutter-Xwaylandauth.*"))
+    if not os.environ.get("XAUTHORITY", "").strip():
+        xauth_candidates = sorted(runtime_path.glob(".mutter-Xwaylandauth.*")) or sorted(runtime_path.glob("xauth_*"))
         if xauth_candidates:
             env["XAUTHORITY"] = str(xauth_candidates[0])
+        elif (Path.home() / ".Xauthority").is_file():
+            env["XAUTHORITY"] = str(Path.home() / ".Xauthority")
+
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS", "").strip() and (runtime_path / "bus").exists():
+        env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={runtime_path / 'bus'}"
 
     return env
 
@@ -477,7 +496,7 @@ def _cmd_cdp_start(port: int, incognito: bool, config: dict, tunnel: bool = Fals
         _out.run_relayed(Tag.CDP, "start", ["open", "-na", _app_name, "--args", *chrome_args], check=False)
     else:
         popen_env = None
-        if sys.platform == "linux":
+        if sys.platform.startswith("linux"):
             chrome_args.append(f"--class={cdp_cfg.get('wm_class', 'cdp-chrome')}")
             popen_env = {**os.environ, **_linux_display_env()}
         proc = subprocess.Popen(
@@ -489,8 +508,18 @@ def _cmd_cdp_start(port: int, incognito: bool, config: dict, tunnel: bool = Fals
         )
         pid = proc.pid
         if not _write_process_identity(pid_file, pid, port):
+            exit_code = proc.poll()
             proc.terminate()
-            _out.error(Tag.TUNNEL, "start", "could not capture CDP process identity; browser was stopped")
+            detail = "could not capture CDP process identity; browser was stopped"
+            if isinstance(exit_code, int):
+                detail += f" (browser exited with status {exit_code})"
+            if popen_env is not None:
+                display_summary = ", ".join(
+                    f"{key}={popen_env.get(key) or '<unset>'}"
+                    for key in ("WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY")
+                )
+                detail += f" [env: {display_summary}; pass WAYLAND_DISPLAY/DISPLAY explicitly if needed]"
+            _out.error(Tag.TUNNEL, "start", detail)
             sys.exit(1)
 
     url = f"http://localhost:{port}/json/version"

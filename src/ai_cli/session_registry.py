@@ -534,13 +534,24 @@ def _tmux_absent_without_binary() -> bool | None:
 
 
 def _local_session_alive(name: str, *, missing_binary_is_absent: bool = True) -> bool | None:
-    """Probe exact tmux liveness, optionally proving absence after executable removal.
+    """Probe exact tmux liveness on every discovered socket, optionally proving absence after executable removal.
 
-    Prune requires a tmux reply and disables the process-table fallback.
+    A session on a version-keyed upgrade socket is live too, so absence needs every socket's
+    reply. Prune requires a tmux reply and disables the process-table fallback.
     """
+    answers = []
+    for socket in tmux_binary.discover_sockets():
+        answer = _socket_session_alive(socket, name, missing_binary_is_absent=missing_binary_is_absent)
+        if answer is True:
+            return True
+        answers.append(answer)
+    return False if all(answer is False for answer in answers) else None
+
+
+def _socket_session_alive(socket: str, name: str, *, missing_binary_is_absent: bool) -> bool | None:
     try:
         result = subprocess.run(
-            tmux_binary.argv("has-session", "-t", f"={name}"),
+            tmux_binary.argv_for_socket(socket, "has-session", "-t", f"={name}"),
             capture_output=True,
             check=False,
             timeout=PROBE_TIMEOUT_SECONDS,
@@ -562,17 +573,14 @@ def _local_session_alive(name: str, *, missing_binary_is_absent: bool = True) ->
     return False if absent else None
 
 
-def _remote_session_alive(record: dict, config: dict) -> bool | None:
-    """Ask the remote host's tmux for the session; None when the host could not be asked.
+_TMUX_VERSION_MISMATCH_MARKERS = ("server exited unexpectedly", "protocol version mismatch")
+_SESSION_PREFIXES = ("cx-r-", "c-r-", "g-r-", "p-r-", "cx-", "c-", "g-", "p-")
 
-    tmux answers 1 for "no such session" and for "no server running", and either means
-    the session is gone. ssh's own failures are 255 and prove nothing about the session.
-    The command names the remote host's tmux, found by its own PATH: this host's
-    ``[tmux] binary`` does not apply there.
-    """
-    remote = record.get("remote") or {}
+
+def _remote_ssh_prefix(config: dict, alias: str) -> list[str] | None:
+    """Build the non-interactive SSH argv prefix for a remote alias, or None if unconfigured."""
     try:
-        machine = get_remote_machine(config, remote.get("alias") or "")
+        machine = get_remote_machine(config, alias)
     except ValueError:
         return None
     host = machine.get("vpn_host") or machine.get("host")
@@ -581,31 +589,164 @@ def _remote_session_alive(record: dict, config: dict) -> bool | None:
     ssh_args = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-p", str(machine.get("port", 22))]
     if machine.get("identity_file"):
         ssh_args += ["-i", str(Path(machine["identity_file"]).expanduser())]
-    ssh_args += [
-        f"{machine.get('user', 'ubuntu')}@{host}",
-        f"{tmux_binary.REMOTE} has-session -t {shlex.quote('=' + remote['session'])}",
-    ]
+    ssh_args.append(f"{machine.get('user', 'ubuntu')}@{host}")
+    return ssh_args
+
+
+def _is_tmux_version_mismatch(stderr: object) -> bool:
+    """Return True when tmux stderr indicates a client/server protocol mismatch rather than session absence."""
+    if isinstance(stderr, bytes):
+        text = stderr.decode("utf-8", errors="replace").lower()
+    elif isinstance(stderr, str):
+        text = stderr.lower()
+    else:
+        return False
+    return any(marker in text for marker in _TMUX_VERSION_MISMATCH_MARKERS)
+
+
+def _remote_session_alive(record: dict, config: dict) -> bool | None:
+    """Ask the remote host's tmux for the session; None when the host could not be asked.
+
+    tmux answers 1 for "no such session" and for "no server running", and either means
+    the session is gone. ssh's own failures are 255 and prove nothing about the session.
+    The command names the remote host's tmux, found by its own PATH: this host's
+    ``[tmux] binary`` does not apply there. When a bare remote ``tmux`` reports a client/server
+    version mismatch (for example system ``/usr/bin/tmux`` talking to a newer user-installed
+    server), retry once with ``$HOME/.local/bin`` prepended on PATH and treat a persistent
+    mismatch as inconclusive rather than dead.
+    """
+    remote = record.get("remote") or {}
+    ssh_prefix = _remote_ssh_prefix(config, str(remote.get("alias") or ""))
+    if ssh_prefix is None:
+        return None
+    target = shlex.quote("=" + remote["session"])
+    ssh_args = [*ssh_prefix, f"{tmux_binary.REMOTE} has-session -t {target}"]
     try:
         result = subprocess.run(ssh_args, capture_output=True, check=False, timeout=PROBE_TIMEOUT_SECONDS)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode == 0:
         return True
-    if result.returncode == 1:
+    if result.returncode != 1:
+        return None
+    if not _is_tmux_version_mismatch(result.stderr):
+        return False
+    retry_args = [*ssh_prefix, f'PATH="$HOME/.local/bin:$PATH" {tmux_binary.REMOTE} has-session -t {target}']
+    try:
+        retry = subprocess.run(retry_args, capture_output=True, check=False, timeout=PROBE_TIMEOUT_SECONDS)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if retry.returncode == 0:
+        return True
+    if retry.returncode == 1 and not _is_tmux_version_mismatch(retry.stderr):
         return False
     return None
 
 
-def _death_reason(record: dict, probe_remote: bool, remote_config: dict) -> str | None:
+def _remote_migration_renames(alias: str, config: dict) -> dict[str, str]:
+    """Read the remote host's session-migrations ledger as an ``old -> new`` map."""
+    ssh_prefix = _remote_ssh_prefix(config, alias)
+    if ssh_prefix is None:
+        return {}
+    cmd = [
+        *ssh_prefix,
+        'cat "${XDG_STATE_HOME:-$HOME/.local/state}/ai-cli-utils/session-migrations.jsonl" 2>/dev/null || true',
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, check=False, timeout=PROBE_TIMEOUT_SECONDS)
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    if result.returncode != 0:
+        return {}
+    raw = result.stdout
+    if isinstance(raw, bytes):
+        text = raw.decode("utf-8", errors="replace")
+    elif isinstance(raw, str):
+        text = raw
+    else:
+        return {}
+    renames: dict[str, str] = {}
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict):
+            old = row.get("old")
+            new = row.get("new")
+            if isinstance(old, str) and isinstance(new, str) and old and new and old != new:
+                renames[old] = new
+    return renames
+
+
+def _follow_rename_chain(name: str, renames: dict[str, str]) -> str | None:
+    """Follow transitive ``old -> new`` entries in ``renames`` with cycle protection."""
+    current = name
+    seen = {current}
+    while current in renames:
+        nxt = renames[current]
+        if nxt in seen:
+            break
+        seen.add(nxt)
+        current = nxt
+    return current if current != name else None
+
+
+def _resolve_renamed_session(session_name: str, renames: dict[str, str]) -> str | None:
+    """Return the migrated remote tmux session name for ``session_name``, or None."""
+    direct = _follow_rename_chain(session_name, renames)
+    if direct is not None:
+        return direct
+    for prefix in _SESSION_PREFIXES:
+        if session_name.startswith(prefix):
+            base = session_name.removeprefix(prefix)
+            migrated = _follow_rename_chain(base, renames)
+            if migrated is not None:
+                return migrated if migrated.startswith(_SESSION_PREFIXES) else f"{prefix}{migrated}"
+    return None
+
+
+def _probe_remote_record(
+    record: dict, remote_config: dict, rename_cache: dict[str, dict[str, str]]
+) -> tuple[bool | None, str | None]:
+    """Probe whether ``record``'s remote tmux session is alive, following host-side renames."""
+    alive = _remote_session_alive(record, remote_config)
+    if alive is not False:
+        return alive, None
+    remote = record.get("remote") or {}
+    old_session = str(remote.get("session") or "")
+    alias = str(remote.get("alias") or "")
+    if alias not in rename_cache:
+        rename_cache[alias] = _remote_migration_renames(alias, remote_config)
+    renamed = _resolve_renamed_session(old_session, rename_cache[alias])
+    if not renamed:
+        return False, None
+    renamed_record = {**record, "remote": {**remote, "session": renamed}}
+    renamed_alive = _remote_session_alive(renamed_record, remote_config)
+    if renamed_alive is True:
+        return True, renamed
+    return renamed_alive, None
+
+
+def _death_reason(
+    record: dict,
+    probe_remote: bool,
+    remote_config: dict,
+    *,
+    rename_cache: dict[str, dict[str, str]] | None = None,
+) -> tuple[str | None, str | None]:
     if record.get("kind") == "local":
         alive = _local_session_alive(str(record.get("name", "")), missing_binary_is_absent=False)
-        return "tmux session no longer exists" if alive is False else None
+        return ("tmux session no longer exists" if alive is False else None), None
     if record.get("ended_at"):
-        return "remote session exited cleanly"
+        return "remote session exited cleanly", None
     if probe_remote and isinstance(record.get("remote"), dict) and record["remote"].get("session"):
-        alive = _remote_session_alive(record, remote_config)
-        return "remote probe found no such tmux session" if alive is False else None
-    return None
+        cache = {} if rename_cache is None else rename_cache
+        alive, renamed = _probe_remote_record(record, remote_config, cache)
+        if renamed is not None:
+            return None, renamed
+        return ("remote probe found no such tmux session" if alive is False else None), None
+    return None, None
 
 
 def _bare_probe_running(record: dict) -> bool:
@@ -630,33 +771,51 @@ def prune(
 
     Local: ``tmux has-session`` fails (a detached session is alive). Remote: a clean exit
     was recorded, or ``probe_remote`` asked the remote tmux and it has no such session.
+    When a remote session was renamed on its host and is still live under the migrated
+    name, the record is kept and its ``remote.session`` (and matching ``name``) updated.
     A record with a boot recipe is kept for boot relaunch, unless it is a probe session's.
     With ``dry_run`` the same verdicts are returned and the registry is not written.
     """
     if not registry_path().exists():
         return []
     snapshot = load_registry()["sessions"]
-    verdicts = {}
+    verdicts: dict[str, str] = {}
+    renames_to_apply: dict[str, tuple[str, str]] = {}
+    rename_cache: dict[str, dict[str, str]] = {}
     for record in snapshot:
-        reason = _death_reason(record, probe_remote, remote_config or {})
-        if reason is not None:
-            verdicts[record.get("id")] = reason
+        reason, renamed = _death_reason(record, probe_remote, remote_config or {}, rename_cache=rename_cache)
+        rid = record.get("id")
+        if reason is not None and rid:
+            verdicts[rid] = reason
+        elif renamed is not None and rid:
+            old_session = str((record.get("remote") or {}).get("session") or "")
+            renames_to_apply[rid] = (old_session, renamed)
     removed: list[tuple[dict, str]] = []
-    if not verdicts or dry_run:
+    if (not verdicts and not renames_to_apply) or dry_run:
         return [(record, verdicts[record.get("id")]) for record in snapshot if record.get("id") in verdicts]
 
-    def drop(doc: dict) -> bool:
+    def apply(doc: dict) -> bool:
         kept = []
+        changed = False
         for record in doc["sessions"]:
+            rid = record.get("id")
             prunable = not record.get("boot_recipe") or (record.get("probe") and not _bare_probe_running(record))
-            if record.get("id") in verdicts and prunable:
-                removed.append((record, verdicts[record.get("id")]))
-            else:
-                kept.append(record)
+            if rid in verdicts and prunable:
+                removed.append((record, verdicts[rid]))
+                changed = True
+                continue
+            if rid in renames_to_apply and isinstance(record.get("remote"), dict):
+                old_session, new_session = renames_to_apply[rid]
+                if record["remote"].get("session") == old_session:
+                    record["remote"]["session"] = new_session
+                    if record.get("name") == old_session:
+                        record["name"] = new_session
+                    changed = True
+            kept.append(record)
         doc["sessions"] = kept
-        return bool(removed)
+        return changed
 
-    _mutate(drop)
+    _mutate(apply)
     return removed
 
 

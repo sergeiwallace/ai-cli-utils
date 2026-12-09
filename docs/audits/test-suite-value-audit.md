@@ -78,7 +78,7 @@ Batch 1 changes nothing under `src/`.
 
 ## Batch 3 part A: removed tests and the tests that cover them
 
-Part A covers 14 of the 28 batch 3 files. Collected tests in those files went from 1,577 to 1,010, a saving of 567 (measured with `pytest --collect-only` against main at `adc96da9`). Each row names the tests removed or collapsed and the kept test that now covers their behaviour. "N to 1" means N tests became one table-driven test that loops over the same rows and reports every wrong row. A folded assertion is one added to the named kept test. Where a removed test checked only a verbose trace line, that line is now asserted inside the kept behaviour test.
+Part A covers 14 of the 28 batch 3 files. Collected tests in those files went from 1,581 to 1,014, a saving of 567 (the branch measured with `pytest --collect-only` after merging main at `f86b9bb0`; main's four tests added to these files since `adc96da9` merge unchanged, so main's side is the 1,577 measured there plus those four). Each row names the tests removed or collapsed and the kept test that now covers their behaviour. "N to 1" means N tests became one table-driven test that loops over the same rows and reports every wrong row. A folded assertion is one added to the named kept test. Where a removed test checked only a verbose trace line, that line is now asserted inside the kept behaviour test.
 
 | Removed or collapsed | Cases | Covering test (kept) |
 |---|---|---|

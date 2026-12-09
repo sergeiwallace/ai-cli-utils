@@ -429,6 +429,12 @@ paths = ["tests/**/*.py"]
 reason = "scans the test modules themselves"
 
 [[scanners]]
+name = "architecture-module-map"
+tests = ["tests/test_architecture_module_map.py"]
+paths = ["src/ai_cli/*.py", "docs/designs/architecture.md"]
+reason = "checks that every package module appears in the architecture Module Map and no removed module lingers"
+
+[[scanners]]
 name = "package-sources"
 tests = [
     "tests/test_event_bus_boundary.py",

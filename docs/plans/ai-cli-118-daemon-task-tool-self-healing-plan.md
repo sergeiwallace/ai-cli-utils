@@ -282,7 +282,7 @@ Roadmap + a short procedure note updated in the same commit.
   (`min_idle_seconds` only — **N-03 fix:** the `enabled` flag is NOT part of this task's scope; it
   belongs to the deferred watcher's own spec, see [Deferred / follow-up work](#deferred--follow-up-work-not-built-in-this-plan),
   and must not be added as dead configuration before that watcher exists),
-  `docs/roadmap/master-roadmap.md` (mark this task's progress), a short note in the relevant
+  `docs/roadmap/archive/master-roadmap.DO-NOT-EDIT.md` (historical roadmap, now archived; live tasks tracked in Beads), a short note in the relevant
   procedure/README
 - Tests added: `tests/test_task_tool_health.py::TestConfigDefaults`, remediation-string assertions
   folded into T-02 tests
@@ -312,12 +312,13 @@ Roadmap + a short procedure note updated in the same commit.
 |---|----------|-------------------|------------------|-----------------|-----------|-----------|--------|
 | D-1 | Detection architecture / where detection runs | (a) SessionStart hook nudge only, (b) on-demand CLI only, (c) library + on-demand CLI + periodic background sweep, (d) library + on-demand CLI now, sweep deferred | (d) — N-04: was mislabeled "(a-narrowed)" pre-fix, now its own option | (d) | No | **Original rec was (c)** (crit 2 blast-radius + silent-mid-session value). Revised after Round-1 audit (AD-3): the roadmap entry is a P2 lightweight nudge for a once-observed quirk; an always-on sweep is speculative structural complexity (crit 5) whose only high-confidence trigger (`confirmed_unavailable`) is already in-band — ship the low-blast library + CLI, defer the sweep (crit 4 sequencing). | ✅ Approved (maintainer, 2026-07-22) |
 | D-2 | Where the periodic sweep runs (when built) | (a) new dedicated Circus watch service, (b) fold into the existing `ai quota watch` loop, (c) core-cli scheduled JobDef on Hetzner | (a) dedicated watcher — **but the sweep itself is deferred** (see D-1/AD-3) | (a) | No | **Original rec was (b)** fold-into-quota-watch. Revised after Round-1 audit (AD-3/DV-2): quota-watch is off by default and folding couples unrelated quota-scraping side effects (crit 2); if/when proactive monitoring is validated, build a dedicated watcher (a), not the fold. (c) wrong host (crit 2). | ✅ Approved (maintainer, 2026-07-22) |
-| D-3 | Remediation level | (a) notify-only, (b) guided restart command, (c) fully automatic unattended restart | (a) surface truthful **exit-and-relaunch** recovery steps; reject (c); defer a confirmed `session restart` command | — (spike done, awaiting the maintainer) | — (pending) | Crit 1 (reversibility) + blast radius reject (c). Revised after Round-1 audit (AD-2/DV-4): `ai c <N>` on a live session only `tmux attach`es, so the "one-command restart" was false — surface truthful steps; defer a real restart command until the restart-restores-tools premise is empirically confirmed (crit 4 sequencing). **The maintainer pushed back (2026-07-22):** exit-and-relaunch shouldn't be the steady-state answer if an in-place daemon reconnect is achievable — spun out as [historical-task](../../../../../automation framework/docs/roadmap/master-roadmap.md). **Spike result:** no known safe in-place reconnect found (external research + 2 corroborating GitHub issues, independently re-verified); recommendation reverts to (a), now evidenced rather than assumed. | ⏸ Spike done — awaiting the maintainer's ratification |
+| D-3 | Remediation level | (a) notify-only, (b) guided restart command, (c) fully automatic unattended restart | (a) surface truthful **exit-and-relaunch** recovery steps; reject (c); defer a confirmed `session restart` command | — (spike done, awaiting the maintainer) | — (pending) | Crit 1 (reversibility) + blast radius reject (c). Revised after Round-1 audit (AD-2/DV-4): `ai c <N>` on a live session only `tmux attach`es, so the "one-command restart" was false — surface truthful steps; defer a real restart command until the restart-restores-tools premise is empirically confirmed (crit 4 sequencing). **The maintainer pushed back (2026-07-22):** exit-and-relaunch shouldn't be the steady-state answer if an in-place daemon reconnect is achievable — spun out as a historical follow-up task (originally recorded in the archived roadmap; live tasks are now tracked in Beads). **Spike result:** no known safe in-place reconnect found (external research + 2 corroborating GitHub issues, independently re-verified); recommendation reverts to (a), now evidenced rather than assumed. | ⏸ Spike done — awaiting the maintainer's ratification |
 | D-4 | Detection confidence model (false-positive control) | (a) restart-correlation alone, (b) three-signal boolean `disconnected_suspected`, (c) live `ToolSearch` probe, (d) reason-coded evidence-tiered model | (d): `confirmed_unavailable` / `at_risk_after_restart` / `healthy` / `no_issue_observed` / `unobservable` / `unsupported`, "latest observation wins" (N-01) — was mislabeled "(a-tiered)" pre-fix, now its own option | (d) | No | **Original rec was (b)** three-signal boolean. Revised after Round-1 audit (AD-1/DV-1): the correlation proves only "used Task* before, worked after", not a broken registry; the incident transcript has a direct failed-lookup signal the boolean ignored. Further revised after Round-2 (N-01/N-02): split `healthy` (affirmative-only) from a new `no_issue_observed` (insufficient evidence) state, and made the direct-failure signal a timestamp so a later success clears it. Reason-coded tiers are shared contract infra (crit 2) — demote correlation, add the direct tier, never degrade unobservable/unsupported to healthy/no_issue_observed. (c) infeasible. | ✅ Approved (maintainer, 2026-07-22) |
 
 <a id="d-1"></a>
 
 #### D-1: Detection architecture / where detection runs — Recommended (AI): (a-narrowed) library + on-demand CLI; sweep deferred
+<!-- decision-record: chosen-option=(d); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 **Context.** The failure is silent and happens *mid-session* to an already-running session. That
 single fact constrains the whole architecture: whatever detects it must be able to look at a live
@@ -388,6 +389,7 @@ session *after* a daemon restart, without the session itself having to notice.
 <a id="d-2"></a>
 
 #### D-2: Where the periodic sweep runs — Recommended (AI): dedicated watcher, but the sweep is deferred
+<!-- decision-record: chosen-option=(a); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 **Context.** *If/when* a sweep is built (deferred per D-1), it must run *on the Mac*, because
 `~/.claude/daemon.log` and `~/.claude/sessions/*.json` are local to the host running the sessions.
@@ -440,6 +442,7 @@ session *after* a daemon restart, without the session itself having to notice.
 <a id="d-3"></a>
 
 #### D-3: Remediation level — Recommended (AI): truthful exit-and-relaunch guidance; reject (c); defer a confirmed restart command
+<!-- decision-record: chosen-option=PENDING; ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 **Context.** Once detected, how forcefully should the system respond? The recovery action is
 "restart the affected session," which means terminating a live foreground CC client — and detection
@@ -494,7 +497,7 @@ is a *proxy* heuristic that can be wrong. DV-4 additionally proved the originall
 > shouldn't be the steady-state remediation if an in-place daemon-lease reconnect is achievable —
 > "auto-restarting is not a good solution... I feel like it should be possible" — and this was never
 > actually investigated, only assumed infeasible by scope-narrowing after DV-4. Spun out as a spike:
-> [historical-task](../../../../../automation framework/docs/roadmap/master-roadmap.md) (automation framework roadmap) — local
+> historical-task (originally tracked in the archived roadmap; live tasks are now tracked in Beads) — local
 > lever check done (no CLI flag; `/doctor` in-session command untested, flagged as a candidate) +
 > Codex `cx research --effort high` running for external evidence (GitHub issues, docs, community
 > internals write-ups). **D-3 stays open until historical-task reports back.** If a safe in-place reconnect is
@@ -524,6 +527,7 @@ is a *proxy* heuristic that can be wrong. DV-4 additionally proved the originall
 <a id="d-4"></a>
 
 #### D-4: Detection confidence model (false-positive control) — Recommended (AI): reason-coded evidence tiers
+<!-- decision-record: chosen-option=(d); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 **Context.** The heuristic is a proxy, not certain. The audit (DV-1) showed the original three-signal
 *boolean* over-claims: continued unrelated tool use after a restart does not prove the `Task*`

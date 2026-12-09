@@ -175,6 +175,14 @@ class TestGenerateDynamicProfile:
             },
         }
 
+    def test_given_generated_profile_when_written_then_option_keys_send_esc_plus(self, tmp_path):
+        """Pin iTerm2's Esc+ enum value (2) for both Option keys so word-skip works automatically."""
+        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
+            out = generate_dynamic_profile("test-session", "#5e35b1", "cc")
+        profile = json.loads(out.read_text())["Profiles"][0]
+        assert profile["Option Key Sends"] == 2
+        assert profile["Right Option Key Sends"] == 2
+
     def test_temp_write_never_visible_inside_the_watched_directory(self, tmp_path):
         """iTerm2's `reallyReloadDynamicProfiles` (sources/Settings/Profiles/
         iTermDynamicProfileManager.m) re-enumerates and re-parses EVERY non-dotfile,

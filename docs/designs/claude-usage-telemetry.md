@@ -175,6 +175,7 @@ Use `tmux send-keys` to inject `/usage` into an active Claude Code session, then
 ##### Recommendation
 
 **Option (d)** — start here. It gives you the actual server-side percentage directly from `/usage` with no manual anchoring and no heuristic drift. Validate with a test harness that exercises the full tmux pipeline end-to-end and asserts the extracted percentage. If tests pass, option (d) is the complete solution. Option (c) hybrid is the fallback if the test harness reveals option (d) is unreliable (e.g., Ink rendering whitespace defeats the regex or the race condition mitigation is insufficient).
+<!-- decision-record: chosen-option=(d); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 ---
 
@@ -222,6 +223,7 @@ Use Claude Code's hook system (PreToolCall, PostToolCall, etc.) to capture usage
 ##### Recommendation
 
 Option (a), the statusLine hook. It is the officially supported mechanism for machine-readable session data. It provides structured JSON without parsing, fires at the right granularity, and the implementation is a small fast script. Deploy identically to both machines.
+<!-- decision-record: chosen-option=(a); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 ---
 
@@ -268,6 +270,7 @@ Lightweight Python HTTP server that accepts POSTs and writes to whatever store.
 ##### Recommendation
 
 Option (a), SQLite on Hetzner, fronted by a lightweight Python HTTP receiver (which is option c as transport, not store). The write volume is trivially low. SQLite in WAL mode handles concurrent writes from a few sessions without issue. Redis adds operational overhead for no benefit at this scale.
+<!-- decision-record: chosen-option=(a); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 ---
 
@@ -326,6 +329,7 @@ Mount the Hetzner filesystem on Mac and write directly.
 ##### Recommendation
 
 Option (b), HTTP POST. Reliable, simple, debuggable, and works naturally over Tailscale. The receiver is ~50 lines of Python (FastAPI or even `http.server`). Hetzner sessions POST to localhost; Mac sessions POST to the Tailscale IP.
+<!-- decision-record: chosen-option=(b); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 ---
 
@@ -372,6 +376,7 @@ Print warnings in the CC session status line or a tmux status bar.
 ##### Recommendation
 
 Option (b), Slack webhook. The ntfy notification bug makes option (a) useless as an alert mechanism — a notification that shows no information without opening the app is not actionable. Slack delivers full message content in the OS notification banner. Terminal warnings as a secondary channel (tmux status bar) for at-a-glance visibility while at the keyboard.
+<!-- decision-record: chosen-option=(b); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 ---
 

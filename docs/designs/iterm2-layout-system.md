@@ -14,7 +14,7 @@ source: ai-cli-utils
 
 **Related:**
 - `docs/designs/iterm2-title-color-system.md` — color slot assignment system this integrates with
-- `docs/roadmap/archive/master-roadmap.DO-NOT-EDIT.md` — archived roadmap history for the original UX redesign tasks
+- `docs/roadmap/archive/master-roadmap.DO-NOT-EDIT.md` — archived roadmap history for the original UX redesign tasks (live task tracking moved to Beads)
 
 ## Table of Contents
 
@@ -78,6 +78,7 @@ Goal: define workspaces in YAML files. Running `ai layout session-dev` builds th
 ##### Recommendation
 
 XDG. Layouts are personal workspace config, not project artifacts. Users who want version control can symlink from a dotfiles repo.
+<!-- decision-record: chosen-option=(a); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 ---
 
@@ -107,6 +108,7 @@ XDG. Layouts are personal workspace config, not project artifacts. Users who wan
 ##### Recommendation
 
 Dynamic Profiles. The YAML-to-JSON generation step is handled once at layout apply time (`ai layout <name>`). Generated files live in `~/Library/Application Support/iTerm2/DynamicProfiles/ai-cli-generated/`. The layout script sets each pane to use its generated profile by name.
+<!-- decision-record: chosen-option=(b); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 **Icon integration:** The Dynamic Profile generated per tab also includes a `Custom Icon Path` pointing to a runtime-generated tinted PNG (same Pillow pipeline as the color system described in `docs/designs/iterm2-title-color-system.md`). The icon tint is auto-derived from `colors.tab_color` via HSL color theory. No static icon variants or pre-baked assets needed — the layout apply step generates both the profile JSON and the icon PNG.
 
@@ -136,18 +138,21 @@ Dynamic Profiles. The YAML-to-JSON generation step is handled once at layout app
 ##### Recommendation
 
 Nested tree. The verbosity is worth the precision — especially for 12–16 pane layouts where split order matters. See schema below.
+<!-- decision-record: chosen-option=(b); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 ---
 
 #### Decision 4: `ai c N` auto-apply
 
 Auto-apply if `~/.config/iterm2/layouts/session-N.yaml` exists. If no file, launch normally (current behavior). This means zero-config for existing sessions and full templating for configured ones — no flag required.
+<!-- decision-record: chosen-option=N/A; ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 ---
 
 #### Decision 5: Profile inheritance
 
 Each layout YAML specifies a `base_profile` (e.g. `"Claude Base"`). The generated Dynamic Profile inherits all settings from the base and only overrides what's specified in YAML (colors, title settings, etc.). This means updating the base profile in iTerm2 propagates globally; YAML only carries the delta.
+<!-- decision-record: chosen-option=N/A; ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 ---
 

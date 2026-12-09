@@ -103,6 +103,7 @@ Call sites:
 <a id="d-1"></a>
 
 #### D-1: Config key and command form — ✅ Resolved by Claude Opus 5.5: (a) argument list
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=PENDING; ai-profile=PENDING -->
 
 - **(a) `[resume_restore] command = [...]`, `timeout_seconds`.** Pros: the same shape as
   launch extensions; run with `subprocess.run(list)` and no shell on every OS. Cons: a
@@ -116,6 +117,7 @@ Windows `.cmd` on `PATH` is found by name.
 <a id="d-2"></a>
 
 #### D-2: Placeholder — ✅ Resolved by Claude Opus 5.5: (a) literal `{session_id}`
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=PENDING; ai-profile=PENDING -->
 
 - **(a) Literal replacement.** Pros: an argument such as a JSON fragment keeps its other
   braces. Cons: none found.
@@ -127,6 +129,7 @@ since it cannot know which session to restore.
 <a id="d-3"></a>
 
 #### D-3: When it runs — ✅ Resolved by Claude Opus 5.5: (a) both points
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=PENDING; ai-profile=PENDING -->
 
 **Context.** The resolver chooses the conversation by title and mtime, which it cannot read
 from an archive, so restoring only the chosen id would never restore an archived one.
@@ -143,6 +146,7 @@ than a few conversations; the archive tool archives them again once idle.
 <a id="d-4"></a>
 
 #### D-4: Timeout — ✅ Resolved by Claude Opus 5.5: (a) 300 s default
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=PENDING; ai-profile=PENDING -->
 
 - **(a) 300 s, `timeout_seconds`.** Pros: generous for a large transcript with sub-agents;
   a stuck tool ends. Cons: only the direct child is killed at the timeout.
@@ -153,6 +157,7 @@ than a few conversations; the archive tool archives them again once idle.
 <a id="d-5"></a>
 
 #### D-5: How a failure stops the tmux path — ✅ Resolved by Claude Opus 5.5: (a) stop the loop
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=PENDING; ai-profile=PENDING -->
 
 - **(a) Emit an error, record the exit reason, break the child loop.** Pros: the same path
   as the other refused starts; the local supervisor hands the pane to a shell, so the
@@ -164,6 +169,7 @@ than a few conversations; the archive tool archives them again once idle.
 <a id="d-6"></a>
 
 #### D-6: Probe command name — ✅ Resolved by Claude Opus 5.5: (a) `ai list-capabilities`
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=PENDING; ai-profile=PENDING -->
 
 - **(a) `ai list-capabilities`.** Pros: follows the verb-noun naming rule. Cons: a probe
   written for `ai capabilities` must be pointed at it.
@@ -174,6 +180,7 @@ than a few conversations; the archive tool archives them again once idle.
 <a id="d-7"></a>
 
 #### D-7: When the archives are restored — ✅ Resolved by Claude Opus 5.5: (a) only when the live pick finds nothing
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=PENDING; ai-profile=PENDING -->
 
 **Context.** D-3 first restored every archive in the project directory before each pick. In a
 directory with hundreds of archived conversations that is hundreds of restore runs on every
