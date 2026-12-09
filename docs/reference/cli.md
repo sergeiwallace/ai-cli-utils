@@ -966,6 +966,8 @@ A run that finishes then looks for references to OLD left behind. It runs the `[
 
 -f/--finish -a/--all re-plans every recorded migration on this host, verified or not, and finishes each partial one whose sessions are stopped, so a migration recorded before a fix (or stuck on a refusal since fixed) needs no hand run. A live pair, or one it cannot plan, is skipped and named. It checks the installed `ai` once, lists what it would finish and asks unless -y is given, and with -n/--dry-run writes nothing. It prints one row per pair and exits 1 if any pair is left partial or skipped.
 
+A NEW that only changes OLD's label and keeps its first name (`myrepo-box-chief-ada` to `myrepo-box-fm-ada`) is retitled in the name registry like -t/--to-name.
+
 With -t/--to-name [NAME], reserve a first name (NAME, or the shortest free one) and migrate OLD to it; with -a/--all -T/--to-names, list every index-named session of the repo on this host, and with -y migrate each stopped one. -L/--max-length N picks names of at most N letters, within the configured limits; -O/--over-limit selects this host's sessions whose name is longer than max_name_length.
 
 From any directory, migrate a stopped Antigravity conversation with `ai migrate-session UUID -e agy -r REPO -t FIRST_NAME -n`. Remove -n and approve the plan, then resume with `ai g FIRST_NAME -r`.

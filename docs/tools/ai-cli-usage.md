@@ -568,6 +568,7 @@ built-in default, and a launch that needs one that is unset exits 1 and names it
 |---|---|
 | `project` | the repository every chief launches into, whatever the cwd; `-p` may name it but no other project |
 | `session_name` | the session-name segment that marks a chief: `ai c <session_name>[-N]` is the chief launch itself |
+| `retired_session_names` | optional: segments that marked a chief before `session_name`; a chief registered under one still attaches and is told to `ai migrate-session` when relaunched, and a new session named with one is refused |
 | `instance_key_prefix` | the registry's `chief_instance_key`, written as `<instance_key_prefix>/<machine-key>` |
 | `homes_dir` | the directory of per-machine chief homes, relative to `$XDG_STATE_HOME` unless absolute or `~`; not needed with `-H` |
 
