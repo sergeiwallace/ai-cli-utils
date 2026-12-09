@@ -25,9 +25,12 @@ all-clear for a tree the pinned binary found 1000+ errors in, so
 from __future__ import annotations
 
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import sysconfig
+import tempfile
 from pathlib import Path
 
 PRECOMMIT_REV_RE = re.compile(
@@ -37,6 +40,56 @@ PYPROJECT_PIN_RE = re.compile(r'"ruff==([0-9][0-9A-Za-z.]*)"')
 PYPROJECT_FLOOR_RE = re.compile(r'"ruff(>=|>|~=|<=|<|!=)[0-9]')
 
 _UNSET = "<unset>"
+
+
+def sync(root: Path) -> int:
+    """Align the exact pin with the rendered hook and refresh an existing lock.
+
+    The manifest records the target even if UV is interrupted. Re-running sync
+    checks the lock against that manifest and can finish the refresh.
+    """
+    precommit_path = root / ".pre-commit-config.yaml"
+    pyproject_path = root / "pyproject.toml"
+    if not precommit_path.is_file() or not pyproject_path.is_file():
+        return 0
+
+    rev = PRECOMMIT_REV_RE.search(precommit_path.read_text(encoding="utf-8"))
+    manifest = pyproject_path.read_bytes().decode("utf-8")
+    if rev is None or PYPROJECT_PIN_RE.search(manifest) is None:
+        return 0
+
+    updated = PYPROJECT_PIN_RE.sub(f'"ruff=={rev.group(1)}"', manifest)
+    if updated != manifest:
+        target = pyproject_path.resolve()
+        pending: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=target.parent, delete=False
+            ) as temporary:
+                pending = Path(temporary.name)
+                temporary.write(updated.encode("utf-8"))
+            pending.chmod(stat.S_IMODE(target.stat().st_mode))
+            pending.replace(target)
+        finally:
+            if pending is not None:
+                pending.unlink(missing_ok=True)
+
+    uv = shutil.which("uv")
+    if uv is None or not (root / "uv.lock").is_file():
+        return 0
+    if updated == manifest and subprocess.run(
+        [uv, "lock", "--check"], cwd=root, capture_output=True, check=False
+    ).returncode == 0:
+        return 0
+    result = subprocess.run(
+        [uv, "lock", "--upgrade-package", "ruff"], cwd=root, check=False
+    )
+    if result.returncode:
+        print(
+            "ruff-version-sync: lock refresh failed. Run `uv lock --upgrade-package ruff` to retry.",
+            file=sys.stderr,
+        )
+    return result.returncode
 
 
 def check(root: Path) -> list[str]:
@@ -195,6 +248,8 @@ def check_installed_version(root: Path, installed: str | None = _UNSET) -> list[
 
 def main() -> int:
     root = Path.cwd()
+    if sys.argv[1:] == ["--sync"]:
+        return sync(root)
     errors = check(root) + check_installed_version(root)
     for error in errors:
         print(error, file=sys.stderr)
