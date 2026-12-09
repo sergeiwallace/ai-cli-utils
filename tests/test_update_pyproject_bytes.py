@@ -15,6 +15,7 @@ normalizes the exact difference under test, so the same assertions written with
 
 from __future__ import annotations
 
+import io
 import re
 import subprocess
 from pathlib import Path
@@ -55,12 +56,28 @@ def _install_recorder(pyproject: Path, seen: dict):
     return fake_run
 
 
+def _popen_from_run(fake_run):
+    def fake_popen(cmd, **kwargs):
+        result = fake_run(cmd, **kwargs)
+        stdout = result.stdout if isinstance(result.stdout, str) else ""
+        stderr = result.stderr if isinstance(result.stderr, str) else ""
+        proc = MagicMock()
+        proc.stdout = io.StringIO(stdout + stderr)
+        proc.wait.return_value = result.returncode
+        proc.__enter__.return_value = proc
+        proc.__exit__.return_value = False
+        return proc
+
+    return fake_popen
+
+
 def _run_update(project_path: Path, fake_run, argv=("ai", "update")):
     with (
         patch("sys.argv", list(argv)),
         patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(project_path)}}),
         patch("ai_cli.config.get_xdg_state_home", return_value=project_path / "state"),
         patch("subprocess.run", side_effect=fake_run),
+        patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
     ):
         with pytest.raises(SystemExit) as exc:
             cli()
@@ -117,6 +134,7 @@ class TestPyprojectByteRoundTrip:
         with (
             patch("ai_cli.config.get_xdg_state_home", return_value=project / "state"),
             patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
             pytest.raises(KeyboardInterrupt),
         ):
             _do_update_or_deploy(force_reinstall=False, config={"deploy": {"project_path": str(project)}})

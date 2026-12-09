@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -12,6 +13,21 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from ai_cli.main import _do_update_or_deploy, _install_is_editable, cli
+
+
+def _popen_from_run(fake_run):
+    def fake_popen(cmd, **kwargs):
+        result = fake_run(cmd, **kwargs)
+        stdout = result.stdout if isinstance(result.stdout, str) else ""
+        stderr = result.stderr if isinstance(result.stderr, str) else ""
+        proc = MagicMock()
+        proc.stdout = io.StringIO(stdout + stderr)
+        proc.wait.return_value = result.returncode
+        proc.__enter__.return_value = proc
+        proc.__exit__.return_value = False
+        return proc
+
+    return fake_popen
 
 
 def _make_site_packages(venv: Path) -> Path:
@@ -69,6 +85,7 @@ def test_given_editable_uv_tool_venv_when_update_force_runs_externally_then_pass
         patch("ai_cli.main._running_uv_tool_venv", return_value=None),
         patch("ai_cli.main._should_use_uv_link_mode_copy", return_value=False),
         patch("subprocess.run", side_effect=fake_run),
+        patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
     ):
         with pytest.raises(SystemExit) as exc:
             cli()
@@ -104,6 +121,7 @@ def test_given_copied_uv_tool_venv_when_update_force_runs_externally_then_omits_
         patch("ai_cli.main._running_uv_tool_venv", return_value=None),
         patch("ai_cli.main._should_use_uv_link_mode_copy", return_value=False),
         patch("subprocess.run", side_effect=fake_run),
+        patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
     ):
         with pytest.raises(SystemExit) as exc:
             cli()
