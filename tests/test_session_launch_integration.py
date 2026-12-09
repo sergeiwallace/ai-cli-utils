@@ -838,6 +838,122 @@ def test_given_dead_remote_session_when_relaunched_from_elsewhere_then_reuses_it
     assert not selected.exists()
 
 
+_LOCAL_HOME_SESSION = "c-myproject-tst-2"
+
+
+def _register_local_session(name: str, cwd: Path) -> None:
+    """Record ``name`` as this host's own launched session, the row its boot relaunch replays."""
+    from ai_cli import session_launch_state
+
+    session_launch_state.register_launch(
+        name,
+        new_start=True,
+        engine="c",
+        cwd=cwd,
+        project="myproject",
+        project_prefix="myproject",
+        options={},
+        extra_args=[],
+    )
+
+
+def _local_record(name: str) -> dict:
+    from ai_cli import session_registry
+
+    return next(r for r in session_registry.load_registry()["sessions"] if r["name"] == name)
+
+
+def _remote_side_launch(server, **overrides):
+    """Run the launch `ai c NAME -R` hands this host over ssh (`ai c --is-remote ...`)."""
+    kwargs = _base_launch_kwargs(name="2")
+    kwargs.update(is_remote=True, **overrides)
+    with (
+        _tmux_versions_agreeing(),
+        patch("ai_cli.config.validate_registry_completeness", return_value=True),
+        patch("ai_cli.main._resolve_remote_project", return_value=("", "")),
+        patch("ai_cli.session.cleanup_stale_sessions"),
+        patch("ai_cli.session._tmux_session_names", side_effect=lambda: [s.name for s in server.sessions]),
+        patch(
+            "ai_cli.session_registry._local_session_alive",
+            side_effect=lambda name, **_kwargs: name in [s.name for s in server.sessions],
+        ),
+        patch("ai_cli.config.get_current_project_name", return_value="myproject"),
+        patch("ai_cli.iterm2._load_iterm2_config", return_value={}),
+        patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
+        patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
+        patch("ai_cli.iterm2._configure_tmux_for_iterm2"),
+        patch("ai_cli.session_script.get_engine_script", return_value=f"{_LIVE_CHILD_COMMAND}\n"),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        _do_session_launch(**kwargs)
+    return exc_info.value.code
+
+
+def test_given_home_of_a_registered_local_session_that_is_not_running_when_launched_from_elsewhere_then_refuses_with_the_remedy(
+    patched_subprocess, tmp_path, capsys
+):
+    """After a host stop, its own session is registered but has no tmux session until the
+    host's boot relaunch brings it back. A remote launch there would allocate
+    `c-r-<ai_name>` in that session's worktree, and the boot relaunch would then start the
+    local session in the same worktree beside it."""
+    server = patched_subprocess
+    _register_local_session(_LOCAL_HOME_SESSION, tmp_path)
+
+    code = _remote_side_launch(server)
+
+    err = capsys.readouterr().err
+    assert code == 1, err
+    assert _LOCAL_HOME_SESSION in err
+    assert "registered on this host but not running" in err
+    assert "-T/--take-over" in err
+    assert "ai c myproject-tst-2 -r" in err
+    assert not server.sessions
+    assert not any(cmd[1:2] == ["new-session"] for cmd in server._tmux_commands)
+    assert not server._execvp_calls
+    assert "remote_takeover" not in _local_record(_LOCAL_HOME_SESSION)
+
+
+def test_given_home_of_a_live_local_session_when_launched_from_elsewhere_then_attaches_it(
+    patched_subprocess, tmp_path, capsys
+):
+    server = patched_subprocess
+    _register_local_session(_LOCAL_HOME_SESSION, tmp_path)
+    before_id = _new_live_session(server, _LOCAL_HOME_SESSION).id
+
+    code = _remote_side_launch(server, name=_LOCAL_HOME_SESSION)
+
+    _assert_launch_reached_exec(server, capsys)
+    assert code == 0
+    assert {s.name: s.id for s in server.sessions} == {_LOCAL_HOME_SESSION: before_id}
+    assert server._execvp_calls == [("tmux", ["tmux", "attach-session", "-d", "-t", _LOCAL_HOME_SESSION])]
+    assert "remote_takeover" not in _local_record(_LOCAL_HOME_SESSION)
+
+
+def test_given_home_of_a_registered_local_session_that_is_not_running_when_taken_over_then_launches_and_boot_relaunch_skips_it(
+    patched_subprocess, tmp_path, capsys
+):
+    from ai_cli import session_run_state
+
+    server = patched_subprocess
+    _register_local_session(_LOCAL_HOME_SESSION, tmp_path)
+
+    code = _remote_side_launch(server, take_over=True)
+
+    _assert_launch_reached_exec(server, capsys)
+    assert code == 0
+    assert [s.name for s in server.sessions] == ["c-r-myproject-tst-2"]
+    record = _local_record(_LOCAL_HOME_SESSION)
+    assert record["remote_takeover"]["session"] == "c-r-myproject-tst-2"
+    veto = session_run_state.boot_veto(
+        record,
+        cfg=session_run_state.DEFAULTS | {"on_boot": True},
+        host=record["owning_host"],
+        boot_id="next-boot",
+        alive=False,
+    )
+    assert veto == "home taken over by remote session c-r-myproject-tst-2"
+
+
 @pytest.mark.parametrize("pane", ["live", "dead"])
 def test_given_session_running_in_its_worktree_when_reattached_then_its_git_state_is_left_alone(
     patched_subprocess, tmp_path, monkeypatch, capsys, pane

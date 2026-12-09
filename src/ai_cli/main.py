@@ -5705,6 +5705,7 @@ def _split_attach(session_name: str, reporter: LaunchReporter) -> None:
 ALLOW_PARTIAL_MIGRATION_OPTS = ("-P", "--allow-partial-migration")
 PROBE_OPTS = ("-t", "--probe")
 SPLIT_OPTS = ("-A", "--split")
+TAKE_OVER_OPTS = ("-T", "--take-over")
 
 
 class PartialMigrationRefusal(SystemExit):
@@ -7077,6 +7078,40 @@ def _reserve_picked_title(
     return _session_id(engine, reservation.title, is_remote), reservation.title
 
 
+def _guard_stopped_local_home(
+    engine: str, session_id: str, ai_name: str, *, take_over: bool, dry_run: bool, reporter: LaunchReporter
+) -> None:
+    """Refuse a launch from another machine into the home of this host's own session that is not running.
+
+    That session is registered, so this host's boot relaunch may start it again in the same
+    worktree as the new ``session_id``. ``take_over`` launches anyway and records the
+    takeover, which the boot relaunch honours by skipping that session.
+    """
+    from . import session_run_state as _run_state
+
+    try:
+        stopped = _run_state.stopped_local_homes(ai_name)
+    except (_session_registry.RegistryError, OSError, portalocker.exceptions.LockException) as exc:
+        reporter.error("session", f"cannot check whether {ai_name} is this host's own session home: {exc}")
+        sys.exit(1)
+    if not stopped:
+        return
+    names = ", ".join(stopped)
+    if not take_over:
+        reporter.error(
+            "session",
+            f"{ai_name} is the home of {names}, registered on this host but not running; a session launched "
+            f"from another machine would share its worktree once this host relaunches it. Wait for this host "
+            f"to resume it (or start it there with `ai {engine} {ai_name} -r`), or launch with "
+            f"{'/'.join(TAKE_OVER_OPTS)} to take the home over and keep this host's boot relaunch from "
+            "starting it",
+        )
+        sys.exit(1)
+    if not dry_run:
+        _run_state.record_remote_takeover(stopped, session_id)
+    reporter.warning("session", f"took over the home of {names}; this host's boot relaunch now skips it")
+
+
 def _do_session_launch(
     engine: str,
     name: str,
@@ -7110,6 +7145,7 @@ def _do_session_launch(
     confined: bool = False,
     unlocked: bool = False,
     agy_overrides: "_launch_permissions.AgyLaunchOverrides | None" = None,
+    take_over: bool = False,
 ) -> None:
     agent_diagnostic_path = os.environ.pop(AGENT_DIAGNOSTIC_ENV, "")
     # One reporter for every line this launch prints. Defaulting to the active one
@@ -8056,6 +8092,10 @@ def _do_session_launch(
                 reporter.error("session", str(exc))
                 sys.exit(1)
             remote_session_exists = remote_session_id in _session._tmux_session_names()
+            if not remote_session_exists:
+                _guard_stopped_local_home(
+                    engine, remote_session_id, remote_ai_name, take_over=take_over, dry_run=dry_run, reporter=reporter
+                )
         if remote_session_exists:
             from .canonical_worktrees import (
                 CanonicalWorktreeRegistryError,
@@ -9630,6 +9670,7 @@ def _session_command(engine: str):
         split=False,
         confined=False,
         agy_overrides=None,
+        take_over=False,
     ):
         if remote_machine and not remote:
             raise click.UsageError("--remote-machine requires -R/--remote")
@@ -9749,6 +9790,7 @@ def _session_command(engine: str):
                 split=split,
                 confined=confined,
                 agy_overrides=agy_overrides,
+                take_over=take_over,
             )
         finally:
             _launch_reporter.activate(previous_reporter)
@@ -10074,6 +10116,15 @@ def _session_options(func):
         help=(
             "Start the session even though a recorded migration to its name is partial; "
             "the parts left are written into the launch log"
+        ),
+    )(func)
+    func = click.option(
+        *TAKE_OVER_OPTS,
+        "take_over",
+        is_flag=True,
+        help=(
+            "With -R: launch even though the remote host's own session for this home is registered but "
+            "not running, and record the takeover so that host's boot relaunch skips its session"
         ),
     )(func)
     func = click.option(
@@ -10586,6 +10637,11 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
         )
     if options.get("sandbox") and options.get("unlocked"):
         raise click.UsageError("cannot combine -s/--sandbox and -U/--unlocked")
+    take_over = options.pop("take_over", False)
+    if take_over and not (options.get("remote") or options.get("is_remote")):
+        raise click.UsageError(
+            f"{'/'.join(TAKE_OVER_OPTS)} takes over a session home on a remote host; add -R/--remote"
+        )
     chief = options.pop("chief", False)
     machine_key = options.pop("machine_key", "")
     fm_home = options.pop("fm_home", "")
@@ -10648,6 +10704,8 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
             # role and home through the inherited environment.
             os.environ.pop(_firstmate.ROLE_ENV, None)
             os.environ.pop(_firstmate.FM_HOME_ENV, None)
+        if take_over and options.get("remote"):
+            remote_args = [*remote_args, TAKE_OVER_OPTS[1]]
         _session_command(engine)(
             ctx,
             **options,
@@ -10655,6 +10713,7 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
             naming=naming,
             confined=confined,
             agy_overrides=agy_overrides,
+            take_over=take_over,
         )
     except SystemExit as exc:
         # As the remote side of -R, a launch that refused before handing off exits with a
