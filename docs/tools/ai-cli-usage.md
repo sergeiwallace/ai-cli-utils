@@ -320,6 +320,11 @@ The name records which machine launched the session. `ai c <name> -R` attaches t
 session of that name on the remote host whichever way it was launched, so a session the
 remote host started itself (`c-<project>-<name>`) is attached, not duplicated as a
 `c-r-` session; only a slot with no live session is allocated as `c-r-`.
+A slot whose remote-host session is registered there but not running (stopped with the host,
+before its boot relaunch brings it back) is refused instead: a `c-r-` session in that worktree
+would share it with the relaunched one. Wait for the host's relaunch, or pass `-T/--take-over`
+to launch anyway; the takeover is recorded and the host's boot relaunch skips that session until
+it is started again on the host.
 Without `-r`, a positional word that is not an existing title labels a NEW session, and the
 launch prints `new session <title>` before it creates a worktree or a tmux session, so a
 mistyped resume (`ai c cos` meant as `ai c <title> -r`) is visible.
