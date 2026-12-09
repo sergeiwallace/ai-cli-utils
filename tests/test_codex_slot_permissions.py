@@ -84,3 +84,40 @@ def test_given_symlink_slot_when_reading_then_target_is_not_read(tmp_path):
     path.symlink_to(target)
     with pytest.raises(OSError):
         codex_session._read(path)
+
+
+def test_given_umask_0002_when_codex_confirmation_is_refused_then_rolled_back_record_is_private(tmp_path, monkeypatch):
+    from ai_cli import codex_control
+
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    (tmp_path / "native" / "sessions").mkdir(parents=True)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "native"))
+    monkeypatch.delenv(codex_session.ATTACHED_ENV, raising=False)
+    record = tmp_path / "state" / "session.codex.json"
+
+    def refuse(_path, _token):
+        raise ValueError("live control confirmation refused")
+
+    monkeypatch.setattr(codex_control, "notify", refuse)
+    previous = os.umask(0o002)
+    try:
+        _, _, _, token = codex_session.prepare(
+            record, worktree, "session", fresh=True, route="local-tmux", client_version="0.171.0"
+        )
+        before = record.read_bytes()
+        with pytest.raises(ValueError, match="refused"):
+            codex_session.confirm(
+                record,
+                token,
+                {
+                    "hook_event_name": "SessionStart",
+                    "session_id": "11111111-2222-4333-8444-555555555555",
+                    "cwd": str(worktree),
+                    "transcript_path": None,
+                },
+            )
+    finally:
+        os.umask(previous)
+    assert record.read_bytes() == before
+    assert stat.S_IMODE(record.stat().st_mode) == 0o600
