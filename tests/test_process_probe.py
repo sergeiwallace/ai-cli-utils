@@ -835,6 +835,13 @@ def _lstart_utc(epoch_seconds: float) -> str:
     return f"{_LSTART_DAYS[t.tm_wday]} {_LSTART_MONTH_NAMES[t.tm_mon - 1]} {t.tm_mday:>2} {clock} {t.tm_year}"
 
 
+def _lstart_local(epoch_seconds: float) -> str:
+    """Render a start time as ``ps -o lstart`` text in the host's local timezone."""
+    t = time.localtime(int(epoch_seconds))
+    clock = f"{t.tm_hour:02d}:{t.tm_min:02d}:{t.tm_sec:02d}"
+    return f"{_LSTART_DAYS[t.tm_wday]} {_LSTART_MONTH_NAMES[t.tm_mon - 1]} {t.tm_mday:>2} {clock} {t.tm_year}"
+
+
 def _status(pid: int) -> str | None:
     try:
         return psutil.Process(pid).status()
@@ -912,7 +919,7 @@ def test_given_a_really_stopped_process_whose_lstart_disagrees_when_resumed_then
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
     proc, child = stopped_wrapper
     session_id = "eeeeeeee-0000-4000-8000-0000000000e5"
-    record_start = _lstart_utc(psutil.Process(proc.pid).create_time() - 3600)
+    record_start = _lstart_utc(psutil.Process(proc.pid).create_time() - 2 * 86400)
     entry = _write_registry(tmp_path, proc.pid, session_id, proc_start=record_start, name="session-2")
 
     assert _cc_session_is_live(Path(f"/x/{session_id}.jsonl")) == (False, None)
@@ -946,13 +953,67 @@ def test_given_an_lstart_record_when_matched_against_the_live_process_then_ident
     assert PsutilProbe().start_time_match(proc.pid, recorded) is StartTimeMatch.MATCH
 
 
-def test_given_an_lstart_record_from_an_hour_earlier_when_matched_then_the_refusal_is_kept(sleeper, no_procfs):
-    """Never UNPROVEN: the text names no zone, and UNPROVEN would unblock a live session."""
+def test_given_a_local_lstart_record_when_matched_against_the_live_process_then_identified(
+    tmp_path, monkeypatch, sleeper, no_procfs
+):
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
     proc, _ = sleeper()
-    recorded = _lstart_utc(psutil.Process(proc.pid).create_time() - 3600)
+    session_id = "ffffffff-0000-4000-8000-0000000000f7"
+    recorded = _lstart_local(psutil.Process(proc.pid).create_time())
+    entry = _write_registry(tmp_path, proc.pid, session_id, proc_start=recorded, name="session-4")
 
-    assert PsutilProbe().start_time_match(proc.pid, recorded) is StartTimeMatch.UNRECORDED
-    assert _cc_record_liveness({"pid": proc.pid, "procStart": recorded}) == "live"
+    assert PsutilProbe().start_time_match(proc.pid, recorded) is StartTimeMatch.MATCH
+    assert _cc_session_is_live(Path(f"/x/{session_id}.jsonl")) == (True, proc.pid)
+    assert proc.poll() is None
+    assert entry.exists()
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="POSIX TZ switching required to test DST fall-back folds")
+def test_given_an_ambiguous_dst_lstart_record_when_matched_then_both_folds_identify(monkeypatch):
+    from datetime import datetime as real_datetime
+    from zoneinfo import ZoneInfo
+
+    old_tz = os.environ.get("TZ")
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        zone = ZoneInfo("America/New_York")
+        fold0 = real_datetime(2026, 11, 1, 1, 30, 0, fold=0, tzinfo=zone).timestamp()
+        fold1 = real_datetime(2026, 11, 1, 1, 30, 0, fold=1, tzinfo=zone).timestamp()
+        assert fold1 - fold0 == 3600.0
+        recorded = "Sun Nov  1 01:30:00 2026"
+        for create_ts in (fold0, fold1):
+            monkeypatch.setattr(
+                psutil, "Process", lambda _pid, ts=create_ts: type("P", (), {"create_time": lambda self: ts})()
+            )
+            assert PsutilProbe().start_time_match(4242, recorded) is StartTimeMatch.MATCH
+        unmatched_ts = fold0 - 2 * 86400
+        monkeypatch.setattr(
+            psutil, "Process", lambda _pid, ts=unmatched_ts: type("P", (), {"create_time": lambda self: ts})()
+        )
+        assert PsutilProbe().start_time_match(4242, recorded) is StartTimeMatch.UNPROVEN
+    finally:
+        if old_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old_tz
+        time.tzset()
+
+
+def test_given_a_recycled_pid_with_an_lstart_record_when_matched_then_unproven_and_name_freed(
+    tmp_path, monkeypatch, sleeper, no_procfs
+):
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+    proc, _ = sleeper()
+    session_id = "ffffffff-0000-4000-8000-0000000000f8"
+    recorded = _lstart_utc(psutil.Process(proc.pid).create_time() - 2 * 86400)
+    entry = _write_registry(tmp_path, proc.pid, session_id, proc_start=recorded, name="session-5")
+
+    assert PsutilProbe().start_time_match(proc.pid, recorded) is StartTimeMatch.UNPROVEN
+    assert _cc_record_liveness({"pid": proc.pid, "procStart": recorded}) == "unproven"
+    assert _cc_session_is_live(Path(f"/x/{session_id}.jsonl")) == (False, None)
+    assert proc.poll() is None
+    assert entry.exists()
 
 
 @pytest.mark.parametrize("recorded", ["Mon Foo 12 21:28:33 2026", "Mon Oct 12 21:28 2026", "Mon Oct 32 21:28:33 2026"])
