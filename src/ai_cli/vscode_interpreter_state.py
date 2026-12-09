@@ -20,14 +20,15 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
-import os
 import sqlite3
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 import psutil
+
+from . import config as _config
 
 LOGGER = logging.getLogger(__name__)
 
@@ -74,20 +75,16 @@ def workspace_storage_roots(
     *,
     home: Path | None = None,
     platform: str | None = None,
-    env: Mapping[str, str] | None = None,
 ) -> list[Path]:
     """Return existing VS Code / Cursor ``workspaceStorage`` directories for this OS."""
     resolved_home = Path.home() if home is None else home
     target_platform = sys.platform if platform is None else platform
-    environ = os.environ if env is None else env
     if target_platform == "darwin":
         base = resolved_home / "Library" / "Application Support"
     elif target_platform == "win32":
-        appdata = environ.get("APPDATA", "").strip()
-        base = Path(appdata) if appdata else resolved_home / "AppData" / "Roaming"
+        base = _config.resolve_base_dir("APPDATA", resolved_home / "AppData" / "Roaming")
     else:
-        xdg = environ.get("XDG_CONFIG_HOME", "").strip()
-        base = Path(xdg) if xdg else resolved_home / ".config"
+        base = _config.resolve_base_dir("XDG_CONFIG_HOME", resolved_home / ".config")
     roots: list[Path] = []
     seen: set[Path] = set()
     for app in _EDITOR_APPS:

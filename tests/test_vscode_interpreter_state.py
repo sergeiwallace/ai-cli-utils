@@ -77,24 +77,22 @@ def _make_retireable_repo(tmp_path: Path, session_name: str) -> tuple[Path, Path
     return repo, wt
 
 
-def test_given_platform_roots_when_resolved_then_macos_linux_and_windows_paths_are_discovered(tmp_path):
+def test_given_platform_roots_when_resolved_then_macos_linux_and_windows_paths_are_discovered(tmp_path, monkeypatch):
     mac_root = tmp_path / "mac" / "Library" / "Application Support" / "Code" / "User" / "workspaceStorage"
     mac_root.mkdir(parents=True)
-    assert vscode.workspace_storage_roots(home=tmp_path / "mac", platform="darwin", env={}) == [mac_root]
+    assert vscode.workspace_storage_roots(home=tmp_path / "mac", platform="darwin") == [mac_root]
 
     linux_xdg = tmp_path / "xdg"
     linux_root = linux_xdg / "Code" / "User" / "workspaceStorage"
     linux_root.mkdir(parents=True)
-    assert vscode.workspace_storage_roots(
-        home=tmp_path / "linux", platform="linux", env={"XDG_CONFIG_HOME": str(linux_xdg)}
-    ) == [linux_root]
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(linux_xdg))
+    assert vscode.workspace_storage_roots(home=tmp_path / "linux", platform="linux") == [linux_root]
 
     win_appdata = tmp_path / "appdata"
     win_root = win_appdata / "Code" / "User" / "workspaceStorage"
     win_root.mkdir(parents=True)
-    assert vscode.workspace_storage_roots(
-        home=tmp_path / "win", platform="win32", env={"APPDATA": str(win_appdata)}
-    ) == [win_root]
+    monkeypatch.setenv("APPDATA", str(win_appdata))
+    assert vscode.workspace_storage_roots(home=tmp_path / "win", platform="win32") == [win_root]
 
 
 def test_given_moved_agent_worktree_when_migrate_references_sweep_runs_then_vscode_selection_is_rewritten(
@@ -108,7 +106,7 @@ def test_given_moved_agent_worktree_when_migrate_references_sweep_runs_then_vsco
     new_leaf = repo / ".worktrees" / "session-new-agents" / "worker-1"
     new_leaf.mkdir(parents=True)
     old_python = str(repo / ".worktrees" / "session-old-agents" / "worker-1" / ".venv" / "bin" / "python")
-    new_python = (new_leaf / ".venv" / "bin" / "python").as_posix()
+    new_python = str(new_leaf / ".venv" / "bin" / "python")
     other_python = str(tmp_path / "other-project" / ".venv" / "bin" / "python")
 
     storage = _storage_root_for_current_os(tmp_path, monkeypatch)
