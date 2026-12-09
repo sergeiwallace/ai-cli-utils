@@ -346,13 +346,14 @@ class TestGetEngineScript:
         assert "exit 79" in script
 
     def test_given_pi_engine_when_generating_script_then_launches_named_pi_session(self):
-        script = get_engine_script(
-            engine="p",
-            ai_name="myproject-1",
-            session="p-myproject-1",
-            prefix="p-myproject-",
-            project_prefix="myproject",
-        )
+        with patch("ai_cli.pi_session.provider_requires_model", return_value=False):
+            script = get_engine_script(
+                engine="p",
+                ai_name="myproject-1",
+                session="p-myproject-1",
+                prefix="p-myproject-",
+                project_prefix="myproject",
+            )
 
         assert 'export PI_TMUX_SESSION="$tmux_session"' in script
         assert 'if true; then run_agent pi --continue --provider openai-codex --name "$ai_name"; else' in script
@@ -361,14 +362,15 @@ class TestGetEngineScript:
     def test_given_pi_provider_configured_when_generating_script_then_uses_configured_provider(self):
         # pi's own default provider (google) is silently unready on a
         # typical setup, so every pi launch must carry an explicit --provider.
-        script = get_engine_script(
-            engine="p",
-            ai_name="myproject-1",
-            session="p-myproject-1",
-            prefix="p-myproject-",
-            project_prefix="myproject",
-            pi_provider="anthropic",
-        )
+        with patch("ai_cli.pi_session.provider_requires_model", return_value=False):
+            script = get_engine_script(
+                engine="p",
+                ai_name="myproject-1",
+                session="p-myproject-1",
+                prefix="p-myproject-",
+                project_prefix="myproject",
+                pi_provider="anthropic",
+            )
 
         assert 'run_agent pi --continue --provider anthropic --name "$ai_name"' in script
 
@@ -718,13 +720,15 @@ class TestGetEngineScript:
 
 
 def test_given_pi_bare_launch_when_not_resuming_then_still_continues_named_session():
-    command = _bare_engine_command("p", "myproject-1", Path.cwd(), None, "--no-sandbox", [])
+    with patch("ai_cli.pi_session.provider_requires_model", return_value=False):
+        command = _bare_engine_command("p", "myproject-1", Path.cwd(), None, "--no-sandbox", [])
 
     assert command == ["pi", "--continue", "--provider", "openai-codex", "--name", "myproject-1"]
 
 
 def test_given_pi_bare_launch_when_resuming_then_continues_named_session():
-    command = _bare_engine_command("p", "myproject-1", Path.cwd(), None, "--no-sandbox", [], resume=True)
+    with patch("ai_cli.pi_session.provider_requires_model", return_value=False):
+        command = _bare_engine_command("p", "myproject-1", Path.cwd(), None, "--no-sandbox", [], resume=True)
 
     assert command == ["pi", "--continue", "--provider", "openai-codex", "--name", "myproject-1"]
 
@@ -732,7 +736,10 @@ def test_given_pi_bare_launch_when_resuming_then_continues_named_session():
 def test_given_pi_bare_launch_when_provider_configured_then_uses_configured_provider():
     # pi's own default provider (google) is silently unready almost
     # everywhere -- ai-cli-utils must never launch pi without an explicit --provider.
-    command = _bare_engine_command("p", "myproject-1", Path.cwd(), None, "--no-sandbox", [], pi_provider="anthropic")
+    with patch("ai_cli.pi_session.provider_requires_model", return_value=False):
+        command = _bare_engine_command(
+            "p", "myproject-1", Path.cwd(), None, "--no-sandbox", [], pi_provider="anthropic"
+        )
 
     assert command == ["pi", "--continue", "--provider", "anthropic", "--name", "myproject-1"]
 
