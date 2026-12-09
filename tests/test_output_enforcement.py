@@ -63,6 +63,10 @@ INHERITED_TERMINAL_ALLOWLIST = {
         "launch on a child the extension detaches), and each line is then reported under its "
         "operation to the launch log"
     ),
+    ("control_bridge.py", "spawn_and_await_ready"): (
+        "not the terminal: the detached control bridge writes startup stderr to an unlinked temporary "
+        "file (a pipe would risk SIGPIPE after ready) so readiness failures report a sanitized hint"
+    ),
     ("host_env.py", "_run_login_probe_windows"): (
         "not the terminal: the login-shell probe writes to a temporary file (a pipe would hold the "
         "launch on a child the profile starts) and its stderr is discarded"

@@ -10,10 +10,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import select
 import socket
 import struct
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -21,6 +19,7 @@ from pathlib import Path
 import psutil
 
 from . import output
+from .control_bridge import spawn_and_await_ready
 from .output import Untagged
 
 
@@ -92,30 +91,15 @@ def notify(record: Path, token: str) -> None:
         raise ValueError("live control confirmation refused")
 
 
-def start(record: Path) -> None:
+def start(record: Path, *, timeout: float | None = None) -> None:
     """Start before exec, waiting for a bound listener before the client can run."""
-    if not os.environ.get("TMUX_PANE"):
+    if os.name != "posix" or not os.environ.get("TMUX_PANE"):
         return
-    child = subprocess.Popen(
+    spawn_and_await_ready(
         [sys.executable, "-m", "ai_cli.codex_control", str(record)],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
+        {b"ready\n"},
+        timeout=timeout,
     )
-    try:
-        assert child.stdout is not None
-        ready, _, _ = select.select([child.stdout], [], [], 5)
-        if not ready or child.stdout.readline(32) != b"ready\n":
-            raise ValueError("live control bridge unavailable")
-    except BaseException:
-        if child.poll() is None:
-            child.terminate()
-        child.wait(timeout=5)
-        raise
-    finally:
-        if child.stdout is not None:
-            child.stdout.close()
 
 
 def serve(record: Path) -> None:
