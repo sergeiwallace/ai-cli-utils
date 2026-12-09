@@ -420,6 +420,49 @@ def record_agent_exit(
             remote.close()
 
 
+def record_remote_attach_exit(
+    path: str,
+    session_name: str,
+    status: int,
+    elapsed: float,
+    *,
+    received_signal: int | None = None,
+    failure: OSError | None = None,
+    ended_at: datetime | None = None,
+) -> None:
+    """Append a remote tmux attach client's end time, exit status, and signal to its launch log."""
+    ended = (ended_at or datetime.now(UTC)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    def _signal_name(signum: int) -> str:
+        try:
+            return signal.Signals(signum).name
+        except ValueError:
+            return f"signal {signum}"
+
+    if failure is not None:
+        description = f"remote attach client could not be started: {failure} after {elapsed:.1f}s (ended={ended})"
+    elif status < 0:
+        signum = -status
+        description = (
+            f"remote attach client ended by {_signal_name(signum)} (exit {128 + signum}) "
+            f"after {elapsed:.1f}s (ended={ended})"
+        )
+    else:
+        signal_note = f", signal={_signal_name(received_signal)}" if received_signal else ""
+        description = (
+            f"remote attach client exited with status {status}{signal_note} after {elapsed:.1f}s (ended={ended})"
+        )
+    message = f"{session_name}: {description}"
+    log = open_launch_log(path) if path else LaunchLog(None)
+    try:
+        log.write_line(_out.file_text_line(f"[session] exit: {message}"))
+        if failure is not None:
+            _out.error(_out.Tag.SESSION, "exit", message)
+    finally:
+        _out.flush_sinks()
+        log.close()
+
+
 def record_shell_agent_exit(path: str, name: str, engine: str, status: str, elapsed: str) -> None:
     """Adapt Bash and zsh wait statuses to the shared agent exit logger."""
     record_agent_exit(
