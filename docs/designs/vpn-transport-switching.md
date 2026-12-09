@@ -2,13 +2,13 @@
 title: VPN-Aware Transport Switching
 category: designs
 tags: [mosh, ssh, vpn, transport, session-management]
-status: draft
+status: implemented
 source: internal
 ---
 
 # VPN-Aware Transport Switching
 
-**Status:** DRAFT
+**Status:** IMPLEMENTED
 
 **Created:** 2026-04-06
 
