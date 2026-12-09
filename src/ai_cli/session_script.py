@@ -2125,9 +2125,8 @@ with open(path, 'w') as f:
       while [[ "$engine" == "c" && -e "$_restart_request" ]]; do
         matched_file=$(ai internal restart-pin "$tmux_session" "$ai_name")
         _pin_status=$?
-        if [[ $_pin_status -eq 0 && -n "$matched_file" ]]; then
-          if [[ "$matched_file" == *$'\\nevent-completion' ]]; then
-            matched_file="${{matched_file%$'\\nevent-completion'}}"
+        if [[ ( $_pin_status -eq 0 || $_pin_status -eq 4 ) && -n "$matched_file" ]]; then
+          if [[ $_pin_status -eq 4 ]]; then
             _restart_event_completion=true
           fi
           _restart_requested=true
