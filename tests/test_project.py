@@ -1,4 +1,3 @@
-import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -27,184 +26,152 @@ pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 # --- _find_project_dir tests ---
 
 
-def test_find_project_dir_when_lowercase_projects_exists_then_returns_it():
-    with tempfile.TemporaryDirectory() as tmpdir:
-        home = Path(tmpdir)
-        expected = home / "projects" / "myapp"
-        expected.mkdir(parents=True)
-        assert _find_project_dir("myapp", _home=home) == expected
-
-
-def test_find_project_dir_when_only_uppercase_Projects_exists_then_returns_lowercase():
-    """Function always returns lowercase projects/ path regardless of what exists on disk.
-
-    Not actually platform-dependent: _find_project_dir() is a pure path-join with no
-    filesystem probing (true since the initial commit), so this holds identically on
-    case-insensitive (macOS/Windows) and case-sensitive (Linux) filesystems alike.
-    """
-    with tempfile.TemporaryDirectory() as tmpdir:
-        home = Path(tmpdir)
-        (home / "Projects" / "myapp").mkdir(parents=True)
-        assert _find_project_dir("myapp", _home=home) == home / "projects" / "myapp"
-
-
-def test_find_project_dir_when_lowercase_takes_priority_over_uppercase():
-    """Both dirs "exist" is irrelevant to the pure-path-join function under test, but
-    on a case-insensitive filesystem (macOS/Windows) `projects/` and `Projects/` are
-    the same on-disk directory — exist_ok=True keeps the setup portable instead of
-    skipping the test outright on those platforms.
-    """
-    with tempfile.TemporaryDirectory() as tmpdir:
-        home = Path(tmpdir)
-        (home / "projects" / "myapp").mkdir(parents=True)
-        (home / "Projects" / "myapp").mkdir(parents=True, exist_ok=True)
-        assert _find_project_dir("myapp", _home=home) == home / "projects" / "myapp"
-
-
-def test_find_project_dir_when_not_found_then_returns_lowercase_default():
-    with tempfile.TemporaryDirectory() as tmpdir:
-        home = Path(tmpdir)
-        result = _find_project_dir("nonexistent", _home=home)
-        assert result == home / "projects" / "nonexistent"
+def test_given_projects_dirs_on_disk_when_finding_a_project_then_it_is_always_the_lowercase_join(tmp_path):
+    """_find_project_dir is a pure path-join with no filesystem probing, so a Projects/ dir
+    on disk changes nothing on case-sensitive and case-insensitive filesystems alike;
+    exist_ok keeps the setup portable where projects/ and Projects/ are one directory."""
+    rows = [
+        ("lowercase", ["projects/myapp"], "myapp"),
+        ("uppercase only", ["Projects/myapp"], "myapp"),
+        ("both", ["projects/myapp", "Projects/myapp"], "myapp"),
+        ("neither", [], "nonexistent"),
+    ]
+    wrong = []
+    for label, dirs, name in rows:
+        home = tmp_path / label
+        for d in dirs:
+            (home / d).mkdir(parents=True, exist_ok=True)
+        got = _find_project_dir(name, _home=home)
+        if got != home / "projects" / name:
+            wrong.append((label, got))
+    assert wrong == []
+    with patch("ai_cli.config._get_projects_dir", return_value=Path("/srv/projects")):
+        assert _find_project_dir("foo") == Path("/srv/projects/foo")
 
 
 # --- get_current_project_name tests ---
 
 
-def test_get_current_project_name_when_in_normal_dir_then_returns_dir_name():
-    with patch("pathlib.Path.cwd", return_value=Path("/home/user/projects/aurion")):
-        assert get_current_project_name() == "aurion"
-
-
-def test_get_current_project_name_when_in_worktree_then_returns_project_name():
-    with patch("pathlib.Path.cwd", return_value=Path("/home/user/projects/myproject/.worktrees/session-2")):
-        assert get_current_project_name() == "myproject"
-
-
-def test_get_current_project_name_when_worktree_nested_then_returns_project_name():
-    with patch("pathlib.Path.cwd", return_value=Path("/home/user/projects/myapp/.worktrees/feature-1")):
-        assert get_current_project_name() == "myapp"
+def test_given_a_cwd_when_naming_the_current_project_then_a_worktree_maps_to_its_project():
+    rows = [
+        ("/home/user/projects/myapp", "myapp"),
+        ("/home/user/projects/myproject/.worktrees/session-2", "myproject"),
+        ("/home/user/projects/myapp/.worktrees/feature-1", "myapp"),
+    ]
+    wrong = []
+    for cwd, expected in rows:
+        with patch("pathlib.Path.cwd", return_value=Path(cwd)):
+            got = get_current_project_name()
+        if got != expected:
+            wrong.append((cwd, got))
+    assert wrong == []
 
 
 # --- Project helpers ---
 
 
 class TestProjectHelpers:
-    def test_get_projects_dir_when_custom_configured_then_uses_it(self):
+    def test_given_projects_dir_config_or_a_broken_config_when_read_then_custom_or_default(self):
         with patch("ai_cli.config.load_config", return_value={"project": {"projects_dir": "/tmp/custom"}}):
-            result = _get_projects_dir()
-        assert result == Path("/tmp/custom")
-
-    def test_find_project_dir_when_no_home_arg_then_uses_projects_dir(self):
-        with patch("ai_cli.config._get_projects_dir", return_value=Path("/srv/projects")):
-            result = _find_project_dir("foo")
-        assert result == Path("/srv/projects/foo")
-
-    def test_get_main_project_name_when_exception_then_returns_none(self):
+            assert _get_projects_dir() == Path("/tmp/custom")
         with patch("ai_cli.config.load_config", side_effect=RuntimeError("broken")):
-            result = _get_main_project_name()
-        assert result is None
+            assert _get_projects_dir() == Path.home() / "projects"
 
-    def test_get_main_project_dir_when_name_configured_then_returns_path(self):
+    def test_given_main_project_name_or_none_when_resolving_its_dir_then_path_or_none(self):
         with patch("ai_cli.config._get_main_project_name", return_value="myproject"):
             with patch("ai_cli.config._find_project_dir", return_value=Path("/home/u/projects/myproject")):
-                result = _get_main_project_dir()
-        assert result == Path("/home/u/projects/myproject")
+                assert _get_main_project_dir() == Path("/home/u/projects/myproject")
+        with patch("ai_cli.config._get_main_project_name", return_value=None):
+            assert _get_main_project_dir() is None
+        with patch("ai_cli.config.load_config", side_effect=RuntimeError("broken")):
+            assert _get_main_project_name() is None
 
-    def test_get_project_registry_path_when_toml_exists_then_returns_it(self, tmp_path):
+    def test_given_main_project_dir_or_none_when_locating_the_registry_then_its_name_toml_or_none(self, tmp_path):
         # Registry file is named {project_name}.toml, not a fixed "registry.toml"
         toml_file = tmp_path / "myproject.toml"
         toml_file.write_text("[projects]\n")
         with patch("ai_cli.config._get_main_project_dir", return_value=tmp_path):
             with patch("ai_cli.config._get_main_project_name", return_value="myproject"):
-                result = _get_project_registry_path()
-        assert result == toml_file
+                assert _get_project_registry_path() == toml_file
+        with patch("ai_cli.config._get_main_project_dir", return_value=None):
+            assert _get_project_registry_path() is None
 
-    def test_get_project_prefix_by_name_when_found_then_returns_prefix(self, tmp_path):
-        toml_file = tmp_path / "registry.toml"
-        toml_content = b'[[projects]]\nname = "myapp"\ntask_prefix = "MA"\n'
-        toml_file.write_bytes(toml_content)
-        with patch("ai_cli.config._get_project_registry_path", return_value=toml_file):
-            result = _get_project_prefix_by_name("myapp")
-        assert result == "MA"
+    def test_given_registry_and_overrides_when_resolving_a_prefix_by_name_then_each_maps_as_tabled(self, tmp_path):
+        """An override wins over the registry and is used verbatim (never truncated);
+        anything unresolvable, including an unreadable registry, names the remedy."""
+        rows = {
+            "registry hit": ('[[projects]]\nname = "myapp"\ntask_prefix = "MA"\n', {}, "myapp", "MA"),
+            "no registry": (None, {}, "myproject", ValueError),
+            "override": (None, {"project_prefixes": {"myapp-long-name": "mln"}}, "myapp-long-name", "mln"),
+            "override beats registry": (
+                '[[projects]]\nname = "myapp-long-name"\ntask_prefix = "WRONG"\n',
+                {"project_prefixes": {"myapp-long-name": "mln"}},
+                "myapp-long-name",
+                "mln",
+            ),
+            "long override kept": (None, {"project_prefixes": {"myservice": "msvc"}}, "myservice", "msvc"),
+            "not in override map": (None, {"project_prefixes": {"other": "oth"}}, "myproject-two", ValueError),
+            "unreadable registry": ("not valid toml {{{", {}, "myproject", ValueError),
+        }
+        wrong = {}
+        for label, (body, config, name, expected) in rows.items():
+            registry = None
+            if body is not None:
+                registry = tmp_path / f"{len(wrong)}-{label}.toml"
+                registry.write_text(body)
+            with (
+                patch("ai_cli.config._get_project_registry_path", return_value=registry),
+                patch("ai_cli.config.load_config", return_value=config),
+            ):
+                try:
+                    got = _get_project_prefix_by_name(name)
+                except ValueError as exc:
+                    got = ValueError if "ai register" in str(exc) else exc
+            if got != expected:
+                wrong[label] = got
+        assert wrong == {}
 
-    def test_get_project_prefix_by_name_when_not_found_then_raises_registration_remedy(self):
-        with patch("ai_cli.config._get_project_registry_path", return_value=None):
-            with pytest.raises(ValueError, match="ai register"):
-                _get_project_prefix_by_name("myproject")
-
-    def test_get_project_prefix_by_name_when_override_exists_then_uses_override(self):
-        with patch("ai_cli.config._get_project_registry_path", return_value=None):
-            with patch("ai_cli.config.load_config", return_value={"project_prefixes": {"myapp-long-name": "mln"}}):
-                result = _get_project_prefix_by_name("myapp-long-name")
-        assert result == "mln"
-
-    def test_get_project_prefix_by_name_when_override_takes_precedence_over_registry(self, tmp_path):
-        toml_file = tmp_path / "registry.toml"
-        toml_content = b'[[projects]]\nname = "myapp-long-name"\ntask_prefix = "WRONG"\n'
-        toml_file.write_bytes(toml_content)
-        with patch("ai_cli.config._get_project_registry_path", return_value=toml_file):
-            with patch("ai_cli.config.load_config", return_value={"project_prefixes": {"myapp-long-name": "mln"}}):
-                result = _get_project_prefix_by_name("myapp-long-name")
-        assert result == "mln"
-
-    def test_get_project_prefix_by_name_when_no_override_configured_then_raises_registration_remedy(self):
-        with patch("ai_cli.config._get_project_registry_path", return_value=None):
-            with patch("ai_cli.config.load_config", return_value={}):
-                with pytest.raises(ValueError, match="ai register"):
-                    _get_project_prefix_by_name("myapp-long-name")
-
-    def test_get_project_prefix_by_name_when_override_is_longer_than_three_chars_then_kept(self):
-        """Overrides are used verbatim — they are not re-truncated to 3 chars."""
-        with patch("ai_cli.config._get_project_registry_path", return_value=None):
-            with patch("ai_cli.config.load_config", return_value={"project_prefixes": {"myservice": "msvc"}}):
-                result = _get_project_prefix_by_name("myservice")
-        assert result == "msvc"
-
-    def test_get_project_prefix_by_name_when_project_not_in_override_map_then_raises_registration_remedy(self):
-        with patch("ai_cli.config._get_project_registry_path", return_value=None):
-            with patch("ai_cli.config.load_config", return_value={"project_prefixes": {"other": "oth"}}):
-                with pytest.raises(ValueError, match="ai register"):
-                    _get_project_prefix_by_name("myproject-two")
-
-    def test_get_project_aliases_when_registry_exists_then_builds_map(self, tmp_path):
-        toml_file = tmp_path / "registry.toml"
-        toml_content = b'[[projects]]\nname = "myproject"\ntask_prefix = "MP"\n\n[[projects]]\nname = "example-app"\ntask_prefix = "AD"\n'
-        toml_file.write_bytes(toml_content)
-        with patch("ai_cli.config._get_project_registry_path", return_value=toml_file):
-            result = get_project_aliases()
-        assert result["mp"] == "myproject"
-        assert result["ad"] == "example-app"
-
-    def test_get_project_aliases_when_no_registry_then_empty(self):
-        # Both sources must be absent. Patching only the legacy path is not enough since
-        # ``get_fleet_registry_path`` DISCOVERS a registry from the projects
-        # directory, so an unpatched call here reads the developer's real fleet registry and
-        # this test would assert against live machine state.
-        with (
-            patch("ai_cli.config._get_project_registry_path", return_value=None),
-            patch("ai_cli.config.get_fleet_registry_path", return_value=None),
-        ):
-            result = get_project_aliases()
-        assert result == {}
+    def test_given_legacy_and_fleet_registries_when_building_aliases_then_each_maps_as_tabled(self, tmp_path):
+        """Both sources contribute (the fleet one is the populated one; the legacy one must
+        not be dropped); a prefix equal to the name is no alias; an unreadable registry
+        yields no aliases. Both paths are always patched: get_fleet_registry_path discovers
+        a registry from the projects directory, so leaving it unpatched reads live state."""
+        rows = {
+            "legacy, two projects": (
+                '[[projects]]\nname = "myproject"\ntask_prefix = "MP"\n\n'
+                '[[projects]]\nname = "example-app"\ntask_prefix = "AD"\n',
+                None,
+                {"mp": "myproject", "ad": "example-app"},
+            ),
+            "no registry": (None, None, {}),
+            "fleet prefix": (None, '[[projects]]\nname = "myproject"\ntask_prefix = "mp"\n', {"mp": "myproject"}),
+            "legacy only": ('[[projects]]\nname = "webapp"\ntask_prefix = "WA"\n', None, {"wa": "webapp"}),
+            "prefix equals name": (None, '[[projects]]\nname = "app"\ntask_prefix = "app"\n', {}),
+            "unreadable legacy": ("not valid toml {{{", None, {}),
+        }
+        wrong = {}
+        for i, (label, (legacy_body, fleet_body, expected)) in enumerate(rows.items()):
+            legacy = fleet = None
+            if legacy_body is not None:
+                legacy = tmp_path / f"legacy-{i}.toml"
+                legacy.write_text(legacy_body)
+            if fleet_body is not None:
+                fleet = self._write_fleet_registry(tmp_path / f"fleet-{i}", fleet_body)
+            with (
+                patch("ai_cli.config._get_project_registry_path", return_value=legacy),
+                patch("ai_cli.config.get_fleet_registry_path", return_value=fleet),
+                patch("ai_cli.config._registry_cache", None),
+            ):
+                got = get_project_aliases()
+            if got != expected:
+                wrong[label] = got
+        assert wrong == {}
 
     def _write_fleet_registry(self, tmp_path, body: str) -> Path:
+        tmp_path.mkdir(parents=True, exist_ok=True)
         path = tmp_path / "fleet-projects.toml"
         path.write_text(body)
         return path
-
-    def test_get_project_aliases_when_fleet_registry_has_prefix_then_prefix_maps_to_name(self, tmp_path):
-        # The fleet registry is the source that is actually populated;
-        # the alias map read a different registry (``<main_project>/<main_project>.toml``)
-        # that is None unless [project] main_project is configured, so the map was empty and
-        # ``-p <prefix>`` fell through as if the prefix were a directory name.
-        fleet = self._write_fleet_registry(tmp_path, '[[projects]]\nname = "myproject"\ntask_prefix = "mp"\n')
-        with (
-            patch("ai_cli.config._get_project_registry_path", return_value=None),
-            patch("ai_cli.config.get_fleet_registry_path", return_value=fleet),
-        ):
-            result = get_project_aliases()
-        assert result["mp"] == "myproject"
 
     def test_get_project_aliases_when_prefix_used_then_resolves_same_prefix_as_full_name(self, tmp_path):
         # The user-visible behaviour. `ai c -p mp` must land on the same
@@ -220,17 +187,6 @@ class TestProjectHelpers:
             by_name = resolve_project_prefix_by_name(aliases.get("myproject", "myproject"))
         assert by_prefix == "mp"
         assert by_name == "mp"
-
-    def test_get_project_aliases_when_legacy_registry_present_then_still_contributes(self, tmp_path):
-        # Adding the fleet source must not drop the existing one.
-        legacy = tmp_path / "legacy.toml"
-        legacy.write_text('[[projects]]\nname = "webapp"\ntask_prefix = "WA"\n')
-        with (
-            patch("ai_cli.config._get_project_registry_path", return_value=legacy),
-            patch("ai_cli.config.get_fleet_registry_path", return_value=None),
-        ):
-            result = get_project_aliases()
-        assert result["wa"] == "webapp"
 
     def test_given_conflicting_registries_when_aliases_resolve_then_both_projects_are_reported(self, tmp_path):
         fleet = self._write_fleet_registry(tmp_path, '[[projects]]\nname = "myproject"\ntask_prefix = "mp"\n')
@@ -248,16 +204,6 @@ class TestProjectHelpers:
             with pytest.raises(ValueError, match=r"myproject.*other-project|other-project.*myproject") as error:
                 get_project_aliases()
         assert "unique" in str(error.value)
-
-    def test_get_project_aliases_when_prefix_equals_name_then_no_self_alias(self, tmp_path):
-        # Pre-existing behaviour, pinned so the new source cannot regress it.
-        fleet = self._write_fleet_registry(tmp_path, '[[projects]]\nname = "kg"\ntask_prefix = "kg"\n')
-        with (
-            patch("ai_cli.config._get_project_registry_path", return_value=None),
-            patch("ai_cli.config.get_fleet_registry_path", return_value=fleet),
-        ):
-            result = get_project_aliases()
-        assert "kg" not in result
 
 
 # --- _find_aicli_project_path ---
@@ -280,128 +226,103 @@ class TestFindAicliProjectPath:
             result = _find_aicli_project_path({})
         assert result == tmp_path
 
-    def test_when_in_project_dir_then_cwd_fallback_works(self, tmp_path):
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text('name = "ai-cli-utils"\nversion = "0.1.0"\n')
+    def test_given_no_package_spec_when_finding_the_project_then_only_a_cwd_naming_the_package_matches(self, tmp_path):
         import importlib.util as _ilu
 
-        with (
-            patch.object(_ilu, "find_spec", return_value=None),
-            patch("ai_cli.main.Path.cwd", return_value=tmp_path),
-        ):
-            result = _find_aicli_project_path({})
-        assert result == tmp_path
-
-    def test_when_in_wrong_dir_then_cwd_fallback_skipped(self, tmp_path):
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text('name = "other-project"\nversion = "0.1.0"\ndependencies = ["ai-cli-utils"]\n')
-        import importlib.util as _ilu
-
-        with (
-            patch.object(_ilu, "find_spec", return_value=None),
-            patch("ai_cli.main.Path.cwd", return_value=tmp_path),
-        ):
-            result = _find_aicli_project_path({})
-        assert result is None
-
-    def test_when_package_not_found_and_no_cwd_match_then_returns_none(self):
-        import importlib.util as _ilu
-
-        with (
-            patch.object(_ilu, "find_spec", return_value=None),
-            patch("ai_cli.main.Path.cwd", return_value=Path("/nonexistent/path")),
-        ):
-            result = _find_aicli_project_path({})
-        assert result is None
+        ours = tmp_path / "ours"
+        ours.mkdir()
+        (ours / "pyproject.toml").write_text('name = "ai-cli-utils"\nversion = "0.1.0"\n')
+        other = tmp_path / "other"
+        other.mkdir()
+        (other / "pyproject.toml").write_text(
+            'name = "other-project"\nversion = "0.1.0"\ndependencies = ["ai-cli-utils"]\n'
+        )
+        rows = [(ours, ours), (other, None), (Path("/nonexistent/path"), None)]
+        wrong = []
+        for cwd, expected in rows:
+            with (
+                patch.object(_ilu, "find_spec", return_value=None),
+                patch("ai_cli.main.Path.cwd", return_value=cwd),
+            ):
+                got = _find_aicli_project_path({})
+            if got != expected:
+                wrong.append((cwd, got))
+        assert wrong == []
 
 
 # --- load_project_registry ---
 
 
 class TestLoadProjectRegistry:
-    def test_load_project_registry_when_valid_then_returns_projects(self, tmp_path):
-        registry = tmp_path / "registry.toml"
-        registry.write_bytes(b'[[projects]]\nname = "app"\ntask_prefix = "APP"\n')
-        with patch("ai_cli.config._get_project_registry_path", return_value=registry):
-            result = load_project_registry(_force=True)
-        assert len(result) == 1
-        assert result[0]["name"] == "app"
-
-    def test_load_project_registry_when_cached_then_returns_same(self, tmp_path):
+    def test_load_project_registry_when_valid_then_returns_projects_and_caches_them(self, tmp_path):
         registry = tmp_path / "registry.toml"
         registry.write_bytes(b'[[projects]]\nname = "app"\ntask_prefix = "APP"\n')
         with patch("ai_cli.config._get_project_registry_path", return_value=registry):
             r1 = load_project_registry(_force=True)
             r2 = load_project_registry()
+        assert [p["name"] for p in r1] == ["app"]
         assert r1 is r2
 
-    def test_load_project_registry_when_no_registry_then_returns_empty(self):
+    def test_given_no_registry_or_an_unparseable_one_when_loading_then_returns_empty(self, tmp_path):
         with patch("ai_cli.config._get_project_registry_path", return_value=None):
-            result = load_project_registry(_force=True)
-        assert result == []
-
-    def test_load_project_registry_when_missing_name_then_exits(self, tmp_path):
-        registry = tmp_path / "registry.toml"
-        registry.write_bytes(b'[[projects]]\ntask_prefix = "APP"\n')
-        with patch("ai_cli.config._get_project_registry_path", return_value=registry):
-            with pytest.raises(SystemExit) as exc:
-                load_project_registry(_force=True)
-        assert exc.value.code == 1
-
-    def test_load_project_registry_when_missing_task_prefix_then_exits(self, tmp_path):
-        registry = tmp_path / "registry.toml"
-        registry.write_bytes(b'[[projects]]\nname = "app"\n')
-        with patch("ai_cli.config._get_project_registry_path", return_value=registry):
-            with pytest.raises(SystemExit) as exc:
-                load_project_registry(_force=True)
-        assert exc.value.code == 1
-
-    def test_load_project_registry_when_duplicate_name_then_exits(self, tmp_path):
-        registry = tmp_path / "registry.toml"
-        registry.write_bytes(
-            b'[[projects]]\nname = "app"\ntask_prefix = "A1"\n[[projects]]\nname = "app"\ntask_prefix = "A2"\n'
-        )
-        with patch("ai_cli.config._get_project_registry_path", return_value=registry):
-            with pytest.raises(SystemExit) as exc:
-                load_project_registry(_force=True)
-        assert exc.value.code == 1
-
-    def test_load_project_registry_when_duplicate_prefix_then_exits(self, tmp_path):
-        registry = tmp_path / "registry.toml"
-        registry.write_bytes(
-            b'[[projects]]\nname = "app1"\ntask_prefix = "AP"\n[[projects]]\nname = "app2"\ntask_prefix = "AP"\n'
-        )
-        with patch("ai_cli.config._get_project_registry_path", return_value=registry):
-            with pytest.raises(SystemExit) as exc:
-                load_project_registry(_force=True)
-        assert exc.value.code == 1
-
-    def test_load_project_registry_when_toml_parse_error_then_returns_empty(self, tmp_path):
+            assert load_project_registry(_force=True) == []
         registry = tmp_path / "registry.toml"
         registry.write_bytes(b"not valid toml {{{{")
         with patch("ai_cli.config._get_project_registry_path", return_value=registry):
-            result = load_project_registry(_force=True)
-        assert result == []
+            assert load_project_registry(_force=True) == []
+
+    def test_given_an_invalid_registry_entry_when_loading_then_exits_1(self, tmp_path):
+        rows = {
+            "missing name": b'[[projects]]\ntask_prefix = "APP"\n',
+            "missing task_prefix": b'[[projects]]\nname = "app"\n',
+            "duplicate name": b'[[projects]]\nname = "app"\ntask_prefix = "A1"\n[[projects]]\nname = "app"\ntask_prefix = "A2"\n',
+            "duplicate prefix": (
+                b'[[projects]]\nname = "app1"\ntask_prefix = "AP"\n[[projects]]\nname = "app2"\ntask_prefix = "AP"\n'
+            ),
+        }
+        wrong = {}
+        for i, (label, body) in enumerate(rows.items()):
+            registry = tmp_path / f"registry-{i}.toml"
+            registry.write_bytes(body)
+            with patch("ai_cli.config._get_project_registry_path", return_value=registry):
+                try:
+                    load_project_registry(_force=True)
+                except SystemExit as exc:
+                    if exc.code != 1:
+                        wrong[label] = exc.code
+                else:
+                    wrong[label] = "loaded"
+        assert wrong == {}
 
 
 # --- validate_registry_completeness ---
 
 
 class TestValidateRegistryCompleteness:
-    def test_validate_when_no_registry_then_returns_true(self):
-        with patch("ai_cli.config._get_project_registry_path", return_value=None):
-            assert validate_registry_completeness(interactive=False) is True
-
-    def test_validate_when_all_registered_then_returns_true(self, tmp_path):
+    def test_given_nothing_unregistered_when_validating_then_returns_true(self, tmp_path):
+        """No registry, every project registered, only hidden extras, or no projects dir."""
         registry = tmp_path / "registry.toml"
         registry.write_bytes(b'[[projects]]\nname = "app"\ntask_prefix = "APP"\n')
-        projects_dir = tmp_path / "projects"
-        (projects_dir / "app").mkdir(parents=True)
-        with (
-            patch("ai_cli.config._get_project_registry_path", return_value=registry),
-            patch("ai_cli.config._get_projects_dir", return_value=projects_dir),
-        ):
-            assert validate_registry_completeness(interactive=False) is True
+        registered = tmp_path / "registered"
+        (registered / "app").mkdir(parents=True)
+        hidden = tmp_path / "hidden"
+        (hidden / "app").mkdir(parents=True)
+        (hidden / ".hidden").mkdir()
+        rows = {
+            "no registry": (None, registered),
+            "all registered": (registry, registered),
+            "hidden dir": (registry, hidden),
+            "no projects dir": (registry, tmp_path / "nonexistent"),
+        }
+        wrong = []
+        for label, (path, projects_dir) in rows.items():
+            with (
+                patch("ai_cli.config._get_project_registry_path", return_value=path),
+                patch("ai_cli.config._get_projects_dir", return_value=projects_dir),
+            ):
+                if validate_registry_completeness(interactive=False) is not True:
+                    wrong.append(label)
+        assert wrong == []
 
     def test_validate_when_unregistered_noninteractive_then_returns_false(self, tmp_path, monkeypatch):
         registry = tmp_path / "registry.toml"
@@ -438,33 +359,23 @@ class TestValidateRegistryCompleteness:
         assert new_project["name"] == "newapp"
         assert new_project["path"] == "~/projects/newapp"
 
-    def test_validate_when_user_declines_then_returns_false(self, tmp_path, monkeypatch):
+    def test_given_the_user_declines_or_closes_input_when_validating_then_returns_false(self, tmp_path, monkeypatch):
         registry = tmp_path / "registry.toml"
         registry.write_bytes(b'[[projects]]\nname = "app"\ntask_prefix = "APP"\n')
         projects_dir = tmp_path / "projects"
         (projects_dir / "app").mkdir(parents=True)
         (projects_dir / "newapp").mkdir(parents=True)
         monkeypatch.chdir(projects_dir / "newapp")
-        with (
-            patch("ai_cli.config._get_project_registry_path", return_value=registry),
-            patch("ai_cli.config._get_projects_dir", return_value=projects_dir),
-            patch("builtins.input", return_value="n"),
-        ):
-            assert validate_registry_completeness(interactive=True) is False
-
-    def test_validate_when_eof_then_returns_false(self, tmp_path, monkeypatch):
-        registry = tmp_path / "registry.toml"
-        registry.write_bytes(b'[[projects]]\nname = "app"\ntask_prefix = "APP"\n')
-        projects_dir = tmp_path / "projects"
-        (projects_dir / "app").mkdir(parents=True)
-        (projects_dir / "newapp").mkdir(parents=True)
-        monkeypatch.chdir(projects_dir / "newapp")
-        with (
-            patch("ai_cli.config._get_project_registry_path", return_value=registry),
-            patch("ai_cli.config._get_projects_dir", return_value=projects_dir),
-            patch("builtins.input", side_effect=EOFError),
-        ):
-            assert validate_registry_completeness(interactive=True) is False
+        wrong = []
+        for answer in ({"return_value": "n"}, {"side_effect": EOFError}):
+            with (
+                patch("ai_cli.config._get_project_registry_path", return_value=registry),
+                patch("ai_cli.config._get_projects_dir", return_value=projects_dir),
+                patch("builtins.input", **answer),
+            ):
+                if validate_registry_completeness(interactive=True) is not False:
+                    wrong.append(answer)
+        assert wrong == []
 
     def test_validate_when_interrupted_then_preserves_registry_and_propagates_interrupt(self, tmp_path, monkeypatch):
         registry = tmp_path / "registry.toml"
@@ -484,18 +395,6 @@ class TestValidateRegistryCompleteness:
             validate_registry_completeness(interactive=True)
         assert registry.read_bytes() == original
 
-    def test_validate_skips_hidden_dirs(self, tmp_path):
-        registry = tmp_path / "registry.toml"
-        registry.write_bytes(b'[[projects]]\nname = "app"\ntask_prefix = "APP"\n')
-        projects_dir = tmp_path / "projects"
-        (projects_dir / "app").mkdir(parents=True)
-        (projects_dir / ".hidden").mkdir(parents=True)
-        with (
-            patch("ai_cli.config._get_project_registry_path", return_value=registry),
-            patch("ai_cli.config._get_projects_dir", return_value=projects_dir),
-        ):
-            assert validate_registry_completeness(interactive=False) is True
-
     def test_validate_when_custom_prefix_then_uses_it(self, tmp_path, monkeypatch):
         registry = tmp_path / "registry.toml"
         registry.write_bytes(b'[[projects]]\nname = "app"\ntask_prefix = "APP"\n')
@@ -512,24 +411,8 @@ class TestValidateRegistryCompleteness:
         content = registry.read_text()
         assert "CUSTOM" in content
 
-    def test_validate_when_projects_dir_missing_then_returns_true(self, tmp_path):
-        registry = tmp_path / "registry.toml"
-        registry.write_bytes(b'[[projects]]\nname = "app"\ntask_prefix = "APP"\n')
-        nonexistent = tmp_path / "nonexistent"
-        with (
-            patch("ai_cli.config._get_project_registry_path", return_value=registry),
-            patch("ai_cli.config._get_projects_dir", return_value=nonexistent),
-        ):
-            assert validate_registry_completeness(interactive=False) is True
-
 
 # --- get_project_prefix — project found in registry ---
-
-
-class TestGetProjectPrefixRegistryMatch:
-    def test_get_project_prefix_when_project_matches_registry_then_returns_prefix(self, tmp_path):
-        with patch("ai_cli.session.resolve_project_prefix", return_value="PROJECT"):
-            assert get_project_prefix() == "PROJECT"
 
 
 # --- Project path separator validation ---
@@ -580,21 +463,6 @@ class TestProjectPathSeparatorValidation:
 
 
 class TestProjectRegistryExceptionBranches:
-    def test_get_project_prefix_by_name_when_registry_read_fails_then_raises_registration_remedy(self, tmp_path):
-        registry = tmp_path / "broken.toml"
-        registry.write_text("not valid toml {{{")
-        with patch("ai_cli.config._get_project_registry_path", return_value=registry):
-            with pytest.raises(ValueError, match="ai register"):
-                _get_project_prefix_by_name("myproject")
-
-    def test_get_project_aliases_when_registry_read_fails_then_returns_empty(self, tmp_path):
-        """Covers lines 216-217: exception in get_project_aliases."""
-        registry = tmp_path / "broken.toml"
-        registry.write_text("not valid toml {{{")
-        with patch("ai_cli.config._get_project_registry_path", return_value=registry):
-            result = get_project_aliases()
-        assert result == {}
-
     def test_get_project_prefix_when_repo_unregistered_then_raises_registration_remedy(self, tmp_path, monkeypatch):
         """An unregistered repository must name the remedy, never invent a prefix.
 
@@ -653,38 +521,19 @@ class TestProjectRegistryExceptionBranches:
             assert get_project_prefix() == "MYPROJECT"
 
 
-class TestProjectsDirEdgeCases:
-    def test_get_projects_dir_when_exception_then_returns_default(self):
-        with patch("ai_cli.config.load_config", side_effect=RuntimeError("broken")):
-            result = _get_projects_dir()
-        assert result == Path.home() / "projects"
-
-    def test_get_project_registry_path_when_no_main_dir_then_returns_none(self):
-        with patch("ai_cli.config._get_main_project_dir", return_value=None):
-            result = _get_project_registry_path()
-        assert result is None
-
-    def test_get_main_project_dir_when_not_configured_then_returns_none(self):
-        with patch("ai_cli.config._get_main_project_name", return_value=None):
-            result = _get_main_project_dir()
-        assert result is None
-
-
 class TestCaseInsensitiveProjectAliasLookup:
-    @pytest.mark.parametrize("raw_alias", ["mp", "MP", "Mp", "mP"])
-    def test_given_mixed_case_alias_when_resolved_then_matches_lowercase_registration(self, raw_alias):
-        """AC-1 + AC-3: mixed-case -p values resolve lowercase registered aliases."""
+    def test_given_mixed_case_aliases_when_resolved_then_match_lowercase_and_unknowns_keep_their_casing(self):
+        """AC-1, AC-2, AC-3: any casing of a registered alias resolves; an unknown name keeps
+        the operator's original casing for diagnostics."""
         from ai_cli.config import resolve_project_alias
 
+        rows = [("mp", "myproject"), ("MP", "myproject"), ("Mp", "myproject"), ("mP", "myproject")]
+        rows.append(("NoSuchProj", "NoSuchProj"))
         with patch("ai_cli.config.get_project_aliases", return_value={"mp": "myproject"}):
-            assert resolve_project_alias(raw_alias) == "myproject"
-
-    def test_given_unknown_mixed_case_project_when_resolved_then_preserves_original_casing(self):
-        """AC-2: unknown project names keep the operator's original casing for diagnostics."""
-        from ai_cli.config import resolve_project_alias
-
-        with patch("ai_cli.config.get_project_aliases", return_value={"mp": "myproject"}):
-            assert resolve_project_alias("NoSuchProj") == "NoSuchProj"
+            wrong = [
+                (raw, resolve_project_alias(raw)) for raw, expected in rows if resolve_project_alias(raw) != expected
+            ]
+        assert wrong == []
 
     def test_given_uppercase_alias_when_local_launch_runs_with_dash_p_then_enters_project_dir(
         self, tmp_path, monkeypatch

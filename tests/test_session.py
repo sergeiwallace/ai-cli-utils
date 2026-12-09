@@ -33,80 +33,34 @@ pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 # ai_name format: {project}-{index}
 
 
-def test_build_session_name_no_name_when_no_sessions_then_uses_index_1():
-    with patch("subprocess.run") as mock_run:
-        mock_res = MagicMock()
-        mock_res.returncode = 1
-        mock_run.return_value = mock_res
-
-        session_id, ai_name = build_session_name("c", "session", "")
-
-        assert session_id == "c-session-1"
-        assert ai_name == "session-1"
-
-
-def test_given_pi_engine_when_building_session_name_then_uses_pi_prefix():
+def test_given_no_live_sessions_when_building_session_names_then_each_request_maps_as_tabled():
+    """Session name format: {c|g|p|cx}[-r]-{project}-{index}; ai_name: {project}-{index}.
+    A short, old full or new full prefix is stripped from the requested name, double
+    hyphens are cleaned up, a trailing index is preserved, and the remote tag is only in
+    the session id."""
+    rows = [
+        (("c", "session", ""), {}, ("c-session-1", "session-1")),
+        (("p", "myproject", "1"), {}, ("p-myproject-1", "myproject-1")),
+        (("cx", "myproject", "1"), {}, ("cx-myproject-1", "myproject-1")),
+        (("g", "session", ""), {}, ("g-session-1", "session-1")),
+        (("c", "session", "session-planning"), {}, ("c-session-planning-1", "session-planning-1")),
+        (("c", "session", "claude-session-planning"), {}, ("c-session-planning-1", "session-planning-1")),
+        (("c", "session", "c-session-1"), {}, ("c-session-1", "session-1")),
+        (("c", "session", "planning"), {}, ("c-session-planning-1", "session-planning-1")),
+        (("c", "session", "research--test"), {}, ("c-session-research-test-1", "session-research-test-1")),
+        (("c", "session", "3"), {}, ("c-session-3", "session-3")),
+        (("c", "session", "feature-1"), {}, ("c-session-feature-1", "session-feature-1")),
+        (("c", "session", "1"), {"is_remote": True}, ("c-r-session-1", "session-1")),
+        (("c", "session", "1"), {"is_remote": False}, ("c-session-1", "session-1")),
+        (("c", "session", ""), {"is_remote": True}, ("c-r-session-1", "session-1")),
+    ]
+    wrong = []
     with patch("subprocess.run", return_value=MagicMock(returncode=1, stdout="")):
-        session_id, ai_name = build_session_name("p", "myproject", "1")
-
-    assert session_id == "p-myproject-1"
-    assert ai_name == "myproject-1"
-
-
-def test_given_codex_engine_when_building_session_name_then_uses_codex_prefix():
-    with patch("subprocess.run", return_value=MagicMock(returncode=1, stdout="")):
-        session_id, ai_name = build_session_name("cx", "myproject", "1")
-
-    assert session_id == "cx-myproject-1"
-    assert ai_name == "myproject-1"
-
-
-def test_given_agy_without_name_when_building_session_name_then_uses_g_prefix():
-    with patch("subprocess.run") as mock_run:
-        mock_res = MagicMock()
-        mock_res.returncode = 1
-        mock_run.return_value = mock_res
-
-        session_id, ai_name = build_session_name("g", "session", "")
-
-        assert session_id == "g-session-1"
-        assert ai_name == "session-1"
-
-
-def test_build_session_name_with_short_prefix_when_called_then_strips_prefix():
-    with patch("subprocess.run") as mock_run:
-        mock_res = MagicMock()
-        mock_res.returncode = 1
-        mock_run.return_value = mock_res
-
-        session_id, ai_name = build_session_name("c", "session", "session-planning")
-
-        assert session_id == "c-session-planning-1"
-        assert ai_name == "session-planning-1"
-
-
-def test_build_session_name_with_old_full_prefix_when_called_then_strips_prefix():
-    with patch("subprocess.run") as mock_run:
-        mock_res = MagicMock()
-        mock_res.returncode = 1
-        mock_run.return_value = mock_res
-
-        session_id, ai_name = build_session_name("c", "session", "claude-session-planning")
-
-        assert session_id == "c-session-planning-1"
-        assert ai_name == "session-planning-1"
-
-
-def test_build_session_name_with_new_full_name_and_index_when_called_then_strips_all():
-    with patch("subprocess.run") as mock_run:
-        mock_res = MagicMock()
-        mock_res.returncode = 1
-        mock_run.return_value = mock_res
-
-        session_id, ai_name = build_session_name("c", "session", "c-session-1")
-
-        assert session_id == "c-session-1"
-        assert ai_name == "session-1"
+        for args, kwargs, expected in rows:
+            got = build_session_name(*args, **kwargs)
+            if got != expected:
+                wrong.append((args, kwargs, got))
+    assert wrong == []
 
 
 @pytest.mark.parametrize("name", ["c-app-1", "c-r-app-1", "app-1"])
@@ -118,53 +72,12 @@ def test_given_uppercase_prefix_when_canonical_full_name_is_reused_then_it_round
     assert ai_name == "app-1"
 
 
-def test_build_session_name_with_name_when_no_sessions_then_uses_name_index_1():
-    with patch("subprocess.run") as mock_run:
-        mock_res = MagicMock()
-        mock_res.returncode = 1
-        mock_run.return_value = mock_res
-
-        session_id, ai_name = build_session_name("c", "session", "planning")
-
-        assert session_id == "c-session-planning-1"
-        assert ai_name == "session-planning-1"
-
-
 def test_given_uppercase_prefix_and_requested_name_when_new_session_is_built_then_outputs_are_lowercase():
     with patch("ai_cli.session._matching_tmux_sessions", return_value=[]):
         session_id, ai_name = build_session_name("c", "APP", "Planning")
 
     assert session_id == "c-app-planning-1"
     assert ai_name == "app-planning-1"
-
-
-def test_build_session_name_with_double_hyphens_when_called_then_cleans_up():
-    with patch("subprocess.run") as mock_run:
-        mock_res = MagicMock()
-        mock_res.returncode = 1
-        mock_run.return_value = mock_res
-
-        session_id, ai_name = build_session_name("c", "session", "research--test")
-
-        assert session_id == "c-session-research-test-1"
-        assert ai_name == "session-research-test-1"
-        assert "--" not in session_id
-
-
-def test_build_session_name_with_index_when_called_then_respects_index():
-    with patch("subprocess.run") as mock_run:
-        mock_run.return_value = MagicMock(returncode=1)
-        session_id, ai_name = build_session_name("c", "session", "3")
-    assert session_id == "c-session-3"
-    assert ai_name == "session-3"
-
-
-def test_given_custom_name_with_trailing_index_when_new_session_is_built_then_preserves_index():
-    with patch("subprocess.run", return_value=MagicMock(returncode=1)):
-        session_id, ai_name = build_session_name("c", "session", "feature-1")
-
-    assert session_id == "c-session-feature-1"
-    assert ai_name == "session-feature-1"
 
 
 def test_given_custom_name_with_trailing_index_when_tmux_session_exists_then_reuses_same_session():
@@ -239,42 +152,6 @@ def test_build_session_name_never_produces_double_hyphen():
             assert "--" not in session_id, f"Double hyphen in session_id={session_id!r} for name={name!r}"
 
 
-def test_build_session_name_is_remote_when_true_then_inserts_r_segment():
-    with patch("subprocess.run") as mock_run:
-        mock_res = MagicMock()
-        mock_res.returncode = 1
-        mock_run.return_value = mock_res
-
-        session_id, ai_name = build_session_name("c", "session", "1", is_remote=True)
-
-        assert session_id == "c-r-session-1"
-        assert ai_name == "session-1"  # ai_name does not include remote tag
-
-
-def test_build_session_name_is_remote_when_false_then_no_r_segment():
-    with patch("subprocess.run") as mock_run:
-        mock_res = MagicMock()
-        mock_res.returncode = 1
-        mock_run.return_value = mock_res
-
-        session_id, ai_name = build_session_name("c", "session", "1", is_remote=False)
-
-        assert session_id == "c-session-1"
-        assert ai_name == "session-1"
-
-
-def test_build_session_name_is_remote_no_name_then_finds_next_index():
-    with patch("subprocess.run") as mock_run:
-        mock_res = MagicMock()
-        mock_res.returncode = 1
-        mock_run.return_value = mock_res
-
-        session_id, ai_name = build_session_name("c", "session", "", is_remote=True)
-
-        assert session_id == "c-r-session-1"
-        assert ai_name == "session-1"
-
-
 # --- cleanup_stale_sessions tests ---
 
 
@@ -343,98 +220,35 @@ def test_given_managed_tmux_listing_when_launch_cleanup_runs_then_it_never_start
     assert not any("kill-session" in call.args[0] for call in run.call_args_list)
 
 
-def test_given_unrelated_dead_shell_when_cleanup_runs_then_it_never_kills_the_session():
+def test_given_any_pane_state_when_launch_cleanup_runs_then_no_session_is_killed():
+    """Launch-time cleanup has no authority to end a tmux session, whatever the pane
+    reports: dead shells, idle or detached claude panes past any timeout, other engines,
+    remote, attached, old-format or unparseable listings. An attached session being
+    killed was the original root bug."""
     now = int(time.time())
-    panes = _make_list_panes_output(("c-session-1", now - 61, "bash"))
-    killed = _cleanup({}, panes, now)
-    assert killed == []
-
-
-def test_cleanup_when_pane_is_claude_and_recent_then_preserves_session():
-    now = int(time.time())
-    panes = _make_list_panes_output(("c-session-1", now - 60, "claude"))
-    killed = _cleanup({}, panes, now)
-    assert "c-session-1" not in killed
-
-
-def test_given_unrelated_detached_session_when_cleanup_runs_then_it_never_kills_the_session():
-    now = int(time.time())
-    timeout_seconds = 15 * 60
-    panes = _make_list_panes_output(("c-session-2", now - timeout_seconds - 1, "claude"))
-    killed = _cleanup({}, panes, now)
-    assert killed == []
-
-
-def test_cleanup_when_claude_within_timeout_then_preserves_session():
-    now = int(time.time())
-    timeout_seconds = 15 * 60
-    panes = _make_list_panes_output(("c-session-2", now - timeout_seconds + 60, "claude"))
-    killed = _cleanup({}, panes, now)
-    assert "c-session-2" not in killed
-
-
-def test_cleanup_when_non_ai_session_then_ignores_it():
-    now = int(time.time())
-    panes = _make_list_panes_output(("my-server", now - 9999, "bash"))
-    killed = _cleanup({}, panes, now)
-    assert killed == []
-
-
-def test_given_unrelated_gemini_session_when_cleanup_runs_then_it_never_kills_the_session():
-    now = int(time.time())
-    timeout_seconds = 15 * 60
-    panes = _make_list_panes_output(("g-session-1", now - timeout_seconds - 1, "gemini"))
-    killed = _cleanup({}, panes, now)
-    assert killed == []
-
-
-def test_given_unrelated_remote_session_when_cleanup_runs_then_it_never_kills_the_session():
-    now = int(time.time())
-    timeout_seconds = 15 * 60
-    panes = _make_list_panes_output(("c-r-session-1", now - timeout_seconds - 1, "claude"))
-    killed = _cleanup({}, panes, now)
-    assert killed == []
-
-
-def test_given_unrelated_session_past_custom_timeout_when_cleanup_runs_then_it_never_kills_the_session():
-    now = int(time.time())
-    config = {"session": {"stale_session_timeout": 5}}  # 5 minutes
-    timeout_seconds = 5 * 60
-    panes = _make_list_panes_output(("c-session-1", now - timeout_seconds - 1, "claude"))
-    killed = _cleanup(config, panes, now)
-    assert killed == []
-
-
-def test_cleanup_when_no_tmux_then_does_nothing():
-    mock = MagicMock()
-    mock.returncode = 1
-    mock.stdout = ""
-    killed = _cleanup({}, mock)
-    assert killed == []
-
-
-def test_cleanup_when_session_currently_attached_then_never_kills_it():
-    """Session with clients attached must never be killed — this was the root bug."""
-    now = int(time.time())
-    panes = _make_list_panes_output(("c-session-1", now - 7200, "claude", 1))
-    killed = _cleanup({}, panes, now)
-    assert "c-session-1" not in killed
-
-
-def test_given_detached_abandoned_session_when_cleanup_runs_then_it_never_kills_it():
-    now = int(time.time())
-    timeout_seconds = 15 * 60
-    panes = _make_list_panes_output(("c-session-2", now - timeout_seconds - 1, "claude", 0))
-    killed = _cleanup({}, panes, now)
-    assert killed == []
-
-
-def test_cleanup_when_old_format_session_then_ignores_it():
-    """Old claude-session-1 format sessions are not matched by new regex — not killed."""
-    now = int(time.time())
-    panes = _make_list_panes_output(("claude-session-1", now - 9999, "bash"))
-    killed = _cleanup({}, panes, now)
-    assert killed == []
+    timeout = 15 * 60
+    rows = {
+        "dead shell": ({}, _make_list_panes_output(("c-session-1", now - 61, "bash"))),
+        "recent claude": ({}, _make_list_panes_output(("c-session-1", now - 60, "claude"))),
+        "detached past timeout": ({}, _make_list_panes_output(("c-session-2", now - timeout - 1, "claude"))),
+        "within timeout": ({}, _make_list_panes_output(("c-session-2", now - timeout + 60, "claude"))),
+        "non-ai session": ({}, _make_list_panes_output(("my-server", now - 9999, "bash"))),
+        "gemini": ({}, _make_list_panes_output(("g-session-1", now - timeout - 1, "gemini"))),
+        "remote": ({}, _make_list_panes_output(("c-r-session-1", now - timeout - 1, "claude"))),
+        "past custom timeout": (
+            {"session": {"stale_session_timeout": 5}},
+            _make_list_panes_output(("c-session-1", now - 5 * 60 - 1, "claude")),
+        ),
+        "no tmux": ({}, MagicMock(returncode=1, stdout="")),
+        "attached": ({}, _make_list_panes_output(("c-session-1", now - 7200, "claude", 1))),
+        "detached abandoned": ({}, _make_list_panes_output(("c-session-2", now - timeout - 1, "claude", 0))),
+        "old format": ({}, _make_list_panes_output(("claude-session-1", now - 9999, "bash"))),
+        "empty lines": ({}, MagicMock(returncode=0, stdout="\n\n")),
+        "bad format": ({}, MagicMock(returncode=0, stdout="badline\n")),
+        "bad timestamp": ({}, MagicMock(returncode=0, stdout="c-session-1|notanumber|0|bash\n")),
+    }
+    killed = {name: _cleanup(config, panes, now) for name, (config, panes) in rows.items()}
+    assert {name: kills for name, kills in killed.items() if kills} == {}
 
 
 @pytest.fixture
@@ -1338,37 +1152,26 @@ class TestCreateWorktreeUpstreamGuard:
 
 
 class TestFindNextIndex:
-    def test_find_next_index_when_first_slot_taken_then_returns_second(self):
-        """Covers line 267: i += 1 (second iteration of the while loop)."""
+    def test_given_an_occupied_first_slot_when_finding_the_next_index_then_it_returns_the_second(self):
+        """A legacy remote session (c-r-app-1) and a live codex session occupy their slots
+        even when the prefix case differs."""
+        wrong = []
+        for listing, prefix in (
+            ("c-session-1", "c-session-"),
+            ("c-r-app-1", "c-APP-"),
+            ("cx-session-1", "cx-session-"),
+        ):
 
-        def mock_run(cmd, **kwargs):
-            assert cmd == ["tmux", "list-sessions", "-F", "#{session_name}"]
-            return MagicMock(returncode=0, stdout="c-session-1\n")
+            def mock_run(cmd, listing=listing, **kwargs):
+                if cmd == ["tmux", "list-sessions", "-F", "#{session_name}"]:
+                    return MagicMock(returncode=0, stdout=f"{listing}\n")
+                return MagicMock(returncode=1)
 
-        with patch("subprocess.run", side_effect=mock_run):
-            result = find_next_index("c-session-")
-        assert result == 2
-
-    def test_given_legacy_remote_session_when_finding_index_then_skips_occupied_slot(self):
-        def mock_run(cmd, **kwargs):
-            if cmd[1] == "list-sessions":
-                return MagicMock(returncode=0, stdout="c-r-app-1\n")
-            return MagicMock(returncode=1)
-
-        with patch("subprocess.run", side_effect=mock_run):
-            result = find_next_index("c-APP-")
-
-        assert result == 2
-
-    def test_given_live_codex_session_when_finding_index_then_skips_occupied_slot(self):
-        def mock_run(cmd, **kwargs):
-            assert cmd == ["tmux", "list-sessions", "-F", "#{session_name}"]
-            return MagicMock(returncode=0, stdout="cx-session-1\n")
-
-        with patch("subprocess.run", side_effect=mock_run):
-            result = find_next_index("cx-session-")
-
-        assert result == 2
+            with patch("subprocess.run", side_effect=mock_run):
+                result = find_next_index(prefix)
+            if result != 2:
+                wrong.append((listing, prefix, result))
+        assert wrong == []
 
     def test_given_live_codex_session_when_naming_a_new_one_then_it_gets_the_next_slot(self):
         def mock_run(cmd, **kwargs):
@@ -1386,95 +1189,50 @@ class TestFindNextIndex:
 
 
 class TestFindRecentSession:
-    def test_find_recent_session_when_tmux_fails_then_returns_empty(self):
-        """Covers line 276 (returncode != 0 early return path)."""
-        m = MagicMock(returncode=1, stdout="")
-        with patch("subprocess.run", return_value=m):
-            result = find_recent_session("c-session-")
-        assert result == ""
-
-    def test_find_recent_session_when_empty_lines_then_skips(self):
-        """Covers lines 278-279: empty line in output."""
-        m = MagicMock(returncode=0, stdout="\n\nc-session-1 100\n\nc-session-2 200\n")
-        with patch("subprocess.run", return_value=m):
-            result = find_recent_session("c-session-")
-        assert result == "c-session-2"
-
-    def test_given_lowercase_session_when_prefix_is_uppercase_then_returns_actual_session_name(self):
-        m = MagicMock(returncode=0, stdout="c-app-1 100\n")
-        with patch("subprocess.run", return_value=m):
-            result = find_recent_session("c-APP-")
-
-        assert result == "c-app-1"
-
-    def test_find_recent_session_when_bad_timestamp_then_skips(self):
-        """Covers lines 284-285: ValueError parsing timestamp."""
-        m = MagicMock(returncode=0, stdout="c-session-1 notanumber\nc-session-2 200\n")
-        with patch("subprocess.run", return_value=m):
-            result = find_recent_session("c-session-")
-        assert result == "c-session-2"
-
-    def test_find_recent_session_when_no_matching_sessions_then_returns_empty(self):
-        """Covers lines 286-287: no sessions match prefix."""
-        m = MagicMock(returncode=0, stdout="other-1 100\nother-2 200\n")
-        with patch("subprocess.run", return_value=m):
-            result = find_recent_session("c-session-")
-        assert result == ""
+    def test_given_tmux_listings_when_finding_the_recent_session_then_the_newest_match_wins(self):
+        """Empty lines and unparseable timestamps are skipped; an uppercase prefix still
+        returns the session's actual lowercase name."""
+        rows = [
+            (MagicMock(returncode=1, stdout=""), "c-session-", ""),
+            (MagicMock(returncode=0, stdout="\n\nc-session-1 100\n\nc-session-2 200\n"), "c-session-", "c-session-2"),
+            (MagicMock(returncode=0, stdout="c-app-1 100\n"), "c-APP-", "c-app-1"),
+            (MagicMock(returncode=0, stdout="c-session-1 notanumber\nc-session-2 200\n"), "c-session-", "c-session-2"),
+            (MagicMock(returncode=0, stdout="other-1 100\nother-2 200\n"), "c-session-", ""),
+        ]
+        wrong = []
+        for result, prefix, expected in rows:
+            with patch("subprocess.run", return_value=result):
+                got = find_recent_session(prefix)
+            if got != expected:
+                wrong.append((result.stdout, prefix, got))
+        assert wrong == []
 
 
 # --- cleanup_stale_sessions edge cases ---
-
-
-class TestCleanupStaleSessions:
-    def test_cleanup_stale_when_empty_line_then_skips(self):
-        """Covers line 325: empty line in tmux output."""
-        m = MagicMock(returncode=0, stdout="\n\n")
-        with patch("subprocess.run", return_value=m):
-            cleanup_stale_sessions({})
-
-    def test_cleanup_stale_when_bad_format_then_skips(self):
-        """Covers line 328: line with wrong number of parts."""
-        m = MagicMock(returncode=0, stdout="badline\n")
-        with patch("subprocess.run", return_value=m):
-            cleanup_stale_sessions({})
-
-    def test_cleanup_stale_when_bad_timestamp_then_skips(self):
-        """Covers lines 334-335: ValueError parsing last_attached."""
-        m = MagicMock(returncode=0, stdout="c-session-1|notanumber|0|bash\n")
-        with patch("subprocess.run", return_value=m):
-            cleanup_stale_sessions({})
 
 
 # --- _prefix_from_session_name tests ---
 
 
 class TestPrefixFromSessionName:
-    def test_when_local_cc_session_then_extracts_prefix(self):
-        assert _prefix_from_session_name("c-ai-cli-2") == "ai-cli"
-
-    def test_when_remote_cc_session_then_extracts_prefix(self):
-        assert _prefix_from_session_name("c-r-myproj-1") == "myproj"
-
-    def test_when_gemini_session_then_extracts_prefix(self):
-        assert _prefix_from_session_name("g-myproj-3") == "myproj"
-
-    def test_when_pi_session_then_extracts_prefix(self):
-        assert _prefix_from_session_name("p-myproj-3") == "myproj"
-
-    def test_when_codex_session_then_extracts_prefix(self):
-        assert _prefix_from_session_name("cx-myproj-3") == "myproj"
-
-    def test_when_remote_gemini_session_then_extracts_prefix(self):
-        assert _prefix_from_session_name("g-r-myproj-1") == "myproj"
-
-    def test_when_unrecognised_format_then_returns_empty(self):
-        assert _prefix_from_session_name("something-else") == ""
-
-    def test_when_empty_string_then_returns_empty(self):
-        assert _prefix_from_session_name("") == ""
-
-    def test_when_hyphenated_prefix_then_preserves_hyphens(self):
-        assert _prefix_from_session_name("c-ai-cli-1") == "ai-cli"
+    def test_given_session_names_when_extracting_the_prefix_then_each_maps_as_tabled(self):
+        rows = [
+            ("c-ai-cli-2", "ai-cli"),
+            ("c-r-myproj-1", "myproj"),
+            ("g-myproj-3", "myproj"),
+            ("p-myproj-3", "myproj"),
+            ("cx-myproj-3", "myproj"),
+            ("g-r-myproj-1", "myproj"),
+            ("something-else", ""),
+            ("", ""),
+            ("c-ai-cli-1", "ai-cli"),
+        ]
+        wrong = [
+            (name, _prefix_from_session_name(name))
+            for name, prefix in rows
+            if _prefix_from_session_name(name) != prefix
+        ]
+        assert wrong == []
 
 
 # --- get_project_prefix tests ---

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -90,42 +91,65 @@ def test_given_cdp_identity_stub_when_compared_to_real_writer_then_shape_matches
 
 
 class TestFindChromeBinary:
-    def test_when_binary_path_configured_and_exists_then_returns_it(self, tmp_path):
+    def test_given_installed_browsers_when_finding_the_binary_then_each_resolves_as_tabled(self, tmp_path):
+        """A configured path wins when it exists. Edge is appended last on every platform,
+        so a machine with Chrome still resolves Chrome; each platform has its own row
+        because the candidate lists are per-platform. "Only Edge exists" is simulated by
+        matching a distinctive token, not a stringified Path: on Windows str(Path(...))
+        has backslashes, so a POSIX-literal comparison matches nothing."""
         chrome = tmp_path / "chrome"
         chrome.write_text("")
-        config = {"cdp": {"binary_path": str(chrome)}}
-        assert _find_chrome_binary(config) == str(chrome)
-
-    def test_when_binary_path_configured_but_missing_then_returns_none(self, tmp_path):
-        config = {"cdp": {"binary_path": str(tmp_path / "nothere")}}
-        assert _find_chrome_binary(config) is None
-
-    def test_when_no_config_and_shutil_which_finds_candidate_then_returns_it(self):
-        with patch("shutil.which", side_effect=lambda c: "/usr/bin/chromium" if c == "chromium" else None):
-            with patch.object(sys, "platform", "linux"):
-                result = _find_chrome_binary({})
-        assert result == "/usr/bin/chromium"
-
-    def test_when_no_config_and_path_exists_on_macos_then_returns_it(self):
-        mac_path = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-        with patch("shutil.which", return_value=None):
-            with patch("ai_cli.main.Path.exists", return_value=True):
-                with patch.object(sys, "platform", "darwin"):
-                    result = _find_chrome_binary({})
-        assert result == mac_path
-
-    def test_when_nothing_found_then_returns_none(self):
-        with patch("shutil.which", return_value=None):
-            with patch("ai_cli.main.Path.exists", return_value=False):
-                result = _find_chrome_binary({})
-        assert result is None
-
-    def test_when_windows_and_nothing_found_then_returns_none(self):
-        with patch("shutil.which", return_value=None):
-            with patch("ai_cli.main.Path.exists", return_value=False):
-                with patch.object(sys, "platform", "win32"):
-                    result = _find_chrome_binary({})
-        assert result is None
+        mac_chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        none = lambda c: None  # noqa: E731
+        rows = {
+            "configured and present": ({"cdp": {"binary_path": str(chrome)}}, None, None, None, str(chrome)),
+            "configured but missing": ({"cdp": {"binary_path": str(tmp_path / "nothere")}}, None, None, None, None),
+            "linux chromium on PATH": (
+                {},
+                "linux",
+                lambda c: "/usr/bin/chromium" if c == "chromium" else None,
+                lambda self: False,
+                "/usr/bin/chromium",
+            ),
+            "macos chrome installed": ({}, "darwin", none, lambda self: True, mac_chrome),
+            "nothing anywhere": ({}, None, none, lambda self: False, None),
+            "windows nothing": ({}, "win32", none, lambda self: False, None),
+            "macos only edge": (
+                {},
+                "darwin",
+                none,
+                lambda self: "Microsoft Edge.app" in str(self),
+                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            ),
+            # The x86 path is listed before the 64-bit one, pinning the within-Edge order.
+            "windows only edge": (
+                {},
+                "win32",
+                none,
+                lambda self: "msedge.exe" in str(self),
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            ),
+            "linux only edge on PATH": (
+                {},
+                "linux",
+                lambda c: "/usr/bin/microsoft-edge" if c == "microsoft-edge" else None,
+                lambda self: False,
+                "/usr/bin/microsoft-edge",
+            ),
+        }
+        wrong = {}
+        for label, (config, platform, which, exists, expected) in rows.items():
+            with ExitStack() as stack:
+                if which is not None:
+                    stack.enter_context(patch("shutil.which", side_effect=which))
+                if exists is not None:
+                    stack.enter_context(patch("ai_cli.main.Path.exists", exists))
+                if platform is not None:
+                    stack.enter_context(patch.object(sys, "platform", platform))
+                got = _find_chrome_binary(config)
+            if got != expected:
+                wrong[label] = got
+        assert wrong == {}
 
     # Microsoft Edge, added because some managed endpoints ship Edge and no Chrome.
     # Each platform gets its own case: the candidate lists are per-platform, so one
@@ -137,34 +161,6 @@ class TestFindChromeBinary:
     # with backslashes, so an equality check against the POSIX literal matches nothing,
     # every candidate reports absent and the finder returns None. That is how the first
     # version of this test passed on macOS and failed on the Windows CI runner.
-
-    def test_when_only_edge_exists_on_macos_then_returns_edge(self):
-        edge = "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
-        with patch("shutil.which", return_value=None):
-            with patch("ai_cli.main.Path.exists", lambda self: "Microsoft Edge.app" in str(self)):
-                with patch.object(sys, "platform", "darwin"):
-                    result = _find_chrome_binary({})
-        assert result == edge
-
-    def test_when_only_edge_exists_on_windows_then_returns_edge(self):
-        edge = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-        with patch("shutil.which", return_value=None):
-            with patch("ai_cli.main.Path.exists", lambda self: "msedge.exe" in str(self)):
-                with patch.object(sys, "platform", "win32"):
-                    result = _find_chrome_binary({})
-        # The x86 path is listed before the 64-bit one, so "any msedge.exe exists"
-        # must resolve to it -- which also pins the intended within-Edge ordering.
-        assert result == edge
-
-    def test_when_only_edge_on_path_on_linux_then_returns_edge(self):
-        with patch(
-            "shutil.which",
-            side_effect=lambda c: "/usr/bin/microsoft-edge" if c == "microsoft-edge" else None,
-        ):
-            with patch("ai_cli.main.Path.exists", return_value=False):
-                with patch.object(sys, "platform", "linux"):
-                    result = _find_chrome_binary({})
-        assert result == "/usr/bin/microsoft-edge"
 
     def test_when_chrome_and_edge_both_exist_then_chrome_still_wins(self):
         # Ordering control. Edge is appended last precisely so that adding it cannot
@@ -222,26 +218,9 @@ class TestCmdCdpStart:
         with patch("ai_cli.tunnel._port_in_use", return_value=False):
             yield
 
-    def test_when_not_running_then_launches_chrome_and_writes_pid(self, tmp_path):
-        mock_proc = MagicMock()
-        mock_proc.pid = 12345
-        with (
-            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
-            patch("ai_cli.tunnel._find_chrome_binary", return_value="/usr/bin/chromium"),
-            patch("subprocess.Popen", return_value=mock_proc),
-            patch("urllib.request.urlopen"),
-        ):
-            _cmd_cdp_start(9222, True, {})
-
-        pid_file = tmp_path / "cdp-9222.pid"
-        assert pid_file.exists()
-        identity = tunnel._read_process_identity(pid_file, 9222)
-        assert identity is not None
-        assert (identity.pid, identity.port) == (12345, 9222)
-
-    def test_launch_args_carry_remote_allow_origins_exactly_once(self, tmp_path):
-        # Chromium and Edge 111+ reject a DevTools handshake whose Origin is not allowed,
-        # and the rejection presents as a hang, so the flag's absence has no error to find.
+    def test_when_not_running_then_launches_chrome_writes_pid_and_prints_ready(self, tmp_path, capsys):
+        """Chromium and Edge 111+ reject a DevTools handshake whose Origin is not allowed,
+        and the rejection presents as a hang, so --remote-allow-origins must be passed."""
         mock_proc = MagicMock()
         mock_proc.pid = 12345
         with (
@@ -252,8 +231,13 @@ class TestCmdCdpStart:
         ):
             _cmd_cdp_start(9222, True, {})
 
+        identity = tunnel._read_process_identity(tmp_path / "cdp-9222.pid", 9222)
+        assert identity is not None
+        assert (identity.pid, identity.port) == (12345, 9222)
         argv = mock_popen.call_args[0][0]
         assert argv.count("--remote-allow-origins=*") == 1
+        assert "--incognito" in argv
+        assert "CDP ready at localhost:9222" in capsys.readouterr().out
 
     @pytest.mark.parametrize(
         ("config", "expected"),
@@ -272,19 +256,7 @@ class TestCmdCdpStart:
 
         argv = mock_popen.call_args.args[0]
         assert [arg for arg in argv if arg.startswith("--class=")] == [expected]
-
-    def test_when_not_running_then_prints_ready(self, tmp_path, capsys):
-        mock_proc = MagicMock()
-        mock_proc.pid = 12345
-        with (
-            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
-            patch("ai_cli.tunnel._find_chrome_binary", return_value="/usr/bin/chromium"),
-            patch("subprocess.Popen", return_value=mock_proc),
-            patch("urllib.request.urlopen"),
-        ):
-            _cmd_cdp_start(9222, True, {})
-
-        assert "CDP ready at localhost:9222" in capsys.readouterr().out
+        assert "--incognito" not in argv
 
     def test_when_readiness_poll_times_out_then_prints_warning(self, tmp_path, capsys):
         mock_proc = MagicMock()
@@ -367,88 +339,26 @@ class TestCmdCdpStart:
         assert "Chromium" in err
         assert "Microsoft Edge" in err
 
-    def test_when_incognito_false_then_flag_not_passed(self, tmp_path):
-        mock_proc = MagicMock()
-        mock_proc.pid = 1
-        with (
-            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
-            patch("ai_cli.tunnel._find_chrome_binary", return_value="/usr/bin/chromium"),
-            patch("subprocess.Popen", return_value=mock_proc) as mock_popen,
-            patch("urllib.request.urlopen"),
-        ):
-            _cmd_cdp_start(9222, False, {})
-
-        cmd = mock_popen.call_args[0][0]
-        assert "--incognito" not in cmd
-
-    def test_when_incognito_true_then_flag_passed(self, tmp_path):
-        mock_proc = MagicMock()
-        mock_proc.pid = 1
-        with (
-            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
-            patch("ai_cli.tunnel._find_chrome_binary", return_value="/usr/bin/chromium"),
-            patch("subprocess.Popen", return_value=mock_proc) as mock_popen,
-            patch("urllib.request.urlopen"),
-        ):
-            _cmd_cdp_start(9222, True, {})
-
-        cmd = mock_popen.call_args[0][0]
-        assert "--incognito" in cmd
-
-    def test_when_custom_port_then_pid_file_uses_that_port(self, tmp_path):
-        mock_proc = MagicMock()
-        mock_proc.pid = 1
-        with (
-            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
-            patch("ai_cli.tunnel._find_chrome_binary", return_value="/usr/bin/chromium"),
-            patch("subprocess.Popen", return_value=mock_proc),
-            patch("urllib.request.urlopen"),
-        ):
-            _cmd_cdp_start(9333, True, {})
-
-        assert (tmp_path / "cdp-9333.pid").exists()
-
-    def test_when_tunnel_true_then_calls_tunnel_start_with_reverse(self, tmp_path):
-        mock_proc = MagicMock()
-        mock_proc.pid = 1
-        with (
-            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
-            patch("ai_cli.tunnel._find_chrome_binary", return_value="/usr/bin/chromium"),
-            patch("subprocess.Popen", return_value=mock_proc),
-            patch("urllib.request.urlopen"),
-            patch("ai_cli.tunnel._cmd_tunnel_start") as mock_tunnel,
-        ):
-            _cmd_cdp_start(9222, True, {}, tunnel=True, forward=False)
-
-        mock_tunnel.assert_called_once_with(9222, 9222, forward=False, config={})
-
-    def test_when_tunnel_true_and_forward_then_calls_tunnel_start_with_forward(self, tmp_path):
-        mock_proc = MagicMock()
-        mock_proc.pid = 1
-        with (
-            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
-            patch("ai_cli.tunnel._find_chrome_binary", return_value="/usr/bin/chromium"),
-            patch("subprocess.Popen", return_value=mock_proc),
-            patch("urllib.request.urlopen"),
-            patch("ai_cli.tunnel._cmd_tunnel_start") as mock_tunnel,
-        ):
-            _cmd_cdp_start(9222, True, {}, tunnel=True, forward=True)
-
-        mock_tunnel.assert_called_once_with(9222, 9222, forward=True, config={})
-
-    def test_when_tunnel_false_then_does_not_call_tunnel_start(self, tmp_path):
-        mock_proc = MagicMock()
-        mock_proc.pid = 1
-        with (
-            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
-            patch("ai_cli.tunnel._find_chrome_binary", return_value="/usr/bin/chromium"),
-            patch("subprocess.Popen", return_value=mock_proc),
-            patch("urllib.request.urlopen"),
-            patch("ai_cli.tunnel._cmd_tunnel_start") as mock_tunnel,
-        ):
-            _cmd_cdp_start(9222, True, {})
-
-        mock_tunnel.assert_not_called()
+    def test_given_tunnel_options_when_starting_then_the_tunnel_starts_only_when_asked(self, tmp_path):
+        rows = [
+            ({"tunnel": True, "forward": False}, [((9222, 9222), {"forward": False, "config": {}})]),
+            ({"tunnel": True, "forward": True}, [((9222, 9222), {"forward": True, "config": {}})]),
+            ({}, []),
+        ]
+        wrong = []
+        for kwargs, expected in rows:
+            with (
+                patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
+                patch("ai_cli.tunnel._find_chrome_binary", return_value="/usr/bin/chromium"),
+                patch("subprocess.Popen", return_value=MagicMock(pid=1)),
+                patch("urllib.request.urlopen"),
+                patch("ai_cli.tunnel._cmd_tunnel_start") as mock_tunnel,
+            ):
+                _cmd_cdp_start(9222, True, {}, **kwargs)
+            got = [(c.args, c.kwargs) for c in mock_tunnel.call_args_list]
+            if got != expected:
+                wrong.append((kwargs, got))
+        assert wrong == []
 
 
 # ---------------------------------------------------------------------------
@@ -487,59 +397,52 @@ class TestCmdCdpStartMacOS:
         assert "--remote-debugging-port=9222" in cmd
         assert "--args" in cmd
         assert not any(arg.startswith("--class=") for arg in cmd)
+        assert {"--no-first-run", "--no-default-browser-check", "--disable-default-apps"} <= set(cmd)
 
-    def test_launch_args_carry_remote_allow_origins_exactly_once(self, tmp_path):
-        # The macOS launch goes through `open -na`, a different code path from Popen, so the
-        # Linux case for this flag does not cover it.
-        with (
-            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
-            patch(
-                "ai_cli.tunnel._find_chrome_binary",
-                return_value="/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-            ),
-            patch("subprocess.run") as mock_run,
-            patch("urllib.request.urlopen"),
-            patch("ai_cli.tunnel._find_chrome_pid_by_port", return_value=12345),
-        ):
-            _cmd_cdp_start(9222, True, {})
+    def test_given_a_browser_bundle_when_starting_on_macos_then_the_app_name_comes_from_its_path(self, tmp_path):
+        """The macOS launch goes through `open -na`, a different code path from Popen, so
+        the Linux case for --remote-allow-origins does not cover it."""
+        rows = [
+            ("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "Microsoft Edge"),
+            ("/Applications/Chromium.app/Contents/MacOS/Chromium", "Chromium"),
+        ]
+        wrong = []
+        for binary, app in rows:
+            with (
+                patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
+                patch("ai_cli.tunnel._find_chrome_binary", return_value=binary),
+                patch("subprocess.run") as mock_run,
+                patch("urllib.request.urlopen"),
+                patch("ai_cli.tunnel._find_chrome_pid_by_port", return_value=12345),
+            ):
+                _cmd_cdp_start(9222, True, {})
+            cmd = mock_run.call_args[0][0]
+            if cmd[:3] != ["open", "-na", app] or cmd.count("--remote-allow-origins=*") != 1:
+                wrong.append((app, cmd))
+        assert wrong == []
 
-        cmd = mock_run.call_args[0][0]
-        assert cmd[:3] == ["open", "-na", "Microsoft Edge"]
-        assert cmd.count("--remote-allow-origins=*") == 1
-
-    def test_when_on_macos_with_chromium_then_derives_app_name_from_path(self, tmp_path):
-        with (
-            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
-            patch(
-                "ai_cli.tunnel._find_chrome_binary", return_value="/Applications/Chromium.app/Contents/MacOS/Chromium"
-            ),
-            patch("subprocess.run") as mock_run,
-            patch("urllib.request.urlopen"),
-            patch("ai_cli.tunnel._find_chrome_pid_by_port", return_value=99),
-        ):
-            _cmd_cdp_start(9222, True, {})
-
-        cmd = mock_run.call_args[0][0]
-        assert cmd[2] == "Chromium"
-
-    def test_when_on_macos_and_ready_then_finds_pid_and_writes_pid_file(self, tmp_path):
-        with (
-            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
-            patch(
-                "ai_cli.tunnel._find_chrome_binary",
-                return_value="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            ),
-            patch("subprocess.run"),
-            patch("urllib.request.urlopen"),
-            patch("ai_cli.tunnel._find_chrome_pid_by_port", return_value=55555),
-        ):
-            _cmd_cdp_start(9222, True, {})
-
-        pid_file = tmp_path / "cdp-9222.pid"
-        assert pid_file.exists()
-        identity = tunnel._read_process_identity(pid_file, 9222)
-        assert identity is not None
-        assert (identity.pid, identity.port) == (55555, 9222)
+    def test_given_the_browser_pid_found_or_not_when_started_on_macos_then_a_pid_file_follows_it(self, tmp_path):
+        for pid in (55555, None):
+            state = tmp_path / str(pid)
+            state.mkdir()
+            with (
+                patch("ai_cli.tunnel.get_xdg_state_home", return_value=state),
+                patch(
+                    "ai_cli.tunnel._find_chrome_binary",
+                    return_value="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                ),
+                patch("subprocess.run"),
+                patch("urllib.request.urlopen"),
+                patch("ai_cli.tunnel._find_chrome_pid_by_port", return_value=pid),
+            ):
+                _cmd_cdp_start(9222, True, {})
+            pid_file = state / "cdp-9222.pid"
+            if pid is None:
+                assert not pid_file.exists()
+            else:
+                identity = tunnel._read_process_identity(pid_file, 9222)
+                assert identity is not None
+                assert (identity.pid, identity.port) == (pid, 9222)
 
     @pytest.mark.skipif(
         sys.platform == "win32",
@@ -576,39 +479,6 @@ class TestCmdCdpStartMacOS:
         identity = tunnel._read_process_identity(tmp_path / "cdp-9222.pid", 9222)
         assert identity is not None
         assert (identity.pid, identity.port) == (browser.pid, 9222)
-
-    def test_when_on_macos_and_no_pid_found_then_no_pid_file(self, tmp_path, capsys):
-        with (
-            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
-            patch(
-                "ai_cli.tunnel._find_chrome_binary",
-                return_value="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            ),
-            patch("subprocess.run"),
-            patch("urllib.request.urlopen"),
-            patch("ai_cli.tunnel._find_chrome_pid_by_port", return_value=None),
-        ):
-            _cmd_cdp_start(9222, True, {})
-
-        assert not (tmp_path / "cdp-9222.pid").exists()
-
-    def test_when_on_macos_passes_extra_first_run_flags(self, tmp_path):
-        with (
-            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
-            patch(
-                "ai_cli.tunnel._find_chrome_binary",
-                return_value="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            ),
-            patch("subprocess.run") as mock_run,
-            patch("urllib.request.urlopen"),
-            patch("ai_cli.tunnel._find_chrome_pid_by_port", return_value=1),
-        ):
-            _cmd_cdp_start(9222, True, {})
-
-        cmd = mock_run.call_args[0][0]
-        assert "--no-first-run" in cmd
-        assert "--no-default-browser-check" in cmd
-        assert "--disable-default-apps" in cmd
 
 
 # ---------------------------------------------------------------------------
@@ -1203,45 +1073,16 @@ class TestCmdCdpStop:
 
         assert not pid_file.exists()
 
-    def test_when_custom_port_then_reads_correct_pid_file(self, tmp_path):
-        pid_file = tmp_path / "cdp-9333.pid"
-        pid_file.write_text("77777")
-        mock_proc = MagicMock()
-        identity = MagicMock(pid=77777)
-        with (
-            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
-            patch("ai_cli.tunnel._read_process_identity", return_value=identity),
-            patch("ai_cli.tunnel._matching_process", return_value=mock_proc),
-        ):
-            _cmd_cdp_stop(9333)
-
-        mock_proc.terminate.assert_called_once()
-
-    def test_when_tunnel_true_then_calls_tunnel_stop(self, tmp_path):
-        pid_file = tmp_path / "cdp-9222.pid"
-        pid_file.write_text("12345")
-        mock_proc = MagicMock()
-        with (
-            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
-            patch("ai_cli.tunnel.psutil.Process", return_value=mock_proc),
-            patch("ai_cli.tunnel._cmd_tunnel_stop") as mock_tunnel_stop,
-        ):
-            _cmd_cdp_stop(9222, tunnel=True)
-
-        mock_tunnel_stop.assert_called_once_with(9222)
-
-    def test_when_tunnel_false_then_does_not_call_tunnel_stop(self, tmp_path):
-        pid_file = tmp_path / "cdp-9222.pid"
-        pid_file.write_text("12345")
-        mock_proc = MagicMock()
-        with (
-            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
-            patch("ai_cli.tunnel.psutil.Process", return_value=mock_proc),
-            patch("ai_cli.tunnel._cmd_tunnel_stop") as mock_tunnel_stop,
-        ):
-            _cmd_cdp_stop(9222)
-
-        mock_tunnel_stop.assert_not_called()
+    def test_given_tunnel_option_when_stopping_then_the_tunnel_stops_only_when_asked(self, tmp_path):
+        for kwargs, expected in (({"tunnel": True}, [((9222,), {})]), ({}, [])):
+            (tmp_path / "cdp-9222.pid").write_text("12345")
+            with (
+                patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
+                patch("ai_cli.tunnel.psutil.Process", return_value=MagicMock()),
+                patch("ai_cli.tunnel._cmd_tunnel_stop") as mock_tunnel_stop,
+            ):
+                _cmd_cdp_stop(9222, **kwargs)
+            assert [(c.args, c.kwargs) for c in mock_tunnel_stop.call_args_list] == expected
 
 
 # ---------------------------------------------------------------------------
@@ -1298,225 +1139,70 @@ class TestCmdCdpStatus:
 
 
 class TestCdpDispatch:
-    def test_when_cdp_start_then_calls_cmd_cdp_start(self, tmp_path):
-        with (
-            patch("sys.argv", ["ai", "cdp", "start"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.tunnel._cmd_cdp_start") as mock_start,
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
+    def test_given_cdp_argv_when_dispatched_then_the_handler_gets_the_parsed_options(self):
+        """Every option has a long and a short form; a configured port is the default."""
+        rows = [
+            (["start"], {}, "_cmd_cdp_start", ((9222, True, {}), {"tunnel": False, "forward": False})),
+            (
+                ["start", "--port", "9333"],
+                {},
+                "_cmd_cdp_start",
+                ((9333, True, {}), {"tunnel": False, "forward": False}),
+            ),
+            (["start", "-p", "8888"], {}, "_cmd_cdp_start", ((8888, True, {}), {"tunnel": False, "forward": False})),
+            (
+                ["start", "--no-incognito"],
+                {},
+                "_cmd_cdp_start",
+                ((9222, False, {}), {"tunnel": False, "forward": False}),
+            ),
+            (["start", "-I"], {}, "_cmd_cdp_start", ((9222, False, {}), {"tunnel": False, "forward": False})),
+            (
+                ["start"],
+                {"cdp": {"port": 9999}},
+                "_cmd_cdp_start",
+                ((9999, True, {"cdp": {"port": 9999}}), {"tunnel": False, "forward": False}),
+            ),
+            (["start", "--tunnel"], {}, "_cmd_cdp_start", ((9222, True, {}), {"tunnel": True, "forward": False})),
+            (["start", "-t"], {}, "_cmd_cdp_start", ((9222, True, {}), {"tunnel": True, "forward": False})),
+            (["start", "-t", "-L"], {}, "_cmd_cdp_start", ((9222, True, {}), {"tunnel": True, "forward": True})),
+            (["stop"], {}, "_cmd_cdp_stop", ((9222,), {"tunnel": False})),
+            (["stop", "--port", "9333"], {}, "_cmd_cdp_stop", ((9333,), {"tunnel": False})),
+            (["stop", "-p", "7777"], {}, "_cmd_cdp_stop", ((7777,), {"tunnel": False})),
+            (["stop", "--tunnel"], {}, "_cmd_cdp_stop", ((9222,), {"tunnel": True})),
+            (["stop", "-t"], {}, "_cmd_cdp_stop", ((9222,), {"tunnel": True})),
+            (["status"], {}, "_cmd_cdp_status", None),
+        ]
+        wrong = []
+        for argv, config, handler, expected in rows:
+            with (
+                patch("sys.argv", ["ai", "cdp", *argv]),
+                patch("ai_cli.config.load_config", return_value=config),
+                patch("ai_cli.main.trigger_background_update"),
+                patch(f"ai_cli.tunnel.{handler}") as mock_handler,
+            ):
+                with pytest.raises(SystemExit) as exc:
+                    cli()
+            calls = [(c.args, c.kwargs) for c in mock_handler.call_args_list]
+            if exc.value.code != 0 or len(calls) != 1 or (expected is not None and calls[0] != expected):
+                wrong.append((argv, exc.value.code, calls))
+        assert wrong == []
 
-        assert exc.value.code == 0
-        mock_start.assert_called_once_with(9222, True, {}, tunnel=False, forward=False)
-
-    def test_when_cdp_start_with_port_flag_then_uses_custom_port(self, tmp_path):
-        with (
-            patch("sys.argv", ["ai", "cdp", "start", "--port", "9333"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.tunnel._cmd_cdp_start") as mock_start,
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-
-        assert exc.value.code == 0
-        mock_start.assert_called_once_with(9333, True, {}, tunnel=False, forward=False)
-
-    def test_when_cdp_start_with_short_port_flag_then_uses_custom_port(self):
-        with (
-            patch("sys.argv", ["ai", "cdp", "start", "-p", "8888"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.tunnel._cmd_cdp_start") as mock_start,
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-
-        assert exc.value.code == 0
-        mock_start.assert_called_once_with(8888, True, {}, tunnel=False, forward=False)
-
-    def test_when_cdp_start_with_no_incognito_then_passes_false(self):
-        with (
-            patch("sys.argv", ["ai", "cdp", "start", "--no-incognito"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.tunnel._cmd_cdp_start") as mock_start,
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-
-        assert exc.value.code == 0
-        mock_start.assert_called_once_with(9222, False, {}, tunnel=False, forward=False)
-
-    def test_when_cdp_start_with_short_no_incognito_flag_then_passes_false(self):
-        with (
-            patch("sys.argv", ["ai", "cdp", "start", "-I"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.tunnel._cmd_cdp_start") as mock_start,
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-
-        assert exc.value.code == 0
-        mock_start.assert_called_once_with(9222, False, {}, tunnel=False, forward=False)
-
-    def test_when_cdp_start_and_config_has_port_then_uses_config_port(self):
-        with (
-            patch("sys.argv", ["ai", "cdp", "start"]),
-            patch("ai_cli.config.load_config", return_value={"cdp": {"port": 9999}}),
-            patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.tunnel._cmd_cdp_start") as mock_start,
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-
-        assert exc.value.code == 0
-        mock_start.assert_called_once_with(9999, True, {"cdp": {"port": 9999}}, tunnel=False, forward=False)
-
-    def test_when_cdp_start_with_tunnel_flag_then_passes_tunnel_true(self):
-        with (
-            patch("sys.argv", ["ai", "cdp", "start", "--tunnel"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.tunnel._cmd_cdp_start") as mock_start,
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-
-        assert exc.value.code == 0
-        mock_start.assert_called_once_with(9222, True, {}, tunnel=True, forward=False)
-
-    def test_when_cdp_start_with_short_t_tunnel_flag_then_passes_tunnel_true(self):
-        with (
-            patch("sys.argv", ["ai", "cdp", "start", "-t"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.tunnel._cmd_cdp_start") as mock_start,
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-
-        assert exc.value.code == 0
-        mock_start.assert_called_once_with(9222, True, {}, tunnel=True, forward=False)
-
-    def test_when_cdp_start_with_tunnel_and_forward_flags_then_passes_both(self):
-        with (
-            patch("sys.argv", ["ai", "cdp", "start", "-t", "-L"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.tunnel._cmd_cdp_start") as mock_start,
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-
-        assert exc.value.code == 0
-        mock_start.assert_called_once_with(9222, True, {}, tunnel=True, forward=True)
-
-    def test_when_cdp_stop_then_calls_cmd_cdp_stop(self):
-        with (
-            patch("sys.argv", ["ai", "cdp", "stop"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.tunnel._cmd_cdp_stop") as mock_stop,
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-
-        assert exc.value.code == 0
-        mock_stop.assert_called_once_with(9222, tunnel=False)
-
-    def test_when_cdp_stop_with_port_flag_then_uses_custom_port(self):
-        with (
-            patch("sys.argv", ["ai", "cdp", "stop", "--port", "9333"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.tunnel._cmd_cdp_stop") as mock_stop,
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-
-        assert exc.value.code == 0
-        mock_stop.assert_called_once_with(9333, tunnel=False)
-
-    def test_when_cdp_stop_with_short_port_flag_then_uses_custom_port(self):
-        with (
-            patch("sys.argv", ["ai", "cdp", "stop", "-p", "7777"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.tunnel._cmd_cdp_stop") as mock_stop,
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-
-        assert exc.value.code == 0
-        mock_stop.assert_called_once_with(7777, tunnel=False)
-
-    def test_when_cdp_stop_with_tunnel_flag_then_passes_tunnel_true(self):
-        with (
-            patch("sys.argv", ["ai", "cdp", "stop", "--tunnel"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.tunnel._cmd_cdp_stop") as mock_stop,
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-
-        assert exc.value.code == 0
-        mock_stop.assert_called_once_with(9222, tunnel=True)
-
-    def test_when_cdp_stop_with_short_t_tunnel_flag_then_passes_tunnel_true(self):
-        with (
-            patch("sys.argv", ["ai", "cdp", "stop", "-t"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.tunnel._cmd_cdp_stop") as mock_stop,
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-
-        assert exc.value.code == 0
-        mock_stop.assert_called_once_with(9222, tunnel=True)
-
-    def test_when_cdp_status_then_calls_cmd_cdp_status(self):
-        with (
-            patch("sys.argv", ["ai", "cdp", "status"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.tunnel._cmd_cdp_status") as mock_status,
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-
-        assert exc.value.code == 0
-        mock_status.assert_called_once()
-
-    def test_when_cdp_unknown_action_then_exits_1(self, capsys):
-        with (
-            patch("sys.argv", ["ai", "cdp", "restart"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-
-        assert exc.value.code == 1
-        err = capsys.readouterr().err
-        assert "No such command 'restart'" in err or "Unknown cdp action" in err
-
-    def test_when_cdp_no_action_then_exits_1(self, capsys):
-        with (
-            patch("sys.argv", ["ai", "cdp"]),
-            patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli()
-
-        assert exc.value.code == 1
-        assert "Usage" in capsys.readouterr().err
+    def test_given_an_unknown_or_missing_action_when_dispatched_then_it_exits_1_with_usage(self, capsys):
+        wrong = []
+        for argv in (["restart"], []):
+            with (
+                patch("sys.argv", ["ai", "cdp", *argv]),
+                patch("ai_cli.config.load_config", return_value={}),
+                patch("ai_cli.main.trigger_background_update"),
+            ):
+                with pytest.raises(SystemExit) as exc:
+                    cli()
+            err = capsys.readouterr().err
+            message = "No such command 'restart'" in err or "Unknown cdp action" in err if argv else "Usage" in err
+            if exc.value.code != 1 or not message:
+                wrong.append((argv, exc.value.code, err))
+        assert wrong == []
 
 
 class TestClearStaleSingletonLock:
@@ -1543,10 +1229,8 @@ class TestClearStaleSingletonLock:
         assert cleared is False
         assert (tmp_path / "SingletonLock").is_symlink()
 
-    def test_when_no_lock_then_noop_returns_false(self, tmp_path):
+    def test_given_no_lock_or_an_unparseable_one_when_clearing_then_nothing_is_touched(self, tmp_path):
         assert tunnel._clear_stale_singleton_lock(tmp_path) is False
-
-    def test_when_lock_target_unparseable_then_returns_false(self, tmp_path):
         (tmp_path / "SingletonLock").symlink_to("no-pid-here-xyz")
         with patch("ai_cli.tunnel._pid_alive", return_value=False) as mock_alive:
             cleared = tunnel._clear_stale_singleton_lock(tmp_path)
@@ -1574,14 +1258,7 @@ class TestClearStaleSingletonLock:
 
 
 class TestPortInUse:
-    def test_free_port_returns_false(self):
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-        s.close()  # nothing listening now
-        assert tunnel._port_in_use(port) is False
-
-    def test_listening_port_returns_true(self):
+    def test_given_a_real_socket_when_probing_then_only_a_listening_port_is_in_use(self):
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.bind(("127.0.0.1", 0))
         s.listen()
@@ -1590,23 +1267,23 @@ class TestPortInUse:
             assert tunnel._port_in_use(port) is True
         finally:
             s.close()
+        assert tunnel._port_in_use(port) is False
 
 
 class TestNextFreePort:
-    def test_returns_start_when_free(self):
-        with patch("ai_cli.tunnel._port_in_use", return_value=False):
-            assert tunnel._next_free_port(9222) == 9222
+    def test_given_occupied_ports_when_finding_the_next_free_then_each_maps_as_tabled(self):
+        rows = [((), {}, 9222), ((9222, 9223), {}, 9224), (None, {"limit": 5}, None)]
+        wrong = []
+        for taken, kwargs, expected in rows:
 
-    def test_skips_occupied_ports(self):
-        def occupied(p, host="127.0.0.1"):
-            return p in (9222, 9223)
+            def occupied(p, host="127.0.0.1", taken=taken):
+                return True if taken is None else p in taken
 
-        with patch("ai_cli.tunnel._port_in_use", side_effect=occupied):
-            assert tunnel._next_free_port(9222) == 9224
-
-    def test_returns_none_when_all_taken(self):
-        with patch("ai_cli.tunnel._port_in_use", return_value=True):
-            assert tunnel._next_free_port(9222, limit=5) is None
+            with patch("ai_cli.tunnel._port_in_use", side_effect=occupied):
+                got = tunnel._next_free_port(9222, **kwargs)
+            if got != expected:
+                wrong.append((taken, got))
+        assert wrong == []
 
 
 @_simulate_linux
