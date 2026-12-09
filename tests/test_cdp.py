@@ -1644,3 +1644,144 @@ class TestCmdCdpStartPortConflict:
             with pytest.raises(SystemExit) as exc:
                 _cmd_cdp_start(9222, True, {})
         assert exc.value.code == 1
+
+
+@_simulate_linux
+class TestCdpLaunchAttestation:
+    def test_given_cdp_start_when_ready_then_writes_v1_attestation_and_profile_sentinel(self, tmp_path):
+        state_dir = tmp_path / "state"
+        user_data_dir = tmp_path / "chrome-data"
+        mock_proc = MagicMock()
+        mock_proc.pid = os.getpid()
+        version_response = MagicMock()
+        version_response.read.return_value = json.dumps({"Browser": "Chrome/135.0.0.0"}).encode("utf-8")
+
+        with (
+            patch("ai_cli.tunnel.get_xdg_state_home", return_value=state_dir),
+            patch("ai_cli.tunnel._find_chrome_binary", return_value="/usr/bin/chromium"),
+            patch("ai_cli.tunnel._port_in_use", return_value=False),
+            patch("subprocess.Popen", return_value=mock_proc) as mock_popen,
+            patch("urllib.request.urlopen", return_value=version_response),
+        ):
+            _cmd_cdp_start(9222, False, {"cdp": {"profile_dir": str(user_data_dir), "profile_directory": "Work"}})
+
+        launched_args = mock_popen.call_args.args[0]
+        canonical_root = user_data_dir.resolve()
+        assert f"--user-data-dir={canonical_root}" in launched_args
+        assert "--profile-directory=Work" in launched_args
+
+        attestation_path = tunnel.cdp_attestation_path(state_dir, 9222)
+        assert attestation_path.is_file()
+        record = json.loads(attestation_path.read_text(encoding="utf-8"))
+        assert record["schema"] == "ai-cli-cdp-launch-v1"
+        assert record["endpoint_host"] == "127.0.0.1"
+        assert record["port"] == 9222
+        assert record["pid"] == os.getpid()
+        assert record["browser_product"] == "Chrome/135.0.0.0"
+        assert record["user_data_dir"] == str(canonical_root)
+        assert record["profile_directory"] == "Work"
+        assert isinstance(record["process_started_at"], str) and record["process_started_at"]
+
+        sentinel_path = Path(record["profile_sentinel_path"])
+        assert sentinel_path.is_absolute()
+        assert sentinel_path.parent == canonical_root / "Work"
+        assert sentinel_path.is_file() and not sentinel_path.is_symlink()
+        sentinel_payload = json.loads(sentinel_path.read_text(encoding="utf-8"))
+        assert sentinel_payload["schema"] == "ai-cli-cdp-launch-v1"
+        assert sentinel_payload["profile_directory"] == "Work"
+        assert sentinel_payload["port"] == 9222
+
+    @pytest.mark.parametrize("bad_profile", ["", ".", "..", "a/b", "a\\b"])
+    def test_given_invalid_profile_directory_when_cdp_start_runs_then_refuses_with_error(
+        self, tmp_path, capsys, bad_profile
+    ):
+        with (
+            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path / "state"),
+            patch("ai_cli.tunnel._find_chrome_binary", return_value="/usr/bin/chromium"),
+            patch("ai_cli.tunnel._port_in_use", return_value=False),
+            patch("subprocess.Popen") as mock_popen,
+        ):
+            with pytest.raises(SystemExit) as exc:
+                _cmd_cdp_start(
+                    9222, True, {"cdp": {"profile_dir": str(tmp_path / "data")}}, profile_directory=bad_profile
+                )
+
+        assert exc.value.code == 1
+        assert "invalid CDP profile directory" in capsys.readouterr().err
+        mock_popen.assert_not_called()
+
+    def test_given_symlink_profile_directory_when_cdp_start_runs_then_refuses_fail_closed(self, tmp_path, capsys):
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        external = tmp_path / "outside"
+        external.mkdir()
+        (data_dir / "Default").symlink_to(external)
+
+        with (
+            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path / "state"),
+            patch("ai_cli.tunnel._find_chrome_binary", return_value="/usr/bin/chromium"),
+            patch("ai_cli.tunnel._port_in_use", return_value=False),
+            patch("subprocess.Popen") as mock_popen,
+        ):
+            with pytest.raises(SystemExit) as exc:
+                _cmd_cdp_start(9222, True, {"cdp": {"profile_dir": str(data_dir)}})
+
+        assert exc.value.code == 1
+        assert "must not be a symlink" in capsys.readouterr().err
+        mock_popen.assert_not_called()
+
+    def test_given_live_and_stale_cdp_records_when_status_json_runs_then_emits_only_live_attestations(
+        self, tmp_path, capsys
+    ):
+        state_dir = tmp_path / "state"
+        state_dir.mkdir()
+        (state_dir / "cdp-9222.pid").write_text("12345")
+        (state_dir / "cdp-9333.pid").write_text("99999")
+        live_record = {
+            "browser_product": "Chrome/135.0.0.0",
+            "endpoint_host": "127.0.0.1",
+            "pid": 12345,
+            "port": 9222,
+            "process_started_at": "Wed Dec  9 10:00:00 2026",
+            "profile_directory": "Default",
+            "profile_sentinel_path": str(tmp_path / "Default" / tunnel.CDP_PROFILE_SENTINEL_NAME),
+            "schema": "ai-cli-cdp-launch-v1",
+            "user_data_dir": str(tmp_path),
+        }
+        tunnel.cdp_attestation_path(state_dir, 9222).write_text(json.dumps(live_record), encoding="utf-8")
+        tunnel.cdp_attestation_path(state_dir, 9333).write_text(
+            json.dumps({**live_record, "port": 9333, "pid": 99999}), encoding="utf-8"
+        )
+
+        def fake_registered(path: Path, port: int):
+            if port == 9222:
+                return (MagicMock(pid=12345), MagicMock())
+            return None
+
+        with (
+            patch("ai_cli.tunnel.get_xdg_state_home", return_value=state_dir),
+            patch("ai_cli.tunnel._registered_process", side_effect=fake_registered),
+        ):
+            _cmd_cdp_status(as_json=True)
+
+        parsed = json.loads(capsys.readouterr().out)
+        assert parsed == [live_record]
+        assert not (state_dir / "cdp-9333.pid").exists()
+        assert not tunnel.cdp_attestation_path(state_dir, 9333).exists()
+
+    def test_given_cdp_stop_when_run_then_removes_attestation_file(self, tmp_path):
+        state_dir = tmp_path / "state"
+        state_dir.mkdir()
+        pid_file = state_dir / "cdp-9222.pid"
+        pid_file.write_text("12345")
+        att_file = tunnel.cdp_attestation_path(state_dir, 9222)
+        att_file.write_text(json.dumps({"schema": "ai-cli-cdp-launch-v1"}), encoding="utf-8")
+
+        with (
+            patch("ai_cli.tunnel.get_xdg_state_home", return_value=state_dir),
+            patch("ai_cli.tunnel._read_process_identity", return_value=None),
+        ):
+            _cmd_cdp_stop(9222)
+
+        assert not pid_file.exists()
+        assert not att_file.exists()
