@@ -3492,7 +3492,20 @@ def _dispatch_internal(argv: list[str]) -> None:
                 launch_log.install_stderr()
         reporter = _launch_reporter.active()
         record_id = state.get("record_id") or None
-        on_clean_exit = functools.partial(_mark_session_ended, reporter, record_id) if record_id else None
+        handoff_session_name = str(state.get("session_name") or "") or None
+        on_clean_exit = (
+            functools.partial(
+                _mark_session_ended,
+                reporter,
+                record_id,
+                kind="remote",
+                name=handoff_session_name,
+                remote_session=handoff_session_name,
+                launcher_pid=os.getpid(),
+            )
+            if record_id
+            else None
+        )
         on_exit_receipt = (lambda: _receive_remote_exit(record_id)) if record_id else None
         try:
             if state["mode"] == "ssh":
@@ -3542,6 +3555,7 @@ def _dispatch_internal(argv: list[str]) -> None:
                             else None,
                             remote_diagnostic_file=str(state.get("remote_diagnostic_file") or ""),
                             on_exit_receipt=on_exit_receipt,
+                            on_clean_exit=on_clean_exit,
                             ssh_diagnostic_args=list(state["ssh_diagnostic_args"])
                             if state.get("ssh_diagnostic_args")
                             else None,
@@ -5375,9 +5389,25 @@ def _track_launch(
     return outcome.record_id
 
 
-def _mark_session_ended(reporter: LaunchReporter, record_id: str) -> None:
+def _mark_session_ended(
+    reporter: LaunchReporter,
+    record_id: str,
+    *,
+    kind: str | None = None,
+    name: str | None = None,
+    remote_alias: str | None = None,
+    remote_session: str | None = None,
+    launcher_pid: int | None = None,
+) -> None:
     try:
-        _session_registry.mark_ended(record_id)
+        _session_registry.mark_ended(
+            record_id,
+            kind=kind,
+            name=name,
+            remote_alias=remote_alias,
+            remote_session=remote_session,
+            launcher_pid=launcher_pid,
+        )
     except Exception as exc:
         reporter.warning("terminal", f"iTerm2 session registry not updated after a clean exit ({exc})")
 
@@ -7705,6 +7735,20 @@ def _do_session_launch(
             _record_id = _track_launch(
                 reporter, kind="remote", name=name, session_name=_r_ai_name, remote=_registry_remote
             )
+            _on_clean_exit = (
+                functools.partial(
+                    _mark_session_ended,
+                    reporter,
+                    _record_id,
+                    kind="remote",
+                    name=_r_ai_name,
+                    remote_alias=_registry_remote.get("alias"),
+                    remote_session=_registry_remote.get("session"),
+                    launcher_pid=os.getpid(),
+                )
+                if _record_id
+                else None
+            )
             try:
                 reporter.handoff(engine=_engine_display_name(engine), session=_r_ai_name)
                 _transport_code = _asyncio.run(
@@ -7718,6 +7762,7 @@ def _do_session_launch(
                         diagnostic_ssh_args=diagnostic_ssh_args,
                         remote_diagnostic_file=remote_diagnostic_file,
                         on_exit_receipt=(lambda: _receive_remote_exit(_record_id)) if _record_id else None,
+                        on_clean_exit=_on_clean_exit,
                         ssh_diagnostic_args=ssh_diagnostic_args,
                         terminal_exit_codes=_remote_terminal_exits,
                         record_id=_record_id,
@@ -7762,7 +7807,18 @@ def _do_session_launch(
                     # A partial, not a lambda: pyright narrows `_record_id` here in the
                     # conditional, but not inside a closure in a function this large.
                     on_clean_exit=(
-                        functools.partial(_mark_session_ended, reporter, _record_id) if _record_id else None
+                        functools.partial(
+                            _mark_session_ended,
+                            reporter,
+                            _record_id,
+                            kind="remote",
+                            name=_r_ai_name,
+                            remote_alias=_registry_remote.get("alias"),
+                            remote_session=_registry_remote.get("session"),
+                            launcher_pid=os.getpid(),
+                        )
+                        if _record_id
+                        else None
                     ),
                     on_exit_receipt=(lambda: _receive_remote_exit(_record_id)) if _record_id else None,
                     diagnostic_ssh_args=ssh_diagnostic_args,

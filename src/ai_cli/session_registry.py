@@ -328,20 +328,68 @@ def record_launch(
     return record
 
 
-def mark_ended(record_id: str) -> None:
+def _matches_ended_target(
+    record: dict,
+    *,
+    kind: str | None,
+    name: str | None,
+    remote_alias: str | None,
+    remote_session: str | None,
+) -> bool:
+    if kind is None or record.get("kind") != kind:
+        return False
+    if remote_session is not None:
+        remote = record.get("remote")
+        if not isinstance(remote, dict) or remote.get("session") != remote_session:
+            return False
+        return remote_alias is None or remote.get("alias") == remote_alias
+    if name is not None:
+        if record.get("name") != name:
+            return False
+        return remote_alias is None or _remote_alias(record) == remote_alias
+    return False
+
+
+def mark_ended(
+    record_id: str,
+    *,
+    kind: str | None = None,
+    name: str | None = None,
+    remote_alias: str | None = None,
+    remote_session: str | None = None,
+    launcher_pid: int | None = None,
+) -> None:
     """Mark a record as cleanly ended (a manual exit) so the next prune removes it."""
     if not registry_path().exists():
         return
 
     def mark(doc: dict) -> bool:
-        for record in doc["sessions"]:
-            if record.get("id") == record_id:
-                now = _now()
-                record["ended_at"] = now
-                if record.get("exit") is None:
-                    record["exit"] = {"cause": "manual_exit", "at": now, "evidence": {"source": "on_clean_exit"}}
-                return True
-        return False
+        target = next((r for r in doc["sessions"] if r.get("id") == record_id), None)
+        if target is None and launcher_pid is not None:
+            target = next((r for r in doc["sessions"] if r.get("launcher_pid") == launcher_pid), None)
+        if target is None:
+            target = next(
+                (
+                    r
+                    for r in doc["sessions"]
+                    if _matches_ended_target(
+                        r,
+                        kind=kind,
+                        name=name,
+                        remote_alias=remote_alias,
+                        remote_session=remote_session,
+                    )
+                ),
+                None,
+            )
+        if target is None:
+            return False
+        now = _now()
+        if not target.get("ended_at"):
+            target["ended_at"] = now
+        if target.get("exit") is None:
+            target["exit"] = {"cause": "manual_exit", "at": now, "evidence": {"source": "on_clean_exit"}}
+        return True
 
     _mutate(mark)
 
