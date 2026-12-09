@@ -17,7 +17,6 @@
   "demo/demo-runner.sh": 15,
   "demo/record-demo.sh": 21,
   "docs/designs/single-source-cli-docs.md.invariants.yaml": 19,
-  "docs/reference/config.toml": 425,
   "docs/reference/iterm2-defaults.toml": 94,
   "docs/reference/sessions-list-defaults.toml": 33,
   "docs/wiki/pages.toml": 15,
