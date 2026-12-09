@@ -417,6 +417,37 @@ def test_given_existing_session_when_relaunched_then_attaches_not_creates(patche
     assert after["c-myproject-tst-2"] in before_ids
 
 
+def test_given_an_existing_remote_session_when_an_ssh_reattach_reruns_the_remote_launch_then_it_attaches_and_starts_nothing(
+    patched_subprocess,
+):
+    """The remote half of a transport reattach: the remote ``ai c --is-remote NAME`` the
+    ssh ladder reruns must attach to the session already running there, never start a
+    second Claude Code session against the same work."""
+    server = patched_subprocess
+    existing = _new_live_session(server, "c-r-myproject-tst-2")
+    before = {s.name: s.id for s in server.sessions}
+
+    with (
+        patch("ai_cli.config.validate_registry_completeness", return_value=True),
+        patch("ai_cli.session.cleanup_stale_sessions"),
+        patch("ai_cli.config.get_current_project_name", return_value="myproject"),
+        patch("ai_cli.iterm2._load_iterm2_config", return_value={}),
+        patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
+        patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
+        patch("ai_cli.iterm2._configure_tmux_for_iterm2"),
+        patch("ai_cli.session_script.get_engine_script", return_value=f"{_LIVE_CHILD_COMMAND}\n"),
+        _tmux_versions_agreeing(),
+    ):
+        with pytest.raises(SystemExit):
+            _do_session_launch(**{**_base_launch_kwargs(name="2"), "is_remote": True})
+
+    assert {s.name: s.id for s in server.sessions} == before
+    assert not [cmd for cmd in server._tmux_commands if "new-session" in cmd]
+    attach_targets = [args for _file, args in server._execvp_calls if "attach-session" in args]
+    assert attach_targets, f"no tmux attach was exec'd: {server._execvp_calls}"
+    assert any(existing.name in " ".join(args) for args in attach_targets)
+
+
 def test_given_existing_session_when_reattached_on_a_terminal_then_its_input_modes_are_cleared_before_tmux_attaches(
     patched_subprocess, monkeypatch
 ):
