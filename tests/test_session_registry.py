@@ -831,16 +831,20 @@ def _seed(name, *, kind="local", remote=None, tty="", iterm_session_id=None, lau
     return record
 
 
-def _fake_tmux_and_ssh(*, live_local=(), clients=None, remote_answers=None):
+def _fake_tmux_and_ssh(*, live_local=(), clients=None, remote_answers=None, remote_migrations=None):
     """Stand in for tmux (local) and ssh (remote probe).
 
     ``live_local``: local session names tmux reports as existing. ``clients``: session ->
     the client tty `tmux list-clients` reports. ``remote_answers``: remote session ->
-    the exit code the probe's ssh returns.
+    the exit code the probe's ssh returns. ``remote_migrations``: optional iterable of
+    ``(old, new)`` pairs returned when the remote migration ledger is queried.
     """
     calls: list[list[str]] = []
     clients = clients or {}
     remote_answers = remote_answers or {}
+    ledger_bytes = "\n".join(json.dumps({"old": old, "new": new}) for old, new in (remote_migrations or ())).encode(
+        "utf-8"
+    )
 
     def run(cmd, *args, **kwargs):
         calls.append(list(cmd))
@@ -851,6 +855,8 @@ def _fake_tmux_and_ssh(*, live_local=(), clients=None, remote_answers=None):
             tty = clients.get(cmd[3], "")
             return subprocess.CompletedProcess(cmd, 0 if tty else 1, f"{tty}\n" if tty else "", "")
         if cmd[0] == "ssh":
+            if "session-migrations.jsonl" in cmd[-1]:
+                return subprocess.CompletedProcess(cmd, 0, ledger_bytes, b"")
             session = shlex.split(cmd[-1])[-1].removeprefix("=")
             return subprocess.CompletedProcess(cmd, remote_answers.get(session, 255), b"", b"")
         raise AssertionError(f"unexpected command {cmd}")
@@ -916,8 +922,50 @@ def test_given_probe_remote_when_pruned_then_only_a_session_the_remote_tmux_deni
     assert "removed c-r-myproject-2 (remote probe found no such tmux session)" in out
     assert [r["name"] for r in _sessions(state_home)] == ["c-r-myproject-1", "c-r-myproject-3"]
     ssh_calls = [c for c in calls if c[0] == "ssh"]
-    assert len(ssh_calls) == 3
-    assert "exampleuser@192.0.2.10" in ssh_calls[0]
+    has_session_calls = [c for c in ssh_calls if "has-session" in c[-1]]
+    assert len(has_session_calls) == 3
+    assert "exampleuser@192.0.2.10" in has_session_calls[0]
+
+
+def test_given_remote_session_renamed_on_host_when_pruned_with_probe_remote_then_record_is_kept_and_updated(
+    state_home,
+):
+    _seed("c-r-myproject-1", kind="remote", remote={"alias": "example-box", "session": "c-r-myproject-1"})
+    tmux, _ = _fake_tmux_and_ssh(
+        remote_answers={"c-r-myproject-1": 1, "c-r-myproject-22": 0},
+        remote_migrations=[("myproject-1", "myproject-22")],
+    )
+
+    with patch("ai_cli.session_registry.subprocess.run", side_effect=tmux):
+        code, out, _ = run_cli(["ai", "iterm2", "sessions", "--prune", "--probe-remote"], config=_REMOTE_CONFIG)
+
+    assert code == 0
+    assert "nothing to prune" in out
+    sessions = _sessions(state_home)
+    assert len(sessions) == 1
+    assert sessions[0]["name"] == "c-r-myproject-22"
+    assert sessions[0]["remote"]["session"] == "c-r-myproject-22"
+
+
+def test_given_remote_tmux_version_mismatch_when_probed_then_retries_with_local_bin_on_path(state_home):
+    _seed("c-r-myproject-1", kind="remote", remote={"alias": "example-box", "session": "c-r-myproject-1"})
+    seen_commands: list[str] = []
+
+    def fake_run(cmd, *args, **kwargs):
+        seen_commands.append(cmd[-1])
+        if "$HOME/.local/bin" in cmd[-1]:
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+        return subprocess.CompletedProcess(cmd, 1, b"", b"server exited unexpectedly")
+
+    with patch("ai_cli.session_registry.subprocess.run", side_effect=fake_run):
+        code, out, _ = run_cli(["ai", "iterm2", "sessions", "--prune", "--probe-remote"], config=_REMOTE_CONFIG)
+
+    assert code == 0
+    assert "nothing to prune" in out
+    assert [r["name"] for r in _sessions(state_home)] == ["c-r-myproject-1"]
+    assert len(seen_commands) == 2
+    assert seen_commands[0].startswith("tmux has-session ")
+    assert 'PATH="$HOME/.local/bin:$PATH"' in seen_commands[1]
 
 
 def test_given_probe_remote_without_prune_when_invoked_then_it_is_a_usage_error(state_home):
