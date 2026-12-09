@@ -32,7 +32,7 @@ queue_rules:
       body: pr-body
     batch_size: 1
     max_checks_retries: 0
-    checks_timeout: 90 minutes
+    checks_timeout: 180 minutes
 
 priority_rules:
   - name: owner priority
