@@ -6,6 +6,7 @@ policy moves to the app-server the publisher starts. A launch without a publishe
 
 from __future__ import annotations
 
+import os
 import subprocess
 
 import pytest
@@ -16,6 +17,9 @@ UNLOCKED = "--dangerously-bypass-approvals-and-sandbox"
 REMOTE = ["--remote", "unix:///run/session-1.sock"]
 
 
+pytestmark = pytest.mark.skipif(os.name != "posix", reason="the launch trampoline execs only on POSIX")
+
+
 class _Handoff(Exception):
     pass
 
@@ -24,6 +28,8 @@ class _Handoff(Exception):
 def launched(monkeypatch, tmp_path):
     """Run the trampoline ``launch`` operation and return (exec command, server config seen)."""
     seen: dict[str, object] = {}
+    for name in (codex_session.SLOT_RECORD_ENV, codex_session.LAUNCH_TOKEN_ENV, codex_session.ATTACHED_ENV):
+        monkeypatch.setenv(name, "restored-after-test")
 
     def run(*, attach: list[str] | None, thread: str, extra: list[str] = (), sandbox: bool = False):
         def fake_attach(slot, config, server_config=()):
