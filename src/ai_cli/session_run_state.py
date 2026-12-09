@@ -427,6 +427,9 @@ def register(name: str, *, recipe: dict, host: str, new_start: bool = False, pro
             existing.update(launcher_pid=os.getpid(), launched_at=registry._now())
         else:
             existing.setdefault("boot_recipe", recipe)
+            boot_argv = (existing.get("boot_recipe") or {}).get("argv")
+            if isinstance(boot_argv, list) and boot_argv and existing.get("relaunch_argv") != boot_argv:
+                existing["relaunch_argv"] = list(boot_argv)
         existing.setdefault("owning_host", host)
         family = family_for(name, recipe.get("engine"))
         if family:

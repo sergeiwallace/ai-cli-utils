@@ -261,6 +261,28 @@ def test_given_renamed_record_with_stale_numeric_resume_when_finished_then_launc
     assert record["relaunch_argv"] == ["ai", "c", NEW, "-p", "myrepo", "-D"]
 
 
+def test_given_exited_old_row_beside_new_row_when_finished_then_exited_old_row_is_pruned(slot):
+    code, out, err = _migrate(slot["repo"], "-y")
+    assert code == 0, out + err
+    path = slot["state"] / "iterm2-sessions.json"
+    doc = json.loads(path.read_text())
+    stale_exited = {
+        **doc["sessions"][0],
+        "id": "stale-exited-old",
+        "name": f"c-{OLD}",
+        "run_state": "exited",
+        "ended_at": "2026-01-01T00:00:00Z",
+        "relaunch_argv": ["ai", "c", f"c-{OLD}"],
+    }
+    doc["sessions"].append(stale_exited)
+    path.write_text(json.dumps(doc))
+    code, out, err = _migrate(slot["repo"], "--finish", "-y")
+    assert code == 0, out + err
+    sessions = json.loads(path.read_text())["sessions"]
+    assert [row["name"] for row in sessions] == [f"c-{NEW}"]
+    assert sessions[0]["id"] != "stale-exited-old"
+
+
 def test_given_running_restore_record_when_migrated_then_refused_before_any_artifact_moves(slot):
     path = slot["state"] / "iterm2-sessions.json"
     document = json.loads(path.read_text())
