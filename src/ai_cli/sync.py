@@ -13,8 +13,8 @@ What sync does NOT touch:
     and auth-adjacent state.
 
 Architecture:
-  Mac: ~/.claude-sync-staging/  (working git repo, remote = ssh://{user}@{host}/{home}/.claude-sync-staging.git)
-  Server: ~/.claude-sync-staging.git  (bare repo, receives pushes from both machines)
+  Client: ~/.claude-sync-staging/  (working git repo, remote = ssh://{user}@{host}/{home}/.claude-sync-staging.git)
+  Server: ~/.claude-sync-staging.git  (bare repo, receives pushes from clients and server)
   Server: ~/.claude-sync-staging/     (working checkout, remote = file://{home}/.claude-sync-staging.git)
 
 Push flow: stage local ~/.claude/projects/ files → git commit → git push to bare repo
@@ -150,7 +150,7 @@ class SyncConfig:
     remote_url: str
     local_prefix: str
     remote_host: str
-    source_machine: str  # "mac" or "server"
+    source_machine: str  # "client" or "server"
 
 
 class _StagingLockUnavailableError(Exception):
@@ -229,8 +229,39 @@ def get_local_prefix() -> str:
     return f"{encoded}-projects-"
 
 
-def get_source_machine() -> str:
-    return "mac" if _is_mac() else "server"
+def _resolve_remote_host(config: dict) -> str:
+    """Resolve the configured sync remote host from [sync] or [remote], or '' when unset."""
+    sync_cfg = config.get("sync", {})
+    remote_host = sync_cfg.get("remote_host")
+    if remote_host:
+        return str(remote_host)
+    # Derive from the default remote machine if available.
+    from .config import get_remote_machine
+
+    remote_cfg = get_remote_machine(config)
+    r_host = remote_cfg.get("host")
+    if r_host:
+        r_user = remote_cfg.get("user", "ubuntu")
+        return f"{r_user}@{r_host}"
+    return ""
+
+
+def get_source_machine(config: dict | None = None) -> str:
+    """Derive this machine's sync role from configuration rather than sys.platform.
+
+    A machine with a configured remote host is a ``client`` unless ``[sync] remote_url``
+    explicitly targets a local ``file://`` bare repository; a machine without a configured
+    remote is a ``server``.
+    """
+    if config is None:
+        from .config import load_config
+
+        config = load_config()
+    sync_cfg = config.get("sync", {})
+    explicit_url = str(sync_cfg.get("remote_url", "") or "")
+    if explicit_url.startswith("file://"):
+        return "server"
+    return "client" if _resolve_remote_host(config) else "server"
 
 
 def _default_remote_bare_url(remote_host: str) -> str:
@@ -267,38 +298,37 @@ def auto_watch_enabled() -> bool:
 
 
 def load_sync_config() -> SyncConfig:
-    """Load sync config, falling back to sensible defaults."""
-    from .config import load_config
+    """Load sync config, deriving client/server role from configuration."""
+    from .config import config_file_text, load_config
 
     config = load_config()
     sync_cfg = config.get("sync", {})
 
     local_prefix = get_local_prefix()
-    source_machine = get_source_machine()
-    remote_host = sync_cfg.get("remote_host")
-    if not remote_host:
-        # Derive from the default remote machine if available.
-        from .config import get_remote_machine
+    remote_host = _resolve_remote_host(config)
+    source_machine = get_source_machine(config)
+    explicit_url = sync_cfg.get("remote_url")
+    local_bare_repo = Path.home() / ".claude-sync-staging.git"
 
-        remote_cfg = get_remote_machine(config)
-        r_host = remote_cfg.get("host")
-        r_user = remote_cfg.get("user", "ubuntu")
-        if r_host:
-            remote_host = f"{r_user}@{r_host}"
-        else:
-            _out.error(
-                Tag.SYNC,
-                "load",
-                "[sync] remote_host not set in ~/.config/ai-cli/config.toml.\n"
-                'Set [sync] remote_host = "user@host" or configure [remote] host + user.',
-            )
-            sys.exit(1)
+    if not remote_host and not explicit_url and not local_bare_repo.is_dir():
+        _out.error(
+            Tag.SYNC,
+            "load",
+            f"[sync] remote_host not set in {config_file_text()} and no local bare staging repo "
+            f"exists at {local_bare_repo}.\n"
+            'Set [sync] remote_host = "user@host" (or configure [remote] host + user) for a sync client, '
+            "or initialize ~/.claude-sync-staging.git (or set [sync] remote_url) on a sync server.",
+        )
+        sys.exit(1)
+
     staging_dir = Path(sync_cfg.get("staging_dir", "~/.claude-sync-staging")).expanduser()
 
-    if source_machine == "mac":
-        remote_url = sync_cfg.get("remote_url", _default_remote_bare_url(remote_host))
+    if explicit_url:
+        remote_url = str(explicit_url)
+    elif source_machine == "client":
+        remote_url = _default_remote_bare_url(remote_host)
     else:
-        remote_url = sync_cfg.get("remote_url", f"file://{Path.home()}/.claude-sync-staging.git")
+        remote_url = local_bare_repo.as_uri()
 
     return SyncConfig(
         staging_dir=staging_dir,
@@ -2360,16 +2390,17 @@ def _sync_push(flags: list[str], cfg: SyncConfig) -> int:
     memories_only, dry_run, verbose, force, _ = _parse_flags(flags)
 
     if not dry_run:
-        # Non-fatal — bare repo may already exist
-        with contextlib.suppress(subprocess.TimeoutExpired, OSError):
-            init_server_bare_repo(cfg.remote_host)
+        if cfg.remote_host:
+            # Non-fatal — bare repo may already exist
+            with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                init_server_bare_repo(cfg.remote_host)
         try:
             init_staging_repo(cfg.staging_dir, cfg.remote_url)
         except Exception as e:
             _out.emit(Tag.SYNC, "push", f"Error initializing staging repo: {e}", err=True)
             return 1
 
-    if not force and not dry_run:
+    if not force and not dry_run and cfg.remote_host:
         try:
             if is_cc_active_on_server(cfg.remote_host):
                 _out.warning(
@@ -2471,7 +2502,7 @@ def _sync_push(flags: list[str], cfg: SyncConfig) -> int:
             Tag.SYNC,
             "push",
             f"Pushed {len(result['staged_files']) + len(task_files) + len(history_files)} files "
-            f"({len(result['project_names'])} projects) to {cfg.remote_host}",
+            f"({len(result['project_names'])} projects) to {cfg.remote_host or cfg.remote_url}",
         )
     return 0
 
