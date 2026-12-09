@@ -476,3 +476,126 @@ def test_given_a_three_part_tmux_version_when_probed_then_the_whole_version_is_k
     fake_tmux["server"] = None
 
     assert tmux_setup.probe().client_version == "3.5.1"
+
+
+def test_given_no_server_socket_when_server_probe_fails_then_server_is_not_marked_unreachable(fake_tmux) -> None:
+    fake_tmux["client"] = "3.2a"
+    fake_tmux["server"] = None
+
+    report = tmux_setup.probe()
+    lines = tmux_setup.report_lines(report=report, bare=False, reason="default")
+
+    assert report.server_unreachable is False
+    assert report.versions_disagree is False
+    assert not any(phase == "Warning" for phase, _ in lines)
+
+
+def test_given_server_socket_exists_when_server_probe_fails_then_warning_names_binary_and_socket(
+    fake_tmux, monkeypatch
+) -> None:
+    fake_tmux["client"] = "3.2a"
+    fake_tmux["server"] = None
+    monkeypatch.setattr(tmux_setup, "_default_server_socket", lambda: "/tmp/tmux-1000/default")
+
+    report = tmux_setup.probe()
+    lines = tmux_setup.report_lines(report=report, bare=False, reason="default")
+
+    assert report.server_unreachable is True
+    assert report.versions_disagree is False
+    assert report.server_socket == "/tmp/tmux-1000/default"
+    warnings = [text for phase, text in lines if phase == "Warning"]
+    assert len(warnings) == 1
+    assert "3.2a" in warnings[0]
+    assert "/usr/bin/tmux" in warnings[0]
+    assert "/tmp/tmux-1000/default" in warnings[0]
+    assert "[tmux] binary" in warnings[0] or "PATH" in warnings[0]
+    assert "relaunch every session" not in warnings[0]
+
+
+def test_given_real_posix_server_socket_when_server_probe_fails_then_default_socket_is_detected(
+    fake_tmux, monkeypatch
+) -> None:
+    import os
+    import socket
+    import tempfile
+    from pathlib import Path
+
+    if os.name != "posix" or not hasattr(socket, "AF_UNIX") or not hasattr(os, "getuid"):
+        pytest.skip("Unix domain sockets are POSIX-only")
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="ai-t-") as short_dir:
+        sock_dir = Path(short_dir) / f"tmux-{os.getuid()}"
+        sock_dir.mkdir(mode=0o700)
+        sock_path = sock_dir / "default"
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.bind(str(sock_path))
+            monkeypatch.setenv("TMUX_TMPDIR", short_dir)
+            monkeypatch.delenv("TMUX", raising=False)
+            fake_tmux["client"] = "3.2a"
+            fake_tmux["server"] = None
+
+            report = tmux_setup.probe()
+        finally:
+            sock.close()
+
+    assert report.server_unreachable is True
+    assert report.server_socket == str(sock_path)
+
+
+def test_given_server_exited_unexpectedly_stderr_when_probed_then_error_is_surfaced_in_warning(monkeypatch) -> None:
+    def _which(name):
+        return "/usr/bin/tmux" if name == "tmux" else None
+
+    def _probe_cmd(argv, timeout):
+        if argv[:2] == ["tmux", "-V"]:
+            return "tmux 3.2a", None
+        if argv[:2] == ["tmux", "display-message"]:
+            return None, "server exited unexpectedly"
+        raise AssertionError(f"unexpected probe: {argv}")
+
+    monkeypatch.setattr(tmux_binary.shutil, "which", _which)
+    monkeypatch.setattr(tmux_setup, "_probe_command", _probe_cmd)
+    monkeypatch.setattr(tmux_setup, "_default_server_socket", lambda: "/tmp/tmux-1000/default")
+
+    report = tmux_setup.probe()
+    lines = tmux_setup.report_lines(report=report, bare=False, reason="default")
+
+    assert report.server_unreachable is True
+    assert report.server_error == "server exited unexpectedly"
+    warnings = [text for phase, text in lines if phase == "Warning"]
+    assert len(warnings) == 1
+    assert "server exited unexpectedly" in warnings[0]
+    assert "/usr/bin/tmux" in warnings[0]
+
+
+@pytest.mark.parametrize(
+    "stderr_text",
+    [
+        "no server running on /tmp/tmux-1000/default",
+        "error connecting to /tmp/tmux-1000/default (Connection refused)",
+        "error connecting to /tmp/tmux-1000/default (No such file or directory)",
+    ],
+)
+def test_given_no_server_stderr_when_probed_with_stale_socket_then_not_marked_unreachable(
+    monkeypatch, stderr_text
+) -> None:
+    def _which(name):
+        return "/usr/bin/tmux" if name == "tmux" else None
+
+    def _probe_cmd(argv, timeout):
+        if argv[:2] == ["tmux", "-V"]:
+            return "tmux 3.7c", None
+        if argv[:2] == ["tmux", "display-message"]:
+            return None, stderr_text
+        raise AssertionError(f"unexpected probe: {argv}")
+
+    monkeypatch.setattr(tmux_binary.shutil, "which", _which)
+    monkeypatch.setattr(tmux_setup, "_probe_command", _probe_cmd)
+    monkeypatch.setattr(tmux_setup, "_default_server_socket", lambda: "/tmp/tmux-1000/default")
+
+    report = tmux_setup.probe()
+    lines = tmux_setup.report_lines(report=report, bare=False, reason="default")
+
+    assert report.server_unreachable is False
+    assert not any(phase == "Warning" for phase, _ in lines)
