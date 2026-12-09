@@ -9678,7 +9678,7 @@ def _session_command(engine: str):
         # each is marked with this host so the two headers are told apart.
         previous_origin = _out.set_origin(_session_naming.host_id() or "host") if is_remote else None
         # Startup hooks happen only when launching a new session.
-        launch_log = create_launch_log(name or engine)
+        launch_log = create_launch_log(name or engine, entry="ai c --is-remote" if is_remote else "ai c")
         launch_log.install_stderr()
         reporter = LaunchReporter(quiet=quiet, verbose=verbose, stream=launch_log.live_stderr)
         # Active for exactly the launch: a successful launch execs and never returns,
