@@ -14,7 +14,7 @@ import pytest
 import test_migrate_to_name
 import test_session_migrate
 import test_session_name_launch
-from name_fleet import HOST, OTHER_HOST, build_fleet
+from name_fleet import FLOW_BACKEND, HOST, OTHER_HOST, build_fleet
 from test_migrate_to_name import STEM, migrate
 from test_session_migrate import OLD
 
@@ -25,7 +25,7 @@ fleet = test_migrate_to_name.fleet
 slot = test_session_migrate.slot
 launch = test_session_name_launch.launch
 
-pytestmark = pytest.mark.usefixtures("registry_backend")
+pytestmark = [pytest.mark.usefixtures("registry_backend"), FLOW_BACKEND]
 
 
 def _seed_spare(registry: reg.Registry, name: str, machine: str) -> dict:

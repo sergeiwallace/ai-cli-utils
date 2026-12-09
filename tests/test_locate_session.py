@@ -14,11 +14,13 @@ from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
-from name_fleet import HOST, OTHER_HOST, REPO, STEM, build_fleet
+from name_fleet import FLOW_BACKEND, HOST, OTHER_HOST, REPO, STEM, build_fleet
 
 from ai_cli import name_registry as reg
 from ai_cli import session_locate
 from ai_cli.main import _cli_group
+
+pytestmark = FLOW_BACKEND
 
 ADDED = [
     "list-names",
