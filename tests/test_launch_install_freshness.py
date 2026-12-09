@@ -248,6 +248,17 @@ class _Launch:
             return self._install(kwargs)
         return MagicMock(returncode=0, stdout="", stderr="")
 
+    def popen(self, cmd, **kwargs):
+        res = self.run(cmd, **kwargs)
+        text = (res.stdout or "") + (res.stderr or "")
+        proc = MagicMock()
+        proc.stdout = io.StringIO(text)
+        proc.wait.return_value = res.returncode
+        proc.returncode = res.returncode
+        proc.__enter__.return_value = proc
+        proc.__exit__.return_value = False
+        return proc
+
     @property
     def installs(self) -> list[list[str]]:
         return [c for c in self.commands if "install" in c]
@@ -262,6 +273,7 @@ class _Launch:
             patch("ai_cli.config.get_xdg_state_home", return_value=self.state),
             patch("shutil.which", return_value="/usr/bin/ai"),
             patch("subprocess.run", side_effect=self.run),
+            patch("subprocess.Popen", side_effect=self.popen),
         ):
             _auto_update_if_stale({"deploy": {"project_path": str(self.project)}})
 
@@ -421,11 +433,22 @@ class TestEscapeHatches:
             calls.append((list(cmd), kwargs))
             return MagicMock(returncode=0, stdout="", stderr="")
 
+        def fake_popen(cmd, **kwargs):
+            res = fake_run(cmd, **kwargs)
+            proc = MagicMock()
+            proc.stdout = io.StringIO("")
+            proc.wait.return_value = res.returncode
+            proc.returncode = res.returncode
+            proc.__enter__.return_value = proc
+            proc.__exit__.return_value = False
+            return proc
+
         with (
             patch("sys.argv", ["ai", "update", "--quiet", "--verbose"]),
             patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(project)}}),
             patch("ai_cli.config.get_xdg_state_home", return_value=project / "state"),
             patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=fake_popen),
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
@@ -443,6 +466,7 @@ class TestEscapeHatches:
         with (
             patch("ai_cli.config.get_xdg_state_home", return_value=state),
             patch("subprocess.run", side_effect=launch.run),
+            patch("subprocess.Popen", side_effect=launch.popen),
         ):
             with pytest.raises(SystemExit) as exc:
                 _do_update_or_deploy(
@@ -502,6 +526,7 @@ class TestEscapeHatches:
             patch.dict(os.environ, {SKIP_AUTO_UPDATE_ENV: "1"}),
             patch("ai_cli.config.get_xdg_state_home", return_value=state),
             patch("subprocess.run", side_effect=launch.run),
+            patch("subprocess.Popen", side_effect=launch.popen),
         ):
             with pytest.raises(SystemExit) as exc:
                 _do_update_or_deploy(

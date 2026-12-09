@@ -2365,22 +2365,44 @@ class TestEngineScriptProjectName:
 # --- Deploy / update ---
 
 
+def _popen_from_run(fake_run):
+    import io
+
+    def fake_popen(cmd, **kwargs):
+        result = fake_run(cmd, **kwargs)
+        stdout = result.stdout if isinstance(result.stdout, str) else ""
+        stderr = result.stderr if isinstance(result.stderr, str) else ""
+        proc = MagicMock()
+        proc.stdout = io.StringIO(stdout + stderr)
+        proc.wait.return_value = result.returncode
+        proc.__enter__.return_value = proc
+        proc.__exit__.return_value = False
+        return proc
+
+    return fake_popen
+
+
 class TestDeploy:
     def test_deploy_bumps_post_version_and_installs(self, tmp_path):
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text('[project]\nname = "ai-cli-utils"\nversion = "0.1.1"\n')
+        all_cmds = []
+
+        def fake_run(cmd, **kwargs):
+            all_cmds.append(cmd)
+            return MagicMock(returncode=0, stdout="")
 
         with (
             patch("sys.argv", ["ai", "deploy"]),
             patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(tmp_path)}}),
-            patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="")) as mock_run,
+            patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
             assert exc.value.code == 0
 
         assert pyproject.read_text() == '[project]\nname = "ai-cli-utils"\nversion = "0.1.1"\n'
-        all_cmds = [call[0][0] for call in mock_run.call_args_list]
         uv_cmd = next(
             (c for c in all_cmds if c and Path(c[0]).stem == "uv" and "--force" in c and "--reinstall" not in c),
             None,
@@ -2391,10 +2413,14 @@ class TestDeploy:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text('[project]\nversion = "0.1.1.post20260101000000"\n')
 
+        def fake_run(cmd, **kwargs):
+            return MagicMock(returncode=0, stdout="")
+
         with (
             patch("sys.argv", ["ai", "deploy"]),
             patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(tmp_path)}}),
-            patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="")),
+            patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
             patch("builtins.print") as mock_print,
         ):
             with pytest.raises(SystemExit):
@@ -2416,11 +2442,15 @@ class TestDeploy:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text('[project]\nname = "ai-cli-utils"\nversion = "0.2.0"\n')
 
+        def fake_run(cmd, **kwargs):
+            return MagicMock(returncode=0, stdout="")
+
         with (
             patch("sys.argv", ["ai", "deploy"]),
             patch("ai_cli.config.load_config", return_value={}),
             patch("ai_cli.main._find_aicli_project_path", return_value=tmp_path),
-            patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="")),
+            patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
@@ -2450,6 +2480,7 @@ class TestDeploy:
             patch("sys.argv", ["ai", "update"]),
             patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(tmp_path)}}),
             patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
             patch.dict("os.environ", {"AI_HOST": "hetzner"}),
         ):
             with pytest.raises(SystemExit) as exc:
@@ -2476,6 +2507,7 @@ class TestDeploy:
             patch("sys.argv", ["ai", "update"]),
             patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(tmp_path)}}),
             patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
@@ -2506,6 +2538,7 @@ class TestDeploy:
             patch("sys.argv", ["ai", "update"]),
             patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(tmp_path)}}),
             patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
             patch("ai_cli.main._should_use_uv_link_mode_copy", return_value=True),
         ):
             with pytest.raises(SystemExit) as exc:
@@ -2530,6 +2563,7 @@ class TestDeploy:
             patch("sys.argv", ["ai", "update"]),
             patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(tmp_path)}}),
             patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
             patch("ai_cli.main._should_use_uv_link_mode_copy", return_value=False),
         ):
             with pytest.raises(SystemExit) as exc:
@@ -2622,6 +2656,7 @@ class TestDeploy:
             patch("sys.argv", ["ai", "update"]),
             patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(tmp_path)}}),
             patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
@@ -2649,6 +2684,7 @@ class TestDeploy:
             patch("sys.argv", ["ai", "update"]),
             patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(tmp_path)}}),
             patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
@@ -2681,6 +2717,7 @@ class TestDeploy:
             patch("sys.argv", ["ai", "update"]),
             patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(tmp_path)}}),
             patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
@@ -2710,6 +2747,7 @@ class TestDeploy:
             patch("sys.argv", ["ai", "update"]),
             patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(tmp_path)}}),
             patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
@@ -2738,6 +2776,7 @@ class TestDeploy:
             patch("sys.argv", ["ai", "update"]),
             patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(tmp_path)}}),
             patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
@@ -2765,6 +2804,7 @@ class TestDeploy:
                 },
             ),
             patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
@@ -2792,6 +2832,7 @@ class TestDeploy:
                 },
             ),
             patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
@@ -2976,6 +3017,7 @@ class TestAutoUpdateIfStale:
             patch("sys.argv", ["ai", "deploy", "--force"]),
             patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(tmp_path)}}),
             patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
@@ -3002,6 +3044,7 @@ class TestAutoUpdateIfStale:
             patch("sys.argv", ["ai", "deploy", "--force"]),
             patch("ai_cli.config.load_config", return_value=config),
             patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
@@ -3021,6 +3064,7 @@ class TestAutoUpdateIfStale:
             patch("sys.argv", ["ai", "update"]),
             patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(tmp_path)}}),
             patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
             patch("ai_cli.config.get_xdg_state_home", return_value=tmp_path),
         ):
             with pytest.raises(SystemExit) as exc:
@@ -3462,17 +3506,23 @@ class TestSelfUpdatePreservesEditableInstall:
     def _run_update(tmp_path, venv):
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text('[project]\nname = "ai-cli-utils"\nversion = "0.1.1"\n')
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return MagicMock(returncode=0, stdout="")
+
         with (
             patch("sys.argv", ["ai", "deploy"]),
             patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(tmp_path)}}),
             patch("ai_cli.main._running_uv_tool_venv", return_value=venv),
             patch("ai_cli.main._should_use_uv_link_mode_copy", return_value=False),
-            patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="")) as mock_run,
+            patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
         ):
             with pytest.raises(SystemExit):
                 cli()
-        for call in mock_run.call_args_list:
-            cmd = call[0][0]
+        for cmd in calls:
             if cmd and Path(cmd[0]).stem == "uv" and "pip" in cmd:
                 return cmd
         return None
