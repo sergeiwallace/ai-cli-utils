@@ -4002,6 +4002,35 @@ def _project_name(pyproject: bytes) -> str | None:
     return name if isinstance(name, str) and name.strip() else None
 
 
+def _run_update_step(
+    cmd: list[str],
+    *,
+    tag: Tag,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    quiet: bool = False,
+) -> tuple[int, str]:
+    """Run one update subprocess; stream tagged lines live when verbose, capture when quiet."""
+    if quiet:
+        result = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, check=False)
+        return result.returncode, f"{result.stdout or ''}{result.stderr or ''}"
+    with subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    ) as proc:
+        captured: list[str] = []
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            captured.append(line)
+            _out.relay(tag, "update", line, err=False)
+        return proc.wait(), "".join(captured)
+
+
 def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = False, package_only: bool = False) -> None:
     """Pull, bump the version so uv cannot serve a cached build, and install.
 
@@ -4035,16 +4064,13 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
         sys.exit(1)
     started = time.monotonic()
     # Restore pyproject.toml before pull — it may be dirty from an interrupted previous update
-    restored = subprocess.run(
+    _run_update_step(
         ["git", "checkout", "--", "pyproject.toml"],
+        tag=Tag.GIT,
         cwd=project_path,
-        capture_output=True,
-        text=True,
         env=_git_env(),
-        check=False,
+        quiet=quiet,
     )
-    if not quiet:
-        _out.relay(Tag.GIT, "update", f"{restored.stdout or ''}{restored.stderr or ''}", err=True)
     if not quiet:
         _out.emit(Tag.UPDATE, "update", "Pulling latest from origin...")
     # Shape B: `git pull --rebase --autostash` exits 0 even when its
@@ -4168,12 +4194,15 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
             uv_cmd.extend([str(project_path), "--force", *full_reinstall])
             if _should_use_uv_link_mode_copy(uv_bin):
                 uv_cmd.append("--link-mode=copy")
-        result = subprocess.run(uv_cmd, cwd=project_path, capture_output=True, text=True, check=False)
-        exit_code = result.returncode
-        captured = f"{result.stdout or ''}{result.stderr or ''}"
+        exit_code, captured = _run_update_step(
+            uv_cmd,
+            tag=Tag.UPDATE,
+            cwd=project_path,
+            quiet=quiet,
+        )
     finally:
         pyproject.write_bytes(original)
-    if (exit_code != 0 or not quiet) and captured.strip():
+    if quiet and exit_code != 0 and captured.strip():
         # Quiet mode hides uv's progress, never its diagnosis.
         _out.relay(Tag.UPDATE, "update", captured, err=True)
     if exit_code == 0:
@@ -4190,21 +4219,17 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
                 pip_cmd.extend([str(project_path), *reinstall])
                 if _should_use_uv_link_mode_copy(uv_bin, venv_path):
                     pip_cmd.append("--link-mode=copy")
-                pip_result = subprocess.run(
+                pip_rc, pip_out = _run_update_step(
                     pip_cmd,
+                    tag=Tag.UPDATE,
                     env={**os.environ, "VIRTUAL_ENV": str(venv_path)},
-                    capture_output=True,
-                    text=True,
-                    check=False,
+                    quiet=quiet,
                 )
-                if not quiet:
-                    _out.relay(Tag.UPDATE, "update", f"{pip_result.stdout or ''}{pip_result.stderr or ''}", err=True)
-                elif pip_result.returncode != 0:
+                if quiet and pip_rc != 0:
                     _out.warning(
                         Tag.UPDATE,
                         "update",
-                        f"installing into {venv_path} failed (exit {pip_result.returncode}):\n"
-                        f"{(pip_result.stdout or '') + (pip_result.stderr or '')}".rstrip(),
+                        f"installing into {venv_path} failed (exit {pip_rc}):\n{pip_out}".rstrip(),
                     )
         installed = time.monotonic()
         for _cache_dir in (project_path / "src").rglob("__pycache__"):
