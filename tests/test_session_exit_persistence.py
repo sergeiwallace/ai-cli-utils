@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 import pytest
+from process_ownership import reap_tree, spawn_owned
 from process_wait import scaled
 
 from ai_cli import config, session_lifecycle, session_lifecycle_script
@@ -176,7 +177,7 @@ def test_given_transient_failure_when_cli_recovers_then_exit_persists_without_sa
 def test_given_hung_cli_when_signal_arrives_then_exit_is_prompt_and_safety_is_persisted(exit_shell, requested_signal):
     shell, env, render, attempts, generation = exit_shell
     script = render(f"from pathlib import Path\nimport time\nPath({str(attempts)!r}).touch()\ntime.sleep(60)\n")
-    proc = subprocess.Popen([shell, str(script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    proc = spawn_owned([shell, str(script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         deadline = time.monotonic() + scaled(5)
         while not attempts.exists() and proc.poll() is None and time.monotonic() < deadline:
@@ -189,9 +190,7 @@ def test_given_hung_cli_when_signal_arrives_then_exit_is_prompt_and_safety_is_pe
         assert proc.returncode == 77, stderr
         assert json.loads(state.tombstone_path("c-session-1", "host-a").read_text())["generation"] == generation
     finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.communicate(timeout=scaled(3))
+        reap_tree(proc)
 
 
 def test_given_failed_fallback_storage_when_retries_end_then_failure_is_reported_and_no_agent_starts(exit_shell):
@@ -224,7 +223,7 @@ def test_given_failing_mark_when_sequence_succeeds_then_mark_is_bounded_and_exit
         + ("time.sleep(60)\n" if failure == "hang" else "raise SystemExit(1)\n")
     )
     script = render(program, suffix="printf agent-started")
-    proc = subprocess.Popen([shell, str(script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    proc = spawn_owned([shell, str(script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         deadline = time.monotonic() + scaled(30)
         while proc.poll() is None and time.monotonic() < deadline:
@@ -238,9 +237,7 @@ def test_given_failing_mark_when_sequence_succeeds_then_mark_is_bounded_and_exit
         assert "agent-started" not in stdout
         assert json.loads(state.tombstone_path("c-session-1", "host-a").read_text())["generation"] == generation
     finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.communicate(timeout=scaled(3))
+        reap_tree(proc)
 
 
 @pytest.mark.parametrize("requested_signal", [signal.SIGINT, signal.SIGTERM])
@@ -250,7 +247,7 @@ def test_given_long_backoff_when_signal_arrives_then_retry_sleep_is_interrupted(
         deadline_seconds=15, backoff_seconds=10, max_backoff_seconds=10
     )
     script = render(f"from pathlib import Path\nPath({str(attempts)!r}).touch()\nraise SystemExit(1)\n")
-    process = subprocess.Popen([shell, str(script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    process = spawn_owned([shell, str(script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         deadline = time.monotonic() + scaled(5)
         while not attempts.exists() and process.poll() is None and time.monotonic() < deadline:
@@ -262,9 +259,7 @@ def test_given_long_backoff_when_signal_arrives_then_retry_sleep_is_interrupted(
         assert process.returncode == 77, stderr
         assert state.tombstone_path("c-session-1", "host-a").exists()
     finally:
-        if process.poll() is None:
-            process.kill()
-            process.communicate(timeout=scaled(3))
+        reap_tree(process)
 
 
 @pytest.mark.parametrize("signal_name", ["INT", "TERM"])

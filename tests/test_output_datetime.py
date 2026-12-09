@@ -248,8 +248,11 @@ def test_given_no_ai_entry_point_when_the_session_script_emits_then_the_plain_li
     process, _, _ = _start_generated_supervisor(
         tmp_path, "/bin/bash", terminal_pgid="456", supervisor_pgid="123", extra_commands={"ai": ai_stub}
     )
-
-    _, stderr = _finish_supervisor(process)
+    try:
+        _, stderr = _finish_supervisor(process)
+    finally:
+        if process.poll() is None:
+            _finish_supervisor(process)
 
     reason = "supervisor is not in the terminal foreground process group"
     stamped = re.compile(

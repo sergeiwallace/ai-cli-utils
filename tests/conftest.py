@@ -1153,7 +1153,7 @@ _PROCESS_CATEGORY_TMUX = frozenset({"tmux", "tmux.exe", "psmux", "psmux.exe", "p
 
 
 def _process_category(cmdline: Sequence[str]) -> str:
-    """Map *cmdline* to a fixed non-sensitive process label without echoing argv[0]."""
+    """Map *cmdline* to a fixed non-sensitive process label without echoing arbitrary argv[0]."""
     if not cmdline:
         return "process"
     base = Path(cmdline[0]).name.lower()
@@ -1163,7 +1163,77 @@ def _process_category(cmdline: Sequence[str]) -> str:
         return "tmux"
     if _is_python_executable(cmdline[0]):
         return "python"
+    tool = base.removesuffix(".exe")
+    if tool in {
+        "cat",
+        "direnv",
+        "dolt",
+        "git",
+        "mosh-client",
+        "mosh-server",
+        "script",
+        "sleep",
+        "socat",
+        "ssh",
+        "tail",
+        "timeout",
+        "uv",
+    }:
+        return tool
     return "process"
+
+
+def _sanitize_owner_test(raw: str | None) -> str | None:
+    """Return a validated, non-sensitive pytest nodeid from ``PYTEST_CURRENT_TEST``, or ``None``."""
+    if not isinstance(raw, str):
+        return None
+    candidate = raw.strip()
+    if not candidate or len(candidate) > 240:
+        return None
+    if ".." in candidate or "=" in candidate or "\\" in candidate:
+        return None
+    if candidate.startswith("/") or not re.match(
+        r"^[A-Za-z0-9_./-]+\.py::[A-Za-z0-9_.\[\]:,@/+ -]+(?: \((?:setup|call|teardown)\))?$",
+        candidate,
+    ):
+        return None
+    return candidate
+
+
+def _infer_owner_test_from_paths(cwd: str, cmdline: Sequence[str], normalized_roots: tuple[str, ...]) -> str | None:
+    """Extract a pytest ``tmp_path`` test-directory basename under *normalized_roots*, or ``None``."""
+    candidates: list[str] = []
+    if cwd:
+        candidates.append(cwd)
+    for token in cmdline:
+        if token and ("/" in token or "\\" in token):
+            candidates.append(token)
+    for raw_path in candidates:
+        try:
+            normalized = _normalize_guard_path(raw_path)
+        except (OSError, ValueError):
+            continue
+        for root in normalized_roots:
+            if normalized == root or not _path_under_roots(normalized, (root,)):
+                continue
+            try:
+                rel = Path(normalized).relative_to(Path(root))
+            except ValueError:
+                continue
+            for part in rel.parts:
+                if re.match(r"^test_[A-Za-z0-9_.-]{1,120}$", part):
+                    return f"tmp_dir:{part}"
+    return None
+
+
+def _resolve_owner_test(
+    env: dict[str, str], cwd: str, cmdline: Sequence[str], normalized_roots: tuple[str, ...]
+) -> str | None:
+    """Return the redacted test or fixture identifier that spawned a leaked process."""
+    from_env = _sanitize_owner_test(env.get("PYTEST_CURRENT_TEST"))
+    if from_env is not None:
+        return from_env
+    return _infer_owner_test_from_paths(cwd, cmdline, normalized_roots)
 
 
 def _configure_run_identity(config) -> None:
@@ -1225,6 +1295,21 @@ class LeakedProcess:
     category: str
     reason: str
     process: psutil.Process | None = None
+
+
+def _make_leaked_process(
+    *,
+    pid: int,
+    create_time: float,
+    category: str,
+    reason: str,
+    process: psutil.Process | None = None,
+    owner_test: str | None = None,
+) -> LeakedProcess:
+    """Create a ``LeakedProcess`` carrying optional redacted test attribution."""
+    leak = LeakedProcess(pid=pid, create_time=create_time, category=category, reason=reason, process=process)
+    object.__setattr__(leak, "owner_test", owner_test)
+    return leak
 
 
 def _own_cmdline() -> list[str]:
@@ -1440,21 +1525,25 @@ def find_surviving_pytest_processes(
         else:
             reason = "fork-child"
         matches.append(
-            LeakedProcess(
+            _make_leaked_process(
                 pid=pid,
                 create_time=create_time,
                 category=_process_category(cmdline),
                 reason=reason,
                 process=handle,
+                owner_test=_resolve_owner_test(env, cwd, cmdline, normalized_roots),
             )
         )
     if processes is None:
-        matches.extend(_unmatched_spawning_parents(matches, own_pid, excluded))
+        matches.extend(_unmatched_spawning_parents(matches, own_pid, excluded, normalized_roots))
     return sorted(matches, key=lambda item: item.pid)
 
 
 def _unmatched_spawning_parents(
-    matches: Sequence[LeakedProcess], own_pid: int, excluded: set[int]
+    matches: Sequence[LeakedProcess],
+    own_pid: int,
+    excluded: set[int],
+    normalized_roots: tuple[str, ...] = (),
 ) -> list[LeakedProcess]:
     """Return this run's spawned processes the scan missed that are parents of a matched leak.
 
@@ -1488,14 +1577,26 @@ def _unmatched_spawning_parents(
                 or not _is_descendant_of(parent, own_pid)
             ):
                 break
+            try:
+                parent_env = parent.environ()
+            except (psutil.Error, OSError):
+                parent_env = {}
+            try:
+                parent_cwd = parent.cwd() or ""
+            except (psutil.Error, OSError):
+                parent_cwd = ""
+            owner_test = _resolve_owner_test(parent_env, parent_cwd, cmdline, normalized_roots) or getattr(
+                leak, "owner_test", None
+            )
             known.add(parent.pid)
             found.append(
-                LeakedProcess(
+                _make_leaked_process(
                     pid=parent.pid,
                     create_time=create_time,
                     category=_process_category(cmdline),
                     reason="parent of a leaked process",
                     process=parent,
+                    owner_test=owner_test,
                 )
             )
     return found
@@ -1530,7 +1631,10 @@ def process_leak_failure_message(
         return None
     survivors = outcome.survivors if outcome is not None else []
     unconfirmed = outcome.unconfirmed if outcome is not None else []
-    lines = [f"  pid {leak.pid}: {leak.category} (matched via {leak.reason})" for leak in leaks]
+    lines = [
+        f"  pid {leak.pid}: {leak.category} (matched via {leak.reason}) [owner: {getattr(leak, 'owner_test', None) or 'unknown'}]"
+        for leak in leaks
+    ]
     if survivors:
         survivor_pids = ", ".join(str(proc.pid) for proc in survivors)
         lines.append(f"  survivors still alive after reap: {survivor_pids}")
