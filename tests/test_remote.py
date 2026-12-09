@@ -404,6 +404,36 @@ def test_given_resume_or_not_when_remote_launched_then_resume_is_forwarded_only_
         assert any("--resume" in a for a in runner.call_args[0][0]) is forwarded
 
 
+@pytest.mark.parametrize("flag", ["-T", "--take-over"])
+def test_given_take_over_or_not_when_remote_launched_then_take_over_is_forwarded_only_when_asked(flag):
+    config = {"remote": {"host": "192.0.2.10", "user": "ubuntu", "port": 22, "identity_file": "", "transport": "ssh"}}
+    for argv, forwarded in ((["ai", "c", "1", "-R", flag], True), (["ai", "c", "1", "-R"], False)):
+        runner = _run_cli_with_args(argv, config, capture_ssh_runner=True)
+        runner.assert_called_once()
+        assert any("--take-over" in a for a in runner.call_args[0][0]) is forwarded
+
+
+def test_given_take_over_without_remote_when_launched_then_usage_error_names_remote(capsys):
+    with patch("sys.argv", ["ai", "c", "1", "-T"]), pytest.raises(SystemExit) as exc_info:
+        cli()
+
+    assert exc_info.value.code == 1
+    assert "-T/--take-over" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("argv_tail", "take_over"), [(["-T"], True), ([], False)])
+def test_given_forwarded_take_over_when_the_remote_side_runs_then_its_launch_receives_it(argv_tail, take_over):
+    launch = MagicMock()
+    with (
+        patch("sys.argv", ["ai", "c", "--is-remote", "-d", "2", *argv_tail]),
+        patch("ai_cli.main._do_session_launch", launch),
+        pytest.raises(SystemExit),
+    ):
+        cli()
+
+    assert launch.call_args.kwargs["take_over"] is take_over
+
+
 # --- remote shell resolution (regression) ---
 #
 # Root cause: mosh/ssh remote commands hardcoded "zsh -l -c <cmd>" as the

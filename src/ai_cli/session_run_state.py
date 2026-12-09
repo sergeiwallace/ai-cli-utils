@@ -192,6 +192,9 @@ def boot_veto(
         return "foreign or remote session"
     if tombstone_path(record["name"], host).exists():
         return "deny-boot safety file exists"
+    takeover = record.get("remote_takeover")
+    if takeover:
+        return f"home taken over by remote session {takeover.get('session')}"
     if alive is True:
         return "tmux session already exists"
     if alive is None:
@@ -249,6 +252,7 @@ def _find(doc: dict, name: str) -> dict:
 
 FAMILIES = {"c": "claude", "cx": "codex", "g": "antigravity", "p": "pi"}
 _ENGINE_PREFIX = re.compile(r"^(cx|c|g|p)(?:-r)?-")
+_REMOTE_LAUNCHED = re.compile(r"^(cx|c|g|p)-r-")
 
 
 def family_for(name: str, engine: str | None = None) -> str | None:
@@ -262,6 +266,44 @@ def family_for(name: str, engine: str | None = None) -> str | None:
 def canonical_name(name: str) -> str:
     """The session name every client shows: the tmux key without its engine/transport prefix."""
     return _ENGINE_PREFIX.sub("", name, count=1)
+
+
+def stopped_local_homes(ai_name: str) -> list[str]:
+    """This host's own registered sessions homed at ``ai_name`` that no tmux session runs.
+
+    Each is one this host's boot relaunch may still start in that home. A session another
+    machine launched here (``<engine>-r-``) and a probe are not counted.
+    """
+    doc = registry.load_registry()
+    here = session_naming.machine_identity(config.load_config().get("machine", {}).get("host_id") or doc["machine"])
+    home = ai_name.casefold()
+    return [
+        record["name"]
+        for record in doc["sessions"]
+        if record.get("kind") == "local"
+        and not record.get("probe")
+        and here.matches(record.get("owning_host"))
+        and not _REMOTE_LAUNCHED.match(record["name"])
+        and canonical_name(record["name"]).casefold() == home
+        and registry._local_session_alive(record["name"]) is not True
+    ]
+
+
+def record_remote_takeover(names: list[str], session: str) -> None:
+    """Record that ``session``, launched from another machine, took over the home of ``names``.
+
+    Boot relaunch skips a session with this record; its next start on this host clears it.
+    """
+    wanted = set(names)
+
+    def change(doc):
+        now = registry._now()
+        for record in doc["sessions"]:
+            if record.get("kind") == "local" and record.get("name") in wanted:
+                record["remote_takeover"] = {"session": session, "at": now}
+        return True
+
+    registry._mutate(change, timeout=2)
 
 
 def _live_claim(row: dict, pid: int, started_at: float) -> bool:
@@ -421,6 +463,7 @@ def register(name: str, *, recipe: dict, host: str, new_start: bool = False, pro
             # An ordinary launch that takes a probe's title makes the record canonical again.
             existing.update(relaunch="auto", relaunch_set_by="default")
         if new_start:
+            existing.pop("remote_takeover", None)
             existing["boot_recipe"] = recipe
             existing["cwd"] = recipe["cwd"]
             existing["relaunch_argv"] = recipe["argv"]

@@ -975,3 +975,24 @@ def test_given_remote_row_on_the_launcher_host_when_boot_relaunch_runs_then_it_i
     assert not rebooted.launches
     assert "foreign or remote session" in result.output
     assert _row()["run_state"] == "running"
+
+
+def test_given_home_taken_over_by_a_remote_session_when_boot_relaunch_runs_then_it_is_skipped(boot_cli):
+    state.record_remote_takeover(["c-myproject-host-1"], "c-r-myproject-host-1")
+
+    result = boot_cli.invoke()
+
+    assert result.exit_code == 0, result.output
+    assert not boot_cli.launches
+    assert "c-myproject-host-1: home taken over by remote session c-r-myproject-host-1" in result.output
+
+
+def test_given_home_taken_over_when_its_session_is_started_again_here_then_boot_relaunch_replays_it(boot_record):
+    registry._mutate(lambda doc: doc["sessions"].append(deepcopy(boot_record)) or True)
+    state.record_remote_takeover([boot_record["name"]], "c-r-myproject-host-1")
+
+    state.register(boot_record["name"], recipe=boot_record["boot_recipe"], host="host-a", new_start=True)
+
+    record = registry.load_registry()["sessions"][0]
+    assert "remote_takeover" not in record
+    assert decide(record) is None
