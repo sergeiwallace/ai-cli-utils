@@ -1756,9 +1756,12 @@ class TestExplicitChiefName:
     """
 
     @pytest.mark.parametrize("name", ["ada", "firstmate-ada"])
-    @pytest.mark.parametrize("holder", ["host-b", "host-c"])
+    @pytest.mark.parametrize(
+        ("holder", "also_current", "registered"),
+        [("host-b", False, False), ("host-c", False, False), ("host-b", True, False), ("host-b", False, True)],
+    )
     def test_given_a_stopped_firstmate_when_dispatched_across_hosts_then_only_the_holder_relaunches_it(
-        self, name, holder, seeded_home, chief_names, chief_project, monkeypatch
+        self, name, holder, also_current, registered, seeded_home, chief_names, chief_project, monkeypatch
     ):
         import shlex
         import subprocess
@@ -1771,26 +1774,37 @@ class TestExplicitChiefName:
             chief_names.registry, "ada", slot, add=False, via="add-name", added_by="user", words=frozenset()
         ).title
         assert title == f"hub-{holder_alias}-firstmate-ada"
+        expected = title
+        if also_current:
+            expected = f"hub-{holder_alias}-fm-ada"
+
+            def import_current_spelling(snapshot):
+                row = {**snapshot.rows["ada"], "label": "fm", "title": expected}
+                return name_registry.Change({"names/fm-ada.json": name_registry.checked_row(row)}, "Import chief")
+
+            chief_names.registry.transact(import_current_spelling)
         if holder == "host-b":
-            (chief_project / ".worktrees" / title).mkdir(parents=True)
+            for held_title in {title, expected}:
+                (chief_project / ".worktrees" / held_title).mkdir(parents=True)
+        if registered:
+            _register(seeded_home, agent=title, target=f"c-r-{title}")
         before = chief_names.rows()
-        remote_config = {"firstmate": {"session_name": "firstmate"}}
         dispatch_config = {
-            **remote_config,
+            "firstmate": {"session_name": "firstmate"},
             "remote": {"host": "host-b.example.com", "user": "user", "transport": "ssh"},
         }
         run_subprocess = subprocess.run
         launcher_profile = {"host_id": "host-a", "os_type": "macos", "host_id_source": "config"}
         remote_profile = {"host_id": "host-b", "os_type": "linux", "host_id_source": "config"}
 
-        def on_host_b(argv):
+        def on_host(argv, host="host-b"):
             previous_reporter = launch_reporter.activate(None)
             try:
                 with (
-                    patch("ai_cli.config.detect_machine_profile", return_value=remote_profile),
-                    patch("ai_cli.session_naming.resolve_host_alias", return_value="hostb"),
+                    patch("ai_cli.config.detect_machine_profile", return_value={**remote_profile, "host_id": host}),
+                    patch("ai_cli.session_naming.resolve_host_alias", return_value=host.replace("-", "")),
                 ):
-                    return run_cli(argv, config=remote_config)
+                    return run_cli(argv, config=RENAMED)
             finally:
                 launch_reporter.activate(previous_reporter)
 
@@ -1802,7 +1816,7 @@ class TestExplicitChiefName:
             command = shlex.split(shlex.split(argv[-1])[-1].split("; ", 1)[1])
             if command[1] == "update":
                 return subprocess.CompletedProcess(argv, 0, "", "")
-            code, out, err = on_host_b(command)
+            code, out, err = on_host(command)
             return subprocess.CompletedProcess(argv, code, out, err)
 
         with ExitStack() as stack:
@@ -1829,15 +1843,21 @@ class TestExplicitChiefName:
                 remote_command = shlex.split(remote_shell.split("; ai ", 1)[1])
                 remote_argv = remote_command[: remote_command.index(")")]
                 launch = _launch_patches(stack, live=False, real_names=True)
-                code, _, err = on_host_b(["ai", *remote_argv])
+                code, _, err = on_host(["ai", *remote_argv])
                 assert code == 0, err
-                assert launch.call_args.kwargs["name"] == title
-                assert json.loads(cos.registration_path(seeded_home).read_text())["native_agent_name"] == title
+                assert launch.call_args.kwargs["name"] == expected
+                assert json.loads(cos.registration_path(seeded_home).read_text())["native_agent_name"] == expected
             else:
                 assert code == 1, err
                 assert f"remote session-name allocation failed (exit 2): ada is held by {title}@{holder}." in err
                 transport.assert_not_called()
                 assert not cos.registration_path(seeded_home).exists()
+                hint = "ai c firstmate-ada -F"
+                assert f"on {holder}, run `{hint}`" in err
+                launch = _launch_patches(stack, live=False, real_names=True)
+                code, _, err = on_host(shlex.split(hint), holder)
+                assert code == 0, err
+                assert launch.call_args.kwargs["name"] == title
         assert chief_names.rows() == before
 
     @pytest.mark.parametrize("name", ["ada", "chief-ada"])
@@ -2017,6 +2037,37 @@ def renamed_segment(monkeypatch):
 
 @pytest.mark.usefixtures("renamed_segment")
 class TestRenamedChiefSegment:
+    def test_given_a_retired_held_title_when_remote_resume_is_allocated_then_its_worktree_is_selected(
+        self, chief_names, chief_project, fw_alias, monkeypatch
+    ):
+        from ai_cli import name_registry, session_naming
+
+        monkeypatch.setattr(session_naming, "registered_repo_alias", lambda _path: "hub")
+        slot = name_registry.Slot(CHIEF_PROJECT, "hub", "fw", "firstmate", session_naming.host_id(), "claude-code")
+        title = name_registry.reserve_hand_chosen(
+            chief_names.registry, "ada", slot, add=False, via="add-name", added_by="user", words=frozenset()
+        ).title
+        (chief_project / ".worktrees" / title).mkdir(parents=True)
+        before = chief_names.rows()
+        with patch("ai_cli.tmux_setup.config_opts_out", return_value=True):
+            code, out, err = run_renamed(
+                [
+                    "ai",
+                    "internal",
+                    "allocate-session-name",
+                    "c",
+                    "hub",
+                    "ada",
+                    "--project",
+                    CHIEF_PROJECT,
+                    "--firstmate",
+                    "--resume",
+                ]
+            )
+        assert code == 0, err
+        assert json.loads(out) == {"session_id": f"c-r-{title}", "ai_name": title}
+        assert chief_names.rows() == before
+
     @pytest.mark.parametrize("engine", ["c", "g", "p", "cx"])
     @pytest.mark.parametrize("suffix", [[], ["review"]])
     @pytest.mark.parametrize("is_remote", [False, True], ids=["local", "remote"])
