@@ -284,11 +284,25 @@ def _settled_cmdline(process, family: str | None) -> list[str]:
 
     A slot launcher (``python -m ai_cli.codex_session launch``) names its agent in its
     module name but has not exec'd the agent yet, so its own command line never counts.
+    Transient ``psutil.AccessDenied`` or ``SystemError`` reads while macOS ``sysctl``
+    ``KERN_PROCARGS2`` races an ``exec`` are retried within the settle deadline.
     """
+    import psutil
+
     want = _AGENT_PROGRAMS.get(family or "")
     deadline = time.monotonic() + _EXEC_SETTLE_SECONDS
+    last_cmdline: list[str] | None = None
     while True:
-        cmdline = process.cmdline()
+        try:
+            cmdline = process.cmdline()
+        except (psutil.AccessDenied, SystemError):
+            if time.monotonic() >= deadline:
+                if last_cmdline is not None:
+                    return last_cmdline
+                raise
+            time.sleep(0.05)
+            continue
+        last_cmdline = cmdline
         launched = want is None or (
             any(want in Path(arg).name for arg in cmdline) and not any(m in cmdline for m in _SLOT_LAUNCHERS)
         )
