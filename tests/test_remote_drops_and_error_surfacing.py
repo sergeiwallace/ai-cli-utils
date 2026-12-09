@@ -530,3 +530,50 @@ def test_given_auth_fault_in_transport_loop_when_credentials_return_then_it_wait
     assert "re-authenticate" in err.lower()
     assert outcome["failed_attempts"] == 0
     assert outcome["auth_faults"] == 2
+
+
+def test_given_network_outage_in_transport_loop_when_network_returns_then_it_waits_without_spending_transport_budget(
+    tmp_path, capsys
+):
+    network_reason = "ssh: connect to host server.example.com port 22: No route to host\n"
+    procs = [
+        _make_proc(255, stderr_text=network_reason),
+        _make_proc(255, stderr_text=network_reason),
+        _make_proc(0),
+    ]
+    popen_mock = MagicMock(side_effect=_spawn_writing_stderr(procs))
+    clock = {"now": 0.0}
+
+    def advance_clock():
+        val = clock["now"]
+        clock["now"] += 10.0
+        return val
+
+    async def fake_sleep(seconds):
+        clock["now"] += seconds
+
+    config = {
+        "messaging": {"nats_servers": []},
+        "remote": {"reconnect_attempts": 1, "reconnect_network_wait_seconds": 1800},
+    }
+
+    async def run():
+        with (
+            patch("ai_cli.transport.get_xdg_state_home", return_value=tmp_path),
+            patch("ai_cli.transport._is_vpn_active", return_value=True),
+            patch("ai_cli.messaging.NATSClient", return_value=_mock_nats()),
+            patch("subprocess.Popen", popen_mock),
+            patch("ai_cli.transport._monotonic", side_effect=advance_clock),
+            patch("subprocess.run"),
+            patch("asyncio.sleep", side_effect=fake_sleep),
+        ):
+            return await _run_transport_loop(SSH_ARGS, MOSH_ARGS, CLEANUP_CMD, "c-r-session-1", config)
+
+    code = asyncio.run(run())
+    err = capsys.readouterr().err
+    outcome = json.loads((tmp_path / "transport-outcomes" / "c-r-session-1.json").read_text(encoding="utf-8"))
+    assert code == 0
+    assert popen_mock.call_count == 3
+    assert "does not use the reconnect budget" in err
+    assert outcome["failed_attempts"] == 0
+    assert outcome["network_faults"] == 2
