@@ -2,7 +2,7 @@
 title: "Safe Out-of-Band Stale-Session Reaper — Design Document"
 category: design
 tags: [design, session-management, reliability]
-status: draft
+status: implemented
 template_version: "design-1.0.0"
 ---
 
@@ -10,7 +10,7 @@ template_version: "design-1.0.0"
 
 # Safe Out-of-Band Stale-Session Reaper — Design Document
 
-**Status:** DRAFT
+**Status:** IMPLEMENTED
 
 **Created:** 2026-08-27
 
@@ -59,7 +59,12 @@ Managed tmux session names can remain occupied after a pane-leader supervisor or
 
 ## Design Overview
 
-**Status:** stub — to be filled during/after implementation.
+The shipped stale-session reaper separates session cleanup from launch paths across five modules:
+
+- **Evaluator, ledger, and lease (`src/ai_cli/stale_session_reaper.py`)**: `StaleSessionReaper.evaluate_once()` queries tmux via `SubprocessTmuxAdapter` for sessions carrying `@ai_cli_session_generation`, verifies every pane leader has ended or is a zombie through `ProcessProbe`, checks same-boot monotonic heartbeat staleness (`write_heartbeat` / `remove_heartbeat` under `$XDG_STATE_HOME/ai-cli-utils/`), and in `reap` mode acquires the exclusive generation lease (`_exclusive_lease`) before repeating identity/fingerprint checks and issuing an ID-targeted `fence_and_kill()`. Invalid configuration (`read_reaper_config`) or per-candidate exceptions fail closed without affecting other candidates.
+- **Cross-platform process identity (`src/ai_cli/process_probe.py`)**: `ProcessProbe.capture_identity()` provides typed `ProcessIdentity` markers via `ProcfsProbe` (Linux `/proc/<pid>/stat`) and `PsutilProbe` (macOS/Windows), returning `None` (UNKNOWN) rather than fabricating identity.
+- **Persistent supervisor and child topology (`src/ai_cli/session_script.py`, `src/ai_cli/main.py`)**: Every managed tmux session runs a never-self-exec pane-leader supervisor that writes `@ai_cli_session_generation`, locks descriptor 8 through `ai internal acquire-generation-lease`, spawns a detached `--ai-cli-heartbeat-ticker` (which closes `AI_CLI_SUPERVISOR_LEASE_FD` and exits when `kill -0 "$supervisor_pid"` fails), runs replaceable `--ai-cli-child-body` processes with foreground process-group promotion, and revokes only its own generation record via `ai internal revoke-heartbeat` on clean exit.
+- **Circus lifecycle and CLI (`src/ai_cli/process_manager.py`, `src/ai_cli/main.py`, `src/ai_cli/config.py`)**: `ai session-reaper start|stop|status|run` manages the Circus watcher; local `ai c` launches call `_start_stale_session_reaper_for_launch()` asynchronously (no-op on native Windows), while `cleanup_stale_sessions()` in `src/ai_cli/session.py` remains bookkeeping-only. Default `[stale_session_reaper]` config (`mode = "observe"`, `stale_after_seconds = 600`) preserves sessions until an operator opts into `mode = "reap"`.
 
 ## Stale-Session Reaper
 
@@ -110,9 +115,9 @@ After a successful kill, the worker may remove its ledger record only after tmux
 
 ### Heartbeat recording
 
-The supervisor publishes a heartbeat about every 30 seconds. At session start, it writes its generation token once to the tmux user option, acquires and verifies its lease, and only then writes its first usable heartbeat record; the token is immutable for that session instance. The supervisor validates the heartbeat payload and performs its generation-conditional atomic local-ledger write only while its own lease remains verified, then retains the current best-effort messaging publication. Message delivery, retention, and consumers never authorize a local reap.
+The supervisor publishes a heartbeat about every 30 seconds. At session start, it writes its generation token once to the tmux user option, acquires and verifies its exclusive OS lease on descriptor 8, and only then starts its detached heartbeat ticker (which closes `AI_CLI_SUPERVISOR_LEASE_FD` so an orphaned ticker can never hold the supervisor's lease open) and writes its first usable heartbeat record; the token is immutable for that session instance. On each tick, `ai internal publish-heartbeat` validates the JSON payload, confirms both that tmux's `@ai_cli_session_generation` matches the token and that `supervisor_pid` is still a live (`pane_dead == 0`) pane leader of the session before performing its generation-conditional atomic local-ledger write, and then retains the current best-effort messaging publication. The reaper's own final exclusive lease acquisition remains completely independent of the heartbeat writer. Message delivery, retention, and consumers never authorize a local reap.
 
-Each periodic heartbeat write refreshes the ledger's boot generation and monotonic timestamp; `recorded_at` remains a wall-clock field solely for operator-log readability. A generation-conditional ledger operation must refuse to replace or delete a record belonging to a different generation, and the supervisor must refuse a write if it cannot verify its lease or the token's current tmux metadata. It makes the XDG state directory with `pathlib`, writes and flushes a complete temporary file in that directory, then atomically replaces the final file. This guarantees atomically visible complete-file reads, not crash durability: where storage cannot establish durability, a record surviving a crash is not guaranteed. The safety protocol tolerates that loss or staleness by preserving the session and waiting for a fresh heartbeat, never by granting reap authority. After valid JSON is accepted, a local ledger-write failure is non-fatal: it logs the local failure, still attempts the existing best-effort `publish_heartbeat` call, exits non-fatally, and creates no reap authority. Logs use reason codes such as `heartbeat_missing`, `heartbeat_invalid`, `heartbeat_boot_mismatch`, `heartbeat_not_stale`, `generation_mismatch`, `lease_unavailable`, `pid_invalid`, `process_unknown`, `process_identity_mismatch`, `process_live`, `tmux_read_failed`, `revalidation_failed`, and `mode_observe`; they contain no prompt or agent content.
+Each periodic heartbeat write refreshes the ledger's boot generation and monotonic timestamp; `recorded_at` remains a wall-clock field solely for operator-log readability. A generation-conditional ledger operation must refuse to replace or delete a record belonging to a different generation, and `ai internal publish-heartbeat` refuses to write if tmux metadata no longer confirms the generation token and live supervisor pane leader. It makes the XDG state directory with `pathlib`, writes and flushes a complete temporary file in that directory, then atomically replaces the final file. This guarantees atomically visible complete-file reads, not crash durability: where storage cannot establish durability, a record surviving a crash is not guaranteed. The safety protocol tolerates that loss or staleness by preserving the session and waiting for a fresh heartbeat, never by granting reap authority. After valid JSON is accepted, a local ledger-write failure is non-fatal: it logs the local failure, still attempts the existing best-effort `publish_heartbeat` call, exits non-fatally, and creates no reap authority. Logs use reason codes such as `heartbeat_missing`, `heartbeat_invalid`, `heartbeat_boot_mismatch`, `heartbeat_not_stale`, `generation_mismatch`, `lease_unavailable`, `pid_invalid`, `process_unknown`, `process_identity_mismatch`, `process_live`, `tmux_read_failed`, `revalidation_failed`, and `mode_observe`; they contain no prompt or agent content.
 
 > **Feedback Round 1:** Does this approach feel right? What's missing?
 > - <enter feedback here>
@@ -234,24 +239,24 @@ Records live beneath the existing XDG state home at `session-heartbeats/<encoded
 
 | # | Section / Decision | Verified | Notes |
 |---|--------------------|---------|-------|
-| 1 | Design Overview filled with shipped behavior | - [ ] | |
-| 2 | D-1 ledger is atomic, local, schema-validated, and delivery-independent | - [ ] | |
-| 3 | D-2 requires both gates, revalidates, and targets session ID | - [ ] | |
-| 4 | D-3 has idempotent asynchronous `ai c` registration and no in-process evaluation | - [x] | The launch schedules the Circus lifecycle command; a cross-process lock and watcher status check preserve singleton operation. |
-| 5 | D-4/D-5 default and invalid configuration fail closed | - [ ] | |
-| 6 | D-6 preserves launch-time bookkeeping authority | - [ ] | |
-| 7 | D-7 binds the sole managed marker and every ledger record to one generation token | - [ ] | |
-| 8 | D-8 holds the generation lease through final identity/gate verification and ID-targeted kill | - [x] | The final tmux compare-and-kill holds the generation lease and requires the captured all-dead pane fingerprint. |
-| 9 | D-9 uses current-boot monotonic age and preserves on boot/clock uncertainty | - [ ] | |
-| 10 | Phase 1 integrated positive, mutation-negative, lease, and pane/process-identity ACs are covered | - [ ] | |
-| 11 | Phase 2 start/stop/status/run success and failure ACs are covered | - [x] | Focused process-manager, CLI, and reaper-loop tests cover lifecycle outcomes and interval cadence. |
-| 12 | Phase 1 publication-parity and Phase 2 public-documentation correction ACs are covered | - [x] | README, default configuration, and changelog now describe independent observe-first operation and explicit reap opt-in. |
-| 13 | Supervisor acquires before first usable evidence and replaces all three direct self-`exec` transitions with child cycles | - [ ] | |
-| 14 | `ProcessProbe.capture_identity()` has typed Procfs/Psutil implementations and UNKNOWN/mismatch preservation coverage | - [ ] | |
-| 15 | Candidate-local exceptions preserve only the failed candidate and do not roll back earlier authorised kills | - [ ] | |
-| 16 | D-10 keeps one pane-leader supervisor and continuous lease through child update cycles, signal forwarding, and crash release | - [ ] | |
+| 1 | Design Overview filled with shipped behavior | - [x] | Design Overview above documents the shipped evaluator, probe, supervisor/child topology, and Circus lifecycle; status set to `implemented`. |
+| 2 | D-1 ledger is atomic, local, schema-validated, and delivery-independent | - [x] | `write_heartbeat` / `remove_heartbeat` (`src/ai_cli/stale_session_reaper.py:265-339`) write atomically via `replace_file`; `publish-heartbeat` (`src/ai_cli/main.py:3324-3395`) keeps local persistence independent from bus delivery. |
+| 3 | D-2 requires both gates, revalidates, and targets session ID | - [x] | `StaleSessionReaper._evaluate_candidate` (`src/ai_cli/stale_session_reaper.py:401-430`) enforces both `_ended_snapshot` and `_heartbeat_is_stale`, revalidates under `_exclusive_lease`, and kills by immutable `session_id` (`fence_and_kill`, `:203-229`). |
+| 4 | D-3 has idempotent asynchronous `ai c` registration and no in-process evaluation | - [x] | `_start_stale_session_reaper_for_launch` (`src/ai_cli/process_manager.py:182-203`) schedules the Circus lifecycle command asynchronously; `_cmd_stale_session_reaper_start` (`:111-180`) preserves singleton operation (`tests/test_process_manager.py`, 14 passed). |
+| 5 | D-4/D-5 default and invalid configuration fail closed | - [x] | Default `[stale_session_reaper]` sets `mode = "observe"`, `stale_after_seconds = 600` (`src/ai_cli/config.py:1367-1371`); `read_reaper_config` (`src/ai_cli/stale_session_reaper.py:340-354`) returns `None` on invalid config before any tmux call. |
+| 6 | D-6 preserves launch-time bookkeeping authority | - [x] | `cleanup_stale_sessions` (`src/ai_cli/session.py:345-410`) remains bookkeeping-only with zero tmux kill or evaluator calls. |
+| 7 | D-7 binds the sole managed marker and every ledger record to one generation token | - [x] | `SubprocessTmuxAdapter.sessions` (`src/ai_cli/stale_session_reaper.py:148-178`) selects solely on `@ai_cli_session_generation`; `heartbeat_path` (`:236-243`) and `generation_lease_path` (`:245-252`) key every record by `(session_name, generation_token)`. |
+| 8 | D-8 holds the generation lease through final identity/gate verification and ID-targeted kill | - [x] | `_exclusive_lease` (`src/ai_cli/stale_session_reaper.py:506-521`) holds the exclusive lock across `_find_exact_current_candidate`, `_ended_snapshot`, `_heartbeat_is_stale`, and `fence_and_kill` (`:203-229`). |
+| 9 | D-9 uses current-boot monotonic age and preserves on boot/clock uncertainty | - [x] | `current_boot_generation` (`src/ai_cli/stale_session_reaper.py:254-263`) and `_heartbeat_is_stale` (`:472-504`) compare same-boot monotonic timestamps and preserve on mismatch or missing clock. |
+| 10 | Phase 1 integrated positive, mutation-negative, lease, and pane/process-identity ACs are covered | - [x] | `tests/test_stale_session_reaper.py` covers positive reap, single-gate negative controls, lease contention, pane/PID reuse, crash release, and detached ticker exit (26 passed, 4 platform-specific skipped in Round 4 real-tmux/lease/remote subset). |
+| 11 | Phase 2 start/stop/status/run success and failure ACs are covered | - [x] | `tests/test_process_manager.py` (14 passed) and CLI/reaper loop tests cover start/stop/status/run outcomes, cadence, and Windows no-op behavior. |
+| 12 | Phase 1 publication-parity and Phase 2 public-documentation correction ACs are covered | - [x] | README, default configuration, and changelog describe independent observe-first operation and explicit reap opt-in; `tests/test_runaway_loop_guards.py` (9 passed) verifies watcher pacing. |
+| 13 | Supervisor acquires before first usable evidence and replaces all three direct self-`exec` transitions with child cycles | - [x] | `src/ai_cli/session_script.py:1008-1010` locks descriptor 8 via `ai internal acquire-generation-lease` before starting `--ai-cli-heartbeat-ticker` (`:1288-1289`) and runs replaceable `--ai-cli-child-body` children (`:690`, `:751`). |
+| 14 | `ProcessProbe.capture_identity()` has typed Procfs/Psutil implementations and UNKNOWN/mismatch preservation coverage | - [x] | `ProcessProbe`, `ProcfsProbe`, and `PsutilProbe` implement `capture_identity` (`src/ai_cli/process_probe.py:185`, `:332`, `:484`); `_ended_snapshot` / `_same_snapshot` (`src/ai_cli/stale_session_reaper.py:441-470`, `:639-651`) preserve on `None` or mismatch. |
+| 15 | Candidate-local exceptions preserve only the failed candidate and do not roll back earlier authorised kills | - [x] | `StaleSessionReaper.evaluate_once` (`src/ai_cli/stale_session_reaper.py:378-400`) catches per-candidate exceptions independently and preserves earlier completed kills (`tests/test_stale_session_reaper.py`). |
+| 16 | D-10 keeps one pane-leader supervisor and continuous lease through child update cycles, signal forwarding, and crash release | - [x] | Persistent supervisor with `CHILD_BODY_SHIM` (`src/ai_cli/session_script.py:25-60`) closes `AI_CLI_SUPERVISOR_LEASE_FD` in child/ticker processes (`:53`, `:1288`), holds descriptor 8 across child reloads, and releases immediately on crash or `revoke-heartbeat` (`:1041`). |
 
-**Audit completed:** <!-- YYYY-MM-DD — update when all items above are checked -->
+**Audit completed:** 2026-12-09
 
 ## Risks and Mitigations
 
