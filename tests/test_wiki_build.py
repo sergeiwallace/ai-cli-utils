@@ -471,3 +471,55 @@ def test_given_the_publish_job_when_read_then_it_names_the_first_page_step_and_s
     assert "maintainer" in text
     assert "git diff --cached --quiet" in text
     assert "secrets." not in text.replace("secrets.GITHUB_TOKEN", "")
+
+
+_FENCE_LINE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+
+
+def _markdown_fence_errors(text: str) -> list[str]:
+    errors: list[str] = []
+    open_char: str | None = None
+    open_len = 0
+    open_line = 0
+    for lineno, line in enumerate(text.splitlines(), 1):
+        match = _FENCE_LINE.match(line)
+        if not match:
+            continue
+        marker, info = match.group(1), match.group(2)
+        char = marker[0]
+        if open_char is None:
+            if char == "`" and "`" in info:
+                continue
+            open_char, open_len, open_line = char, len(marker), lineno
+        elif char == open_char and len(marker) >= open_len:
+            if info.strip() == "":
+                open_char, open_len, open_line = None, 0, 0
+            else:
+                errors.append(
+                    f"line {lineno}: closing fence has info string {info.strip()!r} (opened at line {open_line})"
+                )
+    if open_char is not None:
+        errors.append(f"line {open_line}: unclosed code fence ({open_char * open_len})")
+    return errors
+
+
+def test_given_broken_fences_when_checked_then_info_string_closers_and_unclosed_blocks_fail():
+    broken = "```bash\necho hi\n```text\nstill inside\n"
+    errors = _markdown_fence_errors(broken)
+    assert any("closing fence has info string 'text'" in err for err in errors)
+    assert any("unclosed code fence" in err for err in errors)
+
+
+def test_given_valid_nested_fences_when_checked_then_no_fence_errors_are_reported():
+    valid = "````markdown\n```bash\necho hi\n```\n````\n"
+    assert _markdown_fence_errors(valid) == []
+
+
+def test_given_tracked_docs_when_checking_code_fences_then_every_closing_fence_is_bare_and_balanced():
+    files = [REPO / "README.md", *sorted((REPO / "docs").rglob("*.md"))]
+    failures = [
+        f"{path.relative_to(REPO)}: {err}"
+        for path in files
+        for err in _markdown_fence_errors(path.read_text(encoding="utf-8"))
+    ]
+    assert failures == [], "\n".join(failures)
