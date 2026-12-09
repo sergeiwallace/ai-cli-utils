@@ -1,6 +1,9 @@
 """Tests for ai_cli.layout — YAML layout system."""
 
 import json
+import runpy
+import sys
+import types
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -14,9 +17,8 @@ from ai_cli.layout import (
     PaneSplit,
     Tab,
     TabColors,
-    _layout_profile_guid,
-    _layout_profile_name,
-    _pane_to_python,
+    _write_launch_script,
+    cmd_layout_apply,
     cmd_layout_list,
     cmd_layout_profiles,
     cmd_layout_validate,
@@ -47,84 +49,38 @@ _MINIMAL_LAYOUT = {
     ],
 }
 
-_SPLIT_LAYOUT = {
-    "name": "split-test",
-    "tabs": [
-        {
-            "name": "dev",
-            "session_type": "cc",
-            "colors": {"tab_color": "#5e35b1"},
-            "root": {
-                "dir": "~/projects/foo",
-                "command": "ai c 1",
-                "split": {
-                    "direction": "vertical",
-                    "ratio": 0.65,
-                    "right": {"dir": "~/projects/foo", "command": None},
-                },
-            },
-        }
-    ],
-}
-
 
 # ---------------------------------------------------------------------------
 # Schema validation
 # ---------------------------------------------------------------------------
 
 
-class TestPaneSchema:
-    def test_leaf_pane_minimal(self):
-        p = Pane(dir="~")
-        assert p.dir == "~"
-        assert p.command is None
-        assert p.split is None
+def test_given_invalid_layout_parts_when_validated_then_each_is_rejected():
+    def tab(**fields):
+        return {"name": "x", "root": {"dir": "~"}, **fields}
 
-    def test_leaf_pane_with_command(self):
-        p = Pane(dir="~/projects", command="ai c 1")
-        assert p.command == "ai c 1"
-
-    def test_vertical_split_requires_right(self):
-        with pytest.raises(ValidationError):
-            PaneSplit(direction="vertical", ratio=0.5)
-
-    def test_horizontal_split_requires_bottom(self):
-        with pytest.raises(ValidationError):
-            PaneSplit(direction="horizontal", ratio=0.5)
-
-    def test_invalid_direction_raises(self):
-        with pytest.raises(ValidationError):
-            PaneSplit(direction="diagonal", ratio=0.5, right=Pane())
-
-    def test_vertical_split_valid(self):
-        s = PaneSplit(direction="vertical", ratio=0.65, right=Pane(dir="~"))
-        assert s.direction == "vertical"
-        assert s.right is not None
+    rows = [
+        ("vertical split without right", lambda: PaneSplit(direction="vertical", ratio=0.5)),
+        ("horizontal split without bottom", lambda: PaneSplit(direction="horizontal", ratio=0.5)),
+        ("unknown direction", lambda: PaneSplit(direction="diagonal", ratio=0.5, right=Pane())),
+        ("empty tab name", lambda: Tab(name="", session_type="cc", root=Pane())),
+        ("no tabs", lambda: Layout(name="empty", tabs=[])),
+        ("bogus session type", lambda: Layout.model_validate({"name": "t", "tabs": [tab(session_type="bogus")]})),
+        ("gemini session type", lambda: Layout.model_validate({"name": "t", "tabs": [tab(session_type="gemini")]})),
+    ]
+    accepted = []
+    for label, build in rows:
+        try:
+            build()
+        except ValidationError:
+            continue
+        accepted.append(label)
+    assert accepted == []
 
 
-class TestTabSchema:
-    def test_tab_name_required(self):
-        with pytest.raises(ValidationError):
-            Tab(name="", session_type="cc", root=Pane())
-
-    def test_tab_default_session_type(self):
-        t = Tab(name="dev", root=Pane())
-        assert t.session_type == "cc"
-
-    def test_tab_with_colors(self):
-        t = Tab(name="dev", root=Pane(), colors=TabColors(tab_color="#5e35b1"))
-        assert t.colors.tab_color == "#5e35b1"
-
-
-class TestLayoutSchema:
-    def test_requires_at_least_one_tab(self):
-        with pytest.raises(ValidationError):
-            Layout(name="empty", tabs=[])
-
-    def test_valid_minimal(self):
-        layout = Layout(**_MINIMAL_LAYOUT)
-        assert layout.name == "test"
-        assert len(layout.tabs) == 1
+def test_given_a_tab_with_only_a_name_and_root_when_validated_then_it_is_a_cc_tab_in_home():
+    t = Tab(name="dev", root=Pane())
+    assert (t.session_type, t.root.dir, t.root.command, t.root.split) == ("cc", "~", None, None)
 
 
 # ---------------------------------------------------------------------------
@@ -132,38 +88,33 @@ class TestLayoutSchema:
 # ---------------------------------------------------------------------------
 
 
-class TestLoadLayout:
-    def test_loads_valid_layout(self, tmp_path):
-        _write_layout(tmp_path, "test", _MINIMAL_LAYOUT)
-        with patch("ai_cli.layout._layouts_dir", return_value=tmp_path):
-            layout = load_layout("test")
-        assert layout.name == "test"
-        assert len(layout.tabs) == 1
+def test_given_a_layout_file_without_a_name_when_loaded_then_the_file_stem_names_it(tmp_path):
+    data = {k: v for k, v in _MINIMAL_LAYOUT.items() if k != "name"}
+    _write_layout(tmp_path, "autoname", data)
+    with patch("ai_cli.layout._layouts_dir", return_value=tmp_path):
+        layout = load_layout("autoname")
+    assert layout.name == "autoname"
+    assert [t.name for t in layout.tabs] == ["main"]
 
-    def test_raises_file_not_found(self, tmp_path):
-        with patch("ai_cli.layout._layouts_dir", return_value=tmp_path):
-            with pytest.raises(FileNotFoundError, match="not found"):
-                load_layout("nonexistent")
 
-    def test_raises_on_invalid_yaml(self, tmp_path):
-        (tmp_path / "bad.yaml").write_text(":")
-        with patch("ai_cli.layout._layouts_dir", return_value=tmp_path):
-            with pytest.raises(ValueError):
-                load_layout("bad")
-
-    def test_raises_on_schema_violation(self, tmp_path):
-        bad = {"name": "bad", "tabs": []}  # no tabs
-        _write_layout(tmp_path, "bad", bad)
-        with patch("ai_cli.layout._layouts_dir", return_value=tmp_path):
-            with pytest.raises(ValueError, match="Schema validation failed"):
-                load_layout("bad")
-
-    def test_injects_name_if_missing(self, tmp_path):
-        data = {k: v for k, v in _MINIMAL_LAYOUT.items() if k != "name"}
-        _write_layout(tmp_path, "autoname", data)
-        with patch("ai_cli.layout._layouts_dir", return_value=tmp_path):
-            layout = load_layout("autoname")
-        assert layout.name == "autoname"
+def test_given_unusable_layout_files_when_loaded_then_each_raises_naming_the_problem(tmp_path):
+    (tmp_path / "badyaml.yaml").write_text(":")
+    (tmp_path / "alist.yaml").write_text("- item1\n- item2\n")
+    _write_layout(tmp_path, "notabs", {"name": "notabs", "tabs": []})
+    rows = [
+        ("nonexistent", FileNotFoundError, "not found"),
+        ("badyaml", ValueError, "Invalid YAML"),
+        ("alist", ValueError, "YAML mapping"),
+        ("notabs", ValueError, "Schema validation failed"),
+    ]
+    wrong = []
+    with patch("ai_cli.layout._layouts_dir", return_value=tmp_path):
+        for name, exc_type, fragment in rows:
+            with pytest.raises(Exception) as exc:
+                load_layout(name)
+            if not (isinstance(exc.value, exc_type) and fragment in str(exc.value)):
+                wrong.append((name, repr(exc.value)))
+    assert wrong == []
 
 
 # ---------------------------------------------------------------------------
@@ -171,150 +122,161 @@ class TestLoadLayout:
 # ---------------------------------------------------------------------------
 
 
-class TestGenerateLayoutProfiles:
-    def test_creates_json_per_tab(self, tmp_path):
-        layout = Layout(**_MINIMAL_LAYOUT)
-        with (
-            patch("ai_cli.layout._dynamic_profile_dir", return_value=tmp_path),
-            patch("ai_cli.layout.generate_session_icon", return_value=None),
-        ):
-            paths = generate_layout_profiles(layout)
-        assert len(paths) == 1
-        assert paths[0].suffix == ".json"
+def _profile_dir(home: Path) -> Path:
+    return home / "Library" / "Application Support" / "iTerm2" / "DynamicProfiles" / "ai-cli-generated"
 
-    def test_profile_name_is_deterministic(self, tmp_path):
-        assert _layout_profile_name("session-dev", "session-5") == "ai-cli-layout:session-dev:session-5"
-        assert _layout_profile_guid("session-dev", "session-5") == "ai-cli-layout-session-dev-session-5"
 
-    def test_generated_profile_has_correct_parent(self, tmp_path):
-        layout = Layout(**_MINIMAL_LAYOUT)
-        with (
-            patch("ai_cli.layout._dynamic_profile_dir", return_value=tmp_path),
-            patch("ai_cli.layout.generate_session_icon", return_value=None),
-        ):
-            paths = generate_layout_profiles(layout)
-        data = json.loads(paths[0].read_text())
-        assert data["Profiles"][0]["Dynamic Profile Parent Name"] == "Default"
+def test_given_a_tab_per_session_type_when_generating_profiles_then_each_gets_one_default_parented_profile(
+    tmp_path,
+):
+    session_types = ["cc", "agy", "shell", "chrome", "caffeinate", "ssh"]
+    layout = Layout(name="multi", tabs=[Tab(name=f"t-{s}", session_type=s, root=Pane()) for s in session_types])
+    icon_mock = MagicMock(return_value=None)
+    with patch("pathlib.Path.home", return_value=tmp_path), patch("ai_cli.layout.generate_session_icon", icon_mock):
+        paths = generate_layout_profiles(layout)
 
-    def test_tab_color_set_in_profile(self, tmp_path):
-        layout = Layout(
-            name="t",
-            tabs=[Tab(name="x", session_type="cc", colors=TabColors(tab_color="#ff0000"), root=Pane(dir="~"))],
-        )
-        with (
-            patch("ai_cli.layout._dynamic_profile_dir", return_value=tmp_path),
-            patch("ai_cli.layout.generate_session_icon", return_value=None),
-        ):
-            paths = generate_layout_profiles(layout)
-        data = json.loads(paths[0].read_text())
-        profile = data["Profiles"][0]
-        assert "Tab Color" in profile
-        assert profile["Tab Color"]["Red Component"] == pytest.approx(1.0, abs=0.01)
+    assert paths == [_profile_dir(tmp_path) / f"layout-multi-t-{s}.json" for s in session_types]
+    profiles = [json.loads(p.read_text())["Profiles"] for p in paths]
+    assert all(len(p) == 1 for p in profiles)
+    for stype, (profile,) in zip(session_types, profiles, strict=True):
+        assert profile["Name"] == f"ai-cli-layout:multi:t-{stype}"
+        assert profile["Guid"] == f"ai-cli-layout-multi-t-{stype}"
+        assert profile["Dynamic Profile Parent Name"] == "Default"
+        assert profile["Title Components"] == 1
+        assert not {"Custom Icon Path", "Background Color", "Foreground Color"} & profile.keys()
+    # generate_session_icon(session_key, tab_hex, session_type, icon_color)
+    assert [c.args[2] for c in icon_mock.call_args_list] == session_types
 
-    def test_icon_path_included_when_generated(self, tmp_path):
-        icon_file = tmp_path / "layout-test-main.png"
-        icon_file.write_bytes(b"fake")
-        layout = Layout(**_MINIMAL_LAYOUT)
-        with (
-            patch("ai_cli.layout._dynamic_profile_dir", return_value=tmp_path),
-            patch("ai_cli.layout.generate_session_icon", return_value=icon_file),
-        ):
-            paths = generate_layout_profiles(layout)
-        data = json.loads(paths[0].read_text())
-        assert "Custom Icon Path" in data["Profiles"][0]
 
-    def test_icon_path_omitted_when_none(self, tmp_path):
-        layout = Layout(**_MINIMAL_LAYOUT)
-        with (
-            patch("ai_cli.layout._dynamic_profile_dir", return_value=tmp_path),
-            patch("ai_cli.layout.generate_session_icon", return_value=None),
-        ):
-            paths = generate_layout_profiles(layout)
-        data = json.loads(paths[0].read_text())
-        assert "Custom Icon Path" not in data["Profiles"][0]
-
-    def test_title_components_set_to_session_name(self, tmp_path):
-        layout = Layout(**_MINIMAL_LAYOUT)
-        with (
-            patch("ai_cli.layout._dynamic_profile_dir", return_value=tmp_path),
-            patch("ai_cli.layout.generate_session_icon", return_value=None),
-        ):
-            paths = generate_layout_profiles(layout)
-        data = json.loads(paths[0].read_text())
-        assert data["Profiles"][0]["Title Components"] == 1
-
-    def test_multiple_tabs_generate_multiple_profiles(self, tmp_path):
-        layout = Layout(
-            name="multi",
-            tabs=[
-                Tab(name="a", session_type="cc", root=Pane(dir="~")),
-                Tab(name="b", session_type="agy", root=Pane(dir="~")),
-                Tab(name="c", session_type="shell", root=Pane(dir="~")),
-            ],
-        )
-        with (
-            patch("ai_cli.layout._dynamic_profile_dir", return_value=tmp_path),
-            patch("ai_cli.layout.generate_session_icon", return_value=None),
-        ):
-            paths = generate_layout_profiles(layout)
-        assert len(paths) == 3
+def test_given_tab_colours_and_an_icon_when_generating_then_the_profile_carries_them(tmp_path):
+    icon_file = tmp_path / "layout-test-main.png"
+    icon_file.write_bytes(b"fake")
+    colors = TabColors(tab_color="#ff0000", background="#111111", foreground="#ffffff")
+    layout = Layout(name="test", tabs=[Tab(name="main", colors=colors, root=Pane())])
+    with (
+        patch("ai_cli.layout._dynamic_profile_dir", return_value=tmp_path),
+        patch("ai_cli.layout.generate_session_icon", return_value=icon_file),
+    ):
+        (path,) = generate_layout_profiles(layout)
+    profile = json.loads(path.read_text())["Profiles"][0]
+    assert profile["Tab Color"]["Red Component"] == pytest.approx(1.0, abs=0.01)
+    assert profile["Background Color"]["Red Component"] == pytest.approx(0x11 / 255, abs=0.01)
+    assert profile["Foreground Color"]["Blue Component"] == pytest.approx(1.0, abs=0.01)
+    assert profile["Custom Icon Path"] == str(icon_file)
 
 
 # ---------------------------------------------------------------------------
-# Pane tree → Python code generation
+# Launch script, run against a recording stand-in for the iTerm2 API
 # ---------------------------------------------------------------------------
 
 
-class TestPaneToCode:
-    def test_leaf_pane_sends_cd_and_command(self):
-        pane = Pane(dir="~/projects/foo", command="ai c 1")
-        code = _pane_to_python(pane)
-        assert "cd" in code
-        assert "ai c 1" in code
+def _fake_iterm2(events: list) -> types.ModuleType:
+    import asyncio
 
-    def test_leaf_pane_null_command_no_send(self):
-        pane = Pane(dir="~", command=None)
-        code = _pane_to_python(pane)
-        assert "cd" in code
-        # No command send — only cd line
-        assert code.count("async_send_text") == 1
+    class Session:
+        def __init__(self, name):
+            self.name = name
 
-    def test_vertical_split_generates_split_call(self):
-        pane = Pane(
-            dir="~",
-            command="ai c 1",
-            split=PaneSplit(direction="vertical", ratio=0.65, right=Pane(dir="~")),
-        )
-        code = _pane_to_python(pane)
-        assert "async_split_pane(vertical=True" in code
-        assert "percent=65" in code
+        async def async_set_profile_property(self, key, value):
+            events.append((self.name, "profile", key, value))
 
-    def test_horizontal_split_generates_split_call(self):
-        pane = Pane(
-            dir="~",
-            command="htop",
-            split=PaneSplit(direction="horizontal", ratio=0.5, bottom=Pane(dir="~")),
-        )
-        code = _pane_to_python(pane)
-        assert "async_split_pane(vertical=False" in code
+        async def async_send_text(self, text):
+            events.append((self.name, "send", text))
 
-    def test_nested_split_generates_code_for_both_levels(self):
-        inner = Pane(dir="~", command="git log")
-        outer = Pane(
-            dir="~",
-            command="ai c 1",
-            split=PaneSplit(
-                direction="vertical",
-                ratio=0.65,
-                right=Pane(
-                    dir="~",
-                    split=PaneSplit(direction="horizontal", ratio=0.5, bottom=inner),
+        async def async_split_pane(self, vertical, percent):
+            events.append((self.name, "split", vertical, percent))
+            return Session(f"{self.name}.{'right' if vertical else 'bottom'}")
+
+    class FakeTab:
+        def __init__(self, name):
+            self.current_session = Session(name)
+
+        @staticmethod
+        async def async_invoke_function(tab, function, title):
+            events.append((tab.current_session.name, function, title))
+
+    class Window:
+        def __init__(self):
+            self.current_tab = FakeTab("s0")
+            self.tabs = 1
+
+        @staticmethod
+        async def async_create(connection):
+            return Window()
+
+        async def async_create_tab(self, profile):
+            events.append(("window", "create_tab", profile))
+            self.tabs += 1
+            return FakeTab(f"s{self.tabs - 1}")
+
+    async def async_get_app(connection):
+        return None
+
+    module = types.ModuleType("iterm2")
+    module.Window = Window
+    module.Tab = FakeTab
+    module.async_get_app = async_get_app
+    module.run_until_complete = lambda main: asyncio.run(main(None))
+    return module
+
+
+# The script embeds expanded paths in Python string literals; a Windows path's
+# backslashes would read as escapes, and the script drives iTerm2, which is macOS-only.
+@pytest.mark.skipif(sys.platform == "win32", reason="iTerm2 launch scripts run on macOS only")
+def test_given_split_panes_and_two_tabs_when_the_launch_script_runs_then_iterm2_gets_each_pane_and_tab(
+    monkeypatch,
+):
+    layout = Layout(
+        name="three",
+        tabs=[
+            Tab(
+                name="dev",
+                root=Pane(
+                    dir="/work/a",
+                    command="ai c 1",
+                    split=PaneSplit(
+                        direction="vertical",
+                        ratio=0.65,
+                        right=Pane(
+                            dir="/work/b",
+                            split=PaneSplit(
+                                direction="horizontal",
+                                ratio=0.5,
+                                bottom=Pane(dir="/work/c", command="git log --format='%h'"),
+                            ),
+                        ),
+                    ),
                 ),
             ),
-        )
-        code = _pane_to_python(outer)
-        assert code.count("async_split_pane") == 2
-        assert "git log" in code
+            Tab(name="logs", session_type="shell", root=Pane(dir="/work/d")),
+        ],
+    )
+    events: list = []
+    monkeypatch.setitem(sys.modules, "iterm2", _fake_iterm2(events))
+    script = _write_launch_script(layout)
+    try:
+        assert script.suffix == ".py"
+        runpy.run_path(str(script))
+    finally:
+        script.unlink(missing_ok=True)
+
+    def cd(d):
+        return f"cd {Path(d).expanduser()}\n"
+
+    assert events == [
+        ("s0", "profile", "Name", "dev"),
+        ("s0", "iterm2.set_tab_title", "dev"),
+        ("s0", "split", True, 65),
+        ("s0", "send", cd("/work/a")),
+        ("s0", "send", "ai c 1\n"),
+        ("s0.right", "split", False, 50),
+        ("s0.right", "send", cd("/work/b")),
+        ("s0.right.bottom", "send", cd("/work/c")),
+        ("s0.right.bottom", "send", "git log --format='%h'\n"),
+        ("window", "create_tab", "ai-cli-layout:three:logs"),
+        ("s1", "iterm2.set_tab_title", "logs"),
+        ("s1", "send", cd("/work/d")),
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -322,337 +284,78 @@ class TestPaneToCode:
 # ---------------------------------------------------------------------------
 
 
-class TestCmdLayoutList:
-    def test_prints_available_layouts(self, tmp_path, capsys):
-        _write_layout(tmp_path, "session-dev", _MINIMAL_LAYOUT)
-        with patch("ai_cli.layout._layouts_dir", return_value=tmp_path):
+def test_given_layouts_dir_states_when_listing_then_each_is_reported_and_exits_0(tmp_path, capsys):
+    listed = tmp_path / "listed"
+    listed.mkdir()
+    _write_layout(listed, "session-dev", _MINIMAL_LAYOUT)
+    (listed / "bad.yaml").write_text(":")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    rows = [
+        (listed, ["session-dev", "[main]", "bad (invalid"]),
+        (empty, ["No layout files"]),
+        (tmp_path / "absent", ["No layouts directory"]),
+    ]
+    wrong = []
+    for directory, fragments in rows:
+        with patch("ai_cli.layout._layouts_dir", return_value=directory):
             rc = cmd_layout_list()
-        assert rc == 0
-        assert "session-dev" in capsys.readouterr().out
-
-    def test_empty_directory(self, tmp_path, capsys):
-        with patch("ai_cli.layout._layouts_dir", return_value=tmp_path):
-            rc = cmd_layout_list()
-        assert rc == 0
-        assert "No layout files" in capsys.readouterr().out
-
-    def test_missing_directory(self, tmp_path, capsys):
-        absent = tmp_path / "absent"
-        with patch("ai_cli.layout._layouts_dir", return_value=absent):
-            rc = cmd_layout_list()
-        assert rc == 0
-        assert "No layouts directory" in capsys.readouterr().out
-
-    def test_invalid_layout_shows_error(self, tmp_path, capsys):
-        (tmp_path / "bad.yaml").write_text(":")
-        with patch("ai_cli.layout._layouts_dir", return_value=tmp_path):
-            rc = cmd_layout_list()
-        assert rc == 0
-        assert "invalid" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        if rc != 0 or not all(f in out for f in fragments):
+            wrong.append((directory.name, rc, out))
+    assert wrong == []
 
 
-class TestCmdLayoutValidate:
-    def test_valid_layout_exits_0(self, tmp_path, capsys):
-        _write_layout(tmp_path, "test", _MINIMAL_LAYOUT)
-        with patch("ai_cli.layout._layouts_dir", return_value=tmp_path):
-            rc = cmd_layout_validate("test")
-        assert rc == 0
-        assert "valid" in capsys.readouterr().out
+def test_given_a_missing_or_invalid_layout_when_validated_profiled_or_applied_then_each_exits_1_with_nothing_run(
+    tmp_path, capsys
+):
+    _write_layout(tmp_path, "bad", {"name": "bad", "tabs": []})
+    wrong = []
+    with (
+        patch("ai_cli.layout._layouts_dir", return_value=tmp_path),
+        patch("ai_cli.layout.generate_layout_profiles") as generate,
+        patch("subprocess.run") as run,
+    ):
+        for command in (cmd_layout_validate, cmd_layout_profiles, cmd_layout_apply):
+            for name in ("nope", "bad"):
+                rc = command(name)
+                err = capsys.readouterr().err
+                if rc != 1 or name not in err:
+                    wrong.append((command.__name__, name, rc, err))
+    assert wrong == []
+    generate.assert_not_called()
+    run.assert_not_called()
 
-    def test_missing_layout_exits_1(self, tmp_path, capsys):
-        with patch("ai_cli.layout._layouts_dir", return_value=tmp_path):
-            rc = cmd_layout_validate("nope")
-        assert rc == 1
 
-    def test_invalid_schema_exits_1(self, tmp_path, capsys):
-        _write_layout(tmp_path, "bad", {"name": "bad", "tabs": []})
-        with patch("ai_cli.layout._layouts_dir", return_value=tmp_path):
-            rc = cmd_layout_validate("bad")
-        assert rc == 1
+def test_given_layout_commands_when_run_through_ai_layout_then_each_does_its_job_and_exits_0(tmp_path, capsys):
+    from ai_cli.main import cli
 
-
-class TestCmdLayoutProfiles:
-    def test_generates_profiles_and_exits_0(self, tmp_path, capsys):
-        _write_layout(tmp_path, "test", _MINIMAL_LAYOUT)
+    _write_layout(tmp_path, "myapp", _MINIMAL_LAYOUT)
+    rows = [
+        (["list"], "myapp [main]", False),
+        (["validate", "myapp"], "'myapp' is valid", False),
+        (["profiles", "myapp"], "Regenerated 1 profile(s) for 'myapp'", False),
+        (["myapp"], "", True),
+    ]
+    wrong = []
+    for args, fragment, applies in rows:
         with (
+            patch("sys.argv", ["ai", "layout", *args]),
             patch("ai_cli.layout._layouts_dir", return_value=tmp_path),
             patch("ai_cli.layout._dynamic_profile_dir", return_value=tmp_path),
             patch("ai_cli.layout.generate_session_icon", return_value=None),
-        ):
-            rc = cmd_layout_profiles("test")
-        assert rc == 0
-        assert "Regenerated" in capsys.readouterr().out
-
-    def test_missing_layout_exits_1(self, tmp_path, capsys):
-        with patch("ai_cli.layout._layouts_dir", return_value=tmp_path):
-            rc = cmd_layout_profiles("nope")
-        assert rc == 1
-
-
-class TestRunLayoutCommand:
-    def test_list_subcommand(self, tmp_path, capsys):
-        with patch("ai_cli.layout._layouts_dir", return_value=tmp_path):
-            rc = run_layout_command(["list"])
-        assert rc == 0
-
-    def test_validate_subcommand(self, tmp_path, capsys):
-        _write_layout(tmp_path, "test", _MINIMAL_LAYOUT)
-        with patch("ai_cli.layout._layouts_dir", return_value=tmp_path):
-            rc = run_layout_command(["validate", "test"])
-        assert rc == 0
-
-    def test_profiles_subcommand(self, tmp_path, capsys):
-        _write_layout(tmp_path, "test", _MINIMAL_LAYOUT)
-        with (
-            patch("ai_cli.layout._layouts_dir", return_value=tmp_path),
-            patch("ai_cli.layout._dynamic_profile_dir", return_value=tmp_path),
-            patch("ai_cli.layout.generate_session_icon", return_value=None),
-        ):
-            rc = run_layout_command(["profiles", "test"])
-        assert rc == 0
-
-    def test_no_args_exits_1(self, capsys):
-        rc = run_layout_command([])
-        assert rc == 1
-
-    def test_validate_missing_name_exits_1(self, capsys):
-        rc = run_layout_command(["validate"])
-        assert rc == 1
-
-    def test_profiles_missing_name_exits_1(self, capsys):
-        rc = run_layout_command(["profiles"])
-        assert rc == 1
-
-
-# ---------------------------------------------------------------------------
-# ai layout CLI dispatch (via main)
-# ---------------------------------------------------------------------------
-
-
-class TestLayoutCliDispatch:
-    def test_ai_layout_list_dispatches(self, tmp_path, capsys):
-        from ai_cli.main import cli
-
-        with (
-            patch("sys.argv", ["ai", "layout", "list"]),
-            patch("ai_cli.layout._layouts_dir", return_value=tmp_path),
+            patch("subprocess.run", return_value=MagicMock(returncode=0)) as run,
             pytest.raises(SystemExit) as exc,
         ):
             cli()
-        assert exc.value.code == 0
-
-    def test_ai_layout_validate_dispatches(self, tmp_path, capsys):
-        from ai_cli.main import cli
-
-        _write_layout(tmp_path, "test", _MINIMAL_LAYOUT)
-        with (
-            patch("sys.argv", ["ai", "layout", "validate", "test"]),
-            patch("ai_cli.layout._layouts_dir", return_value=tmp_path),
-            pytest.raises(SystemExit) as exc,
-        ):
-            cli()
-        assert exc.value.code == 0
+        out = capsys.readouterr().out
+        ran_script = run.called and run.call_args.args[0][0] == sys.executable
+        if exc.value.code != 0 or fragment not in out or ran_script is not applies:
+            wrong.append((args, exc.value.code, out))
+    assert wrong == []
+    assert (tmp_path / "layout-test-main.json").exists()
 
 
-# ---------------------------------------------------------------------------
-# _layouts_dir and _dynamic_profile_dir helpers
-# ---------------------------------------------------------------------------
-
-
-class TestLayoutDirHelpers:
-    def test_layouts_dir_returns_path(self):
-        """line 111: _layouts_dir() returns a Path object."""
-        from ai_cli.layout import _layouts_dir
-
-        result = _layouts_dir()
-        assert isinstance(result, Path)
-
-    def test_dynamic_profile_dir_creates_and_returns_path(self, tmp_path):
-        """lines 128-130: _dynamic_profile_dir creates the directory and returns it."""
-        from ai_cli.layout import _dynamic_profile_dir
-
-        with patch("pathlib.Path.home", return_value=tmp_path):
-            result = _dynamic_profile_dir()
-        assert result.exists()
-        assert result.is_dir()
-
-
-# ---------------------------------------------------------------------------
-# load_layout — non-mapping YAML
-# ---------------------------------------------------------------------------
-
-
-class TestLoadLayoutNonMapping:
-    def test_when_yaml_is_a_list_then_raises_value_error(self, tmp_path):
-        """line 159: YAML content that is not a dict raises ValueError."""
-        from ai_cli.layout import load_layout
-
-        layout_file = tmp_path / "bad.yaml"
-        layout_file.write_text("- item1\n- item2\n")
-        with patch("ai_cli.layout._layouts_dir", return_value=tmp_path):
-            with pytest.raises(ValueError, match="YAML mapping"):
-                load_layout("bad")
-
-
-# ---------------------------------------------------------------------------
-# generate_layout_profiles — session type detection and color fields
-# ---------------------------------------------------------------------------
-
-
-class TestGenerateLayoutProfilesExtended:
-    """Covers session_type flow-through, always-Default parent, and color fields."""
-
-    def _make_tab(
-        self, session_type: str, tab_color: str = "#1e88e5", bg: str | None = None, fg: str | None = None
-    ) -> dict:
-        tab = {
-            "name": "tab1",
-            "session_type": session_type,
-            "colors": {"tab_color": tab_color},
-            "root": {"dir": "~"},
-        }
-        if bg:
-            tab["colors"]["background"] = bg
-        if fg:
-            tab["colors"]["foreground"] = fg
-        return tab
-
-    def _run(self, session_type: str, tmp_path: Path, **color_kwargs):
-        layout_data = {
-            "name": "test",
-            "tabs": [self._make_tab(session_type, **color_kwargs)],
-        }
-        layout = Layout(**layout_data)
-        icon_mock = MagicMock(return_value=None)
-        with (
-            patch("ai_cli.layout._dynamic_profile_dir", return_value=tmp_path),
-            patch("ai_cli.layout.generate_session_icon", icon_mock),
-        ):
-            generate_layout_profiles(layout)
-        profile_file = tmp_path / "layout-test-tab1.json"
-        profile = json.loads(profile_file.read_text())["Profiles"][0]
-        return profile, icon_mock
-
-    def test_every_session_type_parents_to_default(self, tmp_path):
-        # Named per-type profiles retired — every layout profile parents to Default.
-        for stype in ("cc", "agy", "shell", "chrome", "caffeinate", "ssh"):
-            profile, _ = self._run(stype, tmp_path)
-            assert profile["Dynamic Profile Parent Name"] == "Default", stype
-
-    def test_session_type_flows_to_icon_generation(self, tmp_path):
-        # generate_session_icon(session_key, tab_hex, session_type, icon_color)
-        _, icon_mock = self._run("chrome", tmp_path)
-        assert icon_mock.call_args.args[2] == "chrome"
-
-    @pytest.mark.parametrize("session_type", ["bogus", "gemini"])
-    def test_given_unsupported_session_type_when_validated_then_rejects_it(self, session_type):
-        with pytest.raises(ValidationError):
-            Layout.model_validate(
-                {"name": "t", "tabs": [{"name": "x", "session_type": session_type, "root": {"dir": "~"}}]}
-            )
-
-    def test_background_color_included_when_set(self, tmp_path):
-        """line 214: bg_hex present → profile has 'Background Color' key."""
-        profile, _ = self._run("cc", tmp_path, bg="#111111")
-        assert "Background Color" in profile
-
-    def test_foreground_color_included_when_set(self, tmp_path):
-        """line 216: foreground present → profile has 'Foreground Color' key."""
-        profile, _ = self._run("cc", tmp_path, fg="#ffffff")
-        assert "Foreground Color" in profile
-
-
-# ---------------------------------------------------------------------------
-# cmd_layout_apply
-# ---------------------------------------------------------------------------
-
-
-class TestCmdLayoutApply:
-    def test_when_layout_not_found_then_returns_1(self, tmp_path, capsys):
-        """lines 283-287: FileNotFoundError prints error and returns 1."""
-        from ai_cli.layout import cmd_layout_apply
-
-        with patch("ai_cli.layout._layouts_dir", return_value=tmp_path):
-            result = cmd_layout_apply("nonexistent")
-        assert result == 1
-        assert "Error:" in capsys.readouterr().err
-
-    def test_when_layout_valid_then_runs_script_and_returns_code(self, tmp_path):
-        """lines 289-298: valid layout generates profiles and runs the launch script."""
-        from ai_cli.layout import cmd_layout_apply
-
-        _write_layout(tmp_path, "myapp", _MINIMAL_LAYOUT)
-        fake_proc = MagicMock()
-        fake_proc.returncode = 0
-        with (
-            patch("ai_cli.layout._layouts_dir", return_value=tmp_path),
-            patch("ai_cli.layout._dynamic_profile_dir", return_value=tmp_path),
-            patch("ai_cli.layout.generate_session_icon", return_value=None),
-            patch("subprocess.run", return_value=fake_proc),
-        ):
-            result = cmd_layout_apply("myapp")
-        assert result == 0
-
-
-# ---------------------------------------------------------------------------
-# _write_launch_script
-# ---------------------------------------------------------------------------
-
-
-class TestWriteLaunchScript:
-    def test_generates_temp_python_file_with_iterm2_content(self, tmp_path):
-        """lines 350-399: generates a .py file importing iterm2 with tab setup."""
-        from ai_cli.layout import _write_launch_script
-
-        layout = Layout(**_MINIMAL_LAYOUT)
-        script_path = _write_launch_script(layout)
-        try:
-            assert script_path.exists()
-            assert script_path.suffix == ".py"
-            content = script_path.read_text()
-            assert "import iterm2" in content
-            assert "async def main" in content
-            assert "iterm2.run_until_complete" in content
-        finally:
-            script_path.unlink(missing_ok=True)
-
-    def test_multi_tab_layout_generates_create_tab_calls(self):
-        """lines 381-388: each non-first tab generates async_create_tab in the script."""
-        from ai_cli.layout import _write_launch_script
-
-        multi_tab = {
-            "name": "multi",
-            "tabs": [
-                {"name": "tab-a", "session_type": "cc", "root": {"dir": "~"}},
-                {"name": "tab-b", "session_type": "agy", "root": {"dir": "~"}},
-            ],
-        }
-        layout = Layout(**multi_tab)
-        script_path = _write_launch_script(layout)
-        try:
-            content = script_path.read_text()
-            assert "async_create_tab" in content
-            assert "tab-b" in content
-        finally:
-            script_path.unlink(missing_ok=True)
-
-
-# ---------------------------------------------------------------------------
-# run_layout_command default (apply)
-# ---------------------------------------------------------------------------
-
-
-class TestRunLayoutCommandApply:
-    def test_unknown_subcommand_applies_layout_by_name(self, tmp_path):
-        """line 426: unrecognized sub = layout name → calls cmd_layout_apply."""
-        _write_layout(tmp_path, "myapp", _MINIMAL_LAYOUT)
-        fake_proc = MagicMock()
-        fake_proc.returncode = 0
-        with (
-            patch("ai_cli.layout._layouts_dir", return_value=tmp_path),
-            patch("ai_cli.layout._dynamic_profile_dir", return_value=tmp_path),
-            patch("ai_cli.layout.generate_session_icon", return_value=None),
-            patch("subprocess.run", return_value=fake_proc),
-        ):
-            result = run_layout_command(["myapp"])
-        assert result == 0
+def test_given_incomplete_layout_args_when_dispatched_then_each_exits_1():
+    rows = [[], ["validate"], ["profiles"]]
+    assert [args for args in rows if run_layout_command(args) != 1] == []
