@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import output as _out
+from .native_banner import post_native_banner
 from .output import Untagged
 
 
@@ -98,12 +100,14 @@ class Notifier:
         channels: list[str] | None = None,
         source: str = "",
         url: str | None = None,
+        feature: str = "general",
     ) -> list[NotificationResult]:
         """Fire all enabled channels in parallel. Returns per-channel results. Never raises.
 
         ``url`` is opened on click on Windows and appended as the last body line elsewhere. A URL
         whose scheme is not in ``[notifications] url_schemes`` is dropped, the notification still
-        goes out, and every result's ``error`` names the refused scheme.
+        goes out, and every result's ``error`` names the refused scheme. ``feature`` is the class
+        a configured ``[notifications] command`` receives for its ``{feature}`` placeholder.
         """
         _tags = tags or []
         active = self._resolve_channels(channels)
@@ -120,7 +124,11 @@ class Notifier:
         all_primaries_failed = not active or all(not r.success for r in primary_results)
         if all_primaries_failed and self._cfg.get("os_fallback", True):
             app_id = self._cfg.get("windows", {}).get("app_id", "")
-            results.append(_send_os_notification(title, body, url=link, app_id=app_id))
+            results.append(
+                _send_os_notification(
+                    title, body, url=link, app_id=app_id, feature=feature, command=self._cfg.get("command") or []
+                )
+            )
 
         if refused:
             for r in results:
@@ -242,47 +250,65 @@ def _send_discord(webhook_url: str, title: str, body: str, priority: str, url: s
         return NotificationResult(channel="discord", success=False, error=str(exc))
 
 
-def _send_os_notification(title: str, body: str, url: str | None = None, app_id: str = "") -> NotificationResult:
-    """Fire an OS-native desktop notification.
+def _send_os_notification(
+    title: str,
+    body: str,
+    url: str | None = None,
+    app_id: str = "",
+    *,
+    feature: str = "general",
+    command: list[str] | None = None,
+) -> NotificationResult:
+    """Fire one desktop notification through the configured command or the OS's own banner.
 
-    - macOS: osascript
-    - Windows: a Windows-Toasts toast, raised in-process; a missing library or a refused
-      toast is reported as a failure. ``url`` becomes the toast's ``launch_action``, which
-      Windows opens on click after this process has exited. A non-empty ``app_id`` (a
-      registered AUMID) selects ``InteractableWindowsToaster``.
-    - Linux/other: notify-send
-
-    On macOS and Linux ``url`` is appended to the body as its last line.
+    A non-empty ``command`` (``[notifications] command``) replaces the native banner on macOS
+    and Linux: it runs as ``command + [title, body]`` with ``{feature}`` in any element
+    replaced by ``feature``. A command that cannot be found posts nothing and is reported as a
+    failure; it never falls back to the native banner. Windows always raises its toast, where
+    ``url`` opens on click; elsewhere ``url`` is appended to the body as its last line.
     """
     if url and sys.platform != "win32":
         body = f"{body}\n{url}"
+    if command and sys.platform != "win32":
+        return _run_notification_command(command, feature, title, body)
     try:
-        if sys.platform == "darwin":
-            subprocess.run(
-                [
-                    "osascript",
-                    "-e",
-                    "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run",
-                    title,
-                    body,
-                ],
-                capture_output=True,
-                timeout=5,
-                check=False,
-            )
-        elif sys.platform == "win32":
-            try:
-                from windows_toasts import InteractableWindowsToaster, Toast, WindowsToaster
-            except ImportError as exc:
-                return NotificationResult(channel="os", success=False, error=f"windows-toasts is not installed: {exc}")
-            toaster = InteractableWindowsToaster("ai-cli-utils", app_id) if app_id else WindowsToaster("ai-cli-utils")
-            toast = Toast(text_fields=[title, body], launch_action=url) if url else Toast(text_fields=[title, body])
-            toaster.show_toast(toast)
-        else:
-            subprocess.run(["notify-send", title, body], capture_output=True, timeout=5, check=False)
-        return NotificationResult(channel="os", success=True)
+        error = post_native_banner(title, body, url=url, app_id=app_id)
     except Exception as exc:
         return NotificationResult(channel="os", success=False, error=str(exc))
+    return NotificationResult(channel="os", success=error is None, error=error)
+
+
+def _run_notification_command(command: list[str], feature: str, title: str, body: str) -> NotificationResult:
+    argv = [part.replace("{feature}", feature) for part in command]
+    if shutil.which(argv[0]) is None:
+        return NotificationResult(channel="os", success=False, error=f"notification command not found: {argv[0]}")
+    try:
+        proc = subprocess.run([*argv, title, body], capture_output=True, text=True, timeout=10, check=False)
+    except Exception as exc:
+        return NotificationResult(channel="os", success=False, error=f"{argv[0]} could not run: {exc}")
+    if proc.returncode != 0:
+        lines = (proc.stdout or "").strip().splitlines()
+        detail = f": {lines[0]}" if lines else ""
+        return NotificationResult(channel="os", success=False, error=f"{argv[0]} exited {proc.returncode}{detail}")
+    return NotificationResult(channel="os", success=True)
+
+
+def notify_desktop(
+    title: str, body: str, *, feature: str, macos_banner_only: bool = False
+) -> NotificationResult | None:
+    """Post one desktop notification with the ``[notifications]`` config; ``None`` when nothing was due.
+
+    ``macos_banner_only`` keeps a caller that has only ever bannered on macOS from starting to
+    post on Linux or Windows: there it posts only through a configured command, and Windows,
+    which ignores the command, gets nothing.
+    """
+    cfg = Notifier._load_config()
+    command = cfg.get("command") or []
+    if macos_banner_only and sys.platform != "darwin" and (not command or sys.platform == "win32"):
+        return None
+    return _send_os_notification(
+        title, body, app_id=cfg.get("windows", {}).get("app_id", ""), feature=feature, command=command
+    )
 
 
 class NotificationManager:
