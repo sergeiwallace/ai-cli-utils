@@ -938,7 +938,38 @@ def _verify_update_parity(
         path for path in template_paths if path not in {"copier.yml", "copier.yaml"} and not path.startswith(".copier-")
     }
     expected_paths -= ignored_paths
-    missing_paths = sorted(path for path in expected_paths if not (_path_candidates(path) & changed_paths))
+
+    def carries_template_change(path: str) -> bool:
+        """Whether the project's own copy of a modified file already holds every line each static hunk sets."""
+        if not _path_candidates(path) & (previous_template_paths or set()):
+            return False
+        hunks = [hunk for hunk in template_hunks if _path_candidates(hunk[0]) & _path_candidates(path)]
+        if not hunks or any(
+            path not in verified_render_paths and marker in line
+            for _, removed, added in hunks
+            for line in (*removed, *added)
+            for marker in ("{{", "{%")
+        ):
+            return False
+        for candidate in _path_candidates(path):
+            try:
+                lines = Counter(
+                    (project_dir / candidate).read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+                )
+            except OSError:
+                continue
+            if all(
+                Counter(added) <= lines and not any(line in lines for line in removed if line not in added)
+                for _, removed, added in hunks
+            ):
+                return True
+        return False
+
+    missing_paths = sorted(
+        path
+        for path in expected_paths
+        if not (_path_candidates(path) & changed_paths) and not carries_template_change(path)
+    )
     if missing_paths:
         return f"template parity failed: missing changed file(s): {', '.join(missing_paths)}"
 
