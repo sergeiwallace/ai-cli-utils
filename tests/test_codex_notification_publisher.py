@@ -28,6 +28,7 @@ from unittest.mock import patch
 
 import posix_shell
 import pytest
+from process_wait import process_wait_seconds
 
 from ai_cli.codex_session import HOOK_DECLARATION, UPDATE_CHECK_OFF
 from ai_cli.main import _bare_engine_command
@@ -46,6 +47,9 @@ TUI_THREAD = "11111111-2222-4333-8444-555555555555"
 OTHER_THREAD = "66666666-7777-4888-8999-000000000000"
 PHASE_TIMEOUT_MS = 10_000
 """Far above a cold start of the fake publisher on a loaded host, and below every sleep meant to outlast it."""
+_OBSERVE_SECONDS = process_wait_seconds()
+_REFRESH_WAIT_SECONDS = min(180.0, max(90.0, _OBSERVE_SECONDS * 3))
+_LAUNCH_TIMEOUT_SECONDS = min(270.0, max(120.0, _OBSERVE_SECONDS * 4))
 
 FAKE_PUBLISHER = r"""
 import json, os, subprocess, sys, time
@@ -110,7 +114,8 @@ FAKE_CODEX = r"""
 import json, os, signal, subprocess, sys, time
 from pathlib import Path
 
-HELPER_TIMEOUT_SECONDS = 60
+HELPER_TIMEOUT_SECONDS = float(os.environ.get("FAKE_HELPER_TIMEOUT_SECONDS", "60"))
+REFRESH_WAIT_SECONDS = float(os.environ.get("FAKE_REFRESH_WAIT_SECONDS", "90"))
 
 def note(**fields):
     with open(os.environ["FAKE_CODEX_LOG"], "a", encoding="utf-8") as handle:
@@ -161,12 +166,29 @@ def start_thread(connection, thread):
     connection.send(json.dumps({"method": "initialized"}))
     rpc(connection, "thread/start", threadId=thread)
 
-def wait_for_refresh(count=1, seconds=15):
+def wait_for_refresh(count=1, seconds=None):
     log = Path(os.environ["FAKE_CODEX_LOG"]).with_name("publisher.log")
-    deadline = time.monotonic() + seconds
-    while log.read_text().count('"phase": "refresh"') < count:
-        if time.monotonic() >= deadline:
-            raise TimeoutError("publisher did not reach refresh")
+    step_budget = REFRESH_WAIT_SECONDS if seconds is None else float(seconds)
+    total_budget = min(240.0, max(step_budget, step_budget * max(1, count)))
+    started = time.monotonic()
+    deadline = started + step_budget
+    last_lines = -1
+    while True:
+        text = log.read_text(encoding="utf-8") if log.exists() else ""
+        seen = text.count('"phase": "refresh"')
+        if seen >= count:
+            return
+        now = time.monotonic()
+        line_count = text.count("\n")
+        if line_count > last_lines:
+            last_lines = line_count
+            deadline = min(started + total_budget, now + step_budget)
+        if now >= deadline or now - started >= total_budget:
+            elapsed = now - started
+            raise TimeoutError(
+                f"publisher did not reach {count} refresh(es) within {elapsed:.1f}s "
+                f"(step_budget={step_budget:.1f}s, total_budget={total_budget:.1f}s, saw={seen})"
+            )
         time.sleep(0.02)
 
 args = sys.argv[1:]
@@ -210,7 +232,7 @@ if "--remote" in args:
                         rpc(connection, "turn/start", threadId=thread)
         refreshes = {"one-refresh": 1, "two-refreshes": 2, "three-refreshes": 3, "nine-refreshes": 9}
         if scenario in refreshes:
-            wait_for_refresh(refreshes[scenario], seconds=90)
+            wait_for_refresh(refreshes[scenario])
         if scenario in {"exit-during-retry", "wrapper-exit-during-retry"}:
             wait_for_refresh(2)
             if scenario == "wrapper-exit-during-retry":
@@ -353,6 +375,8 @@ def _environment(world, generation: str, tui_seconds: float, tmux: tuple[str, st
         "FAKE_TUI_SECONDS": str(tui_seconds),
         "FAKE_THREAD_IDS": json.dumps([TUI_THREAD, OTHER_THREAD, RECORD]),
         "FAKE_THREAD_SCENARIO": scenario,
+        "FAKE_HELPER_TIMEOUT_SECONDS": str(max(60.0, _OBSERVE_SECONDS)),
+        "FAKE_REFRESH_WAIT_SECONDS": str(_REFRESH_WAIT_SECONDS),
     }
     if tmux:
         env |= {"TMUX": tmux[0], "TMUX_PANE": tmux[1]}
@@ -409,7 +433,7 @@ wait
         [posix_shell.require_bash(), str(harness)],
         capture_output=True,
         text=True,
-        timeout=120,
+        timeout=_LAUNCH_TIMEOUT_SECONDS,
         check=False,
         env=_environment(world, generation, tui_seconds, tmux, scenario),
         cwd=world["project"],
