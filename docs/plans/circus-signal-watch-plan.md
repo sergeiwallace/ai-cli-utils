@@ -2,7 +2,7 @@
 title: "Circus-Managed signal-watch"
 category: plan
 tags: [signal-watch, circus, handoff, process-management]
-status: implemented
+status: superseded
 source: session-2026-04-01
 ---
 

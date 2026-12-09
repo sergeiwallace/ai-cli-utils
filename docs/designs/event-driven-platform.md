@@ -2,7 +2,7 @@
 title: "Event-Driven Platform Architecture"
 category: design
 tags: [event-driven, nats, pub-sub, messaging, fleet, sync, architecture, platform]
-status: approved
+status: implemented
 source: myproject
 ---
 
@@ -14,7 +14,7 @@ source: myproject
 
 # Event-Driven Platform Architecture — Design Document
 
-**Status:** APPROVED
+**Status:** IMPLEMENTED
 
 **Created:** 2026-03-24
 

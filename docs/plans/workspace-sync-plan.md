@@ -2,7 +2,7 @@
 title: "ai ws — Workspace-wide git pull/rebase for all repos and worktrees"
 category: plan
 tags: [git, worktrees, workspace, sync]
-status: in_progress
+status: implemented
 source: internal
 date: 2026-04-25
 template_version: "plan-1.0.0"
@@ -11,7 +11,7 @@ template_version: "plan-1.0.0"
 
 # ai ws — Workspace-wide git pull/rebase
 
-**Status:** IN PROGRESS
+**Status:** IMPLEMENTED
 
 **Created:** 2026-04-25
 
