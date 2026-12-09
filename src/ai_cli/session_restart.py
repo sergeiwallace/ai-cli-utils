@@ -2184,20 +2184,51 @@ def observe_health(session: str, record: dict, settings: dict, health: dict, com
         "host": host,
     }
     _atomic_json(state_path, state)
+    _append_health_log(entry)
+    return entry
+
+
+HEALTH_LOG_MAX_BYTES = 10 * 1024 * 1024
+HEALTH_LOG_BACKUP_COUNT = 5
+
+
+def _rotate_health_log(log_path: Path, incoming_bytes: int, *, max_bytes: int, backups: int) -> None:
+    if max_bytes <= 0 or not log_path.is_file():
+        return
+    current_size = log_path.stat().st_size
+    if current_size <= 0 or current_size + incoming_bytes <= max_bytes:
+        return
+    if backups <= 0:
+        log_path.unlink(missing_ok=True)
+        return
+    for idx in range(backups - 1, 0, -1):
+        older = log_path.with_name(f"{log_path.name}.{idx}")
+        if older.exists():
+            older.replace(log_path.with_name(f"{log_path.name}.{idx + 1}"))
+    log_path.replace(log_path.with_name(f"{log_path.name}.1"))
+
+
+def _append_health_log(entry: dict) -> None:
+    """Append one JSONL entry to ``health.log``, rotating under a separate lock file."""
     root = config.get_xdg_state_home() / "restart-session"
     root.mkdir(parents=True, exist_ok=True)
-    with portalocker.Lock(root / "health.log", mode="a", encoding="utf-8", timeout=5) as output:
-        output.write(json.dumps(entry, sort_keys=True) + "\n")
-    return entry
+    line = json.dumps(entry, sort_keys=True) + "\n"
+    log_path = root / "health.log"
+    with portalocker.Lock(root / "health.log.lock", mode="a", timeout=5):
+        _rotate_health_log(
+            log_path,
+            len(line.encode("utf-8")),
+            max_bytes=HEALTH_LOG_MAX_BYTES,
+            backups=HEALTH_LOG_BACKUP_COUNT,
+        )
+        with log_path.open("a", encoding="utf-8") as output:
+            output.write(line)
 
 
 def _health_log(entry: dict) -> None:
     """Append one action line to ``health.log``; the log is evidence, never a reason to stop."""
-    root = config.get_xdg_state_home() / "restart-session"
     with contextlib.suppress(OSError, portalocker.LockException):
-        root.mkdir(parents=True, exist_ok=True)
-        with portalocker.Lock(root / "health.log", mode="a", encoding="utf-8", timeout=5) as output:
-            output.write(json.dumps(entry, sort_keys=True) + "\n")
+        _append_health_log(entry)
 
 
 def _pressure_gate(health: dict) -> Callable[[], None]:
