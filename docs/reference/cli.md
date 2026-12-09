@@ -40,7 +40,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai iterm2`](#ai-iterm2) | iTerm2 session tracking |
 | [`ai iterm2 restore`](#ai-iterm2-restore) | Re-attach the recorded sessions in iTerm2 (macOS) |
 | [`ai iterm2 sessions`](#ai-iterm2-sessions) | List the sessions recorded for iTerm2 restore; prune or refresh them |
-| [`ai layout`](#ai-layout) | Apply a tmux pane layout. |
+| [`ai layout`](#ai-layout) | Apply an iTerm2 pane layout. |
 | [`ai layout _apply`](#ai-layout-_apply) |  |
 | [`ai layout list`](#ai-layout-list) | List the available layout files |
 | [`ai layout profiles`](#ai-layout-profiles) | Regenerate a layout's iTerm2 Dynamic Profiles without relaunching it |
@@ -750,7 +750,7 @@ List the sessions recorded for iTerm2 restore; prune or refresh them
 ai layout [OPTIONS] NAME | COMMAND [ARGS]...
 ```
 
-Apply a tmux pane layout. `ai layout NAME` applies the layout file NAME; the commands below list, validate or regenerate profiles for a layout instead.
+Apply an iTerm2 pane layout. `ai layout NAME` applies the layout file NAME (requires the optional `iterm2` Python package); the commands below list, validate or regenerate profiles for a layout instead.
 
 | Short | Long | Value | Description |
 |---|---|---|---|
