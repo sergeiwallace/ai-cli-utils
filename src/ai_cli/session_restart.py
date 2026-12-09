@@ -750,7 +750,9 @@ def _settings(cwd: Path) -> list[dict]:
     return settings
 
 
-def activation_gate(cwd: Path) -> None:
+def activation_gate(cwd: Path, settings: dict) -> None:
+    if not settings["require_remote_control"]:
+        return
     enabled = None
     try:
         for settings in _settings(cwd):
@@ -1625,7 +1627,7 @@ def assess(
     cwd = Path(record.get("cwd", "")).resolve()
     if not record.get("cwd") or not cwd.is_dir():
         raise Refusal("not-managed", "working directory unavailable")
-    activation_gate(cwd)
+    activation_gate(cwd, settings)
     rows = record_tail(record)
     idle_gate(record, rows, settings)
     descendants_gate(record["pid"], cwd, record.get("name"))
@@ -2476,7 +2478,7 @@ def _check(record: dict, settings: dict, commands: dict) -> dict:
     for name, check in (
         ("live-supervisor-uptime", lambda: managed_gate(record, settings)),
         ("boot-recipe", lambda: boot_recipe_gate(record)),
-        ("rc-activation", lambda: activation_gate(cwd)),
+        ("rc-activation", lambda: activation_gate(cwd, settings)),
         ("idle-background-transcript", lambda: idle_gate(record, transcript_rows(), settings)),
         ("background-descendants", lambda: descendants_gate(record["pid"], cwd, record.get("name"))),
     ):

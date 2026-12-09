@@ -461,25 +461,24 @@ class PsutilProbe(ProcessProbe):
     def start_time_match(self, pid: int, recorded: object) -> StartTimeMatch:
         """Match a numeric ``procStart``, or the ``ps -o lstart`` text macOS records carry.
 
-        A disagreeing lstart value answers UNRECORDED rather than UNPROVEN. Its UTC
-        rendering is measured on macOS records, but the text names no zone, so a writer
-        that rendered local time would otherwise turn every running session on that
-        host into "unproven", and the launcher would resume a transcript a live process
-        is still appending to. UNRECORDED keeps the historical refusal: reading this
-        form can only add proven matches, never remove a block.
+        ``lstart`` carries no timezone name, so it is matched against both UTC and the
+        host's local timezone (including both DST folds). A live session rendered in either
+        zone answers ``MATCH``; a recycled pid whose start time matches neither answers
+        ``UNPROVEN`` so the launcher frees the reserved name without signalling the
+        unrelated process.
         """
-        lstart = _recorded_lstart_epoch_seconds(recorded)
-        expected = lstart if lstart is not None else _recorded_epoch_seconds(recorded)
-        if expected is None:
-            return StartTimeMatch.UNRECORDED
+        candidates = _recorded_lstart_candidates(recorded)
+        if not candidates:
+            expected = _recorded_epoch_seconds(recorded)
+            if expected is None:
+                return StartTimeMatch.UNRECORDED
+            candidates = (expected,)
         try:
             actual = psutil.Process(pid).create_time()
         except (psutil.Error, OSError):
             return StartTimeMatch.UNPROVEN
-        if abs(actual - expected) <= _START_TIME_TOLERANCE_SECONDS:
+        if any(abs(actual - expected) <= _START_TIME_TOLERANCE_SECONDS for expected in candidates):
             return StartTimeMatch.MATCH
-        if lstart is not None:
-            return StartTimeMatch.UNRECORDED
         return StartTimeMatch.UNPROVEN
 
     def capture_identity(self, pid: int) -> ProcessIdentity | None:
@@ -638,33 +637,42 @@ def _recorded_epoch_seconds(recorded: object) -> float | None:
 _LSTART_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
-def _recorded_lstart_epoch_seconds(recorded: object) -> float | None:
-    """Interpret a ``ps -o lstart`` style ``procStart`` (``Mon Oct  5 21:28:33 2026``) as UTC.
+def _recorded_lstart_candidates(recorded: object) -> tuple[float, ...]:
+    """Interpret a ``ps -o lstart`` style ``procStart`` (``Mon Oct  5 21:28:33 2026``) as UTC or local.
 
-    Measured on macOS: Claude Code records ``procStart`` in exactly this text, rendered
-    in UTC (the host ran at UTC-4 and the record read four hours ahead of ``ps``'s
-    local rendering of the same process), truncated to the second. None of the numeric
-    forms :func:`_recorded_epoch_seconds` reads, so before this every macOS record read
-    as UNRECORDED and a stopped session could never be proved to be the recorded one.
+    Measured on macOS: Claude Code records ``procStart`` in this text without a timezone
+    name, truncated to the second. Returning both UTC and host-local candidates (with both
+    DST folds) proves a live session regardless of which zone the writer rendered while
+    allowing a recycled pid that matches neither to be classified as ``UNPROVEN``.
 
     Parsed by hand rather than with ``strptime``, whose ``%a``/``%b`` follow the
     current locale; the record's names are always English.
     """
     if not isinstance(recorded, str):
-        return None
+        return ()
     parts = recorded.split()
     if len(parts) != 5 or parts[1] not in _LSTART_MONTHS:
-        return None
+        return ()
     clock = parts[3].split(":")
     if len(clock) != 3:
-        return None
+        return ()
     try:
-        hour, minute, second = (int(unit) for unit in clock)
+        year = int(parts[4])
         month = _LSTART_MONTHS.index(parts[1]) + 1
-        moment = datetime(int(parts[4]), month, int(parts[2]), hour, minute, second, tzinfo=UTC)
-    except ValueError:
-        return None
-    return moment.timestamp()
+        day = int(parts[2])
+        hour, minute, second = (int(unit) for unit in clock)
+        utc_moment = datetime(year, month, day, hour, minute, second, tzinfo=UTC)
+        candidates = [utc_moment.timestamp()]
+    except (ValueError, OSError, OverflowError):
+        return ()
+    for fold in (0, 1):
+        try:
+            local_ts = utc_moment.replace(tzinfo=None, fold=fold).timestamp()
+        except (ValueError, OSError, OverflowError):
+            continue
+        if local_ts not in candidates:
+            candidates.append(local_ts)
+    return tuple(candidates)
 
 
 def normalize_proc_start(recorded: object) -> object:

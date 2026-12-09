@@ -1864,6 +1864,25 @@ def test_given_activation_when_restart_then_settings_preserved(world, kind):
         assert not world.signals
 
 
+@pytest.mark.parametrize("required", [True, False])
+def test_given_remote_control_off_when_the_host_config_does_not_require_it_then_the_restart_proceeds(world, required):
+    path = world.root / ".claude" / "settings.json"
+    path.write_text('{"remoteControlAtStartup":false}', encoding="utf-8")
+    world.settings["restart_session"]["require_remote_control"] = required
+    code, report, _ = world.cli("-X", SESSION_ID)
+    if required:
+        assert code == 1 and report["reason"] == "rc-activation"
+        assert not world.signals
+    else:
+        assert code == 0 and report["reason"] == "restarted"
+    assert path.read_text(encoding="utf-8") == '{"remoteControlAtStartup":false}'
+
+
+def test_given_a_non_boolean_remote_control_requirement_when_config_is_read_then_it_is_refused():
+    with pytest.raises(ValueError, match="require_remote_control"):
+        config.read_restart_config({"restart_session": {"require_remote_control": "no"}})
+
+
 def test_given_inaccessible_settings_when_restart_then_no_signal(world, monkeypatch):
     path = world.cwd / ".claude" / "settings.local.json"
     original = Path.stat
