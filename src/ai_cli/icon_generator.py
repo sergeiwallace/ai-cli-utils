@@ -227,6 +227,8 @@ def generate_dynamic_profile(
         "Use Separate Colors for Light and Dark Mode": True,
         "Icon": 2,  # 2 = custom icon; must be explicit — not reliably inherited
         "Title Components": 1,  # 1 = session name only ("Name" dropdown option)
+        "Option Key Sends": 2,
+        "Right Option Key Sends": 2,
     }
     # Inject Shift+Enter → CSI u escape sequence automatically so CC sessions
     # handle newline-without-submit without any manual iTerm2 configuration.
