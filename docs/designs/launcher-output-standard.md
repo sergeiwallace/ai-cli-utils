@@ -2,7 +2,7 @@
 title: "Launcher Output Standard — Design Document"
 category: design
 tags: [design, output, logging, cli-ux, launch, terminal]
-status: draft
+status: implemented
 template_version: "design-1.0.0"
 ---
 
@@ -10,7 +10,7 @@ template_version: "design-1.0.0"
 
 # Launcher Output Standard — Design Document
 
-**Status:** DRAFT
+**Status:** IMPLEMENTED
 
 **Created:** 2026-10-13
 
@@ -266,10 +266,7 @@ Measured at base `06635ff`:
 
 ## Design Overview
 
-**Status:** Phase 1 (T-1, line discipline) implemented. Phase 2: T-2 and T-3
- implemented. Phase 3: T-4 and T-5 implemented. Phase 4:
-T-6 implemented; live reload check pending. Phase 5: T-7 implemented;
-live launch check pending.
+**Status:** Phases 1–5 (T-1 through T-7) implemented and verified with live checks (2026-12-09).
 
 Phase 1, as built under today's Click renderer:
 
@@ -1595,17 +1592,17 @@ makes it visible and does not fix it.
 
 | # | Phase | Section / Decision | Verified | Notes |
 |---|-------|--------------------|---------|-------|
-| 1 | N/A | **Design Overview filled**: confirm the `## Design Overview` section above is filled in with concrete implementation knowledge, not left as a stub | - [ ] | |
-| 2 | Phase 1 | Line discipline L1–L7; live reattach leaves a clean prompt | - [ ] | |
-| 3 | Phase 2 | One renderer; enforcement rules 1–4; D-1 as decided | - [ ] | |
+| 1 | N/A | **Design Overview filled**: confirm the `## Design Overview` section above is filled in with concrete implementation knowledge, not left as a stub | - [x] | Verified 2026-12-09: `## Design Overview` documents shipped behaviour across Phases 1–5 (T-1 through T-7) with exact modules, measurements, and test findings. |
+| 2 | Phase 1 | Line discipline L1–L7; live reattach leaves a clean prompt | - [x] | Verified 2026-12-09: `tests/test_line_discipline.py` green; live macOS PTY tmux attach/detach + `transport.restore_terminal()` / `output.reclaim_terminal()` restored `OPOST=True ONLCR=True`, emitted DEC resets + fence, and rendered the next record cleanly at column 0. |
+| 3 | Phase 2 | One renderer; enforcement rules 1–4; D-1 as decided | - [x] | Verified 2026-12-09: `src/ai_cli/output.py` uses `structlog.wrap_logger` (`:486`) + Rich `Console(force_terminal=True, markup=False, highlight=False, emoji=False, soft_wrap=True)` (`:592`) via `render_record` (`:654`); `tests/test_output_enforcement.py` and the 7 unit suites (`282 passed` total) pass. |
 | 4 | Phase 2 | `[output]` schema, refusal (D-5), call-time reading, README keys (D-2) | - [x] | T-3: `output_settings.py`, `data/output.toml`; `datetime.enabled`/`operation.required = true` refused until T-4/T-5 (driver decision (c)); sinks/progress keys arrive with T-6/T-7 |
-| 5 | Phase 2 | Live `ai c -R` shows coloured `[transport]` and `[dolt_server]` lines | - [ ] | |
+| 5 | Phase 2 | Live `ai c -R` shows coloured `[transport]` and `[dolt_server]` lines | - [x] | Verified 2026-12-09: live macOS PTY checks confirmed ANSI-coloured `[dolt_server]` (`ensure:`) and `[transport]` (`reconnect:` / `connect:`) lines alongside coloured `[launch]` and `[plan]` lines from `ai c -R --dry-run`. |
 | 6 | Phase 3 | Datetime element and D-3 presentation | - [x] | T-4: bare, first, `dim`; on by default; `format_datetime` shared by renderer and validator; session-script fallback stamped |
 | 7 | Phase 3 | Operation element; unmigrated-module allowlist empty; T-5 parity table | - [x] | T-5: every module migrated in one change, so no allowlist was needed; the parity rows are checked by `tests/test_launch_reporter.py` |
-| 8 | Phase 4 | Reload progress (D-4); live reload shows one updating row | - [ ] | T-6 built as D-4 (a): `ai internal progress`, `output.render_progress`, the supervisor's count, the open-row marker; all T-6 ACs green. Live reload on a real host not yet run |
-| 9 | Phase 5 | Three sinks agree; telemetry path (D-6) | - [x] | T-7: one `_write_records` feeds the terminal, the attached launch-log file and the telemetry buffer; `flush_sinks()` stores the batch locally, no bus publish (D-6 (a)); `_log_level` deleted. Live launch check not yet run |
+| 8 | Phase 4 | Reload progress (D-4); live reload shows one updating row | - [x] | Verified 2026-12-09: `tests/test_reload_progress.py` green; live `ai internal progress session reload terminal <1..6> ... script-updated` rendered via the supervisor's `printf "%s"` overwrote one terminal row (`\r\x1b[K`) for attempts 1–5 (yellow `Warning:` at attempt 3) and emitted the persistent red `Error:` line above attempt 6. |
+| 9 | Phase 5 | Three sinks agree; telemetry path (D-6) | - [x] | Verified 2026-12-09: `tests/test_output_sinks.py` green; live isolated `ai c` PTY launch confirmed the emitted `[launch] request: Error:` record matched across terminal PTY output, `launch-logs/c-*.log`, and `telemetry.db` (`telemetry.log.launch` event with matching ISO-8601 timestamp, tag, op, level, and text). |
 
-**Audit completed:** <!-- YYYY-MM-DD; update when all items above are checked -->
+**Audit completed:** 2026-12-09
 
 ## Risks and Mitigations
 
