@@ -149,6 +149,11 @@ notify_on_exit = true
 [notifications]
 os_fallback = true
 url_schemes = ["https", "http", "file", "vscode"]
+## Command that posts the desktop notification instead of the native banner on macOS and Linux
+## (Windows keeps its toast). It runs with the title and body appended; "{feature}" in any
+## element becomes the caller's feature class ("general" unless the caller names one). A
+## command that cannot be found posts nothing and is reported. Empty uses the native banner.
+# command = ["my-notifier", "--feature", "{feature}"]
 
 [notifications.windows]
 app_id = ""

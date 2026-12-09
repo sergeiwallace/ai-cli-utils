@@ -1080,6 +1080,7 @@ Send a notification through the configured channels
 | `-p` | `--priority` | `[urgent\|high\|default\|low]` | Notification priority  [default: default] |
 | `-c` | `--channel` | `[discord\|os]` | Only attempt this channel (repeatable); the OS fallback still fires when every channel fails |
 | `-S` | `--source` | `TEXT` | Source recorded in the notification log (e.g. nightly-job) |
+| `-f` | `--feature` | `TEXT` | Feature class passed to a configured [notifications] command as {feature}  [default: general] |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai p

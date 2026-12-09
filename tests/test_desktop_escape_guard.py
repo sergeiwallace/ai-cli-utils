@@ -47,17 +47,17 @@ class TestTheOriginalMistakeIsCaught:
     ):
         """The exact shape of the original banner-on-every-run mistake, reintroduced.
 
-        ``CONFLICT_LOG`` redirected, ``subprocess.run`` left alone. ``_is_mac`` is forced
-        so the macOS branch is the one under test on every platform -- the guard
+        ``CONFLICT_LOG`` redirected, ``subprocess.run`` left alone. ``sys.platform`` is
+        forced so the macOS branch is the one under test on every platform -- the guard
         intercepts before the real spawn, so it does not matter that ``osascript`` does
-        not exist off macOS.
+        not exist off macOS. The shared notifier swallows the refusal, so the record is
+        what reports it.
         """
         with (
             patch.object(sync, "CONFLICT_LOG", tmp_path / "conflicts.log"),
-            patch.object(sync, "_is_mac", return_value=True),
+            patch.object(sync.sys, "platform", "darwin"),
         ):
-            with pytest.raises(RuntimeError, match=r"reach the operator's desktop"):
-                sync.notify_conflicts(["memory/MEMORY.md"])
+            sync.notify_conflicts(["memory/MEMORY.md"])
 
         assert expect_desktop_escape == ["osascript"]
 
@@ -153,7 +153,7 @@ class TestTheGuardDoesNotBlockLegitimateTests:
         """
         with (
             patch.object(sync, "CONFLICT_LOG", tmp_path / "conflicts.log"),
-            patch.object(sync, "_is_mac", return_value=True),
+            patch.object(sync.sys, "platform", "darwin"),
             patch.object(sync.subprocess, "run") as run,
         ):
             sync.notify_conflicts(["memory/MEMORY.md"])
@@ -168,7 +168,7 @@ class TestTheGuardDoesNotBlockLegitimateTests:
         records nothing proves the recorder is not simply always non-empty.
         """
         log = tmp_path / "conflicts.log"
-        with patch.object(sync, "CONFLICT_LOG", log), patch.object(sync, "_is_mac", return_value=True):
+        with patch.object(sync, "CONFLICT_LOG", log), patch.object(sync.sys, "platform", "darwin"):
             sync.notify_conflicts([])
 
         assert not log.exists()
