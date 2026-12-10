@@ -70,6 +70,7 @@ import functools
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -895,8 +896,9 @@ class ResumeMove:
     """One resume artifact, and what the adoption decided to do with it.
 
     ``dest`` is None exactly when nothing is renamed — a lock that is removed, or
-    one left alone. Only ``"move"``, ``"merge"`` and ``"remove-stale-lock"`` mutate
-    anything. ``kept`` is the epoch a ``"merge"`` leaves in ``dest``.
+    one left alone. Only ``"move"``, ``"merge"``, ``"concat"`` and
+    ``"remove-stale-lock"`` mutate anything. ``kept`` is the epoch a ``"merge"``
+    leaves in ``dest``.
     """
 
     source: Path
@@ -909,10 +911,12 @@ class ResumeMove:
         # `dest` is None for every action that renames nothing, so it is narrowed here
         # rather than assumed from the action name -- the two are only kept in step by
         # construction, and a type checker cannot see that.
-        if self.dest is not None and self.action in ("move", "merge", "conflict"):
+        if self.dest is not None and self.action in ("move", "merge", "concat", "conflict"):
             renamed = f"{where} -> {self.dest.name}"
             if self.action == "merge":
                 return f"{renamed} merged (keeps the later timestamp {self.kept})"
+            if self.action == "concat":
+                return f"{renamed} concatenated (append-only series)"
             return renamed if self.action == "move" else f"{renamed} SKIPPED (target exists)"
         if self.action == "remove-stale-lock":
             return f"{where} removed (lock, no live holder)"
@@ -1148,6 +1152,61 @@ def _merged_epoch(*paths: Path) -> int | None:
     return None if None in epochs else max(e for e in epochs if e is not None)
 
 
+def _is_append_only_series(path: Path) -> bool:
+    """True when ``path`` is an append-only resume series safe to concatenate on key conflict.
+
+    ``history/<key>.jsonl`` and ``logs/<key>.log`` are line-oriented append-only
+    records: skipping on conflict strands the earlier key's half of the series,
+    whereas concatenating preserves every record under the new key.
+    """
+    return (path.parent.name == "history" and path.suffix == ".jsonl") or (
+        path.parent.name == "logs" and path.suffix == ".log"
+    )
+
+
+def _can_concat_series(*paths: Path) -> bool:
+    """True when every path is a regular non-symlink append-only resume series."""
+    return all(_is_append_only_series(path) and not path.is_symlink() and path.is_file() for path in paths)
+
+
+def _join_series_chunks(*chunks: bytes) -> bytes:
+    """Concatenate non-empty line-oriented byte chunks without fusing boundary lines."""
+    parts: list[bytes] = []
+    for chunk in chunks:
+        if not chunk:
+            continue
+        if parts and not parts[-1].endswith(b"\n"):
+            parts.append(b"\n")
+        parts.append(chunk)
+    return b"".join(parts)
+
+
+def _concat_series(source: Path, dest: Path, *, tail_bytes: int | None = None) -> None:
+    """Concatenate ``source`` into ``dest`` atomically, then remove ``source``.
+
+    When ``tail_bytes`` is None, ``dest``'s entire existing content is treated as
+    the trailing portion so ``source`` (the earlier key) lands before ``dest``
+    (keeping the newest records at the tail where reverse-scanning readers look).
+    When ``rekey_name_artifacts`` migrates several earlier keys in chronological
+    order, ``tail_bytes`` holds the byte length of ``dest``'s pre-existing content
+    (``0`` if ``dest`` was created during this run), inserting each earlier key's
+    lines in order before the pre-existing tail.
+    """
+    source_bytes = source.read_bytes()
+    dest_bytes = dest.read_bytes()
+    keep_tail = len(dest_bytes) if tail_bytes is None else min(tail_bytes, len(dest_bytes))
+    head = dest_bytes[:-keep_tail] if keep_tail else dest_bytes
+    tail = dest_bytes[-keep_tail:] if keep_tail else b""
+    combined = _join_series_chunks(head, source_bytes, tail)
+    tmp = dest.with_name(f".{dest.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+    try:
+        tmp.write_bytes(combined)
+        replace_file(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+    source.unlink()
+
+
 def migrate_resume_artifacts(
     old_key: str,
     new_key: str,
@@ -1156,6 +1215,7 @@ def migrate_resume_artifacts(
     resume_root: Path | None = None,
     dry_run: bool = False,
     lsof_fn: Callable[[str], str] | None = None,
+    _series_tail_bytes: dict[Path, int] | None = None,
 ) -> list[ResumeMove]:
     """Re-key ``old_key``'s resume artifacts to ``new_key``. Moves, never copies.
 
@@ -1169,10 +1229,13 @@ def migrate_resume_artifacts(
 
     An existing target is never overwritten. It is reported as a ``"conflict"``
     and left alone, because the destination artifact belongs to whoever already
-    holds the new name and is the only copy of it. The one exception is a poller
-    ``.notified`` marker whose source and target each hold one epoch: both mean
-    "this fault was announced", so the ``"merge"`` keeps the later epoch under the
-    new name and removes the source. A marker holding anything else conflicts.
+    holds the new name and is the only copy of it. Two exceptions preserve both
+    sides safely: a poller ``.notified`` marker whose source and target each hold
+    one epoch (``"merge"`` keeps the later epoch under the new name and removes
+    the source; a marker holding anything else conflicts), and an append-only
+    resume series (``history/<key>.jsonl`` or ``logs/<key>.log``), where
+    ``"concat"`` concatenates the earlier key's lines before the target's existing
+    records atomically and removes the source.
     """
     if not old_key or not new_key or old_key == new_key:
         return []
@@ -1194,20 +1257,25 @@ def migrate_resume_artifacts(
         if not dest.exists():
             planned.append(ResumeMove(source=source, dest=dest, action="move"))
             continue
+        if _can_concat_series(source, dest):
+            planned.append(ResumeMove(source=source, dest=dest, action="concat"))
+            continue
         kept = _merged_epoch(source, dest)
         planned.append(ResumeMove(source=source, dest=dest, action="conflict" if kept is None else "merge", kept=kept))
 
     if dry_run:
         return planned
 
-    # Only ``"move"`` and ``"merge"`` reach a rename, and only ``"merge"`` and
-    # ``"remove-stale-lock"`` an unlink. Every other action is inert by construction
-    # rather than by a check placed next to the mutation.
+    # Only ``"move"``, ``"merge"`` and ``"concat"`` reach a rename, and only ``"merge"``,
+    # ``"concat"`` and ``"remove-stale-lock"`` an unlink. Every other action is inert
+    # by construction rather than by a check placed next to the mutation.
     for move in planned:
         if move.action == "move":
             assert move.dest is not None
             move.dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             shutil.move(str(move.source), str(move.dest))
+            if _series_tail_bytes is not None and _is_append_only_series(move.dest):
+                _series_tail_bytes.setdefault(move.dest, 0)
         elif move.action == "merge":
             assert move.dest is not None
             # The source survives only when it holds the later epoch; the target is
@@ -1216,6 +1284,14 @@ def migrate_resume_artifacts(
                 replace_file(move.source, move.dest)
             else:
                 move.source.unlink()
+        elif move.action == "concat":
+            assert move.dest is not None
+            tail_bytes = (
+                None
+                if _series_tail_bytes is None
+                else _series_tail_bytes.setdefault(move.dest, move.dest.stat().st_size)
+            )
+            _concat_series(move.source, move.dest, tail_bytes=tail_bytes)
         elif move.action == "remove-stale-lock":
             move.source.unlink(missing_ok=True)
     return planned
@@ -1277,24 +1353,34 @@ def rekey_name_artifacts(
 
     resume_moves: list[ResumeMove] = []
     claimed: dict[Path, ResumeMove] = {}
+    series_tail_bytes: dict[Path, int] = {}
     for source_key in resume_keys:
-        for move in migrate_resume_artifacts(source_key, target, claude_home=claude_home, dry_run=dry_run):
+        for move in migrate_resume_artifacts(
+            source_key,
+            target,
+            claude_home=claude_home,
+            dry_run=dry_run,
+            _series_tail_bytes=series_tail_bytes if not dry_run else None,
+        ):
             # A dry run moves nothing, so a second key claiming a destination the
             # first already planned would not see it there and would report two
             # moves where a real run performs one move and one conflict (or, for a
-            # poller marker, a merge with what the first key left). Tracking the
+            # poller marker or append-only series, a merge/concat). Tracking the
             # claims keeps the preview honest about what the real run will do,
             # which is the only reason to offer a preview at all.
-            if dry_run and move.action in ("move", "merge") and move.dest is not None:
+            if dry_run and move.action in ("move", "merge", "concat") and move.dest is not None:
                 dest = move.dest
                 earlier = claimed.get(dest)
                 if earlier is not None:
-                    kept = _merged_epoch(move.source, earlier.source)
-                    if kept is not None and earlier.kept is not None:
-                        kept = max(kept, earlier.kept)
-                    move = ResumeMove(
-                        source=move.source, dest=dest, action="conflict" if kept is None else "merge", kept=kept
-                    )
+                    if _can_concat_series(move.source, earlier.source):
+                        move = ResumeMove(source=move.source, dest=dest, action="concat")
+                    else:
+                        kept = _merged_epoch(move.source, earlier.source)
+                        if kept is not None and earlier.kept is not None:
+                            kept = max(kept, earlier.kept)
+                        move = ResumeMove(
+                            source=move.source, dest=dest, action="conflict" if kept is None else "merge", kept=kept
+                        )
                 if move.action != "conflict":
                     claimed[dest] = move
             resume_moves.append(move)
