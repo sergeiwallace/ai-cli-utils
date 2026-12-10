@@ -5,6 +5,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -13,8 +14,11 @@ from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from launch_naming import stub_identity, titled
 
 from ai_cli import main, retry
+from ai_cli.session_launch import agy_once as launch_agy_once
 from ai_cli.session_launch import engine_command as launch_engine_command
+from ai_cli.session_launch import identity as launch_identity
 from ai_cli.session_launch import launch as session_launch
+from ai_cli.session_launch import remote as launch_remote
 from ai_cli.session_launch import terminal as launch_terminal
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
@@ -33,7 +37,17 @@ def launch(tmp_path, monkeypatch):
             return getattr(sys, name)
 
     # Model a tmux-capable host even when the test runner is on Windows.
-    monkeypatch.setattr(main, "sys", LaunchSys())
+    launch_sys = LaunchSys()
+    for module in (
+        main,
+        launch_terminal,
+        launch_engine_command,
+        launch_remote,
+        launch_agy_once,
+        launch_identity,
+        session_launch,
+    ):
+        monkeypatch.setattr(module, "sys", launch_sys)
     # Privilege detection must match the modeled host, not the runner's OS APIs.
     monkeypatch.setattr(launch_engine_command, "_is_root", lambda: False)
     which = shutil.which
@@ -194,7 +208,18 @@ def test_given_windows_when_launching_then_no_watcher_query(launch):
         def __getattr__(self, name):
             return getattr(sys, name)
 
-    with patch.object(main, "sys", WindowsSys()):
+    windows_sys = WindowsSys()
+    with ExitStack() as stack:
+        for module in (
+            main,
+            launch_terminal,
+            launch_engine_command,
+            launch_remote,
+            launch_agy_once,
+            launch_identity,
+            session_launch,
+        ):
+            stack.enter_context(patch.object(module, "sys", windows_sys))
         assert launch.invoke() == []
     assert not any("show" in argv for argv, _ in launch.calls)
 

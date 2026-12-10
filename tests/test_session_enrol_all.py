@@ -17,7 +17,7 @@ import pytest
 from click.testing import CliRunner
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
-from ai_cli import config, main, session_enrol, session_naming
+from ai_cli import config, main, session_enrol, session_naming, session_script
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
 from ai_cli.session_launch import engine_command as launch_engine_command
@@ -38,7 +38,7 @@ def live_sessions(tmp_path, monkeypatch, register_repo):
     monkeypatch.setattr(registry, "registry_path", lambda: root / "registry.json")
     cfg = {"machine": {"host_id": "host-a"}}
     monkeypatch.setattr(config, "load_config", lambda **kwargs: cfg)
-    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: "bash")
+    monkeypatch.setattr(session_script, "resolve_session_shell", lambda: "bash")
     monkeypatch.delenv("AI_HOST", raising=False)
     rows, leaders, metadata = {}, {}, {}
     commands = []

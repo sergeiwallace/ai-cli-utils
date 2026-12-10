@@ -13,13 +13,16 @@ import pytest
 from click.testing import CliRunner
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
-from ai_cli import main, session_commands
+from ai_cli import main, session_commands, session_script
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
 from ai_cli.iterm2_restore import LAUNCH_REASON_VAR
+from ai_cli.session_launch import agy_once as launch_agy_once
 from ai_cli.session_launch import engine_command as launch_engine_command
+from ai_cli.session_launch import identity as launch_identity
 from ai_cli.session_launch import launch as session_launch
 from ai_cli.session_launch import migration as launch_migration
+from ai_cli.session_launch import remote as launch_remote
 from ai_cli.session_launch import terminal as launch_terminal
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
@@ -231,7 +234,17 @@ def detached_launch(boot_record, monkeypatch):
         def __getattr__(self, name):
             return getattr(sys, name)
 
-    monkeypatch.setattr(main, "sys", LaunchSys())
+    launch_sys = LaunchSys()
+    for module in (
+        main,
+        launch_terminal,
+        launch_engine_command,
+        launch_remote,
+        launch_agy_once,
+        launch_identity,
+        session_launch,
+    ):
+        monkeypatch.setattr(module, "sys", launch_sys)
     monkeypatch.setattr(launch_engine_command, "_is_root", lambda: False)
 
     def run(argv, **kwargs):
@@ -263,7 +276,7 @@ def detached_launch(boot_record, monkeypatch):
     )
     for module, names in (
         (main._session, ["cleanup_stale_sessions", "build_session_name"]),
-        (main, ["_start_session_wake_watcher"]),
+        (launch_terminal, ["_start_session_wake_watcher"]),
         (main._iterm2, ["_emit_iterm2_profile_setup", "_configure_tmux_for_iterm2", "_rename_tmux_window"]),
     ):
         for name in names:
@@ -276,7 +289,7 @@ def detached_launch(boot_record, monkeypatch):
     )
     monkeypatch.setattr("ai_cli.trust.ensure_workspace_trusted", lambda *a: None)
     script = Mock(return_value="true\n")
-    monkeypatch.setattr(main._session_script, "get_engine_script", script)
+    monkeypatch.setattr(session_script, "get_engine_script", script)
     for variable in ("ITERM_SESSION_ID", "TERM_PROGRAM", "TMUX"):
         monkeypatch.delenv(variable, raising=False)
     return calls, script

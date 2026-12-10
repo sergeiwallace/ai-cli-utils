@@ -29,7 +29,7 @@ from launch_naming import NAMED, human_names  # noqa: F401
 from process_ownership import bounded_supervisor
 from test_bare_worktree import _launch_kwargs, _write_transcript, real_repo  # noqa: F401
 
-from ai_cli import main, session_run_state
+from ai_cli import session_run_state, session_script
 from ai_cli.session_launch import engine_command as launch_engine_command
 from ai_cli.session_launch.claude_resume import _cc_project_dir
 from ai_cli.session_launch.engine_command import _bare_engine_command
@@ -360,7 +360,7 @@ sys.exit(130)
         },
         host="host-a",
     )
-    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: posix_shell.bash())
+    monkeypatch.setattr(session_script, "resolve_session_shell", lambda: posix_shell.bash())
     source = launch_engine_command._engine_script_from_meta(
         {
             "engine": "c",

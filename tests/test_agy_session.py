@@ -17,7 +17,7 @@ import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_agy_control import bridge_tmp_path as bridge_tmp_path
 
-from ai_cli import agy_session, main, session_clients
+from ai_cli import agy_session, main, session_clients, session_script
 from ai_cli.session_launch import agy_once as launch_agy_once
 from ai_cli.session_launch import claude_resume as launch_claude_resume
 from ai_cli.session_launch import engine_command as launch_engine_command
@@ -3347,7 +3347,7 @@ def test_given_stopped_no_worktree_agy_slot_when_resuming_tmux_without_dash_W_th
         seen_script_worktree.append(args[7] if len(args) > 7 else kwargs.get("worktree_dir"))
         raise SystemExit(0)
 
-    monkeypatch.setattr(main._session_script, "get_engine_script", fake_get_engine_script)
+    monkeypatch.setattr(session_script, "get_engine_script", fake_get_engine_script)
 
     with pytest.raises(SystemExit) as exc:
         session_launch._do_session_launch(
@@ -3735,7 +3735,7 @@ def test_given_stopped_no_worktree_agy_slot_in_subdir_when_resuming_with_explici
         seen_script_worktree.append(args[7] if len(args) > 7 else kwargs.get("worktree_dir"))
         raise SystemExit(0)
 
-    monkeypatch.setattr(main._session_script, "get_engine_script", fake_get_engine_script)
+    monkeypatch.setattr(session_script, "get_engine_script", fake_get_engine_script)
 
     res = CliRunner().invoke(main._cli_group, ["g", "myproject-box-1", "-r", "-W", "--no-direnv"])
     assert res.exit_code == 0, res.output

@@ -265,7 +265,7 @@ def test_without_dry_run_the_launch_still_reaches_its_work():
         patch("ai_cli.session.is_current_project_resolved", return_value=True),
         patch("ai_cli.session_launch.identity._resolve_session_identity", return_value=("c-test-9", "test-9")),
         patch("ai_cli.tmux_setup.tmux_present", return_value=True),
-        patch("ai_cli.main.repair_bare_worktree_config"),
+        patch("ai_cli.session_launch.launch.repair_bare_worktree_config"),
         patch("ai_cli.session.detect_repo_root", return_value="/tmp/repo"),
         patch("ai_cli.trust.ensure_workspace_trusted"),
     ):

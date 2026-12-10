@@ -747,7 +747,7 @@ def test_given_live_remote_worktree_when_launched_from_elsewhere_then_reuses_own
         patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
         patch("ai_cli.iterm2._configure_tmux_for_iterm2"),
         patch("ai_cli.trust.ensure_workspace_trusted"),
-        patch("ai_cli.main.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
+        patch("ai_cli.session_launch.launch.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
     ):
         with pytest.raises(SystemExit) as exc_info:
             _do_session_launch(**kwargs)
@@ -820,7 +820,7 @@ def test_given_dead_remote_session_when_relaunched_from_elsewhere_then_reuses_it
         patch("ai_cli.iterm2._configure_tmux_for_iterm2"),
         patch("ai_cli.trust.ensure_workspace_trusted"),
         patch("ai_cli.session_script.get_engine_script", return_value=f"{_LIVE_CHILD_COMMAND}\n"),
-        patch("ai_cli.main.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
+        patch("ai_cli.session_launch.launch.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
     ):
         with pytest.raises(SystemExit) as exc_info:
             _do_session_launch(**kwargs)
@@ -1463,11 +1463,11 @@ def test_given_uppercase_registered_prefix_when_new_session_launched_then_output
         patch("ai_cli.session.detect_repo_root", return_value=tmp_path),
         patch("ai_cli.session.create_worktree", return_value=(worktree, True)) as create_worktree,
         patch("ai_cli.trust.ensure_workspace_trusted"),
-        patch("ai_cli.main.repair_bare_worktree_config"),
+        patch("ai_cli.session_launch.launch.repair_bare_worktree_config"),
         patch("ai_cli.session_launch.launch._has_conflict_or_unknown", return_value=False),
-        patch("ai_cli.main.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
-        patch("ai_cli.main.detect_missing_tracked_symlinks", return_value=[]),
-        patch("ai_cli.main.detect_phantom_deleted_files", return_value=[]),
+        patch("ai_cli.session_launch.launch.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
+        patch("ai_cli.session_launch.launch.detect_missing_tracked_symlinks", return_value=[]),
+        patch("ai_cli.session_launch.launch.detect_phantom_deleted_files", return_value=[]),
     ):
         kwargs = _base_launch_kwargs()
         kwargs["project_prefix_override"] = ""
@@ -1508,12 +1508,12 @@ def test_given_uppercase_repo_prefix_when_bare_session_launches_then_real_artifa
         patch("ai_cli.main.get_xdg_state_home", return_value=tmp_path / "state"),
         patch("ai_cli.session.cleanup_stale_sessions"),
         patch("ai_cli.trust.ensure_workspace_trusted"),
-        patch("ai_cli.main.repair_bare_worktree_config"),
+        patch("ai_cli.session_launch.launch.repair_bare_worktree_config"),
         patch("ai_cli.session.repair_bare_worktree_config"),
         patch("ai_cli.session_launch.launch._has_conflict_or_unknown", return_value=False),
-        patch("ai_cli.main.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
-        patch("ai_cli.main.detect_missing_tracked_symlinks", return_value=[]),
-        patch("ai_cli.main.detect_phantom_deleted_files", return_value=[]),
+        patch("ai_cli.session_launch.launch.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
+        patch("ai_cli.session_launch.launch.detect_missing_tracked_symlinks", return_value=[]),
+        patch("ai_cli.session_launch.launch.detect_phantom_deleted_files", return_value=[]),
         patch("ai_cli.iterm2._load_iterm2_config", return_value={}),
         patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
         patch("ai_cli.iterm2._emit_iterm2_profile_setup") as emit_profile,

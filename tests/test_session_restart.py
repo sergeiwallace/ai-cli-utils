@@ -25,7 +25,7 @@ from conftest import run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from process_ownership import owned_process
 
-from ai_cli import config, main
+from ai_cli import config, main, session_script
 from ai_cli import session_restart as restart
 from ai_cli import session_run_state as run_state
 from ai_cli.process_probe import ProcessIdentity, StartTimeMatch
@@ -277,7 +277,7 @@ def world(tmp_path, monkeypatch):
     # These are simulated POSIX capabilities, including on hosts whose Python
     # has no Unix socket family or discovers shells with a .exe suffix.
     monkeypatch.setattr(restart.socket, "AF_UNIX", 1, raising=False)
-    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: "bash")
+    monkeypatch.setattr(session_script, "resolve_session_shell", lambda: "bash")
     monkeypatch.delenv("TMUX_PANE", raising=False)
     root = tmp_path / "home"
     root.mkdir()
@@ -2703,10 +2703,10 @@ def test_given_remote_slot_when_restart_then_remote_resolution_only(world, monke
 def test_given_mac_refresh_when_revalidated_then_original_program_proof_is_fenced(request, monkeypatch, changed_birth):
     # Model native Windows discovery before the fixture switches to macOS.
     monkeypatch.setattr(
-        main._session_script, "resolve_session_shell", lambda: "bash" if sys.platform == "darwin" else "bash.exe"
+        session_script, "resolve_session_shell", lambda: "bash" if sys.platform == "darwin" else "bash.exe"
     )
     # A macOS launcher renders the POSIX program, whatever host renders it here.
-    monkeypatch.setattr(main._session_script, "_native_windows_launcher", lambda: False)
+    monkeypatch.setattr(session_script, "_native_windows_launcher", lambda: False)
     world = request.getfixturevalue("world")
     # Executable discovery stays native while this test simulates macOS provenance.
     monkeypatch.setattr(restart.shutil, "which", lambda name, *, path: str(world.pane_ai))

@@ -26,7 +26,7 @@ from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from process_ownership import bounded_supervisor, spawn_owned
 from process_wait import process_wait_seconds
 
-from ai_cli import config, main, session_restart, session_run_state
+from ai_cli import config, session_restart, session_run_state, session_script
 from ai_cli.session_launch import engine_command as launch_engine_command
 
 SESSION_ID = "11111111-1111-4111-8111-111111111111"
@@ -175,7 +175,7 @@ os.fsync = fsync
             return guarded_run([sys.executable, str(binaries / "claude"), *argv[1:]], **kwargs)
         return guarded_run(argv, **kwargs)
 
-    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: posix_shell.bash())
+    monkeypatch.setattr(session_script, "resolve_session_shell", lambda: posix_shell.bash())
     (home / ".claude" / "settings.json").write_text('{"remoteControlAtStartup":true}', encoding="utf-8")
     transcript_dir = home / ".claude" / "projects" / "myproject"
     transcript_dir.mkdir(parents=True)
@@ -317,7 +317,7 @@ os.execv({str(binaries / "bash")!r}, ['bash', *sys.argv[1:]])
             encoding="utf-8",
         )
         shell.chmod(0o700)
-        monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: str(shell))
+        monkeypatch.setattr(session_script, "resolve_session_shell", lambda: str(shell))
         launch_log = root / "launch.log"
         source = launch_engine_command._engine_script_from_meta(
             {
@@ -349,7 +349,7 @@ os.execv({str(binaries / "bash")!r}, ['bash', *sys.argv[1:]])
     launch_engine_command._write_launch_script_if_changed(script, source)
     # Freeze the old child's shell selection independently of the current preference.
     # The fixture uses bash, so the refreshed program must use the same shell here.
-    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: "bash")
+    monkeypatch.setattr(session_script, "resolve_session_shell", lambda: "bash")
     # Without a terminal or a reaper lease, the supervisor and all its
     # descendants stay in the group the launcher creates.
     with (

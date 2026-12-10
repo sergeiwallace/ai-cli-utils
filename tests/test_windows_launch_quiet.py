@@ -54,6 +54,12 @@ def _plain_environment(tmp_path, monkeypatch):
 def _windows_without_tmux(stack: ExitStack) -> None:
     for target, kwargs in [
         ("ai_cli.main.sys", {"new": _WindowsSys()}),
+        ("ai_cli.session_launch.terminal.sys", {"new": _WindowsSys()}),
+        ("ai_cli.session_launch.engine_command.sys", {"new": _WindowsSys()}),
+        ("ai_cli.session_launch.remote.sys", {"new": _WindowsSys()}),
+        ("ai_cli.session_launch.agy_once.sys", {"new": _WindowsSys()}),
+        ("ai_cli.session_launch.identity.sys", {"new": _WindowsSys()}),
+        ("ai_cli.session_launch.launch.sys", {"new": _WindowsSys()}),
         ("ai_cli.tmux_setup.tmux_present", {"return_value": False}),
         ("ai_cli.tmux_setup.tmux_runs", {"return_value": False}),
         ("ai_cli.compact_transport.probe_pty", {"return_value": NO_PTY_PLATFORM}),
@@ -141,6 +147,12 @@ def test_given_windows_with_a_working_tmux_opted_out_when_doctor_runs_then_it_do
     with ExitStack() as stack:
         for target, kwargs in [
             ("ai_cli.main.sys", {"new": _WindowsSys()}),
+            ("ai_cli.session_launch.terminal.sys", {"new": _WindowsSys()}),
+            ("ai_cli.session_launch.engine_command.sys", {"new": _WindowsSys()}),
+            ("ai_cli.session_launch.remote.sys", {"new": _WindowsSys()}),
+            ("ai_cli.session_launch.agy_once.sys", {"new": _WindowsSys()}),
+            ("ai_cli.session_launch.identity.sys", {"new": _WindowsSys()}),
+            ("ai_cli.session_launch.launch.sys", {"new": _WindowsSys()}),
             ("ai_cli.tmux_setup.tmux_runs", {"return_value": True}),
             ("ai_cli.tmux_setup.config_opts_out", {"return_value": True}),
             ("ai_cli.compact_transport.probe_pty", {"return_value": NO_PTY_PLATFORM}),

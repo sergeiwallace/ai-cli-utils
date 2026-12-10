@@ -303,7 +303,7 @@ def test_given_unreachable_remote_when_pull_fails_then_session_still_starts_with
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.trust.ensure_workspace_trusted"),
-        patch("ai_cli.main.pull_rebase_autostash", side_effect=pull_with_progress),
+        patch("ai_cli.session_launch.launch.pull_rebase_autostash", side_effect=pull_with_progress),
     ):
         with pytest.raises(SystemExit) as exc_info:
             _do_session_launch(

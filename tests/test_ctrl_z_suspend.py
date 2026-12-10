@@ -421,7 +421,7 @@ def test_given_suspended_session_continued_after_liveness_classified_it_when_che
 _LAUNCHER_IN_A_TERMINAL = """
 import json, os, signal, sys, time
 from pathlib import Path
-from ai_cli.main import _cc_session_is_live
+from ai_cli.session_launch.claude_resume import _cc_session_is_live
 
 def stat(pid):
     try:

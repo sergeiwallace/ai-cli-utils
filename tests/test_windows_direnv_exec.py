@@ -24,6 +24,11 @@ from launch_naming import stub_identity
 
 from ai_cli import compact_transport, direnv_exec, main, session_script
 from ai_cli.main import cli
+from ai_cli.session_launch import agy_once as launch_agy_once
+from ai_cli.session_launch import engine_command as launch_engine_command
+from ai_cli.session_launch import identity as launch_identity
+from ai_cli.session_launch import launch as session_launch
+from ai_cli.session_launch import remote as launch_remote
 from ai_cli.session_launch import terminal as launch_terminal
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
@@ -191,7 +196,17 @@ def test_given_windows_when_a_bare_launch_hands_off_then_it_waits_for_the_agent_
     tmp_path, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(main, "sys", _WindowsSys())
+    launch_sys = _WindowsSys()
+    for module in (
+        main,
+        launch_terminal,
+        launch_engine_command,
+        launch_remote,
+        launch_agy_once,
+        launch_identity,
+        session_launch,
+    ):
+        monkeypatch.setattr(module, "sys", launch_sys)
     monkeypatch.setattr(launch_terminal, "_run_on_this_console", _RUN_ON_THIS_CONSOLE)
     ran = []
 

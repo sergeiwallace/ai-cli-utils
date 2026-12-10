@@ -19,7 +19,7 @@ from test_restart_supervisor import supervisor_fixture as supervisor_fixture
 from test_session_lifecycle_script import shell_environment as shell_environment
 from test_session_restart import world as world
 
-from ai_cli import config, main, session_restart
+from ai_cli import config, session_restart, session_script
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
 from ai_cli.session_launch import engine_command as launch_engine_command
@@ -36,10 +36,10 @@ def programs(tmp_path, monkeypatch):
     legacy = legacy.replace("__PROJECT_DIR__", tmp_path.as_posix())
     metadata_line = next(line for line in legacy.splitlines() if "printf '%s'" in line and "session-meta-" in line)
     metadata = json.loads(shlex.split(metadata_line)[2])
-    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: "bash")
+    monkeypatch.setattr(session_script, "resolve_session_shell", lambda: "bash")
     # The fixture is a POSIX program, and a Windows launcher renders a different one by
     # design (no terminal handoff, native pids); certify like against like on every host.
-    monkeypatch.setattr(main._session_script, "_native_windows_launcher", lambda: False)
+    monkeypatch.setattr(session_script, "_native_windows_launcher", lambda: False)
     return legacy, launch_engine_command._engine_script_from_meta(metadata)
 
 
@@ -409,7 +409,7 @@ def windows_program(programs, monkeypatch):
     """The current program as a Git Bash launcher renders it, from the same metadata."""
     legacy, _ = programs
     metadata_line = next(line for line in legacy.splitlines() if "printf '%s'" in line and "session-meta-" in line)
-    monkeypatch.setattr(main._session_script, "_native_windows_launcher", lambda: True)
+    monkeypatch.setattr(session_script, "_native_windows_launcher", lambda: True)
     return launch_engine_command._engine_script_from_meta(json.loads(shlex.split(metadata_line)[2]))
 
 
@@ -439,7 +439,7 @@ def test_given_rejected_program_when_compared_then_each_rebuilt_template_is_norm
         normalized.append(text)
         return normalize(text)
 
-    reset = main._session_script.rendered_terminal_reset
+    reset = session_script.rendered_terminal_reset
     visited = 0
 
     def visit():
@@ -449,7 +449,7 @@ def test_given_rejected_program_when_compared_then_each_rebuilt_template_is_norm
         return reset()
 
     monkeypatch.setattr(session_restart, "_normalize_program", normalize_once)
-    monkeypatch.setattr(main._session_script, "rendered_terminal_reset", visit)
+    monkeypatch.setattr(session_script, "rendered_terminal_reset", visit)
     edited = windows_program.replace(WINDOWS_AGENT_RUN, WINDOWS_AGENT_RUN.replace('"$@"\n', '"$@" &\n'))
 
     assert not session_restart._compatible(edited, windows_program)

@@ -12,7 +12,7 @@ from click.testing import CliRunner
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_session_restart import world as world
 
-from ai_cli import config, main, session_enrol, session_restart
+from ai_cli import config, main, session_enrol, session_restart, session_script
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
 from ai_cli.session_enrol import inspect_pane
@@ -32,7 +32,7 @@ def enrolled_world(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "get_xdg_state_home", lambda: root)
     monkeypatch.setattr(config, "load_config", lambda **_kwargs: {"machine": {"host_id": "host-a"}})
     monkeypatch.setenv("AI_HOST", "host-a")
-    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: "bash")
+    monkeypatch.setattr(session_script, "resolve_session_shell", lambda: "bash")
     name = "c-r-myproject-1"
     meta = {
         "engine": "c",
