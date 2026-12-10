@@ -26,14 +26,10 @@ import pytest
 from conftest import hold_file_lock, is_update_child, run_cli
 
 import ai_cli.main
+import ai_cli.self_update
 from ai_cli.copier_update import CopierUpdateInspection, DeliveredUpdate
-from ai_cli.main import (
-    _auto_update_if_stale,
-    _deploy_cc_config_files,
-    _installed_source_fingerprint,
-    cli,
-    main,
-)
+from ai_cli.main import cli, main
+from ai_cli.self_update import _auto_update_if_stale, _deploy_cc_config_files, _installed_source_fingerprint
 
 
 class TestCmdCopierUpdate:
@@ -217,7 +213,7 @@ class TestClaudeSessionReaperAutoStart:
         with (
             patch("ai_cli.main._ensure_dolt_server"),
             patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.main._auto_update_if_stale", return_value=False),
+            patch("ai_cli.self_update._auto_update_if_stale", return_value=False),
             patch("ai_cli.main._tunnel._ensure_nats_tunnel"),
             patch("ai_cli.main._do_session_launch"),
             patch("ai_cli.process_manager._start_stale_session_reaper_for_launch") as start_reaper,
@@ -495,12 +491,12 @@ class TestAutoUpdateLockfile:
         with (
             # A live peer holds the update lock for the whole call.
             hold_file_lock(state_dir / "last_install_fingerprint.lock"),
-            patch("ai_cli.main._find_aicli_project_path", return_value=tmp_path),
+            patch("ai_cli.self_update._find_aicli_project_path", return_value=tmp_path),
             patch("ai_cli.config.get_xdg_state_home", return_value=state_dir),
             patch("subprocess.run", side_effect=fake_run) as mock_run,
             patch("shutil.which", return_value="/usr/bin/ai"),
-            patch("ai_cli.main._PEER_UPDATE_WAIT_SECONDS", 0.05),
-            patch("ai_cli.main._PEER_UPDATE_POLL_SECONDS", 0.01),
+            patch("ai_cli.self_update._PEER_UPDATE_WAIT_SECONDS", 0.05),
+            patch("ai_cli.self_update._PEER_UPDATE_POLL_SECONDS", 0.01),
         ):
             updated = _auto_update_if_stale({"deploy": {"project_path": str(tmp_path)}})
         # The source is unstamped (so stale), but this worker must not run the
@@ -524,7 +520,7 @@ class TestAutoUpdateLockfile:
         def fake_run(cmd, **kwargs):
             return MagicMock(returncode=0, stdout="", stderr="")
 
-        real_try_lock = ai_cli.main._try_lock
+        real_try_lock = ai_cli.self_update._try_lock
 
         def fake_try_lock(lock_file):
             acquired = real_try_lock(lock_file)
@@ -533,11 +529,11 @@ class TestAutoUpdateLockfile:
             return acquired
 
         with (
-            patch("ai_cli.main._find_aicli_project_path", return_value=tmp_path),
+            patch("ai_cli.self_update._find_aicli_project_path", return_value=tmp_path),
             patch("ai_cli.config.get_xdg_state_home", return_value=state_dir),
             patch("subprocess.run", side_effect=fake_run) as mock_run,
             patch("shutil.which", return_value="/usr/bin/ai"),
-            patch("ai_cli.main._try_lock", side_effect=fake_try_lock),
+            patch("ai_cli.self_update._try_lock", side_effect=fake_try_lock),
         ):
             _auto_update_if_stale({"deploy": {"project_path": str(tmp_path)}})
 
@@ -559,7 +555,7 @@ class TestAutoUpdateLockfile:
             return head if "rev-parse" in cmd else update
 
         with (
-            patch("ai_cli.main._find_aicli_project_path", return_value=tmp_path),
+            patch("ai_cli.self_update._find_aicli_project_path", return_value=tmp_path),
             patch("ai_cli.config.get_xdg_state_home", return_value=state_dir),
             patch("subprocess.run", side_effect=fake_run),
             patch("shutil.which", return_value="/usr/bin/ai"),
@@ -579,7 +575,7 @@ class TestSessionAutoUpdateRestart:
             patch("sys.argv", ["ai", "c", "session-1"]),
             patch("ai_cli.config.load_config", return_value={}),
             patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.main._auto_update_if_stale", return_value=True),
+            patch("ai_cli.self_update._auto_update_if_stale", return_value=True),
             patch("shutil.which", return_value="/usr/bin/ai"),
             patch("os.execvp", side_effect=SystemExit(0)) as execvp,
         ):

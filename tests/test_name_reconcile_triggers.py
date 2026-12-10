@@ -107,7 +107,7 @@ def _launch(tmp_path, *flags: str) -> MagicMock:
     with (
         patch("sys.argv", ["ai", "c", "session-1", *flags]),
         patch("ai_cli.config.load_config", return_value={"project": {"projects_dir": str(tmp_path)}}),
-        patch("ai_cli.main._auto_update_if_stale", return_value=False),
+        patch("ai_cli.self_update._auto_update_if_stale", return_value=False),
         patch("ai_cli.main._check_launch_install", return_value=None),
         patch("ai_cli.main._ensure_dolt_server"),
         patch("ai_cli.main._ensure_wake_sidecar"),

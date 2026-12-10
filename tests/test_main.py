@@ -14,23 +14,17 @@ from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import session_script as _session_script
 from ai_cli.main import (
-    _UPDATE_RETRY_BASE_SECONDS,
-    _UPDATE_RETRY_MAX_SECONDS,
     _assign_iterm2_color_slot,
-    _auto_update_if_stale,
     _bare_engine_command,
     _cmd_tunnel_start,
     _cmd_tunnel_status,
     _cmd_tunnel_stop,
-    _find_aicli_project_path,
     _handle_internal,
-    _installed_source_fingerprint,
     _load_iterm2_config,
     _migrate_xdg_dir,
     _release_iterm2_color_slot,
     _resolve_is_remote,
     _sweep_stale_iterm2_profiles,
-    _update_retry_delay,
     cli,
     get_engine_script,
     get_xdg_cache_home,
@@ -38,6 +32,14 @@ from ai_cli.main import (
     load_config,
 )
 from ai_cli.native_deps import InstallResult
+from ai_cli.self_update import (
+    _UPDATE_RETRY_BASE_SECONDS,
+    _UPDATE_RETRY_MAX_SECONDS,
+    _auto_update_if_stale,
+    _find_aicli_project_path,
+    _installed_source_fingerprint,
+    _update_retry_delay,
+)
 from ai_cli.session_script import resolve_session_shell
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
@@ -855,7 +857,7 @@ class TestAutoUpdateIfStaleFailure:
             return update_result
 
         with (
-            patch("ai_cli.main._find_aicli_project_path", return_value=tmp_path),
+            patch("ai_cli.self_update._find_aicli_project_path", return_value=tmp_path),
             patch("ai_cli.config.get_xdg_state_home", return_value=tmp_path),
             patch("subprocess.run", side_effect=fake_run),
             patch("shutil.which", return_value="/usr/bin/ai"),
@@ -927,11 +929,11 @@ class TestAutoUpdateIfStaleLockContention:
             return MagicMock(returncode=0, stdout="", stderr="")
 
         with (
-            patch("ai_cli.main._find_aicli_project_path", return_value=tmp_path),
+            patch("ai_cli.self_update._find_aicli_project_path", return_value=tmp_path),
             patch("ai_cli.config.get_xdg_state_home", return_value=tmp_path),
             patch("subprocess.run", side_effect=fake_run),
             patch("shutil.which", return_value="/usr/bin/ai"),
-            patch("ai_cli.main._PEER_UPDATE_WAIT_SECONDS", 5.0),
+            patch("ai_cli.self_update._PEER_UPDATE_WAIT_SECONDS", 5.0),
         ):
             start = time.monotonic()
             updated = _auto_update_if_stale({"deploy": {"project_path": str(tmp_path)}})
@@ -970,12 +972,12 @@ class TestAutoUpdateIfStaleLockContention:
                 return MagicMock(returncode=0, stdout="", stderr="")
 
             with (
-                patch("ai_cli.main._find_aicli_project_path", return_value=tmp_path),
+                patch("ai_cli.self_update._find_aicli_project_path", return_value=tmp_path),
                 patch("ai_cli.config.get_xdg_state_home", return_value=tmp_path),
                 patch("subprocess.run", side_effect=fake_run),
                 patch("shutil.which", return_value="/usr/bin/ai"),
-                patch("ai_cli.main._PEER_UPDATE_WAIT_SECONDS", 0.3),
-                patch("ai_cli.main._PEER_UPDATE_POLL_SECONDS", 0.05),
+                patch("ai_cli.self_update._PEER_UPDATE_WAIT_SECONDS", 0.3),
+                patch("ai_cli.self_update._PEER_UPDATE_POLL_SECONDS", 0.05),
             ):
                 updated = _auto_update_if_stale({"deploy": {"project_path": str(tmp_path)}})
         finally:
@@ -1006,7 +1008,7 @@ class TestAutoUpdateIfStaleLockContention:
 
         with (
             hold_file_lock(lock) as release,  # a peer already claimed the update
-            patch("ai_cli.main._find_aicli_project_path", return_value=tmp_path),
+            patch("ai_cli.self_update._find_aicli_project_path", return_value=tmp_path),
             patch("ai_cli.config.get_xdg_state_home", return_value=tmp_path),
             patch("subprocess.run", side_effect=fake_run),
             patch("shutil.which", return_value="/usr/bin/ai"),
@@ -1029,7 +1031,7 @@ class TestAutoUpdateIfStaleLockContention:
 
         with (
             hold_file_lock(tmp_path / "last_install_fingerprint.lock"),  # never released
-            patch("ai_cli.main._find_aicli_project_path", return_value=tmp_path),
+            patch("ai_cli.self_update._find_aicli_project_path", return_value=tmp_path),
             patch("ai_cli.config.get_xdg_state_home", return_value=tmp_path),
             patch("subprocess.run", side_effect=fake_run),
             patch("shutil.which", return_value="/usr/bin/ai"),
@@ -1037,8 +1039,8 @@ class TestAutoUpdateIfStaleLockContention:
             # the deadline on real monotonic time, the loop busy-spins the full 90s and
             # the test takes 101s. Patching the constant proves the bound is finite
             # AND keeps the suite fast.
-            patch("ai_cli.main._PEER_UPDATE_WAIT_SECONDS", 0.05),
-            patch("ai_cli.main._PEER_UPDATE_POLL_SECONDS", 0.01),
+            patch("ai_cli.self_update._PEER_UPDATE_WAIT_SECONDS", 0.05),
+            patch("ai_cli.self_update._PEER_UPDATE_POLL_SECONDS", 0.01),
         ):
             updated = _auto_update_if_stale({"deploy": {"project_path": str(tmp_path)}})
 
@@ -1060,7 +1062,7 @@ class TestAutoUpdateIfStaleLockContention:
             raise AssertionError("no update should be attempted when the stamp is current")
 
         with (
-            patch("ai_cli.main._find_aicli_project_path", return_value=tmp_path),
+            patch("ai_cli.self_update._find_aicli_project_path", return_value=tmp_path),
             patch("ai_cli.config.get_xdg_state_home", return_value=tmp_path),
             patch("subprocess.run", side_effect=fake_run),
             patch("shutil.which", return_value="/usr/bin/ai"),
@@ -1094,7 +1096,7 @@ class TestAutoUpdateIfStaleLockContention:
 
         config = {"deploy": {"project_path": str(tmp_path)}}
         with (
-            patch("ai_cli.main._find_aicli_project_path", return_value=tmp_path),
+            patch("ai_cli.self_update._find_aicli_project_path", return_value=tmp_path),
             patch("ai_cli.config.get_xdg_state_home", return_value=state_dir),
             patch("subprocess.run", side_effect=fake_run),
             patch("shutil.which", return_value="/usr/bin/ai"),
@@ -1168,7 +1170,7 @@ class TestAutoUpdateRetryBackoff:
             return MagicMock(returncode=0, stdout="", stderr="")
 
         with (
-            patch("ai_cli.main._find_aicli_project_path", return_value=project),
+            patch("ai_cli.self_update._find_aicli_project_path", return_value=project),
             patch("ai_cli.config.get_xdg_state_home", return_value=state),
             patch("subprocess.run", side_effect=fake_run),
             patch("shutil.which", return_value="/usr/bin/ai"),
@@ -1831,7 +1833,7 @@ class TestDoSessionLaunchRegistryDiscovery:
             patch("ai_cli.config._get_projects_dir", return_value=projects_dir),
             patch("ai_cli.session._get_projects_dir", return_value=projects_dir),
             patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.main._auto_update_if_stale"),
+            patch("ai_cli.self_update._auto_update_if_stale"),
             patch("ai_cli.tunnel._ensure_nats_tunnel"),
             patch("ai_cli.session._resolve_is_remote", return_value=False),
             patch("ai_cli.session.get_project_prefix", return_value="MYPROJECT"),
@@ -1861,7 +1863,7 @@ class TestUvLinkModeDetection:
 
     def test_given_same_filesystem_when_checked_then_returns_false(self, tmp_path):
         """When cache and target are on the same filesystem, no --link-mode flag needed."""
-        from ai_cli.main import _should_use_uv_link_mode_copy
+        from ai_cli.self_update import _should_use_uv_link_mode_copy
 
         # Both directories on the same filesystem (tmp_path).
         cache_dir = tmp_path / "cache"
@@ -1887,7 +1889,7 @@ class TestUvLinkModeDetection:
 
     def test_given_different_filesystems_when_checked_then_returns_true(self, tmp_path, monkeypatch):
         """When cache and target are on different filesystems, return True for --link-mode=copy."""
-        from ai_cli.main import _should_use_uv_link_mode_copy
+        from ai_cli.self_update import _should_use_uv_link_mode_copy
 
         cache_dir = tmp_path / "cache"
         tool_dir = tmp_path / "tools"
@@ -1926,7 +1928,7 @@ class TestUvLinkModeDetection:
 
     def test_given_cache_dir_unresolvable_when_checked_then_returns_false(self):
         """When uv cache dir command fails, preserve default behavior (return False)."""
-        from ai_cli.main import _should_use_uv_link_mode_copy
+        from ai_cli.self_update import _should_use_uv_link_mode_copy
 
         mock_uv = "uv"
         with patch("subprocess.run", return_value=MagicMock(returncode=1)):
@@ -1936,7 +1938,7 @@ class TestUvLinkModeDetection:
 
     def test_given_target_dir_does_not_exist_when_checked_then_walks_up_to_ancestor(self, tmp_path):
         """When target dir does not exist yet, walk up to nearest existing ancestor."""
-        from ai_cli.main import _should_use_uv_link_mode_copy
+        from ai_cli.self_update import _should_use_uv_link_mode_copy
 
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
@@ -1960,7 +1962,7 @@ class TestUvLinkModeDetection:
 
     def test_given_explicit_target_dir_when_checked_then_uses_it(self, tmp_path):
         """When target_dir is explicitly provided, use it instead of uv tool dir."""
-        from ai_cli.main import _should_use_uv_link_mode_copy
+        from ai_cli.self_update import _should_use_uv_link_mode_copy
 
         cache_dir = tmp_path / "cache"
         venv_dir = tmp_path / "venv"

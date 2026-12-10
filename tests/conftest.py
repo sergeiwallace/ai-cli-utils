@@ -3224,7 +3224,7 @@ def _suppress_auto_update():
     when the git HEAD doesn't match the last-update stamp file, causing
     FileNotFoundError in environments where 'ai' isn't on PATH (e.g. pre-push hook).
     """
-    with patch("ai_cli.main._auto_update_if_stale"):
+    with patch("ai_cli.self_update._auto_update_if_stale"):
         yield
 
 
@@ -3285,7 +3285,7 @@ def _run_cli_with_args(argv, config_override=None, capture_ssh_runner=False):
         patch("os.execvp", side_effect=SystemExit(0)) as mock_exec,
         patch("ai_cli.transport.run_ssh_with_reconnect", return_value=0) as mock_ssh_runner,
         patch("ai_cli.main.trigger_background_update"),
-        patch("ai_cli.main._auto_update_if_stale"),
+        patch("ai_cli.self_update._auto_update_if_stale"),
         patch("ai_cli.main.subprocess.run", side_effect=remote_preflight),
     ):
         from ai_cli.main import cli
@@ -3330,7 +3330,7 @@ def run_cli(argv, config=None, env=None):
         patch("sys.argv", argv),
         patch("ai_cli.config.load_config", return_value=_config),
         patch("ai_cli.main.trigger_background_update"),
-        patch("ai_cli.main._auto_update_if_stale"),
+        patch("ai_cli.self_update._auto_update_if_stale"),
         patch.dict(os.environ, _env),
     ):
         stdout_cap = io.StringIO()
@@ -3355,7 +3355,7 @@ def make_subprocess_result(returncode=0, stdout="", stderr=""):
 
 def is_update_child(command) -> bool:
     """Whether ``command`` is the launch's `ai update` child: this interpreter running ``ai_cli.main update``."""
-    from ai_cli.main import _UPDATE_CHILD
+    from ai_cli.self_update import _UPDATE_CHILD
 
     return isinstance(command, (list, tuple)) and tuple(command[:4]) == _UPDATE_CHILD and command[4:5] == ["update"]
 

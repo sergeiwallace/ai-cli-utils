@@ -12,7 +12,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from ai_cli.main import _do_update_or_deploy, _install_is_editable, cli
+from ai_cli.main import cli
+from ai_cli.self_update import _do_update_or_deploy, _install_is_editable
 
 
 def _popen_from_run(fake_run):
@@ -82,8 +83,8 @@ def test_given_editable_uv_tool_venv_when_update_force_runs_externally_then_pass
     with (
         patch("sys.argv", ["ai", "update", "--force"]),
         patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(project)}}),
-        patch("ai_cli.main._running_uv_tool_venv", return_value=None),
-        patch("ai_cli.main._should_use_uv_link_mode_copy", return_value=False),
+        patch("ai_cli.self_update._running_uv_tool_venv", return_value=None),
+        patch("ai_cli.self_update._should_use_uv_link_mode_copy", return_value=False),
         patch("subprocess.run", side_effect=fake_run),
         patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
     ):
@@ -118,8 +119,8 @@ def test_given_copied_uv_tool_venv_when_update_force_runs_externally_then_omits_
     with (
         patch("sys.argv", ["ai", "update", "--force"]),
         patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(project)}}),
-        patch("ai_cli.main._running_uv_tool_venv", return_value=None),
-        patch("ai_cli.main._should_use_uv_link_mode_copy", return_value=False),
+        patch("ai_cli.self_update._running_uv_tool_venv", return_value=None),
+        patch("ai_cli.self_update._should_use_uv_link_mode_copy", return_value=False),
         patch("subprocess.run", side_effect=fake_run),
         patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
     ):
@@ -157,8 +158,8 @@ def test_given_extra_venvs_with_mixed_postures_when_update_force_runs_then_prese
         return MagicMock(returncode=0, stdout="", stderr="")
 
     with (
-        patch("ai_cli.main._running_uv_tool_venv", return_value=None),
-        patch("ai_cli.main._should_use_uv_link_mode_copy", return_value=False),
+        patch("ai_cli.self_update._running_uv_tool_venv", return_value=None),
+        patch("ai_cli.self_update._should_use_uv_link_mode_copy", return_value=False),
         patch("subprocess.run", side_effect=fake_run),
     ):
         with pytest.raises(SystemExit) as exc:
@@ -217,9 +218,12 @@ def test_given_real_uv_tool_install_when_update_force_runs_then_posture_is_prese
     assert _install_is_editable(tool_venv, package="probepkg") is editable_posture
 
     with (
-        patch("ai_cli.main._running_uv_tool_venv", return_value=None),
-        patch("ai_cli.main.pull_rebase_autostash", return_value=(MagicMock(returncode=0, stdout="", stderr=""), None)),
-        patch("ai_cli.main.unmerged_paths", return_value=set()),
+        patch("ai_cli.self_update._running_uv_tool_venv", return_value=None),
+        patch(
+            "ai_cli.self_update.pull_rebase_autostash",
+            return_value=(MagicMock(returncode=0, stdout="", stderr=""), None),
+        ),
+        patch("ai_cli.self_update.unmerged_paths", return_value=set()),
     ):
         with pytest.raises(SystemExit) as exc:
             _do_update_or_deploy(force_reinstall=True, config={"deploy": {"project_path": str(pkg)}}, quiet=True)
