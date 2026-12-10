@@ -88,8 +88,20 @@ def _tmux_server(target: TmuxIdentity, timeout: float = 2) -> int | None:
         return None
     fields = answer.split("|")
     if len(fields) != 3 or fields[:2] != [target.session_id, target.generation] or not fields[2].isdigit():
+        if fields[0] == "" and _tmux_session_gone(target.session_id, timeout):
+            return None
         raise ValueError("tmux session identity mismatch")
     return int(fields[2])
+
+
+def _tmux_session_gone(session_id: str, timeout: float = 2) -> bool:
+    """True when tmux names no session ``session_id``.
+
+    ``display-message`` and ``if-shell -F`` accept a target that names no session and
+    expand their format with empty fields, exit 0 (tmux 3.7c), so only ``has-session``
+    tells a session that ended from one that changed owner.
+    """
+    return _tmux(["has-session", "-t", session_id], timeout=timeout) is None
 
 
 def _cleanup(targets: dict, timeout: float) -> list[str]:
@@ -162,7 +174,7 @@ def _cleanup(targets: dict, timeout: float) -> list[str]:
                 "display-message -p __ownership_mismatch__",
             ]
         )
-        if answer is not None and "__ownership_mismatch__" in answer:
+        if answer is not None and "__ownership_mismatch__" in answer and not _tmux_session_gone(tmux.session_id):
             errors.append("tmux session identity mismatch")
     return errors
 
