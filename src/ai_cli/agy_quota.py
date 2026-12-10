@@ -485,11 +485,10 @@ def read_agy_quota_kv() -> dict[str, Any] | None:
 
         async def _do() -> None:
             try:
-                loaded = await asyncio.wait_for(_read_kv(), timeout=0.45)
-                if isinstance(loaded, dict):
-                    result[0] = loaded
-            except Exception:
-                pass
+                with contextlib.suppress(Exception):
+                    loaded = await asyncio.wait_for(_read_kv(), timeout=0.45)
+                    if isinstance(loaded, dict):
+                        result[0] = loaded
             finally:
                 with contextlib.suppress(Exception):
                     await bus.close()

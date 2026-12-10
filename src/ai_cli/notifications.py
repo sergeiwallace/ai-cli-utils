@@ -6,6 +6,7 @@ webhooks and OS-native desktop alerts.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -183,7 +184,7 @@ class Notifier:
         source: str,
         url: str | None = None,
     ) -> None:
-        try:
+        with contextlib.suppress(Exception):
             from .quota_db import log_notification
 
             log_notification(
@@ -197,8 +198,6 @@ class Notifier:
                 channels_failed=[r.channel for r in results if not r.success],
                 url=url,
             )
-        except Exception:
-            pass
 
     def list_channels(self) -> list[dict]:
         """Return channel audit records — name, enabled state, credential presence (not values)."""

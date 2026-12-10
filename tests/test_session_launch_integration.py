@@ -263,10 +263,8 @@ def patched_subprocess(tmux_server, tmp_path):
                     return _OK()
                 match = next((s for s in server.sessions if s.name == target), None)
                 if match is not None:
-                    try:
+                    with contextlib.suppress(Exception):
                         match.kill()
-                    except Exception:
-                        pass
                 return _OK()
 
             # Other tmux configuration calls — silently succeed.
