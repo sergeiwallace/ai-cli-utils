@@ -7943,6 +7943,7 @@ def _do_session_launch(
                                 *_naming_cli_args(_effective_naming),
                                 "--project",
                                 remote_project,
+                                *(["--firstmate"] if "--firstmate" in (remote_args or []) else []),
                                 *(["--resume"] if resume else []),
                             ],
                         )

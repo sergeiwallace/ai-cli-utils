@@ -1880,7 +1880,10 @@ class TestExplicitChiefName:
         ).title
         (chief_project / ".worktrees" / title).mkdir(parents=True)
         before = chief_names.rows()
-        dispatch_config = {**REMOTE_CONFIG, "firstmate": {"session_name": "chief-old"}}
+        dispatch_config = {
+            **REMOTE_CONFIG,
+            "firstmate": {"session_name": "chief-old", "retired_session_names": ["chief"]},
+        }
         run_subprocess = subprocess.run
 
         def remote_preflight(argv, **kwargs):
@@ -1891,7 +1894,7 @@ class TestExplicitChiefName:
             command = shlex.split(shlex.split(argv[-1])[-1].split("; ", 1)[1])
             if command[1] == "update":
                 return subprocess.CompletedProcess(argv, 0, "", "")
-            code, out, err = run_cli(command)
+            code, out, err = run_cli(command, config=dispatch_config)
             return subprocess.CompletedProcess(argv, code, out, err)
 
         with ExitStack() as stack:
