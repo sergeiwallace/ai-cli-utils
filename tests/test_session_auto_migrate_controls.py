@@ -208,3 +208,17 @@ def test_given_a_legacy_slot_when_boot_recipe_replays_then_it_is_not_migrated(tm
 def test_given_invalid_auto_migrate_when_naming_config_is_read_then_it_is_refused(value):
     with pytest.raises(ValueError, match=r"naming\.auto_migrate"):
         read_naming_config({"naming": {"auto_migrate": value}})
+
+
+@pytest.mark.usefixtures("interactive_terminal")
+def test_given_a_legacy_slot_when_launched_then_its_plan_is_frozen_once_before_the_writing_pass(slot, request):
+    """The launch's own plan is the frozen plan; the writing pass plans once more as it writes."""
+    add_hook = request.getfixturevalue("hooks")
+    add_hook("10-example", "example")
+
+    code, out, err, _launched = _launch(slot)
+
+    assert code == 0, out + err
+    before = [c for c in add_hook.calls() if OLD in c["slots"]]
+    assert before and all("--dry-run" in c["args"] for c in before)
+    assert len(before) == 2
