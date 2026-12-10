@@ -1316,3 +1316,21 @@ def test_given_the_session_shell_is_gone_when_the_monitor_sees_it_then_it_stops_
     assert code == 0
     assert _phases(attach_env) == ["begin", "running"]
     assert capsys.readouterr().err.count(NOTICE) == 1
+
+
+@posix_only
+def test_given_short_enroll_window_when_thread_is_loaded_then_enrollment_is_attempted(world):
+    _write_config(
+        world,
+        _publisher_settings(
+            world,
+            {"begin": [_accepted_begin(world)]},
+            refresh_seconds=60,
+            lease_seconds=35,
+            enroll_window_seconds=1,
+        ),
+    )
+    launch = _launch(world, tui_seconds=12)
+    assert launch.returncode == 0, launch.stderr
+    assert "enroll" in launch.phases, launch.phases
+    assert "refresh" in launch.phases, launch.phases

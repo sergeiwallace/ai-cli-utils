@@ -600,7 +600,8 @@ def monitor(tmux_session: str, wrapper_pid: int, launch_id: str) -> int:
     request = {"schemaVersion": SCHEMA_VERSION, "recordId": handoff["recordId"], "enginePid": engine_pid}
     tick = min(HEARTBEAT_SECONDS, settings.refresh_seconds)
     started = time.monotonic()
-    next_tick = started + tick
+    enroll_tick = min(tick, settings.enroll_window_seconds / 2)
+    next_tick = started + enroll_tick
     enrolled = False
     last_refresh = started
     refresh_failures = 0
@@ -620,7 +621,7 @@ def monitor(tmux_session: str, wrapper_pid: int, launch_id: str) -> int:
             return 0
         now = time.monotonic()
         if active and now >= next_tick:
-            next_tick = now + tick
+            next_tick = now + tick if enrolled else min(now + enroll_tick, started + settings.enroll_window_seconds)
             if not enrolled:
                 if now - started >= settings.enroll_window_seconds:
                     _finish(settings, path, state)
@@ -635,6 +636,7 @@ def monitor(tmux_session: str, wrapper_pid: int, launch_id: str) -> int:
                     if result.outcome == "accepted":
                         if _enroll_slot(handoff, settings.timeout_ms):
                             enrolled, last_refresh = True, time.monotonic()
+                            next_tick = last_refresh + tick
                             if settings.lease_seconds is not None:
                                 last_refresh -= settings.refresh_seconds
                                 next_tick = time.monotonic()
