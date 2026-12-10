@@ -138,6 +138,7 @@ from .session_launch import launch as _session_launch
 from .session_launch import migration as _launch_migration
 from .session_launch import remote as _remote_launch
 from .session_launch import terminal as _terminal
+from .session_launch.remote import _REMOTE_SHELL_PROBE_CMD as _REMOTE_SHELL_PROBE_CMD
 from .session_script import get_engine_script  # noqa: F401
 from .transport import (  # noqa: F401
     _ensure_tailscale_up,

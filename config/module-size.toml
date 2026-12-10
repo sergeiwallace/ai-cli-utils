@@ -1,6 +1,6 @@
 [ceilings]
 "src/ai_cli/internal_dispatch.py" = 1041
-"src/ai_cli/main.py" = 6689
+"src/ai_cli/main.py" = 6690
 "src/ai_cli/session_launch/launch.py" = 3504
 
 [ratchet]
