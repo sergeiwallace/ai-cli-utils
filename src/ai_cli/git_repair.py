@@ -421,6 +421,7 @@ def _repair_beads_issues_autostash_strand(repo_root: Path, new_unmerged: set[str
             ["bd", "doctor"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             cwd=repo_root,
             check=False,
         )
@@ -434,6 +435,7 @@ def _repair_beads_issues_autostash_strand(repo_root: Path, new_unmerged: set[str
             ["bd", "export", "--output", _BEADS_ISSUES_MIRROR],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             cwd=repo_root,
             check=False,
         )
