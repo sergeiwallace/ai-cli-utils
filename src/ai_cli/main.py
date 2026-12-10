@@ -1033,7 +1033,7 @@ def _cc_record_liveness(record: dict, proc_dir: Path | None = None) -> str:
     so it must cost a liveness check rather than the whole command -- a
     regression where two launches died here while three siblings survived only because they
     never reached this branch.  The real defect is the mid-run reinstall, fixed
-    separately in :func:`_auto_update_if_stale`; this guard keeps a future window
+    separately in :func:`self_update._auto_update_if_stale`; this guard keeps a future window
     from being fatal.
     """
     try:
@@ -2025,7 +2025,7 @@ def _update_remote_ai_cli(preflight_ssh_args: list[str], remote_shell: str) -> t
     host's own installed ai-cli-utils, not the local one -- a fix merged here
     does nothing for a remote session until that host's checkout is pulled and
     reinstalled. Nothing else keeps it current: the local session-launch
-    auto-update (``_auto_update_if_stale``) only reinstalls when the local
+    auto-update (``self_update._auto_update_if_stale``) only reinstalls when the local
     tree's packaged-source fingerprint drifts from what is installed, which
     says nothing about whether that local tree itself is behind origin. A
     remote host's checkout is not actively worked in day to day, so without
@@ -3399,7 +3399,7 @@ def _sync_launch_client(config: dict, origin: InstallOrigin) -> "_LaunchClient |
     """Fast-forward this machine's editable client checkout before a remote launch.
 
     Only an editable install runs straight from its checkout, so only then is the
-    checkout's position the client's version. ``_auto_update_if_stale`` cannot see
+    checkout's position the client's version. ``self_update._auto_update_if_stale`` cannot see
     a checkout that is behind: it fingerprints the files on disk, and an unpulled
     checkout's files match what was last installed from them.
     """
