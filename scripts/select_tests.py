@@ -2280,6 +2280,10 @@ class Planner:
                 for name in stmt.names:
                     names.setdefault(name, where)
                 continue
+            if stmt.kind == "import" and (removed := self.removed_import(path, base, head, stmt, graph)):
+                for name in removed:
+                    names.setdefault(name, where)
+                continue
             if stmt.kind != "def":
                 what = "an import" if stmt.kind == "import" else "a statement that runs"
                 detail = f"{path} import-time code changed ({where}): {what} when the conftest loads, for every test"
@@ -2313,6 +2317,41 @@ class Planner:
         extra = {name: (name, name) for name in names}
         reasons = self.reach_reasons(path, graph, found, names, "conftest-edit", extra)
         return None, self.guard_reasons(path, guarded) + reasons
+
+    def removed_import(
+        self, path: str, base: ast.Module, head: ast.Module | None, stmt: Statement, graph: ConftestGraph
+    ) -> tuple[str, ...]:
+        """D-19: the names a top-level import the diff deletes stops binding, or nothing when it stays global.
+
+        The import counts as removed only when it is on the base side alone, no head import binds any
+        of its names, and every module it named resolves in the repository and is still in the head
+        conftest's import-time closure, so loading the conftest still runs that module. An added or
+        changed import, a typing-only one, and one naming a module outside the repository or one
+        that drops out of the closure all return nothing, and the caller keeps them global.
+        """
+        if head is None or stmt.typing_only:
+            return ()
+        node = next(
+            (
+                n
+                for n in base.body
+                if isinstance(n, ast.Import | ast.ImportFrom)
+                and n.lineno == stmt.start
+                and bound_names(n) == stmt.names
+            ),
+            None,
+        )
+        if node is None or not stmt.names or set(stmt.names) & set(import_bindings(head)):
+            return ()
+        package = self.head.package_of(path)
+        loaded = self.conftest_imports(graph)
+        for alias in node.names:
+            single = copy.copy(node)
+            single.names = [alias]
+            targets = imported_modules(single, package, self.head.known)
+            if not targets or any(self.head.known[target] not in loaded for target in targets):
+                return ()
+        return stmt.names
 
     def conftest_file_reasons(self, path: str) -> list[Reason]:
         """The root conftest's own path-literal, scanner and map rows; the import rule does not apply (D-13)."""
