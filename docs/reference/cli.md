@@ -93,6 +93,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai sessions _exit-receipt`](#ai-sessions-_exit-receipt) |  |
 | [`ai sessions _run`](#ai-sessions-_run) | Keep a local lifecycle owner around bare and once-only agent processes. |
 | [`ai sessions _sequence`](#ai-sessions-_sequence) |  |
+| [`ai sessions _supervisor-full-exit`](#ai-sessions-_supervisor-full-exit) |  |
 | [`ai sessions boot-unit`](#ai-sessions-boot-unit) | Manage the one-shot boot relaunch service (macOS and Linux) |
 | [`ai sessions boot-unit install`](#ai-sessions-boot-unit-install) | Write the boot relaunch service and enable it, or disable and remove it, as session_relaunch.on_boot (or -b/--on-boot) asks |
 | [`ai sessions boot-unit status`](#ai-sessions-boot-unit-status) | Report whether the boot relaunch service is installed, current and enabled |
@@ -111,7 +112,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai sessions render-title`](#ai-sessions-render-title) | Render a plain-text terminal window title from Antigravity stdin JSON |
 | [`ai sessions repair-policy`](#ai-sessions-repair-policy) | Give this host's sessions left at an unattributed never the default boot policy auto. |
 | [`ai sessions stop`](#ai-sessions-stop) | Stop a managed session so its wrapper does not relaunch the agent |
-| [`ai sessions wind-down`](#ai-sessions-wind-down) | Stop a running session for a maintenance window, recording maintenance_wind_down so the boot relaunch or a named relaunch brings it back |
+| [`ai sessions wind-down`](#ai-sessions-wind-down) | Stop a running session for a maintenance window. |
 | [`ai set-name-status`](#ai-set-name-status) | Session names: set the general status of one or more names in one commit; only approved names are picked, unreviewed is every name nobody has ruled on, rejected is never picked or taken by hand |
 | [`ai set-name-verdict`](#ai-set-name-verdict) | Session names: approve or reject names for one repository, host or session only; a scoped rejection keeps the name out of picks there, a session approval lets that session take it by hand |
 | [`ai set-restart`](#ai-set-restart) | Set or clear a session's restart overrides. |
@@ -1522,6 +1523,7 @@ Arguments:
 |---|---|---|---|
 |  | `--launch-metadata` | `TEXT` | Generated launcher metadata for registration recovery |
 |  | `--supervisor-pid` | `INTEGER` | Internal: the PID of the session's supervisor process |
+|  | `--full-exit-protocol` |  |  |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai sessions _bind-exit-tmux
@@ -1581,6 +1583,22 @@ Arguments:
 ```text
 ai sessions _sequence [OPTIONS]
 ```
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai sessions _supervisor-full-exit
+
+```text
+ai sessions _supervisor-full-exit [OPTIONS] NAME GENERATION [SUPERVISOR_PID]
+```
+
+Arguments:
+
+- `NAME`
+- `GENERATION`
+- `[SUPERVISOR_PID]`
 
 | Short | Long | Value | Description |
 |---|---|---|---|
@@ -1859,17 +1877,26 @@ Arguments:
 ## ai sessions wind-down
 
 ```text
-ai sessions wind-down [OPTIONS] SLUG
+ai sessions wind-down [OPTIONS] [SLUG]
 ```
 
-Stop a running session for a maintenance window, recording maintenance_wind_down so the boot relaunch or a named relaunch brings it back
+Stop a running session for a maintenance window.
+
+With just a session name, stop the session and record maintenance_wind_down so boot replay or a named relaunch can bring it back.
+
+Full-exit callers require protocol version 1 from `ai sessions wind-down -o contract`. Bind the request to the current session generation. Preflight and arm read an object with `source` (maintenance or handoff), `reboot_auto_launch` (a resolved boolean), and `reboot_source`. Arm also needs the absolute path to the checkpoint JSON file. Its `name`, `request_id`, `generation`, `conversation_id`, and `agent` (the `pid` and `started_at` returned by preflight) bind the saved checkpoint to this exit.
+
+Proceed with native quit only when claim-quit returns `quit_authorized: true`. After submitting quit, report it with ack-quit. Retry complete until it verifies the stopped client, supervisor and tmux session, or read the current state with status. Cancel is available before quit is claimed. Admission checks automatic actions against the expected generation. Only a completed exit with reboot auto-launch enabled can be reserved by boot replay on a different boot. An explicit local named launch can supersede a completed exit.
 
 Arguments:
 
-- `SLUG`
+- `[SLUG]`
 
 | Short | Long | Value | Description |
 |---|---|---|---|
+| `-o` | `--operation` | `[contract\|preflight\|arm\|claim-quit\|ack-quit\|complete\|status\|admission\|cancel]` | Run a full-exit operation with JSON output. Preflight and arm read the request options as JSON from stdin. |
+| `-g` | `--generation` | `TEXT` | Expected launcher generation for the full-exit operation |
+| `-r` | `--request-id` | `TEXT` | Stable identifier shared by all operations for this full exit |
 | `-t` | `--timeout` | `FLOAT RANGE` | Seconds to wait for the session to exit  [default: 30.0; x>=0] |
 | `-d` | `--dry-run` |  | Check the session and print the plan without writing or stopping |
 | `-h` | `--help` |  | Show this message and exit. |

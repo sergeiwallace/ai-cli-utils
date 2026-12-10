@@ -184,6 +184,7 @@ def reconcile(*, names: set[str] | None = None) -> None:
         for record in registry.load_registry()["sessions"]:
             if (
                 record.get("kind") != "local"
+                or state.full_exit(record)
                 or not here.matches(record.get("owning_host", host))
                 or (names is not None and record.get("name") not in names)
             ):
@@ -357,7 +358,7 @@ def _local_gone(
     renames: dict[str, str] | None = None,
 ) -> str | None:
     owner = record.get("owning_host")
-    if owner not in (None, "", host):
+    if owner not in (None, "", host) or state.full_exit(record):
         return None
     if state.tombstone_path(record["name"], owner or "").exists():
         return None

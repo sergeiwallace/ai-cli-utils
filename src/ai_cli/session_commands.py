@@ -114,7 +114,8 @@ def exit_receipt(name, generation, timeout):
 @click.argument("name")
 @click.option("--launch-metadata", hidden=True, help="Generated launcher metadata for registration recovery")
 @click.option("--supervisor-pid", type=int, hidden=True, help="Internal: the PID of the session's supervisor process")
-def begin(name, launch_metadata, supervisor_pid):
+@click.option("--full-exit-protocol", is_flag=True, hidden=True)
+def begin(name, launch_metadata, supervisor_pid, full_exit_protocol):
     # Acquisition precedes the generated shell's terminal reset. A previous
     # agent may have left extended keys enabled, encoding Ctrl+C as text. Use
     # the controlling terminal: stdout is a captured generation-token reply.
@@ -189,9 +190,16 @@ def begin(name, launch_metadata, supervisor_pid):
         if supervisor_pid is not None:
             parent = psutil.Process(supervisor_pid)
             supervisor = {"pid": parent.pid, "started_at": parent.create_time()}
+            if full_exit_protocol:
+                supervisor["full_exit_protocol"] = state.FULL_EXIT_PROTOCOL
         output.raw(
             Untagged.INTERNAL_REPLY,
-            state.begin(name, recovery_recipe=recipe, supervisor=supervisor),
+            state.begin(
+                name,
+                recovery_recipe=recipe,
+                supervisor=supervisor,
+                authorization=os.environ.get(state.FULL_EXIT_START_ENV, "") if full_exit_protocol else "",
+            ),
         )
     except Exception as exc:
         raise click.ClickException(f"cannot acquire a durable supervisor generation: {exc}") from exc
@@ -212,7 +220,7 @@ _BIND_TMUX_TIMEOUT_SECONDS = 10
 @click.argument("session_id")
 @click.argument("token")
 def bind_exit_tmux(name, generation, session_id, token):
-    from .session_exit import TmuxIdentity, _tmux_server
+    from .session_exit import TmuxIdentity, _tmux_server, full_exit_socket
 
     if not re.fullmatch(r"\$[0-9]+", session_id) or not re.fullmatch(r"[A-Za-z0-9_-]+", token):
         raise click.ClickException("invalid tmux identity")
@@ -236,11 +244,33 @@ def bind_exit_tmux(name, generation, session_id, token):
         if row.get("generation") != generation or supervisor.get("generation") != generation:
             raise ValueError("stale supervisor generation")
         supervisor["tmux"] = {"session_id": session_id, "generation": token}
+        if supervisor.get("full_exit_protocol") == state.FULL_EXIT_PROTOCOL:
+            supervisor["full_exit_tmux"] = full_exit_socket(session_id, server)
         return True
 
     try:
         registry._mutate(bind, timeout=2)
-    except (ValueError, OSError, registry.RegistryError) as exc:
+    except (ValueError, OSError, psutil.Error, registry.RegistryError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@sessions.command("_supervisor-full-exit", hidden=True)
+@click.argument("name")
+@click.argument("generation")
+@click.argument("supervisor_pid", type=int, required=False)
+def supervisor_full_exit(name, generation, supervisor_pid):
+    from . import session_exit
+
+    try:
+        if supervisor_pid is None:
+            row = state._find(registry.load_registry(), name)
+            if row.get("generation") != generation:
+                raise ValueError("stale supervisor generation")
+            held = bool(state.full_exit(row))
+        else:
+            held = session_exit.supervisor_full_exit(name, generation, supervisor_pid)
+        output.raw(Untagged.INTERNAL_REPLY, "hold" if held else "continue")
+    except (ValueError, OSError, psutil.Error, registry.RegistryError, session_exit.LockException) as exc:
         raise click.ClickException(str(exc)) from exc
 
 
@@ -833,12 +863,18 @@ def _owned_record(doc: dict, slug: str) -> dict:
     raise click.ClickException(f"{slug}: foreign or remote session; not owned by this host{detail}")
 
 
-@sessions.command(
-    "wind-down",
-    help="Stop a running session for a maintenance window, recording maintenance_wind_down so the "
-    "boot relaunch or a named relaunch brings it back",
+@sessions.command("wind-down")
+@click.argument("slug", required=False, callback=_session_slug)
+@click.option(
+    "-o",
+    "--operation",
+    type=click.Choice(
+        ["contract", "preflight", "arm", "claim-quit", "ack-quit", "complete", "status", "admission", "cancel"]
+    ),
+    help="Run a full-exit operation with JSON output. Preflight and arm read the request options as JSON from stdin.",
 )
-@click.argument("slug", callback=_session_slug)
+@click.option("-g", "--generation", help="Expected launcher generation for the full-exit operation")
+@click.option("-r", "--request-id", help="Stable identifier shared by all operations for this full exit")
 @click.option(
     "-t",
     "--timeout",
@@ -848,8 +884,64 @@ def _owned_record(doc: dict, slug: str) -> dict:
     help="Seconds to wait for the session to exit",
 )
 @click.option("-d", "--dry-run", is_flag=True, help="Check the session and print the plan without writing or stopping")
-def wind_down(slug, timeout, dry_run):
-    """Record the wind-down cause first, then end the session through its wrapper's clean exit."""
+def wind_down(slug, operation, generation, request_id, timeout, dry_run):
+    """Stop a running session for a maintenance window.
+
+    With just a session name, stop the session and record maintenance_wind_down so boot replay
+    or a named relaunch can bring it back.
+
+    Full-exit callers require protocol version 1 from `ai sessions wind-down -o contract`.
+    Bind the request to the current session generation. Preflight and arm read an object with
+    `source` (maintenance or handoff), `reboot_auto_launch` (a resolved boolean), and
+    `reboot_source`. Arm also needs the absolute path to the checkpoint JSON file. Its
+    `name`, `request_id`, `generation`, `conversation_id`, and `agent` (the `pid` and
+    `started_at` returned by preflight) bind the saved checkpoint to this exit.
+
+    Proceed with native quit only when claim-quit returns `quit_authorized: true`. After
+    submitting quit, report it with ack-quit. Retry complete until it verifies the stopped
+    client, supervisor and tmux session, or read the current state with status. Cancel is
+    available before quit is claimed. Admission checks automatic actions against the expected
+    generation. Only a completed exit with reboot auto-launch enabled can be reserved by boot
+    replay on a different boot. An explicit local named launch can supersede a completed exit.
+    """
+    if operation:
+        from . import session_exit, session_restart
+
+        if operation == "contract":
+            output.raw(Untagged.JSON, json.dumps({"version": state.FULL_EXIT_PROTOCOL}))
+            return
+        if (
+            dry_run
+            or not slug
+            or not generation
+            or (operation != "admission" and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", request_id or ""))
+        ):
+            raise click.UsageError(
+                "full exit requires a session, expected generation and request ID (except admission)"
+            )
+        try:
+            payload = json.loads(sys.stdin.read(65537)) if operation in ("arm", "preflight") else {}
+            if not isinstance(payload, dict):
+                raise ValueError("full exit expects a JSON object")
+            reply = session_exit.full_exit_operation(slug, generation, request_id or "", operation, payload)
+        except (
+            ValueError,
+            OSError,
+            RuntimeError,
+            psutil.Error,
+            subprocess.SubprocessError,
+            session_exit.LockException,
+            session_restart.Refusal,
+        ) as exc:
+            reason = "invalid full-exit request JSON" if isinstance(exc, json.JSONDecodeError) else str(exc)
+            output.raw(
+                Untagged.JSON, json.dumps({"version": state.FULL_EXIT_PROTOCOL, "allowed": False, "error": reason})
+            )
+            raise click.exceptions.Exit(1) from exc
+        output.raw(Untagged.JSON, json.dumps({"version": state.FULL_EXIT_PROTOCOL, **reply}))
+        return
+    if not slug or generation or request_id:
+        raise click.UsageError("provide a session name, or specify a full-exit operation")
     selected = {}
 
     def change(doc):
@@ -992,6 +1084,7 @@ def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migr
                 cause or record.get("boot_decision", {}).get("cause") or state.cause(record, registry.current_boot_id())
             ),
             agy_overrides=AgyLaunchOverrides.from_recipe_dict(options.get("agy_options")),
+            full_exit_boot=record["generation"] if state.full_exit(record).get("boot_reservation") else "",
         )
     except (Exception, SystemExit) as exc:
         detail = _launch_failure(exc)
@@ -1039,7 +1132,7 @@ def _earlier_boot_run(record: dict, host: str, boot: str | None) -> bool:
     """Whether ``record`` still claims a run of this host that an earlier boot started."""
     if record.get("kind") != "local" or not session_naming.machine_identity(host).matches(record.get("owning_host")):
         return False
-    if not boot:
+    if not boot or state.full_exit(record):
         return False
     if state.tombstone_path(record["name"], host).exists():
         return False
@@ -1112,6 +1205,8 @@ def _relaunch_named(slug: str, *, dry_run: bool, allow_partial_migration: bool =
 
     def select(doc):
         record = _owned_record(doc, slug)
+        if refusal := state.start_refusal(record):
+            raise click.ClickException(f"{slug}: {refusal}; use an explicit local named launch")
         alive = registry._local_session_alive(slug)
         if alive is not False:
             reason = "tmux session already exists" if alive else "tmux liveness could not be established"
@@ -1228,6 +1323,14 @@ def relaunch(slug, boot, dry_run, allow_partial_migration):
                 ):
                     continue
                 reason = _boot_check(record, cfg, host, boot_id, booted) or initial_veto or readiness
+                if (state.full_exit(snapshot) or state.full_exit(record)) and record.get("generation") != snapshot.get(
+                    "generation"
+                ):
+                    return False
+                intent = state.full_exit(record)
+                if intent.get("boot_reservation"):
+                    selected.update(record=deepcopy(record), veto=reason)
+                    return False
                 # A concurrent explicit launch can change the recipe during the wait.
                 if reason is None and record.get("boot_recipe") != snapshot.get("boot_recipe"):
                     reason = "boot recipe changed during readiness wait"
@@ -1238,7 +1341,11 @@ def relaunch(slug, boot, dry_run, allow_partial_migration):
                     "at": registry._now(),
                 }
                 if reason is None:
-                    record.update(relaunched_boot_id=boot_id, run_state="relaunched", changed_at=registry._now())
+                    if intent:
+                        intent["boot_reservation"] = boot_id
+                        record["relaunched_boot_id"] = boot_id
+                    else:
+                        record.update(relaunched_boot_id=boot_id, run_state="relaunched", changed_at=registry._now())
                 elif (
                     gone
                     and this_boot is not None
@@ -1273,7 +1380,16 @@ def relaunch(slug, boot, dry_run, allow_partial_migration):
                         and session_naming.machine_identity(host).matches(item.get("owning_host"))
                         and item.get("relaunched_boot_id") == boot_id
                     ):
-                        item.setdefault("boot_decision", record["boot_decision"])["reason"] = reason
+                        decision = item.setdefault("boot_decision", record["boot_decision"])
+                        if state.full_exit(record) and item.get("generation") not in (
+                            record["generation"],
+                            decision.get("replacement_generation"),
+                        ):
+                            return False
+                        if reason == "relaunched detached" and state.full_exit(item):
+                            decision["reason"] = "boot launch submitted; awaiting supervisor generation"
+                        else:
+                            decision["reason"] = reason
                         return True
                 return False
 
@@ -1381,7 +1497,9 @@ def run_once(launch_log, name, command, probe):
 
     generation = None
     if not probe:
-        generation = state.begin(name, command=list(command))
+        generation = state.begin(
+            name, command=list(command), authorization=os.environ.get(state.FULL_EXIT_START_ENV, "")
+        )
         if not state.mark_running(name, generation=generation, sequence=time.monotonic_ns()):
             raise click.ClickException("startup persistence failed; agent was not started")
     cause = "manual_exit"

@@ -112,11 +112,11 @@ def single_run_shell(name: str, command: list[str], launch_log: str | None = Non
     return shlex.join(single_run_command(name, command, launch_log, probe=probe))
 
 
-def handoff(name: str, delegate):
+def handoff(name: str, delegate, *, authorization: str = ""):
     def wrapped(file, args):
         import psutil
 
-        generation = state.begin(name, command=list(args))
+        generation = state.begin(name, command=list(args), authorization=authorization)
         if not state.mark_running(name, generation=generation):
             raise RuntimeError("startup persistence failed; agent was not started")
         try:

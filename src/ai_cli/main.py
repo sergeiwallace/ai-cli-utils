@@ -5112,6 +5112,7 @@ def _do_session_launch(
     agy_overrides: "_launch_permissions.AgyLaunchOverrides | None" = None,
     take_over: bool = False,
     firstmate: bool = False,
+    full_exit_boot: str = "",
 ) -> None:
     agent_diagnostic_path = os.environ.pop(AGENT_DIAGNOSTIC_ENV, "")
     # One reporter for every line this launch prints. Defaulting to the active one
@@ -6535,6 +6536,24 @@ def _do_session_launch(
             raise RuntimeError(str(exc)) from exc
         sys.exit(1)
 
+    from . import session_run_state as _run_state
+
+    start_authorization = full_exit_boot or ("explicit" if name and not (launch_reason or is_remote or remote) else "")
+    try:
+        records = _session_registry.load_registry()["sessions"]
+    except (OSError, _session_registry.RegistryError) as exc:
+        message = f"cannot read session launch state: {type(exc).__name__}; launch refused"
+        reporter.error("session", message)
+        if detached:
+            raise RuntimeError(message) from exc
+        sys.exit(1)
+    prior = next((row for row in records if row.get("kind") == "local" and row.get("name") == session_id), {})
+    if refusal := _run_state.start_refusal(prior, start_authorization):
+        reporter.error("session", refusal)
+        if detached:
+            raise RuntimeError(refusal)
+        sys.exit(1)
+
     # Worktree setup
     worktree_path = Path(replay_recipe["cwd"]) if replay_recipe is not None else None
     probe_repo = None
@@ -6986,7 +7005,9 @@ def _do_session_launch(
             _exec_with_direnv(
                 target_root,
                 command,
-                handoff=handoff if probe else _session_launch_state.handoff(session_id, handoff),
+                handoff=handoff
+                if probe
+                else _session_launch_state.handoff(session_id, handoff, authorization=start_authorization),
             )
 
     # tmux panes inherit their session environment from the long-lived server,
@@ -6994,7 +7015,11 @@ def _do_session_launch(
     # a server created before this launch cannot select a stale script or agent.
     # The pane is renamed by live client tty, so ITERM_SESSION_ID is intentionally
     # excluded.
-    _tmux_env_flags = build_tmux_env_flags(os.environ, launch_reason=launch_reason)
+    _tmux_env_flags = build_tmux_env_flags(
+        os.environ, launch_reason="" if launch_reason == "terminal_restore" else launch_reason
+    )
+    if _run_state.full_exit(prior):
+        _tmux_env_flags += ["-e", f"{_run_state.FULL_EXIT_START_ENV}={start_authorization}"]
     if agent_diagnostic_path:
         _tmux_env_flags += ["-e", f"{AGENT_DIAGNOSTIC_ENV}={agent_diagnostic_path}"]
     if agy_sign_in_token:

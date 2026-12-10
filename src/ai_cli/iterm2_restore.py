@@ -288,8 +288,8 @@ def _shell_command(record: dict, cause: str | None = None) -> str:
     reason prefixes the ``ai`` command itself, so it is in that process's environment.
     """
     command = shlex.join(str(part) for part in record.get("relaunch_argv") or [])
-    if cause:
-        command = f"{LAUNCH_REASON_VAR}={shlex.quote(cause)} {command}"
+    if cause or record.get("generation"):
+        command = f"{LAUNCH_REASON_VAR}={shlex.quote(cause or 'terminal_restore')} {command}"
     cwd = record.get("cwd")
     return f"cd {shlex.quote(str(cwd))} && {command}" if cwd else command
 
@@ -427,6 +427,8 @@ def restore(
     if sys.platform != "darwin":
         echo("restore is macOS/iTerm2 only")
         return 0
+    from . import session_run_state as state
+
     config = _iterm2.load_persistence_config()
     disabled = _disabled_by(config, startup)
     if disabled is not None:
@@ -444,7 +446,7 @@ def restore(
     now = _session_registry._now()
     swept: list[dict] = []
     for record, reason in dead:
-        if record.get("exit") is None:
+        if record.get("exit") is None and not state.full_exit(record):
             record["exit"] = _swept_exit(record, reason, boot_id, now)
             swept.append(record)
             verb = "would record exit" if previewing else "exit recorded"
@@ -467,7 +469,11 @@ def restore(
     filtered: list[_Entry] = []
     for record, _ in dead:
         cause = _exit_cause(record)
-        rule = _relaunch_rule(cause, relaunch["scenarios"])
+        rule = (
+            "full exit blocks terminal restore"
+            if state.full_exit(record)
+            else _relaunch_rule(cause, relaunch["scenarios"])
+        )
         if rule is None:
             causes[record.get("id")] = cause
         else:
@@ -476,7 +482,14 @@ def restore(
     snapshot = _session_registry.load_registry()["sessions"]
     if not snapshot:
         echo(f"sessions: none recorded in {_session_registry.registry_path()}")
-    live = [r for r in snapshot if r.get("id") not in dead_ids]
+    live = []
+    for record in snapshot:
+        if record.get("id") in dead_ids:
+            continue
+        if state.full_exit(record):
+            filtered.append(_Entry(record, "skipped", "full exit blocks terminal restore"))
+        else:
+            live.append(record)
     relaunchable = live + [r for r, _ in dead if r.get("id") in causes]
     selected, skipped = _select(relaunchable, settings, only)
     # D-12 (c): at --startup the default arrangement opens only on a cold start. A session
@@ -504,7 +517,7 @@ def restore(
             echo("restore cancelled; nothing changed")
             return 0
         commit_sweep()
-    _session_registry.remove(e.record.get("id") for e in filtered)
+    _session_registry.remove(e.record.get("id") for e in filtered if not state.full_exit(e.record))
 
     if wants_arrangement and survivors:
         echo(_not_reopened(name, survivors))
@@ -516,6 +529,15 @@ def restore(
             time.sleep(settings["stagger_seconds"])
         cause = causes.get(entry.record.get("id"))
         text = _shell_command(entry.record, cause)
+        current = next(
+            (row for row in _session_registry.load_registry()["sessions"] if row.get("id") == entry.record.get("id")),
+            {},
+        )
+        if state.full_exit(current) or (
+            entry.record.get("generation") and (entry.record["generation"] != current.get("generation"))
+        ):
+            echo(_line(_Entry(entry.record, "skipped", "full exit or changed generation blocks terminal restore")))
+            continue
         # Seconds can pass between the plan and this write; a pane where a session has
         # started since is a live session, and typing into it would be read as its input.
         if entry.tty not in _idle_shell_ttys():
