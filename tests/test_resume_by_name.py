@@ -112,7 +112,7 @@ def env(tmp_path, monkeypatch, tmux_available, interactive_terminal, register_re
             ("ai_cli.session.create_worktree", {"side_effect": stop_at_worktree}),
             ("ai_cli.session_launch.terminal._exec_handoff", {"side_effect": handoff}),
             ("ai_cli.session_launch.claude_resume._resume_suspended_panes", {}),
-            ("ai_cli.main._session_launch_state.reattach", {}),
+            ("ai_cli.session_launch_state.reattach", {}),
             ("ai_cli.session.cleanup_stale_sessions", {}),
             ("ai_cli.trust.ensure_workspace_trusted", {}),
             ("ai_cli.main._ensure_dolt_server", {}),

@@ -143,7 +143,7 @@ def env(tmp_path, monkeypatch, interactive_terminal, tmux_available, register_re
             ("ai_cli.session_launch.terminal._exec_with_direnv", {"side_effect": start_engine}),
             ("ai_cli.session_launch.terminal._exec_handoff", {"side_effect": handoff}),
             (
-                "ai_cli.main._tmux_ownership.capture_tmux_session_identity",
+                "ai_cli.tmux_ownership.capture_tmux_session_identity",
                 {"return_value": SimpleNamespace(session_id="$42")},
             ),
             ("ai_cli.main._iterm2._emit_iterm2_profile_setup", {}),

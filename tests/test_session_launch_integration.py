@@ -301,7 +301,7 @@ def patched_subprocess(tmux_server, tmp_path):
         patch("ai_cli.main.subprocess.run", side_effect=fake_run),
         patch("ai_cli.iterm2.subprocess.run", side_effect=fake_run),
         patch(
-            "ai_cli.main._tmux_ownership.capture_tmux_session_identity",
+            "ai_cli.tmux_ownership.capture_tmux_session_identity",
             side_effect=capture_tmux_session_identity,
         ),
         patch("ai_cli.main.os.execvp", side_effect=fake_execvp),

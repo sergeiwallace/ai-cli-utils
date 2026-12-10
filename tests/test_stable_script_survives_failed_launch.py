@@ -70,7 +70,7 @@ def test_given_a_launch_that_fails_after_writing_the_script_then_the_script_surv
         patch("ai_cli.session.detect_repo_root", return_value=None),
         patch("ai_cli.session_script.get_engine_script", return_value=SCRIPT),
         patch("subprocess.run", side_effect=_fake_run(failure)),
-        patch("ai_cli.main._tmux_ownership.capture_tmux_session_identity", return_value=identity),
+        patch("ai_cli.tmux_ownership.capture_tmux_session_identity", return_value=identity),
         patch("os.execvp", side_effect=SystemExit(0)) as attached,
     ):
         with pytest.raises(SystemExit) as exc:

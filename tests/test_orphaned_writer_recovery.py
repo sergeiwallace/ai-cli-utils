@@ -466,7 +466,7 @@ def test_given_writer_live_in_other_tmux_session_when_launching_then_reattaches_
                 ),
                 patch("ai_cli.session_launch.terminal._tmux_session_has_live_pane", return_value=False),
                 patch("ai_cli.agy_session.subscription_refusal", return_value=None),
-                patch("ai_cli.main._session_launch_state.reattach"),
+                patch("ai_cli.session_launch_state.reattach"),
                 patch("ai_cli.session_launch.launch._track_launch"),
                 patch("ai_cli.session_launch.claude_resume._resume_suspended_panes"),
                 patch(

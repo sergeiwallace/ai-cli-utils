@@ -598,13 +598,13 @@ class TestCliSessionSetupBranches:
                                 with patch("ai_cli.session.detect_repo_root", return_value=None):
                                     with patch("subprocess.run", side_effect=_run):
                                         with patch(
-                                            "ai_cli.main._tmux_ownership.capture_tmux_session_identity",
+                                            "ai_cli.tmux_ownership.capture_tmux_session_identity",
                                             return_value=TmuxSessionIdentity(
                                                 "$42", "g-session-tst-1", "generation-token"
                                             ),
                                         ):
                                             with patch(
-                                                "ai_cli.main._tmux_ownership.kill_owned_tmux_session",
+                                                "ai_cli.tmux_ownership.kill_owned_tmux_session",
                                                 side_effect=lambda _identity: killed.append(True) or True,
                                             ):
                                                 with patch("os.execvp", side_effect=SystemExit(0)):
@@ -634,8 +634,8 @@ class TestCliSessionSetupBranches:
             patch("ai_cli.session.create_worktree", return_value=_successful_worktree(tmp_path, "session-tst-1")),
             patch("ai_cli.session.detect_repo_root", return_value=None),
             patch("subprocess.run", side_effect=_run),
-            patch("ai_cli.main._tmux_ownership.capture_tmux_session_identity", return_value=None),
-            patch("ai_cli.main._tmux_ownership.kill_owned_tmux_session") as kill_owned,
+            patch("ai_cli.tmux_ownership.capture_tmux_session_identity", return_value=None),
+            patch("ai_cli.tmux_ownership.kill_owned_tmux_session") as kill_owned,
             pytest.raises(SystemExit) as exc,
         ):
             cli()
@@ -1093,7 +1093,7 @@ class TestCliOncePath:
             patch("ai_cli.session.create_worktree", return_value=_worktree_with_envrc(tmp_path, "session-research")),
             patch("ai_cli.session.detect_repo_root", return_value=None),
             patch(
-                "ai_cli.main._tmux_ownership.capture_tmux_session_identity",
+                "ai_cli.tmux_ownership.capture_tmux_session_identity",
                 side_effect=lambda sid, expected_generation=None: TmuxSessionIdentity(
                     sid, "g-session-research", expected_generation or "gen-test"
                 ),
@@ -1142,7 +1142,7 @@ class TestCliOncePath:
             patch("ai_cli.session.create_worktree", return_value=_worktree_with_envrc(tmp_path, "session-research")),
             patch("ai_cli.session.detect_repo_root", return_value=None),
             patch(
-                "ai_cli.main._tmux_ownership.capture_tmux_session_identity",
+                "ai_cli.tmux_ownership.capture_tmux_session_identity",
                 side_effect=lambda sid, expected_generation=None: TmuxSessionIdentity(
                     sid, "g-session-research", expected_generation or "gen-test"
                 ),
@@ -1261,7 +1261,7 @@ class TestCliSessionExecvp:
                                     with patch("ai_cli.session_script.get_engine_script", return_value="script"):
                                         with patch("subprocess.run", side_effect=fake_run):
                                             with patch(
-                                                "ai_cli.main._tmux_ownership.capture_tmux_session_identity",
+                                                "ai_cli.tmux_ownership.capture_tmux_session_identity",
                                                 return_value=TmuxSessionIdentity(
                                                     "$42", "c-session-tst-1", "test-generation"
                                                 ),
@@ -1308,7 +1308,7 @@ class TestCliSessionExecvp:
                                         with patch("ai_cli.session.detect_repo_root", return_value=None):
                                             with patch("subprocess.run", side_effect=fake_run):
                                                 with patch(
-                                                    "ai_cli.main._tmux_ownership.capture_tmux_session_identity",
+                                                    "ai_cli.tmux_ownership.capture_tmux_session_identity",
                                                     return_value=TmuxSessionIdentity(
                                                         "$42", "c-session-tst-1", "test-generation"
                                                     ),
@@ -1355,7 +1355,7 @@ class TestCliSessionExecvp:
                                         with patch("ai_cli.session.detect_repo_root", return_value=None):
                                             with patch("subprocess.run", side_effect=fake_run):
                                                 with patch(
-                                                    "ai_cli.main._tmux_ownership.capture_tmux_session_identity",
+                                                    "ai_cli.tmux_ownership.capture_tmux_session_identity",
                                                     return_value=TmuxSessionIdentity(
                                                         "$43", "p-myapp-1", "test-generation"
                                                     ),
@@ -2070,7 +2070,7 @@ class TestCliSessionStablePath:
                                         with patch("ai_cli.config.get_xdg_state_home", return_value=tmp_path):
                                             with patch("subprocess.run", side_effect=fake_run):
                                                 with patch(
-                                                    "ai_cli.main._tmux_ownership.capture_tmux_session_identity",
+                                                    "ai_cli.tmux_ownership.capture_tmux_session_identity",
                                                     return_value=TmuxSessionIdentity(
                                                         "$42", "c-session-tst-1", "test-generation"
                                                     ),

@@ -17,7 +17,7 @@ from test_agy_control import register_calls as register_calls
 from test_session_reload_loop import _pane_history, _start_session, _wait_for_agent_start
 from test_session_reload_loop import tmux_socket as tmux_socket
 
-from ai_cli import agy_session, config, main
+from ai_cli import agy_session, config, main, tmux_ownership
 from ai_cli.session_launch import agy_once as launch_agy_once
 from ai_cli.session_launch import claude_resume as launch_claude_resume
 from ai_cli.session_launch import terminal as launch_terminal
@@ -143,7 +143,7 @@ def test_given_two_conversations_in_worktree_when_agy_slot_resumes_then_attach_a
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(main.tmux_binary, "command", lambda *_a, **_kw: ("tmux", "-S", tmux_socket))
     monkeypatch.setattr(main.tmux_binary, "argv", lambda *args, **_kw: ["tmux", "-S", tmux_socket, *args])
-    identity = main._tmux_ownership.capture_tmux_session_identity(SLOT, expected_generation=generation)
+    identity = tmux_ownership.capture_tmux_session_identity(SLOT, expected_generation=generation)
     assert identity is not None
     deadline = time.monotonic() + 5.0
     registered_payload = None
@@ -541,12 +541,12 @@ def test_given_remain_on_exit_server_when_once_agy_setup_fails_then_placeholder_
         return {line.strip() for line in res.stdout.splitlines() if line.strip()}
 
     # 1. capture_tmux_session_identity returns None after generation stamp -> provisional fenced kill removes placeholder.
-    real_capture = main._tmux_ownership.capture_tmux_session_identity
-    monkeypatch.setattr(main._tmux_ownership, "capture_tmux_session_identity", lambda *_a, **_kw: None)
+    real_capture = tmux_ownership.capture_tmux_session_identity
+    monkeypatch.setattr(tmux_ownership, "capture_tmux_session_identity", lambda *_a, **_kw: None)
     with pytest.raises(RuntimeError, match="failed to establish ownership"):
         launch_agy_once._create_marked_agy_once_session("g-myproject-1", [], "/bin/sh", "sleep 60")
     assert _live_sessions() == {"unrelated-slot"}
-    monkeypatch.setattr(main._tmux_ownership, "capture_tmux_session_identity", real_capture)
+    monkeypatch.setattr(tmux_ownership, "capture_tmux_session_identity", real_capture)
 
     # 2. set-option @ai_cli_session_generation fails -> unmarked placeholder kill removes placeholder under remain-on-exit.
     real_run = main.subprocess.run
@@ -563,11 +563,11 @@ def test_given_remain_on_exit_server_when_once_agy_setup_fails_then_placeholder_
     assert _live_sessions() == {"unrelated-slot"}
 
     # 3. respawn_owned_tmux_pane fails -> owned session kill removes placeholder under remain-on-exit.
-    real_respawn = main._tmux_ownership.respawn_owned_tmux_pane
-    monkeypatch.setattr(main._tmux_ownership, "respawn_owned_tmux_pane", lambda *_a, **_kw: False)
+    real_respawn = tmux_ownership.respawn_owned_tmux_pane
+    monkeypatch.setattr(tmux_ownership, "respawn_owned_tmux_pane", lambda *_a, **_kw: False)
     with pytest.raises(RuntimeError, match="failed to start Antigravity one-shot session"):
         launch_agy_once._create_marked_agy_once_session("g-myproject-3", [], "/bin/sh", "sleep 60")
-    monkeypatch.setattr(main._tmux_ownership, "respawn_owned_tmux_pane", real_respawn)
+    monkeypatch.setattr(tmux_ownership, "respawn_owned_tmux_pane", real_respawn)
     assert _live_sessions() == {"unrelated-slot"}
 
 

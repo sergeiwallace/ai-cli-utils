@@ -2456,7 +2456,7 @@ def _reject_real_agent_processes(request, monkeypatch):
 def _windows_handoff_is_an_exec(monkeypatch):
     """Hand the launcher's Windows run-and-wait handoff to ``os.execvp``.
 
-    ``main._exec_handoff`` runs its program as a waited-for child on Windows, which
+    ``session_launch.terminal._exec_handoff`` runs its program as a waited-for child on Windows, which
     has no exec. The suite's launch tests intercept the handoff by patching
     ``os.execvp``, so this routes it there, and every such test intercepts it on
     Windows, or with ``sys.platform`` faked as Windows, too. Looked up at call time,

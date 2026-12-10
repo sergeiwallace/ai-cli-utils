@@ -285,7 +285,7 @@ def _find_cc_session_by_title(cwd: Path, title: str) -> "Path | None":
 
     Claude Code transcript filenames are session UUIDs.  Callers pass the
     returned stem to ``--resume <session-id>`` to resume that session directly.
-    See :func:`_find_cc_session_candidates_by_title` for eligibility rules.
+    See :func:`_claude_resume._find_cc_session_candidates_by_title` for eligibility rules.
     """
     matches = _claude_resume._find_cc_session_candidates_by_title(cwd, title)
     return matches[0] if matches else None
@@ -370,7 +370,7 @@ def _launch_mode_label(*, remote: bool, bare: bool) -> str:
 
     The line is printed before the tmux preflight runs, so it can only predict. It
     predicts from what is already settled without starting tmux: an explicit bare
-    request, and Windows with no tmux on PATH, which ``_do_session_launch`` turns into
+    request, and Windows with no tmux on PATH, which ``_session_launch._do_session_launch`` turns into
     a bare launch without a further notice. Saying ``tmux`` there was the only mode
     statement such a launch made, and it was wrong. Where the preflight degrades to
     bare later on another platform, it says so in its own warning.
@@ -2136,7 +2136,7 @@ def _finish_migrations_on_restart(tmux_session: str, ai_name: str, reporter: Lau
     """Finish each migration to ``ai_name`` this host records unfinished, as its supervisor restarts the agent.
 
     The session wrapper calls this between one agent's exit and the next agent's start, the
-    restart's equivalent of the launch-time finish in :func:`_finish_recorded_migrations`. No
+    restart's equivalent of the launch-time finish in :func:`_launch_migration._finish_recorded_migrations`. No
     agent of this session runs then, but its own tmux session still hosts ``ai_name``, so that
     one tmux session, and only once tmux confirms this process runs inside it, is left out of
     the finish's live check. Every other check stands: a live agent named OLD or inside OLD's
@@ -2145,7 +2145,7 @@ def _finish_migrations_on_restart(tmux_session: str, ai_name: str, reporter: Lau
     the parts that write that session's files and do the rest. A finish that refuses, raises
     or leaves a part never stops the restart: each such pair is one warning naming the
     ``--finish`` command, except a pair left with deferred parts only, which warns only the
-    first time (:func:`_report_deferral`). Only a pair with no ``finished`` row is tried, so a
+    first time (:func:`_launch_migration._report_deferral`). Only a pair with no ``finished`` row is tried, so a
     restart with nothing pending costs one ledger read.
     """
     from .session_migrate import _session_variants, _tmux_names, finish_session, noted_deferral, pending_finishes
@@ -2195,7 +2195,7 @@ def _finish_migrations_on_restart(tmux_session: str, ai_name: str, reporter: Lau
 
 
 def _naming_from_internal_args(args: list[str]) -> tuple[_session_identity._NamingRequest, str]:
-    """``_naming_cli_args``'s flags, plus ``--project``, read back on the remote host."""
+    """``_session_identity._naming_cli_args``'s flags, plus ``--project``, read back on the remote host."""
     custom = project = None
     flags = set()
     rest = list(args)
@@ -2289,7 +2289,7 @@ def _session_command(engine: str):
                 reporter.error("start", elevated_refusal)
                 sys.exit(1)
             # A dry run must not reinstall this CLI or start a tunnel either. Both
-            # sit above _do_session_launch, so its own dry-run exit cannot cover
+            # sit above _session_launch._do_session_launch, so its own dry-run exit cannot cover
             # them: measured, `ai c 98 --dry-run` re-installed the tool and re-exec'd
             # itself before printing a plan that claimed nothing had happened.
             if not dry_run:

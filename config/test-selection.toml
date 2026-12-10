@@ -531,6 +531,30 @@ paths = []
 reason = "enumerates only a temporary directory the test creates"
 
 [[map]]
+name = "main-calls-into-session-launch"
+paths = ["src/ai_cli/main.py"]
+symbols = [
+    "_agy_once",
+    "_launch_migration",
+    "_cc_restart_records",
+    "_pick_cc_restart_transcript",
+    "_in_own_tmux_session",
+    "_finish_migrations_on_restart",
+    "_running_chief_session",
+    "_REFRESH_BURST_WINDOW_SECS",
+]
+tests = [
+    "tests/test_agy_exact_conversation_attach.py",
+    "tests/test_agy_session.py",
+    "tests/test_restart_transcript_resolution.py",
+    "tests/test_session_migrate_finish_while_live.py",
+    "tests/test_session_script_restart_finish.py",
+    "tests/test_firstmate.py",
+    "tests/test_runaway_loop_guards.py",
+]
+reason = "these main.py symbols now call the moved launch helpers in the session_launch package; the agy client probe, restart transcript, finish-migrations, chief-session and live-script refresh tests drive them through the CLI and ai internal"
+
+[[map]]
 name = "launch-install-freshness"
 paths = ["src/ai_cli/main.py"]
 symbols = ["Future"]

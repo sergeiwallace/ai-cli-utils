@@ -17,7 +17,7 @@ import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_agy_control import bridge_tmp_path as bridge_tmp_path
 
-from ai_cli import agy_session, main, session_clients, session_script
+from ai_cli import agy_session, main, session_clients, session_launch_state, session_script, tmux_ownership
 from ai_cli.session_launch import agy_once as launch_agy_once
 from ai_cli.session_launch import claude_resume as launch_claude_resume
 from ai_cli.session_launch import engine_command as launch_engine_command
@@ -1433,7 +1433,7 @@ def test_given_bare_headless_print_launch_with_pty_transport_when_dispatched_the
     )
     monkeypatch.setattr(main._session, "is_current_project_resolved", lambda: True)
     monkeypatch.setattr(main._session, "get_project_prefix", lambda *_a, **_kw: "myproject")
-    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _sid, h: h)
+    monkeypatch.setattr(session_launch_state, "handoff", lambda _sid, h: h)
 
     from click.testing import CliRunner
 
@@ -1787,7 +1787,7 @@ def test_given_headless_print_without_bare_and_use_pty_false_when_dispatched_the
     monkeypatch.setattr(launch_identity, "_resolve_session_identity", lambda *a, **kw: (SLOT, AI_NAME))
     monkeypatch.setattr(main._session, "is_current_project_resolved", lambda: True)
     monkeypatch.setattr(main._session, "get_project_prefix", lambda *_a, **_kw: "myproject")
-    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _sid, h: h)
+    monkeypatch.setattr(session_launch_state, "handoff", lambda _sid, h: h)
 
     # Without -b and with use_pty=false, headless print still routes synchronously (never detached tmux / PTY refusal).
     result = CliRunner().invoke(
@@ -2019,7 +2019,7 @@ def test_given_darwin_signin_probe_timeout_when_ai_g_runs_then_warns_once_and_re
     monkeypatch.setattr(launch_identity, "_resolve_session_identity", lambda *a, **kw: (SLOT, AI_NAME))
     monkeypatch.setattr(main._session, "is_current_project_resolved", lambda: True)
     monkeypatch.setattr(main._session, "get_project_prefix", lambda *_a, **_kw: "myproject")
-    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _sid, h: h)
+    monkeypatch.setattr(session_launch_state, "handoff", lambda _sid, h: h)
     monkeypatch.setattr(
         main._compact_transport,
         "resolve",
@@ -2268,9 +2268,9 @@ def test_given_new_agy_tmux_launch_when_ai_g_creates_session_then_sets_client_ma
 
     monkeypatch.setattr(launch_terminal, "_exec_tmux", fake_attach)
     monkeypatch.setattr(
-        main._tmux_ownership,
+        tmux_ownership,
         "capture_tmux_session_identity",
-        lambda sid, expected_generation=None, **_kw: main._tmux_ownership.TmuxSessionIdentity(
+        lambda sid, expected_generation=None, **_kw: tmux_ownership.TmuxSessionIdentity(
             sid, "g-myproject-1", expected_generation or "gen-test"
         ),
     )
@@ -2288,7 +2288,7 @@ def test_given_new_agy_tmux_launch_when_ai_g_creates_session_then_sets_client_ma
         return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
     monkeypatch.setattr(main.subprocess, "run", fake_run)
-    monkeypatch.setattr(main._tmux_ownership.subprocess, "run", fake_run)
+    monkeypatch.setattr(tmux_ownership.subprocess, "run", fake_run)
     monkeypatch.setattr(main.sys, "argv", ["ai", "g", "1", "--no-worktree"])
 
     with pytest.raises(SystemExit) as exc:
@@ -2322,13 +2322,13 @@ def test_given_regular_agy_launch_when_client_marker_write_fails_then_kills_owne
     seen_cmds: list[list[str]] = []
 
     monkeypatch.setattr(
-        main._tmux_ownership,
+        tmux_ownership,
         "capture_tmux_session_identity",
-        lambda sid, expected_generation=None, **_kw: main._tmux_ownership.TmuxSessionIdentity(
+        lambda sid, expected_generation=None, **_kw: tmux_ownership.TmuxSessionIdentity(
             sid, "g-myproject-1", expected_generation or "gen-test"
         ),
     )
-    monkeypatch.setattr(main._tmux_ownership, "kill_owned_tmux_session", lambda ident: (killed.append(ident), True)[1])
+    monkeypatch.setattr(tmux_ownership, "kill_owned_tmux_session", lambda ident: (killed.append(ident), True)[1])
 
     def fake_run(cmd, **kwargs):
         seen_cmds.append(list(cmd))
@@ -2343,7 +2343,7 @@ def test_given_regular_agy_launch_when_client_marker_write_fails_then_kills_owne
         return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
     monkeypatch.setattr(main.subprocess, "run", fake_run)
-    monkeypatch.setattr(main._tmux_ownership.subprocess, "run", fake_run)
+    monkeypatch.setattr(tmux_ownership.subprocess, "run", fake_run)
     monkeypatch.setattr(main.sys, "argv", ["ai", "g", "1", "--no-worktree"])
 
     with pytest.raises(SystemExit) as exc:
@@ -2439,9 +2439,9 @@ def test_given_once_agy_launch_when_attached_and_marker_succeeds_or_fails_then_u
     monkeypatch.setattr(main.tmux_binary, "command", lambda *_a, **_kw: ("/custom/bin/psmux",))
     monkeypatch.setattr(main.tmux_binary, "argv", lambda *args: ["/custom/bin/psmux", *args])
     monkeypatch.setattr(
-        main._tmux_ownership,
+        tmux_ownership,
         "capture_tmux_session_identity",
-        lambda sid, expected_generation=None, **_kw: main._tmux_ownership.TmuxSessionIdentity(
+        lambda sid, expected_generation=None, **_kw: tmux_ownership.TmuxSessionIdentity(
             sid, "g-myproject-1", expected_generation or "gen-test"
         ),
     )
@@ -2464,7 +2464,7 @@ def test_given_once_agy_launch_when_attached_and_marker_succeeds_or_fails_then_u
 
     monkeypatch.setattr(launch_terminal, "_exec_tmux", fake_exec)
     monkeypatch.setattr(main.subprocess, "run", fake_run_ok)
-    monkeypatch.setattr(main._tmux_ownership.subprocess, "run", fake_run_ok)
+    monkeypatch.setattr(tmux_ownership.subprocess, "run", fake_run_ok)
     monkeypatch.setattr(main.sys, "argv", ["ai", "g", "-o", "1", "--no-worktree"])
     with pytest.raises(SystemExit) as exc:
         main.cli()
@@ -2491,7 +2491,7 @@ def test_given_once_agy_launch_when_attached_and_marker_succeeds_or_fails_then_u
     execed.clear()
     seen_fail: list[list[str]] = []
     killed: list[object] = []
-    monkeypatch.setattr(main._tmux_ownership, "kill_owned_tmux_session", lambda ident: (killed.append(ident), True)[1])
+    monkeypatch.setattr(tmux_ownership, "kill_owned_tmux_session", lambda ident: (killed.append(ident), True)[1])
 
     def fake_run_fail(cmd, **kw):
         seen_fail.append(list(cmd))
@@ -2504,7 +2504,7 @@ def test_given_once_agy_launch_when_attached_and_marker_succeeds_or_fails_then_u
         return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
     monkeypatch.setattr(main.subprocess, "run", fake_run_fail)
-    monkeypatch.setattr(main._tmux_ownership.subprocess, "run", fake_run_fail)
+    monkeypatch.setattr(tmux_ownership.subprocess, "run", fake_run_fail)
     monkeypatch.setattr(main.sys, "argv", ["ai", "g", "-o", "1", "--no-worktree"])
     with pytest.raises(SystemExit) as exc2:
         main.cli()
@@ -2523,15 +2523,15 @@ def test_given_once_agy_launch_when_respawn_fails_then_kills_owned_session_witho
     monkeypatch.setattr(main.tmux_binary, "command", lambda *_a, **_kw: ("tmux",))
     monkeypatch.setattr(main.tmux_binary, "argv", lambda *args: ["tmux", *args])
     monkeypatch.setattr(
-        main._tmux_ownership,
+        tmux_ownership,
         "capture_tmux_session_identity",
-        lambda sid, expected_generation=None, **_kw: main._tmux_ownership.TmuxSessionIdentity(
+        lambda sid, expected_generation=None, **_kw: tmux_ownership.TmuxSessionIdentity(
             sid, "g-myproject-1", expected_generation or "gen-test"
         ),
     )
     killed: list[object] = []
     execed: list[list[str]] = []
-    monkeypatch.setattr(main._tmux_ownership, "kill_owned_tmux_session", lambda ident: (killed.append(ident), True)[1])
+    monkeypatch.setattr(tmux_ownership, "kill_owned_tmux_session", lambda ident: (killed.append(ident), True)[1])
     monkeypatch.setattr(launch_terminal, "_exec_tmux", lambda argv: (execed.append(list(argv)), None)[1])
 
     def fake_run(cmd, **kw):
@@ -2544,7 +2544,7 @@ def test_given_once_agy_launch_when_respawn_fails_then_kills_owned_session_witho
         return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
     monkeypatch.setattr(main.subprocess, "run", fake_run)
-    monkeypatch.setattr(main._tmux_ownership.subprocess, "run", fake_run)
+    monkeypatch.setattr(tmux_ownership.subprocess, "run", fake_run)
     monkeypatch.setattr(main.sys, "argv", ["ai", "g", "-o", "1", "--no-worktree"])
     with pytest.raises(SystemExit) as exc:
         main.cli()
@@ -2569,12 +2569,12 @@ def test_given_once_agy_launch_when_ownership_or_mux_fails_before_identity_then_
     provisional_kills: list[object] = []
     placeholder_kills: list[tuple[str, str]] = []
     monkeypatch.setattr(
-        main._tmux_ownership,
+        tmux_ownership,
         "kill_owned_tmux_session",
         lambda ident: (provisional_kills.append(ident), False)[1],
     )
     monkeypatch.setattr(
-        main._tmux_ownership,
+        tmux_ownership,
         "kill_unmarked_tmux_placeholder",
         lambda sid, name, **_kw: (placeholder_kills.append((sid, name)), True)[1],
     )
@@ -2601,9 +2601,9 @@ def test_given_once_agy_launch_when_ownership_or_mux_fails_before_identity_then_
     # 2. capture_tmux_session_identity returns None after generation stamp -> provisional fenced kill succeeds.
     provisional_kills.clear()
     placeholder_kills.clear()
-    monkeypatch.setattr(main._tmux_ownership, "capture_tmux_session_identity", lambda *_a, **_kw: None)
+    monkeypatch.setattr(tmux_ownership, "capture_tmux_session_identity", lambda *_a, **_kw: None)
     monkeypatch.setattr(
-        main._tmux_ownership,
+        tmux_ownership,
         "kill_owned_tmux_session",
         lambda ident: (provisional_kills.append(ident), True)[1],
     )
@@ -2627,7 +2627,7 @@ def test_given_once_agy_launch_when_ownership_or_mux_fails_before_identity_then_
     provisional_kills.clear()
     placeholder_kills.clear()
     monkeypatch.setattr(
-        main._tmux_ownership,
+        tmux_ownership,
         "kill_owned_tmux_session",
         lambda ident: (provisional_kills.append(ident), False)[1],
     )
@@ -2686,7 +2686,7 @@ def test_given_once_agy_launch_when_agent_exits_before_attach_then_handles_fast_
         return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
     monkeypatch.setattr(main.subprocess, "run", fake_run)
-    monkeypatch.setattr(main._tmux_ownership.subprocess, "run", fake_run)
+    monkeypatch.setattr(tmux_ownership.subprocess, "run", fake_run)
 
     # First capture (during setup) succeeds; second capture (right before attach) returns None (session already exited).
     def _install_disappearing_capture():
@@ -2695,10 +2695,10 @@ def test_given_once_agy_launch_when_agent_exits_before_attach_then_handles_fast_
         def capture(sid, expected_generation=None):
             calls["n"] += 1
             if calls["n"] == 1:
-                return main._tmux_ownership.TmuxSessionIdentity(sid, "g-myproject-1", expected_generation or "gen-test")
+                return tmux_ownership.TmuxSessionIdentity(sid, "g-myproject-1", expected_generation or "gen-test")
             return None
 
-        monkeypatch.setattr(main._tmux_ownership, "capture_tmux_session_identity", capture)
+        monkeypatch.setattr(tmux_ownership, "capture_tmux_session_identity", capture)
 
     monkeypatch.setattr(main.sys, "argv", ["ai", "g", "-o", "1", "--no-worktree"])
 
@@ -2826,7 +2826,7 @@ def test_given_mismatched_tmux_server_when_agy_print_mode_launches_then_skips_tm
         raise SystemExit(0)
 
     monkeypatch.setattr(launch_terminal, "_exec_handoff", fake_handoff)
-    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _name, delegate: delegate)
+    monkeypatch.setattr(session_launch_state, "handoff", lambda _name, delegate: delegate)
     monkeypatch.setattr(main.sys, "argv", ["ai", "g", "1", "--no-worktree", "--", *extra_argv])
 
     with pytest.raises(SystemExit) as exc:
@@ -2889,7 +2889,7 @@ def test_given_detached_replay_with_print_args_when_tmux_healthy_then_still_runs
 
     monkeypatch.setattr(main.subprocess, "run", fake_run)
     monkeypatch.setattr(launch_terminal, "_exec_handoff", fake_handoff)
-    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _name, delegate: delegate)
+    monkeypatch.setattr(session_launch_state, "handoff", lambda _name, delegate: delegate)
 
     with pytest.raises(SystemExit) as exc:
         session_launch._do_session_launch(
@@ -3051,7 +3051,7 @@ def test_given_live_current_and_legacy_agy_slots_when_launching_resume_with_lega
     monkeypatch.setattr(main._session.subprocess, "run", _fake_tmux_has_session(live_sessions))
     monkeypatch.setattr(launch_agy_once, "_verify_live_agy_tmux_session", lambda _s: None)
     monkeypatch.setattr(launch_claude_resume, "_resume_suspended_panes", lambda _s: None)
-    monkeypatch.setattr(main._session_launch_state, "reattach", lambda _s: None)
+    monkeypatch.setattr(session_launch_state, "reattach", lambda _s: None)
     monkeypatch.setattr(session_launch, "_track_launch", lambda *_a, **_kw: None)
     attached: list[list[str]] = []
     created: list[str] = []
@@ -3146,8 +3146,8 @@ def test_given_confirmed_agy_slot_when_tmux_launches_then_attaches_without_regis
     monkeypatch.setattr(launch_terminal, "_start_session_wake_watcher", lambda *_a, **_kw: None)
     monkeypatch.setattr(main._iterm2, "_configure_tmux_for_iterm2", lambda *_: None)
     monkeypatch.setattr(main._iterm2, "_rename_tmux_window", lambda *_: None)
-    identity = main._tmux_ownership.TmuxSessionIdentity("$11", "g-myproject-1", "test-generation")
-    monkeypatch.setattr(main._tmux_ownership, "capture_tmux_session_identity", lambda *_a, **_kw: identity)
+    identity = tmux_ownership.TmuxSessionIdentity("$11", "g-myproject-1", "test-generation")
+    monkeypatch.setattr(tmux_ownership, "capture_tmux_session_identity", lambda *_a, **_kw: identity)
     observed = []
 
     def fake_tmux(argv, **_kwargs):
@@ -3204,8 +3204,8 @@ def test_given_stopped_no_worktree_agy_slot_when_resuming_without_dash_W_then_re
     monkeypatch.setattr(main._session_naming, "validate_script_metadata", lambda *_a, **_kw: None)
     monkeypatch.setattr(main._session, "cleanup_stale_sessions", lambda _cfg: None)
     monkeypatch.setattr(launch_migration, "_finish_recorded_migrations", lambda *_a, **_kw: None)
-    monkeypatch.setattr(main._session_launch_state, "register_launch", lambda *_a, **_kw: None)
-    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _name, delegate: delegate)
+    monkeypatch.setattr(session_launch_state, "register_launch", lambda *_a, **_kw: None)
+    monkeypatch.setattr(session_launch_state, "handoff", lambda _name, delegate: delegate)
 
     slot = "g-myproject-box-1"
     _write_agy_slot_record(state_dir, slot, repo_root.resolve())
@@ -4172,7 +4172,7 @@ def test_given_darwin_unconfined_ai_g_when_launched_then_execs_agy_directly_with
     monkeypatch.setattr(launch_identity, "_resolve_session_identity", lambda *a, **kw: (SLOT, AI_NAME))
     monkeypatch.setattr(main._session, "is_current_project_resolved", lambda: True)
     monkeypatch.setattr(main._session, "get_project_prefix", lambda *_a, **_kw: "myproject")
-    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _sid, h: h)
+    monkeypatch.setattr(session_launch_state, "handoff", lambda _sid, h: h)
     monkeypatch.setattr(
         main._compact_transport,
         "resolve",
