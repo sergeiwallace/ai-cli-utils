@@ -330,7 +330,7 @@ def test_the_refusal_message_names_both_versions_and_the_way_out() -> None:
     """
     import inspect
 
-    source = inspect.getsource(session_launch._do_session_launch)
+    source = inspect.getsource(session_launch._preflight_tmux)
     assert "versions_disagree" in source, "the launch must consult the mismatch"
     # The refusal must EXIT, not warn: after the session exists the damage is done.
     guard = source[source.index("versions_disagree") :]
