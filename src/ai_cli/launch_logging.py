@@ -44,7 +44,7 @@ _PANE_TAIL_LINES = 12
 AGENT_TAIL_LIMIT = 8192
 _MAX_LOGS_PER_SESSION = 20
 _CALLER_ARGV_WORDS = 4
-_CALLER_TEXT_LIMIT = 200
+_CALLER_WORD_LIMIT = 120
 
 # Breaks a launch-log path tie when the clock cannot. See create_launch_log.
 _PATH_UNIQUIFIER = itertools.count()
@@ -240,15 +240,23 @@ def launch_caller(entry: str) -> str:
 
     Two launches of one session a few seconds apart are told apart by this alone. Only the
     parent's first few argv words are kept, enough to name a script without copying the
-    values of its later options. A parent the OS will not describe is written as unknown.
+    values of its later options, and they stop at the first word holding whitespace or
+    ``=``: that is a shell's ``-c`` script or an assignment, either of which can carry a
+    secret. A parent the OS will not describe is written as unknown.
     """
     parent_pid = os.getppid()
     try:
         parent = psutil.Process(parent_pid)
-        command = " ".join(parent.cmdline()[:_CALLER_ARGV_WORDS]) or parent.name()
+        argv = parent.cmdline()
+        name = parent.name()
     except (psutil.Error, OSError):
-        command = ""
-    return f"{entry}; parent pid {parent_pid} ({command[:_CALLER_TEXT_LIMIT] or 'unknown'})"
+        argv, name = [], ""
+    words = itertools.takewhile(
+        lambda word: word and "=" not in word and not any(char.isspace() for char in word),
+        argv[:_CALLER_ARGV_WORDS],
+    )
+    command = " ".join(word[:_CALLER_WORD_LIMIT] for word in words) or name[:_CALLER_WORD_LIMIT]
+    return f"{entry}; parent pid {parent_pid} ({command or 'unknown'})"
 
 
 def create_launch_log(session_name: str, *, entry: str = "ai c") -> LaunchLog:
