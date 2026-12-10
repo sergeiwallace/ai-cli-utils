@@ -108,6 +108,47 @@ def _resolve_ssh_hostname(host: str, *, username: str | None, cwd: Path, env: di
     return host
 
 
+def _github_repo(origin: str, *, cwd: Path, env: dict[str, str]) -> str:
+    is_ssh = "://" not in origin
+    if is_ssh:
+        # Git also accepts SSH remotes in the form git@host:owner/repo.git.
+        origin = re.sub(r"^([^/@]+@)?([^/:]+):", r"ssh://\1\2/", origin)
+    parsed = urlsplit(origin)
+    repo = parsed.path.strip("/").removesuffix(".git")
+    host = parsed.hostname
+    if host is None or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        raise ValueError("expected host and repository path")
+    if is_ssh or parsed.scheme == "ssh":
+        host = _resolve_ssh_hostname(host, username=parsed.username, cwd=cwd, env=env)
+    return f"{host}/{repo}"
+
+
+def _github_repo_is_archived(project_dir: Path) -> bool:
+    env = {**_git_env(), "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        origin = subprocess.run(
+            ["git", "-C", str(project_dir), "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=_STEP_TIMEOUT,
+            check=True,
+        )
+        repo = _github_repo(origin.stdout.strip(), cwd=project_dir, env=env)
+        result = subprocess.run(
+            ["gh", "repo", "view", repo, "--json", "isArchived", "--jq", ".isArchived"],
+            cwd=project_dir,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=_STEP_TIMEOUT,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    return result.returncode == 0 and result.stdout.strip() == "true"
+
+
 def _open_update_pr(wt_dir: Path, project_name: str, source: str) -> PendingUpdatePR:
     """Reuse an open PR or publish a versioned branch and open a PR for it."""
     _, short = _template_tip(source)
@@ -135,19 +176,8 @@ def _open_update_pr(wt_dir: Path, project_name: str, source: str) -> PendingUpda
 
     git = ["git", "-C", str(wt_dir)]
     origin = run([*git, "remote", "get-url", "origin"], "Origin lookup").stdout.strip()
-    is_ssh = "://" not in origin
-    if is_ssh:
-        # Git also accepts SSH remotes in the form git@host:owner/repo.git.
-        origin = re.sub(r"^([^/@]+@)?([^/:]+):", r"ssh://\1\2/", origin)
     try:
-        parsed = urlsplit(origin)
-        repo = parsed.path.strip("/").removesuffix(".git")
-        if parsed.hostname is None or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
-            raise ValueError("expected host and repository path")
-        host = parsed.hostname
-        if is_ssh or parsed.scheme == "ssh":
-            host = _resolve_ssh_hostname(host, username=parsed.username, cwd=wt_dir, env=env)
-        env["GH_REPO"] = f"{host}/{repo}"
+        env["GH_REPO"] = _github_repo(origin, cwd=wt_dir, env=env)
     except ValueError as exc:
         raise RuntimeError("Origin does not identify a GitHub repository") from exc
 

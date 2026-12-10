@@ -2465,6 +2465,13 @@ def run_with_pr_remote(tmp_path, monkeypatch):
             resolved = run.ssh_hosts.get(target, target)
             return subprocess.CompletedProcess(cmd, 0, f"hostname {resolved}\n", "")
         if cmd[0] == "gh":
+            if cmd[1:3] == ["repo", "view"]:
+                repo = cwd.name
+                assert cmd[3:] == [f"github.com/example/{repo}", "--json", "isArchived", "--jq", ".isArchived"]
+                calls.append((repo, ("repo", "view")))
+                if run.archive_status is None:
+                    return subprocess.CompletedProcess(cmd, 1, "", "archive status unavailable")
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(repo in run.archive_status), "")
             repo = cwd.parent.parent.name
             assert kwargs["env"]["GH_REPO"] == f"github.com/example/{repo}"
             args = tuple(cmd[1:])
@@ -2514,6 +2521,7 @@ def run_with_pr_remote(tmp_path, monkeypatch):
     run.branch_exists = False
     run.pr_open = False
     run.error = None
+    run.archive_status = set()
     run.main_refusals = {project.name: _PR_REFUSAL}
     run.origin_urls = {}
     run.ssh_hosts = {}
@@ -2532,6 +2540,48 @@ def run_with_pr_remote(tmp_path, monkeypatch):
         patch("ai_cli.copier_update._file_recovery_issue") as issue,
     ):
         yield project, direct, run, calls, anchor, issue
+
+
+def test_given_an_archived_consumer_when_running_copier_update_then_skips_it_before_delivery(run_with_pr_remote):
+    project, active, remote, calls, anchor, issue = run_with_pr_remote
+    remote.archive_status = {project.name}
+    remote.error = "branch"
+
+    with patch("shutil.which", return_value="test-copier"):
+        code, output, err = run_cli(["ai", "copier-update"])
+
+    assert code == 0, output + err
+    assert f"{project.name}... skipped: archived" in output
+    assert "1 updated, 1 skipped" in output
+    assert "had errors or conflicts" not in output
+    assert (active.name, ("push", "origin", "HEAD:main")) in calls
+    assert [args for repo, args in calls if repo == project.name] == [("remote", "get-url", "origin"), ("repo", "view")]
+    anchor.assert_not_called()
+    issue.assert_not_called()
+
+
+@pytest.mark.parametrize("archive_status", [set(), None], ids=["unarchived", "lookup-failed"])
+def test_given_no_archive_confirmation_when_pr_branch_push_fails_then_update_reports_an_error(
+    run_with_pr_remote, archive_status
+):
+    project, _, remote, calls, anchor, issue = run_with_pr_remote
+    remote.archive_status = archive_status
+    remote.error = "branch"
+
+    with patch("shutil.which", return_value="test-copier"):
+        code, output, _ = run_cli(["ai", "copier-update", "-p", project.name])
+
+    assert code == EX_PARTIAL_MUTATION
+    assert "1 project(s) had errors or conflicts" in output
+    assert "branch push rejected" in output
+    assert "skipped: archived" not in output
+    assert [args[-1] for repo, args in calls if repo == project.name and args[0] == "push"] == [
+        "HEAD:main",
+        f"HEAD:{_PR_REF}",
+    ]
+    assert (project.name, ("repo", "view")) in calls
+    anchor.assert_called_once()
+    issue.assert_called_once()
 
 
 def test_given_main_push_refused_when_running_twice_then_opens_and_reuses_one_pr(run_with_pr_remote, capsys):

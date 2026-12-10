@@ -1,0 +1,1 @@
+- `ai copier-update` skips archived GitHub repositories before preparing an update for publication and reports them separately from errors.
