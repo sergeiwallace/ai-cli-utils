@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -2035,6 +2036,56 @@ def test_migrate_given_a_lock_whose_holder_cannot_be_probed_when_migrated_then_i
     assert lock.exists()
     assert not (resume_tree / "pollers" / f"{NEW_KEY}__{ATTEMPT}.lock").exists()
     assert [m.action for m in moves if m.source == lock] == ["unprovable-lock"]
+
+
+posix_lsof = pytest.mark.skipif(sys.platform == "win32", reason="lsof probes POSIX hosts only")
+
+
+def _attempt_locks(resume_tree, count):
+    locks = [resume_tree / "attempts" / f"{OLD_KEY}-{n:032x}.lock" for n in range(count)]
+    for lock in locks:
+        lock.write_text("", encoding="utf-8")
+    return locks
+
+
+@posix_lsof
+def test_migrate_given_many_locks_and_lsof_on_path_when_migrated_then_one_lsof_run_classifies_them_all(
+    resume_tree, tmp_path, monkeypatch
+):
+    """One lsof per lock cost minutes per plan for a session with hundreds of locks."""
+    locks = _attempt_locks(resume_tree, 3)
+    held = locks[1]
+    calls = tmp_path / "lsof-calls.log"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "lsof"
+    fake.write_text(
+        f'#!/bin/sh\necho "$*" >> "{calls}"\nprintf "p4242\\nf3\\nn%s\\n" "{os.path.realpath(held)}"\nexit 1\n',
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    moves = migrate_resume_artifacts(OLD_KEY, NEW_KEY, resume_root=resume_tree)
+
+    assert len(calls.read_text(encoding="utf-8").splitlines()) == 1
+    actions = {m.source: m.action for m in moves if m.source.suffix == ".lock"}
+    assert actions == {locks[0]: "remove-stale-lock", held: "move", locks[2]: "remove-stale-lock"}
+    assert (resume_tree / "attempts" / f"{NEW_KEY}{held.name[len(OLD_KEY) :]}").exists()
+    assert not locks[0].exists() and not locks[2].exists()
+
+
+@pytest.mark.skipif(shutil.which("lsof") is None, reason="needs a real lsof")
+def test_migrate_given_a_lock_this_process_holds_open_when_migrated_with_real_lsof_then_only_it_follows_the_new_key(
+    resume_tree,
+):
+    """The batched probe against the real lsof: an open handle is a holder, an unopened lock is stale."""
+    locks = _attempt_locks(resume_tree, 2)
+    with locks[0].open("r", encoding="utf-8"):
+        moves = migrate_resume_artifacts(OLD_KEY, NEW_KEY, resume_root=resume_tree)
+
+    actions = {m.source: m.action for m in moves if m.source.suffix == ".lock"}
+    assert actions == {locks[0]: "move", locks[1]: "remove-stale-lock"}
 
 
 def _fake_proc(tmp_path, *, nspid="4242", locks=""):

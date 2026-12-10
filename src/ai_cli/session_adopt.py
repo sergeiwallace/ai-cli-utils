@@ -983,6 +983,50 @@ def _lsof_pids(target: str) -> str:
     ).stdout
 
 
+_LSOF_CHUNK = 200
+
+
+def _lsof_batch(targets: list[str]) -> Callable[[str], str]:
+    """A per-lock probe answered by one ``lsof`` run per :data:`_LSOF_CHUNK` locks.
+
+    One ``lsof`` per lock cost about 1.4 s each on a loaded host, so a session with a few
+    hundred attempt locks spent minutes per plan. ``lsof -t`` cannot say which of several
+    targets a pid holds, so the batch asks for field output: a ``p<pid>`` line starts each
+    process and an ``n<name>`` line names each target it holds open, by its real path. A chunk
+    whose run fails or times out makes every lock in it raise, which :func:`_lock_state` reads
+    as unprovable, as it read one failed run before.
+    """
+    held: dict[str, list[str]] = {}
+    failed: set[str] = set()
+    for start in range(0, len(targets), _LSOF_CHUNK):
+        chunk = targets[start : start + _LSOF_CHUNK]
+        try:
+            out = subprocess.run(
+                ["lsof", "-F", "pn", "--", *chunk],
+                capture_output=True,
+                text=True,
+                timeout=10 + len(chunk) // 10,
+                check=False,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            failed.update(os.path.realpath(target) for target in chunk)
+            continue
+        pid = ""
+        for line in out.splitlines():
+            if line.startswith("p"):
+                pid = line[1:]
+            elif line.startswith("n") and pid.isdigit():
+                held.setdefault(os.path.realpath(line[1:]), []).append(pid)
+
+    def probe(target: str) -> str:
+        key = os.path.realpath(target)
+        if key in failed:
+            raise OSError(f"lsof could not probe {target}")
+        return "".join(f"{pid}\n" for pid in held.get(key, []))
+
+    return probe
+
+
 _PROC = Path("/proc")
 
 _LOCKS_ROW = re.compile(r"\s([0-9a-f]+):([0-9a-f]+):([0-9]+)\s")
@@ -1244,7 +1288,10 @@ def migrate_resume_artifacts(
 
     planned: list[ResumeMove] = []
     proc_scan = functools.cache(_scan_proc)
-    for source in resume_artifacts(root, old_key):
+    artifacts = resume_artifacts(root, old_key)
+    if lsof_fn is None and shutil.which("lsof") is not None:
+        lsof_fn = _lsof_batch([str(path) for path in artifacts if path.suffix == ".lock"])
+    for source in artifacts:
         dest = source.with_name(new_key + source.name[len(old_key) :])
         if source.suffix == ".lock":
             state = _lock_state(source, lsof_fn, proc_scan)
