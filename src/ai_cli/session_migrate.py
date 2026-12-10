@@ -3052,13 +3052,19 @@ def _apply_chief(moves: list[PlannedMove], old: str, new: str) -> None:
         _cos._write_private_json(_cos.registry_path(home), registry)
 
 
-def migrate_session(repo_root: Path, old: str, new: str, **kwargs) -> MigrationResult:
-    """Start or resume the same migration; current artifacts decide which parts remain."""
+def migrate_session(
+    repo_root: Path, old: str, new: str, *, preview: MigrationResult | None = None, **kwargs
+) -> MigrationResult:
+    """Start or resume the same migration; current artifacts decide which parts remain.
+
+    ``preview``, a dry run of this pair made just before with nothing waiting between them,
+    is the writing run's frozen plan instead of a second dry run (see the resume ``run``).
+    """
     from .session_migrate_resume import run
     from .session_migrate_status import verify
 
     try:
-        result = run(repo_root, old, new, **kwargs)
+        result = run(repo_root, old, new, preview=preview, **kwargs)
     except (OSError, ValueError) as exc:
         raise MigrationError(f"cannot inspect migration artifacts: {type(exc).__name__}: {exc}") from exc
     if not result.dry_run:

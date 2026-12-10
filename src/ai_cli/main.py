@@ -5120,7 +5120,9 @@ def _auto_migrate_legacy_launch(
         )
         return session_id, ai_name
     try:
-        result = migrate_session(repo_root, old, target, regenerate_script=_engine_script_from_meta, progress=progress)
+        result = migrate_session(
+            repo_root, old, target, preview=plan, regenerate_script=_engine_script_from_meta, progress=progress
+        )
     except Exception as exc:
         reason = " ".join(str(exc).split()) or type(exc).__name__
         reporter.warning("migrate", f"automatic migration {old} -> {target} failed: {reason}; retry with `{manual}`")
@@ -11458,7 +11460,13 @@ def _migrate_one_to_name(
                 if not yes and not _out.confirm(Tag.MIGRATE, "migrate", f"Finish migrating {old} to {new}?"):
                     return 2
                 result = _migrate_session_for_names(
-                    repo_root, old, new, dry_run=False, new_is_reserved=True, pair_recorded=True
+                    repo_root,
+                    old,
+                    new,
+                    dry_run=False,
+                    new_is_reserved=True,
+                    pair_recorded=True,
+                    preview=result if yes else None,
                 )
             if result.failed:
                 if not dry_run:
@@ -12259,7 +12267,7 @@ def cmd_migrate_session(
     if not beads_only and not accept_kept_hold:
         _require_current_installed_build(dry_run=dry_run)
 
-    def _run(preview: bool):
+    def _run(preview: bool, frozen=None):
         if beads_only:
             return rekey_beads(repo_root, old, new, dry_run=preview, progress=_migrate_progress)
         run = finish_session if finish else migrate_session
@@ -12271,6 +12279,7 @@ def cmd_migrate_session(
             regenerate_script=_engine_script_from_meta,
             progress=_migrate_progress,
             **({"accept_kept_hold": accept_kept_hold} if accept_kept_hold else {}),
+            **({"preview": frozen} if frozen is not None and not finish else {}),
         )
 
     try:
@@ -12280,12 +12289,13 @@ def cmd_migrate_session(
         if not dry_run and not result.no_op:
             # A live session refuses the writing run, so there is nothing to confirm, unless the
             # finish defers only NEW's own files and writes the rest.
-            if not yes and (not result.live or result.deferred):
+            prompted = not yes and (not result.live or result.deferred)
+            if prompted:
                 _print_migration(result)
                 if not _out.confirm(Tag.MIGRATE, "migrate", f"Migrate {old} to {new}?"):
                     _out.emit(Tag.MIGRATE, "migrate", "Aborted.", err=True)
                     sys.exit(1)
-            result = _run(False)
+            result = _run(False, None if prompted else result)
     except (AdoptionError, RuntimeError) as exc:
         _out.error(Tag.MIGRATE, "migrate", f"{exc}")
         _print_migration_refusal(str(exc))
