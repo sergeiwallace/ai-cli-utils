@@ -11582,41 +11582,7 @@ def cmd_tunnel_status():
 # --- cdp group ---
 
 
-@_cli_group.group("cdp", help="Chrome DevTools Protocol browser management")
-def cmd_cdp_group():
-    pass
-
-
-@cmd_cdp_group.command("start", help="Launch Chrome with a CDP port")
-@click.option("-p", "--port", type=int, default=None, help="CDP port (default: [cdp].port in config)")
-@click.option("-I", "--no-incognito", is_flag=True, help="Use a normal (persistent) profile")
-@click.option("-t", "--tunnel", is_flag=True, help="Start an SSH tunnel alongside Chrome")
-@click.option("-L", "--forward", is_flag=True, help="Use forward tunnel (default: reverse)")
-def cmd_cdp_start(port, no_incognito, tunnel, forward):
-    config = _config.load_config()
-    _default_port = config.get("cdp", {}).get("port", 9222)
-    if port is None:
-        port = _default_port
-    _tunnel._cmd_cdp_start(port, not no_incognito, config, tunnel=tunnel, forward=forward)
-    sys.exit(0)
-
-
-@cmd_cdp_group.command("stop", help="Stop a CDP-launched Chrome instance")
-@click.option("-p", "--port", type=int, default=None, help="CDP port")
-@click.option("-t", "--tunnel", is_flag=True, help="Also stop the SSH tunnel for this port")
-def cmd_cdp_stop(port, tunnel):
-    config = _config.load_config()
-    _default_port = config.get("cdp", {}).get("port", 9222)
-    if port is None:
-        port = _default_port
-    _tunnel._cmd_cdp_stop(port, tunnel=tunnel)
-    sys.exit(0)
-
-
-@cmd_cdp_group.command("status", help="Show CDP Chrome status")
-def cmd_cdp_status():
-    _tunnel._cmd_cdp_status()
-    sys.exit(0)
+_cli_group.add_command(_tunnel.cdp)
 
 
 # --- watch-vpn / ps / sync / reconnect / update / deploy / attach / ls ---
