@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 
 import pytest
+from process_ownership import spawn_owned
 
 from ai_cli.transport import _TERMINAL_RESTORE
 
@@ -153,7 +154,7 @@ def test_given_the_runner_waiting_between_attempts_when_it_is_signalled_then_it_
         )
         """
     )
-    proc = subprocess.Popen(
+    proc = spawn_owned(
         [sys.executable, "-c", runner, str(cleaned), str(outcome), str(waiting)],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,

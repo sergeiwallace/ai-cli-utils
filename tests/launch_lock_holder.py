@@ -8,6 +8,7 @@ import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+from process_ownership import spawn_owned
 from process_wait import process_wait_seconds
 
 _HOLD = (
@@ -40,7 +41,7 @@ def launch_lock_held_by_child(session_id: str) -> Iterator[LockHolder]:
     The child is killed (not asked to exit) on the way out, and waited for, so only the
     kernel's release on process death can free the lock it held.
     """
-    child = subprocess.Popen(
+    child = spawn_owned(
         [sys.executable, "-c", _HOLD, session_id],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
