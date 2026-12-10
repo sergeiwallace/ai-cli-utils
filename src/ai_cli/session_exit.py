@@ -297,13 +297,19 @@ def _registry_name(doc: dict, name: str, here) -> str:
     """The registry key for NAME: the key itself, or the one row whose canonical name it is.
 
     Rows are keyed by tmux session name (``cx-r-<canonical>``); an operator names the
-    session by the canonical name every client shows.
+    session by the canonical name every client shows. A row whose run has exited does not
+    compete with one that has not, so an old registration launched the other way (local or
+    remote) leaves the name resolving to the live one.
     """
     local = [r for r in doc["sessions"] if r.get("kind") == "local"]
     if any(r.get("name") == name for r in local):
         return name
     aliases = {f"{engine}{remote}-{name}" for engine in state.FAMILIES for remote in ("", "-r")}
-    matches = [r["name"] for r in local if r.get("name") in aliases and here.matches(r.get("owning_host"))]
+    rows = [r for r in local if r.get("name") in aliases and here.matches(r.get("owning_host"))]
+    matches = [r["name"] for r in rows]
+    live = [r["name"] for r in rows if state.run_state(r) != "exited"]
+    if len(matches) > 1 and len(live) == 1:
+        return live[0]
     if len(matches) > 1:
         raise ValueError(f"session {name!r} names several registered sessions ({', '.join(sorted(matches))})")
     return matches[0] if matches else name
