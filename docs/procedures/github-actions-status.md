@@ -133,8 +133,11 @@ An edit to `tests/conftest.py` itself is planned from the statements it touches 
 helper, a non-autouse fixture, a class or an assignment that calls nothing selects the tests that
 name it and the conftest units reaching it (`conftest-edit`), along with the tests that read the
 conftest file. A hook, an autouse fixture (or a fixture that gains or loses `autouse`), a helper
-an autouse fixture or hook reaches, an import, an assignment that calls something, and any other
-top-level statement fail closed as global. `exec` or `eval` in the conftest, or a nested
+an autouse fixture or hook reaches, an added or changed import, an assignment that calls something,
+and any other top-level statement fail closed as global. A top-level import the change deletes is
+planned as the names it bound, like a changed assignment, when every module it named is in the
+repository and still loads through the conftest's other top-level imports; otherwise it is global
+too (D-19). `exec` or `eval` in the conftest, or a nested
 `conftest.py` naming a reaching unit, fail closed as unknown impact. Adding or deleting the
 conftest still fails on the `root-conftest` row.
 
