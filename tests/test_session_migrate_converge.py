@@ -80,23 +80,30 @@ def _resume_collision(slot) -> dict[Path, bytes]:
     return files
 
 
-def test_given_new_already_has_its_resume_log_when_finished_then_old_is_archived_and_a_second_run_finds_nothing(slot):
+def test_given_new_already_has_its_resume_artifacts_when_finished_then_the_log_is_joined_the_hand_off_archived_and_a_second_run_finds_nothing(
+    slot,
+):
     _moved(slot)
-    resume = slot["claude"] / "resume" / "logs"
+    logs = slot["claude"] / "resume" / "logs"
+    outbox = slot["claude"] / "resume" / "outbox"
     files = _resume_collision(slot)
 
     code, out, err = _finish(slot["repo"], "-y")
 
     assert code == 0, out + err
     assert "NOT re-keyed" not in out + err
-    assert (resume / f"{NEW}.log").read_bytes() == files[resume / f"{NEW}.log"]
-    assert not (resume / f"{OLD}.log").exists()
-    [entry] = [e for e in _archived(slot) if e["source"] == str(resume / f"{OLD}.log")]
+    assert (logs / f"{NEW}.log").read_bytes() == files[logs / f"{OLD}.log"] + files[logs / f"{NEW}.log"]
+    assert not (logs / f"{OLD}.log").exists()
+    old_hand_off = outbox / f"{OLD}-1791218750.md"
+    new_hand_off = outbox / f"{NEW}-1791218750.md"
+    assert new_hand_off.read_bytes() == files[new_hand_off]
+    assert not old_hand_off.exists()
+    [entry] = [e for e in _archived(slot) if e["source"] == str(old_hand_off)]
     archive = Path(entry["archive"])
-    assert archive.read_bytes() == files[resume / f"{OLD}.log"]
+    assert archive.read_bytes() == files[old_hand_off]
     day = datetime.now(UTC).strftime("%Y-%m-%d")
     assert archive.is_relative_to(slot["state"] / ARCHIVE / day / f"{OLD}-to-{NEW}")
-    assert (entry["part"], entry["kept"]) == ("resume", str(resume / f"{NEW}.log"))
+    assert (entry["part"], entry["kept"]) == ("resume", str(new_hand_off))
     assert "archived OLD, NEW kept" in out
 
     code, out, err = _finish(slot["repo"], "-y")
@@ -111,7 +118,8 @@ def test_given_new_already_has_its_resume_log_when_finished_then_old_is_archived
 def test_given_every_displaced_resume_artifact_when_finished_then_the_archive_holds_each_and_nothing_is_deleted(slot):
     _moved(slot)
     files = _resume_collision(slot)
-    displaced = {path: data for path, data in files.items() if path.name.startswith(OLD)}
+    logs = slot["claude"] / "resume" / "logs"
+    displaced = {path: data for path, data in files.items() if path.name.startswith(OLD) and path.parent != logs}
 
     code, out, err = _finish(slot["repo"], "-y")
 
@@ -120,8 +128,9 @@ def test_given_every_displaced_resume_artifact_when_finished_then_the_archive_ho
     assert set(archive) == set(displaced)
     for source, data in displaced.items():
         assert archive[source].read_bytes() == data
+    assert (logs / f"{NEW}.log").read_bytes() == files[logs / f"{OLD}.log"] + files[logs / f"{NEW}.log"]
     for path, data in files.items():
-        if path not in displaced:
+        if path not in displaced and path.parent != logs:
             assert path.read_bytes() == data
 
 
