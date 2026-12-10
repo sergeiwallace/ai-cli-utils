@@ -21,8 +21,8 @@ from process_ownership import reap_tree, spawn_owned_python
 from ai_cli import session_launch_state as launch_state
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
+from ai_cli.internal_dispatch import handle_internal
 from ai_cli.main import _cli_group as cli
-from ai_cli.main import _handle_internal
 from ai_cli.process_probe import StartTimeMatch, probe_for
 from ai_cli.session_script import get_engine_script
 
@@ -103,7 +103,7 @@ def _start_session(
 
     registry._mutate(bind)
     with pytest.raises(SystemExit) as exc_info:
-        _handle_internal(["record-agent-identity", name, str(agent.pid), generation])
+        handle_internal(["record-agent-identity", name, str(agent.pid), generation])
     assert exc_info.value.code == 0
     return generation, supervisor, agent
 
@@ -164,7 +164,7 @@ def test_given_stale_generation_when_agent_identity_is_recorded_then_row_is_left
     name, _generation, supervisor, _agent = codex_session
 
     with pytest.raises(SystemExit) as exc_info:
-        _handle_internal(["record-agent-identity", name, str(supervisor.pid), "an-older-generation"])
+        handle_internal(["record-agent-identity", name, str(supervisor.pid), "an-older-generation"])
 
     assert exc_info.value.code == 1
     assert _row(name)["agent_identity"]["pid"] != supervisor.pid
@@ -377,7 +377,7 @@ def test_given_agent_attested_by_one_session_when_another_session_claims_the_sam
     before = _row(name)["agent_identity"]
 
     with pytest.raises(SystemExit) as exc_info:
-        _handle_internal(["record-agent-identity", other, str(agent.pid), other_generation])
+        handle_internal(["record-agent-identity", other, str(agent.pid), other_generation])
 
     assert exc_info.value.code == 1
     assert f"agent identity not recorded: pid {agent.pid} is already attested by live session {name}" in (

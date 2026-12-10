@@ -7,7 +7,7 @@ import json
 import pytest
 from name_fleet import HOST, OTHER_HOST, REPO, STEM, build_fleet, quiet_reporter
 
-from ai_cli import main
+from ai_cli import internal_dispatch, main
 
 CLIENTS = {"c": "claude-code", "g": "agy", "p": "pi", "cx": "codex"}
 
@@ -69,7 +69,7 @@ def test_given_a_remote_launch_when_the_remote_host_allocates_then_it_reserves_a
     monkeypatch.setattr("ai_cli.host_env.resolve_host_env", lambda _config: ("inherited", OTHER_HOST))
 
     with pytest.raises(SystemExit) as caught:
-        main._handle_internal(["allocate-session-name", "c", REPO, "", "--project", REPO])
+        internal_dispatch.handle_internal(["allocate-session-name", "c", REPO, "", "--project", REPO])
 
     assert caught.value.code == 0
     reply = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
@@ -105,7 +105,7 @@ def test_given_index_names_on_the_remote_host_when_a_named_remote_launch_starts_
     monkeypatch.setattr("ai_cli.tmux_setup.config_opts_out", lambda config: False)
     monkeypatch.setattr("ai_cli.host_env.resolve_host_env", lambda _config: ("inherited", OTHER_HOST))
     with pytest.raises(SystemExit) as caught:
-        main._handle_internal(
+        internal_dispatch.handle_internal(
             ["allocate-session-name", "c", REPO, "", *main._naming_cli_args(naming), "--project", REPO]
         )
     assert caught.value.code == 0

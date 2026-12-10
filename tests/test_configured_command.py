@@ -18,7 +18,7 @@ from unittest.mock import patch
 import pytest
 
 from ai_cli import configured_command
-from ai_cli.main import _handle_internal
+from ai_cli.internal_dispatch import handle_internal
 
 SESSION_ID = "11111111-1111-4111-8111-111111111111"
 off_windows = pytest.mark.skipif(
@@ -36,7 +36,7 @@ def _unstartable_script(path: Path, first_line: str, body: str) -> Path:
 def _restore(command: list[str], capsys) -> tuple[int, str]:
     config = {"resume_restore": {"command": command}}
     with patch("ai_cli.config.load_config", return_value=config), pytest.raises(SystemExit) as exc_info:
-        _handle_internal(["restore-transcript", SESSION_ID])
+        handle_internal(["restore-transcript", SESSION_ID])
     return exc_info.value.code, capsys.readouterr().err
 
 
