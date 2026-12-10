@@ -23,6 +23,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from collections import Counter
 from pathlib import Path
@@ -2440,6 +2441,19 @@ def test_migrate_given_empty_series_side_when_concatenated_then_no_spurious_blan
     assert new_hist.read_text(encoding="utf-8") == expected
 
 
+def _symlinks_supported() -> bool:
+    with tempfile.TemporaryDirectory() as scratch:
+        try:
+            (Path(scratch) / "link").symlink_to(Path(scratch))
+        except OSError:
+            return False
+    return True
+
+
+needs_symlinks = pytest.mark.skipif(not _symlinks_supported(), reason="this host cannot create symlinks")
+
+
+@needs_symlinks
 def test_migrate_given_symlink_series_target_when_migrated_then_conflicts_instead_of_overwriting(
     migrate, resume_tree, tmp_path
 ):
@@ -2447,10 +2461,7 @@ def test_migrate_given_symlink_series_target_when_migrated_then_conflicts_instea
     outside = tmp_path / "outside.jsonl"
     outside.write_text('{"outside":true}\n', encoding="utf-8")
     new_hist = resume_tree / "history" / f"{NEW_KEY}.jsonl"
-    try:
-        new_hist.symlink_to(outside)
-    except OSError:
-        pytest.skip("symlinks unavailable in this environment")
+    new_hist.symlink_to(outside)
 
     moves = migrate()
 
