@@ -17,7 +17,9 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -25,6 +27,7 @@ import libtmux
 import pytest
 from conftest import tmux_runnable
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
+from launch_lock_holder import launch_lock_held_by_child
 from launch_naming import FIRST_NAME, NAMED, human_names, titled  # noqa: F401
 from process_ownership import watch_tmux_directory
 from process_wait import process_wait_seconds
@@ -2094,3 +2097,155 @@ def test_given_tmux_cuts_short_the_new_session_record_when_a_test_creates_a_sess
 
     assert created.name == "test-session"
     assert [s.name for s in tmux_server.sessions] == ["test-session"]
+
+
+def _launch_patches() -> contextlib.ExitStack:
+    stack = contextlib.ExitStack()
+    stack.enter_context(_tmux_versions_agreeing())
+    for target, value in (
+        ("ai_cli.config.validate_registry_completeness", True),
+        ("ai_cli.config.get_current_project_name", "myproject"),
+        ("ai_cli.iterm2._load_iterm2_config", {}),
+        ("ai_cli.iterm2._assign_iterm2_color_slot", None),
+        ("ai_cli.session_script.get_engine_script", f"{_LIVE_CHILD_COMMAND}\n"),
+    ):
+        stack.enter_context(patch(target, return_value=value))
+    for target in (
+        "ai_cli.session.cleanup_stale_sessions",
+        "ai_cli.iterm2._emit_iterm2_profile_setup",
+        "ai_cli.iterm2._configure_tmux_for_iterm2",
+        "ai_cli.trust.ensure_workspace_trusted",
+    ):
+        stack.enter_context(patch(target))
+    return stack
+
+
+def _session_worktree_with_staged_work(tmp_path: Path) -> tuple[Path, Path, Callable[[], int]]:
+    """A repository and its ``myproject-tst-2`` session worktree carrying 51 staged deletions.
+
+    The launch's sync resets an index with more than 50 staged deletions, so the count
+    left afterwards shows whether a launch synchronised the worktree.
+    """
+    repo = tmp_path / "myproject"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text('[tool.ai-cli]\ntask_prefix = "myproject"\n')
+
+    def git(*args, cwd=repo):
+        return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True)
+
+    git("init", "-q", "-b", "main")
+    for index in range(51):
+        (repo / f"file{index}.txt").write_text(f"{index}\n")
+    git("add", ".")
+    git("-c", "user.name=user", "-c", "user.email=test@example.com", "commit", "-q", "-m", "initial")
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], capture_output=True, check=True)
+    git("remote", "add", "origin", str(origin))
+    git("push", "-q", "origin", "main")
+    git("fetch", "-q", "origin")
+    worktree = repo / ".worktrees" / "myproject-tst-2"
+    git("worktree", "add", "-q", "-b", "wt-myproject-tst-2", str(worktree))
+    git("rm", "-q", *[f"file{index}.txt" for index in range(51)], cwd=worktree)
+
+    def staged_deletions() -> int:
+        return len(git("diff", "--cached", "--name-only", "--diff-filter=D", cwd=worktree).stdout.splitlines())
+
+    assert staged_deletions() == 51
+    return repo, worktree, staged_deletions
+
+
+def test_given_a_launch_in_flight_when_the_same_session_is_launched_then_it_waits_and_then_attaches_without_syncing(
+    patched_subprocess, tmp_path, monkeypatch, capsys
+):
+    """Two launchers of one session started seconds apart both synchronised its worktree and
+    both ran `tmux new-session`; the loser's cleanup then broke the winner's pane.
+
+    The first launch is a child holding the launch lock. While it holds it, the second
+    launch must neither sync nor create; once the first has created the session and gone,
+    the second must find it and attach.
+    """
+    server = patched_subprocess
+    server._real_git = True
+    repo, worktree, staged_deletions = _session_worktree_with_staged_work(tmp_path)
+    monkeypatch.chdir(repo)
+    target = "c-myproject-tst-2"
+    kwargs = _base_launch_kwargs(name="2")
+    kwargs.update(no_worktree=False, config={"worktree": {"enabled": True}})
+    released = threading.Event()
+
+    with launch_lock_held_by_child(target) as first:
+
+        def first_launch_finishes() -> None:
+            time.sleep(1.0)
+            _new_live_session(server, target, start_directory=str(worktree))
+            first.kill()
+            released.set()
+
+        finisher = threading.Thread(target=first_launch_finishes)
+        finisher.start()
+        try:
+            with _launch_patches(), pytest.raises(SystemExit) as exc_info:
+                _do_session_launch(**kwargs)
+        finally:
+            finisher.join()
+
+    assert released.is_set()
+    _assert_launch_reached_exec(server, capsys)
+    assert exc_info.value.code == 0
+    assert not [cmd for cmd in server._tmux_commands if "new-session" in cmd]
+    assert staged_deletions() == 51, "the waiting launch synchronised the worktree of a session it attached to"
+    assert any(target in " ".join(args) for _file, args in server._execvp_calls if "attach-session" in args)
+
+
+def test_given_a_launch_in_flight_when_the_wait_runs_out_then_the_launch_refuses_by_name_and_starts_nothing(
+    patched_subprocess, capsys
+):
+    server = patched_subprocess
+    target = "c-myproject-tst-ada"
+    kwargs = _base_launch_kwargs()
+    kwargs["config"] = {"worktree": {"enabled": False}, "session": {"launch_lock_timeout_seconds": 0.5}}
+
+    with launch_lock_held_by_child(target) as first:
+        with _launch_patches(), pytest.raises(SystemExit) as exc_info:
+            _do_session_launch(**kwargs)
+
+    shown = capsys.readouterr()
+    assert exc_info.value.code == 1
+    assert list(server.sessions) == []
+    assert not [cmd for cmd in server._tmux_commands if "new-session" in cmd]
+    assert target in shown.out + shown.err
+    assert f"pid {first.pid}" in shown.out + shown.err
+
+
+def test_given_a_launch_killed_holding_the_lock_when_the_session_is_launched_then_it_creates_it_without_waiting(
+    patched_subprocess, capsys
+):
+    server = patched_subprocess
+    target = "c-myproject-tst-ada"
+    kwargs = _base_launch_kwargs()
+    kwargs["config"] = {"worktree": {"enabled": False}, "session": {"launch_lock_timeout_seconds": 0.5}}
+
+    with launch_lock_held_by_child(target) as first:
+        first.kill()
+
+    with _launch_patches(), pytest.raises(SystemExit):
+        _do_session_launch(**kwargs)
+
+    _assert_launch_reached_exec(server, capsys)
+    assert [s.name for s in server.sessions] == [target]
+
+
+def test_given_a_launch_that_finished_when_another_process_launches_the_session_then_the_lock_is_free(
+    patched_subprocess, capsys
+):
+    """The lock is released on the way out of a launch, not only by the process ending."""
+    server = patched_subprocess
+    target = "c-myproject-tst-ada"
+    kwargs = _base_launch_kwargs()
+
+    with _launch_patches(), pytest.raises(SystemExit):
+        _do_session_launch(**kwargs)
+    _assert_launch_reached_exec(server, capsys)
+
+    with launch_lock_held_by_child(target):
+        pass
