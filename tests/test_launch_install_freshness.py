@@ -35,16 +35,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 from conftest import is_update_child
 
-from ai_cli import main
-from ai_cli.main import (
+from ai_cli import main, self_update
+from ai_cli.main import _install_decision, cli, trigger_background_update
+from ai_cli.self_update import (
     SKIP_AUTO_UPDATE_ENV,
     UPDATE_VERBOSE_ENV,
     _auto_update_if_stale,
     _do_update_or_deploy,
-    _install_decision,
     _installed_source_fingerprint,
-    cli,
-    trigger_background_update,
 )
 
 PYPROJECT = '[project]\nname = "myproject"\nversion = "0.1.0"\n'
@@ -114,10 +112,10 @@ def launch_version_check(tmp_path, monkeypatch, project, state):
         return MagicMock(returncode=0, stdout="", stderr="")
 
     with (
-        patch.object(main, "_auto_update_if_stale", new=_auto_update_if_stale),
+        patch.object(self_update, "_auto_update_if_stale", new=_auto_update_if_stale),
         patch.object(main, "_ensure_dolt_server"),
         patch.object(main, "trigger_background_update"),
-        patch.object(main, "_running_uv_tool_venv", return_value=None),
+        patch.object(self_update, "_running_uv_tool_venv", return_value=None),
         patch.object(main._tunnel, "_ensure_nats_tunnel"),
         patch.object(main, "_exec_handoff", side_effect=SystemExit(42)),
         patch.object(main, "_do_session_launch") as launch,
@@ -269,7 +267,7 @@ class _Launch:
 
     def launch(self):
         with (
-            patch("ai_cli.main._find_aicli_project_path", return_value=self.project),
+            patch("ai_cli.self_update._find_aicli_project_path", return_value=self.project),
             patch("ai_cli.config.get_xdg_state_home", return_value=self.state),
             patch("shutil.which", return_value="/usr/bin/ai"),
             patch("subprocess.run", side_effect=self.run),
@@ -390,7 +388,7 @@ class TestQuietOutput:
             return MagicMock(returncode=0, stdout="", stderr="")
 
         with (
-            patch("ai_cli.main._find_aicli_project_path", return_value=project),
+            patch("ai_cli.self_update._find_aicli_project_path", return_value=project),
             patch("ai_cli.config.get_xdg_state_home", return_value=state),
             patch("shutil.which", return_value="/usr/bin/ai"),
             patch("subprocess.run", side_effect=failing_run),
@@ -484,7 +482,9 @@ class TestEscapeHatches:
 
         with (
             patch.dict(os.environ, {SKIP_AUTO_UPDATE_ENV: raw_value}),
-            patch("ai_cli.main._find_aicli_project_path", side_effect=AssertionError("must not inspect project")),
+            patch(
+                "ai_cli.self_update._find_aicli_project_path", side_effect=AssertionError("must not inspect project")
+            ),
             patch("ai_cli.config.get_xdg_state_home", return_value=state),
             patch("subprocess.run", side_effect=launch.run),
         ):
@@ -549,7 +549,7 @@ class TestEscapeHatches:
             patch("ai_cli.main._ensure_dolt_server"),
             patch("ai_cli.main._ensure_wake_sidecar"),
             patch("ai_cli.main._sync_launch_client", side_effect=AssertionError("must not sync client")),
-            patch("ai_cli.main._auto_update_if_stale", side_effect=AssertionError("must not auto-update")),
+            patch("ai_cli.self_update._auto_update_if_stale", side_effect=AssertionError("must not auto-update")),
             patch("ai_cli.main._tunnel._ensure_nats_tunnel"),
             patch("ai_cli.main._process_manager._start_stale_session_reaper_for_launch"),
             patch("ai_cli.main.run_launch_extensions"),

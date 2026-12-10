@@ -29,7 +29,9 @@ import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 import ai_cli.main as main
-from ai_cli.main import _refresh_live_session_scripts, _write_stable_session_script
+import ai_cli.self_update as self_update
+from ai_cli.main import _write_stable_session_script
+from ai_cli.self_update import _refresh_live_session_scripts
 from ai_cli.session_script import get_engine_script
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
@@ -163,8 +165,8 @@ def refresh_env(monkeypatch, tmp_path):
     state = tmp_path / "ai-cli-utils"
     monkeypatch.setattr("ai_cli.config.get_xdg_state_home", lambda: state)
     monkeypatch.setattr("ai_cli.session_registry.get_xdg_state_home", lambda: state)
-    monkeypatch.setattr(main, "_REFRESH_CALL_TIMES", [], raising=False)
-    monkeypatch.setattr(main, "_REFRESH_BURST_REPORTED_AT", 0.0, raising=False)
+    monkeypatch.setattr(self_update, "_REFRESH_CALL_TIMES", [], raising=False)
+    monkeypatch.setattr(self_update, "_REFRESH_BURST_REPORTED_AT", 0.0, raising=False)
     _install_session_meta(state, "c-session-1", "session-1")
     fake_tmux = _FakeTmux(["c-session-1", "c-other-9"])
     with patch.object(main.subprocess, "run", fake_tmux):
@@ -219,19 +221,19 @@ def test_given_refresh_called_in_a_storm_then_it_stops_and_reports_the_caller(re
     refresh must bound its own work and say why it stopped rather than spin.
     """
     _, fake_tmux = refresh_env
-    attempts = main._REFRESH_BURST_LIMIT * 5
+    attempts = self_update._REFRESH_BURST_LIMIT * 5
 
     for _ in range(attempts):
         _refresh_live_session_scripts()
 
-    assert fake_tmux.calls <= main._REFRESH_BURST_LIMIT, (
+    assert fake_tmux.calls <= self_update._REFRESH_BURST_LIMIT, (
         f"{fake_tmux.calls} tmux discoveries for {attempts} refresh attempts — the refresh is not bounded"
     )
     # Enrolment also reads each candidate pane, at most twice per refresh.
-    assert len(fake_tmux.commands) <= main._REFRESH_BURST_LIMIT * (1 + 2 * len(fake_tmux.sessions))
+    assert len(fake_tmux.commands) <= self_update._REFRESH_BURST_LIMIT * (1 + 2 * len(fake_tmux.sessions))
     err = capsys.readouterr().err
     assert "refresh" in err.lower()
-    assert str(main._REFRESH_BURST_LIMIT) in err
+    assert str(self_update._REFRESH_BURST_LIMIT) in err
     # The complaint itself must not become the storm.
     assert err.lower().count("refusing to run") == 1
 
@@ -241,7 +243,7 @@ def test_given_refresh_budget_is_spent_when_caller_keeps_spinning_then_rejection
 ):
     """After the bound trips, a runaway must not merely move its writes to the counter."""
     state, fake_tmux = refresh_env
-    for _ in range(main._REFRESH_BURST_LIMIT):
+    for _ in range(self_update._REFRESH_BURST_LIMIT):
         _refresh_live_session_scripts()
 
     calls_path = state / "refresh-template-calls.json"
@@ -256,10 +258,10 @@ def test_given_refresh_budget_is_spent_when_caller_keeps_spinning_then_rejection
         return original_write_text(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "write_text", count_counter_writes)
-    for _ in range(main._REFRESH_BURST_LIMIT * 5):
+    for _ in range(self_update._REFRESH_BURST_LIMIT * 5):
         _refresh_live_session_scripts()
 
-    assert fake_tmux.calls == main._REFRESH_BURST_LIMIT
+    assert fake_tmux.calls == self_update._REFRESH_BURST_LIMIT
     assert len(fake_tmux.commands) == original_commands
     assert counter_writes == 0
 
@@ -267,8 +269,8 @@ def test_given_refresh_budget_is_spent_when_caller_keeps_spinning_then_rejection
 def test_given_no_metadata_when_writing_stable_script_then_it_reports_failure(monkeypatch, tmp_path):
     """The unchanged-script short circuit must not mask a genuinely missing session."""
     monkeypatch.setattr("ai_cli.config.get_xdg_state_home", lambda: tmp_path / "ai-cli-utils")
-    monkeypatch.setattr(main, "_REFRESH_CALL_TIMES", [], raising=False)
-    monkeypatch.setattr(main, "_REFRESH_BURST_REPORTED_AT", 0.0, raising=False)
+    monkeypatch.setattr(self_update, "_REFRESH_CALL_TIMES", [], raising=False)
+    monkeypatch.setattr(self_update, "_REFRESH_BURST_REPORTED_AT", 0.0, raising=False)
     assert _write_stable_session_script("c-nope-1") is False
 
 
@@ -276,8 +278,8 @@ def test_given_unchanged_script_when_writing_stable_script_then_it_reports_succe
     """``ai internal write-stable-script`` exits 0 when the script is already current."""
     state = tmp_path / "ai-cli-utils"
     monkeypatch.setattr("ai_cli.config.get_xdg_state_home", lambda: state)
-    monkeypatch.setattr(main, "_REFRESH_CALL_TIMES", [], raising=False)
-    monkeypatch.setattr(main, "_REFRESH_BURST_REPORTED_AT", 0.0, raising=False)
+    monkeypatch.setattr(self_update, "_REFRESH_CALL_TIMES", [], raising=False)
+    monkeypatch.setattr(self_update, "_REFRESH_BURST_REPORTED_AT", 0.0, raising=False)
     _install_session_meta(state, "c-session-1", "session-1")
 
     assert _write_stable_session_script("c-session-1") is True
@@ -313,8 +315,8 @@ def test_given_an_unregistered_checkout_when_refresh_runs_then_only_a_non_probe_
     state = tmp_path / "ai-cli-utils"
     monkeypatch.setattr("ai_cli.config.get_xdg_state_home", lambda: state)
     monkeypatch.setattr("ai_cli.session_registry.get_xdg_state_home", lambda: state)
-    monkeypatch.setattr(main, "_REFRESH_CALL_TIMES", [], raising=False)
-    monkeypatch.setattr(main, "_REFRESH_BURST_REPORTED_AT", 0.0, raising=False)
+    monkeypatch.setattr(self_update, "_REFRESH_CALL_TIMES", [], raising=False)
+    monkeypatch.setattr(self_update, "_REFRESH_BURST_REPORTED_AT", 0.0, raising=False)
     _install_unregistered_meta(state, "g-session-163", probe=probe)
 
     with patch.object(main.subprocess, "run", _FakeTmux(["g-session-163"])):
