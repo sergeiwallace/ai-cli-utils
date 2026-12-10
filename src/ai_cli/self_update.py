@@ -3,7 +3,7 @@
 Pulls the source checkout, reinstalls the package into the environment it runs
 from, and refreshes the live session templates. The launch-time auto-update
 reinstalls only when the packaged source has changed, backs off after a failed
-attempt, and serialises concurrent launchers on an OS lock.
+attempt, and serializes concurrent launchers on an OS lock.
 """
 
 import contextlib
