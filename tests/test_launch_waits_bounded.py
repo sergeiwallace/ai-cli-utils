@@ -25,7 +25,8 @@ from name_fleet import build_fleet, git, policy_of
 
 from ai_cli import main, retry
 from ai_cli import name_registry as reg
-from ai_cli.main import _auto_update_if_stale, _do_update_or_deploy, _ensure_dolt_server
+from ai_cli.main import _ensure_dolt_server
+from ai_cli.self_update import _auto_update_if_stale, _do_update_or_deploy
 
 
 def _write_config(tmp_path: Path, monkeypatch, text: str) -> None:
@@ -200,7 +201,7 @@ def test_given_a_stale_install_when_a_launch_updates_it_then_the_child_update_re
         return MagicMock(returncode=0, stdout="", stderr="")
 
     with (
-        patch("ai_cli.main._find_aicli_project_path", return_value=checkout),
+        patch("ai_cli.self_update._find_aicli_project_path", return_value=checkout),
         patch("ai_cli.config.get_xdg_state_home", return_value=state),
         patch("shutil.which", return_value="/usr/bin/ai"),
         patch("subprocess.run", side_effect=run),
@@ -223,7 +224,7 @@ def test_given_a_stale_install_when_a_launch_updates_it_then_the_child_is_this_r
         return MagicMock(returncode=0, stdout="", stderr="")
 
     with (
-        patch("ai_cli.main._find_aicli_project_path", return_value=checkout),
+        patch("ai_cli.self_update._find_aicli_project_path", return_value=checkout),
         patch("ai_cli.config.get_xdg_state_home", return_value=state),
         patch("shutil.which", return_value="/usr/bin/ai"),
         patch("subprocess.run", side_effect=run),

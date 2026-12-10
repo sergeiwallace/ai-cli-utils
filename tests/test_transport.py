@@ -432,7 +432,7 @@ class TestRunTransportLoop:
         proc = _make_proc(returncode=returncode, poll_sequence=[None, returncode])
         nc = _mock_nats_client()
         stderr = (
-            "[cos] firstmate registered: agent hub-fw-chief-1 (FM_HOME=/state/fm)\n"
+            "[firstmate] firstmate registered: agent hub-fw-chief-1 (FM_HOME=/state/fm)\n"
             "[launch] Error: no matching session found for 'c-r-hub-fw-chief-1'\n"
             "[daemon] stale-session-reaper: failed to start ([Errno 2] No such file or directory: 'circusd')\n"
         )

@@ -1860,7 +1860,7 @@ def _run_ai_c() -> object:
             "ai_cli.main.run_launch_extensions",
         ):
             stack.enter_context(patch(target))
-        stack.enter_context(patch("ai_cli.main._auto_update_if_stale", return_value=False))
+        stack.enter_context(patch("ai_cli.self_update._auto_update_if_stale", return_value=False))
         stack.enter_context(patch("ai_cli.config.load_config", return_value={"worktree": {"enabled": False}}))
         # A launch with no terminal to attach reports the detached session and returns.
         try:
@@ -1961,7 +1961,7 @@ stubs = [
     ("ai_cli.main._tunnel._ensure_nats_tunnel", {}),
     ("ai_cli.main._process_manager._start_stale_session_reaper_for_launch", {}),
     ("ai_cli.main.run_launch_extensions", {}),
-    ("ai_cli.main._auto_update_if_stale", {"return_value": False}),
+    ("ai_cli.self_update._auto_update_if_stale", {"return_value": False}),
     ("ai_cli.config.load_config", {"return_value": {"worktree": {"enabled": False}}}),
 ]
 with ExitStack() as stack:
