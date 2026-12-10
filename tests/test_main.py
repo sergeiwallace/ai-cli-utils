@@ -393,9 +393,18 @@ class TestGetEngineScript:
         assert script.index('ai internal resolve-continue-target "$PWD" "$ai_name"') < script.index(
             'if [[ -f "$prompt_file" ]];'
         )
-        assert 'run_agent claude $claude_perms_flag --resume "$session_id" --name "$ai_name" "$resume_msg"' in script
-        assert 'run_agent claude $claude_perms_flag --resume "$session_id" --name "$ai_name"' in script
-        assert 'run_agent claude $claude_perms_flag --name "$ai_name" "$resume_msg"' in script
+        assert (
+            'run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings --resume "$session_id" --name "$ai_name" "$resume_msg"'
+            in script
+        )
+        assert (
+            'run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings --resume "$session_id" --name "$ai_name"'
+            in script
+        )
+        assert (
+            'run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings --name "$ai_name" "$resume_msg"'
+            in script
+        )
 
     def test_given_claude_script_when_generated_then_attaches_to_a_background_session_before_resuming(self):
         """After "Move to background and exit" the conversation runs on in the background: attach, never resume a copy."""

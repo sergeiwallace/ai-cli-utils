@@ -15,6 +15,7 @@ from .background_attach import DAEMON_IDENTITY_ENV
 from .direnv_setup import PROJECT_ENV_REFUSED_EXIT
 from .iterm2_restore import INHERITED_LAUNCH_REASON_VAR, LAUNCH_REASON_VAR
 from .launch_logging import AGENT_DIAGNOSTIC_ENV, LAUNCH_LOG_ENV, MIN_AGENT_COLUMNS, MIN_AGENT_ROWS
+from .launch_permissions import CLAUDE_UNLOCKED_SETTINGS
 from .session_lifecycle_script import session_state_functions
 
 # Interpreters that can run the generated session template, most preferred first.
@@ -1811,8 +1812,12 @@ def get_engine_script(
     # --dangerously-skip-permissions is blocked when running as root
     if [[ $(id -u) -eq 0 ]]{" || true" if sandbox else ""}; then
       claude_perms_flag=""
+      claude_mode_settings_flag=""
+      claude_mode_settings=""
     else
       claude_perms_flag="--dangerously-skip-permissions"
+      claude_mode_settings_flag={shlex.quote(CLAUDE_UNLOCKED_SETTINGS[0])}
+      claude_mode_settings={shlex.quote(CLAUDE_UNLOCKED_SETTINGS[1])}
     fi
 
     if [[ "$engine" == "c" ]]; then
@@ -2371,9 +2376,9 @@ with open(path, 'w') as f:
           if [[ $resolve_status -eq 0 && -n "$matched_file" ]]; then
             session_id="${{matched_file##*[/\\\\]}}"
             session_id="${{session_id%.jsonl}}"
-            run_agent claude $claude_perms_flag{claude_flag_tokens} --resume "$session_id" --name "$ai_name" "$resume_msg"
+            run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings{claude_flag_tokens} --resume "$session_id" --name "$ai_name" "$resume_msg"
           else
-            run_agent claude $claude_perms_flag{claude_flag_tokens} --name "$ai_name" "$resume_msg"
+            run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings{claude_flag_tokens} --name "$ai_name" "$resume_msg"
           fi
         elif [[ "$engine" == "g" ]]; then
           _run_agy --prompt-interactive "$resume_msg"
@@ -2410,9 +2415,9 @@ with open(path, 'w') as f:
           elif [[ $resolve_status -eq 0 && -n "$matched_file" ]]; then
             session_id="${{matched_file##*[/\\\\]}}"
             session_id="${{session_id%.jsonl}}"
-            run_agent claude $claude_perms_flag{claude_flag_tokens} --resume "$session_id" --name "$ai_name"
+            run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings{claude_flag_tokens} --resume "$session_id" --name "$ai_name"
           else
-            run_agent claude $claude_perms_flag{claude_flag_tokens} --name "$ai_name"
+            run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings{claude_flag_tokens} --name "$ai_name"
           fi
         elif [[ "$engine" == "g" ]]; then
           _run_agy

@@ -7,6 +7,7 @@ taken from the launch itself and run here, on a terminal, with a stub agent on P
 import json
 import os
 import select
+import shutil
 import subprocess
 import sys
 import time
@@ -100,8 +101,35 @@ def test_given_once_launch_when_its_tmux_command_runs_on_a_terminal_then_the_age
         "stdin": True,
         "stdout": True,
         "stderr": True,
-        "argv": ["--dangerously-skip-permissions", "--name", "myproject-tst-ada"],
+        "argv": [
+            "--dangerously-skip-permissions",
+            "--settings",
+            '{"permissions":{"defaultMode":"bypassPermissions"}}',
+            "--name",
+            "myproject-tst-ada",
+        ],
     }
+
+
+def test_given_unlocked_launch_when_its_tmux_command_runs_under_each_session_shell_then_claude_gets_bypass_as_a_flag_layer_default_mode(
+    launch,  # noqa: F811
+    state_home,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    _stub_agent(tmp_path, monkeypatch)
+    shell, command = _handoff_shell_command(launch)
+    shells = dict.fromkeys([shell, "bash", *(["zsh"] if shutil.which("zsh") else [])])
+
+    for index, name in enumerate(shells):
+        report = tmp_path / f"report-{index}.json"
+        status = _run_on_terminal(name, command, _env(report))
+
+        assert status == 0, name
+        argv = json.loads(report.read_text(encoding="utf-8"))["argv"]
+        assert argv[0] == "--dangerously-skip-permissions", (name, argv)
+        assert argv[1] == "--settings", (name, argv)
+        assert json.loads(argv[2]) == {"permissions": {"defaultMode": "bypassPermissions"}}, name
 
 
 def test_given_detached_once_launch_when_the_agent_exits_then_the_launch_log_records_the_cause(

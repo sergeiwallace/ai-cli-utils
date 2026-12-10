@@ -330,6 +330,8 @@ def test_given_personal_policy_when_building_bare_claude_command_then_injects_de
     assert ordinary == [
         "claude",
         "--dangerously-skip-permissions",
+        "--settings",
+        '{"permissions":{"defaultMode":"bypassPermissions"}}',
         "--model",
         "sonnet[1m]",
         "--effort",
@@ -342,6 +344,8 @@ def test_given_personal_policy_when_building_bare_claude_command_then_injects_de
     assert override == [
         "claude",
         "--dangerously-skip-permissions",
+        "--settings",
+        '{"permissions":{"defaultMode":"bypassPermissions"}}',
         "--effort",
         "medium",
         "--name",
@@ -355,6 +359,8 @@ def test_given_personal_policy_when_building_bare_claude_command_then_injects_de
     assert chief == [
         "claude",
         "--dangerously-skip-permissions",
+        "--settings",
+        '{"permissions":{"defaultMode":"bypassPermissions"}}',
         "--model",
         "opus[1m]",
         "--effort",
@@ -376,6 +382,8 @@ def test_given_api_policy_when_building_bare_claude_command_then_uses_opus(tmp_p
     assert cmd == [
         "claude",
         "--dangerously-skip-permissions",
+        "--settings",
+        '{"permissions":{"defaultMode":"bypassPermissions"}}',
         "--model",
         "opus[1m]",
         "--effort",
@@ -396,16 +404,22 @@ def test_given_personal_policy_when_generating_claude_session_script_then_adds_m
 
     ordinary = session_script.get_engine_script("c", "myproject-ada", "c-myproject-ada", "c-myproject-", "myproject")
     assert (
-        "run_agent claude $claude_perms_flag --model 'sonnet[1m]' --effort medium "
+        "run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings --model 'sonnet[1m]' --effort medium "
         '--resume "$session_id" --name "$ai_name"'
     ) in ordinary
-    assert "run_agent claude $claude_perms_flag --model 'sonnet[1m]' --effort medium --name \"$ai_name\"" in ordinary
+    assert (
+        "run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings --model 'sonnet[1m]' --effort medium --name \"$ai_name\""
+        in ordinary
+    )
     assert 'run_agent claude attach "$bg_target"' in ordinary
 
     chief_by_name = session_script.get_engine_script(
         "c", "myproject-chief-1", "c-myproject-chief-1", "c-myproject-", "myproject"
     )
-    assert "run_agent claude $claude_perms_flag --model 'opus[1m]' --effort medium --name \"$ai_name\"" in chief_by_name
+    assert (
+        "run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings --model 'opus[1m]' --effort medium --name \"$ai_name\""
+        in chief_by_name
+    )
 
     overridden = session_script.get_engine_script(
         "c",
@@ -415,7 +429,10 @@ def test_given_personal_policy_when_generating_claude_session_script_then_adds_m
         "myproject",
         claude_args=["--model", "haiku"],
     )
-    assert 'run_agent claude $claude_perms_flag --effort medium --model haiku --name "$ai_name"' in overridden
+    assert (
+        'run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings --effort medium --model haiku --name "$ai_name"'
+        in overridden
+    )
     assert "sonnet[1m]" not in overridden
 
 
@@ -423,8 +440,14 @@ def test_given_missing_policy_when_generating_claude_session_script_then_lines_a
     _set_config_home(monkeypatch, tmp_path / "empty")
     monkeypatch.delenv(firstmate.ROLE_ENV, raising=False)
     script = session_script.get_engine_script("c", "myproject-ada", "c-myproject-ada", "c-myproject-", "myproject")
-    assert 'run_agent claude $claude_perms_flag --resume "$session_id" --name "$ai_name"' in script
-    assert 'run_agent claude $claude_perms_flag --name "$ai_name"' in script
+    assert (
+        'run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings --resume "$session_id" --name "$ai_name"'
+        in script
+    )
+    assert (
+        'run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings --name "$ai_name"'
+        in script
+    )
 
 
 def test_given_personal_policy_when_building_bare_codex_command_then_injects_resolved_model_and_effort(

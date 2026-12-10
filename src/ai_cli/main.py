@@ -1644,7 +1644,7 @@ def _bare_engine_command(
     if engine == "c":
         command = ["claude"]
         if not _is_root() and not effective_sandbox:
-            command.append("--dangerously-skip-permissions")
+            command += [_launch_permissions.CLAUDE_UNLOCKED_FLAG, *_launch_permissions.CLAUDE_UNLOCKED_SETTINGS]
         policy = _session_model.load_policy()
         if policy is not None:
             command += _session_model.claude_launch_flags(
@@ -9138,7 +9138,7 @@ def _do_session_launch(
         elif engine == "c":
             command = ["claude"]
             if not _is_root() and not use_sandbox:
-                command.append("--dangerously-skip-permissions")
+                command += [_launch_permissions.CLAUDE_UNLOCKED_FLAG, *_launch_permissions.CLAUDE_UNLOCKED_SETTINGS]
             policy = _session_model.load_policy()
             if policy is not None:
                 command += _session_model.claude_launch_flags(
