@@ -412,3 +412,16 @@ def test_given_remote_launch_when_no_override_vs_explicit_override_then_forwards
     out_override = capsys.readouterr().out
     assert "--unlocked --effort high (overrides remote machine profile)" in out_override
     assert "--unlocked --effort high 1" in out_override
+
+
+def test_given_codex_permission_config_when_unlocked_sandboxed_or_user_overridden_then_returns_server_overrides():
+    from ai_cli.launch_permissions import codex_permission_config
+
+    assert codex_permission_config(sandbox=False) == [
+        "-c",
+        'approval_policy="never"',
+        "-c",
+        'sandbox_mode="danger-full-access"',
+    ]
+    assert codex_permission_config(sandbox=True) == ["-c", 'sandbox_mode="workspace-write"']
+    assert codex_permission_config(sandbox=False, extra_args=["--sandbox", "read-only"]) == []

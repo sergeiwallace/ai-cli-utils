@@ -33,7 +33,7 @@ import sys
 import tempfile
 import time
 import tomllib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -807,7 +807,7 @@ def exclusive_process_flags(codex: str = "codex", cache_dir: Path | None = None)
     return flags
 
 
-def _publisher_attach(slot: str, config: str) -> list[str] | None:
+def _publisher_attach(slot: str, config: str, server_config: Sequence[str] = ()) -> list[str] | None:
     """The TUI's app-server attach arguments when a notification publisher accepts this launch.
 
     The session script hands the trampoline ``PUBLISHER_ENV`` only when it was built with a
@@ -820,7 +820,7 @@ def _publisher_attach(slot: str, config: str) -> list[str] | None:
     from .codex_publisher import attach
 
     try:
-        return attach(launch, slot, os.environ.get(SESSION_NAME_ENV, "").strip() or slot, config)
+        return attach(launch, slot, os.environ.get(SESSION_NAME_ENV, "").strip() or slot, config, server_config)
     except (OSError, ValueError) as exc:
         output.warning(output.Tag.SESSION, "notify", f"Codex notifications are unavailable for this session: {exc}")
         return None
@@ -846,7 +846,7 @@ def _codex_launch_model_flags(session_name: str, extra_args: list[str]) -> list[
 
 
 def main(argv: list[str] | None = None) -> int:
-    from .launch_permissions import codex_permission_flags
+    from .launch_permissions import codex_permission_config, codex_permission_flags
 
     raw = list(sys.argv[1:] if argv is None else argv)
     with slot_writer_recovery.trampoline_launch_log() as close_launch_log:
@@ -904,8 +904,11 @@ def main(argv: list[str] | None = None) -> int:
                     start(Path(record))
                 except ControlBridgeUnavailableError as exc:
                     raise IdentityError(str(exc)) from exc
-                own = _publisher_attach(args[3], config) or exclusive_process_flags()
-                perm_flags = codex_permission_flags(sandbox=sandbox, extra_args=extra_args)
+                attached = _publisher_attach(
+                    args[3], config, codex_permission_config(sandbox=sandbox, extra_args=extra_args)
+                )
+                own = attached or exclusive_process_flags()
+                perm_flags = [] if attached else codex_permission_flags(sandbox=sandbox, extra_args=extra_args)
                 model_flags = _codex_launch_model_flags(session_name or args[3], extra_args)
                 command = ["codex", "-c", config, *UPDATE_CHECK_OFF, *perm_flags, *model_flags]
                 command.extend(["resume", *own, target] if target != "new" else own)
