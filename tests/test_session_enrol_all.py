@@ -80,6 +80,7 @@ def live_sessions(tmp_path, monkeypatch, register_repo):
             return subprocess.CompletedProcess(argv, 0, rows[argv[3].removeprefix("=").removesuffix(":")], "")
         pytest.fail(f"unexpected subprocess: {argv[:2]}")
 
+    monkeypatch.setattr("ai_cli.pi_session.provider_requires_model", lambda *a, **k: False)
     monkeypatch.setattr(session_enrol.subprocess, "run", run)
     monkeypatch.setattr(session_enrol.psutil, "Process", lambda pid: SimpleNamespace(cmdline=lambda: leaders[pid]))
     monkeypatch.setattr(session_enrol.os, "kill", lambda *a: pytest.fail("enrolment signalled a process"))
