@@ -1196,6 +1196,9 @@ def _merged_epoch(*paths: Path) -> int | None:
     return None if None in epochs else max(e for e in epochs if e is not None)
 
 
+_APPEND_ONLY_SERIES_SUFFIXES = {"history": ".jsonl", "logs": ".log"}
+
+
 def _is_append_only_series(path: Path) -> bool:
     """True when ``path`` is an append-only resume series safe to concatenate on key conflict.
 
@@ -1203,9 +1206,7 @@ def _is_append_only_series(path: Path) -> bool:
     records: skipping on conflict strands the earlier key's half of the series,
     whereas concatenating preserves every record under the new key.
     """
-    return (path.parent.name == "history" and path.suffix == ".jsonl") or (
-        path.parent.name == "logs" and path.suffix == ".log"
-    )
+    return path.suffix == _APPEND_ONLY_SERIES_SUFFIXES.get(path.parent.name)
 
 
 def _can_concat_series(*paths: Path) -> bool:
