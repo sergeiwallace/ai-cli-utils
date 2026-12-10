@@ -135,3 +135,40 @@ def test_given_a_notified_marker_that_holds_no_epoch_when_finished_then_old_is_a
     [archived] = _archived(slot)
     assert Path(archived["archive"]).read_text(encoding="utf-8") == "not a timestamp\n"
     assert _part(out, "resume") == "done now"
+
+
+def test_given_append_only_resume_series_under_both_names_when_finished_then_concatenated_under_new(slot, stores):
+    _moved_but_unfinished(slot, stores)
+    history = slot["claude"] / "resume" / "history"
+    logs = slot["claude"] / "resume" / "logs"
+    history.mkdir(parents=True, exist_ok=True)
+    logs.mkdir(parents=True, exist_ok=True)
+    old_hist = history / f"{OLD}.jsonl"
+    new_hist = history / f"{NEW}.jsonl"
+    old_hist.write_text('{"seq":1}\n', encoding="utf-8")
+    new_hist.write_text('{"seq":2}\n', encoding="utf-8")
+    old_log = logs / f"{OLD}.log"
+    new_log = logs / f"{NEW}.log"
+    old_log.write_text("old-line\n", encoding="utf-8")
+    new_log.write_text("new-line\n", encoding="utf-8")
+    before = _everything(slot)
+
+    code, out, err = _finish(slot["repo"], "-n")
+
+    assert code == 0, out + err
+    assert _everything(slot) == before
+    assert f"resume: history/{old_hist.name} -> {new_hist.name} concatenated (append-only series)" in out, out
+    assert f"resume: logs/{old_log.name} -> {new_log.name} concatenated (append-only series)" in out, out
+    assert "NOT re-keyed" not in out + err
+    assert _part(out, "resume") == "would do"
+
+    code, out, err = _finish(slot["repo"], "-y")
+
+    assert code == 0, out + err
+    assert not old_hist.exists() and not old_log.exists()
+    assert new_hist.read_text(encoding="utf-8") == '{"seq":1}\n{"seq":2}\n'
+    assert new_log.read_text(encoding="utf-8") == "old-line\nnew-line\n"
+    assert _archived(slot) == []
+    assert _part(out, "resume") == "done now"
+    assert "NOT re-keyed" not in out + err
+    assert _ledger_finished(slot) != []
