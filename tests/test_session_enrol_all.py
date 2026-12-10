@@ -17,7 +17,7 @@ import pytest
 from click.testing import CliRunner
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
-from ai_cli import config, main, session_enrol, session_naming
+from ai_cli import config, internal_dispatch, main, session_enrol, session_naming
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
 
@@ -142,7 +142,9 @@ def test_given_windows_text_defaults_when_bulk_enrolled_then_utf8_script_uses_lf
 @pytest.mark.usefixtures("windows_text_defaults")
 def test_given_windows_text_defaults_when_template_refreshed_then_utf8_script_uses_lf(live_sessions):
     live_sessions.add()
-    command = click.Command("refresh", callback=lambda: main._handle_internal(["refresh-template", "c-session-1"]))
+    command = click.Command(
+        "refresh", callback=lambda: internal_dispatch.handle_internal(["refresh-template", "c-session-1"])
+    )
     result = CliRunner().invoke(command)
     assert result.exit_code == 0, result.output
     source = Path(result.output.strip()).read_bytes()
@@ -164,7 +166,7 @@ def test_given_legacy_console_when_refresh_returns_unicode_path_then_utf8_reply(
     with io.TextIOWrapper(buffer, encoding="cp1252") as stream:
         monkeypatch.setattr(main.sys, "stdout", stream)
         with pytest.raises(SystemExit) as exc:
-            main._handle_internal(["refresh-template", "c-session-1"])
+            internal_dispatch.handle_internal(["refresh-template", "c-session-1"])
         assert exc.value.code == 0
         stream.flush()
         reply = buffer.getvalue().decode("utf-8").strip()
@@ -391,7 +393,9 @@ def test_given_upgrade_entry_when_invoked_then_other_live_session_is_enrolled_wi
             ["sessions", "_begin", "c-session-2", "--launch-metadata", json.dumps(w.meta["c-session-2"])],
         )
     elif entry == "refresh":
-        command = click.Command("refresh", callback=lambda: main._handle_internal(["refresh-template", "c-session-2"]))
+        command = click.Command(
+            "refresh", callback=lambda: internal_dispatch.handle_internal(["refresh-template", "c-session-2"])
+        )
         result = CliRunner().invoke(command)
     elif entry == "heartbeat":
 
@@ -401,7 +405,7 @@ def test_given_upgrade_entry_when_invoked_then_other_live_session_is_enrolled_wi
         monkeypatch.setattr("ai_cli.messaging.NATSClient.publish_heartbeat", publish)
         monkeypatch.setattr("ai_cli.session_restart.schedule_auto", lambda *args: None)
         command = click.Command(
-            "heartbeat", callback=lambda: main._handle_internal(["publish-heartbeat", "c-session-1", "{}"])
+            "heartbeat", callback=lambda: internal_dispatch.handle_internal(["publish-heartbeat", "c-session-1", "{}"])
         )
         result = CliRunner().invoke(command)
     else:

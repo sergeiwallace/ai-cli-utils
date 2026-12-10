@@ -1804,7 +1804,7 @@ def test_given_shell_held_descriptor_when_python_lock_helper_exits_then_lease_re
             [
                 sys.executable,
                 "-c",
-                "import sys; from ai_cli.main import _handle_internal; _handle_internal(['acquire-generation-lease', sys.argv[1]])",
+                "import sys; from ai_cli.internal_dispatch import handle_internal; handle_internal(['acquire-generation-lease', sys.argv[1]])",
                 str(descriptor),
             ],
             pass_fds=(descriptor,),

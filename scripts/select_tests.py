@@ -1833,6 +1833,8 @@ class Planner:
                     detail = f"name {name} changed ({where})"
                     if stmt.kind == "import" and name not in bound:
                         found += self.deleted_reasons(hub, name, f"import of {name} removed ({where})", where)
+                    elif name not in bound:
+                        found += self.deleted_reasons(hub, name, f"name {name} deleted ({where})", where)
                     elif stmt.kind == "import" and self.annotation_only(hub, name):
                         note = f"{detail}; used only in annotations, which the lint job's pyright checks"
                         found.append(Reason("annotation-only", hub, hub, note))

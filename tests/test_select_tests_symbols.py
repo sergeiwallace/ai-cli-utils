@@ -61,6 +61,7 @@ from myapp.engine import DROPPED, UNTESTED
 
 PROBE = "probe"
 LIMIT = 3
+RETIRED_TABLE = {"a": 1}
 
 if engine.READY:
     MODE = "ready"
@@ -394,6 +395,32 @@ def test_given_a_deleted_def_nothing_names_when_planned_then_it_maps_with_a_dele
     assert [(item["path"], item["rules"], item["selects"]) for item in data["changed"]] == [
         ("src/myapp/cli.py", ["deleted-unreferenced"], 0)
     ]
+
+
+def test_given_a_deleted_binding_nothing_names_when_planned_then_it_maps_with_a_deleted_unreferenced_reason(
+    repo: Path,
+):
+    change_hub(repo, 'RETIRED_TABLE = {"a": 1}\n', "")
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    assert data["mode"] == "selected"
+    assert (data["selected"], data["unmapped"]) == ([], [])
+    assert [(item["path"], item["rules"], item["selects"]) for item in data["changed"]] == [
+        ("src/myapp/cli.py", ["deleted-unreferenced"], 0)
+    ]
+
+
+def test_given_a_deleted_binding_still_named_at_head_when_planned_then_it_fails_naming_it(repo: Path):
+    change_hub(repo, "LIMIT = 3\n", "")
+
+    code, data, result = plan(repo)
+
+    assert code == 1
+    assert data["mode"] == "failed"
+    assert [(item["path"], item["symbol"]) for item in data["unmapped"]] == [("src/myapp/cli.py", "LIMIT")]
+    assert "still names it" in data["unmapped"][0]["message"]
 
 
 def test_given_a_deleted_def_still_named_at_head_when_planned_then_it_fails_naming_the_symbol(repo: Path):
