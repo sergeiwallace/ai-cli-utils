@@ -204,6 +204,8 @@ class Config:
     fetch_timeout: float = 120.0
     lock_path: str = ""
     runner: tuple[str, ...] = ()
+    runner_tests: tuple[str, ...] = ()
+    runner_reason: str = ""
     import_names: dict[str, tuple[str, ...]] = field(default_factory=dict)
     pyproject_path: str = ""
     pyproject_tables: tuple[TableRow, ...] = ()
@@ -406,12 +408,16 @@ def load_config(path: Path, display: str, repo: Path) -> Config:
         fetch_timeout=data.get("merge_queue", {}).get("fetch_timeout_seconds", 120.0),
         lock_path=data.get("lock", {}).get("path", ""),
         runner=_strings(data.get("lock", {}), "runner", "[lock]"),
+        runner_tests=_strings(data.get("lock", {}), "runner_tests", "[lock]"),
+        runner_reason=data.get("lock", {}).get("runner_reason", ""),
         import_names=_import_names(data),
         pyproject_path=data.get("pyproject", {}).get("path", ""),
         pyproject_tables=_table_rows(data),
         lock_packages=_lock_rows(data),
         conftest_guards=_guard_rows(data),
     )
+    if config.runner_tests and (not isinstance(config.runner_reason, str) or not config.runner_reason):
+        raise PlanError("[lock] runner_tests needs a runner_reason")
     if not isinstance(config.local_budget, int | float) or config.local_budget < 0:
         raise PlanError("[local] budget_seconds must be a number of seconds, 0 or more")
     if not isinstance(config.local_workers, int) or config.local_workers < 0:
@@ -1926,7 +1932,12 @@ class Planner:
         return found
 
     def lock_change(self, path: str) -> tuple[Reason | None, list[Reason]]:
-        """D-14: the tests reaching each package a modified uv.lock changes, or why the change reaches every test."""
+        """D-14: the tests reaching each package a modified uv.lock changes, or why the change reaches every test.
+
+        D-18: a package in the test runner's closure selects the declared ``[lock] runner_tests``, which stand
+        in for the conftest, the root plugins and the test files and helpers importing it; a source module importing it
+        is still walked to its tests.
+        """
         sides = []
         for tree in (self.base_tree, self.head.tree):
             try:
@@ -1974,9 +1985,22 @@ class Planner:
         for name in [n for n in changed if n not in project]:
             versions = [entries[i].get(name, {}).get("version", "absent") for i in (0, 1)]
             change = f"{name} {versions[0]} -> {versions[1]}"
-            if name in runner:
+            in_runner = name in runner
+            if in_runner:
                 detail = f"{change}: in the test runner's closure ({', '.join(self.config.runner)})"
-                return Reason("global-impact", path, path, detail), []
+                if not self.config.runner_tests:
+                    return Reason("global-impact", path, path, detail), []
+                tests = self._matching_tests(self.config.runner_tests)
+                if not tests:
+                    self.fail_unknown(
+                        path,
+                        f"{path}: [lock] runner_tests in {self.config.path} ({', '.join(self.config.runner_tests)}) "
+                        "match no test file. Fix runner_tests.",
+                    )
+                evidence = f"{self.config.path} [lock] runner_tests"
+                found += [
+                    Reason("lock-runner", path, evidence, f"{detail}; {self.config.runner_reason}", t) for t in tests
+                ]
             chain = {name: name}
             frontier = [name]
             while frontier:
@@ -1985,7 +2009,7 @@ class Planner:
                     if parent not in chain and parent not in project:
                         chain[parent] = f"{chain[current]} <- {parent}"
                         frontier.append(parent)
-            reached = False
+            reached = in_runner
             for package, link in sorted(chain.items()):
                 via = f"{change}" + (f" <- {link.split(' <- ', 1)[1]}" if " <- " in link else "")
                 row = self.config.lock_packages.get(package)
@@ -2003,8 +2027,11 @@ class Planner:
                 modules = self.config.import_names.get(package) or (package.lower().replace("-", "_"),)
                 for module, (importer, line) in self.importers_of(modules):
                     reached = True
+                    runs_tests = importer == self.config.conftest or importer in plugins
+                    if in_runner and (runs_tests or self.head.is_test(importer) or self.head.is_helper(importer)):
+                        continue
                     detail = f"{via}; {importer}:{line} imports {module}"
-                    if importer == self.config.conftest or importer in plugins:
+                    if runs_tests:
                         return Reason("global-impact", path, f"{importer}:{line}", detail), []
                     found += self.package_reasons(path, importer, line, modules, detail)
             if not reached:
