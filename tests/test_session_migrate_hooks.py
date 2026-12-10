@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 import test_session_migrate
@@ -209,3 +210,37 @@ def test_given_an_interpreter_hook_whose_script_is_under_home_when_migrating_the
     code, out, err = _migrate(slot["repo"], "--dry-run")
     assert code == 0, out + err
     assert f"hook notes: would move notes/{OLD}" in out
+
+
+def _plans_before_the_move(hooks) -> list[dict]:
+    """The hook's calls while the slot still has its OLD name: every one a ``--dry-run``."""
+    before = [c for c in hooks.calls() if OLD in c["slots"]]
+    assert all("--dry-run" in c["args"] for c in before), before
+    return before
+
+
+def test_given_yes_when_migrated_then_one_preview_and_the_writing_pass_plan_before_the_move(slot, hooks):
+    """The CLI's preview is the frozen plan; the writing pass plans once more as it writes, then verify re-plans."""
+    hooks("10-notes", "notes")
+
+    code, out, err = _migrate(slot["repo"], "-y")
+
+    assert code == 0, out + err
+    assert len(_plans_before_the_move(hooks)) == 2
+    after = [c for c in hooks.calls() if NEW in c["slots"]]
+    assert [c["args"][-1] for c in after] == [NEW, "--dry-run"], "one live run, then the verify re-plan"
+
+
+def test_given_no_yes_when_confirmed_then_the_prompt_shows_the_plan_and_the_run_freezes_a_fresh_one(slot, hooks):
+    """A prompt can wait for minutes, so the plan it shows is not reused as the frozen plan."""
+    from ai_cli import main
+
+    hooks("10-notes", "notes")
+
+    with patch.object(main._out, "confirm", return_value=True) as confirm:
+        code, out, err = _migrate(slot["repo"])
+
+    assert code == 0, out + err
+    assert confirm.call_args.args[2] == f"Migrate {OLD} to {NEW}?"
+    assert f"hook notes: would move notes/{OLD}" in out
+    assert len(_plans_before_the_move(hooks)) == 3
