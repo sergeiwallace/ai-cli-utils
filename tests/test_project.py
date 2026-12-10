@@ -6,7 +6,6 @@ from conftest import remote_allocation_reply
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli.main import (
-    _find_aicli_project_path,
     _find_project_dir,
     _get_main_project_dir,
     _get_main_project_name,
@@ -20,6 +19,7 @@ from ai_cli.main import (
     resolve_project_prefix_by_name,
     validate_registry_completeness,
 )
+from ai_cli.self_update import _find_aicli_project_path
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
