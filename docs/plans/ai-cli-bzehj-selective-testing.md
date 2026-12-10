@@ -83,6 +83,7 @@ No requirement in the ask is narrowed by this plan.
   - [D-16: Lock packages nothing imports, declared with the tests that run them](#d-16)
   - [D-17: A declared root-conftest guard, bounded to its own tests](#d-17)
   - [D-18: A test-runner lock change, planned on a declared smoke set](#d-18)
+  - [D-19: A deleted root-conftest import whose modules stay loaded](#d-19)
 - [Open Questions](#open-questions)
 - [Task Breakdown](#task-breakdown)
 - [Verification](#verification)
@@ -229,6 +230,7 @@ unmapped paths are covered by the fixture rule in D-2; the rest are seeded as de
 | D-16 declared lock packages | (a) a `[[lock_packages]]` row maps a tool package to the tests that run it | | | A command-line tool is run, not imported |
 | D-17 declared conftest guards | (a) a `[[conftest_guards]]` row bounds named conftest units to the tests that drive them | | | A suite-wide guard fixture could never be edited |
 | D-18 test-runner lock changes | (a) `[lock] runner_tests` selects a declared smoke set; the full suite on every push to `main` and nightly is the backstop | | | A version bump of pytest or a plugin could never merge |
+| D-19 deleted root-conftest imports | (a) a deleted import whose modules stay in the conftest's import-time closure is planned as removed names | | | No pull request could ever drop an import from the root conftest |
 
 <a id="d-1"></a>
 
@@ -1401,6 +1403,8 @@ The planner assumes:
 
 ##### Recommendation
 
+> **Amended by [D-19](#d-19) (2026-12-10):** a top-level import the diff deletes, whose modules all stay in the conftest's import-time closure, is planned as removed names; an added, changed or unresolvable import stays global as below.
+
 > **Decision:** ✅ Resolved by Opus chief (2026-12-01): (a) a replace-only conftest reference reaches a change only when it removes the name, and an edit to the root conftest is planned from its changed statements, with hooks, autouse fixtures, import-time code and unresolvable references failing closed
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=interactive -->
 <!-- decision-lineage: decision-id=D-13; decision-topic=patched-out-targets-and-conftest-edits; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a conftest reference that only patches a name out reaches a change only when the change removes that name, and an edit to the root conftest selects the tests naming its changed plain helpers and fixtures while hooks autouse fixtures import-time code and unresolvable references fail closed; applicability=scope:ci; outcome-id=replace-only-and-conftest-edits; relation=amends; related-decision-id=D-12; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
@@ -1789,6 +1793,70 @@ the plan prints on every selected item. The entry-point tests in
 `tests/test_select_tests_lock_runner.py` cover the smoke selection with a helper importing pytest,
 a runner package a source module imports, a conftest import beside a runner bump, and a smoke set
 matching no file. Confidence: high.
+
+---
+
+<a id="d-19"></a>
+
+#### D-19: A deleted root-conftest import whose modules stay loaded: ✅ Resolved by Opus engineer
+<!-- format-decision:begin id="D-19" task="none" -->
+
+**Context.** Under D-13 every changed top-level import in `tests/conftest.py` fails the plan
+closed as import-time code, and D-12 accepts no full-suite run as proof. So no pull request can
+drop an import from the root conftest. A refactor that moves a module-level name out of
+`main.py` has to change the conftest line that imports it, and that pull request can never
+merge. A deleted import adds no import-time work: every module it named still loads when the
+conftest loads, as long as another top-level import still reaches it. What changes is which
+names the conftest binds, and D-13 already plans a changed name.
+
+##### (a) Plan a deleted import as removed names when its modules stay loaded
+
+A top-level import that exists only on the base side, with no head import binding any of its
+names, is planned like a changed binding: each name it bound seeds D-13's reach. A hook,
+autouse fixture or import-time unit that still names a removed name keeps the change global.
+The rule applies only when every module the import named resolves in the repository and is
+still in the head conftest's import-time closure, the closure D-13 already computes from the
+conftest's top-level imports and theirs. An added or changed import, a typing-only import, an
+import of a module outside the repository, and a module that drops out of that closure all stay
+global as before.
+
+**Pros:**
+
+- A pull request can move a name out of the module the conftest imported it from.
+- The planner never guesses about modules it cannot see, because an unresolved module fails closed.
+
+**Cons:**
+
+- The rule trusts the closure. A module loaded at import time through a path the closure misses, such as a computed import, would be missed too.
+- Tests that use the removed name are found only by naming it, as for any other changed binding.
+
+##### (b) Keep every changed import global (D-13 as built)
+
+**Pros:**
+
+- Nothing about the conftest's imports is judged by the planner.
+
+**Cons:**
+
+- No pull request can drop a root-conftest import, so moving a name the conftest imports can never merge.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus engineer (2026-12-10): (a) a top-level import the diff deletes from the root conftest, whose modules all stay in the head conftest's import-time closure, is planned as removed names; an added, changed, typing-only or unresolvable import, or one whose module drops out of the closure, stays global
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=engineer -->
+<!-- decision-lineage: decision-id=D-19; decision-topic=deleted-root-conftest-import; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a top-level import deleted from the root conftest whose named modules all stay in the head conftest import-time closure is planned as removed name bindings while added changed typing-only or unresolvable imports and imports whose module leaves the closure stay global; applicability=scope:ci; outcome-id=deleted-import-as-removed-names; relation=amends; related-decision-id=D-13; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) keeps D-12's contract: nothing on a pull request runs the full suite, and nothing passes
+without a selected run. A deleted import adds no import-time work while its modules stay loaded,
+so the only change left is the names it bound, which D-13's reach already plans. The first Con
+is bounded by D-13's own rule: a computed import anywhere in the conftest already fails the plan
+as unknown impact. The second Con is the same limit every changed binding has. It is a two-way
+door: removing the rule restores the global refusal. The entry-point tests in
+`tests/test_select_tests_conftest_edits.py` cover a deleted import whose module stays loaded, one
+whose module drops out, an added import and a deleted import of a module outside the repository.
+Confidence: high.
+
+<!-- format-decision:end -->
 
 ---
 
