@@ -1076,7 +1076,7 @@ def _ensure_vpn_watcher(config: dict) -> None:
     # If other transport sessions exist they already started the watcher
     if list(state_dir.glob("transport-*.json")):
         return
-    try:
+    with contextlib.suppress(Exception):  # Non-fatal — transport loop still works without watcher
         from .process_manager import _ensure_circusd
 
         endpoint = _ensure_circusd()
@@ -1084,13 +1084,11 @@ def _ensure_vpn_watcher(config: dict) -> None:
 
         client = CircusClient(endpoint=endpoint, timeout=5.0)
         # Check if already running
-        try:
+        with contextlib.suppress(Exception):  # Not covered: requires CircusClient.send_message to raise mid-call
             result = client.send_message("status")
             statuses = result.get("statuses", {}) if isinstance(result, dict) else {}
             if "watch-vpn" in statuses:
                 return
-        except Exception:
-            pass  # Not covered: requires CircusClient.send_message to raise mid-call
         ai_bin = shutil.which("ai") or "ai"
         client.send_message(
             "add",
@@ -1104,8 +1102,6 @@ def _ensure_vpn_watcher(config: dict) -> None:
             },
             start=True,
         )
-    except Exception:
-        pass  # Non-fatal — transport loop still works without watcher
 
 
 def _maybe_stop_vpn_watcher() -> None:
@@ -1113,13 +1109,11 @@ def _maybe_stop_vpn_watcher() -> None:
     state_dir = get_xdg_state_home()
     if list(state_dir.glob("transport-*.json")):
         return  # Other sessions still active
-    try:
+    with contextlib.suppress(Exception):
         endpoint = f"ipc://{state_dir}/circus.endpoint"
         from circus.client import CircusClient
 
         CircusClient(endpoint=endpoint, timeout=2.0).send_message("rm", name="watch-vpn")
-    except Exception:
-        pass
 
 
 async def _ensure_tailscale_up(host: str, timeout: int = 20) -> bool:

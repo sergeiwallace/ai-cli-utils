@@ -1,0 +1,1 @@
+- `ai sync` now warns, naming the error, when the pre-pull push of local memory files fails or the server session check cannot run, instead of proceeding silently.

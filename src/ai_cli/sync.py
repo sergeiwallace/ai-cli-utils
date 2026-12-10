@@ -442,7 +442,7 @@ def _jsonl_custom_title(path: Path) -> str | None:
     """
     import json as _json
 
-    try:
+    with contextlib.suppress(Exception):
         with path.open("rb") as fh:
             for raw_line in fh:
                 raw_line = raw_line.strip()
@@ -455,8 +455,6 @@ def _jsonl_custom_title(path: Path) -> str | None:
                         return title
                 except (_json.JSONDecodeError, ValueError):
                     continue
-    except Exception:
-        pass
     return None
 
 
@@ -504,7 +502,7 @@ def _detect_foreign_home(jsonl_path: Path) -> str | None:
     import json as _json
 
     local_home = str(Path.home())
-    try:
+    with contextlib.suppress(Exception):
         with jsonl_path.open("rb") as f:
             for raw in f:
                 if b'"cwd"' not in raw and b'"project"' not in raw:
@@ -518,8 +516,6 @@ def _detect_foreign_home(jsonl_path: Path) -> str | None:
                     foreign_home = _home_from_project_path(val) if isinstance(val, str) else None
                     if foreign_home and not val.startswith(local_home):
                         return foreign_home
-    except Exception:
-        pass
     return None
 
 
@@ -876,21 +872,17 @@ def _detect_foreign_home_in_history(history_path: Path) -> str | None:
     import json as _json
 
     local_home = str(Path.home())
-    try:
+    with contextlib.suppress(Exception):
         with history_path.open("rb") as f:
             for raw in f:
                 if b'"project"' not in raw:
                     continue
-                try:
+                with contextlib.suppress(Exception):
                     entry = _json.loads(raw)
                     project = entry.get("project", "")
                     foreign_home = _home_from_project_path(project) if isinstance(project, str) else None
                     if foreign_home and not project.startswith(local_home):
                         return foreign_home
-                except Exception:
-                    pass
-    except Exception:
-        pass
     return None
 
 
@@ -966,7 +958,7 @@ def replicate_history_to_worktrees(verbose: bool = False) -> int:
     for line in entries:
         if not line:
             continue
-        try:
+        with contextlib.suppress(Exception):
             d = _json.loads(line)
             proj = d.get("project", "")
             existing_projects.add(proj)
@@ -978,8 +970,6 @@ def replicate_history_to_worktrees(verbose: bool = False) -> int:
                 and not _is_worktree_path(proj)
             ):
                 main_entries_by_project.setdefault(proj, []).append(line)
-        except Exception:
-            pass
 
     new_entries = []
     for main_cwd, lines in main_entries_by_project.items():
@@ -1048,30 +1038,26 @@ def purge_phantom_history_entries(verbose: bool = False) -> int:
     for line in lines:
         if not line:
             continue
-        try:
+        with contextlib.suppress(Exception):
             d = _json.loads(line)
             proj = d.get("project", "")
             if proj and not _is_worktree_path(proj) and "--worktrees-" not in proj:
                 session_id = d.get("sessionId", "")
                 if session_id:
                     main_project_uuids.add(session_id)
-        except Exception:
-            pass
 
     kept: list[str] = []
     removed = 0
     for line in lines:
         if not line:
             continue
-        try:
+        with contextlib.suppress(Exception):
             d = _json.loads(line)
             proj = d.get("project", "")
             session_id = d.get("sessionId", "")
             if (_is_worktree_path(proj) or "--worktrees-" in proj) and session_id in main_project_uuids:
                 removed += 1
                 continue
-        except Exception:
-            pass
         kept.append(line)
 
     if removed:
@@ -2239,8 +2225,13 @@ def _pre_pull_push_memories(cfg: SyncConfig, cc_projects_dir: Path, verbose: boo
             _push_to_remote(cfg.staging_dir, verbose=False)
             if verbose:
                 _out.emit(Tag.SYNC, "pull", f"  pre-pull: pushed {result['memory_count']} local memory file(s)")
-    except Exception:
-        pass  # Non-fatal — pull proceeds without pre-push protection
+    except Exception as exc:
+        _out.warning(
+            Tag.SYNC,
+            "pull",
+            f"Could not push local memory files before the pull ({exc}). "
+            "Proceeding: a local memory edit that was never pushed may be overwritten.",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -2297,7 +2288,7 @@ def _wait_for_dream_completion_legacy(verbose: bool) -> None:
 
     from .event_bus import open_bus
 
-    try:
+    with contextlib.suppress(Exception):
         pid_path = _pid_file_path("memory-watch")
         if not pid_path.exists():
             return
@@ -2311,12 +2302,10 @@ def _wait_for_dream_completion_legacy(verbose: bool) -> None:
             if cc_projects.exists():
                 now = time.time()
                 for memory_file in cc_projects.rglob("MEMORY.md"):
-                    try:
+                    with contextlib.suppress(Exception):
                         if now - memory_file.stat().st_mtime < 5.0:
                             recent_write = True
                             break
-                    except Exception:
-                        pass
             if not recent_write:
                 await bus.close()
                 return
@@ -2343,8 +2332,6 @@ def _wait_for_dream_completion_legacy(verbose: bool) -> None:
                 await bus.close()
 
         asyncio.run(check())
-    except Exception:
-        pass
 
 
 # ---------------------------------------------------------------------------
@@ -2401,8 +2388,10 @@ def _sync_push(flags: list[str], cfg: SyncConfig) -> int:
                 return 1
         except subprocess.TimeoutExpired:
             _out.warning(Tag.SYNC, "push", "Could not reach server to check CC status. Proceeding.")
-        except Exception:
-            pass  # Network unreachable — proceed silently
+        except Exception as exc:
+            _out.warning(
+                Tag.SYNC, "push", f"Could not check whether Claude Code is active on server ({exc}). Proceeding."
+            )
 
     # Dream safety guard — wait if auto-dream is actively writing MEMORY.md
     if not dry_run:
@@ -2477,14 +2466,12 @@ def _sync_push(flags: list[str], cfg: SyncConfig) -> int:
         return 1
 
     # Notify server to pull — fire-and-forget, non-fatal if the bus is unavailable
-    try:
+    with contextlib.suppress(Exception):
         import asyncio as _asyncio
 
         from .event_bus import open_bus
 
         _asyncio.run(open_bus().publish("sync.pull.requested", {"machine": cfg.source_machine}))
-    except Exception:
-        pass
 
     if verbose:
         _out.emit(
