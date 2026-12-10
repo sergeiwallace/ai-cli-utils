@@ -105,6 +105,7 @@ DEFAULT_CONFIG = "config/test-selection.toml"
 PATH_TOKEN = re.compile(r"[\w./\\-]+")
 DOTTED = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$")
 IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+UNQUALIFIED = re.compile(r"(?<![\w.])[A-Za-z_]\w*")
 WHITESPACE = re.compile(r"\s")
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 COMMAND_DECORATORS = {"command", "group"}
@@ -1691,13 +1692,15 @@ class Planner:
 
         A file under the reference roots counts when it writes ``<hub>.name`` (``main.name``,
         ``ai_cli.main.name``, a patch target) or imports ``name`` from the hub. A same-named
-        symbol in another module is not a reference to the hub's.
+        symbol in another module is not a reference to the hub's. In the hub itself only an
+        unqualified word counts: ``other_module.name`` there names another module's symbol, which
+        is how a hub calls a symbol it moved out of itself.
         """
         if hub not in self._hub_references:
             references: dict[str, Site] = {}
             hub_lines = self.head.tree.lines(hub)
             for number, line in enumerate(hub_lines, 1):
-                for word in IDENTIFIER.findall(line):
+                for word in UNQUALIFIED.findall(line):
                     references.setdefault(f"self:{word}", (hub, number))
             modules = set(self.own_names(self.head, hub))
             last = {module.rsplit(".", 1)[-1] for module in modules}
@@ -1833,6 +1836,8 @@ class Planner:
                     detail = f"name {name} changed ({where})"
                     if stmt.kind == "import" and name not in bound:
                         found += self.deleted_reasons(hub, name, f"import of {name} removed ({where})", where)
+                    elif stmt.kind == "bind" and name not in bound:
+                        found += self.deleted_reasons(hub, name, f"name {name} deleted ({where})", where)
                     elif stmt.kind == "import" and self.annotation_only(hub, name):
                         note = f"{detail}; used only in annotations, which the lint job's pyright checks"
                         found.append(Reason("annotation-only", hub, hub, note))

@@ -408,6 +408,48 @@ def test_given_a_deleted_def_still_named_at_head_when_planned_then_it_fails_nami
     assert "retired" in result.stderr
 
 
+def test_given_a_def_moved_out_and_called_qualified_when_planned_then_it_maps_with_a_deleted_unreferenced_reason(
+    repo: Path,
+):
+    moved = HUB.replace("def obsolete():\n    return 5\n\n\n", "", 1)
+    moved = moved.replace("def orphan():\n    return 1\n", "def orphan():\n    return engine.obsolete()\n", 1)
+    commit(repo, {"src/myapp/cli.py": moved})
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    assert data["unmapped"] == []
+    assert list(selected(data)) == ["tests/test_uses_orphan.py"]
+    rules = {rule for item in data["changed"] if item["path"] == "src/myapp/cli.py" for rule in item["rules"]}
+    assert "deleted-unreferenced" in rules
+
+
+def test_given_a_deleted_constant_nothing_names_when_planned_then_it_maps_with_a_deleted_unreferenced_reason(
+    repo: Path,
+):
+    commit(repo, {"src/myapp/cli.py": HUB.replace('PROBE = "probe"\n', 'PROBE = "probe"\nSPARE = 9\n', 1)})
+    commit(repo, {"src/myapp/cli.py": HUB})
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    assert (data["selected"], data["unmapped"]) == ([], [])
+    assert [(item["path"], item["rules"], item["selects"]) for item in data["changed"]] == [
+        ("src/myapp/cli.py", ["deleted-unreferenced"], 0)
+    ]
+
+
+def test_given_a_deleted_constant_still_named_in_the_hub_when_planned_then_it_fails_naming_it(repo: Path):
+    change_hub(repo, "LIMIT = 3\n", "")
+
+    code, data, result = plan(repo)
+
+    assert code == 1
+    assert data["mode"] == "failed"
+    assert ("src/myapp/cli.py", "LIMIT") in [(item["path"], item["symbol"]) for item in data["unmapped"]]
+    assert "still names it" in next(item["message"] for item in data["unmapped"] if item["symbol"] == "LIMIT")
+
+
 def test_given_an_untested_helper_whose_caller_is_untested_when_planned_then_tests_of_the_first_tested_ancestor_are_selected_with_the_chain(
     repo: Path,
 ):
