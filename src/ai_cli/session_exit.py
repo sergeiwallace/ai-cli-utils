@@ -115,7 +115,8 @@ def _tmux_session_gone(session_id: str, timeout: float = 2, *, socket: str | Non
 
 _TMUX_FENCE = "#{session_id}|#{@ai_cli_session_generation}"
 _TMUX_PANE_FENCE = (
-    _TMUX_FENCE + "|#{pid}|#{session_windows}|#{window_linked}|#{window_panes}|#{pane_id}|#{pane_pid}|#{pane_dead}"
+    _TMUX_FENCE
+    + "|#{pid}|#{session_windows}|#{window_linked}|#{window_panes}|#{pane_id}|#{pane_dead}|#{pane_pid}|#{pane_dead_time}"
 )
 
 
@@ -209,7 +210,11 @@ def full_exit_socket(session_id: str, server: int) -> dict:
 
 
 def _maintenance_tmux(tmux: dict, *, dead: bool) -> None:
-    """Prove single-pane ownership before arming, or before removing a dead pane."""
+    """Prove single-pane ownership before arming, or before removing a dead pane.
+
+    tmux 3.8 can omit the PID as soon as the PTY closes. The death time
+    corroborates that tmux reaped the child and fences the observed dead pane.
+    """
     server, session_id, pane, supervisor = (tmux[k] for k in ("server", "session_id", "pane", "supervisor"))
     if (
         not re.fullmatch(r"\$[0-9]+", session_id)
@@ -220,7 +225,7 @@ def _maintenance_tmux(tmux: dict, *, dead: bool) -> None:
     ):
         raise ValueError("invalid full-exit tmux identity")
     socket = server["socket"]
-    expected = f"{session_id}|{tmux['generation']}|{server['pid']}|1|0|1|{pane}|{supervisor}|{int(dead)}"
+    expected = f"{session_id}|{tmux['generation']}|{server['pid']}|1|0|1|{pane}|{int(dead)}"
     if _tmux_session_gone(session_id, socket=socket):
         if dead:
             return
@@ -228,10 +233,18 @@ def _maintenance_tmux(tmux: dict, *, dead: bool) -> None:
     if psutil.Process(server["pid"]).create_time() != server["started_at"]:
         raise ValueError("tmux server process identity changed")
     proof = _tmux(["display-message", "-p", "-t", session_id, _TMUX_PANE_FENCE], socket=socket)
-    if proof != expected:
+    identity, _, death_time = (proof or "").rpartition("|")
+    identity, _, pane_pid = identity.rpartition("|")
+    reaped_without_pid = dead and not pane_pid and bool(death_time)
+    if (
+        proof is None
+        or identity != expected
+        or (death_time and not re.fullmatch(r"[1-9][0-9]*", death_time))
+        or (pane_pid != str(supervisor) and not reaped_without_pid)
+    ):
         raise ValueError("tmux session does not have the one expected owned pane")
     if dead:
-        _kill_tmux(session_id, expected, fence=_TMUX_PANE_FENCE, socket=socket)
+        _kill_tmux(session_id, proof, fence=_TMUX_PANE_FENCE, socket=socket)
         if not _tmux_session_gone(session_id, socket=socket):
             raise ValueError("exact tmux session still exists")
 

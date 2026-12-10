@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -52,7 +53,7 @@ def _tmux(*args):
 
 
 @pytest.fixture
-def owned_run(boot_record, monkeypatch, tmp_path, request):
+def owned_run(boot_record, monkeypatch, tmp_path, request, dead_pane_has_pid):
     """Use the kernel boot ID shared by the test and its supervisor subprocess."""
     real_tmux = request.node.get_closest_marker("real_tmux") is not None
     monkeypatch.setattr(state.config, "load_config", lambda **_: {"machine": {"host_id": "host-a"}})
@@ -93,18 +94,31 @@ def owned_run(boot_record, monkeypatch, tmp_path, request):
             verb, fmt = args[0], args[-1]
             if verb == "has-session":
                 return "" if NAME in present else None
+            dead = process.poll() is not None
+            fields = {
+                "session_id": session_id,
+                "session_name": NAME,
+                "@ai_cli_session_generation": "token-1",
+                "pid": str(server),
+                "socket_path": str(tmp_path / "socket"),
+                "session_windows": "1",
+                "window_linked": "0",
+                "window_panes": "1",
+                "pane_id": "%2",
+                "pane_pid": str(supervisor_pid) if not dead or dead_pane_has_pid else "",
+                "pane_dead": str(int(dead)),
+                "pane_dead_time": "1700000000" if dead else "",
+            }
             if verb == "if-shell":
                 assert "#{pane_dead}" in args[4]
+                fmt, expected = args[4].removeprefix("#{==:").removesuffix("}").rsplit(",", 1)
+            proof = re.sub(r"#\{([^}]+)\}", lambda field: fields[field[1]], fmt)
+            if verb == "if-shell":
+                if proof != expected:
+                    return "__ownership_mismatch__"
                 present.remove(NAME)
                 return ""
-            if fmt == "#{socket_path}":
-                return str(tmp_path / "socket")
-            if fmt == "#{session_name}|#{pane_id}":
-                return f"{NAME}|%2"
-            prefix = f"{session_id}|token-1|{server}"
-            if "#{pane_dead}" not in fmt:
-                return prefix
-            return f"{prefix}|1|0|1|%2|{supervisor_pid}|{int(process.poll() is not None)}"
+            return proof
 
         monkeypatch.setattr(session_exit, "_tmux", fake_tmux)
         monkeypatch.setattr(registry, "_local_session_alive", lambda name, **_: name in present)
@@ -163,7 +177,13 @@ def test_given_a_driver_when_it_probes_the_launcher_then_it_can_pin_the_protocol
 
 @pytest.mark.skipif(os.name != "posix", reason="needs POSIX process sessions")
 @pytest.mark.parametrize(
-    "source", ["maintenance", "handoff", pytest.param("maintenance", marks=pytest.mark.real_tmux, id="private-tmux")]
+    ("source", "dead_pane_has_pid"),
+    [
+        pytest.param("maintenance", True, id="maintenance"),
+        pytest.param("handoff", True, id="handoff"),
+        pytest.param("maintenance", False, id="tmux-38"),
+        pytest.param("maintenance", True, marks=pytest.mark.real_tmux, id="private-tmux"),
+    ],
 )
 def test_given_owned_run_when_full_exit_is_retried_then_only_proved_teardown_is_completed(
     owned_run, monkeypatch, source
