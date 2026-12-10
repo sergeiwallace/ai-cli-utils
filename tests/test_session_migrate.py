@@ -1066,6 +1066,13 @@ store = sys.argv[sys.argv.index("--repo") + 1]
 held = {i["id"]: i["assignee"] for i in data["stores"].get(store, [])}
 with open(os.environ["FAKE_PUBLISH_LOG"], "a") as log:
     log.write(json.dumps({"argv": sys.argv[1:], "cwd": str(Path.cwd().resolve()), "held": held}) + "\\n")
+peer = control.get("peer")
+if peer and peer["store"] == store:
+    calls = [json.loads(line) for line in Path(os.environ["FAKE_PUBLISH_LOG"]).read_text().splitlines()]
+    count = sum(1 for call in calls if call["argv"][-1] == store)
+    if count <= peer["rounds"]:
+        data["stores"][store].append({"id": f"PEER-{count}", "status": "open", "assignee": peer["assignee"]})
+        db.write_text(json.dumps(data))
 if control.get("revert"):
     next(i for i in data["stores"][store] if i["id"] == "TST-1")["assignee"] = control["revert"]
     db.write_text(json.dumps(data))
@@ -1192,6 +1199,47 @@ def test_given_a_published_store_still_holding_an_issue_on_old_when_migrated_the
     assert code == 1, out + err
     assert f"beads store {stores['repo']} was published but still holds TST-1 on {OLD}: NOT converged" in err
     assert _part(out, "beads store").startswith("failed: ")
+    assert len([call for call in _publish_calls(publish) if call["argv"][-1] == str(stores["repo"])]) == 1
+
+
+def _repo_publishes(stores, publish) -> list[dict]:
+    return [call for call in _publish_calls(publish) if call["argv"][-1] == str(stores["repo"])]
+
+
+def test_given_a_peer_filing_on_old_during_the_publish_when_migrated_then_the_newcomer_is_re_keyed_and_published(
+    stores, publish, slot
+):
+    """The fake publish files ``PEER-1`` on OLD in the slot's store, as a peer would between the plan and the publish."""
+    peer = {"store": str(stores["repo"]), "rounds": 1, "assignee": OLD}
+    publish["control"].write_text(json.dumps({"exit": 0, "peer": peer}), encoding="utf-8")
+
+    code, out, err = _migrate(stores["repo"], "-y")
+
+    assert code == 0, out + err
+    assert _assignees(stores)["PEER-1"] == NEW
+    assert len(_repo_publishes(stores, publish)) == 2
+    assert _repo_publishes(stores, publish)[-1]["held"]["PEER-1"] == NEW
+    assert "NOT converged" not in err
+    assert f"beads store: {stores['repo']} (published: 3 re-keyed)" in out, out
+    assert len(_ledger_finished(slot)) == 1
+
+
+def test_given_a_peer_filing_on_old_at_every_publish_when_migrated_then_the_run_stops_at_the_bound_and_names_finish(
+    stores, publish, slot
+):
+    peer = {"store": str(stores["repo"]), "rounds": 99, "assignee": OLD}
+    publish["control"].write_text(json.dumps({"exit": 0, "peer": peer}), encoding="utf-8")
+
+    code, out, err = _migrate(stores["repo"], "-y")
+
+    assert code == 1, out + err
+    rounds = 1 + session_migrate.PUBLISH_CONVERGE_ROUNDS
+    assert len(_repo_publishes(stores, publish)) == rounds
+    last = f"PEER-{rounds}"
+    assert f"beads store {stores['repo']} was published but still holds {last} on {OLD}: NOT converged" in err
+    assert f"`ai migrate-session {OLD} {NEW} --finish -r {stores['repo']}`" in err
+    assert _assignees(stores)[f"PEER-{rounds - 1}"] == NEW
+    assert _ledger_finished(slot) == []
 
 
 def test_given_a_publish_file_without_the_store_placeholder_when_migrated_then_the_store_reads_failed(stores, publish):
