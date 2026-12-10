@@ -65,7 +65,13 @@ from jinja2.sandbox import SandboxedEnvironment
 from . import output as _out
 from .config import get_canonical_source_repo, get_fleet_registry_path
 from .copier_mirror_lock import CopierMirrorLockError, copier_mirror_lock
-from .copier_pr import EnvironmentSyncError, PendingUpdatePR, _open_update_pr, sync_locked_environment
+from .copier_pr import (
+    EnvironmentSyncError,
+    PendingUpdatePR,
+    _github_repo_is_archived,
+    _open_update_pr,
+    sync_locked_environment,
+)
 from .copier_recovery import (
     UnfiledRecoveryIssue,
     _anchor_failed_update,
@@ -2021,15 +2027,24 @@ def _run_isolated(
 ) -> int | CopierUpdateInspection:
     """Isolated-worktree flow. Returns exit code."""
     gated_projects = set()
+    skipped = 0
     if push:
         try:
             gated_projects = _load_gated_main_projects()
         except (OSError, ValueError):
             _out.error(Tag.COPIER, "update", "Could not read the fleet project registry for main push gates.")
             return EX_CONFIG
+        active_projects = []
+        for project in projects:
+            if _github_repo_is_archived(project):
+                _out.emit(Tag.COPIER, "update", f"  {project.name}... skipped: archived")
+                skipped += 1
+            else:
+                active_projects.append(project)
+        projects = active_projects
     with _prepared_copier_sources(projects) as prepared_sources:
         return _run_isolated_prepared(
-            projects, copier_bin, push, inspect, prepared_sources, mirror_excludes or {}, gated_projects
+            projects, copier_bin, push, inspect, prepared_sources, mirror_excludes or {}, gated_projects, skipped
         )
 
 
@@ -2041,6 +2056,7 @@ def _run_isolated_prepared(
     prepared_sources: dict[Path, PreparedCopierSource],
     mirror_excludes: dict[str, tuple[str, ...]],
     gated_projects: set[str],
+    skipped: int,
 ) -> int | CopierUpdateInspection:
     """Run isolated updates while their run-scoped template snapshots exist."""
     _out.emit(Tag.COPIER, "update", f"Updating {len(projects)} project(s) [isolated worktree → main]:\n")
@@ -2150,12 +2166,17 @@ def _run_isolated_prepared(
             else:
                 has_transient_failure = True
 
+    skip_note = f", {skipped} skipped" if skipped else ""
     if failed:
-        _out.emit(Tag.COPIER, "update", f"{failed} project(s) had errors or conflicts — resolve before continuing.")
+        _out.emit(
+            Tag.COPIER,
+            "update",
+            f"{failed} project(s) had errors or conflicts{skip_note} — resolve before continuing.",
+        )
     elif pending:
-        _out.emit(Tag.COPIER, "update", f"All updates succeeded ({changed} updated, {pending} PR pending).")
+        _out.emit(Tag.COPIER, "update", f"All updates succeeded ({changed} updated, {pending} PR pending{skip_note}).")
     else:
-        _out.emit(Tag.COPIER, "update", f"All projects up to date ({changed} updated).")
+        _out.emit(Tag.COPIER, "update", f"All projects up to date ({changed} updated{skip_note}).")
     if has_partial_mutation:
         exit_code = EX_PARTIAL_MUTATION
     elif has_config_failure:
