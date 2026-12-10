@@ -23,6 +23,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from collections import Counter
 from pathlib import Path
@@ -2370,11 +2371,12 @@ def test_adopt_given_uuid_keyed_artifacts_when_adopted_then_they_move_to_the_nam
 
 
 def test_adopt_given_two_earlier_names_sharing_a_filename_when_dry_run_then_the_second_is_a_conflict(world, adopt):
-    """A dry run must predict what the real run does, including the collision between two old keys.
+    """A dry run must predict what the real run does, including collisions between two old keys.
 
     Nothing moves during a dry run, so without tracking claims the second key would
     not see the destination the first already planned and both would report as
-    moves — while a real run performs one move and one conflict.
+    moves — while a real run performs one move, one concat for the append-only
+    history series, and conflicts for the non-append-only artifacts.
     """
     _give_transcript_a_naming_history(world, "myrepo-tst-7", "myrepo-tst-8")
     _adopt_resume_tree(world["home"], "myrepo-tst-7")
@@ -2384,7 +2386,129 @@ def test_adopt_given_two_earlier_names_sharing_a_filename_when_dry_run_then_the_
 
     actions = Counter(m.action for m in result.resume_moves)
     assert actions["move"] == 4, actions
-    assert actions["conflict"] == 4, actions
+    assert actions["concat"] == 1, actions
+    assert actions["conflict"] == 3, actions
+
+
+def test_migrate_given_append_only_series_under_both_keys_when_migrated_then_concatenated_with_target_last(
+    migrate, resume_tree
+):
+    """Append-only history and log series concatenate on conflict instead of skipping."""
+    old_hist = resume_tree / "history" / f"{OLD_KEY}.jsonl"
+    new_hist = resume_tree / "history" / f"{NEW_KEY}.jsonl"
+    old_hist.write_text('{"seq":1}', encoding="utf-8")
+    new_hist.write_text('{"seq":2}\n', encoding="utf-8")
+
+    old_log = resume_tree / "logs" / f"{OLD_KEY}.log"
+    new_log = resume_tree / "logs" / f"{NEW_KEY}.log"
+    old_log.write_text("earlier stage\n", encoding="utf-8")
+    new_log.write_text("current stage\n", encoding="utf-8")
+
+    preview = migrate(dry_run=True)
+    preview_concats = [m for m in preview if m.action == "concat"]
+    assert {m.source.name for m in preview_concats} == {old_hist.name, old_log.name}
+    assert all("concatenated (append-only series)" in m.describe() for m in preview_concats)
+    assert old_hist.exists() and new_hist.read_text(encoding="utf-8") == '{"seq":2}\n'
+
+    moves = migrate()
+    concats = [m for m in moves if m.action == "concat"]
+    assert {m.source.name for m in concats} == {old_hist.name, old_log.name}
+    assert not old_hist.exists() and not old_log.exists()
+    assert new_hist.read_text(encoding="utf-8") == '{"seq":1}\n{"seq":2}\n'
+    assert new_log.read_text(encoding="utf-8") == "earlier stage\ncurrent stage\n"
+
+
+@pytest.mark.parametrize(
+    ("old_text", "new_text", "expected"),
+    [
+        ("", '{"seq":2}\n', '{"seq":2}\n'),
+        ('{"seq":1}\n', "", '{"seq":1}\n'),
+    ],
+    ids=["empty-source", "empty-target"],
+)
+def test_migrate_given_empty_series_side_when_concatenated_then_no_spurious_blank_line(
+    migrate, resume_tree, old_text, new_text, expected
+):
+    old_hist = resume_tree / "history" / f"{OLD_KEY}.jsonl"
+    new_hist = resume_tree / "history" / f"{NEW_KEY}.jsonl"
+    old_hist.write_text(old_text, encoding="utf-8")
+    new_hist.write_text(new_text, encoding="utf-8")
+
+    moves = migrate()
+
+    assert [m.action for m in moves if m.source == old_hist] == ["concat"]
+    assert not old_hist.exists()
+    assert new_hist.read_text(encoding="utf-8") == expected
+
+
+def _symlinks_supported() -> bool:
+    with tempfile.TemporaryDirectory() as scratch:
+        try:
+            (Path(scratch) / "link").symlink_to(Path(scratch))
+        except OSError:
+            return False
+    return True
+
+
+needs_symlinks = pytest.mark.skipif(not _symlinks_supported(), reason="this host cannot create symlinks")
+
+
+@needs_symlinks
+def test_migrate_given_symlink_series_target_when_migrated_then_conflicts_instead_of_overwriting(
+    migrate, resume_tree, tmp_path
+):
+    """Fail closed when either side of a colliding series is a symlink."""
+    outside = tmp_path / "outside.jsonl"
+    outside.write_text('{"outside":true}\n', encoding="utf-8")
+    new_hist = resume_tree / "history" / f"{NEW_KEY}.jsonl"
+    new_hist.symlink_to(outside)
+
+    moves = migrate()
+
+    assert [m.action for m in moves if m.source == resume_tree / "history" / f"{OLD_KEY}.jsonl"] == ["conflict"]
+    assert (resume_tree / "history" / f"{OLD_KEY}.jsonl").exists()
+    assert outside.read_text(encoding="utf-8") == '{"outside":true}\n'
+
+
+def test_adopt_given_two_earlier_names_and_current_series_when_adopted_then_concatenated_in_order(world, adopt):
+    """Multiple earlier keys plus an existing target concatenate chronologically and match dry-run."""
+    first, second, current = "myrepo-tst-7", "myrepo-tst-8", "myrepo-tst-2"
+    _give_transcript_a_naming_history(world, first, second)
+    history = world["home"] / "resume" / "history"
+    history.mkdir(parents=True)
+    (history / f"{first}.jsonl").write_text('{"step":1}\n', encoding="utf-8")
+    (history / f"{second}.jsonl").write_text('{"step":2}\n', encoding="utf-8")
+    (history / f"{current}.jsonl").write_text('{"step":3}\n', encoding="utf-8")
+
+    preview = adopt(dry_run=True)
+    result = adopt()
+
+    plan = [(m.source.name, m.action) for m in preview.resume_moves]
+    assert plan == [(f"{first}.jsonl", "concat"), (f"{second}.jsonl", "concat")]
+    assert [(m.source.name, m.action) for m in result.resume_moves] == plan
+    assert sorted(p.name for p in history.iterdir()) == [f"{current}.jsonl"]
+    assert (history / f"{current}.jsonl").read_text(encoding="utf-8") == '{"step":1}\n{"step":2}\n{"step":3}\n'
+    assert not any("NOT re-keyed" in w for w in result.warnings)
+
+
+def test_adopt_given_two_earlier_names_without_current_series_when_adopted_then_second_appends_to_first(world, adopt):
+    """When target did not pre-exist, earlier keys land in chronological order (first then second)."""
+    first, second, current = "myrepo-tst-7", "myrepo-tst-8", "myrepo-tst-2"
+    _give_transcript_a_naming_history(world, first, second)
+    history = world["home"] / "resume" / "history"
+    history.mkdir(parents=True)
+    (history / f"{first}.jsonl").write_text('{"step":1}\n', encoding="utf-8")
+    (history / f"{second}.jsonl").write_text('{"step":2}\n', encoding="utf-8")
+
+    preview = adopt(dry_run=True)
+    result = adopt()
+
+    plan = [(m.source.name, m.action) for m in preview.resume_moves]
+    assert plan == [(f"{first}.jsonl", "move"), (f"{second}.jsonl", "concat")]
+    assert [(m.source.name, m.action) for m in result.resume_moves] == plan
+    assert sorted(p.name for p in history.iterdir()) == [f"{current}.jsonl"]
+    assert (history / f"{current}.jsonl").read_text(encoding="utf-8") == '{"step":1}\n{"step":2}\n'
+    assert not any("NOT re-keyed" in w for w in result.warnings)
 
 
 def test_adopt_given_two_earlier_names_each_with_a_notified_marker_when_adopted_then_the_latest_epoch_is_kept(
