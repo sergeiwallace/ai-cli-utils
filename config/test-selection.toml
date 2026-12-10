@@ -370,6 +370,12 @@ paths = ["tests/**/test-*.sh", ".githooks/commit-msg", ".githooks/corrupt-index-
 reason = "runs every tracked shell suite, and they test these hooks and this script"
 
 [[scanners]]
+name = "module-size-ratchet"
+tests = ["tests/test_module_size_ratchet.py"]
+paths = ["src/ai_cli/main.py", "config/module-size.toml"]
+reason = "counts the lines of every module config/module-size.toml puts under a ceiling"
+
+[[scanners]]
 name = "no-bare-bash"
 tests = ["tests/test_no_bare_bash.py"]
 paths = ["src/**/*.py", "scripts/**/*.py", "tests/**/*.py"]

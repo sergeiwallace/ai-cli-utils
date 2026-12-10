@@ -2,13 +2,13 @@
 title: main.py Refactor — Module Extraction + CLI Dispatch Redesign
 category: plans
 tags: [refactor, architecture, cli, modules]
-status: implemented
+status: in-progress
 source: internal
 ---
 
 # main.py Refactor — Module Extraction + CLI Dispatch Redesign
 
-**Status:** IMPLEMENTED (Phase 1 and Phase 2 each done under its own task)
+**Status:** IN PROGRESS (Phases 1 and 2 implemented; Phase 3, a second extraction pass under a size ratchet, decided 2026-12-10)
 **Created:** 2026-04-07
 **Tasks:** one task for Phase 1, one for Phase 2
 
@@ -29,6 +29,10 @@ source: internal
   - [Is Click best practice?](#is-click-best-practice)
   - [The fast-path problem and its solution](#the-fast-path-problem-and-its-solution)
   - [Migration sketch](#migration-sketch)
+- [Phase 3 — Second extraction pass under a size ratchet](#phase-3--second-extraction-pass-under-a-size-ratchet)
+  - [D-1: Run a second pass or retire the size target](#d-1-run-a-second-pass-or-retire-the-size-target)
+  - [The ratchet](#the-ratchet)
+  - [Extraction phases](#extraction-phases)
 - [Batch Plan](#batch-plan)
 - [Human Gates](#human-gates)
 - [Open Questions](#open-questions)
@@ -496,6 +500,42 @@ Estimated effort: ~4 hours of Claude Code time. Low regression risk after Phase 
 
 ---
 
+## Phase 3 — Second extraction pass under a size ratchet
+
+Phases 1 and 2 took `main.py` from 3,385 lines to about 1,000. It has regrown since: 9,743 lines at the 2026-11-14 doc audit and 14,169 lines on 2026-12-10, after 135 commits in four weeks, about 170 lines a day. Most of the growth is in the session commands. `_do_session_launch` alone is one 2,528-line function.
+
+### D-1: Run a second pass or retire the size target
+
+The audit asked for a decision: run a second extraction pass, or retire the size target.
+
+| Option | Pros | Cons |
+|---|---|---|
+| (a) Retire the target | No refactor work; no conflicts with sessions editing `main.py` | The module keeps growing at about 170 lines a day; the plan's outcome stays false |
+| (b) One extraction pass, landed as one change | Reaches a small module fastest | A multi-thousand-line diff across the busiest file, which conflicts with every open change that touches it |
+| (c) A size ratchet now, then phased extractions that each lower it | Growth stops at once; each extraction is a reviewable change of its own; open changes conflict with one phase at a time | Ends slower than (b); a change that adds lines to `main.py` must first move as many out |
+
+**Decision: (c).** It is the only option that stops the growth today, and it splits the work into changes small enough to land while other work keeps touching the file. Decided 2026-12-10 by the implementing session (Claude Opus).
+
+### The ratchet
+
+[config/module-size.toml](../../config/module-size.toml) holds a line ceiling per module, starting with `main.py` at its length on the decision date. [tests/test_module_size_ratchet.py](../../tests/test_module_size_ratchet.py) fails when a module is over its ceiling, and fails again when it has shrunk more than `slack` lines (200) under it, so each extraction lowers the ceiling in the same change. A scanner row in [config/test-selection.toml](../../config/test-selection.toml) selects that test for every change to `main.py` or the ceiling file.
+
+### Extraction phases
+
+Each phase moves one subsystem into a module of its own, keeps the existing tests green, retargets their patches to the owning module, and lowers the ceiling. Line counts are measured on 2026-12-10.
+
+| Phase | Subsystem | Main functions | Lines |
+|---|---|---|---|
+| 3.1 | Session launch | `_do_session_launch` (split into steps), `_resolve_session_identity`, `_resolve_resume_target`, `_auto_migrate_legacy_launch`, `_create_marked_agy_once_session` | about 3,200 |
+| 3.2 | Session migration and adoption | `cmd_migrate_session`, `_migrate_one_to_name`, `_migrate_all_to_names`, `_finish_recorded_migrations`, `cmd_adopt_session` | about 800 |
+| 3.3 | The `ai internal` fast path | `_dispatch_internal` and its helpers | about 850 |
+| 3.4 | Update and deploy | `_do_update_or_deploy`, `_auto_update_if_stale` and their helpers | about 500 |
+| 3.5 | Chief launch and the session command group | `_prepare_chief_launch`, `_session_options`, `_session_command`, `_dispatch_session` | about 700 |
+
+**Target:** `main.py` at or under 8,000 lines once 3.1 to 3.5 land. A further target is decided after that, from what is left in the module.
+
+---
+
 ## Batch Plan
 
 | Batch | Tasks | Focus | Gate |
@@ -569,3 +609,4 @@ All batches on `feature/main-py-refactor` branch. Each batch is a separate commi
 | 2026-04-18 | Phase 2 shipped | Click command groups replace the sys.argv dispatcher. ``ai internal`` kept as a pre-Click fast path. ``standalone_mode=False`` wrapper maps Click ``UsageError`` to exit 1 for contract parity with argparse. Re-exports in ``main.py`` retained so existing ``patch("ai_cli.main.<name>")`` targets keep working. |
 | 2026-04-19 | Patch-target unification | ``main.py`` imports extracted modules as underscore-prefixed namespaces (``_config``, ``_handoff``, ...) and uses qualified call sites (``_config.load_config()``). Test patches for names that live in extracted modules now target the owning module — ``patch("ai_cli.config.load_config")`` — via a scripted sweep of 407 substitutions across 9 test files. Re-exports retained for backwards compatibility. |
 | 2026-04-19 | Pre-existing test fixes | Fixed two deploy-test failures (uv binary path resolution) and four quota-scrape test failures (new-session/kill-session after 3caa545). Both sets were pre-existing on ``main`` and unrelated to the Click migration; addressed here so the Phase 2 green gate is meaningful. |
+| 2026-12-10 | Phase 3 decided | D-1 (c): a line ceiling for `main.py` in `config/module-size.toml`, held by `tests/test_module_size_ratchet.py`, then five extraction phases that each lower it, to a target of 8,000 lines. |
