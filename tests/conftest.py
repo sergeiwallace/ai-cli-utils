@@ -2351,6 +2351,18 @@ def _reap_tmux_isolation_dirs_of_killed_runs():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_operator_session_environment(monkeypatch):
+    """Drop variables a run started from a live operator session inherits.
+
+    The Discord webhook would make ``notifications send`` post for real instead of running
+    the configured command, and the launcher's host-source marker changes the host
+    diagnostic's wording.
+    """
+    monkeypatch.delenv("DISCORD_AI_NOTIFICATIONS_BOT_WEB_HOOK_URL", raising=False)
+    monkeypatch.delenv("AI_CLI_HOST_SOURCE", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_tmux_default_server(request, monkeypatch):
     """Point tmux's default server at a private, per-test directory.
 
