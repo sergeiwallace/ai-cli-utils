@@ -26,6 +26,15 @@ selected = ["pull_request"]
 [lock]
 path = "uv.lock"
 runner = ["pytest", "pytest-xdist", "pytest-cov", "pytest-randomly", "pytest-timeout", "anyio", "libtmux", "platformdirs"]
+runner_tests = [
+    "tests/test_pytest_memory_guard.py",
+    "tests/test_pytest_select_plan.py",
+    "tests/test_pytest_ci_shard.py",
+    "tests/test_pytest_terminal_group.py",
+    "tests/test_select_tests_run.py",
+    "tests/test_session_launch_integration.py",
+]
+runner_reason = "a smoke set, not full coverage: these files start real pytest sessions through the root addopts with xdist, the timeout and the root plugins loaded, and drive tmux through libtmux; the pull request's own selected run also runs under the new versions, and the full suite on every push to main and on the nightly schedule is the backstop (D-18)"
 
 [pyproject]
 path = "pyproject.toml"
