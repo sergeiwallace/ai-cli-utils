@@ -642,6 +642,25 @@ The four expected failures now plan. `548f0a32` and `344529d4` plan `selected`. 
 triggers, and their removed import names no longer fail the plan. `943c812c` is the one failure
 left, as intended. The percentiles use the same method as the table above.
 
+##### Amendment: a symbol moved out of the hub
+
+> **Decision:** ✅ Resolved by Opus engineer (2026-12-10): in the hub's own text only an unqualified word names a hub symbol, and a deleted module-level name maps like a deleted definition
+<!-- decision-record: chosen-option=(a)-amended; ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=engineer -->
+
+The `main.py` extraction (Phase 3 of `docs/plans/main-py-refactor-plan.md`) moves definitions
+into a module of their own, and `main.py` then calls them as `_module.name`. Two rules made
+every such move fail the plan:
+
+- The hub's head text counted any word, so `_self_update._do_update_or_deploy` read as the hub
+  still naming its deleted `_do_update_or_deploy`. In the hub's own text a word after a `.` now
+  does not count: it names another module's attribute, which cannot break when the hub's
+  definition goes. The outside-the-hub check (`main.name`, `ai_cli.main.name`, imports from the
+  hub) is unchanged.
+- A deleted module-level assignment went through the bound-name rule, so a moved constant that
+  no test names failed as "changed and no test names it". It now takes the deleted-definition
+  rule: `deleted-unreferenced` when nothing names it through the hub, a failure naming the line
+  when something still does.
+
 ---
 
 <a id="d-5"></a>
