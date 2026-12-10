@@ -372,7 +372,7 @@ reason = "runs every tracked shell suite, and they test these hooks and this scr
 [[scanners]]
 name = "module-size-ratchet"
 tests = ["tests/test_module_size_ratchet.py"]
-paths = ["src/ai_cli/main.py", "config/module-size.toml"]
+paths = ["src/ai_cli/main.py", "src/ai_cli/internal_dispatch.py", "src/ai_cli/session_launch/launch.py", "config/module-size.toml"]
 reason = "counts the lines of every module config/module-size.toml puts under a ceiling"
 
 [[scanners]]
