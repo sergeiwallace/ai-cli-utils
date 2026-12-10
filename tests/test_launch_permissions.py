@@ -170,6 +170,7 @@ def test_given_bare_engine_command_when_unlocked_vs_sandboxed_then_sets_claude_a
     cc_sandboxed = main._bare_engine_command("c", "myproject-1", tmp_path, None, "-s", [], sandbox=True)
     assert "--dangerously-skip-permissions" in cc_unlocked
     assert "--dangerously-skip-permissions" not in cc_sandboxed
+    assert "--settings" not in cc_sandboxed
 
     cx_unlocked = main._bare_engine_command("cx", "myproject-1", tmp_path, None, "--no-sandbox", [], sandbox=False)
     cx_sandboxed = main._bare_engine_command("cx", "myproject-1", tmp_path, None, "-s", [], sandbox=True)

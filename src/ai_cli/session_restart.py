@@ -1228,6 +1228,7 @@ def _strip_retired_metadata(match: re.Match[str]) -> str:
 _RE_META_LINE = re.compile(r"""(?m)^(    printf '%s' )(.+)( > "\$_ai_state_dir/session-meta-\$tmux_session\.json")$""")
 _RE_TMUX_CLEANUP = re.compile(r"(?ms)^    # BEGIN TMUX CLEANUP\n(.*?)^    # END TMUX CLEANUP\n")
 _RE_INDENT_TWO = re.compile(r"(?m)^  ")
+_RE_CLAUDE_MODE_SETTINGS = re.compile(r"^ *claude_mode_settings(?:_flag)?=.*\n", re.MULTILINE)
 _RE_BRACKETED_BLOCKS = re.compile(
     r"(?ms)^    # BEGIN (PINNED RESTART|RUN STATE|BACKGROUND ATTACH|HOST REFRESH|PLUGIN REFRESH|MIGRATION FINISH|CODEX DISPLAY|CODEX THREAD|TRANSCRIPT RESTORE|PROJECT ENV|LAUNCH LOG|EMIT STAMP|TMUX BINARY|SESSION SCOPE)[^\n]*\n.*?^    # END \1\n"
 )
@@ -1351,6 +1352,11 @@ def _without_probe_guards(text: str) -> str:
     return _RE_PROBE_GUARD.sub(lambda found: _RE_INDENT_TWO.sub("", found.group(2)), text)
 
 
+def _without_claude_mode_settings(text: str) -> str:
+    text = _RE_CLAUDE_MODE_SETTINGS.sub("", text)
+    return text.replace(" $claude_mode_settings_flag $claude_mode_settings", "")
+
+
 def _apply_previous_hygiene(text: str) -> str:
     return (
         text.replace(
@@ -1421,6 +1427,8 @@ def _compatible(source: str, expected: str) -> bool:
         candidate = candidate.replace(WINDOWS_AGENT_RUN, POSIX_AGENT_RUN).replace(WINDOWS_CHILD_INT, "")
     if "${matched_file##*[/\\\\]}" in candidate and "${matched_file##*[/\\\\]}" not in normalized_source:
         candidate = candidate.replace("${matched_file##*[/\\\\]}", "${matched_file##*/}")
+    if "claude_mode_settings_flag=" in candidate and "claude_mode_settings_flag=" not in normalized_source:
+        candidate = _without_claude_mode_settings(candidate)
     if "    _ai_probe=false\n" in candidate and "_ai_probe=false" not in normalized_source:
         candidate = _without_probe_guards(candidate)
     # Reconstruct the previous resolver in our trusted template. Replacing this

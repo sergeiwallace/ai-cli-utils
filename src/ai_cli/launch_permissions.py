@@ -35,6 +35,7 @@ ENGINE_CONFIG_SECTIONS: Mapping[str, str] = {
 }
 
 CLAUDE_UNLOCKED_FLAG = "--dangerously-skip-permissions"
+CLAUDE_UNLOCKED_SETTINGS = ("--settings", '{"permissions":{"defaultMode":"bypassPermissions"}}')
 CODEX_UNLOCKED_FLAGS = ("--dangerously-bypass-approvals-and-sandbox",)
 CODEX_SANDBOX_FLAGS = ("--sandbox", "workspace-write")
 AGY_SKIP_PERMISSIONS_FLAG = "--dangerously-skip-permissions"
