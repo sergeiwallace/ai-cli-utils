@@ -142,6 +142,17 @@ tests = [
 reason = "the root conftest refuses a spawn of a protected or desktop-reaching binary and fails the test that tried one; it changes no test body that does not spawn, and these tests drive the refusal, its messages and the end-of-test report directly"
 
 [[conftest_guards]]
+name = "launch-auto-update-suppressed"
+units = ["_suppress_auto_update"]
+tests = [
+    "tests/test_launch_install_freshness.py",
+    "tests/test_windows_self_update.py",
+    "tests/test_cli_dispatch.py",
+    "tests/test_output_rendering.py",
+]
+reason = "the root conftest replaces the session-launch auto-update with a mock so no test reinstalls the package; it changes no test body that does not launch, and these tests put the real auto-update back and drive its reinstall, lock and backoff paths"
+
+[[conftest_guards]]
 name = "canonical-registry-guard"
 units = ["_guard_real_canonical_worktree_registry"]
 tests = ["tests/test_canonical_registry_isolation.py"]
@@ -395,7 +406,7 @@ reason = "runs every tracked shell suite, and they test these hooks and this scr
 [[scanners]]
 name = "module-size-ratchet"
 tests = ["tests/test_module_size_ratchet.py"]
-paths = ["src/ai_cli/main.py", "src/ai_cli/internal_dispatch.py", "src/ai_cli/session_launch/launch.py", "config/module-size.toml"]
+paths = ["src/ai_cli/main.py", "src/ai_cli/internal_dispatch.py", "src/ai_cli/self_update.py", "src/ai_cli/session_launch/launch.py", "config/module-size.toml"]
 reason = "counts the lines of every module config/module-size.toml puts under a ceiling"
 
 [[scanners]]

@@ -216,7 +216,7 @@ def _launch_patches(stack: ExitStack, config: dict, argv: list[str], stream) -> 
         ("ai_cli.session.cleanup_stale_sessions", {}),
         ("ai_cli.trust.ensure_workspace_trusted", {}),
         ("ai_cli.main.trigger_background_update", {}),
-        ("ai_cli.main._auto_update_if_stale", {}),
+        ("ai_cli.self_update._auto_update_if_stale", {}),
         ("ai_cli.main._ensure_dolt_server", {}),
         ("ai_cli.iterm2._assign_iterm2_color_slot", {"return_value": None}),
         ("ai_cli.iterm2._emit_iterm2_profile_setup", {}),

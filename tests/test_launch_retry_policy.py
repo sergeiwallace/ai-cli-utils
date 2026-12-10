@@ -31,7 +31,7 @@ from conftest import run_cli
 from name_fleet import HOST, HOST_ALIAS, REPO, build_fleet, git
 
 from ai_cli import session_naming
-from ai_cli.main import _do_update_or_deploy
+from ai_cli.self_update import _do_update_or_deploy
 
 
 def _write_config(tmp_path: Path, monkeypatch, text: str) -> None:

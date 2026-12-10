@@ -39,7 +39,7 @@ def launch_boundary():
     """
     with (
         patch("ai_cli.main.trigger_background_update"),
-        patch("ai_cli.main._auto_update_if_stale"),
+        patch("ai_cli.self_update._auto_update_if_stale"),
         patch("ai_cli.direnv_setup.ensure_direnv"),
         patch("ai_cli.config.detect_machine_profile", return_value=_HOST),
     ):

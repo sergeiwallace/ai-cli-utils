@@ -111,7 +111,7 @@ def test_given_windows_when_upgrading_then_the_launcher_still_execs_so_uv_can_re
         patch("sys.argv", ["ai", "upgrade"]),
         patch("ai_cli.config.load_config", return_value={}),
         patch("shutil.which", return_value=uv_path),
-        patch("ai_cli.main._should_use_uv_link_mode_copy", return_value=False),
+        patch("ai_cli.self_update._should_use_uv_link_mode_copy", return_value=False),
         patch("os.execvp", side_effect=SystemExit(0)) as exec_call,
         patch(
             "ai_cli.session_launch.terminal._run_on_this_console",

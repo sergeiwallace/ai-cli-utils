@@ -1,1 +1,1 @@
-- The test selector no longer fails a pull request that moves a function or constant out of a symbol hub and calls it there as `module.name`.
+- The test selector no longer fails a pull request that moves a function out of a symbol hub and calls it there as `module.name`.

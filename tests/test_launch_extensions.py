@@ -69,7 +69,7 @@ def _launch(config: dict, argv=("ai", "c", "session-1")):
         patch("sys.argv", list(argv)),
         patch("ai_cli.config.load_config", return_value=config),
         patch("ai_cli.main._launch_install_origin", return_value=InstallOrigin.EDITABLE_CHECKOUT),
-        patch("ai_cli.main._auto_update_if_stale", return_value=False),
+        patch("ai_cli.self_update._auto_update_if_stale", return_value=False),
         patch("ai_cli.main._ensure_dolt_server"),
         patch("ai_cli.main._ensure_wake_sidecar"),
         patch("ai_cli.main.trigger_background_update"),

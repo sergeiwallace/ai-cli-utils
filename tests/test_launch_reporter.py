@@ -51,14 +51,14 @@ def test_given_quiet_launch_when_reported_then_it_emits_no_progress(capsys):
 
 def test_given_editable_tool_environment_when_origin_is_detected_then_it_is_not_reported_as_pypi(tmp_path):
     with (
-        patch("ai_cli.main._running_uv_tool_venv", return_value=tmp_path),
-        patch("ai_cli.main._install_is_editable", return_value=True),
+        patch("ai_cli.self_update._running_uv_tool_venv", return_value=tmp_path),
+        patch("ai_cli.self_update._install_is_editable", return_value=True),
     ):
         assert _launch_install_origin() is InstallOrigin.EDITABLE_CHECKOUT
 
 
 def test_given_unproven_install_origin_when_reported_then_it_remains_unknown():
-    with patch("ai_cli.main._running_uv_tool_venv", return_value=None):
+    with patch("ai_cli.self_update._running_uv_tool_venv", return_value=None):
         assert _launch_install_origin() is InstallOrigin.UNKNOWN
 
 
@@ -112,7 +112,7 @@ def test_given_reexec_marker_when_session_command_starts_then_it_reports_continu
     monkeypatch.setenv("AI_CLI_LAUNCH_REEXEC", "1")
     with (
         patch("sys.argv", ["ai", "c"]),
-        patch("ai_cli.main._auto_update_if_stale", return_value=False),
+        patch("ai_cli.self_update._auto_update_if_stale", return_value=False),
         patch("ai_cli.session_launch.launch._do_session_launch"),
         patch("ai_cli.main.trigger_background_update"),
         patch("ai_cli.tunnel._ensure_nats_tunnel"),
@@ -566,7 +566,7 @@ def test_given_quiet_session_command_when_it_starts_then_the_active_reporter_car
     with (
         patch("sys.argv", ["ai", "c", "-q"]),
         patch("ai_cli.main._ensure_dolt_server"),
-        patch("ai_cli.main._auto_update_if_stale", return_value=False),
+        patch("ai_cli.self_update._auto_update_if_stale", return_value=False),
         patch("ai_cli.session_launch.launch._do_session_launch", side_effect=_capture),
         patch("ai_cli.main.trigger_background_update"),
         patch("ai_cli.tunnel._ensure_nats_tunnel"),

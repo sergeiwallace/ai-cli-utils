@@ -21,18 +21,16 @@ from process_ownership import owned_sleeper
 from ai_cli import direnv_exec, direnv_setup
 from ai_cli import session_script as _session_script
 from ai_cli.main import (
-    _auto_update_if_stale,
     _cmd_tunnel_start,
     _cmd_tunnel_status,
     _cmd_tunnel_stop,
     _configure_tmux_for_iterm2,
     _ensure_nats_tunnel,
-    _install_is_editable,
-    _installed_source_fingerprint,
     cli,
     get_engine_script,
     trigger_background_update,
 )
+from ai_cli.self_update import _auto_update_if_stale, _install_is_editable, _installed_source_fingerprint
 from ai_cli.session_launch.engine_command import build_tmux_env_flags
 from ai_cli.session_launch.terminal import _decode_tmux_stderr
 from ai_cli.session_script import resolve_session_shell
@@ -2185,7 +2183,7 @@ class TestDeploy:
         with (
             patch("sys.argv", ["ai", "deploy"]),
             patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main._find_aicli_project_path", return_value=tmp_path),
+            patch("ai_cli.self_update._find_aicli_project_path", return_value=tmp_path),
             patch("subprocess.run", side_effect=fake_run),
             patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
         ):
@@ -2197,7 +2195,7 @@ class TestDeploy:
         with (
             patch("sys.argv", ["ai", "deploy"]),
             patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main._find_aicli_project_path", return_value=None),
+            patch("ai_cli.self_update._find_aicli_project_path", return_value=None),
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
@@ -2279,7 +2277,7 @@ class TestDeploy:
                 patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(tmp_path)}}),
                 patch("subprocess.run", side_effect=fake_run),
                 patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
-                patch("ai_cli.main._should_use_uv_link_mode_copy", return_value=other_filesystem),
+                patch("ai_cli.self_update._should_use_uv_link_mode_copy", return_value=other_filesystem),
             ):
                 with pytest.raises(SystemExit) as exc:
                     cli()
@@ -3062,7 +3060,7 @@ class TestLocalProjectChdir:
             patch("ai_cli.config.get_project_aliases", return_value={}),
             patch("ai_cli.config._find_project_dir", return_value=project_dir),
             patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.main._auto_update_if_stale"),
+            patch("ai_cli.self_update._auto_update_if_stale"),
             patch("os.chdir") as mock_chdir,
         ):
             with pytest.raises(SystemExit) as exc_info:
@@ -3151,8 +3149,8 @@ class TestSelfUpdatePreservesEditableInstall:
         with (
             patch("sys.argv", ["ai", "deploy"]),
             patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(tmp_path)}}),
-            patch("ai_cli.main._running_uv_tool_venv", return_value=venv),
-            patch("ai_cli.main._should_use_uv_link_mode_copy", return_value=False),
+            patch("ai_cli.self_update._running_uv_tool_venv", return_value=venv),
+            patch("ai_cli.self_update._should_use_uv_link_mode_copy", return_value=False),
             patch("subprocess.run", side_effect=fake_run),
             patch("subprocess.Popen", side_effect=_popen_from_run(fake_run)),
         ):

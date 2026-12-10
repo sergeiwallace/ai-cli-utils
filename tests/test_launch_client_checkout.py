@@ -69,9 +69,9 @@ def _launch(checkout: Path, argv=("ai", "c", "session-1", "-R")):
     with (
         patch("sys.argv", list(argv)),
         patch("ai_cli.config.load_config", return_value=REMOTE_CONFIG),
-        patch("ai_cli.main._find_aicli_project_path", return_value=checkout),
+        patch("ai_cli.self_update._find_aicli_project_path", return_value=checkout),
         patch("ai_cli.main._launch_install_origin", return_value=InstallOrigin.EDITABLE_CHECKOUT),
-        patch("ai_cli.main._auto_update_if_stale", return_value=False),
+        patch("ai_cli.self_update._auto_update_if_stale", return_value=False),
         patch("ai_cli.main._ensure_dolt_server"),
         patch("ai_cli.main.trigger_background_update"),
         patch("ai_cli.tunnel._ensure_nats_tunnel"),

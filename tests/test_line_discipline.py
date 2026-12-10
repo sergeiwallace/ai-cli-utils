@@ -338,7 +338,7 @@ _DRIVER = textwrap.dedent(
         harness._launch_patches(stack, Path(sys.argv[3]), 2, ssh, harness.DOLT_LINE + "\\n")
         # No conftest guards this process: nothing may exec, re-install, or reach the network.
         stack.enter_context(patch("os.execvp", side_effect=AssertionError("the launch must not exec")))
-        stack.enter_context(patch("ai_cli.main._auto_update_if_stale", return_value=False))
+        stack.enter_context(patch("ai_cli.self_update._auto_update_if_stale", return_value=False))
         stack.enter_context(patch("ai_cli.main._sync_launch_client", return_value=None))
         stack.enter_context(patch("ai_cli.session_launch.launch._track_launch", return_value=None))
         stack.enter_context(patch("ai_cli.main._tunnel._ensure_nats_tunnel"))
