@@ -587,9 +587,8 @@ def _try_read_kv_snapshot() -> dict | None:
 
         async def _do() -> None:
             try:
-                result[0] = await asyncio.wait_for(bus.kv_get("hw_state", kv_key), timeout=0.45)
-            except Exception:
-                pass
+                with contextlib.suppress(Exception):
+                    result[0] = await asyncio.wait_for(bus.kv_get("hw_state", kv_key), timeout=0.45)
             finally:
                 with contextlib.suppress(Exception):
                     await bus.close()
@@ -752,7 +751,7 @@ def quota_statusline_part(*, provider: str = "claude") -> int:
             _out.raw(Untagged.STATUSLINE, rendered)
         return 0
 
-    try:
+    with contextlib.suppress(Exception):
         from datetime import datetime
 
         now = datetime.now(UTC)
@@ -790,7 +789,7 @@ def quota_statusline_part(*, provider: str = "claude") -> int:
                 )
                 if kv_ts > local_ts:
                     # KV has fresher data — persist it locally and use it
-                    try:
+                    with contextlib.suppress(Exception):
                         record_quota_snapshot(
                             usage_percent=kv["usage_percent"],
                             session_pct=kv.get("session_pct"),
@@ -809,8 +808,6 @@ def quota_statusline_part(*, provider: str = "claude") -> int:
                             (week_start_str,),
                         ).fetchall()
                         conn2.close()
-                    except Exception:
-                        pass
 
         if not rows:
             # No seven-day value from any source: render nothing. The statusline never
@@ -848,8 +845,6 @@ def quota_statusline_part(*, provider: str = "claude") -> int:
             Untagged.STATUSLINE,
             segment.render(usage_pct, reset_epoch, now.timestamp(), arrow_char) + seedling_suffix + stale_suffix,
         )
-    except Exception:
-        pass
     return 0
 
 

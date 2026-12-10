@@ -136,11 +136,9 @@ class NATSClient:
         proc = self._tunnel_proc
         if proc is None:
             return
-        try:
+        with contextlib.suppress(Exception):  # reap best-effort, TimeoutExpired included
             if proc.poll() is None:
                 await asyncio.to_thread(proc.wait, 6)
-        except Exception:  # reap best-effort, TimeoutExpired included
-            pass
 
     # Bound on the whole connect() call, including the library's own retries. Nothing
     # here is on a user-visible critical path -- every caller treats a null client as
@@ -267,12 +265,10 @@ class NATSClient:
             return False
         data = json.dumps(payload).encode()
         if use_jetstream and self.js:
-            try:
+            with contextlib.suppress(Exception):  # a failed JetStream publish falls back to core NATS
                 await self._ensure_stream(subject)
                 await self.js.publish(subject, data)
                 return True
-            except Exception:  # JetStream publish failed, fall back to core NATS
-                pass
         # Fallback to core NATS
         await self.nc.publish(subject, data)
         return True

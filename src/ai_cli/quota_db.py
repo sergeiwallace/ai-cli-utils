@@ -42,14 +42,12 @@ def _get_reset_anchor_utc() -> datetime:
       3. Hardcoded default — last-known fallback.
     """
     # 1. Anchor file
-    try:
+    with contextlib.suppress(Exception):
         anchor_file = _get_reset_anchor_path()
         if anchor_file.exists():
             anchor_str = anchor_file.read_text().strip()
             if anchor_str:
                 return datetime.strptime(anchor_str, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-    except Exception:
-        pass
 
     # 2. Config file
     try:

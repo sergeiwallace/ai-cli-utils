@@ -1673,11 +1673,9 @@ def load_config(*, read_only: bool = False, validate_legacy_relaunch: bool = Tru
             if "host_id" in missing:
                 machine[_DETECTED_SOURCE_KEY] = profile["host_id_source"]
     elif ensure_machine_profile_registered(config_path, cfg):
-        try:
+        with contextlib.suppress(Exception):
             with config_path.open("rb") as f:
                 cfg = tomllib.load(f)
-        except Exception:
-            pass
     machine = cfg.get("machine")
     if isinstance(machine, dict) and isinstance(machine.get("host_id"), str) and machine["host_id"].strip():
         source = machine.get(_DETECTED_SOURCE_KEY) or HOST_ID_SOURCE_CONFIG

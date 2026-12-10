@@ -16,6 +16,7 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import subprocess
@@ -80,7 +81,7 @@ def _clean_stale_transport_files() -> None:
                 raise ProcessLookupError(parent_pid)
         except (ProcessLookupError, PermissionError):
             f.unlink(missing_ok=True)
-        except Exception:
+        except Exception:  # noqa: S110 -- an unreadable or half-written file may belong to a live writer; only a proved-dead parent removes one
             pass
 
 
@@ -719,12 +720,10 @@ def cmd_ps(
     # don't hang. Requires mullvad to be on PATH; silently skipped if not installed.
     vpn_host = remote_cfg.get("vpn_host", "") or remote_host
     if vpn_host and vpn_host != remote_host and remote_host:
-        try:
+        with contextlib.suppress(Exception):
             _vpn_result = subprocess.run(["mullvad", "status"], capture_output=True, text=True, timeout=2, check=False)
             if "Connected" in _vpn_result.stdout:
                 remote_host = vpn_host
-        except Exception:
-            pass
     hygiene_cfg = config.get("process_hygiene", {})
     cache_ttl = int(hygiene_cfg.get("cache_ttl_minutes", 30)) * 60
     idle_since_launch_hours = float(hygiene_cfg.get("idle_since_launch_hours", IDLE_SINCE_LAUNCH_HOURS))

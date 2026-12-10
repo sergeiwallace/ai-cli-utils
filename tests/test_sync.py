@@ -1954,6 +1954,43 @@ def test_sync_pull_when_full_run_then_applies_and_translates(tmp_path):
     assert result == 0
 
 
+def test_given_the_pre_pull_push_fails_when_pulling_then_it_warns_that_local_edits_are_unprotected(tmp_path, capsys):
+    """The pre-pull push is what keeps unpushed local memory edits from being overwritten.
+
+    When it fails the pull still runs, so the user has to hear that the protection is off.
+    """
+    from ai_cli.sync import sync_pull
+
+    staging_dir = tmp_path / "staging"
+    staging_dir.mkdir()
+    cc_projects_dir = tmp_path / ".claude" / "projects"
+    cc_projects_dir.mkdir(parents=True)
+
+    cfg = SyncConfig(
+        staging_dir=staging_dir,
+        remote_url="file:///tmp/test.git",
+        local_prefix=_SERVER_PREFIX,
+        remote_host="user@host",
+        source_machine="server",
+    )
+
+    with patch("ai_cli.sync.load_sync_config", return_value=cfg):
+        with patch("ai_cli.sync.is_cc_active_locally", return_value=False):
+            with patch("ai_cli.sync.init_staging_repo"):
+                with patch("ai_cli.sync.stage_project_files", side_effect=OSError("disk full")):
+                    with patch("subprocess.run", return_value=MagicMock(returncode=0)):
+                        with patch("ai_cli.sync._cc_projects_dir", return_value=cc_projects_dir):
+                            with patch("ai_cli.sync.translate_history_jsonl", return_value=0):
+                                with patch("ai_cli.sync.retranslate_project_jsonls", return_value=0):
+                                    with patch("ai_cli.sync.purge_phantom_history_entries", return_value=0):
+                                        result = sync_pull(["--force"])
+
+    assert result == 0
+    err = capsys.readouterr().err
+    assert "Could not push local memory files before the pull (disk full)" in err
+    assert "may be overwritten" in err
+
+
 def test_sync_push_when_config_error_then_returns_1():
     from ai_cli.sync import sync_push
 
@@ -2651,8 +2688,8 @@ def test_sync_push_when_cc_check_times_out_then_proceeds(tmp_path, capsys):
     assert "[sync] push: Warning: " in capsys.readouterr().err
 
 
-def test_sync_push_when_cc_check_exception_then_proceeds_silently(tmp_path):
-    """Covers lines 1366-1367: other exception from is_cc_active_on_server → silent, continues."""
+def test_given_the_server_check_fails_when_pushing_then_it_warns_with_the_error_and_proceeds(tmp_path, capsys):
+    """A failed check must not silently disable the active-session guard: the user is told why."""
     from ai_cli.sync import SyncConfig
 
     cfg = SyncConfig(
@@ -2685,6 +2722,8 @@ def test_sync_push_when_cc_check_exception_then_proceeds_silently(tmp_path):
                                     with patch("ai_cli.sync.git_commit_staged", return_value=False):
                                         result = sync_push([])
     assert result == 0
+    err = capsys.readouterr().err
+    assert "Could not check whether Claude Code is active on server (network gone)" in err
 
 
 def test_sync_push_when_not_committed_verbose_then_prints(tmp_path, capsys):
