@@ -59,7 +59,7 @@ jobs:
           UV_NO_MODIFY_PATH: "1"
           UV_DISABLE_UPDATE: "1"
         run: |
-          curl -LsSf https://astral.sh/uv/install.sh -o "$RUNNER_TEMP/uv-installer.sh"
+          curl -LsSf --retry 3 https://astral.sh/uv/install.sh -o "$RUNNER_TEMP/uv-installer.sh"
           sh "$RUNNER_TEMP/uv-installer.sh"
           "$UV_INSTALL_DIR/uv" --version
           echo "$UV_INSTALL_DIR" >> "$GITHUB_PATH"
@@ -168,7 +168,7 @@ jobs:
       # so this step going missing shows as red, never as a smaller green run.
       - name: Install Dolt
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/dolt.tar.gz" https://github.com/dolthub/dolt/releases/download/v2.3.4/dolt-darwin-arm64.tar.gz
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/dolt.tar.gz" https://github.com/dolthub/dolt/releases/download/v2.3.4/dolt-darwin-arm64.tar.gz
           tar -xzf "$RUNNER_TEMP/dolt.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/dolt-darwin-arm64/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/dolt-darwin-arm64/bin/dolt" version
@@ -222,7 +222,7 @@ jobs:
           UV_NO_MODIFY_PATH: "1"
           UV_DISABLE_UPDATE: "1"
         run: |
-          curl -LsSf https://astral.sh/uv/install.sh -o "$RUNNER_TEMP/uv-installer.sh"
+          curl -LsSf --retry 3 https://astral.sh/uv/install.sh -o "$RUNNER_TEMP/uv-installer.sh"
           sh "$RUNNER_TEMP/uv-installer.sh"
           "$UV_INSTALL_DIR/uv" --version
           echo "$UV_INSTALL_DIR" >> "$GITHUB_PATH"
