@@ -30,7 +30,8 @@ source: internal
   - [The fast-path problem and its solution](#the-fast-path-problem-and-its-solution)
   - [Migration sketch](#migration-sketch)
 - [Phase 3 — Second extraction pass under a size ratchet](#phase-3--second-extraction-pass-under-a-size-ratchet)
-  - [D-1: Run a second pass or retire the size target](#d-1-run-a-second-pass-or-retire-the-size-target)
+  - [Decisions](#decisions)
+    - [D-1: Run a second pass or retire the size target](#d-1)
   - [The ratchet](#the-ratchet)
   - [Extraction phases](#extraction-phases)
 - [Batch Plan](#batch-plan)
@@ -504,17 +505,59 @@ Estimated effort: ~4 hours of Claude Code time. Low regression risk after Phase 
 
 Phases 1 and 2 took `main.py` from 3,385 lines to about 1,000. It has regrown since: 9,743 lines at the 2026-11-14 doc audit and 14,169 lines on 2026-12-10, after 135 commits in four weeks, about 170 lines a day. Most of the growth is in the session commands. `_do_session_launch` alone is one 2,528-line function.
 
-### D-1: Run a second pass or retire the size target
+### Decisions
 
-The audit asked for a decision: run a second extraction pass, or retire the size target.
+<a id="d-1"></a>
 
-| Option | Pros | Cons |
-|---|---|---|
-| (a) Retire the target | No refactor work; no conflicts with sessions editing `main.py` | The module keeps growing at about 170 lines a day; the plan's outcome stays false |
-| (b) One extraction pass, landed as one change | Reaches a small module fastest | A multi-thousand-line diff across the busiest file, which conflicts with every open change that touches it |
-| (c) A size ratchet now, then phased extractions that each lower it | Growth stops at once; each extraction is a reviewable change of its own; open changes conflict with one phase at a time | Ends slower than (b); a change that adds lines to `main.py` must first move as many out |
+#### D-1: Run a second pass or retire the size target: ✅ Resolved by Opus engineer
+<!-- format-decision:begin id="D-1" task="none" -->
 
-**Decision: (c).** It is the only option that stops the growth today, and it splits the work into changes small enough to land while other work keeps touching the file. Decided 2026-12-10 by the implementing session (Claude Opus).
+**Context**
+
+The audit asked for a decision: run a second extraction pass, or retire the size target. `main.py` is 14,169 lines and grows by about 170 lines a day, mostly in the session commands. Many changes in flight touch it at once, so a large diff to it conflicts with most of them.
+
+##### (a) Retire the target
+
+**Pros:**
+
+- No refactor work.
+- No conflicts with changes that edit `main.py`.
+
+**Cons:**
+
+- The module keeps growing at about 170 lines a day.
+- The plan's outcome stays false.
+
+##### (b) One extraction pass, landed as one change
+
+**Pros:**
+
+- Reaches a small module fastest.
+
+**Cons:**
+
+- A multi-thousand-line diff across the busiest file, which conflicts with every open change that touches it.
+
+##### (c) A size ratchet now, then phased extractions that each lower it
+
+**Pros:**
+
+- Growth stops at once.
+- Each extraction is a reviewable change of its own, and open changes conflict with one phase at a time.
+
+**Cons:**
+
+- Ends slower than (b).
+- A change that adds lines to `main.py` must first move as many out, so an open change that grows the file fails the ratchet test until it does.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus engineer (2026-12-10): (c) a line ceiling for `main.py` held by a test now, then five extraction phases that each lower it, to a target of 8,000 lines
+<!-- decision-record: chosen-option=(c); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=engineer -->
+<!-- decision-lineage: decision-id=D-1; decision-topic=main-py-size-target; governs=plan:main-py-refactor-plan; normalized-proposition=main.py is held under a per-module line ceiling enforced by a test and reduced by five phased extractions to a target of 8,000 lines instead of retiring the size target or extracting in one change; applicability=scope:repo; outcome-id=size-ratchet-and-phased-extraction; relation=; related-decision-id=; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(c) is the only option that stops the growth today, and it splits the work into changes small enough to land while other work keeps touching the file. Its second Con is bounded by the 200-line slack and by the phases themselves: each lowers the ceiling only to the module's new length, and new code can go in a module of its own. It is a two-way door: deleting the ceiling row restores the old behaviour.
+<!-- format-decision:end -->
 
 ### The ratchet
 
