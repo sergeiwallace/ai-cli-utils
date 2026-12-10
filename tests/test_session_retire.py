@@ -23,6 +23,7 @@ from unittest.mock import patch
 import psutil
 import pytest
 from conftest import run_cli, snapshot_tree
+from process_ownership import reap, spawn_owned
 
 from ai_cli import session_registry
 from ai_cli.canonical_worktrees import get_canonical_worktree_registry_path, register_canonical_worktree
@@ -556,12 +557,11 @@ def test_given_a_head_not_contained_in_the_target_when_retiring_an_interrupted_h
 
 
 def test_given_a_live_process_working_in_an_interrupted_home_when_retiring_then_it_is_refused_naming_it(interrupted):
-    resident = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], cwd=interrupted["wt"])
+    resident = spawn_owned([sys.executable, "-c", "import time; time.sleep(120)"], cwd=interrupted["wt"])
     try:
         err = _refused(interrupted, "-y")
     finally:
-        resident.kill()
-        resident.wait()
+        reap(resident)
     assert f"process {resident.pid}" in err and "inside the checkout" in err
 
 

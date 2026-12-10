@@ -25,6 +25,7 @@ from pathlib import Path
 
 import pytest
 from conftest import suite_temproot
+from process_ownership import spawn_owned
 
 _INNER = "AI_CLI_TEMPROOT_INNER"
 _REPORT = "AI_CLI_TEMPROOT_REPORT"
@@ -114,7 +115,7 @@ def test_given_a_live_run_when_the_shared_root_is_swept_and_a_second_run_finishe
 ):
     report = tmp_path / "report-live"
     go = tmp_path / "go"
-    live = subprocess.Popen(
+    live = spawn_owned(
         _inner_argv("test_inner_given_a_live_run_when_the_host_sweeps_then_its_tmp_path_survives"),
         cwd=_REPO_ROOT,
         env=_inner_env(sandbox, report, go),

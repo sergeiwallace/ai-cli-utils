@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from process_ownership import spawn_owned
 from process_wait import scaled
 
 from ai_cli import transport
@@ -70,7 +71,7 @@ print(_is_vpn_active(ttl) if ttl else _is_vpn_active())
     try:
         for path in ready:
             workers.append(
-                subprocess.Popen(
+                spawn_owned(
                     [sys.executable, "-c", worker, str(path), str(start), str(ttl)],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,

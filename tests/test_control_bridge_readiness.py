@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
+from process_ownership import spawn_owned
 
 from ai_cli import agy_confined_bridge, agy_control, agy_session, codex_control, codex_session, control_bridge
 
@@ -72,7 +73,7 @@ def test_given_missing_getloadavg_when_computing_readiness_timeout_then_falls_ba
 
 @_POSIX_ONLY
 def test_given_slow_cold_start_bridge_when_within_readiness_bound_then_returns_ready():
-    child = subprocess.Popen(
+    child = spawn_owned(
         [sys.executable, "-c", "import time; time.sleep(0.35); print('ready', flush=True); time.sleep(5)"],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -92,7 +93,7 @@ def test_given_slow_cold_start_bridge_when_within_readiness_bound_then_returns_r
 @_POSIX_ONLY
 def test_given_hung_bridge_when_readiness_timeout_elapses_then_terminates_and_reports_bound_and_pid():
     with tempfile.TemporaryFile(mode="w+b") as err_file:
-        child = subprocess.Popen(
+        child = spawn_owned(
             [
                 sys.executable,
                 "-c",
@@ -125,7 +126,7 @@ def test_given_early_exiting_bridge_when_awaiting_ready_then_fails_fast_with_exi
     )
     with tempfile.TemporaryFile(mode="w+b") as err_file:
         started = time.monotonic()
-        child = subprocess.Popen(
+        child = spawn_owned(
             [sys.executable, "-c", script],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,

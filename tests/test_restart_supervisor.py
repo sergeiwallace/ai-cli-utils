@@ -23,7 +23,7 @@ import psutil
 import pytest
 from conftest import run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
-from process_ownership import bounded_supervisor
+from process_ownership import bounded_supervisor, spawn_owned
 from process_wait import process_wait_seconds
 
 from ai_cli import config, main, session_restart, session_run_state
@@ -331,7 +331,7 @@ os.execv({str(binaries / "bash")!r}, ['bash', *sys.argv[1:]])
         )
         fenced: dict = {"status": "failed"}
         if request.param == "dead-fenced":
-            target = subprocess.Popen([sys.executable, "-c", "pass"])
+            target = spawn_owned([sys.executable, "-c", "pass"])
             target.wait(timeout=_PROCESS_WAIT_SECONDS)
             fenced.update(
                 version=1,
