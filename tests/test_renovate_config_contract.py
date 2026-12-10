@@ -88,3 +88,9 @@ def test_given_the_weekly_lock_refresh_when_renovate_reads_the_config_then_it_op
     """A refreshed uv.lock rewrites its top-level keys, which the test selector treats as global
     impact and refuses on a pull request, so a lock-refresh pull request can never merge."""
     assert load_config()["lockFileMaintenance"]["enabled"] is False
+
+
+def test_given_the_repository_when_github_actions_versions_move_then_only_renovate_opens_the_pull_request() -> None:
+    """Renovate groups and automerges action bumps; a Dependabot config beside it opened each bump twice."""
+    assert not (REPO / ".github" / "dependabot.yml").exists()
+    assert effective(load_config(), "github-actions", "actions/checkout")["enabled"]
