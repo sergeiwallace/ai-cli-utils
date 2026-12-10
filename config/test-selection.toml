@@ -242,6 +242,29 @@ tests = [
 ]
 reason = "the root conftest replaces the background name reconcile's process start with a no-op, so a launch a test drives never starts a real reconcile; it changes no test body that does not launch, and the trigger tests put the real start back and drive it from a launch and a dry run (D-17)"
 
+[[conftest_guards]]
+name = "host-supervisor-and-sidecar-refusal"
+units = ["_refuse_the_hosts_dolt_supervisor", "_refuse_the_hosts_wake_sidecar"]
+tests = [
+    "tests/test_dolt_server_launch.py",
+    "tests/test_wake_sidecar_launch.py",
+    "tests/test_session_wake_watcher.py",
+    "tests/test_launch_retry_policy.py",
+    "tests/test_launch_waits_bounded.py",
+]
+reason = "the root conftest hides the host's own Dolt supervisor and wake-sidecar scripts from a launch; it changes no test body, and only a launch that looks for those scripts sees it: the supervisor and sidecar launch tests and the wait and retry tests that drive them"
+
+[[conftest_guards]]
+name = "windows-handoff-as-exec"
+units = ["_windows_handoff_is_an_exec"]
+tests = [
+    "tests/test_windows_exec_handoff.py",
+    "tests/test_windows_direnv_exec.py",
+    "tests/test_windows_pathext_agent.py",
+    "tests/test_remote.py",
+]
+reason = "the root conftest routes the launcher's Windows run-and-wait handoff to os.execvp, which launch tests already intercept; it changes no test body, and the Windows handoff tests put the real handoff back and drive it"
+
 [[import_names]]
 package = "pyyaml"
 modules = ["yaml"]

@@ -195,8 +195,6 @@ import ai_cli.session_naming as _session_naming_module  # noqa: E402
 import ai_cli.trust as _trust_module  # noqa: E402
 from ai_cli.canonical_worktrees import REGISTRY_FILENAME, get_canonical_worktree_registry_path  # noqa: E402
 from ai_cli.git_repair import _GIT_TARGETING_VARS  # noqa: E402
-from ai_cli.session_launch import terminal as launch_terminal  # noqa: E402
-from ai_cli.session_launch.remote import _REMOTE_SHELL_PROBE_CMD  # noqa: E402
 
 SESSION_COMMON_WORDS = ("art", "bob", "ken", "max", "may", "sun")
 
@@ -2465,6 +2463,7 @@ def _windows_handoff_is_an_exec(monkeypatch):
     so a test's own ``os.execvp`` patch applies. Tests of the Windows handoff itself
     put back the function they imported.
     """
+    from ai_cli.session_launch import terminal as launch_terminal
 
     monkeypatch.setattr(launch_terminal, "_run_on_this_console", lambda file, args: os.execvp(file, args))
 
@@ -3123,6 +3122,7 @@ def _refuse_the_hosts_dolt_supervisor(monkeypatch):
 @pytest.fixture(autouse=True)
 def _refuse_the_hosts_wake_sidecar(monkeypatch):
     """Never let a session-launch test discover the host's wake sidecar CLI."""
+    from ai_cli.session_launch import terminal as launch_terminal
 
     real = launch_terminal._wake_sidecar_script
 
@@ -3252,6 +3252,8 @@ def _run_cli_with_args(argv, config_override=None, capture_ssh_runner=False):
     runner, rather than against a joined shell string. Every other path (mosh,
     ``ai ssh``, tmux attach) still execs and still uses the default.
     """
+    from ai_cli.session_launch.remote import _REMOTE_SHELL_PROBE_CMD
+
     config = config_override or {}
 
     def remote_preflight(command, **_kwargs):
