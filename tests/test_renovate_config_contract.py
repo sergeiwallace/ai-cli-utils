@@ -82,3 +82,9 @@ def test_given_another_pre_commit_hook_when_renovate_reads_the_config_then_it_op
 def test_given_a_new_python_release_when_renovate_reads_the_interpreter_pin_then_it_opens_no_pull_request() -> None:
     """One `.python-version` bump fails the version-sync check by design: the version lives in several files."""
     assert effective(load_config(), "pyenv", "python")["enabled"] is False
+
+
+def test_given_the_weekly_lock_refresh_when_renovate_reads_the_config_then_it_opens_no_pull_request() -> None:
+    """A refreshed uv.lock rewrites its top-level keys, which the test selector treats as global
+    impact and refuses on a pull request, so a lock-refresh pull request can never merge."""
+    assert load_config()["lockFileMaintenance"]["enabled"] is False
