@@ -1755,6 +1755,179 @@ class TestExplicitChiefName:
     still means the machine's chief (TestAttach).
     """
 
+    @pytest.mark.parametrize("name", ["ada", "firstmate-ada"])
+    @pytest.mark.parametrize(
+        ("holder", "also_current", "registered"),
+        [("host-b", False, False), ("host-c", False, False), ("host-b", True, False), ("host-b", False, True)],
+    )
+    def test_given_a_stopped_firstmate_when_dispatched_across_hosts_then_only_the_holder_relaunches_it(
+        self, name, holder, also_current, registered, seeded_home, chief_names, chief_project, monkeypatch
+    ):
+        import shlex
+        import subprocess
+
+        from ai_cli import config, launch_reporter, main, name_registry
+
+        holder_alias = holder.replace("-", "")
+        slot = name_registry.Slot(CHIEF_PROJECT, "hub", holder_alias, "firstmate", holder, "claude-code")
+        title = name_registry.reserve_hand_chosen(
+            chief_names.registry, "ada", slot, add=False, via="add-name", added_by="user", words=frozenset()
+        ).title
+        assert title == f"hub-{holder_alias}-firstmate-ada"
+        expected = title
+        if also_current:
+            expected = f"hub-{holder_alias}-fm-ada"
+
+            def import_current_spelling(snapshot):
+                row = {**snapshot.rows["ada"], "label": "fm", "title": expected}
+                return name_registry.Change({"names/fm-ada.json": name_registry.checked_row(row)}, "Import chief")
+
+            chief_names.registry.transact(import_current_spelling)
+        if holder == "host-b":
+            for held_title in {title, expected}:
+                (chief_project / ".worktrees" / held_title).mkdir(parents=True)
+        if registered:
+            _register(seeded_home, agent=title, target=f"c-r-{title}")
+        before = chief_names.rows()
+        dispatch_config = {
+            "firstmate": {"session_name": "firstmate"},
+            "remote": {"host": "host-b.example.com", "user": "user", "transport": "ssh"},
+        }
+        run_subprocess = subprocess.run
+        launcher_profile = {"host_id": "host-a", "os_type": "macos", "host_id_source": "config"}
+        remote_profile = {"host_id": "host-b", "os_type": "linux", "host_id_source": "config"}
+
+        def on_host(argv, host="host-b"):
+            previous_reporter = launch_reporter.activate(None)
+            try:
+                with (
+                    patch("ai_cli.config.detect_machine_profile", return_value={**remote_profile, "host_id": host}),
+                    patch("ai_cli.session_naming.resolve_host_alias", return_value=host.replace("-", "")),
+                ):
+                    return run_cli(argv, config=RENAMED)
+            finally:
+                launch_reporter.activate(previous_reporter)
+
+        def remote_preflight(argv, **kwargs):
+            if argv[0] != "ssh":
+                return run_subprocess(argv, **kwargs)
+            if argv[-1] == main._REMOTE_SHELL_PROBE_CMD:
+                return subprocess.CompletedProcess(argv, 0, "/bin/sh\n", "")
+            command = shlex.split(shlex.split(argv[-1])[-1].split("; ", 1)[1])
+            if command[1] == "update":
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            code, out, err = on_host(command)
+            return subprocess.CompletedProcess(argv, code, out, err)
+
+        with ExitStack() as stack:
+            stack.enter_context(patch("shutil.which", side_effect=_which_finding("ssh")))
+            stack.enter_context(patch("ai_cli.main.subprocess.run", side_effect=remote_preflight))
+            stack.enter_context(patch("ai_cli.main._ensure_wake_sidecar"))
+            stack.enter_context(patch("ai_cli.direnv_setup.ensure_direnv"))
+            stack.enter_context(patch("ai_cli.main._ensure_dolt_server"))
+            stack.enter_context(patch("ai_cli.main._launch_install_origin"))
+            stack.enter_context(patch("ai_cli.main._tunnel._ensure_nats_tunnel"))
+            stack.enter_context(patch("ai_cli.session._tmux_session_names", return_value=[]))
+            stack.enter_context(patch("ai_cli.config.detect_machine_profile", return_value=launcher_profile))
+            stack.enter_context(
+                patch("ai_cli.session_naming.host_id", side_effect=lambda: config.detect_machine_profile()["host_id"])
+            )
+            stack.enter_context(patch("ai_cli.session_naming.resolve_host_alias", return_value="hosta"))
+            stack.enter_context(patch("ai_cli.session_naming.registered_repo_alias", return_value="hub"))
+            transport = stack.enter_context(patch("ai_cli.transport.run_ssh_with_reconnect", return_value=0))
+            code, _, err = run_cli(["ai", "c", name, "-p", "hub", "-R", "-F"], config=dispatch_config)
+            if holder == "host-b":
+                assert code == 0, err
+                transport.assert_called_once()
+                remote_shell = shlex.split(transport.call_args.args[0][-1])[-1]
+                remote_command = shlex.split(remote_shell.split("; ai ", 1)[1])
+                remote_argv = remote_command[: remote_command.index(")")]
+                launch = _launch_patches(stack, live=False, real_names=True)
+                code, _, err = on_host(["ai", *remote_argv])
+                assert code == 0, err
+                assert launch.call_args.kwargs["name"] == expected
+                assert json.loads(cos.registration_path(seeded_home).read_text())["native_agent_name"] == expected
+            else:
+                assert code == 1, err
+                assert f"remote session-name allocation failed (exit 2): ada is held by {title}@{holder}." in err
+                transport.assert_not_called()
+                assert not cos.registration_path(seeded_home).exists()
+                hint = "ai c firstmate-ada -F"
+                assert f"on {holder}, run `{hint}`" in err
+                launch = _launch_patches(stack, live=False, real_names=True)
+                code, _, err = on_host(shlex.split(hint), holder)
+                assert code == 0, err
+                assert launch.call_args.kwargs["name"] == title
+        assert chief_names.rows() == before
+
+    @pytest.mark.parametrize("name", ["ada", "chief-ada"])
+    @pytest.mark.parametrize("held_here", [True, False])
+    def test_given_a_stopped_named_chief_when_dispatched_then_only_its_holding_host_resumes_it(
+        self, name, held_here, seeded_home, chief_names, chief_project, monkeypatch
+    ):
+        import shlex
+        import subprocess
+
+        from name_fleet import OTHER_HOST
+
+        from ai_cli import main, name_registry, session_naming
+
+        host = session_naming.host_id()
+        holder = host if held_here else OTHER_HOST
+        slot = name_registry.Slot(CHIEF_PROJECT, "hub", "box", "chief", holder, "claude-code")
+        title = name_registry.reserve_hand_chosen(
+            chief_names.registry, "ada", slot, add=False, via="add-name", added_by="user", words=frozenset()
+        ).title
+        (chief_project / ".worktrees" / title).mkdir(parents=True)
+        before = chief_names.rows()
+        dispatch_config = {
+            **REMOTE_CONFIG,
+            "firstmate": {"session_name": "chief-old", "retired_session_names": ["chief"]},
+        }
+        run_subprocess = subprocess.run
+
+        def remote_preflight(argv, **kwargs):
+            if argv[0] != "ssh":
+                return run_subprocess(argv, **kwargs)
+            if argv[-1] == main._REMOTE_SHELL_PROBE_CMD:
+                return subprocess.CompletedProcess(argv, 0, "/bin/sh\n", "")
+            command = shlex.split(shlex.split(argv[-1])[-1].split("; ", 1)[1])
+            if command[1] == "update":
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            code, out, err = run_cli(command, config=dispatch_config)
+            return subprocess.CompletedProcess(argv, code, out, err)
+
+        with ExitStack() as stack:
+            stack.enter_context(patch("shutil.which", side_effect=_which_finding("ssh")))
+            stack.enter_context(patch("ai_cli.main.subprocess.run", side_effect=remote_preflight))
+            stack.enter_context(patch("ai_cli.main._ensure_wake_sidecar"))
+            stack.enter_context(patch("ai_cli.direnv_setup.ensure_direnv"))
+            stack.enter_context(patch("ai_cli.main._ensure_dolt_server"))
+            stack.enter_context(patch("ai_cli.main._launch_install_origin"))
+            stack.enter_context(patch("ai_cli.main._tunnel._ensure_nats_tunnel"))
+            stack.enter_context(patch("ai_cli.session._tmux_session_names", return_value=[]))
+            stack.enter_context(patch("ai_cli.session_naming.resolve_host_alias", return_value="box"))
+            stack.enter_context(patch("ai_cli.session_naming.registered_repo_alias", return_value="hub"))
+            transport = stack.enter_context(patch("ai_cli.transport.run_ssh_with_reconnect", return_value=0))
+            code, _, err = run_cli(["ai", "c", name, "-p", "hub", "-R", "-F"], config=dispatch_config)
+            if held_here:
+                assert code == 0, err
+                transport.assert_called_once()
+                remote_shell = shlex.split(transport.call_args.args[0][-1])[-1]
+                remote_command = shlex.split(remote_shell.split("; ai ", 1)[1])
+                remote_argv = remote_command[: remote_command.index(")")]
+                launch = _launch_patches(stack, live=False, real_names=True)
+                code, _, err = run_cli(["ai", *remote_argv])
+                assert code == 0, err
+                assert launch.call_args.kwargs["name"] == title
+                assert json.loads(cos.registration_path(seeded_home).read_text())["native_agent_name"] == title
+            else:
+                assert code == 1, err
+                assert f"ada is held by {title}@{holder}" in err
+                transport.assert_not_called()
+                assert not cos.registration_path(seeded_home).exists()
+        assert chief_names.rows() == before
+
     def test_given_an_explicit_name_when_remote_chief_dispatched_then_the_name_reaches_the_remote_ai(
         self, monkeypatch, tmp_path
     ):
@@ -1867,6 +2040,37 @@ def renamed_segment(monkeypatch):
 
 @pytest.mark.usefixtures("renamed_segment")
 class TestRenamedChiefSegment:
+    def test_given_a_retired_held_title_when_remote_resume_is_allocated_then_its_worktree_is_selected(
+        self, chief_names, chief_project, fw_alias, monkeypatch
+    ):
+        from ai_cli import name_registry, session_naming
+
+        monkeypatch.setattr(session_naming, "registered_repo_alias", lambda _path: "hub")
+        slot = name_registry.Slot(CHIEF_PROJECT, "hub", "fw", "firstmate", session_naming.host_id(), "claude-code")
+        title = name_registry.reserve_hand_chosen(
+            chief_names.registry, "ada", slot, add=False, via="add-name", added_by="user", words=frozenset()
+        ).title
+        (chief_project / ".worktrees" / title).mkdir(parents=True)
+        before = chief_names.rows()
+        with patch("ai_cli.tmux_setup.config_opts_out", return_value=True):
+            code, out, err = run_renamed(
+                [
+                    "ai",
+                    "internal",
+                    "allocate-session-name",
+                    "c",
+                    "hub",
+                    "ada",
+                    "--project",
+                    CHIEF_PROJECT,
+                    "--firstmate",
+                    "--resume",
+                ]
+            )
+        assert code == 0, err
+        assert json.loads(out) == {"session_id": f"c-r-{title}", "ai_name": title}
+        assert chief_names.rows() == before
+
     @pytest.mark.parametrize("engine", ["c", "g", "p", "cx"])
     @pytest.mark.parametrize("suffix", [[], ["review"]])
     @pytest.mark.parametrize("is_remote", [False, True], ids=["local", "remote"])

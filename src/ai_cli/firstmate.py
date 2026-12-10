@@ -15,9 +15,9 @@ segment that marks a chief), ``instance_key_prefix`` (the registry's chief insta
 absolute). A launch that needs one that is unset refuses and names it. Two optional lists
 add synonyms for the built-in names: ``command_aliases`` (extra subcommands that are
 ``ai c -F``) and ``flag_aliases`` (extra long flags that are ``--chief``). A third,
-``retired_session_names``, lists segments that marked a chief before ``session_name``: a
-chief still registered under one is attached to, and told to migrate when it must be
-relaunched, while a new session named with one is refused.
+``retired_session_names``, lists segments that marked a chief before ``session_name``.
+A chief under one can be attached to or relaunched by its held first name. A relaunch
+that would rename a registered chief instead asks for migration.
 
 This module owns the launch-side bookkeeping around that home:
 
@@ -92,6 +92,11 @@ def _session_name() -> str:
     return setting("session_name").casefold()
 
 
+def _session_segments() -> tuple[str, ...]:
+    current = _session_name()
+    return (current, *retired_session_names()) if current else ()
+
+
 def retired_session_names() -> tuple[str, ...]:
     """``[firstmate] retired_session_names``, casefolded: the segments that marked a chief before.
 
@@ -108,10 +113,8 @@ def retired_session_names() -> tuple[str, ...]:
 
 def segment_pattern() -> str:
     """A regular expression matching the current chief segment or a retired one; "" with none configured."""
-    current = _session_name()
-    if not current:
-        return ""
-    return "(?:" + "|".join(re.escape(name) for name in (current, *retired_session_names())) + ")"
+    segments = _session_segments()
+    return "(?:" + "|".join(re.escape(name) for name in segments) + ")" if segments else ""
 
 
 def _chief_segment() -> re.Pattern[str] | None:
@@ -142,18 +145,24 @@ def _names_one_chief(tail: str) -> bool:
     return tail.isdigit() or (tail.isalpha() and tail.islower() and tail in _known_names())
 
 
-def is_chief_positional(name: str) -> bool:
+def is_chief_positional(name: str, *, first_name: bool = False) -> bool:
     """True when a positional session name alone asks for the chief launch.
 
     That is the configured session name, ``<name>-N``, or a full chief session name ending
     in one (``myproject-box-chief-1``, ``c-r-myproject-box-chief-1`` for session name
     ``chief``). With no session name configured, no positional name is a chief launch.
+    With ``first_name``, require a known first name as the suffix.
     """
     segments = segment_pattern()
     if not name or not segments:
         return False
     match = re.search(rf"(?:^|-){segments}(?:-([a-z0-9]+))?$", name.casefold())
-    return bool(match) and (match.group(1) is None or _names_one_chief(match.group(1)))
+    if not match:
+        return False
+    tail = match.group(1)
+    if first_name and (tail is None or not tail.isalpha()):
+        return False
+    return tail is None or _names_one_chief(tail)
 
 
 def names_a_chief(name: str) -> bool:
@@ -177,6 +186,12 @@ def chief_session_name(name: str) -> str:
     if names_a_chief(name):
         return name
     return f"{session_name}-{name}"
+
+
+def named_slot_spellings(slot: str, first_name: str) -> tuple[str, ...]:
+    """The spellings of an exact named chief slot, with the current segment first."""
+    spellings = tuple(f"{segment}-{first_name}" for segment in _session_segments())
+    return spellings if slot in spellings else ()
 
 
 def chief_slot(name: str) -> str:

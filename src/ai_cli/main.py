@@ -3316,8 +3316,11 @@ def _dispatch_internal(argv: list[str]) -> None:
             _out.emit(Tag.INTERNAL, "allocate", str(exc), err=True)
             sys.exit(1)
         use_tmux = not _tmux_setup.config_opts_out(config)
+        firstmate = "--firstmate" in argv[4:]
         try:
             _session_naming.validate_session_text(name, partial=True)
+            if firstmate:
+                name = _firstmate.chief_session_name(name)
             owner = (
                 _config._find_project_dir(
                     _config.resolve_project_alias(
@@ -3363,6 +3366,7 @@ def _dispatch_internal(argv: list[str]) -> None:
                     bare=not use_tmux,
                     repo_root=Path(repo_root) if repo_root else None,
                     reporter=_launch_reporter.active(),
+                    firstmate=firstmate,
                 )
             except (RuntimeError, _session.SessionSlotAmbiguityError) as exc:
                 _out.emit(Tag.INTERNAL, "allocate", str(exc), err=True)
@@ -3394,6 +3398,7 @@ def _dispatch_internal(argv: list[str]) -> None:
                 dry_run=False,
                 reporter=_launch_reporter.active(),
                 raise_prompt_exit=True,
+                firstmate=firstmate,
             )
         except _name_prompt.PromptExit as exc:
             if exc.code == _name_prompt.EXIT_REFUSED and exc.verdict is not None:
@@ -6263,6 +6268,7 @@ def _resolve_session_identity(
     dry_run: bool,
     reporter: LaunchReporter,
     raise_prompt_exit: bool = False,
+    firstmate: bool = False,
 ) -> tuple[str, str]:
     """``(tmux session, ai_name)`` for this launch.
 
@@ -6436,7 +6442,15 @@ def _resolve_session_identity(
         return index_names()
     if positional.kind == "title" and not naming.custom:
         return _reattach_title(
-            engine, naming_prefix, positional, registry, host, is_remote=is_remote, use_tmux=use_tmux, reporter=reporter
+            engine,
+            naming_prefix,
+            positional,
+            registry,
+            host,
+            is_remote=is_remote,
+            use_tmux=use_tmux,
+            reporter=reporter,
+            firstmate=firstmate,
         )
 
     label = positional.value or None
@@ -6508,19 +6522,31 @@ def _resolve_session_identity(
         _naming_exit(reporter, str(exc), name_prompt.EXIT_UNREACHABLE)
 
 
-def _title_held_here(snapshot, naming_prefix: str, positional, host: str) -> str | None:
-    """The title this machine holds for a bare positional name in this repository, or None.
+def _title_held_here(
+    snapshot, naming_prefix: str, positional, host: str, *, chief_slots: tuple[str, ...] = ()
+) -> str | None:
+    """The title this machine holds for a positional name in this repository, or None.
 
     A labelled title is ``{stem}-{label}-{name}``, so typing just the name composes
     ``{stem}-{name}`` and misses it. The name's row settles which title it is: one this
     machine holds under this repository's stem is the session the name refers to.
     """
-    if positional.value != positional.name:
-        return None
     row = snapshot.rows.get(positional.name) or {}
+    here = _session_naming.machine_identity(host)
+    candidates = (
+        (candidate for candidate in snapshot.rows.values() if candidate.get("name") == positional.name)
+        if chief_slots
+        else (row,)
+    )
+    titles_here = {candidate.get("title") for candidate in candidates if here.holds(candidate)}
+    for slot in chief_slots or (positional.value,):
+        title = _session_naming.compose_session_name(naming_prefix, slot)
+        if title in titles_here:
+            return title
     held = row.get("title") or ""
     if (
-        _session_naming.machine_identity(host).holds(row)
+        positional.value == positional.name
+        and here.holds(row)
         and _session_naming.row_stem_is_this_repo(row, naming_prefix)
         and held.endswith(f"-{positional.name}")
     ):
@@ -6528,7 +6554,7 @@ def _title_held_here(snapshot, naming_prefix: str, positional, host: str) -> str
     return None
 
 
-def _held_title(naming_prefix: str, clean: str):
+def _held_title(naming_prefix: str, clean: str, *, firstmate: bool):
     """``(title this machine holds for clean, positional)``; the title is None when no row here holds it.
 
     Raises :class:`ai_cli.name_registry.RegistryError` when the registry cannot be read:
@@ -6548,11 +6574,8 @@ def _held_title(naming_prefix: str, clean: str):
     if positional.kind != "title" or positional.name is None:
         return None, positional
     host = _session_naming.host_id()
-    title = _session_naming.compose_session_name(naming_prefix, positional.value)
-    row = snapshot.rows.get(positional.name) or {}
-    if row.get("title") == title and _session_naming.machine_identity(host).holds(row):
-        return title, positional
-    return _title_held_here(snapshot, naming_prefix, positional, host), positional
+    chief_slots = _firstmate.named_slot_spellings(positional.value, positional.name) if firstmate else ()
+    return _title_held_here(snapshot, naming_prefix, positional, host, chief_slots=chief_slots), positional
 
 
 @dataclass(frozen=True)
@@ -6657,6 +6680,7 @@ def _resolve_resume_target(
     bare: bool,
     repo_root: "Path | None",
     reporter: LaunchReporter,
+    firstmate: bool = False,
 ) -> _ResumeTarget:
     """The existing session ``-r NAME`` names, or a refusal that has reserved and created nothing.
 
@@ -6745,7 +6769,7 @@ def _resolve_resume_target(
     positional = None
     if clean:
         try:
-            held, positional = _held_title(naming_prefix, clean)
+            held, positional = _held_title(naming_prefix, clean, firstmate=firstmate)
         except _names.RegistryError as exc:
             _naming_exit(
                 reporter,
@@ -6856,6 +6880,7 @@ def _reattach_title(
     is_remote: bool,
     use_tmux: bool,
     reporter: LaunchReporter,
+    firstmate: bool = False,
 ) -> tuple[str, str]:
     """Reattach to a human-named title this repository holds on this machine, or refuse.
 
@@ -6865,23 +6890,23 @@ def _reattach_title(
     """
     from . import name_registry as _names
 
-    title = _session_naming.compose_session_name(naming_prefix, positional.value)
-    existing = (
-        _session._resolve_explicit_tmux_slot(engine, naming_prefix, positional.value)
-        if use_tmux
-        else _session._resolve_explicit_bare_slot(engine, naming_prefix, positional.value, is_remote=is_remote)
-    )
-    if existing:
-        return existing
+    def existing_slot(slot: str) -> tuple[str, str] | None:
+        if use_tmux:
+            return _session._resolve_explicit_tmux_slot(engine, naming_prefix, slot)
+        return _session._resolve_explicit_bare_slot(engine, naming_prefix, slot, is_remote=is_remote)
+
+    chief_slots = _firstmate.named_slot_spellings(positional.value, positional.name) if firstmate else ()
+    slots = chief_slots or (positional.value,)
+    for slot in slots:
+        if existing := existing_slot(slot):
+            return existing
     try:
         snapshot = _fetch_name_registry(registry, reporter)
     except _names.RegistryUnreachableError:
         snapshot = registry.snapshot(fetch=False)
     row = snapshot.rows.get(positional.name)
     here = _session_naming.machine_identity(host)
-    if row and row.get("title") == title and here.holds(row):
-        return _session._new_session_display_name(engine, naming_prefix, positional.value, is_remote), title
-    held_title = _title_held_here(snapshot, naming_prefix, positional, host)
+    held_title = _title_held_here(snapshot, naming_prefix, positional, host, chief_slots=chief_slots)
     if held_title:
         if use_tmux:
             held_slot = _session._slot_name(held_title, naming_prefix)
@@ -6890,7 +6915,14 @@ def _reattach_title(
                 return existing_held
         return _session_id(engine, held_title, is_remote), held_title
     holder = snapshot.holder(positional.name)
+    title = _session_naming.compose_session_name(naming_prefix, positional.value)
     held = f"{positional.name} is held by {holder}" if holder else f"no session on {host} is named {title}"
+    if chief_slots and row and not here.holds(row) and _session_naming.row_stem_is_this_repo(row, naming_prefix):
+        row_prefix = _session_naming.compose_session_name(row.get("repo_alias"), row.get("host_alias"))
+        for slot in chief_slots:
+            if row["title"] == _session_naming.compose_session_name(row_prefix, slot):
+                command = f"ai {engine} {shlex.quote(slot)} -F"
+                _naming_exit(reporter, f"{held}.\n  To reattach, on {row['machine']}, run `{command}`.", 2)
     held_here = [
         str(row.get("title") or "")
         for row in snapshot.rows.values()
@@ -7170,6 +7202,7 @@ def _do_session_launch(
     unlocked: bool = False,
     agy_overrides: "_launch_permissions.AgyLaunchOverrides | None" = None,
     take_over: bool = False,
+    firstmate: bool = False,
 ) -> None:
     agent_diagnostic_path = os.environ.pop(AGENT_DIAGNOSTIC_ENV, "")
     # One reporter for every line this launch prints. Defaulting to the active one
@@ -7910,6 +7943,7 @@ def _do_session_launch(
                                 *_naming_cli_args(_effective_naming),
                                 "--project",
                                 remote_project,
+                                *(["--firstmate"] if "--firstmate" in (remote_args or []) else []),
                                 *(["--resume"] if resume else []),
                             ],
                         )
@@ -8285,6 +8319,7 @@ def _do_session_launch(
             worktree=worktree_wanted,
             dry_run=plan_only,
             reporter=reporter,
+            firstmate=firstmate,
         )
 
     # -r/--resume NAME reaches an existing session or refuses, and it is decided HERE,
@@ -8308,6 +8343,7 @@ def _do_session_launch(
                 bare=bare,
                 repo_root=_resume_root_path,
                 reporter=reporter,
+                firstmate=firstmate,
             )
         except _session.SessionSlotAmbiguityError as exc:
             reporter.error("resume", str(exc))
@@ -9702,6 +9738,7 @@ def _session_command(engine: str):
         confined=False,
         agy_overrides=None,
         take_over=False,
+        firstmate=False,
     ):
         if remote_machine and not remote:
             raise click.UsageError("--remote-machine requires -R/--remote")
@@ -9822,6 +9859,7 @@ def _session_command(engine: str):
                 confined=confined,
                 agy_overrides=agy_overrides,
                 take_over=take_over,
+                firstmate=firstmate,
             )
         finally:
             _launch_reporter.activate(previous_reporter)
@@ -10518,7 +10556,7 @@ def _prepare_chief_launch(
         # The chief already holds its name: reattach to that title rather than reserve it again.
         naming = replace(naming, custom=None, session_names=True)
     retired = _firstmate.retired_segment(resumed_name) if resuming else ""
-    if retired:
+    if retired and (named or not _firstmate.is_chief_positional(requested_slot, first_name=True)):
         renamed = re.sub(rf"(^|-){re.escape(retired)}(-|$)", rf"\g<1>{chief_name}\g<2>", resumed_name, count=1)
         end_first = f"end its tmux session (`tmux kill-session -t ={running[1]}`), then " if running else ""
         _out.error(
@@ -10548,6 +10586,7 @@ def _prepare_chief_launch(
             worktree=not options.get("no_worktree"),
             dry_run=dry_run,
             reporter=_launch_reporter.active(),
+            firstmate=True,
         )
     except _session.SessionSlotAmbiguityError as exc:
         _out.error(Tag.COS, "start", f"{exc}")
@@ -10699,7 +10738,12 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
     naming = _NamingRequest.from_options(options)
     chief_name = _firstmate.setting("session_name").casefold()
     retired = _firstmate.retired_segment(name)
-    if retired and not options.get("remote") and not _firstmate.is_registered_chief(name, fm_home, machine_key):
+    if (
+        retired
+        and not options.get("remote")
+        and not (chief and not naming.custom and _firstmate.is_chief_positional(name, first_name=True))
+        and not _firstmate.is_registered_chief(name, fm_home, machine_key)
+    ):
         raise click.UsageError(
             f"{name!r} carries the retired firstmate segment {retired!r}; chiefs are now named with "
             f"{chief_name!r}: launch `ai {engine} {chief_name}[-SUFFIX]`, and move a session still named "
@@ -10745,6 +10789,7 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
             confined=confined,
             agy_overrides=agy_overrides,
             take_over=take_over,
+            firstmate=chief,
         )
     except SystemExit as exc:
         # As the remote side of -R, a launch that refused before handing off exits with a
