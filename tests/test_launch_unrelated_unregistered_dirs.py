@@ -38,7 +38,9 @@ def _dry_run(isatty: bool):
         patch("ai_cli.session._resolve_is_remote", return_value=False),
         patch("ai_cli.session.get_project_prefix", return_value="MYPROJECT"),
         patch("ai_cli.session.detect_repo_root", return_value="/tmp/repo"),
-        patch("ai_cli.main._resolve_session_identity", return_value=("c-myproject-1", "myproject-1")),
+        patch(
+            "ai_cli.session_launch.identity._resolve_session_identity", return_value=("c-myproject-1", "myproject-1")
+        ),
         patch("ai_cli.tmux_setup.tmux_present", return_value=True),
         patch("ai_cli.session.create_worktree", side_effect=AssertionError("dry run created a worktree")),
         patch("os.execvp", side_effect=AssertionError("dry run executed")),

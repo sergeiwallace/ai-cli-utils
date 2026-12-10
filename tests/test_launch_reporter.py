@@ -17,7 +17,8 @@ from ai_cli import main as main_module
 from ai_cli import session as session_module
 from ai_cli import tmux_setup as tmux_setup_module
 from ai_cli.launch_reporter import InstallOrigin, LaunchReporter
-from ai_cli.main import _do_session_launch, _launch_install_origin, cli
+from ai_cli.main import _launch_install_origin, cli
+from ai_cli.session_launch.launch import _do_session_launch
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -69,7 +70,9 @@ def test_given_local_launch_when_worktree_and_handoff_run_then_they_are_reported
         patch("ai_cli.main._direnv_setup.ensure_direnv"),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
         patch("ai_cli.trust.ensure_workspace_trusted"),
-        patch("ai_cli.main._resolve_session_identity", return_value=("c-myproject-1", "myproject-1")),
+        patch(
+            "ai_cli.session_launch.identity._resolve_session_identity", return_value=("c-myproject-1", "myproject-1")
+        ),
         patch("ai_cli.session.detect_repo_root", return_value=None),
         patch("ai_cli.session.create_worktree", return_value=(worktree, False)),
         patch("ai_cli.main.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
@@ -77,7 +80,7 @@ def test_given_local_launch_when_worktree_and_handoff_run_then_they_are_reported
         patch("ai_cli.main.detect_phantom_deleted_files", return_value=[]),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
         patch("ai_cli.main.subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")),
-        patch("ai_cli.main._exec_with_direnv", side_effect=SystemExit(0)),
+        patch("ai_cli.session_launch.terminal._exec_with_direnv", side_effect=SystemExit(0)),
     ):
         with pytest.raises(SystemExit):
             _do_session_launch(
@@ -109,7 +112,7 @@ def test_given_reexec_marker_when_session_command_starts_then_it_reports_continu
     with (
         patch("sys.argv", ["ai", "c"]),
         patch("ai_cli.main._auto_update_if_stale", return_value=False),
-        patch("ai_cli.main._do_session_launch"),
+        patch("ai_cli.session_launch.launch._do_session_launch"),
         patch("ai_cli.main.trigger_background_update"),
         patch("ai_cli.tunnel._ensure_nats_tunnel"),
     ):
@@ -468,7 +471,9 @@ def test_given_no_reporter_when_launching_then_the_active_reporter_is_used(tmp_p
         patch("ai_cli.main._direnv_setup.ensure_direnv", return_value=MagicMock(installed=True, detail="")),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
         patch("ai_cli.trust.ensure_workspace_trusted"),
-        patch("ai_cli.main._resolve_session_identity", return_value=("c-myproject-1", "myproject-1")),
+        patch(
+            "ai_cli.session_launch.identity._resolve_session_identity", return_value=("c-myproject-1", "myproject-1")
+        ),
         patch("ai_cli.session.detect_repo_root", return_value=None),
         patch("ai_cli.session.create_worktree", return_value=(worktree, True)),
         patch("ai_cli.main.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
@@ -476,7 +481,7 @@ def test_given_no_reporter_when_launching_then_the_active_reporter_is_used(tmp_p
         patch("ai_cli.main.detect_phantom_deleted_files", return_value=[]),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
         patch("ai_cli.main.subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")),
-        patch("ai_cli.main._exec_with_direnv", side_effect=SystemExit(0)),
+        patch("ai_cli.session_launch.terminal._exec_with_direnv", side_effect=SystemExit(0)),
     ):
         with pytest.raises(SystemExit):
             _do_session_launch(
@@ -554,7 +559,7 @@ def test_given_quiet_session_command_when_it_starts_then_the_active_reporter_car
         patch("sys.argv", ["ai", "c", "-q"]),
         patch("ai_cli.main._ensure_dolt_server"),
         patch("ai_cli.main._auto_update_if_stale", return_value=False),
-        patch("ai_cli.main._do_session_launch", side_effect=_capture),
+        patch("ai_cli.session_launch.launch._do_session_launch", side_effect=_capture),
         patch("ai_cli.main.trigger_background_update"),
         patch("ai_cli.tunnel._ensure_nats_tunnel"),
     ):

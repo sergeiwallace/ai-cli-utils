@@ -34,7 +34,8 @@ from process_wait import process_wait_seconds
 
 from ai_cli import launch_reporter, tmux_ownership, tmux_setup
 from ai_cli.canonical_worktrees import register_canonical_worktree
-from ai_cli.main import _REMOTE_SHELL_PROBE_CMD, _do_session_launch
+from ai_cli.session_launch.launch import _do_session_launch
+from ai_cli.session_launch.remote import _REMOTE_SHELL_PROBE_CMD
 
 _TMUX_RUNNABLE, _TMUX_SKIP_REASON = tmux_runnable()
 
@@ -526,7 +527,7 @@ def test_given_no_remote_session_when_relaunched_by_hand_on_a_terminal_then_its_
         with (
             _tmux_versions_agreeing(),
             patch("ai_cli.config.validate_registry_completeness", return_value=True),
-            patch("ai_cli.main._resolve_remote_project", return_value=("", "")),
+            patch("ai_cli.session_launch.remote._resolve_remote_project", return_value=("", "")),
             patch("ai_cli.session.cleanup_stale_sessions"),
             patch("ai_cli.session._tmux_session_names", side_effect=lambda: [s.name for s in server.sessions]),
             patch("ai_cli.config.get_current_project_name", return_value="myproject"),
@@ -615,7 +616,7 @@ def test_given_locally_launched_session_when_remote_client_relaunches_it_then_at
     with (
         _tmux_versions_agreeing(),
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
-        patch("ai_cli.main._resolve_remote_project", return_value=("", "")),
+        patch("ai_cli.session_launch.remote._resolve_remote_project", return_value=("", "")),
         patch("ai_cli.session.cleanup_stale_sessions"),
         patch("ai_cli.session._tmux_session_names", side_effect=lambda: [s.name for s in server.sessions]),
         patch("ai_cli.config.get_current_project_name", return_value="myhub"),
@@ -871,7 +872,7 @@ def _remote_side_launch(server, **overrides):
     with (
         _tmux_versions_agreeing(),
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
-        patch("ai_cli.main._resolve_remote_project", return_value=("", "")),
+        patch("ai_cli.session_launch.remote._resolve_remote_project", return_value=("", "")),
         patch("ai_cli.session.cleanup_stale_sessions"),
         patch("ai_cli.session._tmux_session_names", side_effect=lambda: [s.name for s in server.sessions]),
         patch(
@@ -1463,7 +1464,7 @@ def test_given_uppercase_registered_prefix_when_new_session_launched_then_output
         patch("ai_cli.session.create_worktree", return_value=(worktree, True)) as create_worktree,
         patch("ai_cli.trust.ensure_workspace_trusted"),
         patch("ai_cli.main.repair_bare_worktree_config"),
-        patch("ai_cli.main._has_conflict_or_unknown", return_value=False),
+        patch("ai_cli.session_launch.launch._has_conflict_or_unknown", return_value=False),
         patch("ai_cli.main.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
         patch("ai_cli.main.detect_missing_tracked_symlinks", return_value=[]),
         patch("ai_cli.main.detect_phantom_deleted_files", return_value=[]),
@@ -1509,7 +1510,7 @@ def test_given_uppercase_repo_prefix_when_bare_session_launches_then_real_artifa
         patch("ai_cli.trust.ensure_workspace_trusted"),
         patch("ai_cli.main.repair_bare_worktree_config"),
         patch("ai_cli.session.repair_bare_worktree_config"),
-        patch("ai_cli.main._has_conflict_or_unknown", return_value=False),
+        patch("ai_cli.session_launch.launch._has_conflict_or_unknown", return_value=False),
         patch("ai_cli.main.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
         patch("ai_cli.main.detect_missing_tracked_symlinks", return_value=[]),
         patch("ai_cli.main.detect_phantom_deleted_files", return_value=[]),

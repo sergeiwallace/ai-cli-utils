@@ -18,7 +18,6 @@ from ai_cli.main import (
     _UPDATE_RETRY_MAX_SECONDS,
     _assign_iterm2_color_slot,
     _auto_update_if_stale,
-    _bare_engine_command,
     _cmd_tunnel_start,
     _cmd_tunnel_status,
     _cmd_tunnel_stop,
@@ -38,6 +37,7 @@ from ai_cli.main import (
     load_config,
 )
 from ai_cli.native_deps import InstallResult
+from ai_cli.session_launch.engine_command import _bare_engine_command
 from ai_cli.session_script import resolve_session_shell
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
@@ -718,8 +718,8 @@ def test_given_matching_claude_transcript_when_bare_launching_then_resumes_its_s
     transcript = Path("/tmp/aaaaaaaa-0000-4000-8000-000000000001.jsonl")
 
     with (
-        patch("ai_cli.main._find_cc_session_candidates_by_title", return_value=[transcript]),
-        patch("ai_cli.main._cc_session_is_live", return_value=(False, None)),
+        patch("ai_cli.session_launch.claude_resume._find_cc_session_candidates_by_title", return_value=[transcript]),
+        patch("ai_cli.session_launch.claude_resume._cc_session_is_live", return_value=(False, None)),
     ):
         command = _bare_engine_command("c", "session-1", Path("/tmp"), None, "--no-sandbox", [])
 
@@ -727,7 +727,10 @@ def test_given_matching_claude_transcript_when_bare_launching_then_resumes_its_s
 
 
 def test_given_invalid_claude_transcript_id_when_bare_launching_then_fails_loudly():
-    with patch("ai_cli.main._find_cc_session_candidates_by_title", return_value=[Path("/tmp/not-a-session-id.jsonl")]):
+    with patch(
+        "ai_cli.session_launch.claude_resume._find_cc_session_candidates_by_title",
+        return_value=[Path("/tmp/not-a-session-id.jsonl")],
+    ):
         with pytest.raises(RuntimeError, match="invalid session UUID"):
             _bare_engine_command("c", "session-1", Path("/tmp"), None, "--no-sandbox", [])
 
@@ -739,10 +742,10 @@ def test_given_resolve_continue_target_with_lone_mismatch_confirmed_then_prints_
     transcript = Path("/tmp/aaaaaaaa-0000-4000-8000-00000000000f.jsonl")
 
     with (
-        patch("ai_cli.main._find_cc_session_candidates_by_title", return_value=[]),
-        patch("ai_cli.main._find_lone_mismatched_cc_session", return_value=transcript),
-        patch("ai_cli.main._confirm_mismatched_title_resume", return_value=True),
-        patch("ai_cli.main._cc_session_is_live", return_value=(False, None)),
+        patch("ai_cli.session_launch.claude_resume._find_cc_session_candidates_by_title", return_value=[]),
+        patch("ai_cli.session_launch.claude_resume._find_lone_mismatched_cc_session", return_value=transcript),
+        patch("ai_cli.session_launch.claude_resume._confirm_mismatched_title_resume", return_value=True),
+        patch("ai_cli.session_launch.claude_resume._cc_session_is_live", return_value=(False, None)),
         pytest.raises(SystemExit) as exc_info,
     ):
         _handle_internal(["resolve-continue-target", "/tmp", "session-1"])
@@ -755,9 +758,9 @@ def test_given_resolve_continue_target_with_lone_mismatch_declined_then_prints_n
     transcript = Path("/tmp/aaaaaaaa-0000-4000-8000-000000000010.jsonl")
 
     with (
-        patch("ai_cli.main._find_cc_session_candidates_by_title", return_value=[]),
-        patch("ai_cli.main._find_lone_mismatched_cc_session", return_value=transcript),
-        patch("ai_cli.main._confirm_mismatched_title_resume", return_value=False),
+        patch("ai_cli.session_launch.claude_resume._find_cc_session_candidates_by_title", return_value=[]),
+        patch("ai_cli.session_launch.claude_resume._find_lone_mismatched_cc_session", return_value=transcript),
+        patch("ai_cli.session_launch.claude_resume._confirm_mismatched_title_resume", return_value=False),
         pytest.raises(SystemExit) as exc_info,
     ):
         _handle_internal(["resolve-continue-target", "/tmp", "session-1"])
@@ -767,7 +770,7 @@ def test_given_resolve_continue_target_with_lone_mismatch_declined_then_prints_n
 
 
 def test_given_pi_missing_from_path_when_launching_then_reports_pi(capsys):
-    from ai_cli.main import _do_session_launch
+    from ai_cli.session_launch.launch import _do_session_launch
 
     with (
         patch("ai_cli.main.shutil.which", return_value=None),
@@ -796,7 +799,7 @@ def test_given_pi_missing_from_path_when_launching_then_reports_pi(capsys):
 
 
 def test_given_codex_missing_from_path_when_launching_then_reports_codex(capsys):
-    from ai_cli.main import _do_session_launch
+    from ai_cli.session_launch.launch import _do_session_launch
 
     with (
         patch("ai_cli.main.shutil.which", return_value=None),
@@ -1554,7 +1557,7 @@ class TestDoSessionLaunchTmuxGuard:
         Regression test for the bug where the tmux guard exited with code 1 on Windows
         instead of continuing in bare mode.
         """
-        from ai_cli.main import _do_session_launch
+        from ai_cli.session_launch.launch import _do_session_launch
 
         with (
             patch("sys.platform", "win32"),
@@ -1572,7 +1575,7 @@ class TestDoSessionLaunchTmuxGuard:
         assert exc_info.value.code != 1, "Windows + no tmux should fall back to bare mode, not exit 1"
 
     def test_when_win32_and_tmux_found_then_does_not_exit_early(self, capsys):
-        from ai_cli.main import _do_session_launch
+        from ai_cli.session_launch.launch import _do_session_launch
 
         # With tmux present on "Windows", the guard passes and execution continues
         # into the normal launch path (which we stop at session resolution)
@@ -1601,7 +1604,7 @@ class TestDoSessionLaunchTmuxGuard:
         launch precondition. The remediation text is still required — the operator
         should know what bare mode costs them — but the launch continues.
         """
-        from ai_cli.main import _do_session_launch
+        from ai_cli.session_launch.launch import _do_session_launch
 
         with (
             patch("sys.platform", "linux"),
@@ -1629,7 +1632,7 @@ class TestDoSessionLaunchTmuxGuard:
         tmux at all, which would quietly strip detach/reattach from every host
         that merely needed one `brew install`.
         """
-        from ai_cli.main import _do_session_launch
+        from ai_cli.session_launch.launch import _do_session_launch
 
         with (
             patch("sys.platform", "linux"),
@@ -1646,7 +1649,7 @@ class TestDoSessionLaunchTmuxGuard:
 
     def test_when_win32_and_tmux_missing_then_no_install_is_attempted(self):
         """Nothing installs a tmux on Windows unattended, so an install attempt there is pure noise."""
-        from ai_cli.main import _do_session_launch
+        from ai_cli.session_launch.launch import _do_session_launch
 
         with (
             patch("sys.platform", "win32"),
@@ -1668,7 +1671,7 @@ class TestDoSessionLaunchTmuxGuard:
         observable through the notice: an install that reported success and still
         launched bare would look identical to no install at all.
         """
-        from ai_cli.main import _do_session_launch
+        from ai_cli.session_launch.launch import _do_session_launch
 
         with (
             patch("sys.platform", "linux"),
@@ -1686,7 +1689,7 @@ class TestDoSessionLaunchTmuxGuard:
         assert "launching in bare mode instead" not in err
 
     def test_when_darwin_and_tmux_unavailable_then_hint_is_homebrew(self, capsys):
-        from ai_cli.main import _do_session_launch
+        from ai_cli.session_launch.launch import _do_session_launch
 
         with (
             patch("sys.platform", "darwin"),
@@ -1709,7 +1712,7 @@ class TestDoSessionLaunchTmuxGuard:
         working and the only symptom would be a machine that cannot launch a session
         at all.
         """
-        from ai_cli.main import _do_session_launch
+        from ai_cli.session_launch.launch import _do_session_launch
 
         kwargs = self._base_kwargs()
         kwargs["config"] = {"session": {"use_tmux": False}}
@@ -1729,7 +1732,7 @@ class TestDoSessionLaunchTmuxGuard:
 
 class TestDoSessionLaunchRegistryDiscovery:
     def test_given_legacy_remote_session_when_local_index_launch_then_reuses_legacy_worktree(self):
-        from ai_cli.main import _do_session_launch
+        from ai_cli.session_launch.launch import _do_session_launch
 
         kwargs = {
             "engine": "c",
@@ -1767,7 +1770,7 @@ class TestDoSessionLaunchRegistryDiscovery:
         create_worktree.assert_called_once_with("app-7", with_status=True)
 
     def test_given_named_launch_and_unregistered_other_project_when_started_then_skips_registry_prompt(self):
-        from ai_cli.main import _do_session_launch
+        from ai_cli.session_launch.launch import _do_session_launch
 
         kwargs = {
             "engine": "c",
@@ -1791,7 +1794,7 @@ class TestDoSessionLaunchRegistryDiscovery:
             patch("ai_cli.session.is_current_project_resolved", return_value=True),
             patch("ai_cli.session.get_project_prefix", return_value="app"),
             patch("ai_cli.session.cleanup_stale_sessions"),
-            patch("ai_cli.main._resolve_session_identity", return_value=("c-app-1", "app-1")),
+            patch("ai_cli.session_launch.identity._resolve_session_identity", return_value=("c-app-1", "app-1")),
             patch("ai_cli.session.create_worktree", return_value=Path("/tmp/project-worktree")),
             patch("subprocess.run", side_effect=SystemExit(0)),
         ):
@@ -1836,7 +1839,10 @@ class TestDoSessionLaunchRegistryDiscovery:
             patch("ai_cli.session._resolve_is_remote", return_value=False),
             patch("ai_cli.session.get_project_prefix", return_value="MYPROJECT"),
             patch("ai_cli.session.cleanup_stale_sessions"),
-            patch("ai_cli.main._resolve_session_identity", return_value=("c-myproject-2", "myproject-2")),
+            patch(
+                "ai_cli.session_launch.identity._resolve_session_identity",
+                return_value=("c-myproject-2", "myproject-2"),
+            ),
             patch("ai_cli.trust.ensure_workspace_trusted"),
             patch("ai_cli.main.os.execvp", side_effect=SystemExit(0)),
             patch("ai_cli.main.subprocess.run", side_effect=fake_run),

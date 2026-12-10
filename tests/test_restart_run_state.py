@@ -22,6 +22,7 @@ from test_session_restart import world as world
 from ai_cli import config, main, session_restart
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
+from ai_cli.session_launch import engine_command as launch_engine_command
 from ai_cli.session_lifecycle_script import session_state_functions
 from ai_cli.session_script import POSIX_AGENT_RUN, WINDOWS_AGENT_RUN, WINDOWS_CHILD_INT, get_engine_script
 
@@ -39,7 +40,7 @@ def programs(tmp_path, monkeypatch):
     # The fixture is a POSIX program, and a Windows launcher renders a different one by
     # design (no terminal handoff, native pids); certify like against like on every host.
     monkeypatch.setattr(main._session_script, "_native_windows_launcher", lambda: False)
-    return legacy, main._engine_script_from_meta(metadata)
+    return legacy, launch_engine_command._engine_script_from_meta(metadata)
 
 
 @pytest.fixture
@@ -248,7 +249,9 @@ def test_given_old_supervisor_when_ac_i_4_child_refreshes_then_real_final_exit_i
     (root / "myproject" / "pyproject.toml").write_text('[tool.ai-cli]\ntask_prefix = "myproject"\n', encoding="utf-8")
     metadata = session_restart._object(config.get_xdg_state_home() / f"session-meta-{SESSION}.json")
     old_inode = script.stat().st_ino
-    main._write_launch_script_if_changed(script, main._engine_script_from_meta(metadata))
+    launch_engine_command._write_launch_script_if_changed(
+        script, launch_engine_command._engine_script_from_meta(metadata)
+    )
     assert script.stat().st_ino != old_inode
     os.kill(initial["pid"], signal.SIGTERM)
     replacement = _wait_for(lambda: launches()[1] if len(launches()) == 2 else None, supervisor)
@@ -407,7 +410,7 @@ def windows_program(programs, monkeypatch):
     legacy, _ = programs
     metadata_line = next(line for line in legacy.splitlines() if "printf '%s'" in line and "session-meta-" in line)
     monkeypatch.setattr(main._session_script, "_native_windows_launcher", lambda: True)
-    return main._engine_script_from_meta(json.loads(shlex.split(metadata_line)[2]))
+    return launch_engine_command._engine_script_from_meta(json.loads(shlex.split(metadata_line)[2]))
 
 
 def test_given_windows_program_launched_before_the_foreground_agent_when_compared_then_it_is_compatible(

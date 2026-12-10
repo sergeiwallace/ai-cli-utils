@@ -15,7 +15,10 @@ from name_fleet import HOST, OTHER_HOST, REPO, build_fleet
 
 from ai_cli import main, name_prompt
 from ai_cli import name_registry as reg
-from ai_cli.main import _REMOTE_SHELL_PROBE_CMD, cli
+from ai_cli.main import cli
+from ai_cli.session_launch import identity as launch_identity
+from ai_cli.session_launch import remote as launch_remote
+from ai_cli.session_launch.remote import _REMOTE_SHELL_PROBE_CMD
 
 WORDS = frozenset({"may", "sun", "dirk", "valleys"})
 OTHER_SLOT = reg.Slot(repo=REPO, repo_alias=REPO, host_alias="two", label=None, machine=OTHER_HOST, client="codex")
@@ -95,11 +98,11 @@ def _run_remote_allocator_in_process(tokens: list[str]) -> subprocess.CompletedP
 def _allocate_against_remote(engine: str = "c"):
     def allocate(candidate: str | None, allow_override: bool) -> tuple[str, str]:
         naming = (
-            main._NamingRequest(custom=candidate, allow_name=allow_override)
+            launch_identity._NamingRequest(custom=candidate, allow_name=allow_override)
             if candidate is not None
-            else main._NamingRequest(session_names=True)
+            else launch_identity._NamingRequest(session_names=True)
         )
-        naming_args = [*main._naming_cli_args(naming), "--project", REPO]
+        naming_args = [*launch_identity._naming_cli_args(naming), "--project", REPO]
         real_run = _run_remote_allocator_in_process
 
         def fake_ssh(command, **_kwargs):
@@ -107,7 +110,7 @@ def _allocate_against_remote(engine: str = "c"):
             return real_run(inner[inner.index("allocate-session-name") :])
 
         with patch("ai_cli.main.subprocess.run", side_effect=fake_ssh):
-            return main._request_remote_session_allocation(
+            return launch_remote._request_remote_session_allocation(
                 ["ssh", "-T", "user@example.com"], engine, REPO, "", "zsh", naming_args
             )
 
@@ -150,11 +153,11 @@ def _run_remote_cli(argv: list[str], *, terminal: bool, reader: ScriptedIO | Non
         patch("ai_cli.config.get_project_aliases", return_value={}),
         patch("ai_cli.config.resolve_project_prefix_by_name", return_value=REPO),
         patch("ai_cli.config._can_prompt", return_value=terminal),
-        patch("ai_cli.main._prompt_line", side_effect=prompt_fn),
+        patch("ai_cli.session_launch.identity._prompt_line", side_effect=prompt_fn),
         patch("ai_cli.main.shutil.which", side_effect=fake_which),
         patch("ai_cli.direnv_setup.ensure_direnv"),
         patch("ai_cli.main.trigger_background_update"),
-        patch("ai_cli.main._track_launch"),
+        patch("ai_cli.session_launch.launch._track_launch"),
         patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
         patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
         patch("ai_cli.main.subprocess.run", side_effect=fake_ssh),
@@ -426,7 +429,9 @@ def test_given_remote_firstmate_with_allow_name_when_prepared_then_allow_name_is
     )
     options = {"name": "", "project": "", "remote": True}
 
-    args = main._prepare_chief_launch("c", "", "", options, main._NamingRequest(custom="dirk", allow_name=True))
+    args = main._prepare_chief_launch(
+        "c", "", "", options, launch_identity._NamingRequest(custom="dirk", allow_name=True)
+    )
 
     assert "--name" in args and "dirk" in args
     assert "--allow-name" in args

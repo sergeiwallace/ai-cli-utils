@@ -157,14 +157,14 @@ def pi_env(tmp_path, monkeypatch, interactive_terminal, register_repo):
         ("ai_cli.main.repair_bare_worktree_config", {}),
         ("ai_cli.main._windows_ownership.repair_refused_repository", {"return_value": []}),
         ("ai_cli.canonical_worktrees.register_canonical_worktree", {"return_value": ("kept", repo / ".worktrees")}),
-        ("ai_cli.main._exec_handoff", {"side_effect": fake_handoff}),
-        ("ai_cli.main._bare_agent_handoff", {"side_effect": lambda *_a, **_kw: fake_handoff}),
+        ("ai_cli.session_launch.terminal._exec_handoff", {"side_effect": fake_handoff}),
+        ("ai_cli.session_launch.terminal._bare_agent_handoff", {"side_effect": lambda *_a, **_kw: fake_handoff}),
         (
-            "ai_cli.main._exec_with_direnv",
+            "ai_cli.session_launch.terminal._exec_with_direnv",
             {"side_effect": lambda _root, cmd, handoff=None: fake_handoff(cmd[0], cmd)},
         ),
-        ("ai_cli.main._prepare_project_environment", {}),
-        ("ai_cli.main._resume_suspended_panes", {}),
+        ("ai_cli.session_launch.terminal._prepare_project_environment", {}),
+        ("ai_cli.session_launch.claude_resume._resume_suspended_panes", {}),
         ("ai_cli.main._session_launch_state.reattach", {}),
         ("ai_cli.main._session_launch_state.register_launch", {}),
         ("ai_cli.main._session_launch_state.handoff", {"side_effect": lambda _sid, h: h}),
@@ -177,7 +177,7 @@ def pi_env(tmp_path, monkeypatch, interactive_terminal, register_repo):
         ("ai_cli.main._process_manager._start_stale_session_reaper_for_launch", {}),
         ("ai_cli.main._iterm2._configure_tmux_for_iterm2", {}),
         ("ai_cli.main._iterm2._rename_tmux_window", {}),
-        ("ai_cli.main._track_launch", {}),
+        ("ai_cli.session_launch.launch._track_launch", {}),
         ("ai_cli.main._stale_session_reaper.SubprocessTmuxAdapter.sessions", {"return_value": []}),
     ]
 

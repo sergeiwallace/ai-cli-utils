@@ -466,7 +466,7 @@ def test_live_sessions_given_an_unreadable_proc_when_scanned_then_the_session_co
 
 def test_record_liveness_given_an_unreadable_proc_when_classified_then_never_gone(world, unreadable_proc):
     """``gone`` authorises pruning the record, so an unreadable probe must never produce it."""
-    from ai_cli.main import _cc_record_liveness
+    from ai_cli.session_launch.claude_resume import _cc_record_liveness
 
     assert _cc_record_liveness({"pid": 4242, "procStart": 1}, unreadable_proc) != "gone"
 

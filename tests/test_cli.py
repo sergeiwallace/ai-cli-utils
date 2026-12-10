@@ -26,15 +26,15 @@ from ai_cli.main import (
     _cmd_tunnel_status,
     _cmd_tunnel_stop,
     _configure_tmux_for_iterm2,
-    _decode_tmux_stderr,
     _ensure_nats_tunnel,
     _install_is_editable,
     _installed_source_fingerprint,
-    build_tmux_env_flags,
     cli,
     get_engine_script,
     trigger_background_update,
 )
+from ai_cli.session_launch.engine_command import build_tmux_env_flags
+from ai_cli.session_launch.terminal import _decode_tmux_stderr
 from ai_cli.session_script import resolve_session_shell
 from ai_cli.tmux_ownership import TmuxSessionIdentity
 
@@ -432,7 +432,7 @@ class TestCliSessionSetupBranches:
         precondition for starting a session — see
         tests/test_session_launch_locality.py for that fallback behaviour.
         """
-        from ai_cli.main import _exec_with_direnv
+        from ai_cli.session_launch.terminal import _exec_with_direnv
 
         with patch("os.execvp", side_effect=FileNotFoundError):
             with pytest.raises(SystemExit) as exc_info:
@@ -459,15 +459,18 @@ class TestCliSessionSetupBranches:
             patch("sys.argv", ["ai", "c", "--bare"]),
             patch("ai_cli.config.load_config", return_value={}),
             patch("ai_cli.session.get_project_prefix", return_value="session"),
-            patch("ai_cli.main._resolve_session_identity", return_value=("c-session-tst-1", "session-tst-1")),
+            patch(
+                "ai_cli.session_launch.identity._resolve_session_identity",
+                return_value=("c-session-tst-1", "session-tst-1"),
+            ),
             patch("ai_cli.session.is_current_project_resolved", return_value=True),
             patch("ai_cli.session.create_worktree", return_value=(tmp_path, False)),
             patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.main._direnv_env_usable", return_value=True),
+            patch("ai_cli.session_launch.terminal._direnv_env_usable", return_value=True),
             patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")),
             patch.dict(os.environ, {"STALE_PROJECT_OVERRIDE": "present"}),
             patch("os.execvp", side_effect=SystemExit(0)) as mock_exec,
-            patch("ai_cli.main._pty_handoff", return_value=mock_exec),
+            patch("ai_cli.session_launch.terminal._pty_handoff", return_value=mock_exec),
         ):
             with pytest.raises(SystemExit):
                 cli()
@@ -493,13 +496,16 @@ class TestCliSessionSetupBranches:
             patch("sys.argv", ["ai", "g", "--bare"]),
             patch("ai_cli.config.load_config", return_value={}),
             patch("ai_cli.session.get_project_prefix", return_value="session"),
-            patch("ai_cli.main._resolve_session_identity", return_value=("g-session-tst-1", "session-tst-1")),
+            patch(
+                "ai_cli.session_launch.identity._resolve_session_identity",
+                return_value=("g-session-tst-1", "session-tst-1"),
+            ),
             patch("ai_cli.session.is_current_project_resolved", return_value=True),
             patch("ai_cli.session.create_worktree", return_value=(tmp_path, False)),
             patch("ai_cli.main.trigger_background_update"),
             patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")),
             patch("os.execvp", side_effect=SystemExit(0)) as mock_exec,
-            patch("ai_cli.main._pty_handoff", return_value=mock_exec),
+            patch("ai_cli.session_launch.terminal._pty_handoff", return_value=mock_exec),
         ):
             with pytest.raises(SystemExit):
                 cli()
@@ -520,13 +526,16 @@ class TestCliSessionSetupBranches:
             patch("sys.argv", ["ai", "g", "--bare"]),
             patch("ai_cli.config.load_config", return_value={}),
             patch("ai_cli.session.get_project_prefix", return_value="session"),
-            patch("ai_cli.main._resolve_session_identity", return_value=("g-session-tst-1", "session-tst-1")),
+            patch(
+                "ai_cli.session_launch.identity._resolve_session_identity",
+                return_value=("g-session-tst-1", "session-tst-1"),
+            ),
             patch("ai_cli.session.is_current_project_resolved", return_value=True),
             patch("ai_cli.session.create_worktree", return_value=_successful_worktree(tmp_path, "session-tst-1")),
             patch("ai_cli.main.trigger_background_update"),
             patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")),
             patch("os.execvp", side_effect=SystemExit(0)) as mock_exec,
-            patch("ai_cli.main._pty_handoff", return_value=mock_exec),
+            patch("ai_cli.session_launch.terminal._pty_handoff", return_value=mock_exec),
         ):
             with pytest.raises(SystemExit):
                 cli()
@@ -541,13 +550,16 @@ class TestCliSessionSetupBranches:
             patch("sys.argv", ["ai", "g", "--sandbox", "--bare"]),
             patch("ai_cli.config.load_config", return_value={}),
             patch("ai_cli.session.get_project_prefix", return_value="session"),
-            patch("ai_cli.main._resolve_session_identity", return_value=("g-session-tst-1", "session-tst-1")),
+            patch(
+                "ai_cli.session_launch.identity._resolve_session_identity",
+                return_value=("g-session-tst-1", "session-tst-1"),
+            ),
             patch("ai_cli.session.is_current_project_resolved", return_value=True),
             patch("ai_cli.session.create_worktree", return_value=_successful_worktree(tmp_path, "session-tst-1")),
             patch("ai_cli.main.trigger_background_update"),
             patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")),
             patch("os.execvp", side_effect=SystemExit(0)) as mock_exec,
-            patch("ai_cli.main._pty_handoff", return_value=mock_exec),
+            patch("ai_cli.session_launch.terminal._pty_handoff", return_value=mock_exec),
         ):
             with pytest.raises(SystemExit):
                 cli()
@@ -568,7 +580,10 @@ class TestCliSessionSetupBranches:
             with patch("ai_cli.config.load_config", return_value={}):
                 with (
                     patch("ai_cli.session.get_project_prefix", return_value="session"),
-                    patch("ai_cli.main._resolve_session_identity", return_value=("g-session-tst-1", "session-tst-1")),
+                    patch(
+                        "ai_cli.session_launch.identity._resolve_session_identity",
+                        return_value=("g-session-tst-1", "session-tst-1"),
+                    ),
                 ):
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.iterm2._emit_iterm2_profile_setup"):
@@ -610,7 +625,10 @@ class TestCliSessionSetupBranches:
             patch("sys.argv", ["ai", "g", "1", "--sandbox"]),
             patch("ai_cli.config.load_config", return_value={}),
             patch("ai_cli.session.get_project_prefix", return_value="session"),
-            patch("ai_cli.main._resolve_session_identity", return_value=("g-session-tst-1", "session-tst-1")),
+            patch(
+                "ai_cli.session_launch.identity._resolve_session_identity",
+                return_value=("g-session-tst-1", "session-tst-1"),
+            ),
             patch("ai_cli.main.trigger_background_update"),
             patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
             patch("ai_cli.session.create_worktree", return_value=_successful_worktree(tmp_path, "session-tst-1")),
@@ -680,7 +698,10 @@ class TestCliSessionSetupBranches:
             with patch("ai_cli.config.load_config", return_value={}):
                 with (
                     patch("ai_cli.session.get_project_prefix", return_value="session"),
-                    patch("ai_cli.main._resolve_session_identity", return_value=("g-session-tst-1", "session-tst-1")),
+                    patch(
+                        "ai_cli.session_launch.identity._resolve_session_identity",
+                        return_value=("g-session-tst-1", "session-tst-1"),
+                    ),
                 ):
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.iterm2._emit_iterm2_profile_setup"):
@@ -776,7 +797,10 @@ class TestCliSessionSetupBranches:
             patch("sys.argv", ["ai", "g", "1"]),
             patch("ai_cli.config.load_config", return_value={}),
             patch("ai_cli.session.get_project_prefix", return_value="session"),
-            patch("ai_cli.main._resolve_session_identity", return_value=("g-session-tst-1", "session-tst-1")),
+            patch(
+                "ai_cli.session_launch.identity._resolve_session_identity",
+                return_value=("g-session-tst-1", "session-tst-1"),
+            ),
             patch("ai_cli.main.trigger_background_update"),
             patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
             patch("ai_cli.session.create_worktree", return_value=_successful_worktree(tmp_path, "session-tst-1")),
@@ -815,7 +839,7 @@ class TestCliSessionSetupBranches:
             patch("ai_cli.config.get_project_aliases", return_value={}),
             patch("ai_cli.config.resolve_project_prefix_by_name", return_value="mp"),
             patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.main._request_remote_session_allocation", return_value=("c-r-mp-1", "mp-1")),
+            patch("ai_cli.session_launch.remote._request_remote_session_allocation", return_value=("c-r-mp-1", "mp-1")),
             patch("ai_cli.transport._is_vpn_active", return_value=False),
             patch("ai_cli.transport._run_transport_loop", side_effect=fake_transport_loop),
             patch("ai_cli.transport._ensure_vpn_watcher"),
@@ -839,7 +863,8 @@ class TestCliSessionSetupBranches:
             patch("ai_cli.config.get_project_aliases", return_value={}),
             patch("ai_cli.main.trigger_background_update"),
             patch(
-                "ai_cli.main._request_remote_session_allocation", return_value=("c-r-session-tst-1", "session-tst-1")
+                "ai_cli.session_launch.remote._request_remote_session_allocation",
+                return_value=("c-r-session-tst-1", "session-tst-1"),
             ),
             patch("ai_cli.transport._is_vpn_active", return_value=False),
             patch("ai_cli.transport._run_transport_loop", side_effect=fake_transport_loop),
@@ -873,7 +898,8 @@ class TestCliSessionSetupBranches:
             patch("ai_cli.config.get_project_aliases", return_value={}),
             patch("ai_cli.main.trigger_background_update"),
             patch(
-                "ai_cli.main._request_remote_session_allocation", return_value=("c-r-session-tst-1", "session-tst-1")
+                "ai_cli.session_launch.remote._request_remote_session_allocation",
+                return_value=("c-r-session-tst-1", "session-tst-1"),
             ),
             patch("ai_cli.transport._is_vpn_active", return_value=False),
             patch("ai_cli.transport._run_transport_loop", side_effect=fake_transport_loop),
@@ -909,7 +935,7 @@ class TestCliSessionSetupBranches:
                 patch("ai_cli.config.get_project_aliases", return_value={}),
                 patch("ai_cli.main.trigger_background_update"),
                 patch(
-                    "ai_cli.main._request_remote_session_allocation",
+                    "ai_cli.session_launch.remote._request_remote_session_allocation",
                     return_value=("c-r-session-tst-1", "session-tst-1"),
                 ),
                 patch("ai_cli.transport._is_vpn_active", return_value=True),
@@ -953,7 +979,7 @@ class TestCliResumePath:
                         with patch("ai_cli.session.resolve_session", return_value="c-session-tst-1"):
                             # Re-attaching resumes a pane Ctrl+Z left stopped;
                             # that probe drives tmux, which this unit test must not reach.
-                            with patch("ai_cli.main._resume_suspended_panes") as mock_resume:
+                            with patch("ai_cli.session_launch.claude_resume._resume_suspended_panes") as mock_resume:
                                 with patch("os.execvp", side_effect=SystemExit(0)) as mock_exec:
                                     with pytest.raises(SystemExit):
                                         cli()
@@ -985,7 +1011,7 @@ class TestCliOncePath:
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.session.cleanup_stale_sessions"):
                             with patch(
-                                "ai_cli.main._resolve_session_identity",
+                                "ai_cli.session_launch.identity._resolve_session_identity",
                                 return_value=("c-session-tst-1", "session-tst-1"),
                             ):
                                 with patch(
@@ -997,7 +1023,9 @@ class TestCliOncePath:
                                             "subprocess.run",
                                             return_value=MagicMock(returncode=0, stdout="", stderr=""),
                                         ):
-                                            with patch("ai_cli.main._is_root", return_value=False):
+                                            with patch(
+                                                "ai_cli.session_launch.engine_command._is_root", return_value=False
+                                            ):
                                                 with patch("os.execvp", side_effect=SystemExit(0)) as mock_exec:
                                                     with pytest.raises(SystemExit):
                                                         cli()
@@ -1013,7 +1041,7 @@ class TestCliOncePath:
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.session.cleanup_stale_sessions"):
                             with patch(
-                                "ai_cli.main._resolve_session_identity",
+                                "ai_cli.session_launch.identity._resolve_session_identity",
                                 return_value=("c-session-tst-1", "session-tst-1"),
                             ):
                                 with patch(
@@ -1025,7 +1053,9 @@ class TestCliOncePath:
                                             "subprocess.run",
                                             return_value=MagicMock(returncode=0, stdout="", stderr=""),
                                         ):
-                                            with patch("ai_cli.main._is_root", return_value=True):
+                                            with patch(
+                                                "ai_cli.session_launch.engine_command._is_root", return_value=True
+                                            ):
                                                 with patch("os.execvp", side_effect=SystemExit(0)) as mock_exec:
                                                     with pytest.raises(SystemExit):
                                                         cli()
@@ -1056,7 +1086,10 @@ class TestCliOncePath:
             patch("ai_cli.session.get_project_prefix", return_value="session"),
             patch("ai_cli.main.trigger_background_update"),
             patch("ai_cli.session.cleanup_stale_sessions"),
-            patch("ai_cli.main._resolve_session_identity", return_value=("g-session-research", "session-research")),
+            patch(
+                "ai_cli.session_launch.identity._resolve_session_identity",
+                return_value=("g-session-research", "session-research"),
+            ),
             patch("ai_cli.session.create_worktree", return_value=_worktree_with_envrc(tmp_path, "session-research")),
             patch("ai_cli.session.detect_repo_root", return_value=None),
             patch(
@@ -1102,7 +1135,10 @@ class TestCliOncePath:
             patch("ai_cli.session.get_project_prefix", return_value="session"),
             patch("ai_cli.main.trigger_background_update"),
             patch("ai_cli.session.cleanup_stale_sessions"),
-            patch("ai_cli.main._resolve_session_identity", return_value=("g-session-research", "session-research")),
+            patch(
+                "ai_cli.session_launch.identity._resolve_session_identity",
+                return_value=("g-session-research", "session-research"),
+            ),
             patch("ai_cli.session.create_worktree", return_value=_worktree_with_envrc(tmp_path, "session-research")),
             patch("ai_cli.session.detect_repo_root", return_value=None),
             patch(
@@ -1169,7 +1205,7 @@ class TestCliSessionExecvp:
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.session.cleanup_stale_sessions"):
                             with patch(
-                                "ai_cli.main._resolve_session_identity",
+                                "ai_cli.session_launch.identity._resolve_session_identity",
                                 return_value=("c-session-tst-1", "session-tst-1"),
                             ):
                                 with patch(
@@ -1215,7 +1251,7 @@ class TestCliSessionExecvp:
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.session.cleanup_stale_sessions"):
                             with patch(
-                                "ai_cli.main._resolve_session_identity",
+                                "ai_cli.session_launch.identity._resolve_session_identity",
                                 return_value=("c-session-tst-1", "session-tst-1"),
                             ):
                                 with patch(
@@ -1256,7 +1292,7 @@ class TestCliSessionExecvp:
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.session.cleanup_stale_sessions"):
                             with patch(
-                                "ai_cli.main._resolve_session_identity",
+                                "ai_cli.session_launch.identity._resolve_session_identity",
                                 return_value=("c-session-tst-1", "session-tst-1"),
                             ):
                                 with patch(
@@ -1307,7 +1343,10 @@ class TestCliSessionExecvp:
                 with patch("ai_cli.session.get_project_prefix", return_value="myapp"):
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.session.cleanup_stale_sessions"):
-                            with patch("ai_cli.main._resolve_session_identity", return_value=("p-myapp-1", "myapp-1")):
+                            with patch(
+                                "ai_cli.session_launch.identity._resolve_session_identity",
+                                return_value=("p-myapp-1", "myapp-1"),
+                            ):
                                 with patch(
                                     "ai_cli.session.create_worktree",
                                     return_value=_successful_worktree(tmp_path, "myapp-1"),
@@ -1345,7 +1384,7 @@ class TestCliIsRemotePath:
                                 with patch("ai_cli.config.resolve_project_prefix_by_name", return_value="myproj"):
                                     with patch("ai_cli.session.cleanup_stale_sessions"):
                                         with patch(
-                                            "ai_cli.main._resolve_session_identity",
+                                            "ai_cli.session_launch.identity._resolve_session_identity",
                                             return_value=("cr-session-tst-1", "session-tst-1"),
                                         ):
                                             with patch(
@@ -1384,7 +1423,7 @@ class TestCliWorktreeGitPull:
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.session.cleanup_stale_sessions"):
                             with patch(
-                                "ai_cli.main._resolve_session_identity",
+                                "ai_cli.session_launch.identity._resolve_session_identity",
                                 return_value=("c-session-tst-1", "session-tst-1"),
                             ):
                                 with patch("ai_cli.session.create_worktree", return_value=worktree_path):
@@ -1407,7 +1446,7 @@ class TestCliWorktreeGitPull:
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.session.cleanup_stale_sessions"):
                             with patch(
-                                "ai_cli.main._resolve_session_identity",
+                                "ai_cli.session_launch.identity._resolve_session_identity",
                                 return_value=("c-session-tst-1", "session-tst-1"),
                             ):
                                 with patch("ai_cli.session.create_worktree", return_value=worktree_path):
@@ -1480,7 +1519,10 @@ class TestCliWorktreeGitPull:
             patch("ai_cli.session.get_project_prefix", return_value="session"),
             patch("ai_cli.main.trigger_background_update"),
             patch("ai_cli.session.cleanup_stale_sessions"),
-            patch("ai_cli.main._resolve_session_identity", return_value=("c-session-tst-1", "session-tst-1")),
+            patch(
+                "ai_cli.session_launch.identity._resolve_session_identity",
+                return_value=("c-session-tst-1", "session-tst-1"),
+            ),
             patch("ai_cli.session.create_worktree", return_value=worktree_path),
             patch("ai_cli.session_script.get_engine_script", return_value="script"),
             patch("ai_cli.session.detect_repo_root", return_value=None),
@@ -2017,7 +2059,7 @@ class TestCliSessionStablePath:
                     with patch("ai_cli.main.trigger_background_update"):
                         with patch("ai_cli.session.cleanup_stale_sessions"):
                             with patch(
-                                "ai_cli.main._resolve_session_identity",
+                                "ai_cli.session_launch.identity._resolve_session_identity",
                                 return_value=("c-session-tst-1", "session-tst-1"),
                             ):
                                 with patch(
@@ -2962,7 +3004,7 @@ class TestLocalProjectChdir:
             patch("ai_cli.session.cleanup_stale_sessions"),
             patch("ai_cli.config.get_current_project_name", return_value="myproject"),
             patch(
-                "ai_cli.main._resolve_session_identity",
+                "ai_cli.session_launch.identity._resolve_session_identity",
                 return_value=("g-pytest-leak-guard-myproject-1", "pytest-leak-guard-myproject-1"),
             ),
             patch(
@@ -2990,7 +3032,7 @@ class TestLocalProjectChdir:
             patch("ai_cli.session.cleanup_stale_sessions"),
             patch("ai_cli.config.get_current_project_name", return_value="session"),
             patch(
-                "ai_cli.main._resolve_session_identity",
+                "ai_cli.session_launch.identity._resolve_session_identity",
                 return_value=("g-pytest-leak-guard-session-tst-1", "pytest-leak-guard-session-tst-1"),
             ),
             patch(

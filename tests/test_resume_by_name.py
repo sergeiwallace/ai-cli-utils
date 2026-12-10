@@ -110,8 +110,8 @@ def env(tmp_path, monkeypatch, tmux_available, interactive_terminal, register_re
     with ExitStack() as stack:
         for target, kwargs in (
             ("ai_cli.session.create_worktree", {"side_effect": stop_at_worktree}),
-            ("ai_cli.main._exec_handoff", {"side_effect": handoff}),
-            ("ai_cli.main._resume_suspended_panes", {}),
+            ("ai_cli.session_launch.terminal._exec_handoff", {"side_effect": handoff}),
+            ("ai_cli.session_launch.claude_resume._resume_suspended_panes", {}),
             ("ai_cli.main._session_launch_state.reattach", {}),
             ("ai_cli.session.cleanup_stale_sessions", {}),
             ("ai_cli.trust.ensure_workspace_trusted", {}),
@@ -303,8 +303,8 @@ def _remote_launch(env, argv, allocator_reply):
         return allocator_reply
 
     with (
-        patch("ai_cli.main._resolve_remote_shell", return_value="bash"),
-        patch("ai_cli.main._update_remote_ai_cli", return_value=(True, "current")),
+        patch("ai_cli.session_launch.remote._resolve_remote_shell", return_value="bash"),
+        patch("ai_cli.session_launch.remote._update_remote_ai_cli", return_value=(True, "current")),
         patch("ai_cli.main.subprocess.run", side_effect=fake_ssh),
         patch("ai_cli.main._iterm2._emit_iterm2_profile_setup"),
         patch("ai_cli.main._transport.run_ssh_with_reconnect", side_effect=AssertionError("handed off")) as handoff,

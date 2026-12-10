@@ -219,7 +219,7 @@ class TestClaudeSessionReaperAutoStart:
             patch("ai_cli.main.trigger_background_update"),
             patch("ai_cli.main._auto_update_if_stale", return_value=False),
             patch("ai_cli.main._tunnel._ensure_nats_tunnel"),
-            patch("ai_cli.main._do_session_launch"),
+            patch("ai_cli.session_launch.launch._do_session_launch"),
             patch("ai_cli.process_manager._start_stale_session_reaper_for_launch") as start_reaper,
         ):
             exit_code, _, _ = run_cli(["ai", engine, "session-1"])

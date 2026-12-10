@@ -17,8 +17,9 @@ import psutil
 import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
-from ai_cli import agy_session, codex_session, launch_logging, main, output
+from ai_cli import agy_session, codex_session, launch_logging, output
 from ai_cli.process_probe import probe_for
+from ai_cli.session_launch import launch as session_launch
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -460,17 +461,22 @@ def test_given_writer_live_in_other_tmux_session_when_launching_then_reattaches_
                     "ai_cli.main.shutil.which",
                     side_effect=lambda name, *a, **kw: "/usr/bin/agy" if name == "agy" else real_which(name, *a, **kw),
                 ),
-                patch("ai_cli.main._resolve_session_identity", return_value=(AGY_SLOT, "myproject-1")),
-                patch("ai_cli.main._tmux_session_has_live_pane", return_value=False),
+                patch(
+                    "ai_cli.session_launch.identity._resolve_session_identity", return_value=(AGY_SLOT, "myproject-1")
+                ),
+                patch("ai_cli.session_launch.terminal._tmux_session_has_live_pane", return_value=False),
                 patch("ai_cli.agy_session.subscription_refusal", return_value=None),
                 patch("ai_cli.main._session_launch_state.reattach"),
-                patch("ai_cli.main._track_launch"),
-                patch("ai_cli.main._resume_suspended_panes"),
-                patch("ai_cli.main._attach_terminal", side_effect=lambda s: (attached.append(s), sys.exit(0))),
+                patch("ai_cli.session_launch.launch._track_launch"),
+                patch("ai_cli.session_launch.claude_resume._resume_suspended_panes"),
+                patch(
+                    "ai_cli.session_launch.terminal._attach_terminal",
+                    side_effect=lambda s: (attached.append(s), sys.exit(0)),
+                ),
                 patch("ai_cli.config.get_current_project_name", return_value="myproject"),
             ):
                 with pytest.raises(SystemExit) as exc_info:
-                    main._do_session_launch(
+                    session_launch._do_session_launch(
                         engine="g",
                         name="1",
                         resume=False,

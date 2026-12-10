@@ -24,11 +24,12 @@ from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from launch_naming import stub_identity
 
 from ai_cli import compact_transport, foreground, main
+from ai_cli.session_launch import terminal as launch_terminal
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 # Taken at import, before the suite's autouse fixture routes it to os.execvp.
-_RUN_ON_THIS_CONSOLE = main._run_on_this_console
+_RUN_ON_THIS_CONSOLE = launch_terminal._run_on_this_console
 
 # The real Popen, taken before the suite's spawn guard: the `claude` these tests start is
 # the stand-in below, never a real agent.
@@ -108,7 +109,7 @@ def test_given_windows_and_a_pathext_only_agent_when_a_bare_launch_hands_off_the
     project.mkdir()
     monkeypatch.chdir(project)
     monkeypatch.setattr(main, "sys", _WindowsSys())
-    monkeypatch.setattr(main, "_run_on_this_console", _RUN_ON_THIS_CONSOLE)
+    monkeypatch.setattr(launch_terminal, "_run_on_this_console", _RUN_ON_THIS_CONSOLE)
     with (
         patch("sys.argv", ["ai", "c", "--bare"]),
         patch("ai_cli.config.load_config", return_value={}),

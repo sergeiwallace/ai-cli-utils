@@ -85,7 +85,10 @@ def _launch(
                 ("ai_cli.tmux_setup.formats_expand", {"return_value": True}),
                 ("ai_cli.tmux_setup.probe", {"return_value": SimpleNamespace(versions_disagree=False)}),
                 ("ai_cli.tmux_setup.report_lines", {"return_value": []}),
-                ("ai_cli.main._tmux_session_has_live_pane", {"side_effect": lambda name: live and name == f"c-{NEW}"}),
+                (
+                    "ai_cli.session_launch.terminal._tmux_session_has_live_pane",
+                    {"side_effect": lambda name: live and name == f"c-{NEW}"},
+                ),
             )
         for target, kwargs in patches:
             stack.enter_context(patch(target, **kwargs))
@@ -134,7 +137,7 @@ def _replay(slot) -> list[dict]:
     }
     with ExitStack() as stack:
         patches: tuple[tuple[str, dict], ...] = (
-            ("ai_cli.main._queue_migration_context", {"side_effect": _start}),
+            ("ai_cli.session_launch.migration._queue_migration_context", {"side_effect": _start}),
             ("ai_cli.session._tmux_session_names", {"return_value": []}),
             ("ai_cli.tmux_setup.tmux_runs", {"return_value": True}),
             ("ai_cli.tmux_setup.formats_expand", {"return_value": True}),
@@ -539,7 +542,7 @@ def test_given_a_recorded_unfinished_migration_when_new_is_relaunched_from_its_r
 
 
 def test_given_the_finish_refuses_when_new_is_relaunched_from_its_recipe_then_it_is_refused(migrated, hooks, capfd):
-    from ai_cli.main import PartialMigrationRefusal
+    from ai_cli.session_launch.migration import PartialMigrationRefusal
 
     hooks("10-notes", "notes", fail="plan")
     rows = _ledger(migrated)

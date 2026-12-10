@@ -16,6 +16,7 @@ from ai_cli import config, main, session_enrol, session_restart
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
 from ai_cli.session_enrol import inspect_pane
+from ai_cli.session_launch import engine_command as launch_engine_command
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -45,7 +46,7 @@ def enrolled_world(tmp_path, monkeypatch):
     }
     script = root / "sessions" / f"{name}.sh"
     script.parent.mkdir()
-    script.write_text(main._engine_script_from_meta(meta), encoding="utf-8")
+    script.write_text(launch_engine_command._engine_script_from_meta(meta), encoding="utf-8")
     pane = Mock(return_value=(str(cwd), ["bash", str(script)]))
     monkeypatch.setattr(session_enrol, "inspect_pane", pane)
     signal = Mock(side_effect=AssertionError("enrolment must not signal"))
@@ -340,7 +341,7 @@ def test_given_enrolled_remote_session_when_restarted_then_ac_e_7_activation_gat
     meta = w.meta | {"session": session, "is_remote": True}
     # Render against the registry the supervisor will own: its policy reader is pinned.
     monkeypatch.setattr(registry, "registry_path", lambda: w.root / "enrol-registry.json")
-    script.write_text(main._engine_script_from_meta(meta), encoding="utf-8")
+    script.write_text(launch_engine_command._engine_script_from_meta(meta), encoding="utf-8")
     (script.parent.parent / f"session-meta-{session}.json").write_text(json.dumps(meta), encoding="utf-8")
     w.record["tmux"] = w.record["tmux"].replace(old_session, session)
     w.write()

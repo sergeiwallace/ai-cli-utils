@@ -46,6 +46,8 @@ from ai_cli.main import (
     cli,
     trigger_background_update,
 )
+from ai_cli.session_launch import launch as session_launch
+from ai_cli.session_launch import terminal as launch_terminal
 
 PYPROJECT = '[project]\nname = "myproject"\nversion = "0.1.0"\n'
 
@@ -119,8 +121,8 @@ def launch_version_check(tmp_path, monkeypatch, project, state):
         patch.object(main, "trigger_background_update"),
         patch.object(main, "_running_uv_tool_venv", return_value=None),
         patch.object(main._tunnel, "_ensure_nats_tunnel"),
-        patch.object(main, "_exec_handoff", side_effect=SystemExit(42)),
-        patch.object(main, "_do_session_launch") as launch,
+        patch.object(launch_terminal, "_exec_handoff", side_effect=SystemExit(42)),
+        patch.object(session_launch, "_do_session_launch") as launch,
         patch.object(main.subprocess, "run", side_effect=run_update),
     ):
         yield launch, update_calls
@@ -553,7 +555,7 @@ class TestEscapeHatches:
             patch("ai_cli.main._tunnel._ensure_nats_tunnel"),
             patch("ai_cli.main._process_manager._start_stale_session_reaper_for_launch"),
             patch("ai_cli.main.run_launch_extensions"),
-            patch("ai_cli.main._do_session_launch", side_effect=SystemExit(0)),
+            patch("ai_cli.session_launch.launch._do_session_launch", side_effect=SystemExit(0)),
             patch("subprocess.Popen", side_effect=AssertionError("must not spawn background upgrade")),
         ):
             with pytest.raises(SystemExit) as exc:

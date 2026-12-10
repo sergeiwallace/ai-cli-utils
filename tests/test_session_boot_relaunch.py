@@ -17,11 +17,15 @@ from ai_cli import main, session_commands
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
 from ai_cli.iterm2_restore import LAUNCH_REASON_VAR
+from ai_cli.session_launch import engine_command as launch_engine_command
+from ai_cli.session_launch import launch as session_launch
+from ai_cli.session_launch import migration as launch_migration
+from ai_cli.session_launch import terminal as launch_terminal
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 #: The launch guard itself, captured before any fixture replaces it.
-_REAL_FINISH = main._finish_recorded_migrations
+_REAL_FINISH = launch_migration._finish_recorded_migrations
 
 
 @pytest.fixture
@@ -228,7 +232,7 @@ def detached_launch(boot_record, monkeypatch):
             return getattr(sys, name)
 
     monkeypatch.setattr(main, "sys", LaunchSys())
-    monkeypatch.setattr(main, "_is_root", lambda: False)
+    monkeypatch.setattr(launch_engine_command, "_is_root", lambda: False)
 
     def run(argv, **kwargs):
         calls.append((argv, kwargs))
@@ -246,8 +250,8 @@ def detached_launch(boot_record, monkeypatch):
         return subprocess.CompletedProcess(argv, code, text, error)
 
     monkeypatch.setattr(main.subprocess, "run", run)
-    monkeypatch.setattr(main, "_exec_handoff", Mock(side_effect=AssertionError("must not attach or exec")))
-    monkeypatch.setattr(main, "_session_shell_or_exit", lambda: "sh")
+    monkeypatch.setattr(launch_terminal, "_exec_handoff", Mock(side_effect=AssertionError("must not attach or exec")))
+    monkeypatch.setattr(launch_terminal, "_session_shell_or_exit", lambda: "sh")
     monkeypatch.setattr(main._tmux_setup, "tmux_runs", lambda: True)
     monkeypatch.setattr(main._tmux_setup, "formats_expand", lambda: True)
     monkeypatch.setattr(main._tmux_setup, "probe", lambda **kw: SimpleNamespace(versions_disagree=False))
@@ -264,7 +268,7 @@ def detached_launch(boot_record, monkeypatch):
     ):
         for name in names:
             monkeypatch.setattr(module, name, Mock(side_effect=AssertionError(f"unexpected boot action: {name}")))
-    monkeypatch.setattr(main, "_finish_recorded_migrations", Mock())
+    monkeypatch.setattr(launch_migration, "_finish_recorded_migrations", Mock())
     monkeypatch.setattr(main._iterm2, "_load_iterm2_config", dict)
     monkeypatch.setattr(main._iterm2, "_assign_iterm2_color_slot", lambda *a, **kw: None)
     monkeypatch.setattr(
@@ -321,7 +325,7 @@ def test_given_detached_boot_launch_when_attach_used_later_then_ac_2_5_existing_
 ):
     session_commands._launch_recipe(boot_record)
     handoff = Mock(side_effect=SystemExit(0))
-    monkeypatch.setattr(main, "_exec_handoff", handoff)
+    monkeypatch.setattr(launch_terminal, "_exec_handoff", handoff)
     with pytest.raises(SystemExit):
         main._do_attach(boot_record["name"])
     handoff.assert_called_once_with("tmux", ["tmux", "attach-session", "-t", boot_record["name"]])
@@ -509,7 +513,7 @@ def test_given_settled_terminal_exit_when_reserved_then_resume_receives_original
         boot_decision={"cause": "terminal_quit_or_crash"},
     )
     reasons = []
-    monkeypatch.setattr(main, "_do_session_launch", lambda **kwargs: reasons.append(kwargs["launch_reason"]))
+    monkeypatch.setattr(session_launch, "_do_session_launch", lambda **kwargs: reasons.append(kwargs["launch_reason"]))
     monkeypatch.setattr(state.config, "load_config", dict)
     monkeypatch.setenv(LAUNCH_REASON_VAR, "previous-reason")
     session_commands._launch_recipe(boot_record)
@@ -635,7 +639,7 @@ def test_given_launch_recipe_raises_runtime_error_when_relaunched_then_error_tex
         raise RuntimeError("slot collision: writer pid 42 alive")
 
     monkeypatch.setattr(session_commands, "_launch_recipe", named_cli.real_launch)
-    monkeypatch.setattr(main, "_do_session_launch", boom)
+    monkeypatch.setattr(session_launch, "_do_session_launch", boom)
     with caplog.at_level("ERROR", logger=state.LOGGER.name):
         result = named_cli.invoke("c-myproject-host-1")
     assert result.exit_code != 0
@@ -665,7 +669,7 @@ def test_given_remote_request_when_recipe_runs_then_cause_overrides_boot_and_env
 ):
     boot_record["boot_decision"] = {"cause": "host_reboot"}
     reasons = []
-    monkeypatch.setattr(main, "_do_session_launch", lambda **kwargs: reasons.append(kwargs["launch_reason"]))
+    monkeypatch.setattr(session_launch, "_do_session_launch", lambda **kwargs: reasons.append(kwargs["launch_reason"]))
     monkeypatch.setenv(LAUNCH_REASON_VAR, "previous-reason")
     session_commands._launch_recipe(boot_record, cause="remote_request")
     assert reasons == ["remote_request"]
@@ -707,7 +711,7 @@ def partial_boot(boot_cli, detached_launch, boot_record, monkeypatch, tmp_path):
 
     monkeypatch.setattr(session_commands, "_launch_recipe", boot_cli.real_launch)
     monkeypatch.setattr(state.config, "load_config", lambda **_kwargs: boot_cli.cfg)
-    monkeypatch.setattr(main, "_finish_recorded_migrations", _REAL_FINISH)
+    monkeypatch.setattr(launch_migration, "_finish_recorded_migrations", _REAL_FINISH)
     second = deepcopy(boot_record)
     second.update(id="record-2", name=PARTIAL)
     second["boot_recipe"].update(session_name=PARTIAL, argv=["ai", "c", PARTIAL, "--project-prefix", "myproject"])
@@ -1003,7 +1007,7 @@ def test_given_a_boot_and_a_requested_relaunch_when_both_run_then_their_launch_l
 ):
     from ai_cli import launch_logging
 
-    monkeypatch.setattr(main, "_do_session_launch", lambda **kwargs: None)
+    monkeypatch.setattr(session_launch, "_do_session_launch", lambda **kwargs: None)
     session_commands._launch_recipe(boot_record)
     session_commands._launch_recipe(boot_record, cause="remote_request")
 

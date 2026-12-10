@@ -209,7 +209,10 @@ def _launch_patches(stack: ExitStack, config: dict, argv: list[str], stream) -> 
         ("ai_cli.config.get_current_project_name", {"return_value": "myproject"}),
         ("ai_cli.config.validate_registry_completeness", {"return_value": True}),
         ("ai_cli.session._resolve_is_remote", {"return_value": False}),
-        ("ai_cli.main._resolve_session_identity", {"return_value": ("c-myproject-1", "myproject-1")}),
+        (
+            "ai_cli.session_launch.identity._resolve_session_identity",
+            {"return_value": ("c-myproject-1", "myproject-1")},
+        ),
         ("ai_cli.session.cleanup_stale_sessions", {}),
         ("ai_cli.trust.ensure_workspace_trusted", {}),
         ("ai_cli.main.trigger_background_update", {}),
@@ -461,7 +464,7 @@ def test_given_no_pty_api_when_a_bare_launch_runs_then_no_submission_fifo_exists
         _launch_patches(stack, _BARE, ["ai", "c", "-b", "-W", "1"], stream)
         stack.enter_context(patch("ai_cli.compact_transport.probe_pty", return_value=no_pty))
         stack.enter_context(patch("ai_cli.main.os.execvp", side_effect=fake_execvp))
-        stack.enter_context(patch("ai_cli.main._pty_handoff", side_effect=hosted.append))
+        stack.enter_context(patch("ai_cli.session_launch.terminal._pty_handoff", side_effect=hosted.append))
         with pytest.raises(SystemExit):
             cli()
 
@@ -593,7 +596,7 @@ def test_given_tmux_hosts_the_session_when_launched_then_no_pty_is_hosted(tmp_pa
             ("ai_cli.main._tmux_setup.formats_expand", {"return_value": True}),
             ("ai_cli.session._tmux_session_names", {"return_value": []}),
             ("ai_cli.compact_transport.probe_pty", {"side_effect": lambda: probes.append(1)}),
-            ("ai_cli.main._pty_handoff", {"side_effect": hosted.append}),
+            ("ai_cli.session_launch.terminal._pty_handoff", {"side_effect": hosted.append}),
             ("ai_cli.main.os.execvp", {"side_effect": fake_execvp}),
         ]:
             stack.enter_context(patch(target, **kwargs))

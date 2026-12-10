@@ -34,8 +34,9 @@ import pyte
 import pytest
 
 from ai_cli import output as _out
-from ai_cli.main import _REMOTE_SHELL_PROBE_CMD, cli
+from ai_cli.main import cli
 from ai_cli.output import Tag
+from ai_cli.session_launch.remote import _REMOTE_SHELL_PROBE_CMD
 
 if sys.platform != "win32":
     import fcntl
@@ -339,7 +340,7 @@ _DRIVER = textwrap.dedent(
         stack.enter_context(patch("os.execvp", side_effect=AssertionError("the launch must not exec")))
         stack.enter_context(patch("ai_cli.main._auto_update_if_stale", return_value=False))
         stack.enter_context(patch("ai_cli.main._sync_launch_client", return_value=None))
-        stack.enter_context(patch("ai_cli.main._track_launch", return_value=None))
+        stack.enter_context(patch("ai_cli.session_launch.launch._track_launch", return_value=None))
         stack.enter_context(patch("ai_cli.main._tunnel._ensure_nats_tunnel"))
         cli()
     """

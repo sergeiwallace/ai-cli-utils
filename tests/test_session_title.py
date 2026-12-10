@@ -15,6 +15,7 @@ from name_fleet import FLOW_BACKEND, HOST, HOST_ALIAS, OTHER_HOST, REPO, STEM, b
 
 from ai_cli import main, session_title
 from ai_cli import name_registry as reg
+from ai_cli.session_launch import identity as launch_identity
 
 pytestmark = FLOW_BACKEND
 
@@ -34,7 +35,7 @@ def fleet(tmp_path, monkeypatch, registry_backend):
 
 def resolve(name: str = "", *, dry_run: bool = False, engine: str = "c", **naming):
     reporter, stream = quiet_reporter()
-    identity = main._resolve_session_identity(
+    identity = launch_identity._resolve_session_identity(
         engine,
         STEM,
         name,
@@ -42,7 +43,7 @@ def resolve(name: str = "", *, dry_run: bool = False, engine: str = "c", **namin
         is_remote=False,
         use_tmux=True,
         legacy_prefix=REPO,
-        naming=main._NamingRequest(**naming),
+        naming=launch_identity._NamingRequest(**naming),
         repo=REPO,
         repo_alias=REPO,
         host_alias=HOST_ALIAS,
@@ -56,7 +57,7 @@ def resolve(name: str = "", *, dry_run: bool = False, engine: str = "c", **namin
 def refused(name: str = "", **naming) -> tuple[int, str]:
     reporter, stream = quiet_reporter()
     with pytest.raises(SystemExit) as caught:
-        main._resolve_session_identity(
+        launch_identity._resolve_session_identity(
             "c",
             STEM,
             name,
@@ -64,7 +65,7 @@ def refused(name: str = "", **naming) -> tuple[int, str]:
             is_remote=False,
             use_tmux=True,
             legacy_prefix=REPO,
-            naming=main._NamingRequest(**naming),
+            naming=launch_identity._NamingRequest(**naming),
             repo=REPO,
             repo_alias=REPO,
             host_alias=HOST_ALIAS,
@@ -624,7 +625,7 @@ def test_given_a_former_id_of_another_machine_when_named_positionally_then_it_st
 def test_given_a_host_with_no_alias_when_a_name_is_chosen_then_the_title_has_no_empty_segment(fleet):
     reporter, _stream = quiet_reporter()
 
-    _, title = main._resolve_session_identity(
+    _, title = launch_identity._resolve_session_identity(
         "c",
         REPO,
         "",
@@ -632,7 +633,7 @@ def test_given_a_host_with_no_alias_when_a_name_is_chosen_then_the_title_has_no_
         is_remote=False,
         use_tmux=True,
         legacy_prefix=None,
-        naming=main._NamingRequest(custom="cleo"),
+        naming=launch_identity._NamingRequest(custom="cleo"),
         repo=REPO,
         repo_alias=REPO,
         host_alias="",

@@ -195,7 +195,8 @@ import ai_cli.session_naming as _session_naming_module  # noqa: E402
 import ai_cli.trust as _trust_module  # noqa: E402
 from ai_cli.canonical_worktrees import REGISTRY_FILENAME, get_canonical_worktree_registry_path  # noqa: E402
 from ai_cli.git_repair import _GIT_TARGETING_VARS  # noqa: E402
-from ai_cli.main import _REMOTE_SHELL_PROBE_CMD  # noqa: E402
+from ai_cli.session_launch import terminal as launch_terminal  # noqa: E402
+from ai_cli.session_launch.remote import _REMOTE_SHELL_PROBE_CMD  # noqa: E402
 
 SESSION_COMMON_WORDS = ("art", "bob", "ken", "max", "may", "sun")
 
@@ -401,7 +402,7 @@ def suite_temproot(tempdir: str) -> Path:
     ``<temp>/pytest-of-<user>/pytest-N/<test-name>/``, and several tests build a
     Claude Code project directory whose *name* is an entire absolute path with
     every non-alphanumeric byte replaced by ``-`` (see
-    ``ai_cli.main._cc_project_dir``, which must keep matching Claude Code's own
+    ``ai_cli.session_launch.claude_resume._cc_project_dir``, which must keep matching Claude Code's own
     slugify and so cannot be shortened).
 
     Because that slug embeds the temp path, shortening the root shortens the
@@ -2464,9 +2465,8 @@ def _windows_handoff_is_an_exec(monkeypatch):
     so a test's own ``os.execvp`` patch applies. Tests of the Windows handoff itself
     put back the function they imported.
     """
-    from ai_cli import main
 
-    monkeypatch.setattr(main, "_run_on_this_console", lambda file, args: os.execvp(file, args))
+    monkeypatch.setattr(launch_terminal, "_run_on_this_console", lambda file, args: os.execvp(file, args))
 
 
 @pytest.fixture(autouse=True)
@@ -3123,9 +3123,8 @@ def _refuse_the_hosts_dolt_supervisor(monkeypatch):
 @pytest.fixture(autouse=True)
 def _refuse_the_hosts_wake_sidecar(monkeypatch):
     """Never let a session-launch test discover the host's wake sidecar CLI."""
-    import ai_cli.main as _main_module
 
-    real = _main_module._wake_sidecar_script
+    real = launch_terminal._wake_sidecar_script
 
     def hermetic():
         script = real()
@@ -3133,7 +3132,7 @@ def _refuse_the_hosts_wake_sidecar(monkeypatch):
             return None
         return script
 
-    monkeypatch.setattr(_main_module, "_wake_sidecar_script", hermetic)
+    monkeypatch.setattr(launch_terminal, "_wake_sidecar_script", hermetic)
 
 
 @pytest.fixture(autouse=True)

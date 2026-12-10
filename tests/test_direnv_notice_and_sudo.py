@@ -21,7 +21,7 @@ from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import direnv_setup
 from ai_cli.launch_reporter import LaunchReporter
-from ai_cli.main import _do_session_launch
+from ai_cli.session_launch.launch import _do_session_launch
 from ai_cli.zsh_setup import InstallResult
 
 pytestmark = [
@@ -106,7 +106,9 @@ def _launch(tmp_path: Path) -> None:
     with (
         patch("ai_cli.session._resolve_is_remote", return_value=False),
         patch("ai_cli.trust.ensure_workspace_trusted"),
-        patch("ai_cli.main._resolve_session_identity", return_value=("c-myproject-1", "myproject-1")),
+        patch(
+            "ai_cli.session_launch.identity._resolve_session_identity", return_value=("c-myproject-1", "myproject-1")
+        ),
         patch("ai_cli.session.detect_repo_root", return_value=None),
         patch("ai_cli.session.create_worktree", return_value=(worktree, False)),
         patch("ai_cli.main.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
@@ -114,7 +116,7 @@ def _launch(tmp_path: Path) -> None:
         patch("ai_cli.main.detect_phantom_deleted_files", return_value=[]),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
         patch("ai_cli.main.subprocess.run", side_effect=_run),
-        patch("ai_cli.main._exec_with_direnv", side_effect=SystemExit(0)),
+        patch("ai_cli.session_launch.terminal._exec_with_direnv", side_effect=SystemExit(0)),
         pytest.raises(SystemExit),
     ):
         _do_session_launch(

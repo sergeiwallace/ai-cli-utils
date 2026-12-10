@@ -27,6 +27,7 @@ from process_ownership import bounded_supervisor, spawn_owned
 from process_wait import process_wait_seconds
 
 from ai_cli import config, main, session_restart, session_run_state
+from ai_cli.session_launch import engine_command as launch_engine_command
 
 SESSION_ID = "11111111-1111-4111-8111-111111111111"
 OTHER_ID = "22222222-2222-4222-8222-222222222222"
@@ -318,7 +319,7 @@ os.execv({str(binaries / "bash")!r}, ['bash', *sys.argv[1:]])
         shell.chmod(0o700)
         monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: str(shell))
         launch_log = root / "launch.log"
-        source = main._engine_script_from_meta(
+        source = launch_engine_command._engine_script_from_meta(
             {
                 "engine": "c",
                 "ai_name": TITLE,
@@ -345,7 +346,7 @@ os.execv({str(binaries / "bash")!r}, ['bash', *sys.argv[1:]])
             session_restart._atomic_json(session_restart.state_paths(SESSION)[2], fenced)
     else:
         source = legacy
-    main._write_launch_script_if_changed(script, source)
+    launch_engine_command._write_launch_script_if_changed(script, source)
     # Freeze the old child's shell selection independently of the current preference.
     # The fixture uses bash, so the refreshed program must use the same shell here.
     monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: "bash")

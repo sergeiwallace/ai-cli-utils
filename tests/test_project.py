@@ -539,7 +539,7 @@ class TestCaseInsensitiveProjectAliasLookup:
         self, tmp_path, monkeypatch
     ):
         """AC-1 + AC-3: local _do_session_launch with -p MP resolves mp and chdirs into myproject."""
-        from ai_cli.main import _do_session_launch
+        from ai_cli.session_launch.launch import _do_session_launch
 
         projects_dir = tmp_path / "projects"
         target_repo = projects_dir / "myproject"
@@ -552,7 +552,7 @@ class TestCaseInsensitiveProjectAliasLookup:
             patch("ai_cli.config._find_project_dir", side_effect=lambda name: projects_dir / name),
             patch("ai_cli.main._direnv_setup.ensure_direnv", return_value=MagicMock(installed=True, detail="")),
             patch("ai_cli.session._resolve_is_remote", return_value=False),
-            patch("ai_cli.main._resolve_session_identity", return_value=("c-mp-1", "mp-1")),
+            patch("ai_cli.session_launch.identity._resolve_session_identity", return_value=("c-mp-1", "mp-1")),
             patch("ai_cli.session.detect_repo_root", return_value=None),
         ):
             _do_session_launch(
@@ -579,7 +579,7 @@ class TestCaseInsensitiveProjectAliasLookup:
         self, tmp_path, capsys
     ):
         """AC-2: unknown -p NoSuchProj echoes 'NoSuchProj' verbatim rather than lowercasing input."""
-        from ai_cli.main import _do_session_launch
+        from ai_cli.session_launch.launch import _do_session_launch
 
         with (
             patch("ai_cli.config.get_project_aliases", return_value={"mp": "myproject"}),

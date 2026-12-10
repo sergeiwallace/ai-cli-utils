@@ -21,7 +21,9 @@ from unittest.mock import patch
 import posix_shell
 import pytest
 
-from ai_cli.main import _bare_engine_command, _handle_internal
+from ai_cli.main import _handle_internal
+from ai_cli.session_launch import terminal as launch_terminal
+from ai_cli.session_launch.engine_command import _bare_engine_command
 from ai_cli.session_script import get_engine_script
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="bash dispatch and FIFOs are POSIX-only")
@@ -394,7 +396,6 @@ def _owned_rollout(home: Path, thread_id: str, cwd: Path) -> Path:
 def slot_launch(tmp_path, monkeypatch, codex_home):
     """Run ``codex_session launch`` up to its exec, against a fake Codex on PATH."""
     from ai_cli import codex_control, codex_session
-    from ai_cli import main as main_module
 
     worktree = tmp_path / "myproject"
     worktree.mkdir()
@@ -416,7 +417,7 @@ def slot_launch(tmp_path, monkeypatch, codex_home):
         monkeypatch.delenv(variable)
     monkeypatch.setattr(codex_control, "start", lambda _record: None)
     execs: list[list[str]] = []
-    monkeypatch.setattr(main_module, "_exec_handoff", lambda _file, argv: execs.append(argv))
+    monkeypatch.setattr(launch_terminal, "_exec_handoff", lambda _file, argv: execs.append(argv))
 
     def launch(*, fresh: bool = True, route: str = "local-tmux") -> tuple[int, list[str]]:
         record = tmp_path / "state" / f"cx-{NAME}.codex.json"

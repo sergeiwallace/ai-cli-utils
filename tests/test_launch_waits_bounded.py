@@ -26,6 +26,7 @@ from name_fleet import build_fleet, git, policy_of
 from ai_cli import main, retry
 from ai_cli import name_registry as reg
 from ai_cli.main import _auto_update_if_stale, _do_update_or_deploy, _ensure_dolt_server
+from ai_cli.session_launch import terminal as launch_terminal
 
 
 def _write_config(tmp_path: Path, monkeypatch, text: str) -> None:
@@ -75,9 +76,9 @@ def test_given_a_hung_sidecar_and_a_total_budget_when_launching_then_the_ensure_
     with ExitStack() as stack:
         stack.enter_context(patch("ai_cli.main._ensure_dolt_server"))
         stack.enter_context(patch("ai_cli.main._tunnel._ensure_nats_tunnel"))
-        launched = stack.enter_context(patch("ai_cli.main._do_session_launch"))
+        launched = stack.enter_context(patch("ai_cli.session_launch.launch._do_session_launch"))
         stack.enter_context(patch("ai_cli.process_manager._start_stale_session_reaper_for_launch"))
-        stack.enter_context(patch("ai_cli.main._wake_sidecar_script", return_value=script))
+        stack.enter_context(patch("ai_cli.session_launch.terminal._wake_sidecar_script", return_value=script))
         stack.enter_context(patch("ai_cli.main._sidecar_unit_manager_available", return_value=True))
         started = time.monotonic()
         code, _out, err = run_cli(["ai", "c", "session-1"])
@@ -319,14 +320,14 @@ def test_given_a_hung_sidecar_when_the_ensure_and_the_show_lookup_both_run_then_
     errors, warnings = [], []
 
     with (
-        patch("ai_cli.main._wake_sidecar_script", return_value=script),
+        patch("ai_cli.session_launch.terminal._wake_sidecar_script", return_value=script),
         patch("ai_cli.main._sidecar_unit_manager_available", return_value=True),
         patch("ai_cli.main._out.error", side_effect=lambda *args, **_kwargs: errors.append(args)),
         patch("ai_cli.main._out.warning", side_effect=lambda *args, **_kwargs: warnings.append(args)),
     ):
         started = time.monotonic()
         main._ensure_wake_sidecar({})
-        loop = main._session_wake_watch_loop({}, "myproject-tst-1")
+        loop = launch_terminal._session_wake_watch_loop({}, "myproject-tst-1")
         elapsed = time.monotonic() - started
 
     assert elapsed < bound + 2.0, f"ensure and show held the launch {elapsed:.1f} s"

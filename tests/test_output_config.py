@@ -73,7 +73,10 @@ def _dry_run(capsys) -> tuple[int, str, str]:
             ("ai_cli.config.validate_registry_completeness", {"return_value": True}),
             ("ai_cli.session.get_project_prefix", {"return_value": "myproject"}),
             ("ai_cli.session.is_current_project_resolved", {"return_value": True}),
-            ("ai_cli.main._resolve_session_identity", {"return_value": ("c-myproject-7", "myproject-7")}),
+            (
+                "ai_cli.session_launch.identity._resolve_session_identity",
+                {"return_value": ("c-myproject-7", "myproject-7")},
+            ),
             ("ai_cli.tmux_setup.tmux_present", {"return_value": True}),
             ("ai_cli.main.os.execvp", {"side_effect": AssertionError("a dry run must not exec")}),
         ]:

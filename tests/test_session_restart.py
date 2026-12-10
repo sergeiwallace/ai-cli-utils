@@ -29,6 +29,8 @@ from ai_cli import config, main
 from ai_cli import session_restart as restart
 from ai_cli import session_run_state as run_state
 from ai_cli.process_probe import ProcessIdentity, StartTimeMatch
+from ai_cli.session_launch import engine_command as launch_engine_command
+from ai_cli.session_launch import remote as launch_remote
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -349,7 +351,7 @@ def world(tmp_path, monkeypatch):
         "worktree_dir": str(cwd),
     }
     script = state / "sessions" / f"{session}.sh"
-    main._write_launch_script_if_changed(script, main._engine_script_from_meta(meta))
+    launch_engine_command._write_launch_script_if_changed(script, launch_engine_command._engine_script_from_meta(meta))
     (state / f"session-meta-{session}.json").write_text(json.dumps(meta), encoding="utf-8")
     state_obj = SimpleNamespace(
         root=root,
@@ -704,7 +706,9 @@ def test_given_unpinned_working_directory_when_checked_then_supervisor_cwd_is_us
     meta_path = config.get_xdg_state_home() / f"session-meta-{world.session}.json"
     assert restart._object(meta_path)["worktree_dir"] == str(world.cwd)
     meta_path.write_text(json.dumps(world.meta), encoding="utf-8")
-    main._write_launch_script_if_changed(world.script, main._engine_script_from_meta(world.meta))
+    launch_engine_command._write_launch_script_if_changed(
+        world.script, launch_engine_command._engine_script_from_meta(world.meta)
+    )
     code, report, _ = world.cli("-Y", SESSION_ID)
     assert code == 0 and report["gates"]["live-supervisor-uptime"] == "PASS"
     assert not world.signals and not world.injected
@@ -1048,7 +1052,7 @@ def test_given_event_completion_when_restarting_then_emits_identity_without_poll
     monkeypatch.setattr(restart, "records", Mock(side_effect=AssertionError("record scan")))
     monkeypatch.setattr(restart.time, "sleep", Mock(side_effect=AssertionError("sleep")))
     monkeypatch.setattr(restart, "_verify_replacement", Mock(side_effect=AssertionError("verification loop")))
-    monkeypatch.setenv(main._LAUNCH_REASON_VAR, "remote-inbox:33333333-3333-4333-8333-333333333333")
+    monkeypatch.setenv(launch_engine_command._LAUNCH_REASON_VAR, "remote-inbox:33333333-3333-4333-8333-333333333333")
     # These values force the old termination wait to sleep if it is reached.
     world.settings["restart_session"]["term_grace_seconds"] = 10
     world.probe.has_ended = lambda pid: False
@@ -1608,7 +1612,7 @@ def test_given_event_completion_when_waiting_would_be_required_then_gate_refuses
 
 def test_given_remote_event_completion_when_restarting_then_mode_and_json_are_forwarded(world, monkeypatch):
     monkeypatch.setattr(main._config, "get_remote_machine", lambda *args: {"host": "example.com", "user": "user"})
-    monkeypatch.setattr(main, "_resolve_remote_shell", lambda ssh: "bash")
+    monkeypatch.setattr(launch_remote, "_resolve_remote_shell", lambda ssh: "bash")
     calls = []
 
     def run(argv, **kwargs):
@@ -2675,7 +2679,7 @@ def test_given_ac_f1_busy_during_helper_probe_when_acting_then_no_further_action
 def test_given_remote_slot_when_restart_then_remote_resolution_only(world, monkeypatch, json_output, flag, exit_code):
     calls = []
     monkeypatch.setattr(main._config, "get_remote_machine", lambda *a: {"host": "example.com", "user": "user"})
-    monkeypatch.setattr(main, "_resolve_remote_shell", lambda ssh: "bash")
+    monkeypatch.setattr(launch_remote, "_resolve_remote_shell", lambda ssh: "bash")
 
     def run(argv, **kwargs):
         calls.append(argv)
@@ -2724,14 +2728,14 @@ def test_given_mac_refresh_when_revalidated_then_original_program_proof_is_fence
         return path.read_text(encoding="utf-8")
 
     monkeypatch.setattr(restart, "_script_source", running_source)
-    original = main._write_launch_script_if_changed
+    original = launch_engine_command._write_launch_script_if_changed
 
     def refresh(path, text):
         original(path, text)
         if changed_birth:
             world.identities[102] = ProcessIdentity("fake", 999)
 
-    monkeypatch.setattr(main, "_write_launch_script_if_changed", refresh)
+    monkeypatch.setattr(launch_engine_command, "_write_launch_script_if_changed", refresh)
     code, report, _ = world.cli("-X", SESSION_ID)
     assert reads == [103, 102]
     assert code == (1 if changed_birth else 0), report

@@ -9,6 +9,7 @@ import pytest
 from conftest import run_cli
 
 from ai_cli import config, main, session_commands, session_enrol, session_naming
+from ai_cli.session_launch import launch as session_launch
 
 
 def _two_repo_env(tmp_path, monkeypatch, *, cwd_outside: bool = False):
@@ -56,7 +57,7 @@ def test_given_remote_origin_recipe_missing_is_remote_option_when_relaunched_the
     def fake_launch(**kwargs):
         captured.update(kwargs)
 
-    monkeypatch.setattr(main, "_do_session_launch", fake_launch)
+    monkeypatch.setattr(session_launch, "_do_session_launch", fake_launch)
     monkeypatch.setattr(session_commands.state.config, "load_config", lambda **_kwargs: {})
     monkeypatch.setattr(config, "get_xdg_state_home", lambda: tmp_path / "state")
     record = {
@@ -206,8 +207,8 @@ def test_given_hyphenated_and_short_aliases_when_inferring_remote_project_then_l
     monkeypatch.setattr(config, "_registry_entries", dict)
     monkeypatch.setattr(session_naming, "alias_sources", lambda: [aliases])
 
-    assert main._infer_remote_project_from_name("my-cli-box-alpha", resume=True) == "long-repo"
-    assert main._infer_remote_project_from_name("my-box-alpha", resume=True) == "short-repo"
+    assert session_launch._infer_remote_project_from_name("my-cli-box-alpha", resume=True) == "long-repo"
+    assert session_launch._infer_remote_project_from_name("my-box-alpha", resume=True) == "short-repo"
 
 
 def test_given_inferred_project_when_remote_allocator_resumes_stopped_worktree_then_remote_origin_session_is_returned(
@@ -218,7 +219,7 @@ def test_given_inferred_project_when_remote_allocator_resumes_stopped_worktree_t
     monkeypatch.setattr(main._session, "_tmux_session_names", list)
     monkeypatch.setattr(main._session, "resolve_session", lambda *_args, **_kwargs: "")
     monkeypatch.setattr(session_naming, "host_id", lambda: "remote-host")
-    inferred = main._infer_remote_project_from_name("rb-box-alpha", resume=True)
+    inferred = session_launch._infer_remote_project_from_name("rb-box-alpha", resume=True)
     assert inferred == "repo-b"
     prefix = config.resolve_project_prefix_by_name(inferred)
 

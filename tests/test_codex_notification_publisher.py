@@ -32,7 +32,7 @@ from process_ownership import spawn_owned
 from process_wait import process_wait_seconds
 
 from ai_cli.codex_session import HOOK_DECLARATION, UPDATE_CHECK_OFF
-from ai_cli.main import _bare_engine_command
+from ai_cli.session_launch.engine_command import _bare_engine_command
 from ai_cli.session_script import _CODEX_PUBLISHER_END, _CODEX_PUBLISHER_START, get_engine_script
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the session script and Unix sockets are POSIX-only")

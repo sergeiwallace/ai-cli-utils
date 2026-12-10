@@ -359,7 +359,7 @@ def test_given_session_record_for_a_process_suspended_in_its_terminal_when_liven
     what tells them apart: a group that still owns its terminal's foreground was
     suspended in place.
     """
-    from ai_cli.main import _cc_session_is_live
+    from ai_cli.session_launch.claude_resume import _cc_session_is_live
 
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
     session_id = "dddddddd-0000-4000-8000-0000000000d4"
@@ -388,8 +388,8 @@ def test_given_suspended_session_continued_after_liveness_classified_it_when_che
     interleaving is forced by continuing the real group the moment the real
     classification returns; nothing about the process or its terminal is faked.
     """
-    from ai_cli.main import _cc_session_is_live
     from ai_cli.process_probe import probe_for
+    from ai_cli.session_launch.claude_resume import _cc_session_is_live
 
     probe_class = type(probe_for())
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))

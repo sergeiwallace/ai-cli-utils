@@ -45,7 +45,7 @@ from launch_naming import stub_identity
 
 from ai_cli.direnv_setup import BYPASS_ENV
 from ai_cli.launch_reporter import LaunchReporter
-from ai_cli.main import _prepare_project_environment
+from ai_cli.session_launch.terminal import _prepare_project_environment
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -461,7 +461,7 @@ def test_given_a_launch_whose_envrc_stays_blocked_then_the_notice_precedes_the_w
     warning comes from the bare handoff's direnv check after it. Move the
     authorization after that check and this test fails.
     """
-    from ai_cli.main import _do_session_launch
+    from ai_cli.session_launch.launch import _do_session_launch
 
     monkeypatch.chdir(committed_envrc_repo)
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path / "home"))
@@ -474,7 +474,7 @@ def test_given_a_launch_whose_envrc_stays_blocked_then_the_notice_precedes_the_w
     with (
         patch("ai_cli.direnv_setup.shutil.which", side_effect=_which(have_direnv=True)),
         patch("ai_cli.direnv_setup.subprocess.run", side_effect=fake),
-        patch("ai_cli.main._direnv_installed", return_value=True),
+        patch("ai_cli.session_launch.terminal._direnv_installed", return_value=True),
         patch("ai_cli.main.os.execvp", side_effect=fake_execvp),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
@@ -882,7 +882,7 @@ def test_given_a_direnv_bypass_when_an_untrusted_envrc_is_present_then_the_child
 
 def _launch_in(repo_root: Path, tmp_path: Path, monkeypatch, stub_direnv):
     """``ai c 1 -b`` in ``repo_root``, up to its handoff, against the stand-in direnv."""
-    from ai_cli.main import _do_session_launch
+    from ai_cli.session_launch.launch import _do_session_launch
 
     monkeypatch.chdir(repo_root)
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path / "home"))
@@ -902,9 +902,9 @@ def _launch_in(repo_root: Path, tmp_path: Path, monkeypatch, stub_direnv):
     with (
         patch("ai_cli.direnv_setup.shutil.which", side_effect=_which(have_direnv=True)),
         patch("ai_cli.direnv_setup.subprocess.run", side_effect=direnv_run),
-        patch("ai_cli.main._direnv_installed", return_value=True),
+        patch("ai_cli.session_launch.terminal._direnv_installed", return_value=True),
         patch("ai_cli.main.os.execvp", side_effect=fake_execvp),
-        patch("ai_cli.main._pty_handoff", return_value=fake_execvp),
+        patch("ai_cli.session_launch.terminal._pty_handoff", return_value=fake_execvp),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session._resolve_is_remote", return_value=False),

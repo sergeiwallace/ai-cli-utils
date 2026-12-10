@@ -114,7 +114,7 @@ def _launch(tmp_path, *flags: str) -> MagicMock:
         patch("ai_cli.main.trigger_background_update"),
         patch("ai_cli.tunnel._ensure_nats_tunnel"),
         patch("ai_cli.process_manager._start_stale_session_reaper_for_launch"),
-        patch("ai_cli.main._do_session_launch", session_launch),
+        patch("ai_cli.session_launch.launch._do_session_launch", session_launch),
     ):
         try:
             cli()
