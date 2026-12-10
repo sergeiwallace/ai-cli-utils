@@ -1415,20 +1415,59 @@ def _apply_beads(
             )
 
 
+PUBLISH_CONVERGE_ROUNDS = 3
+
+
 def _publish_store(
     publish: _hooks.BeadsPublish | Exception, old: str, new: str, store: _Store, changed: int, result: MigrationResult
 ) -> bool:
-    """Run the configured publish command once for ``store``, then re-read it for issues still on ``old``.
+    """Publish ``store``, then re-read it for issues still on ``old``, re-keying newcomers.
 
-    A refused, failed or timed-out publish, or an issue still on ``old`` after it, is a
-    ``FAILED`` or ``NOT`` warning, so the run exits 1 and records no
-    ``finished`` row; the next run of the same pair publishes the store again. A timeout
-    stops only the command itself: a process it started may still be publishing, and is left
-    to finish, because the next run's publish is safe to repeat. Returns whether the publish
-    command succeeded.
+    An issue on ``old`` that this run never tried to re-key appeared after its plan read the
+    store, such as one a peer filed meanwhile: it is re-keyed and the store published again,
+    up to :data:`PUBLISH_CONVERGE_ROUNDS` more times. A peer's burst of filings lands within a
+    round or two; a store still gaining issues after three is being written steadily, and a
+    later ``--finish`` re-keys what it holds then. A refused, failed or timed-out publish, an
+    issue this run re-keyed that is back on ``old``, or newcomers still arriving after the last
+    round, is a ``FAILED`` or ``NOT`` warning, so the run exits 1 and records no ``finished``
+    row; the next run of the same pair publishes the store again. Returns whether every
+    publish command succeeded.
     """
-    from .session_migrate_issues import remember_published
+    from .session_migrate_issues import remember, remember_published
 
+    where = f"beads store {store.path}"
+    tried = set(store.issues)
+    for round_ in range(PUBLISH_CONVERGE_ROUNDS + 1):
+        if not _run_publish(publish, store, result):
+            return False
+        if store.state is not None:
+            remember_published(store.state, store.path, old, new)
+        left, error = _held_by(store.path, old)
+        if error is not None:
+            result.warnings.append(f"{where} was published but FAILED to re-read: {error}")
+            break
+        fresh = [issue for issue in left if issue not in tried]
+        if not left or len(fresh) < len(left) or round_ == PUBLISH_CONVERGE_ROUNDS:
+            if left:
+                result.warnings.append(
+                    f"{where} was published but still holds {', '.join(left)} on {old}: NOT converged"
+                )
+            break
+        tried.update(fresh)
+        if store.state is not None:
+            remember(store.state, store.path, old, new, fresh)
+        more, _ = _rekey_store(old, new, _Store(store.path, issues=fresh, state=store.state), result)
+        changed += more
+    result.moves.append(PlannedMove("beads store", str(store.path), f"{changed} re-keyed", "published"))
+    return True
+
+
+def _run_publish(publish: _hooks.BeadsPublish | Exception, store: _Store, result: MigrationResult) -> bool:
+    """Run the configured publish command once for ``store``; a failure is a ``FAILED`` warning.
+
+    A timeout stops only the command itself: a process it started may still be publishing, and
+    is left to finish, because the next run's publish is safe to repeat.
+    """
     where = f"beads store {store.path}"
     if isinstance(publish, Exception):
         result.moves.append(PlannedMove("beads store", str(store.path), _one_line(str(publish)), "publish failed"))
@@ -1466,14 +1505,6 @@ def _publish_store(
             f"{where} publish FAILED (exit {ran.returncode}): {why} -- re-run the same migrate-session command"
         )
         return False
-    if store.state is not None:
-        remember_published(store.state, store.path, old, new)
-    left, error = _held_by(store.path, old)
-    if error is not None:
-        result.warnings.append(f"{where} was published but FAILED to re-read: {error}")
-    elif left:
-        result.warnings.append(f"{where} was published but still holds {', '.join(left)} on {old}: NOT converged")
-    result.moves.append(PlannedMove("beads store", str(store.path), f"{changed} re-keyed", "published"))
     return True
 
 
