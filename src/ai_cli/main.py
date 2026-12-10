@@ -6880,7 +6880,7 @@ def _reattach_title(
     is_remote: bool,
     use_tmux: bool,
     reporter: LaunchReporter,
-    firstmate: bool,
+    firstmate: bool = False,
 ) -> tuple[str, str]:
     """Reattach to a human-named title this repository holds on this machine, or refuse.
 
