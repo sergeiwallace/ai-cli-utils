@@ -101,6 +101,9 @@ _TOKEN_RE = re.compile(r"[a-z]+")
 _LABEL_TOKEN_RE = re.compile(r"[a-z0-9]*[a-z][a-z0-9]*")
 _REJECTED_PUSH = re.compile(r"\[rejected\]|non-fast-forward|fetch first|stale info|\(cannot lock ref", re.IGNORECASE)
 _MISSING_REMOTE_REF = re.compile(r"couldn't find remote ref", re.IGNORECASE)
+_LOCAL_REF_CONTENDED = re.compile(
+    rf"cannot lock ref '{re.escape(PRIVATE_REF)}'|fetching ref {re.escape(PRIVATE_REF)} failed", re.IGNORECASE
+)
 
 # Every key a published policy snapshot may carry, and the keys each table may carry.
 # A snapshot with anything else was written by a newer version, and guessing what an
@@ -724,6 +727,12 @@ class GitRegistry(FleetRegistry):
             if _MISSING_REMOTE_REF.search(stderr):
                 self._git("update-ref", "-d", PRIVATE_REF, check=False)
                 return None
+            if _LOCAL_REF_CONTENDED.search(stderr):
+                raise RegistryUnreachableError(
+                    f"could not fetch {self.ref} from {self.remote}: another fetch in this checkout was updating "
+                    f"{PRIVATE_REF} at the same time ({stderr.strip()})",
+                    transient=True,
+                )
             raise fetch_failure(f"could not fetch {self.ref} from {self.remote}", stderr)
         return self._last_fetched()
 
