@@ -1,0 +1,1 @@
+- `ai exit-session <name>` no longer refuses a canonical name as ambiguous when an older registration of the same name, launched the other way (local or remote), has already exited; it exits the live session. Two live sessions sharing the name still refuse.
