@@ -813,7 +813,7 @@ def _emit_iterm2_profile_setup(
         color_hex = f"#{palette[0][1]}" if palette else "#e74c3c"
 
     # Generate icon + Dynamic Profile
-    try:
+    with contextlib.suppress(Exception):  # Icon generation failure must never block session launch
         from . import icon_generator as _ig
 
         # Resolve icon_color via defaults → project → session
@@ -834,8 +834,6 @@ def _emit_iterm2_profile_setup(
         import time as _time
 
         _time.sleep(0.3)
-    except Exception:
-        pass  # Icon generation failure must never block session launch
 
     # Emit profile/color/title sequences
     profile_name = f"ai-cli:{ai_name}"

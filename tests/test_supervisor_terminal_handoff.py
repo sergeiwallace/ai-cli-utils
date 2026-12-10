@@ -20,6 +20,7 @@ exec-versus-spawn wrapper.
 
 from __future__ import annotations
 
+import contextlib
 import sys
 
 import pytest
@@ -189,10 +190,8 @@ def _run_handoff(*, spawn_layer: bool, promote: str) -> dict:
             # parent read an empty pipe, `result` became `{}`, and five tests died with `KeyError`
             # naming whichever field they happened to read first. Every message described the
             # symptom; none could describe the cause, because the cause never left this process.
-            try:
+            with contextlib.suppress(BaseException):
                 os.write(write_fd, json.dumps({"harness_error": f"{type(exc).__name__}: {exc}"}).encode())
-            except BaseException:
-                pass
             os._exit(1)
 
     os.close(write_fd)

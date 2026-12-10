@@ -1776,7 +1776,7 @@ def _find_aicli_project_path(config: dict) -> "Path | None":
     cfg_path = config.get("deploy", {}).get("project_path", "")
     if cfg_path:
         return Path(cfg_path).expanduser()
-    try:
+    with contextlib.suppress(Exception):
         import importlib.util
 
         spec = importlib.util.find_spec("ai_cli")
@@ -1786,8 +1786,6 @@ def _find_aicli_project_path(config: dict) -> "Path | None":
                 pyproject = candidate / "pyproject.toml"
                 if pyproject.exists() and "ai-cli-utils" in pyproject.read_text():
                     return candidate
-    except Exception:
-        pass
     # cwd fallback — valid when the user is already in the project directory.
     # Check the project name specifically to avoid matching projects that merely
     # depend on ai-cli-utils.
@@ -2276,12 +2274,10 @@ def trigger_background_update():
     state_file = _config.get_xdg_state_home() / "update_check.json"
     now = time.time()
     if state_file.exists():
-        try:
+        with contextlib.suppress(Exception):
             state = json.loads(state_file.read_text())
             if now - state.get("last_checked", 0) < 3600 * 24:
                 return
-        except Exception:
-            pass
     state_file.parent.mkdir(parents=True, exist_ok=True)
     state_file.write_text(json.dumps({"last_checked": now}))
     uv_bin = shutil.which("uv")
@@ -2583,7 +2579,7 @@ def _resolve_remote_shell(preflight_ssh_args: list[str]) -> str:
     probe failure (unreachable host, timeout) so a real connectivity problem
     still surfaces via the normal mosh/ssh path instead of failing here.
     """
-    try:
+    with contextlib.suppress(Exception):
         result = subprocess.run(
             [*preflight_ssh_args, _REMOTE_SHELL_PROBE_CMD],
             capture_output=True,
@@ -2596,8 +2592,6 @@ def _resolve_remote_shell(preflight_ssh_args: list[str]) -> str:
             found = stdout.strip().splitlines()[0].strip()
             if found:
                 return found
-    except Exception:
-        pass
     return "bash"
 
 
@@ -4559,11 +4553,9 @@ def _do_reconnect(requested: "list[int] | None", config: dict) -> None:
     _state_dir = _config.get_xdg_state_home()
     _transport_by_session: dict[str, str] = {}
     for _tf in _state_dir.glob("transport-*.json"):
-        try:
+        with contextlib.suppress(Exception):
             _td = json.loads(_tf.read_text())
             _transport_by_session[_td.get("session", "")] = _td.get("transport", "")
-        except Exception:
-            pass
 
     _out.emit(
         Tag.REMOTE, "reconnect", f"Found {len(remote_sessions)} remote session(s). Run each in a separate terminal:\n"

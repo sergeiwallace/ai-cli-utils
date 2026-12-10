@@ -363,7 +363,7 @@ def _sweep_stale_iterm2_profiles() -> None:
     (e.g. SIGKILL, mosh disconnect). Called at every session launch so stale
     profiles don't pollute iTerm2's profile list.
     """
-    try:
+    with contextlib.suppress(Exception):  # non-fatal
         from .icon_generator import _DYNAMIC_PROFILE_PREFIX, _dynamic_profile_dir
 
         profile_dir = _dynamic_profile_dir()
@@ -382,8 +382,6 @@ def _sweep_stale_iterm2_profiles() -> None:
             }
             if not possible_sessions & active_sessions:
                 profile_file.unlink(missing_ok=True)
-    except Exception:
-        pass  # non-fatal
 
 
 def session_name_for(prefix: str, name: str) -> str:
