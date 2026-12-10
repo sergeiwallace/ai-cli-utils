@@ -324,7 +324,7 @@ def _cli_launch_patches(repo_root):
     from unittest.mock import MagicMock
 
     return [
-        ("ai_cli.main._auto_update_if_stale", {"return_value": False}),
+        ("ai_cli.self_update._auto_update_if_stale", {"return_value": False}),
         ("ai_cli.main.shutil.which", {"return_value": "/usr/bin/fake-cli"}),
         (
             "ai_cli.compact_transport.resolve",

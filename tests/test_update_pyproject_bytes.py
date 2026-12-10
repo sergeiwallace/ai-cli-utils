@@ -23,7 +23,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from ai_cli.main import _do_update_or_deploy, cli
+from ai_cli.main import cli
+from ai_cli.self_update import _do_update_or_deploy
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

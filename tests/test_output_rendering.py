@@ -39,9 +39,9 @@ from test_line_discipline import (
 )
 
 from ai_cli import output as _out
-from ai_cli.main import _auto_update_if_stale as _REAL_AUTO_UPDATE
 from ai_cli.main import cli
 from ai_cli.output import Level, Record, Tag
+from ai_cli.self_update import _auto_update_if_stale as _REAL_AUTO_UPDATE
 from ai_cli.transport import _TERMINAL_RESTORE
 
 REPO = Path(__file__).resolve().parents[1]
@@ -251,9 +251,9 @@ def _launch_with_update(tmp_path: Path, run):
     with ExitStack() as stack:
         _launch_patches(stack, tmp_path, 1, lambda *_a, **_k: 0, f"{DOLT_LINE}\n")
         for target, kwargs in [
-            ("ai_cli.main._auto_update_if_stale", {"new": _REAL_AUTO_UPDATE}),
-            ("ai_cli.main._find_aicli_project_path", {"return_value": project}),
-            ("ai_cli.main._installed_source_fingerprint", {"return_value": "fingerprint-1"}),
+            ("ai_cli.self_update._auto_update_if_stale", {"new": _REAL_AUTO_UPDATE}),
+            ("ai_cli.self_update._find_aicli_project_path", {"return_value": project}),
+            ("ai_cli.self_update._installed_source_fingerprint", {"return_value": "fingerprint-1"}),
             ("ai_cli.main.subprocess.run", {"side_effect": run}),
             ("ai_cli.main.os.execvp", {"side_effect": SystemExit(0)}),
         ]:

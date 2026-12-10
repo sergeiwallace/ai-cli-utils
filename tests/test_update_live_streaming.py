@@ -10,7 +10,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from ai_cli.main import _do_update_or_deploy, cli
+from ai_cli.main import cli
+from ai_cli.self_update import _do_update_or_deploy
 
 
 class _SpyStdout(io.StringIO):
@@ -84,8 +85,8 @@ def test_given_slow_update_child_when_verbose_ai_update_runs_then_tagged_lines_r
         patch("sys.stdout", spy),
         patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(project)}}),
         patch("ai_cli.config.get_xdg_state_home", return_value=tmp_path / "state"),
-        patch("ai_cli.main._running_uv_tool_venv", return_value=None),
-        patch("ai_cli.main._should_use_uv_link_mode_copy", return_value=False),
+        patch("ai_cli.self_update._running_uv_tool_venv", return_value=None),
+        patch("ai_cli.self_update._should_use_uv_link_mode_copy", return_value=False),
         patch("subprocess.run", side_effect=fake_run),
         patch("subprocess.Popen", side_effect=fake_popen),
     ):
@@ -112,8 +113,8 @@ def test_given_quiet_update_when_install_fails_then_diagnosis_still_relays_to_st
 
     with (
         patch("ai_cli.config.get_xdg_state_home", return_value=tmp_path / "state"),
-        patch("ai_cli.main._running_uv_tool_venv", return_value=None),
-        patch("ai_cli.main._should_use_uv_link_mode_copy", return_value=False),
+        patch("ai_cli.self_update._running_uv_tool_venv", return_value=None),
+        patch("ai_cli.self_update._should_use_uv_link_mode_copy", return_value=False),
         patch("subprocess.run", side_effect=fake_run),
     ):
         with pytest.raises(SystemExit) as exc:
