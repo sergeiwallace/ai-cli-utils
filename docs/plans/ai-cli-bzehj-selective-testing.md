@@ -1692,6 +1692,10 @@ names its own remedy in the failure message. The entry-point tests in
 `tests/test_select_tests_conftest_guards.py` cover the bounded edit, both fail-closed cases and
 both config refusals.
 
+---
+
+<a id="d-18"></a>
+
 #### D-18: A test-runner lock change, planned on a declared smoke set: ✅ Resolved by Opus engineer
 
 **Context.** Under D-14 a `uv.lock` change to a package in the test runner's closure (the
