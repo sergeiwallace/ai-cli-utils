@@ -403,3 +403,28 @@ def test_given_a_parent_the_os_will_not_describe_when_a_launch_log_is_created_th
     assert first.endswith(
         f"launch log started for session session-1 by boot relaunch; parent pid {os.getppid()} (unknown)"
     )
+
+
+def test_given_a_shell_script_parent_when_a_launch_log_is_created_then_the_script_text_is_not_copied(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(launch_logging.config, "get_xdg_state_home", lambda: tmp_path)
+
+    class ShellParent:
+        def __init__(self, pid):
+            pass
+
+        def cmdline(self):
+            return ["bash", "-c", "export TOKEN=example-value; ai c myproject"]
+
+        def name(self):
+            return "bash"
+
+    monkeypatch.setattr(launch_logging.psutil, "Process", ShellParent)
+    launch_log = launch_logging.create_launch_log("session-1")
+    launch_log.close()
+
+    assert launch_log.path is not None
+    text = launch_log.path.read_text(encoding="utf-8")
+    assert text.splitlines()[0].endswith(f"by ai c; parent pid {os.getppid()} (bash -c)")
+    assert "example-value" not in text
