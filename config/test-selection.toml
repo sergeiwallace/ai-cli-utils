@@ -411,6 +411,12 @@ paths = ["src/**/*.py"]
 reason = "finds every single-argument replace call in the package and checks it goes through replace_file"
 
 [[scanners]]
+name = "store-subprocess-utf8"
+tests = ["tests/test_store_subprocess_reads_pin_utf8.py"]
+paths = ["src/ai_cli/**/*.py"]
+reason = "parses every Python file under src/ai_cli for a bd or dolt subprocess call that decodes text without an encoding"
+
+[[scanners]]
 name = "config-template"
 tests = ["tests/test_config_template.py"]
 paths = ["src/ai_cli/*.py"]
