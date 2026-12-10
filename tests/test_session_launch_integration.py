@@ -1823,20 +1823,21 @@ def attached_caller(tmux_server):
         return run(["tmux", "-S", socket, *args], capture_output=True, text=True, check=False, timeout=10)
 
     assert tmux("-f", os.devnull, "new-session", "-d", "-s", "caller", _LIVE_CHILD_COMMAND).returncode == 0
-    client = f"env -u TMUX tmux -S {socket} attach-session -t =caller"
+    client = ["env", "-u", "TMUX", "tmux", "-S", socket, "attach-session", "-t", "=caller"]
     started = run(
-        ["tmux", "-S", outer, "-f", os.devnull, "new-session", "-d", "-x", "120", "-y", "30", client],
+        ["tmux", "-S", outer, "-f", os.devnull, "new-session", "-d", "-x", "120", "-y", "30", *client],
         capture_output=True,
         check=False,
         timeout=10,
     )
-    assert started.returncode == 0
-    deadline = time.monotonic() + _DEAD_PANE_WAIT_SECONDS
-    while not tmux("list-clients", "-t", "=caller").stdout and time.monotonic() < deadline:
-        time.sleep(0.05)
-    pane = tmux("display-message", "-p", "-t", "=caller:", "#{pane_id}").stdout.strip()
-    caller_id = tmux("display-message", "-p", "-t", "=caller:", "#{session_id}").stdout.strip()
     try:
+        assert started.returncode == 0, started.stderr
+        deadline = time.monotonic() + _DEAD_PANE_WAIT_SECONDS
+        while not (clients := tmux("list-clients", "-t", "=caller")).stdout and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert clients.stdout, f"no client attached to the caller session: {clients.stderr}"
+        pane = tmux("display-message", "-p", "-t", "=caller:", "#{pane_id}").stdout.strip()
+        caller_id = tmux("display-message", "-p", "-t", "=caller:", "#{session_id}").stdout.strip()
         yield {"socket": socket, "pane": pane, "session_id": caller_id, "tmux": tmux}
     finally:
         run(["tmux", "-S", outer, "kill-server"], capture_output=True, check=False, timeout=10)
