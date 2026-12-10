@@ -25,7 +25,7 @@ import pytest
 from process_ownership import exited_pid, owned_process, spawn_owned
 
 from ai_cli import background_attach, session_restart
-from ai_cli.main import _handle_internal
+from ai_cli.internal_dispatch import handle_internal
 from ai_cli.session_script import get_engine_script
 
 # The fake executables are POSIX shell scripts, and the supervisor that calls the
@@ -196,7 +196,7 @@ def fake_tools(monkeypatch: pytest.MonkeyPatch):
 
 def _resolve(workdir: Path, config: dict, capsys) -> tuple[str, str]:
     with patch("ai_cli.config.load_config", return_value=config), pytest.raises(SystemExit) as exc_info:
-        _handle_internal(["resolve-background-target", str(workdir), SESSION, "c-myproject-1"])
+        handle_internal(["resolve-background-target", str(workdir), SESSION, "c-myproject-1"])
     assert exc_info.value.code == 0
     captured = capsys.readouterr()
     return captured.out.strip(), captured.err
@@ -204,7 +204,7 @@ def _resolve(workdir: Path, config: dict, capsys) -> tuple[str, str]:
 
 def _resolve_with(workdir: Path, config: dict, capsys, *flags: str) -> tuple[str, str, int]:
     with patch("ai_cli.config.load_config", return_value=config), pytest.raises(SystemExit) as exc_info:
-        _handle_internal(["resolve-background-target", str(workdir), SESSION, "c-myproject-1", *flags])
+        handle_internal(["resolve-background-target", str(workdir), SESSION, "c-myproject-1", *flags])
     captured = capsys.readouterr()
     return captured.out.strip(), captured.err, exc_info.value.code
 
@@ -493,7 +493,7 @@ def test_given_invalid_relaunch_config_when_resolving_then_the_resolver_is_ignor
 
 def test_given_missing_arguments_when_resolving_then_prints_usage_and_exits_one(capsys):
     with patch("ai_cli.config.load_config", return_value={}), pytest.raises(SystemExit) as exc_info:
-        _handle_internal(["resolve-background-target", "/tmp"])
+        handle_internal(["resolve-background-target", "/tmp"])
 
     assert exc_info.value.code == 1
     assert "resolve-background-target" in capsys.readouterr().err

@@ -1,5 +1,6 @@
 [ceilings]
-"src/ai_cli/main.py" = 14169
+"src/ai_cli/internal_dispatch.py" = 1035
+"src/ai_cli/main.py" = 13171
 
 [ratchet]
 slack = 200

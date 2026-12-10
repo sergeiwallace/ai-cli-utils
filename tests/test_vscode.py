@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from ai_cli.main import _handle_internal
+from ai_cli.internal_dispatch import handle_internal
 from ai_cli.vscode import build_vscode_remote_command, open_vscode_remote
 
 
@@ -82,7 +82,7 @@ def test_given_internal_open_action_when_dispatched_then_forwards_arguments_and_
         patch("ai_cli.vscode.open_vscode_remote", return_value=7) as open_remote,
         pytest.raises(SystemExit) as exc_info,
     ):
-        _handle_internal(["open-vscode-remote", "framework", "/srv/app.py", "12"])
+        handle_internal(["open-vscode-remote", "framework", "/srv/app.py", "12"])
 
     assert exc_info.value.code == 7
     open_remote.assert_called_once_with("framework", "/srv/app.py", "12")
@@ -93,7 +93,7 @@ def test_given_internal_open_action_with_missing_args_when_dispatched_then_exits
         patch("ai_cli.main._config.load_config", return_value={}),
         pytest.raises(SystemExit) as exc_info,
     ):
-        _handle_internal(["open-vscode-remote", "framework"])
+        handle_internal(["open-vscode-remote", "framework"])
 
     assert exc_info.value.code == 1
     assert "Usage: ai internal open-vscode-remote" in capsys.readouterr().err

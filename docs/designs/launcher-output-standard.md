@@ -481,7 +481,7 @@ Phase 3, T-5, as built:
   there.
 - **The session script's other `ai internal` calls.** The child body's stderr is the
   pane, not the supervisor's log relay, so the child exports `AI_CLI_LAUNCH_LOG` (its
-  bracketed `LAUNCH LOG` insertion) and `_handle_internal` attaches that log as the file
+  bracketed `LAUNCH LOG` insertion) and `internal_dispatch.handle_internal` attaches that log as the file
   sink once, for every action. A restart's `.envrc` approval, resume lookup and
   migration lines therefore reach the launch log, stamped when they are emitted, the
   same way the launcher's own lines do. run_agent unsets the variable just before the

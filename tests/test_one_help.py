@@ -11,7 +11,7 @@ from conftest import run_cli
 
 from ai_cli.main import _cli_group
 
-MAIN = Path(__file__).resolve().parents[1] / "src" / "ai_cli" / "main.py"
+DISPATCH = Path(__file__).resolve().parents[1] / "src" / "ai_cli" / "internal_dispatch.py"
 
 
 def _tree():
@@ -135,7 +135,7 @@ def test_given_an_option_with_a_default_when_the_reference_is_read_then_the_defa
 
 def _dispatched_actions():
     """Every action name ``_dispatch_internal`` compares ``action`` against, read from its source."""
-    tree = ast.parse(MAIN.read_text(encoding="utf-8"))
+    tree = ast.parse(DISPATCH.read_text(encoding="utf-8"))
     [dispatch] = [
         node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "_dispatch_internal"
     ]

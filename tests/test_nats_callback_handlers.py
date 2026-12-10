@@ -3,7 +3,7 @@
 import asyncio
 from unittest.mock import patch
 
-from ai_cli.main import _on_quota_snapshot_handler
+from ai_cli.internal_dispatch import _on_quota_snapshot_handler
 
 
 def test_given_valid_snapshot_when_handler_then_calls_record():
