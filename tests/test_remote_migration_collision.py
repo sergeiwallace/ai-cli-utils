@@ -10,17 +10,98 @@ import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
-from conftest import remote_allocation_reply, run_cli
+from conftest import remote_allocation_reply, run_cli, snapshot_tree
 from posix_shell import bash, require_bash
 from test_remote_refusal_visible import _nats
-from test_session_migrate import NEW, UUID
+from test_session_migrate import NEW, OLD, UUID, _git, _migrate
 from test_session_migrate_on_launch import FINISH, _launch
 from test_session_migrate_on_launch import migrated as migrated
 from test_session_migrate_on_launch import slot as slot
 
 from ai_cli.cc_migrate import cc_project_dir
 from ai_cli.main import _REMOTE_SHELL_PROBE_CMD
-from ai_cli.session_migrate import MIGRATION_ARCHIVE
+from ai_cli.session_migrate import MIGRATION_ARCHIVE, _record_migration
+
+
+def test_given_disjoint_projects_and_a_nested_worktree_when_launched_then_it_finishes_and_starts(slot):
+    repo, old_worktree, old_project = slot["repo"], slot["wt"], slot["project"]
+    new_worktree = repo / ".worktrees" / NEW
+    new_project = cc_project_dir(new_worktree, slot["claude"])
+    _git("add", "uncommitted.txt", cwd=old_worktree)
+    _git("commit", "-qm", "save work", cwd=old_worktree)
+    tip = _git("rev-parse", "HEAD", cwd=old_worktree).strip()
+    _record_migration(slot["state"], OLD, NEW, repo, new_worktree)
+    _git("worktree", "add", "-q", str(new_worktree), "-b", f"wt-{NEW}", tip, cwd=repo)
+    _git("worktree", "move", str(old_worktree), str(new_worktree), cwd=repo)
+    nested = new_worktree / OLD
+    assert nested.is_dir()
+
+    archive = old_project / f"{UUID}.jsonl.zst"
+    (old_project / f"{UUID}.jsonl").rename(archive)
+    archive.write_bytes(b"archived history")
+    fresh = "4a4a4a4a-0000-4000-8000-000000000004"
+    new_project.mkdir()
+    (new_project / f"{fresh}.jsonl").write_bytes(b'{"type":"user","message":"new history"}\n')
+    (new_project / fresh).mkdir()
+    (new_project / fresh / "sidecar").write_bytes(b"new sidecar")
+
+    code, out, err, launched = _launch(slot, None, "--is-remote", "-p", "myrepo")
+
+    assert code == 0, out + err
+    assert [launch["ai_name"] for launch in launched] == [NEW]
+    assert any(row.get("finished") for row in launched[0]["ledger"])
+    assert not old_project.exists()
+    assert not nested.exists()
+    assert _git("rev-parse", f"refs/preserved/migrate-session/wt-{OLD}", cwd=repo).strip() == tip
+    assert (new_project / archive.name).read_bytes() == b"archived history"
+    assert (new_project / UUID / "subagents" / "agent-1.jsonl").is_file()
+    assert (new_project / "memory" / "MEMORY.md").read_text() == "# slot memory\n"
+    assert (new_project / fresh / "sidecar").read_bytes() == b"new sidecar"
+    transcript = new_project / f"{fresh}.jsonl"
+    assert transcript.read_bytes() == b'{"type":"user","message":"new history"}\n'
+    before = transcript.stat()
+    code, out, err, _ = _launch(slot, None, "--is-remote", "-p", "myrepo")
+    assert code == 0, out + err
+    assert (transcript.stat().st_ino, transcript.stat().st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
+def test_given_identical_entries_and_append_only_series_when_finished_then_it_preserves_both_histories(migrated):
+    old_project = migrated["project"]
+    new_project = cc_project_dir(migrated["repo"] / ".worktrees" / NEW, migrated["claude"])
+    filename = f"{UUID}.jsonl"
+    old_project.mkdir()
+    shutil.copy2(new_project / filename, old_project / filename)
+    duplicate = new_project / filename
+    before = duplicate.stat()
+    for project, data in ((old_project, b'{"event":"old"}'), (new_project, b'{"event":"new"}\n')):
+        series = project / "history" / "session.jsonl"
+        series.parent.mkdir()
+        series.write_bytes(data)
+
+    code, out, err = _migrate(migrated["repo"], "--finish", "-y")
+
+    assert code == 0, out + err
+    assert not old_project.exists()
+    assert (new_project / "history" / "session.jsonl").read_bytes() == b'{"event":"old"}\n{"event":"new"}\n'
+    assert (duplicate.stat().st_ino, duplicate.stat().st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
+def test_given_a_conflict_after_disjoint_entries_when_finished_then_neither_directory_changes(migrated):
+    old_project = migrated["project"]
+    new_project = cc_project_dir(migrated["repo"] / ".worktrees" / NEW, migrated["claude"])
+    old_project.mkdir()
+    (old_project / "a-old-only").write_bytes(b"move candidate")
+    (old_project / "z-conflict").write_bytes(b"old value")
+    (new_project / "z-conflict").write_bytes(b"new value")
+    paths = old_project, new_project
+    before = {path: (snapshot_tree(path), path.stat().st_mtime_ns) for path in paths}
+
+    code, out, err = _migrate(migrated["repo"], "--finish", "-y")
+
+    assert code == 2, out + err
+    assert str(old_project / "z-conflict") in out + err
+    assert str(new_project / "z-conflict") in out + err
+    assert {path: (snapshot_tree(path), path.stat().st_mtime_ns) for path in paths} == before
 
 
 @pytest.mark.parametrize("duplicate", ["old-empty", "new-empty", "identical"])
