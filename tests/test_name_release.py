@@ -27,6 +27,7 @@ from name_fleet import (
     publish_list,
     unrelated_write,
 )
+from process_ownership import spawn_owned
 
 from ai_cli import name_registry as reg
 from ai_cli import session_clients
@@ -489,7 +490,7 @@ def test_given_a_spare_release_holding_the_lock_when_an_offline_launch_wants_a_s
         if self.repo == fleet.repo and "child" not in seen:
             # Between the release's final spool check and its push: an offline launch starts,
             # and another machine lands a write first so the push is refused and retried.
-            seen["child"] = subprocess.Popen(
+            seen["child"] = spawn_owned(
                 [sys.executable, "-c", _RELEASE_RACE_CHILD, str(fleet.repo), HOST],
                 stdout=subprocess.PIPE,
                 text=True,

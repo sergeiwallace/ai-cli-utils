@@ -28,6 +28,7 @@ from unittest.mock import patch
 
 import posix_shell
 import pytest
+from process_ownership import spawn_owned
 from process_wait import process_wait_seconds
 
 from ai_cli.codex_session import HOOK_DECLARATION, UPDATE_CHECK_OFF
@@ -1190,7 +1191,7 @@ def test_given_the_session_shell_is_gone_when_the_monitor_sees_it_then_it_stops_
     attach, _err = _attach(capsys, config)
     assert attach == ["--remote", f"unix://{_socket(attach_env)}"]
     [engine] = [entry["engine"] for entry in _read_log(attach_env["tmp"] / "codex.log") if "engine" in entry]
-    wrapper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    wrapper = spawn_owned([sys.executable, "-c", "import time; time.sleep(60)"])
     wrapper.kill()
     wrapper.wait()
 

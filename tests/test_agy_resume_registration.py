@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from process_ownership import spawn_owned
 from test_agy_control import FAKE_RUNNER
 from test_agy_control import bridge_tmp_path as bridge_tmp_path
 from test_agy_session import AI_NAME, CONV_1, SLOT, _mark_writer_dead, _seed_agy_home
@@ -148,7 +149,7 @@ def _launch_idle_slot(
     ]
     if confined:
         argv.append("--confined")
-    return subprocess.Popen(
+    return spawn_owned(
         argv,
         cwd=worktree,
         stdin=subprocess.PIPE,

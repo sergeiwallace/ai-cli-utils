@@ -12,6 +12,7 @@ from pathlib import Path
 
 import portalocker
 import pytest
+from process_ownership import spawn_owned
 
 from ai_cli import codex_control, codex_session
 from ai_cli.codex_control import contract, request
@@ -48,7 +49,7 @@ def slot(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(binary) + os.pathsep + os.environ["PATH"])
     directory = home / "state/ai-cli-utils/sessions"
     record = directory / "test-slot.codex.json"
-    process = subprocess.Popen(
+    process = spawn_owned(
         [
             sys.executable,
             "-m",
