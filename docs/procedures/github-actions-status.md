@@ -334,8 +334,18 @@ of commits rather than one. Linux and Windows still run the full suite on every 
 selection rules are the same on every operating system, so a selection miss that is not specific
 to macOS still shows on the push run.
 
-Measure the after state with the same calls over a day of runs once the change has been on `main`
-for one: the wait p90 of pull request and queue macOS shards, against 40 and 59 minutes above.
+Measured after, with the same calls over the 204 `CI (macOS)` runs created from 12-08 20:05Z, when
+the change merged, to 12-10 00:02Z:
+
+| Run kind | macOS shard jobs | Wait, median | Wait, p90 | Before, p90 |
+|---|---|---|---|---|
+| Pull request head | 187 | 1 min | 31 min | 40 min |
+| Merge-queue candidate | 267 | 2 min | 20 min | 59 min |
+| Nightly | 5 | 32 min | 46 min | 11 min |
+
+Both merge-path waits are under their before values. The longest single wait was 138 minutes, for
+one merge-queue shard; the p90 shows it was not typical. Re-measure with the same calls if merges
+stall on `test-macos` again.
 
 ## Keeping hosted demand down
 
