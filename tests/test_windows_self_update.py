@@ -19,7 +19,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from process_ownership import reap, spawn_owned
 
-from ai_cli.main import _auto_update_if_stale, cli
+from ai_cli.main import cli
+from ai_cli.self_update import _auto_update_if_stale
 
 BIN_DIR = "Scripts" if sys.platform == "win32" else "bin"
 PY_EXE = "python.exe" if sys.platform == "win32" else "python"
