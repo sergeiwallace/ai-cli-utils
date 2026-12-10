@@ -82,6 +82,7 @@ No requirement in the ask is narrowed by this plan.
   - [D-15: Code only session-end hooks reach](#d-15)
   - [D-16: Lock packages nothing imports, declared with the tests that run them](#d-16)
   - [D-17: A declared root-conftest guard, bounded to its own tests](#d-17)
+  - [D-18: A test-runner lock change, planned on a declared smoke set](#d-18)
 - [Open Questions](#open-questions)
 - [Task Breakdown](#task-breakdown)
 - [Verification](#verification)
@@ -227,6 +228,7 @@ unmapped paths are covered by the fixture rule in D-2; the rest are seeded as de
 | D-15 session-end hook reach | (a) reach by session-end hooks alone selects the tests naming the code | | | Session-end hooks run after every test; the pull request's own run exercises them |
 | D-16 declared lock packages | (a) a `[[lock_packages]]` row maps a tool package to the tests that run it | | | A command-line tool is run, not imported |
 | D-17 declared conftest guards | (a) a `[[conftest_guards]]` row bounds named conftest units to the tests that drive them | | | A suite-wide guard fixture could never be edited |
+| D-18 test-runner lock changes | (a) `[lock] runner_tests` selects a declared smoke set; the full suite on every push to `main` and nightly is the backstop | | | A version bump of pytest or a plugin could never merge |
 
 <a id="d-1"></a>
 
@@ -1483,6 +1485,8 @@ The planner assumes:
 
 ##### Recommendation
 
+> **Amended by [D-18](#d-18) (2026-12-10):** a runner-closure package selects the declared `[lock] runner_tests` smoke set when that key is set; without it the runner closure stays global as below.
+
 > **Decision:** ✅ Resolved by Opus chief (2026-12-01): (a) a modified uv.lock selects the tests reaching each changed package through its importers, and a modified pyproject.toml is planned per table; the runner closure, the conftest's imports, pytest's options, the build and unmapped packages or tables fail closed
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=interactive -->
 <!-- decision-lineage: decision-id=D-14; decision-topic=lock-and-pyproject-derivation; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a modified uv.lock selects the tests importing each changed package or a package depending on it while the test-runner closure conftest imports and unmapped packages fail closed and a modified pyproject.toml is planned per table with pytest options and the build global; applicability=scope:ci; outcome-id=lock-and-pyproject-per-change; relation=amends; related-decision-id=D-10; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
@@ -1687,6 +1691,86 @@ is among the row's tests; the catch-all (D-6) names a real miss as a row change.
 names its own remedy in the failure message. The entry-point tests in
 `tests/test_select_tests_conftest_guards.py` cover the bounded edit, both fail-closed cases and
 both config refusals.
+
+#### D-18: A test-runner lock change, planned on a declared smoke set: ✅ Resolved by Opus engineer
+
+**Context.** Under D-14 a `uv.lock` change to a package in the test runner's closure (the
+`[lock] runner` packages and everything they depend on) fails the plan closed as global impact,
+and D-12 rules out every way through. So a version bump of pytest, one of its plugins or one of
+their dependencies can never merge, whether a person or the dependency bot opens it. The bot's
+weekly lock maintenance hit the same refusal every week. Measured at the base of this change: no
+module under `src/` imports any runner package, and one test file imports `libtmux`. The
+runner's impact is therefore the way every test runs, not what any application code does.
+
+The maintainer's rule is that a pull request runs the tests its change selects and the full suite
+runs against `main` (2026-11-24). `ci.yml` runs the full suite on every push to `main` (D-6) and
+on a nightly schedule.
+
+##### (a) A declared smoke set for a runner-closure change
+
+`[lock] runner_tests` names test files in the `[[scanners]]` glob form, and `runner_reason` says
+why they stand for the runner. A changed package in the runner closure selects those files with
+the rule `lock-runner`. The smoke set stands in for the conftest, the root plugins and the test
+files and helpers that import a runner package. A source module that imports one is still walked
+to its tests, so a later application import of a runner package is not hidden. Without
+`runner_tests`, the change stays global as before. A smoke set that matches no test file fails
+the plan and names the key. `runner_tests` without a `runner_reason` is a config error.
+
+The set is the five files that start real pytest sessions through the root `addopts` (the memory
+guard, selection plugin, shard plugin and terminal group plugin tests, and the planner's run
+mode; the same files as D-12's memory-guard row), plus `tests/test_session_launch_integration.py`,
+the one test that drives tmux through `libtmux`. Measured on a throwaway commit that bumps
+`pytest`, `pluggy` or `pytest-xdist` in the real `uv.lock`: each plan exits 0 as `selected` with
+16 files, the 6 smoke files and 10 that read `uv.lock` by path. Before this change each failed
+closed.
+
+**Pros:**
+
+- A runner bump can merge through the queue, on the rule the maintainer stated.
+- The pull request's own selected run also runs under the new versions, on every lane.
+- A non-runner package the conftest or a root plugin imports still fails closed beside it.
+
+**Cons:**
+
+- A smoke set is not full coverage. A bump that breaks only a test outside the set is caught
+  after the merge, by the push run on `main` or the nightly run, not by the pull request.
+- The set is declared by hand and can drift from what the runner touches.
+
+##### (b) Pin the runner closure and say so
+
+**Cons:**
+
+- A deliberate bump is also global, so the packages stay frozen for good, security fixes
+  included.
+
+##### (c) A maintainer-run refresh pushed to `main`
+
+**Cons:**
+
+- A second publisher beside Mergify, which D-10 rules out.
+
+##### (d) Accept dispatched full runs
+
+**Cons:**
+
+- A full-suite run as merge proof, which D-12 rules out.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus engineer (2026-12-10): (a) `[lock] runner_tests` selects a declared smoke set for a runner-closure lock change; without it the change stays global, and the full suite on every push to `main` and nightly is the backstop
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=engineer -->
+<!-- decision-lineage: decision-id=D-18; decision-topic=runner-closure-lock-smoke-set; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=a uv.lock change to a package in the test runner closure selects the declared runner_tests smoke set standing in for the conftest root plugins and test files and helpers importing it while source importers are still walked and the change stays global without runner_tests; applicability=scope:ci; outcome-id=declared-runner-smoke-set; relation=amends; related-decision-id=D-14; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) keeps D-12's contract: nothing on a pull request runs the full suite, and nothing passes
+without a selected run. It is a two-way door: deleting `runner_tests` restores the global
+refusal. The first Con is bounded by the backstop. The push run on the merge commit runs every
+test on every lane, so a miss shows up as a red `main` within one run of the merge, and reverting
+one commit restores the previous lock. The second Con is bounded by the source-importer walk,
+which keeps an application import of a runner package visible, and by the reason string, which
+the plan prints on every selected item. The entry-point tests in
+`tests/test_select_tests_lock_runner.py` cover the smoke selection with a helper importing pytest,
+a runner package a source module imports, a conftest import beside a runner bump, and a smoke set
+matching no file. Confidence: high.
 
 ---
 
