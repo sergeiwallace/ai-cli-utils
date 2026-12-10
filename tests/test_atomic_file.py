@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
+from process_ownership import spawn_owned
 
 from ai_cli import atomic_file, session_registry
 from ai_cli.atomic_file import replace_file
@@ -153,9 +154,7 @@ def test_given_other_process_loads_registry_in_loop_when_written_100_times_then_
     path = session_registry.registry_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     session_registry._write(path, {"schema": session_registry.SCHEMA_VERSION, "sessions": []})
-    reader = subprocess.Popen(
-        [sys.executable, "-c", _READER, "60"], stdout=subprocess.PIPE, text=True, encoding="utf-8"
-    )
+    reader = spawn_owned([sys.executable, "-c", _READER, "60"], stdout=subprocess.PIPE, text=True, encoding="utf-8")
     try:
         assert reader.stdout.readline().strip() == "ready"
         for index in range(100):

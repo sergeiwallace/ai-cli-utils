@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 import posix_shell
 import pytest
 import yaml
+from process_ownership import spawn_owned
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "select_tests.py"
 CI_WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml"
@@ -608,7 +609,7 @@ def test_given_slow_diagnostics_when_planned_then_the_github_output_is_written_b
     env.update(GITHUB_API_URL=api, GITHUB_TOKEN="test-token")
     args = ["-R", GITHUB_REPO, "-H", QUEUE_REF, "-A", "mergify[bot]", "-P", GITHUB_REPO, "-F", str(body_file)]
     command = [sys.executable, str(SCRIPT), "plan", "-r", str(queue.repo), "-o", "linux", "-g", str(output), *args]
-    proc = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    proc = spawn_owned(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
     try:
         deadline = time.monotonic() + 20
         while not (output.exists() and output.read_text(encoding="utf-8")) and time.monotonic() < deadline:

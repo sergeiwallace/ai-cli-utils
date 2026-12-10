@@ -41,7 +41,7 @@ from pathlib import Path
 
 import psutil
 import pytest
-from process_ownership import reap, spawn_owned_python
+from process_ownership import reap, spawn_owned, spawn_owned_python
 
 from ai_cli import process_probe
 from ai_cli.main import _cc_record_liveness, _cc_session_is_live
@@ -130,11 +130,11 @@ def sleeper():
 
     def spawn(with_child: bool = False) -> tuple[subprocess.Popen, int]:
         if not with_child:
-            proc = subprocess.Popen([sys.executable, "-c", _SLEEPER])
+            proc = spawn_owned([sys.executable, "-c", _SLEEPER])
             leaders.append(proc)
             assert _wait_for(lambda: psutil.pid_exists(proc.pid)), "sleeper never started"
             return proc, 0
-        proc = subprocess.Popen([sys.executable, "-c", _WRAPPER], stdout=subprocess.PIPE, text=True)
+        proc = spawn_owned([sys.executable, "-c", _WRAPPER], stdout=subprocess.PIPE, text=True)
         leaders.append(proc)
         assert proc.stdout is not None
         child_pid = int(proc.stdout.readline())
@@ -149,10 +149,7 @@ def sleeper():
         with contextlib.suppress(psutil.Error, OSError):
             child.kill()
     for proc in leaders:
-        with contextlib.suppress(OSError):
-            proc.kill()
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.wait(timeout=15)
+        reap(proc)
 
 
 @pytest.fixture

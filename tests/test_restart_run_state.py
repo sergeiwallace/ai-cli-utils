@@ -13,6 +13,7 @@ from pathlib import Path
 import psutil
 import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
+from process_ownership import spawn_owned
 from test_restart_supervisor import SESSION, _wait_for
 from test_restart_supervisor import supervisor_fixture as supervisor_fixture
 from test_session_lifecycle_script import shell_environment as shell_environment
@@ -319,7 +320,7 @@ def test_given_promotion_interrupt_when_ac_i_3_breaks_then_final_exit_persists_f
         + interrupt
         + "\ndone\nprintf shell-returned\n"
     )
-    process = subprocess.Popen([shell, "-c", body], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    process = spawn_owned([shell, "-c", body], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         if fault == "both":
             _wait_for(lambda: (tmp_path / "write-failed").exists(), process)
