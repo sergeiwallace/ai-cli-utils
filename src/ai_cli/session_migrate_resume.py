@@ -335,7 +335,13 @@ def summarize(result: m.MigrationResult, *, resumed: bool) -> None:
     result.parts = parts
 
 
-def run(repo: Path, old: str, new: str, **kwargs) -> m.MigrationResult:
+def run(repo: Path, old: str, new: str, *, preview: m.MigrationResult | None = None, **kwargs) -> m.MigrationResult:
+    """Plan, then write, the migration of ``old`` to ``new``: a fresh start, or the finish of one that moved.
+
+    A writing run freezes a read-only plan before its first write. ``preview`` is a dry run of
+    this pair its caller made just before, with nothing waiting between them, and serves as
+    that frozen plan, so the pair is not planned twice in a row; without one, the run plans.
+    """
     repo = repo.resolve()
     state = kwargs.get("state_dir") or m._config.get_xdg_state_home()
     old_wt, new_wt = repo / ".worktrees" / old, repo / ".worktrees" / new
@@ -355,7 +361,8 @@ def run(repo: Path, old: str, new: str, **kwargs) -> m.MigrationResult:
         result = call(repo, old, new, **kwargs)
     else:
         # Freeze the read-only plan before any writes, including hook preflights.
-        preview = call(repo, old, new, **{**kwargs, "dry_run": True})
+        if preview is None or not preview.dry_run or (preview.old, preview.new) != (old, new):
+            preview = call(repo, old, new, **{**kwargs, "dry_run": True})
         if preview.live:
             raise m.LiveSessionError(preview.live)
         try:
