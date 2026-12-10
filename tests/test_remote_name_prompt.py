@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from name_fleet import HOST, OTHER_HOST, REPO, build_fleet
 
-from ai_cli import main, name_prompt
+from ai_cli import internal_dispatch, main, name_prompt
 from ai_cli import name_registry as reg
 from ai_cli.main import cli
 from ai_cli.session_launch import identity as launch_identity
@@ -89,7 +89,7 @@ def _run_remote_allocator_in_process(tokens: list[str]) -> subprocess.CompletedP
         contextlib.redirect_stderr(err_buf),
     ):
         try:
-            main._handle_internal(tokens)
+            internal_dispatch.handle_internal(tokens)
         except SystemExit as exc:
             code = exc.code if isinstance(exc.code, int) else 1
     return subprocess.CompletedProcess(tokens, code, out_buf.getvalue(), err_buf.getvalue())

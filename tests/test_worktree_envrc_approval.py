@@ -1070,7 +1070,7 @@ def test_given_a_shell_working_directory_when_it_reaches_the_approval_step_then_
 ):
     """The child body passes its shell's ``$PWD``, which an MSYS shell on Windows spells ``/c/...``."""
     from ai_cli import session as _session
-    from ai_cli.main import _handle_internal
+    from ai_cli.internal_dispatch import handle_internal
 
     received: list[Path] = []
 
@@ -1081,7 +1081,7 @@ def test_given_a_shell_working_directory_when_it_reaches_the_approval_step_then_
     monkeypatch.setattr(_session, "prepare_project_environment", prepare)
     monkeypatch.setattr(sys, "platform", platform)
     with pytest.raises(SystemExit) as exited:
-        _handle_internal(["prepare-project-env", text])
+        handle_internal(["prepare-project-env", text])
 
     assert exited.value.code == 0
     assert received == [Path(expected)]

@@ -12,7 +12,7 @@ import posix_shell
 import pytest
 
 from ai_cli.config import get_xdg_config_home, read_relaunch_config
-from ai_cli.main import _handle_internal
+from ai_cli.internal_dispatch import handle_internal
 from ai_cli.session_script import get_engine_script
 
 _POSIX_SHELL_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="fake shell scripts are POSIX-only")
@@ -57,7 +57,7 @@ def _resolve(capsys, config=None):
         patch("ai_cli.config.load_config", return_value=config or _GENEROUS_PROBE_LIMIT),
         pytest.raises(SystemExit) as exited,
     ):
-        _handle_internal(["resolve-host-env"])
+        handle_internal(["resolve-host-env"])
     assert exited.value.code == 0
     captured = capsys.readouterr()
     assert captured.err == ""
@@ -160,7 +160,7 @@ def test_given_stale_wrapper_host_when_each_agent_launches_then_host_is_refreshe
         + (
             "sys.exit(1)\n"
             if source == "failed-helper"
-            else "from ai_cli.main import _handle_internal\n_handle_internal(sys.argv[2:])\n"
+            else "from ai_cli.internal_dispatch import handle_internal\nhandle_internal(sys.argv[2:])\n"
         ),
         encoding="utf-8",
     )

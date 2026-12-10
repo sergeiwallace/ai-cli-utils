@@ -25,7 +25,7 @@ from conftest import run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from process_ownership import owned_process
 
-from ai_cli import config, main, session_script
+from ai_cli import config, internal_dispatch, main, session_script
 from ai_cli import session_restart as restart
 from ai_cli import session_run_state as run_state
 from ai_cli.process_probe import ProcessIdentity, StartTimeMatch
@@ -595,7 +595,7 @@ def test_given_restart_pin_probe_when_dispatched_then_no_config_or_request_is_re
     monkeypatch.setattr(config, "load_config", unexpected)
     monkeypatch.setattr(restart, "child_pin", unexpected)
     with pytest.raises(SystemExit) as exited:
-        main._handle_internal(["restart-pin", "--probe"])
+        internal_dispatch.handle_internal(["restart-pin", "--probe"])
     assert exited.value.code == 0 and capsys.readouterr().out.strip() == "restart-pin-v1"
 
 

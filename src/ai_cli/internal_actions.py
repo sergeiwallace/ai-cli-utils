@@ -1,9 +1,9 @@
 """The actions ``ai internal`` accepts: the one table its dispatcher and every help screen read.
 
 ``ai internal`` is parsed by hand, outside Click, so session scripts and hooks that call
-it many times per launch start in milliseconds. ``_dispatch_internal`` refuses any action
-this table does not name, and prints each action's usage from it, so the help and the
-dispatcher cannot disagree.
+it many times per launch start in milliseconds. The dispatcher in :mod:`ai_cli.internal_dispatch`
+refuses any action this table does not name, and prints each action's usage from it, so the
+help and the dispatcher cannot disagree.
 """
 
 from typing import NamedTuple

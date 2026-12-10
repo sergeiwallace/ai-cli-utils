@@ -21,7 +21,7 @@ from unittest.mock import patch
 import posix_shell
 import pytest
 
-from ai_cli.main import _handle_internal
+from ai_cli.internal_dispatch import handle_internal
 from ai_cli.session_launch import terminal as launch_terminal
 from ai_cli.session_launch.engine_command import _bare_engine_command
 from ai_cli.session_script import get_engine_script
@@ -62,7 +62,7 @@ def codex_home(tmp_path, monkeypatch) -> Path:
 
 def _resolve(capsys) -> str:
     with patch("ai_cli.config.load_config", return_value={}), pytest.raises(SystemExit) as exc_info:
-        _handle_internal(["resolve-codex-session", NAME])
+        handle_internal(["resolve-codex-session", NAME])
     assert exc_info.value.code == 0
     return capsys.readouterr().out.strip()
 
@@ -152,7 +152,7 @@ def fake_codex_tmux(monkeypatch, codex_home):
 
 def _name(capsys, *extra: str) -> tuple[object, str]:
     with patch("ai_cli.config.load_config", return_value={}), pytest.raises(SystemExit) as exc_info:
-        _handle_internal(["name-codex-session", "cx-myproject-1", NAME, *extra])
+        handle_internal(["name-codex-session", "cx-myproject-1", NAME, *extra])
     return exc_info.value.code, capsys.readouterr().err
 
 
@@ -257,7 +257,7 @@ def test_given_bare_pty_submission_fifo_when_naming_then_writes_rename_and_enter
             patch("ai_cli.codex_session.SUBMIT_SETTLE_SECONDS", 0.0),
             pytest.raises(SystemExit) as exc_info,
         ):
-            _handle_internal(["name-codex-session", "-f", str(fifo), NAME])
+            handle_internal(["name-codex-session", "-f", str(fifo), NAME])
         reader.join(timeout=5)
     finally:
         os.close(read_fd)
@@ -635,7 +635,7 @@ def fake_pane_tmux(monkeypatch):
 
 def _bind(capsys) -> tuple[object, str]:
     with patch("ai_cli.config.load_config", return_value={}), pytest.raises(SystemExit) as exc_info:
-        _handle_internal(["bind-codex-pane", PANE, NAME])
+        handle_internal(["bind-codex-pane", PANE, NAME])
     return exc_info.value.code, capsys.readouterr().err
 
 
