@@ -1,0 +1,1 @@
+- Two launches in one checkout that fetch the session-name registry at the same moment no longer fail the second fetch with "cannot lock ref" (or, on newer git, "fetching ref ... failed: reference already exists"). That local contention is now retried under `[retry.registry_fetch]` like a lost connection, so the second launch reads the registry instead of carrying on without it.
