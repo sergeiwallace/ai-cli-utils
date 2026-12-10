@@ -297,7 +297,7 @@ def branch_candidates(branch: str, prefixes: list[str]) -> list[str]:
         slug = HOST_PREFIX_IN_BRANCH.sub(r"\1", _slug_of(branch, prefixes))
         issue_re = re.compile(
             rf"(?<![0-9a-z])({alt})-([0-9a-z]{{3,}}(?:\.[0-9]+)*)"
-            r"(?![0-9a-z])(?!-[0-9]+(?![0-9a-z]))",
+            r"(?![0-9a-z])(?!(?:-firstmate)?-[0-9]+(?![0-9a-z]))",
             re.IGNORECASE,
         )
         match = issue_re.search(slug)

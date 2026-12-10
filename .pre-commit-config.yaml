@@ -109,13 +109,6 @@ repos:
         stages: [pre-push]
         pass_filenames: false
         always_run: true
-      - id: pr-task-link
-        name: new wt/* branch names one real open Beads task
-        entry: python3 scripts/pr_task_link.py check-push
-        language: system
-        stages: [pre-push]
-        pass_filenames: false
-        always_run: true
       # Every feat: / feat(scope): commit must stage a changelog fragment,
       # changelog.d/<name>.<type>.md, or a CHANGELOG.md change (CONTRIBUTING.md,
       # Changelog Fragments). The commit-msg stage hands the hook the message file.
@@ -289,6 +282,15 @@ repos:
         stages: [pre-push]
         pass_filenames: false
         always_run: true
+
+      - id: pr-task-link
+        name: new wt/* branch names one real open Beads task
+        entry: python3 scripts/pr_task_link.py check-push
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        always_run: true
+
       - id: bd-precommit-validate
         name: bd dual-ID invariant (a staged .beads/issues.jsonl mirror, if tracked)
         entry: bd-precommit-validate
