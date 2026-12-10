@@ -577,6 +577,59 @@ def request_remote_exit(row: dict, *, timeout: float, dry_run: bool = False) -> 
         raise ValueError(f"remote exit unresolved: {exc}") from exc
 
 
+REMOTE_CLEANUP_WAIT = 30.0
+REMOTE_CLEANUP_RETRY_INTERVAL = 2.0
+
+
+def _cleanup_pending(receipt: dict) -> bool:
+    """True when the owner committed an exit of this run but has not recorded its cleanup done."""
+    teardown = state.exit_teardown(receipt)
+    return (
+        receipt["run_state"] == "exited"
+        and teardown.get("generation") == receipt["generation"]
+        and not (teardown.get("complete") and receipt.get("ended_at"))
+    )
+
+
+def _finish_remote_cleanup(row: dict, receipt: dict) -> dict:
+    """Retry the owner's generation-fenced cleanup until it completes or the wait runs out.
+
+    The owner commits the exit before it signals anything, so a client sees the agent end
+    while that cleanup still runs, and a loaded host can take several seconds to finish it.
+    The fenced receipt reruns ``exit_session`` on the identities the committed exit stored, the
+    same retry ``ai exit-session`` makes, so it cannot signal a later run of the session.
+    """
+    deadline = time.monotonic() + REMOTE_CLEANUP_WAIT
+    while True:
+        try:
+            receipt = _remote_receipt(row, generation=receipt["generation"])
+        except (ValueError, OSError, subprocess.SubprocessError):
+            try:
+                receipt = _remote_receipt(row)
+            except (ValueError, OSError, subprocess.SubprocessError):
+                return receipt
+        if not _cleanup_pending(receipt) or time.monotonic() >= deadline:
+            return receipt
+        time.sleep(REMOTE_CLEANUP_RETRY_INTERVAL)
+
+
+def _unfinished_cleanup_message(row: dict, receipt: dict) -> str:
+    import shlex
+
+    remote = row.get("remote") or {}
+    session, host = remote.get("session") or row.get("name"), remote.get("alias") or "the owning host"
+    exit_record = receipt.get("supervisor_exit") or {}
+    errors = "; ".join(state.exit_teardown(receipt).get("errors") or []) or "it had not finished"
+    message = (
+        f"remote session {session} on {host} has ended ({exit_record.get('cause') or 'exit'} at "
+        f"{receipt.get('ended_at') or exit_record.get('at') or 'an unrecorded time'}), so this client will not "
+        f"reconnect. Its cleanup there did not complete: {errors}. To finish the cleanup, run "
+        f"`ai exit-session {session}` on {host}"
+    )
+    relaunch = row.get("relaunch_argv")
+    return message + (f"; to start the session again, run `{shlex.join(relaunch)}`." if relaunch else ".")
+
+
 def receive_remote_exit(record_id: str) -> bool:
     """Check for a manual-exit receipt before either transport retries a connection."""
     import click
@@ -599,6 +652,10 @@ def receive_remote_exit(record_id: str) -> bool:
     except (ValueError, OSError, subprocess.SubprocessError):
         # Unreachable hosts prove nothing; ordinary transport recovery still applies.
         return False
+    if _cleanup_pending(receipt):
+        receipt = _finish_remote_cleanup(row, receipt)
+        if _cleanup_pending(receipt):
+            raise click.ClickException(_unfinished_cleanup_message(row, receipt))
     try:
         return _accept_receipt(row, receipt)
     except (ValueError, OSError, registry.RegistryError, LockException) as exc:
