@@ -13,13 +13,13 @@ from conftest import hold_file_lock, is_update_child, make_iterm2_config, run_cl
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import session_script as _session_script
+from ai_cli.internal_dispatch import handle_internal
 from ai_cli.main import (
     _assign_iterm2_color_slot,
     _bare_engine_command,
     _cmd_tunnel_start,
     _cmd_tunnel_status,
     _cmd_tunnel_stop,
-    _handle_internal,
     _load_iterm2_config,
     _migrate_xdg_dir,
     _release_iterm2_color_slot,
@@ -747,7 +747,7 @@ def test_given_resolve_continue_target_with_lone_mismatch_confirmed_then_prints_
         patch("ai_cli.main._cc_session_is_live", return_value=(False, None)),
         pytest.raises(SystemExit) as exc_info,
     ):
-        _handle_internal(["resolve-continue-target", "/tmp", "session-1"])
+        handle_internal(["resolve-continue-target", "/tmp", "session-1"])
 
     assert exc_info.value.code == 0
     assert capsys.readouterr().out.strip() == str(transcript)
@@ -762,7 +762,7 @@ def test_given_resolve_continue_target_with_lone_mismatch_declined_then_prints_n
         patch("ai_cli.main._confirm_mismatched_title_resume", return_value=False),
         pytest.raises(SystemExit) as exc_info,
     ):
-        _handle_internal(["resolve-continue-target", "/tmp", "session-1"])
+        handle_internal(["resolve-continue-target", "/tmp", "session-1"])
 
     assert exc_info.value.code == 0
     assert capsys.readouterr().out.strip() == ""

@@ -403,7 +403,7 @@ class TestCliErrorPaths:
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
-        # _handle_internal always sys.exit() internally
+        # handle_internal always sys.exit() internally
         assert exc.value.code == 0
 
     def test_given_click_abort_when_cli_then_exits_1(self):

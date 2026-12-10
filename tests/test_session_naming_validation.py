@@ -8,7 +8,7 @@ from conftest import run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_migrate_naming_validation import registered_repo as registered_repo
 
-from ai_cli import config, main, session, session_naming
+from ai_cli import config, internal_dispatch, main, session, session_naming
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -255,7 +255,7 @@ def test_given_wrong_remote_request_when_allocating_then_refused_before_reservat
     monkeypatch.setattr(config, "_find_project_dir", lambda value: repo)
     monkeypatch.setattr(main, "_resolve_session_identity", lambda *args, **kwargs: ("c-r-wrong-tst-1", "wrong-tst-1"))
     with pytest.raises(SystemExit) as caught:
-        main._handle_internal(["allocate-session-name", "c", prefix, name, "--project", "myrepo"])
+        internal_dispatch.handle_internal(["allocate-session-name", "c", prefix, name, "--project", "myrepo"])
     assert caught.value.code == 1
     assert "rule refused" in capsys.readouterr().err
 

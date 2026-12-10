@@ -18,8 +18,8 @@ import posix_shell
 import pytest
 
 from ai_cli import config as _config
+from ai_cli.internal_dispatch import handle_internal
 from ai_cli.launch_logging import LAUNCH_LOG_ENV
-from ai_cli.main import _handle_internal
 from ai_cli.session_script import get_engine_script
 
 # logind and the systemd user manager exist only on Linux, and the detector is Linux-only.
@@ -114,7 +114,7 @@ def tools(tmp_path: Path, desktop: Desktop) -> Path:
     )
     _executable(
         bin_dir / "ai",
-        f"#!{sys.executable}\nimport sys\nfrom ai_cli.main import _handle_internal\n_handle_internal(sys.argv[2:])\n",
+        f"#!{sys.executable}\nimport sys\nfrom ai_cli.internal_dispatch import handle_internal\nhandle_internal(sys.argv[2:])\n",
     )
     _executable(
         bin_dir / "codex",
@@ -307,7 +307,7 @@ def test_given_a_non_linux_host_when_resolving_the_codex_display_then_nothing_is
     # registers and announces. Register it first so the log can only show display output.
     _config.load_config()
     with pytest.raises(SystemExit) as exited:
-        _handle_internal(["resolve-codex-display"])
+        handle_internal(["resolve-codex-display"])
     assert exited.value.code == 0
     assert capsys.readouterr().out == ""
     assert _probes(tmp_path) == ""
