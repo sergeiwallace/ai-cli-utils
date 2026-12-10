@@ -225,6 +225,7 @@ select = [
     # --- phase 5b: named rules only, NOT their families ---
     "SIM",  # flake8-simplify (SIM117 excluded below)
     "PT",  # flake8-pytest-style
+    "S110",
 ]
 ignore = [
     "E701",  # multiple-statements-on-one-line (colon) — established compact style in main.py

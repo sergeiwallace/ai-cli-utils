@@ -3,6 +3,7 @@
 Depends on: config.py.
 """
 
+import contextlib
 import shutil
 import subprocess
 import sys
@@ -66,13 +67,11 @@ def _ensure_circusd() -> str:
     # Try existing daemon first
     endpoint_sock = state_dir / "circus.endpoint"
     if endpoint_sock.exists():
-        try:
+        with contextlib.suppress(Exception):
             from circus.client import CircusClient
 
             CircusClient(endpoint=endpoint, timeout=1.0).send_message("status")
             return endpoint
-        except Exception:
-            pass
 
     # Write circus.ini
     ini_path = state_dir / "circus.ini"
@@ -99,11 +98,9 @@ def _ensure_circusd() -> str:
 
     for _ in range(10):
         _time.sleep(0.3)
-        try:
+        with contextlib.suppress(Exception):
             CircusClient(endpoint=endpoint, timeout=1.0).send_message("status")
             return endpoint
-        except Exception:
-            pass
 
     raise RuntimeError("circusd did not start in time")
 

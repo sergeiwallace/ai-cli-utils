@@ -6,6 +6,7 @@ Log records skip the bus: :func:`store_log_records` writes the batch
 Opt-out via [telemetry] enabled = false in config.toml (default: enabled).
 """
 
+import contextlib
 import json
 import os
 import sqlite3
@@ -154,17 +155,15 @@ def record_event(subject: str, data: dict) -> bool:
     }
 
     # Write to SQLite directly (foreground)
-    try:
+    with contextlib.suppress(Exception):
         conn = init_db()
         try:
             write_event(conn, full_subject, data, machine=machine, session=session, ts=ts)
         finally:
             conn.close()
-    except Exception:
-        pass
 
     # Publish to the event bus (non-blocking, non-fatal)
-    try:
+    with contextlib.suppress(Exception):
         import asyncio
 
         from .event_bus import open_bus
@@ -177,8 +176,6 @@ def record_event(subject: str, data: dict) -> bool:
                 await bus.close()
 
         asyncio.run(_publish_and_close(full_subject, payload))
-    except Exception:
-        pass
 
     return True
 

@@ -122,7 +122,7 @@
   "src/ai_cli/setup.py": 26,
   "src/ai_cli/stale_session_reaper.py": 38,
   "src/ai_cli/suspended_session.py": 3,
-  "src/ai_cli/sync.py": 207,
+  "src/ai_cli/sync.py": 205,
   "src/ai_cli/telemetry.py": 14,
   "src/ai_cli/tmux_binary.py": 10,
   "src/ai_cli/tmux_ownership.py": 2,
