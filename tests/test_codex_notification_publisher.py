@@ -652,6 +652,113 @@ def test_given_an_enrolled_session_when_a_refresh_is_refused_then_refreshing_sto
     assert launch.notices() == 1, launch.stderr
 
 
+@pytest.mark.parametrize(
+    ("refresh", "timeout", "lease", "expected"),
+    [
+        (60, 15000, 35, (10, 15000)),
+        (86400, 600000, 35, (10, 600000)),
+        (2, 500, 35, (2, 500)),
+        (60, 15000, None, (60, 15000)),
+    ],
+)
+def test_given_lease_configuration_when_settings_load_then_refresh_fits_lease(refresh, timeout, lease, expected):
+    """The settings boundary protects the publisher's externally supplied lease contract."""
+    from ai_cli import codex_publisher
+
+    config = {"codex": {"publisher": {"command": ["publisher"], "refresh_seconds": refresh, "timeout_ms": timeout}}}
+    if lease is not None:
+        config["codex"]["publisher"]["lease_seconds"] = lease
+    with patch("ai_cli.config.load_config", return_value=config):
+        settings = codex_publisher.load_settings(report=True)
+    assert settings is not None
+    assert (settings.refresh_seconds, settings.timeout_ms) == expected
+
+
+@pytest.mark.parametrize("lease", [True, 0, 2, 86401, "35"])
+def test_given_invalid_lease_when_settings_load_then_notifications_are_disabled(lease):
+    from ai_cli import codex_publisher
+
+    config = {"codex": {"publisher": {"command": ["publisher"], "lease_seconds": lease}}}
+    with patch("ai_cli.config.load_config", return_value=config):
+        assert codex_publisher.load_settings(report=False) is None
+
+
+def test_given_slot_probe_timeout_when_enrolling_then_it_fails_closed():
+    from ai_cli import codex_publisher
+
+    async def timed_out(*_args):
+        raise TimeoutError("probe timed out")
+
+    with patch.object(codex_publisher, "_loaded_thread", timed_out):
+        assert not codex_publisher._enroll_slot({"socketPath": "/tmp/not-used"}, 1000)
+
+
+@posix_only
+def test_given_a_lease_when_enrollment_succeeds_then_refresh_occurs_without_an_extra_interval(world):
+    _write_config(
+        world, _publisher_settings(world, {"begin": [_accepted_begin(world)]}, refresh_seconds=10, lease_seconds=6)
+    )
+    launch = _launch(world, tui_seconds=3.5)
+    assert launch.returncode == 0, launch.stderr
+    assert launch.phases[:4] == ["begin", "running", "enroll", "refresh"]
+
+
+@posix_only
+def test_given_a_lease_when_refresh_is_pending_then_the_monitor_retries(world):
+    pending = {"exit": 3, "status": "pending", "reason": "thread-not-loaded"}
+    _write_config(
+        world,
+        _publisher_settings(world, {"begin": [_accepted_begin(world)], "refresh": [pending, {}]}, lease_seconds=6),
+    )
+    launch = _launch(world, scenario="two-refreshes")
+    assert launch.returncode == 0, launch.stderr
+    assert launch.phases[:5] == ["begin", "running", "enroll", "refresh", "refresh"]
+    assert launch.phases[-1] == "finish"
+
+
+@posix_only
+def test_given_short_lease_when_begin_is_slow_then_begin_keeps_its_configured_timeout(world):
+    _write_config(
+        world,
+        _publisher_settings(world, {"begin": [_accepted_begin(world) | {"sleep": 1.5}]}, lease_seconds=3),
+    )
+    launch = _launch(world, scenario="one-refresh")
+    assert launch.returncode == 0, launch.stderr
+    assert launch.phases[:4] == ["begin", "running", "enroll", "refresh"]
+
+
+@posix_only
+def test_given_short_lease_when_refresh_hangs_then_it_times_out_and_retries(world):
+    _write_config(
+        world,
+        _publisher_settings(world, {"begin": [_accepted_begin(world)], "refresh": [{"sleep": 3}, {}]}, lease_seconds=3),
+    )
+    launch = _launch(world, scenario="two-refreshes")
+    assert launch.returncode == 0, launch.stderr
+    entries = launch.publisher
+    starts = [entry["spawned"] for entry in entries if entry.get("phase") == "refresh"]
+    assert len(starts) >= 2
+    assert 1.5 < starts[1] - starts[0] < 3
+
+
+@posix_only
+def test_given_a_lease_when_refresh_response_is_delayed_then_cadence_starts_at_request(world):
+    _write_config(
+        world,
+        _publisher_settings(
+            world,
+            {"begin": [_accepted_begin(world)], "refresh": [{"sleep": 1.1}, {}]},
+            refresh_seconds=10,
+            lease_seconds=6,
+        ),
+    )
+    launch = _launch(world, scenario="two-refreshes")
+    assert launch.returncode == 0, launch.stderr
+    starts = [entry["spawned"] for entry in launch.publisher if entry.get("phase") == "refresh"]
+    assert len(starts) >= 2
+    assert starts[1] - starts[0] < 2.9
+
+
 @posix_only
 @pytest.mark.parametrize(
     "failure",
