@@ -6,6 +6,7 @@ Depends on: config.py, transport.py.
 import json
 import math
 import os
+import secrets
 import shutil
 import socket
 import subprocess
@@ -13,6 +14,7 @@ import sys
 import time
 import urllib.request
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import psutil
@@ -20,10 +22,13 @@ import psutil
 from . import output as _out
 from .atomic_file import replace_file
 from .config import _pid_alive, get_remote_machine, get_xdg_data_home, get_xdg_state_home, resolve_base_dir
-from .output import Tag
+from .output import Tag, Untagged
 from .transport import _is_vpn_active
 
 _PROCESS_STATE_VERSION = 1
+CDP_ATTESTATION_SCHEMA = "ai-cli-cdp-launch-v1"
+CDP_DEFAULT_PROFILE_DIRECTORY = "Default"
+CDP_PROFILE_SENTINEL_NAME = "ai-cli-cdp-sentinel"
 _X11_SOCKET_DIR = Path("/tmp/.X11-unix")
 
 
@@ -417,9 +422,155 @@ def _linux_display_env(x11_socket_dir: Path | None = None) -> dict[str, str]:
     return env
 
 
-def _cmd_cdp_start(port: int, incognito: bool, config: dict, tunnel: bool = False, forward: bool = False) -> None:
+def cdp_attestation_path(state_dir: Path, port: int) -> Path:
+    """Return the path to the ``ai-cli-cdp-launch-v1`` attestation file for *port*."""
+    return state_dir / f"cdp-{port}.attestation.json"
+
+
+def _validate_profile_directory(raw: str) -> str:
+    """Validate that a Chrome profile directory is a single direct child name."""
+    if not isinstance(raw, str) or not raw or raw in {".", ".."} or "/" in raw or "\\" in raw:
+        raise ValueError(
+            f"invalid CDP profile directory {raw!r}: must be a single direct child name without path separators"
+        )
+    return raw
+
+
+def _resolve_cdp_profile_paths(cdp_cfg: dict, profile_directory: str | None) -> tuple[Path, str, Path, Path]:
+    """Resolve and validate canonical user-data-dir, active profile directory, and sentinel path."""
+    if "profile_dir" in cdp_cfg:
+        raw_user_data_dir = Path(cdp_cfg["profile_dir"]).expanduser()
+    else:
+        raw_user_data_dir = get_xdg_data_home() / "chrome-profiles" / "automation"
+    if raw_user_data_dir.is_symlink():
+        raise ValueError(f"CDP user-data directory must not be a symlink: {raw_user_data_dir}")
+    raw_user_data_dir.mkdir(parents=True, exist_ok=True)
+    user_data_dir = raw_user_data_dir.resolve()
+    raw_profile = (
+        profile_directory
+        if profile_directory is not None
+        else cdp_cfg.get("profile_directory", CDP_DEFAULT_PROFILE_DIRECTORY)
+    )
+    profile_name = _validate_profile_directory(raw_profile)
+    profile_path = user_data_dir / profile_name
+    if profile_path.is_symlink():
+        raise ValueError(f"CDP profile directory must not be a symlink: {profile_path}")
+    profile_path.mkdir(parents=True, exist_ok=True)
+    if profile_path.resolve() != profile_path:
+        raise ValueError(f"CDP profile directory must resolve directly under user-data-dir: {profile_path}")
+    sentinel_path = profile_path / CDP_PROFILE_SENTINEL_NAME
+    if sentinel_path.is_symlink():
+        raise ValueError(f"CDP profile sentinel must not be a symlink: {sentinel_path}")
+    return user_data_dir, profile_name, profile_path, sentinel_path
+
+
+def _write_profile_sentinel(sentinel_path: Path, *, port: int, profile_directory: str) -> bool:
+    """Atomically write a per-launch sentinel file inside the active Chrome profile directory."""
+    payload = {
+        "launched_at": datetime.now(UTC).isoformat(),
+        "nonce": secrets.token_hex(16),
+        "port": port,
+        "profile_directory": profile_directory,
+        "schema": CDP_ATTESTATION_SCHEMA,
+    }
+    temporary = sentinel_path.with_suffix(".tmp")
+    try:
+        temporary.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+        replace_file(temporary, sentinel_path)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        return False
+    return True
+
+
+def _capture_process_started_at(pid: int) -> str:
+    """Capture the process start timestamp matching local ``ps -o lstart=`` on POSIX."""
+    try:
+        create_time = psutil.Process(pid).create_time()
+        if isinstance(create_time, (int, float)) and not isinstance(create_time, bool) and math.isfinite(create_time):
+            if os.name == "posix":
+                return time.ctime(int(create_time))
+            return datetime.fromtimestamp(create_time, tz=UTC).isoformat()
+    except (OSError, psutil.Error, ValueError, OverflowError):
+        pass
+    return datetime.now(UTC).isoformat()
+
+
+def _read_cdp_browser_product(response: object, chrome_binary: str) -> str:
+    """Extract the browser product string from ``/json/version`` or fall back to binary basename."""
+    reader = getattr(response, "read", None)
+    if callable(reader):
+        try:
+            raw = reader()
+            if isinstance(raw, (bytes, bytearray)):
+                payload = json.loads(raw.decode("utf-8", errors="replace"))
+                if isinstance(payload, dict):
+                    product = payload.get("Browser")
+                    if isinstance(product, str) and product.strip():
+                        return product.strip()
+        except (OSError, ValueError, json.JSONDecodeError):
+            pass
+    return Path(chrome_binary).name
+
+
+def _write_cdp_attestation(
+    path: Path,
+    *,
+    port: int,
+    pid: int,
+    browser_product: str,
+    user_data_dir: Path,
+    profile_directory: str,
+    profile_sentinel_path: Path,
+    process_started_at: str,
+) -> bool:
+    """Atomically write an ``ai-cli-cdp-launch-v1`` attestation record for a launched browser."""
+    payload = {
+        "browser_product": browser_product,
+        "endpoint_host": "127.0.0.1",
+        "pid": pid,
+        "port": port,
+        "process_started_at": process_started_at,
+        "profile_directory": profile_directory,
+        "profile_sentinel_path": str(profile_sentinel_path),
+        "schema": CDP_ATTESTATION_SCHEMA,
+        "user_data_dir": str(user_data_dir),
+    }
+    temporary = path.with_suffix(f"{path.suffix}.tmp")
+    try:
+        temporary.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+        replace_file(temporary, path)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        return False
+    return True
+
+
+def read_cdp_attestation(port: int, *, state_dir: Path | None = None) -> dict | None:
+    """Read and return a valid ``ai-cli-cdp-launch-v1`` attestation dict for *port*, or ``None``."""
+    base_dir = get_xdg_state_home() if state_dir is None else state_dir
+    path = cdp_attestation_path(base_dir, port)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict) or payload.get("schema") != CDP_ATTESTATION_SCHEMA:
+        return None
+    return payload
+
+
+def _cmd_cdp_start(
+    port: int,
+    incognito: bool,
+    config: dict,
+    tunnel: bool = False,
+    forward: bool = False,
+    *,
+    profile_directory: str | None = None,
+) -> None:
     state_dir = get_xdg_state_home()
     pid_file = state_dir / f"cdp-{port}.pid"
+    attestation_file = cdp_attestation_path(state_dir, port)
 
     if pid_file.exists():
         registered = _registered_process(pid_file, port)
@@ -427,6 +578,7 @@ def _cmd_cdp_start(port: int, incognito: bool, config: dict, tunnel: bool = Fals
             _out.emit(Tag.TUNNEL, "start", f"CDP already running on port {port} (PID {registered[0].pid})")
             return
         pid_file.unlink(missing_ok=True)
+        attestation_file.unlink(missing_ok=True)
 
     # If the requested port is held by a process we don't track (a foreign Chrome or
     # any other app, or an untracked instance), don't fight it — auto-increment to
@@ -448,6 +600,7 @@ def _cmd_cdp_start(port: int, incognito: bool, config: dict, tunnel: bool = Fals
         )
         port = free_port
         pid_file = state_dir / f"cdp-{port}.pid"
+        attestation_file = cdp_attestation_path(state_dir, port)
 
     chrome = _find_chrome_binary(config)
     if not chrome:
@@ -460,16 +613,22 @@ def _cmd_cdp_start(port: int, incognito: bool, config: dict, tunnel: bool = Fals
         sys.exit(1)
 
     cdp_cfg = config.get("cdp", {})
-    if "profile_dir" in cdp_cfg:
-        user_data_dir = Path(cdp_cfg["profile_dir"]).expanduser()
-    else:
-        user_data_dir = get_xdg_data_home() / "chrome-profiles" / "automation"
-    user_data_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        user_data_dir, profile_name, _profile_path, sentinel_path = _resolve_cdp_profile_paths(
+            cdp_cfg, profile_directory
+        )
+    except (ValueError, OSError) as exc:
+        _out.error(Tag.TUNNEL, "start", str(exc))
+        sys.exit(1)
     _clear_stale_singleton_lock(user_data_dir)
+    if not _write_profile_sentinel(sentinel_path, port=port, profile_directory=profile_name):
+        _out.error(Tag.TUNNEL, "start", f"could not write CDP profile sentinel at {sentinel_path}")
+        sys.exit(1)
 
     chrome_args = [
         f"--remote-debugging-port={port}",
         f"--user-data-dir={user_data_dir}",
+        f"--profile-directory={profile_name}",
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-default-apps",
@@ -525,9 +684,11 @@ def _cmd_cdp_start(port: int, incognito: bool, config: dict, tunnel: bool = Fals
     url = f"http://localhost:{port}/json/version"
     deadline = time.monotonic() + 5.0
     ready = False
+    browser_product = Path(chrome).name
     while time.monotonic() < deadline:
         try:
-            urllib.request.urlopen(url, timeout=0.5)
+            response = urllib.request.urlopen(url, timeout=0.5)
+            browser_product = _read_cdp_browser_product(response, chrome)
             ready = True
             break
         except Exception:
@@ -538,8 +699,23 @@ def _cmd_cdp_start(port: int, incognito: bool, config: dict, tunnel: bool = Fals
         if pid is not None:
             _write_process_identity(pid_file, pid, port)
 
+    if pid is not None:
+        if not _write_cdp_attestation(
+            attestation_file,
+            port=port,
+            pid=pid,
+            browser_product=browser_product,
+            user_data_dir=user_data_dir,
+            profile_directory=profile_name,
+            profile_sentinel_path=sentinel_path,
+            process_started_at=_capture_process_started_at(pid),
+        ):
+            _out.error(Tag.TUNNEL, "start", f"could not write CDP launch attestation at {attestation_file}")
+    else:
+        attestation_file.unlink(missing_ok=True)
+
     if ready:
-        _out.emit(Tag.TUNNEL, "start", f"CDP ready at localhost:{port}")
+        _out.emit(Tag.TUNNEL, "start", f"CDP ready at localhost:{port} (profile {profile_name})")
     else:
         suffix = f" (PID {pid})" if pid is not None else ""
         _out.emit(Tag.TUNNEL, "start", f"CDP started{suffix} — endpoint not yet responding on port {port}")
@@ -551,11 +727,14 @@ def _cmd_cdp_start(port: int, incognito: bool, config: dict, tunnel: bool = Fals
 def _cmd_cdp_stop(port: int, tunnel: bool = False) -> None:
     state_dir = get_xdg_state_home()
     pid_file = state_dir / f"cdp-{port}.pid"
+    attestation_file = cdp_attestation_path(state_dir, port)
     if not pid_file.exists():
+        attestation_file.unlink(missing_ok=True)
         _out.emit(Tag.TUNNEL, "stop", f"No CDP process registered on port {port}.")
         return
     identity = _read_process_identity(pid_file, port)
     pid_file.unlink(missing_ok=True)
+    attestation_file.unlink(missing_ok=True)
     process = _matching_process(identity) if identity is not None else None
     if process is None:
         _out.emit(Tag.TUNNEL, "stop", f"Removed stale CDP record: port {port}; no process was stopped")
@@ -566,17 +745,40 @@ def _cmd_cdp_stop(port: int, tunnel: bool = False) -> None:
         _cmd_tunnel_stop(port)
 
 
-def _cmd_cdp_status() -> None:
+def _cmd_cdp_status(*, as_json: bool = False) -> None:
     state_dir = get_xdg_state_home()
     pid_files = sorted(state_dir.glob("cdp-*.pid"))
+    if as_json:
+        records: list[dict] = []
+        for pid_file in pid_files:
+            port_text = pid_file.stem[len("cdp-") :]
+            port_num = int(port_text)
+            registered = _registered_process(pid_file, port_num)
+            if registered is None:
+                pid_file.unlink(missing_ok=True)
+                cdp_attestation_path(state_dir, port_num).unlink(missing_ok=True)
+                continue
+            attestation = read_cdp_attestation(port_num, state_dir=state_dir)
+            if attestation is not None and attestation.get("pid") == registered[0].pid:
+                records.append(attestation)
+        _out.raw(Untagged.JSON, json.dumps(records, indent=2, sort_keys=True))
+        return
     if not pid_files:
         _out.emit(Tag.TUNNEL, "status", "No CDP processes registered.")
         return
     for pid_file in pid_files:
         port = pid_file.stem[len("cdp-") :]
-        registered = _registered_process(pid_file, int(port))
+        port_num = int(port)
+        registered = _registered_process(pid_file, port_num)
         if registered is None:
             pid_file.unlink(missing_ok=True)
+            cdp_attestation_path(state_dir, port_num).unlink(missing_ok=True)
             _out.emit(Tag.TUNNEL, "status", f"port {port}: stale record")
             continue
-        _out.emit(Tag.TUNNEL, "status", f"port {port}: PID {registered[0].pid} (alive)")
+        attestation = read_cdp_attestation(port_num, state_dir=state_dir)
+        profile_suffix = ""
+        if attestation is not None and attestation.get("pid") == registered[0].pid:
+            profile_name = attestation.get("profile_directory")
+            if isinstance(profile_name, str) and profile_name:
+                profile_suffix = f" profile={profile_name}"
+        _out.emit(Tag.TUNNEL, "status", f"port {port}: PID {registered[0].pid} (alive){profile_suffix}")
