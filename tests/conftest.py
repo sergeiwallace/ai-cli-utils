@@ -1315,14 +1315,14 @@ def _make_leaked_process(
 def _own_cmdline() -> list[str]:
     try:
         return list(psutil.Process(os.getpid()).cmdline() or [])
-    except (psutil.Error, OSError):
+    except (psutil.Error, OSError, SystemError):
         return []
 
 
 def _own_environ() -> dict[str, str]:
     try:
         return dict(psutil.Process(os.getpid()).environ() or {})
-    except (psutil.Error, OSError):
+    except (psutil.Error, OSError, SystemError):
         return {}
 
 
@@ -1354,7 +1354,7 @@ def _has_nested_pytest_runner_ancestor(
             break
         try:
             parent_cmdline = list(parent.cmdline() or [])
-        except (psutil.Error, OSError):
+        except (psutil.Error, OSError, SystemError):
             if fail_closed:
                 return True
             continue
@@ -1375,7 +1375,7 @@ def _descendant_is_owned(proc: psutil.Process, expected_run_id: str, stop_pids: 
     """Return whether *proc* is safe to signal as an owned descendant of a leaked root."""
     try:
         cmdline = list(proc.cmdline() or [])
-    except (psutil.Error, OSError):
+    except (psutil.Error, OSError, SystemError):
         return False
     if _cmdline_is_pytest_runner(cmdline):
         return False
@@ -1384,7 +1384,7 @@ def _descendant_is_owned(proc: psutil.Process, expected_run_id: str, stop_pids: 
         return False
     try:
         env = proc.environ()
-    except (psutil.Error, OSError):
+    except (psutil.Error, OSError, SystemError):
         return False
     return env.get(_PYTEST_RUN_MARKER_ENV) == expected_run_id
 
@@ -1464,7 +1464,7 @@ def find_surviving_pytest_processes(
                 create_time = float(raw_create) if isinstance(raw_create, (int, float)) else float(proc.create_time())
                 try:
                     env = proc.environ()
-                except (psutil.Error, OSError):
+                except (psutil.Error, OSError, SystemError):
                     env = {}
                 try:
                     cwd = proc.cwd() or ""
@@ -1569,7 +1569,7 @@ def _unmatched_spawning_parents(
             try:
                 cmdline = list(parent.cmdline() or [])
                 create_time = float(parent.create_time())
-            except (psutil.Error, OSError):
+            except (psutil.Error, OSError, SystemError):
                 continue
             if (
                 _cmdline_is_pytest_runner(cmdline)
@@ -1579,7 +1579,7 @@ def _unmatched_spawning_parents(
                 break
             try:
                 parent_env = parent.environ()
-            except (psutil.Error, OSError):
+            except (psutil.Error, OSError, SystemError):
                 parent_env = {}
             try:
                 parent_cwd = parent.cwd() or ""
@@ -1782,7 +1782,7 @@ def find_surviving_pytest_circusd(
                 has_env_field = True
                 try:
                     env = proc.environ()
-                except (psutil.Error, OSError):
+                except (psutil.Error, OSError, SystemError):
                     env = {}
                 dict_ancestor_cmdlines = []
                 handle = proc
