@@ -37,6 +37,7 @@ from . import firstmate as _firstmate
 from . import iterm2 as _iterm2
 from . import iterm2_restore as _iterm2_restore
 from . import launch_imports as _launch_imports
+from . import launch_lock as _launch_lock
 from . import launch_permissions as _launch_permissions
 from . import launch_reporter as _launch_reporter
 from . import name_reconcile_trigger as _name_reconcile_trigger
@@ -416,6 +417,7 @@ def _exec_handoff(file: str, args: list[str], *, detach_on_windows: bool = False
     ``detach_on_windows`` keeps the emulated exec, for a ``file`` that must not have this
     program still running: an upgrade replacing this program's own files.
     """
+    _launch_lock.release()
     _out.flush_sinks()
     if sys.platform != "win32" or detach_on_windows:
         os.execvp(file, args)
@@ -504,6 +506,7 @@ def _run_remote_tmux_attach(args: list[str], *, session_name: str, launch_log_pa
     from .foreground import run_in_foreground
     from .launch_logging import record_remote_attach_exit
 
+    _launch_lock.release()
     _transport.restore_terminal()
     _transport.flush_terminal_input()
     _out.flush_sinks()
@@ -662,6 +665,7 @@ def _pty_handoff(
     def handoff(file: str, args: list[str]) -> NoReturn:
         from . import pty_host
 
+        _launch_lock.release()
         try:
             sys.exit(
                 pty_host.host(
@@ -2397,6 +2401,22 @@ def _write_launch_script_if_changed(script_path: Path, script: str) -> bool:
     return True
 
 
+def _discard_script_of_killed_session(script_path: Path, identity: Any, tmux_cmd: Any) -> None:
+    """Kill the session a failed launch created, and delete its stable script only if it died.
+
+    The script is the command of that session's pane. While the session may still be alive,
+    its pane may still start or restart on the script, so the file stays (a Windows host,
+    2026-12-09: a deleted ``c-myrepo-tst-1.sh`` left a relaunch looping on "No such file or
+    directory"). A leftover script is harmless: every launch rewrites it.
+    """
+    if tmux_cmd:
+        killed = _tmux_ownership.kill_owned_tmux_session(identity, tmux_command=tmux_cmd)
+    else:
+        killed = _tmux_ownership.kill_owned_tmux_session(identity)
+    if killed:
+        script_path.unlink(missing_ok=True)
+
+
 def _decode_tmux_stderr(raw: str | bytes) -> str:
     """Decode captured tmux stderr without hiding the original diagnostic."""
     if isinstance(raw, bytes):
@@ -3447,7 +3467,18 @@ def _dispatch_internal(argv: list[str]) -> None:
         if len(argv) < 2:
             _out.emit(Tag.INTERNAL, "usage", internal_usage("write-stable-script"), err=True)
             sys.exit(1)
-        sys.exit(0 if _write_stable_session_script(argv[1]) else 1)
+        if _write_stable_session_script(argv[1]):
+            sys.exit(0)
+        meta_path = _config.get_xdg_state_home() / f"session-meta-{argv[1]}.json"
+        if meta_path.exists():
+            reason = f"could not regenerate {argv[1]} from {meta_path}"
+        else:
+            reason = (
+                f"no session metadata for {argv[1]} at {meta_path}: the session's supervisor writes it at "
+                "start and removes it when it exits, so relaunch the session to rewrite its script"
+            )
+        _out.emit(Tag.INTERNAL, "refresh", reason, err=True)
+        sys.exit(1)
     elif action == "notify":
         if len(argv) < 3:
             _out.emit(Tag.INTERNAL, "usage", internal_usage("notify"), err=True)
@@ -3690,6 +3721,12 @@ def _dispatch_internal(argv: list[str]) -> None:
                     max_auth_backoff_seconds=float(state.get("max_auth_backoff_seconds", 900.0)),
                     auth_fault_patterns=tuple(
                         state.get("auth_fault_patterns") or _transport.DEFAULT_AUTH_FAULT_PATTERNS
+                    ),
+                    network_wait_seconds=float(state.get("network_wait_seconds", 4 * 3600.0)),
+                    network_backoff_seconds=float(state.get("network_backoff_seconds", 5.0)),
+                    max_network_backoff_seconds=float(state.get("max_network_backoff_seconds", 60.0)),
+                    network_fault_patterns=tuple(
+                        state.get("network_fault_patterns") or _transport.DEFAULT_NETWORK_FAULT_PATTERNS
                     ),
                     on_exit_receipt=on_exit_receipt,
                     diagnostic_ssh_args=list(state["diagnostic_ssh_args"])
@@ -5352,9 +5389,12 @@ def _mosh_remote_command(remote_cmd: str, remote_diagnostic_file: str) -> str:
     and it carries no exit status back. Copy stderr to a file while also showing it live.
     This captures errors even before the remote launch log is initialized. Keep stdout on
     the terminal and record a failed command's own status separately from the pipe's status.
+    The launch log mirror captures reporter lines independently of the shared terminal.
     """
     return (
         _remote_agent_diagnostic_setup(remote_diagnostic_file) + f'diagnostic_file="$HOME/{remote_diagnostic_file}"; '
+        f'export {REMOTE_DIAGNOSTIC_ENV}="$diagnostic_file.launch"; '
+        f'( umask 077; : > "${REMOTE_DIAGNOSTIC_ENV}" ); '
         'rm -f "$diagnostic_file" "$diagnostic_file.status"; '
         "exec 3>&1; "
         f"{{ ( {remote_cmd} ) 3>&-; "
@@ -5363,7 +5403,8 @@ def _mosh_remote_command(remote_cmd: str, remote_diagnostic_file: str) -> str:
         '} 2>&1 1>&3 | ( umask 077; tee "$diagnostic_file" >&2 ); '
         'remote_exit_code=0; if [ -f "$diagnostic_file.status" ]; '
         'then IFS= read -r remote_exit_code < "$diagnostic_file.status"; '
-        'else rm -f "$diagnostic_file"; fi; '
+        'else rm -f "$diagnostic_file"; '
+        'if [ -f "$diagnostic_file.launch" ]; then rm -f "$diagnostic_file.launch"; fi; fi; '
         'if [ ! -s "$diagnostic_file.agent" ]; then rm -f "$diagnostic_file.agent"; fi; '
         'exit "$remote_exit_code"'
     )
@@ -5695,6 +5736,7 @@ def _split_attach(session_name: str, reporter: LaunchReporter) -> None:
 ALLOW_PARTIAL_MIGRATION_OPTS = ("-P", "--allow-partial-migration")
 PROBE_OPTS = ("-t", "--probe")
 SPLIT_OPTS = ("-A", "--split")
+TAKE_OVER_OPTS = ("-T", "--take-over")
 
 
 class PartialMigrationRefusal(SystemExit):
@@ -7067,6 +7109,41 @@ def _reserve_picked_title(
     return _session_id(engine, reservation.title, is_remote), reservation.title
 
 
+def _guard_stopped_local_home(
+    engine: str, session_id: str, ai_name: str, *, take_over: bool, dry_run: bool, reporter: LaunchReporter
+) -> None:
+    """Refuse a launch from another machine into the home of this host's own session that is not running.
+
+    That session is registered, so this host's boot relaunch may start it again in the same
+    worktree as the new ``session_id``. ``take_over`` launches anyway and records the
+    takeover, which the boot relaunch honours by skipping that session.
+    """
+    from . import session_run_state as _run_state
+
+    try:
+        stopped = _run_state.stopped_local_homes(ai_name)
+    except (_session_registry.RegistryError, OSError, portalocker.exceptions.LockException) as exc:
+        reporter.error("session", f"cannot check whether {ai_name} is this host's own session home: {exc}")
+        sys.exit(1)
+    if not stopped:
+        return
+    names = ", ".join(stopped)
+    if not take_over:
+        reporter.error(
+            "session",
+            f"{ai_name} is the home of {names}, registered on this host but not running; a session launched "
+            f"from another machine would share its worktree once this host relaunches it. Wait for this host "
+            f"to resume it (or start it there with `ai {engine} {ai_name} -r`), or launch with "
+            f"{'/'.join(TAKE_OVER_OPTS)} to take the home over and keep this host's boot relaunch from "
+            "starting it",
+        )
+        sys.exit(1)
+    if not dry_run:
+        _run_state.record_remote_takeover(stopped, session_id)
+    reporter.warning("session", f"took over the home of {names}; this host's boot relaunch now skips it")
+
+
+@_launch_lock.released_on_return
 def _do_session_launch(
     engine: str,
     name: str,
@@ -7100,6 +7177,7 @@ def _do_session_launch(
     confined: bool = False,
     unlocked: bool = False,
     agy_overrides: "_launch_permissions.AgyLaunchOverrides | None" = None,
+    take_over: bool = False,
 ) -> None:
     agent_diagnostic_path = os.environ.pop(AGENT_DIAGNOSTIC_ENV, "")
     # One reporter for every line this launch prints. Defaulting to the active one
@@ -7993,6 +8071,10 @@ def _do_session_launch(
                     auth_fault_patterns=remote_cfg.get(
                         "reconnect_auth_patterns", _transport.DEFAULT_AUTH_FAULT_PATTERNS
                     ),
+                    network_wait_seconds=remote_cfg.get("reconnect_network_wait_seconds", 4 * 3600),
+                    network_fault_patterns=remote_cfg.get(
+                        "reconnect_network_patterns", _transport.DEFAULT_NETWORK_FAULT_PATTERNS
+                    ),
                     # A partial, not a lambda: pyright narrows `_record_id` here in the
                     # conditional, but not inside a closure in a function this large.
                     on_clean_exit=(
@@ -8042,6 +8124,10 @@ def _do_session_launch(
                 reporter.error("session", str(exc))
                 sys.exit(1)
             remote_session_exists = remote_session_id in _session._tmux_session_names()
+            if not remote_session_exists:
+                _guard_stopped_local_home(
+                    engine, remote_session_id, remote_ai_name, take_over=take_over, dry_run=dry_run, reporter=reporter
+                )
         if remote_session_exists:
             from .canonical_worktrees import (
                 CanonicalWorktreeRegistryError,
@@ -8497,6 +8583,21 @@ def _do_session_launch(
     if engine == "c":
         _queue_migration_context(ai_name, session_id, reporter)
 
+    try:
+        _launch_lock.acquire(
+            session_id,
+            timeout=_config.get_launch_lock_timeout(config),
+            on_wait=lambda found: reporter.phase("session").outcome(
+                f"another launch of {session_id} ({found or 'holder not recorded'}) is between its worktree "
+                "sync and its tmux handoff; waiting for it"
+            ),
+        )
+    except _launch_lock.LaunchLockTimeout as exc:
+        reporter.error("session", str(exc))
+        if detached:
+            raise RuntimeError(str(exc)) from exc
+        sys.exit(1)
+
     # Worktree setup
     worktree_path = Path(replay_recipe["cwd"]) if replay_recipe is not None else None
     probe_repo = None
@@ -8674,6 +8775,11 @@ def _do_session_launch(
                 _in_progress_before: str | None = operation_in_progress(worktree_path)
             except GitProbeError:
                 _in_progress_before = "unknown"
+            try:
+                _stale_ref_lock_prover = _config.read_stale_ref_lock_config(_config.load_config())
+            except ValueError as exc:
+                reporter.warning("worktree", f"{exc}; stale ref locks are not cleared before this sync")
+                _stale_ref_lock_prover = None
             with reporter.phase("worktree", "synchronizing") as _sync_phase:
                 _sync = sync_worktree_branch(
                     worktree_path,
@@ -8682,8 +8788,11 @@ def _do_session_launch(
                     expected_branch=(
                         f"{_session.PROBE_BRANCH_PREFIX if probe else _session.SESSION_BRANCH_PREFIX}{ai_name}"
                     ),
+                    stale_ref_lock_prover=_stale_ref_lock_prover,
                 )
                 pull, stranded = _sync.process, _sync.stranded
+                if _sync.ref_locks:
+                    reporter.warning("worktree", f"{_sync.ref_locks} (in {worktree_path.name})")
                 _detail = ""
                 if pull.returncode and not stranded:
                     _detail = _format_git_failure_detail(pull.stderr, pull.stdout)
@@ -9412,7 +9521,6 @@ def _do_session_launch(
             if result2.returncode != 0:
                 raw2 = result2.stderr
                 stderr2 = _decode_tmux_stderr(raw2).strip()
-                Path(_script_path).unlink()
                 reporter.error(
                     "tmux",
                     f"failed to create tmux session '{session_id}'\n  (with --): {stderr}\n  (without --): {stderr2}",
@@ -9423,7 +9531,6 @@ def _do_session_launch(
             result.stdout if isinstance(result.stdout, str) else ""
         )
         if _id_status != "ok":
-            Path(_script_path).unlink(missing_ok=True)
             _ownership_lines = [f"failed to establish ownership of tmux session '{session_id}'"]
             if _id_status == "format-not-expanded":
                 _ownership_lines += [
@@ -9461,7 +9568,6 @@ def _do_session_launch(
             check=False,
         )
         if marked.returncode != 0:
-            Path(_script_path).unlink(missing_ok=True)
             reporter.error("tmux", f"failed to establish ownership of tmux session '{session_id}'")
             sys.exit(1)
         identity = (
@@ -9472,7 +9578,6 @@ def _do_session_launch(
             else _tmux_ownership.capture_tmux_session_identity(created_session_id, expected_generation=generation)
         )
         if identity is None:
-            Path(_script_path).unlink(missing_ok=True)
             reporter.error("tmux", f"failed to establish ownership of tmux session '{session_id}'")
             sys.exit(1)
         if engine == "g":
@@ -9482,11 +9587,7 @@ def _do_session_launch(
                 else _tmux_ownership.set_owned_tmux_option(identity, _TMUX_CLIENT_OPTION, "agy")
             )
             if not _marked_agy:
-                if _tmux_cmd:
-                    _tmux_ownership.kill_owned_tmux_session(identity, tmux_command=_tmux_cmd)
-                else:
-                    _tmux_ownership.kill_owned_tmux_session(identity)
-                Path(_script_path).unlink(missing_ok=True)
+                _discard_script_of_killed_session(Path(_script_path), identity, _tmux_cmd)
                 reporter.error("tmux", f"failed to mark tmux session '{session_id}' as Antigravity (agy)")
                 sys.exit(1)
         tmux_mouse_mode = "off" if engine == "p" else "on"
@@ -9515,11 +9616,7 @@ def _do_session_launch(
             for tmux_option in tmux_options
         )
         if not configured_ok:
-            if _tmux_cmd:
-                _tmux_ownership.kill_owned_tmux_session(identity, tmux_command=_tmux_cmd)
-            else:
-                _tmux_ownership.kill_owned_tmux_session(identity)
-            Path(_script_path).unlink(missing_ok=True)
+            _discard_script_of_killed_session(Path(_script_path), identity, _tmux_cmd)
             reporter.error("tmux", f"failed to configure tmux session '{session_id}'")
             sys.exit(1)
         if _end_refused:
@@ -9537,11 +9634,7 @@ def _do_session_launch(
                 else _tmux_ownership.respawn_owned_tmux_pane(identity, (_session_shell, _script_path))
             )
             if not _respawned:
-                if _tmux_cmd:
-                    _tmux_ownership.kill_owned_tmux_session(identity, tmux_command=_tmux_cmd)
-                else:
-                    _tmux_ownership.kill_owned_tmux_session(identity)
-                Path(_script_path).unlink(missing_ok=True)
+                _discard_script_of_killed_session(Path(_script_path), identity, _tmux_cmd)
                 reporter.error("tmux", f"failed to start Antigravity session in tmux session '{session_id}'")
                 sys.exit(1)
         if detached:
@@ -9616,6 +9709,7 @@ def _session_command(engine: str):
         split=False,
         confined=False,
         agy_overrides=None,
+        take_over=False,
     ):
         if remote_machine and not remote:
             raise click.UsageError("--remote-machine requires -R/--remote")
@@ -9623,7 +9717,7 @@ def _session_command(engine: str):
         # each is marked with this host so the two headers are told apart.
         previous_origin = _out.set_origin(_session_naming.host_id() or "host") if is_remote else None
         # Startup hooks happen only when launching a new session.
-        launch_log = create_launch_log(name or engine)
+        launch_log = create_launch_log(name or engine, entry="ai c --is-remote" if is_remote else "ai c")
         launch_log.install_stderr()
         reporter = LaunchReporter(quiet=quiet, verbose=verbose, stream=launch_log.live_stderr)
         # Active for exactly the launch: a successful launch execs and never returns,
@@ -9735,6 +9829,7 @@ def _session_command(engine: str):
                 split=split,
                 confined=confined,
                 agy_overrides=agy_overrides,
+                take_over=take_over,
             )
         finally:
             _launch_reporter.activate(previous_reporter)
@@ -10060,6 +10155,15 @@ def _session_options(func):
         help=(
             "Start the session even though a recorded migration to its name is partial; "
             "the parts left are written into the launch log"
+        ),
+    )(func)
+    func = click.option(
+        *TAKE_OVER_OPTS,
+        "take_over",
+        is_flag=True,
+        help=(
+            "With -R: launch even though the remote host's own session for this home is registered but "
+            "not running, and record the takeover so that host's boot relaunch skips its session"
         ),
     )(func)
     func = click.option(
@@ -10572,6 +10676,11 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
         )
     if options.get("sandbox") and options.get("unlocked"):
         raise click.UsageError("cannot combine -s/--sandbox and -U/--unlocked")
+    take_over = options.pop("take_over", False)
+    if take_over and not (options.get("remote") or options.get("is_remote")):
+        raise click.UsageError(
+            f"{'/'.join(TAKE_OVER_OPTS)} takes over a session home on a remote host; add -R/--remote"
+        )
     chief = options.pop("chief", False)
     machine_key = options.pop("machine_key", "")
     fm_home = options.pop("fm_home", "")
@@ -10634,6 +10743,8 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
             # role and home through the inherited environment.
             os.environ.pop(_firstmate.ROLE_ENV, None)
             os.environ.pop(_firstmate.FM_HOME_ENV, None)
+        if take_over and options.get("remote"):
+            remote_args = [*remote_args, TAKE_OVER_OPTS[1]]
         _session_command(engine)(
             ctx,
             **options,
@@ -10641,6 +10752,7 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
             naming=naming,
             confined=confined,
             agy_overrides=agy_overrides,
+            take_over=take_over,
         )
     except SystemExit as exc:
         # As the remote side of -R, a launch that refused before handing off exits with a
@@ -11134,11 +11246,18 @@ def cmd_notifications_list():
     help="Only attempt this channel (repeatable); the OS fallback still fires when every channel fails",
 )
 @click.option("-S", "--source", default=None, help="Source recorded in the notification log (e.g. nightly-job)")
-def cmd_notifications_send(title, body, url, priority, channels, source):
+@click.option(
+    "-f",
+    "--feature",
+    default="general",
+    show_default=True,
+    help="Feature class passed to a configured [notifications] command as {feature}",
+)
+def cmd_notifications_send(title, body, url, priority, channels, source, feature):
     from .notifications import Notifier
 
     results = Notifier().send(
-        title, body, priority=priority, channels=list(channels) or None, source=source or "", url=url
+        title, body, priority=priority, channels=list(channels) or None, source=source or "", url=url, feature=feature
     )
     if not results:
         _out.error(Tag.NOTIFY, "notify", "no channel was attempted: none is configured and os_fallback is off")

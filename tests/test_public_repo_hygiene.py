@@ -276,12 +276,6 @@ def test_given_the_shipped_package_and_its_tests_when_scanned_then_no_private_na
 # ``branch.<b>.<prefix>-session-home``). They sat in ``src/`` as load-bearing values -- the
 # project a chief launches into, its registry key, git-config marker keys -- so forbidding
 # them needed those values moved into configuration first, not a scrub.
-# Everything the name guard scans except ``docs``. Measured 2026-10-21 with `grep -rniE`:
-# ``docs`` holds about 150 lines naming the repository and about 200 carrying the prefix,
-# across design records, audits and the archived roadmap, where a name is often the only
-# provenance a maintainer has. Rewriting those is its own change; the shipped package, its
-# tests, scripts and the root metadata a reader sees first are this guard's scope.
-_ENVIRONMENT_NAME_SCANNED_PATHS = tuple(path for path in _SCANNED_PATHS if path != "docs")
 
 
 def _line_has_environment_name(line: str) -> bool:
@@ -289,9 +283,9 @@ def _line_has_environment_name(line: str) -> bool:
 
 
 def scan_for_private_environment_names(root: Path) -> list[str]:
-    """Return ``path:lineno: line`` for every private environment name outside ``docs``."""
+    """Return ``path:lineno: line`` for every private environment name in the scanned paths."""
     findings: list[str] = []
-    for path, relative_path, text in _scanned_text_files(root, _ENVIRONMENT_NAME_SCANNED_PATHS):
+    for path, relative_path, text in _scanned_text_files(root):
         del path
         for lineno, line in enumerate(text.splitlines(), start=1):
             if _line_has_environment_name(line) and not _line_is_exempted(relative_path, line):
@@ -591,7 +585,7 @@ class TestTheEnvironmentNameGuardCanActuallyFail:
     def test_given_an_ordinary_line_when_matched_then_it_is_not_flagged(self, line):
         assert not _line_has_environment_name(line)
 
-    def test_given_an_offender_in_docs_and_in_src_when_scanned_then_only_src_is_flagged(self, tmp_path):
+    def test_given_an_offender_in_docs_and_in_src_when_scanned_then_both_are_flagged(self, tmp_path):
         (tmp_path / "src").mkdir()
         (tmp_path / "docs").mkdir()
         offender = f"project = {_PRIVATE_ENVIRONMENT_NAMES[0]}\n"
@@ -600,8 +594,7 @@ class TestTheEnvironmentNameGuardCanActuallyFail:
 
         findings = scan_for_private_environment_names(tmp_path)
 
-        assert len(findings) == 1
-        assert findings[0].startswith("src/example.py:1:")
+        assert sorted(finding.split(":", 1)[0] for finding in findings) == ["docs/example.md", "src/example.py"]
 
 
 # Identifiers from private issue trackers. A published reference to a tracker no reader can
@@ -962,6 +955,20 @@ def test_given_the_repository_index_when_listed_then_no_claude_code_install_lock
         + "\n".join(f"  {path}" for path in offenders)
         + "\nUntrack them with `git rm --cached <path>`; `.gitignore` does not untrack an existing entry."
     )
+
+
+def test_given_the_work_queue_docket_when_the_index_is_read_then_it_is_ignored_and_untracked():
+    """The docket is a local cache: its rows copy task titles, which can name private hosts."""
+    docket = "docs/ai-cli-docket.md"
+    tracked = subprocess.run(
+        ["git", "ls-files", "--", docket], capture_output=True, text=True, check=True, cwd=_repo_root()
+    ).stdout
+    ignored = subprocess.run(
+        ["git", "check-ignore", "--no-index", "--quiet", docket], check=False, cwd=_repo_root()
+    ).returncode
+
+    assert not tracked.strip(), f"{docket} is tracked in a public repository; untrack it with `git rm --cached`"
+    assert ignored == 0, f"{docket} is not ignored, so the next refresh could be committed"
 
 
 def _tracked_top_level_dirs(repo_root: Path) -> set[str]:

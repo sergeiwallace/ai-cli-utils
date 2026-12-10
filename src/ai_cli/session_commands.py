@@ -954,7 +954,7 @@ def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migr
     previous_cwd = Path.cwd()
     # A replay writes a launch log like `ai c` does, so what it reported, such as the parts of
     # a partial migration it was told to start past, can be read after the fact.
-    launch_log = create_launch_log(record["name"])
+    launch_log = create_launch_log(record["name"], entry=f"relaunch ({cause})" if cause else "boot relaunch")
     previous_sink = output.attach_file_sink(launch_log.write_line)
     role_names = (firstmate.ROLE_ENV, firstmate.FM_HOME_ENV)
     previous_role_env = {name: os.environ.get(name) for name in role_names}

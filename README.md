@@ -1728,7 +1728,9 @@ Each phase is the line's operation (see
 - Each launch writes a log under the state directory (`launch-logs/`) with every line
   the launch printed, plus the `-v` detail lines and the `-q`-suppressed ones, each
   starting with its time. Anything else written to stderr during the launch, such as a
-  traceback, is kept there too. Warnings and errors are also stored in the local
+  traceback, is kept there too. Its first line names what started the launch: the entry
+  point (`ai c`, `ai c --is-remote`, a boot relaunch or a requested relaunch) and the
+  parent process's pid and first command words. Warnings and errors are also stored in the local
   telemetry database before the launch hands off. The terminal line, the log line and
   the telemetry event come from one record, so they carry the same time, tag,
   operation, level and text (see [Output configuration](#output-configuration)). A log
@@ -2036,7 +2038,7 @@ style = "bold cyan"
 pattern = '^[a-z][a-z0-9-]*$'
 vocabulary = [
     "start", "request", "host", "install", "update", "reexec", "remote", "probe", "transport", "extension",
-    "connect", "reconnect", "auth-wait", "session", "worktree", "terminal", "tmux", "direnv",
+    "connect", "reconnect", "auth-wait", "network-wait", "session", "worktree", "terminal", "tmux", "direnv",
     "mode", "handoff", "ensure", "reload", "config", "load", "plan", "cleanup", "exit", "general",
     "adopt", "allocate", "apply", "attach", "audit", "check", "compact", "configure", "heartbeat",
     "fetch", "history", "lease", "list", "migrate", "notify", "open", "profiles", "prune", "pull", "push",

@@ -21,83 +21,40 @@ from ai_cli.icon_generator import (
 # ---------------------------------------------------------------------------
 
 
-class TestHexToRgb:
-    def test_six_digit_hex(self):
-        assert _hex_to_rgb("#e74c3c") == (231, 76, 60)
-
-    def test_without_hash(self):
-        assert _hex_to_rgb("e74c3c") == (231, 76, 60)
-
-    def test_three_digit_expands(self):
-        assert _hex_to_rgb("#fff") == (255, 255, 255)
-
-    def test_black(self):
-        assert _hex_to_rgb("#000000") == (0, 0, 0)
-
-    def test_white(self):
-        assert _hex_to_rgb("#ffffff") == (255, 255, 255)
+def test_given_hex_and_rgb_colours_when_converted_then_each_maps_both_ways():
+    rows = [("#e74c3c", (231, 76, 60)), ("#000000", (0, 0, 0)), ("#ffffff", (255, 255, 255))]
+    wrong = [
+        (h, _hex_to_rgb(h), _rgb_to_hex(*rgb)) for h, rgb in rows if (_hex_to_rgb(h), _rgb_to_hex(*rgb)) != (rgb, h)
+    ]
+    assert wrong == []
+    assert _hex_to_rgb("e74c3c") == (231, 76, 60)
+    assert _hex_to_rgb("#fff") == (255, 255, 255)
 
 
-class TestRgbToHex:
-    def test_produces_lowercase_hash_string(self):
-        assert _rgb_to_hex(231, 76, 60) == "#e74c3c"
+def test_given_tab_colours_when_computing_the_contrast_tint_then_it_is_a_stable_opposite():
+    """A dark tab gets a bright tint, a light one a dark tint, a purple one not purple;
+    the result is a #rrggbb string, with or without the input's hash, and deterministic."""
 
-    def test_black(self):
-        assert _rgb_to_hex(0, 0, 0) == "#000000"
+    def luminance(hex_colour):
+        return sum(_hex_to_rgb(hex_colour)) / 3
 
-    def test_white(self):
-        assert _rgb_to_hex(255, 255, 255) == "#ffffff"
-
-
-class TestComputeContrastTint:
-    def test_returns_hex_string(self):
-        tint = compute_contrast_tint("#5e35b1")
-        assert tint.startswith("#")
-        assert len(tint) == 7
-
-    def test_dark_background_gives_bright_tint(self):
-        tint = compute_contrast_tint("#0d0d1f")  # very dark
-        r, g, b = _hex_to_rgb(tint)
-        # Bright tint should have high average luminance
-        avg = (r + g + b) / 3
-        assert avg > 150
-
-    def test_light_background_gives_dark_tint(self):
-        tint = compute_contrast_tint("#f5f5f5")  # very light
-        r, g, b = _hex_to_rgb(tint)
-        avg = (r + g + b) / 3
-        assert avg < 100
-
-    def test_complementary_hue_differs_from_input(self):
-        # Purple tab → tint should not be purple (should be greenish)
-        tint = compute_contrast_tint("#5e35b1")  # purple
-        assert tint != "#5e35b1"
-
-    def test_deterministic(self):
-        assert compute_contrast_tint("#e74c3c") == compute_contrast_tint("#e74c3c")
-
-    def test_works_without_hash_prefix(self):
-        tint = compute_contrast_tint("5e35b1")
-        assert tint.startswith("#") and len(tint) == 7
+    tint = compute_contrast_tint("#5e35b1")
+    assert tint.startswith("#") and len(tint) == 7
+    assert tint != "#5e35b1"
+    assert compute_contrast_tint("5e35b1") == tint
+    assert compute_contrast_tint("#e74c3c") == compute_contrast_tint("#e74c3c")
+    assert luminance(compute_contrast_tint("#0d0d1f")) > 150
+    assert luminance(compute_contrast_tint("#f5f5f5")) < 100
 
 
-class TestHexToIterm2Color:
-    def test_red_component(self):
-        result = _hex_to_iterm2_color("#ff0000")
-        assert result["Red Component"] == pytest.approx(1.0, abs=0.01)
-        assert result["Green Component"] == pytest.approx(0.0, abs=0.01)
-        assert result["Blue Component"] == pytest.approx(0.0, abs=0.01)
-
-    def test_alpha_always_1(self):
-        assert _hex_to_iterm2_color("#aabbcc")["Alpha Component"] == 1.0
-
-    def test_color_space_srgb(self):
-        assert _hex_to_iterm2_color("#aabbcc")["Color Space"] == "sRGB"
-
-    def test_components_in_0_1_range(self):
-        result = _hex_to_iterm2_color("#4080c0")
-        for key in ("Red Component", "Green Component", "Blue Component"):
-            assert 0.0 <= result[key] <= 1.0
+def test_given_a_hex_colour_when_converted_for_iterm2_then_components_are_srgb_fractions():
+    red = _hex_to_iterm2_color("#ff0000")
+    assert red["Red Component"] == pytest.approx(1.0, abs=0.01)
+    assert red["Green Component"] == pytest.approx(0.0, abs=0.01)
+    assert red["Blue Component"] == pytest.approx(0.0, abs=0.01)
+    other = _hex_to_iterm2_color("#4080c0")
+    assert all(0.0 <= other[key] <= 1.0 for key in ("Red Component", "Green Component", "Blue Component"))
+    assert (other["Alpha Component"], other["Color Space"]) == (1.0, "sRGB")
 
 
 # ---------------------------------------------------------------------------
@@ -106,46 +63,47 @@ class TestHexToIterm2Color:
 
 
 class TestGenerateDynamicProfile:
-    def test_creates_json_file(self, tmp_path):
-        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
-            out = generate_dynamic_profile("test-session", "#5e35b1", "cc")
-        assert out.exists()
-        assert out.suffix == ".json"
-        assert out.name == "ai-cli-session-test-session.json"
-
-    def test_profile_name_is_ai_cli_session(self, tmp_path):
-        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
-            out = generate_dynamic_profile("test-session", "#5e35b1", "cc")
-        data = json.loads(out.read_text())
-        assert data["Profiles"][0]["Name"] == "ai-cli:test-session"
-
-    def test_guid_is_deterministic(self, tmp_path):
-        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
-            out1 = generate_dynamic_profile("test-session", "#5e35b1", "cc")
-            out2 = generate_dynamic_profile("test-session", "#5e35b1", "cc")
-        d1 = json.loads(out1.read_text())
-        d2 = json.loads(out2.read_text())
-        assert d1["Profiles"][0]["Guid"] == d2["Profiles"][0]["Guid"] == "ai-cli-test-session"
-
-    def test_inherits_from_default_for_cc(self, tmp_path):
-        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
-            out = generate_dynamic_profile("test-session", "#5e35b1", "cc")
-        data = json.loads(out.read_text())
-        assert data["Profiles"][0]["Dynamic Profile Parent Name"] == "Default"
-
-    def test_given_agy_when_generating_profile_then_inherits_default(self, tmp_path):
-        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
-            out = generate_dynamic_profile("test-session", "#2ecc71", "agy")
-        data = json.loads(out.read_text())
-        assert data["Profiles"][0]["Dynamic Profile Parent Name"] == "Default"
-
-    def test_given_no_authority_when_generating_profile_then_omits_semantic_history(self, tmp_path):
-        # The generator no longer injects a Semantic History command — file opening
-        # is handled by the macOS default app (VS Code), set via LaunchServices.
-        # Profiles omit the key so they inherit Default's "Open with default app".
-        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
-            out = generate_dynamic_profile("test-session", "#5e35b1", "cc")
-        assert "Semantic History" not in json.loads(out.read_text())["Profiles"][0]
+    def test_given_a_session_when_generating_its_profile_then_one_named_inheriting_tab_coloured_file_is_written(
+        self, tmp_path
+    ):
+        """Re-running rewrites the same file (deterministic Guid, no .tmp left behind).
+        Icon: 2 must be explicit because iTerm2 does not reliably inherit it, and without a
+        VS Code authority the profile omits Semantic History so Default's applies."""
+        wrong = []
+        for engine, colour in (("cc", "#ff0000"), ("agy", "#2ecc71")):
+            out_dir = tmp_path / engine
+            out_dir.mkdir()
+            with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=out_dir):
+                out = generate_dynamic_profile("test-session", colour, engine)
+                again = generate_dynamic_profile("test-session", colour, engine)
+            profile = json.loads(out.read_text())["Profiles"][0]
+            got = {
+                "files": sorted(p.name for p in out_dir.iterdir()),
+                "same path": out == again,
+                "Name": profile["Name"],
+                "Guid": profile["Guid"],
+                "parent": profile["Dynamic Profile Parent Name"],
+                "Use Tab Color": profile["Use Tab Color"],
+                "Title Components": profile["Title Components"],
+                "Icon": profile["Icon"],
+                "semantic history": "Semantic History" in profile,
+                "tab colour": profile["Tab Color"] == _hex_to_iterm2_color(colour),
+            }
+            expected = {
+                "files": ["ai-cli-session-test-session.json"],
+                "same path": True,
+                "Name": "ai-cli:test-session",
+                "Guid": "ai-cli-test-session",
+                "parent": "Default",
+                "Use Tab Color": True,
+                "Title Components": 1,
+                "Icon": 2,
+                "semantic history": False,
+                "tab colour": True,
+            }
+            if got != expected:
+                wrong.append((engine, got))
+        assert wrong == []
 
     def test_given_remote_authority_when_generating_profile_then_adds_remote_open_command(self, tmp_path):
         with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
@@ -162,48 +120,18 @@ class TestGenerateDynamicProfile:
             "text": "ai internal open-vscode-remote framework '\\1' '\\2'",
         }
 
-    def test_tab_color_set_in_profile(self, tmp_path):
-        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
-            out = generate_dynamic_profile("test-session", "#ff0000", "cc")
-        data = json.loads(out.read_text())
-        profile = data["Profiles"][0]
-        assert "Tab Color" in profile
-        assert profile["Tab Color"]["Red Component"] == pytest.approx(1.0, abs=0.01)
-
-    def test_use_tab_color_true(self, tmp_path):
-        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
-            out = generate_dynamic_profile("test-session", "#5e35b1", "cc")
-        data = json.loads(out.read_text())
-        assert data["Profiles"][0]["Use Tab Color"] is True
-
-    def test_title_components_set_to_session_name(self, tmp_path):
-        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
-            out = generate_dynamic_profile("test-session", "#5e35b1", "cc")
-        data = json.loads(out.read_text())
-        profile = data["Profiles"][0]
-        # Title Components: 1 = session name only ("Name" dropdown option)
-        assert profile["Title Components"] == 1
-
-    def test_icon_path_included_when_provided(self, tmp_path):
+    def test_given_an_icon_path_when_generating_then_only_an_existing_icon_is_referenced(self, tmp_path):
         icon = tmp_path / "test-session.png"
         icon.write_bytes(b"fake")
-        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
-            out = generate_dynamic_profile("test-session", "#5e35b1", "cc", icon_path=icon)
-        data = json.loads(out.read_text())
-        assert data["Profiles"][0]["Custom Icon Path"] == str(icon)
-
-    def test_icon_path_omitted_when_missing(self, tmp_path):
-        missing = tmp_path / "nope.png"
-        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
-            out = generate_dynamic_profile("test-session", "#5e35b1", "cc", icon_path=missing)
-        data = json.loads(out.read_text())
-        assert "Custom Icon Path" not in data["Profiles"][0]
-
-    def test_icon_path_omitted_when_none(self, tmp_path):
-        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
-            out = generate_dynamic_profile("test-session", "#5e35b1", "cc", icon_path=None)
-        data = json.loads(out.read_text())
-        assert "Custom Icon Path" not in data["Profiles"][0]
+        rows = [(icon, str(icon)), (tmp_path / "nope.png", None), (None, None)]
+        wrong = []
+        for icon_path, expected in rows:
+            with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
+                out = generate_dynamic_profile("test-session", "#5e35b1", "cc", icon_path=icon_path)
+            got = json.loads(out.read_text())["Profiles"][0].get("Custom Icon Path")
+            if got != expected:
+                wrong.append((icon_path, got))
+        assert wrong == []
 
     def test_custom_base_profile_override(self, tmp_path):
         with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
@@ -217,44 +145,20 @@ class TestGenerateDynamicProfile:
         data = json.loads(out.read_text())
         assert "Background Color" in data["Profiles"][0]
 
-    def test_icon_mode_explicitly_set(self, tmp_path):
-        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
-            out = generate_dynamic_profile("test-session", "#5e35b1", "cc")
-        data = json.loads(out.read_text())
-        # Icon: 2 must be explicit — iTerm2 does not reliably inherit it from parent profiles
-        assert data["Profiles"][0]["Icon"] == 2
-
-    def test_shift_enter_key_mapping_injected(self, tmp_path):
-        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
-            out = generate_dynamic_profile("test-session", "#5e35b1", "cc")
-        data = json.loads(out.read_text())
-        key_maps = data["Profiles"][0]["Keyboard Map"]
-        binding = key_maps["0xd-0x20000-0x24"]
-        assert binding["Action"] == 10
-        assert binding["Text"] == "[13;2u"
-
-    def test_key_bindings_filed_under_keyboard_map_not_key_mappings(self, tmp_path):
-        # A profile's bindings live under "Keyboard Map". "Key Mappings"
-        # is the container of a standalone .itermkeymap EXPORT file, not a profile key:
-        # iTerm2 parses such a profile happily and ignores the bindings, so Shift+Enter
-        # silently did nothing in every generated session. Measured on iTerm2 3.7.3 —
-        # under "Key Mappings", four bindings across three keystroke serializations all
-        # emitted the unbound byte. Nothing else in the suite would catch a revert,
-        # because the wrong key name is still valid JSON in a valid profile.
-        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
-            out = generate_dynamic_profile("test-session", "#5e35b1", "cc")
-        profile = json.loads(out.read_text())["Profiles"][0]
-        assert "Keyboard Map" in profile
-        assert "Key Mappings" not in profile
-
     def test_shift_enter_binding_keeps_the_serialization_iterm2_exports(self, tmp_path):
         # These five fields are what iTerm2 itself wrote when the binding was still
         # shipped as an .itermkeymap asset, so they are copied rather than invented:
         # Action 10 = send escape sequence, and the 3-part keystroke key is
         # character-modifiers-virtualkeycode (0xd = CR, 0x20000 = Shift, 0x24 = Return).
+        # Cmd+Backspace arrives as a bare DEL unmapped; Action 11 (KEY_ACTION_HEX_CODE) sends
+        # 0x15, readline's discard-to-line-start, where Action 10 would prepend ESC. Both
+        # bindings share one dict because iTerm2 replaces the whole "Keyboard Map" on reload,
+        # and they live under "Keyboard Map": "Key Mappings" is the .itermkeymap export
+        # container, which iTerm2 parses happily in a profile and then ignores.
         with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
             out = generate_dynamic_profile("test-session", "#5e35b1", "cc")
         profile = json.loads(out.read_text())["Profiles"][0]
+        assert "Key Mappings" not in profile
         assert profile["Keyboard Map"] == {
             "0xd-0x20000-0x24": {
                 "Version": 2,
@@ -271,30 +175,6 @@ class TestGenerateDynamicProfile:
             },
         }
 
-    def test_cmd_backspace_sends_the_line_discard_control_byte(self, tmp_path):
-        # Cmd+Backspace has no terminal encoding on macOS -- Cmd is consumed by the app
-        # layer, so unmapped the key arrives as a bare DEL and erases one character. The
-        # emulator is the only layer that can turn it into a line-editor control, which
-        # is why this is a profile binding and not a tmux or agent setting.
-        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
-            out = generate_dynamic_profile("test-session", "#5e35b1", "cc")
-        binding = json.loads(out.read_text())["Profiles"][0]["Keyboard Map"]["0x7f-0x100000-0x33"]
-        # 11 is KEY_ACTION_HEX_CODE, read from iTerm2's own iTermKeyBindingAction.h.
-        # Action 10 (escape sequence) would prepend ESC and produce a sequence no line
-        # editor binds, so the action number is load-bearing, not incidental.
-        assert binding["Action"] == 11
-        assert binding["Text"] == "0x15"  # Ctrl+U, readline's discard-to-line-start
-        assert "Escaping" not in binding  # escaping applies to text, not to a hex code
-
-    def test_both_key_bindings_coexist_in_one_keyboard_map(self, tmp_path):
-        # iTerm2 replaces the whole "Keyboard Map" dict when it reloads a dynamic
-        # profile, so a second binding added as its own dict -- or a profile carrying two
-        # "Keyboard Map" keys -- silently drops one of them. They must share one dict.
-        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
-            out = generate_dynamic_profile("test-session", "#5e35b1", "cc")
-        key_maps = json.loads(out.read_text())["Profiles"][0]["Keyboard Map"]
-        assert set(key_maps) == {"0xd-0x20000-0x24", "0x7f-0x100000-0x33"}
-
     def test_given_generated_profile_when_written_then_option_keys_send_esc_plus(self, tmp_path):
         """Pin iTerm2's Esc+ enum value (2) for both Option keys so word-skip works automatically."""
         with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
@@ -302,29 +182,6 @@ class TestGenerateDynamicProfile:
         profile = json.loads(out.read_text())["Profiles"][0]
         assert profile["Option Key Sends"] == 2
         assert profile["Right Option Key Sends"] == 2
-
-    def test_write_is_atomic_no_tmp_files_left(self, tmp_path):
-        # Atomic write must not leave .json.tmp files behind.
-        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
-            generate_dynamic_profile("test-session", "#5e35b1", "cc")
-        leftovers = list(tmp_path.glob("*.tmp"))
-        assert leftovers == [], f"Unexpected temp files left behind: {leftovers}"
-        assert (tmp_path / "ai-cli-session-test-session.json").exists()
-
-    def test_write_produces_valid_json(self, tmp_path):
-        # File must be fully valid JSON when it arrives on disk.
-        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
-            out = generate_dynamic_profile("test-session", "#5e35b1", "cc")
-        content = out.read_text()
-        parsed = json.loads(content)  # raises if invalid
-        assert "Profiles" in parsed
-
-    def test_rerun_is_idempotent(self, tmp_path):
-        with patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path):
-            out1 = generate_dynamic_profile("test-session", "#5e35b1", "cc")
-            out2 = generate_dynamic_profile("test-session", "#5e35b1", "cc")
-        assert out1 == out2
-        assert len(list(tmp_path.glob("*.json"))) == 1
 
     def test_temp_write_never_visible_inside_the_watched_directory(self, tmp_path):
         """iTerm2's `reallyReloadDynamicProfiles` (sources/Settings/Profiles/
@@ -406,21 +263,20 @@ class TestGenerateSessionIcon:
             result = generate_session_icon("test-session", "#5e35b1", "cc")
         assert result is None
 
-    def test_generates_png_file(self, tmp_path):
+    def test_given_a_source_logo_when_generating_then_a_128px_rgba_png_named_for_the_session_is_written(self, tmp_path):
         from PIL import Image
 
         logo_path = tmp_path / "claude-logo.png"
-        img = Image.new("RGBA", (64, 64), (255, 255, 255, 200))
-        img.save(logo_path)
+        Image.new("RGBA", (64, 64), (255, 255, 255, 200)).save(logo_path)
         with (
             patch("ai_cli.icon_generator._icon_cache_dir", return_value=tmp_path),
             patch("ai_cli.icon_generator._source_logo_path", return_value=logo_path),
         ):
             result = generate_session_icon("test-session", "#5e35b1", "cc")
         assert result is not None
-        assert result.exists()
-        assert result.suffix == ".png"
         assert result.name == "test-session.png"
+        img = Image.open(result)
+        assert (img.format, img.mode, img.size) == ("PNG", "RGBA", (128, 128))
 
     def test_returns_none_when_no_source_logo(self, tmp_path):
         with (
@@ -430,110 +286,36 @@ class TestGenerateSessionIcon:
             result = generate_session_icon("test-session", "#5e35b1", "cc")
         assert result is None
 
-    def test_uses_source_logo_when_available(self, tmp_path):
+    def test_given_tab_and_icon_colours_when_generating_then_the_tint_is_explicit_then_contrast_then_brand(
+        self, tmp_path
+    ):
         from PIL import Image
-
-        # Create a minimal RGBA source logo
-        logo_path = tmp_path / "claude-logo.png"
-        img = Image.new("RGBA", (64, 64), (255, 255, 255, 200))
-        img.save(logo_path)
-        with (
-            patch("ai_cli.icon_generator._icon_cache_dir", return_value=tmp_path),
-            patch("ai_cli.icon_generator._source_logo_path", return_value=logo_path),
-        ):
-            result = generate_session_icon("test-session", "#5e35b1", "cc")
-        assert result is not None and result.exists()
-
-    def test_auto_derives_contrast_tint_from_tab_color(self, tmp_path):
-        from PIL import Image
-
-        from ai_cli.icon_generator import compute_contrast_tint
 
         logo_path = tmp_path / "claude-logo.png"
         Image.new("RGBA", (64, 64), (255, 255, 255, 200)).save(logo_path)
-        tint_used = []
         original = __import__("ai_cli.icon_generator", fromlist=["_tint_image"])._tint_image
+        rows = [
+            (("#5e35b1",), {}, compute_contrast_tint("#5e35b1")),
+            ((None,), {}, "#da7756"),
+            (("#5e35b1",), {"icon_color": "#ff0000"}, "#ff0000"),
+        ]
+        wrong = []
+        for colour, kwargs, expected in rows:
+            tint_used = []
 
-        def capture(img, tint_hex):
-            tint_used.append(tint_hex)
-            return original(img, tint_hex)
+            def capture(img, tint_hex, tint_used=tint_used):
+                tint_used.append(tint_hex)
+                return original(img, tint_hex)
 
-        with (
-            patch("ai_cli.icon_generator._icon_cache_dir", return_value=tmp_path),
-            patch("ai_cli.icon_generator._source_logo_path", return_value=logo_path),
-            patch("ai_cli.icon_generator._tint_image", side_effect=capture),
-        ):
-            generate_session_icon("test-session", "#5e35b1", "cc")
-        assert tint_used and tint_used[0] == compute_contrast_tint("#5e35b1")
-
-    def test_no_tab_color_uses_brand_orange(self, tmp_path):
-        from PIL import Image
-
-        logo_path = tmp_path / "claude-logo.png"
-        Image.new("RGBA", (64, 64), (255, 255, 255, 200)).save(logo_path)
-        tint_used = []
-        original = __import__("ai_cli.icon_generator", fromlist=["_tint_image"])._tint_image
-
-        def capture(img, tint_hex):
-            tint_used.append(tint_hex)
-            return original(img, tint_hex)
-
-        with (
-            patch("ai_cli.icon_generator._icon_cache_dir", return_value=tmp_path),
-            patch("ai_cli.icon_generator._source_logo_path", return_value=logo_path),
-            patch("ai_cli.icon_generator._tint_image", side_effect=capture),
-        ):
-            generate_session_icon("test-session", None, "cc")
-        assert tint_used and tint_used[0] == "#da7756"
-
-    def test_explicit_icon_color_overrides_auto_tint(self, tmp_path):
-        from PIL import Image
-
-        logo_path = tmp_path / "claude-logo.png"
-        Image.new("RGBA", (64, 64), (255, 255, 255, 200)).save(logo_path)
-        tint_used = []
-        original_tint = __import__("ai_cli.icon_generator", fromlist=["_tint_image"])._tint_image
-
-        def capture_tint(img, tint_hex):
-            tint_used.append(tint_hex)
-            return original_tint(img, tint_hex)
-
-        with (
-            patch("ai_cli.icon_generator._icon_cache_dir", return_value=tmp_path),
-            patch("ai_cli.icon_generator._source_logo_path", return_value=logo_path),
-            patch("ai_cli.icon_generator._tint_image", side_effect=capture_tint),
-        ):
-            generate_session_icon("test-session", "#5e35b1", "cc", icon_color="#ff0000")
-        assert tint_used and tint_used[0] == "#ff0000"
-
-    def test_output_is_valid_png(self, tmp_path):
-        from PIL import Image
-
-        logo_path = tmp_path / "claude-logo.png"
-        Image.new("RGBA", (64, 64), (255, 255, 255, 200)).save(logo_path)
-        with (
-            patch("ai_cli.icon_generator._icon_cache_dir", return_value=tmp_path),
-            patch("ai_cli.icon_generator._source_logo_path", return_value=logo_path),
-        ):
-            result = generate_session_icon("test-session", "#5e35b1", "cc")
-        assert result is not None
-        img = Image.open(result)
-        assert img.format == "PNG"
-        assert img.mode == "RGBA"
-
-    def test_output_is_correct_size(self, tmp_path):
-        from PIL import Image
-
-        logo_path = tmp_path / "claude-logo.png"
-        Image.new("RGBA", (64, 64), (255, 255, 255, 200)).save(logo_path)
-        with (
-            patch("ai_cli.icon_generator._icon_cache_dir", return_value=tmp_path),
-            patch("ai_cli.icon_generator._source_logo_path", return_value=logo_path),
-        ):
-            result = generate_session_icon("test-session", "#5e35b1", "cc")
-        assert result is not None
-        img = Image.open(result)
-        assert img.size == (128, 128)
+            with (
+                patch("ai_cli.icon_generator._icon_cache_dir", return_value=tmp_path),
+                patch("ai_cli.icon_generator._source_logo_path", return_value=logo_path),
+                patch("ai_cli.icon_generator._tint_image", side_effect=capture),
+            ):
+                generate_session_icon("test-session", *colour, "cc", **kwargs)
+            if tint_used[:1] != [expected]:
+                wrong.append((colour, kwargs, tint_used))
+        assert wrong == []
 
 
 # ---------------------------------------------------------------------------
@@ -542,38 +324,19 @@ class TestGenerateSessionIcon:
 
 
 class TestCleanupSessionFiles:
-    def test_removes_icon_and_profile_json(self, tmp_path):
+    def test_given_session_files_when_cleaned_then_only_that_sessions_icon_and_profile_go(self, tmp_path):
         icon = tmp_path / "test-session.png"
         profile = tmp_path / "ai-cli-session-test-session.json"
-        icon.write_bytes(b"png")
-        profile.write_bytes(b"json")
+        other = tmp_path / "other-session.png"
+        for path in (icon, profile, other):
+            path.write_bytes(b"x")
         with (
             patch("ai_cli.icon_generator._icon_cache_dir", return_value=tmp_path),
             patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path),
         ):
             cleanup_session_files("test-session")
-        assert not icon.exists()
-        assert not profile.exists()
-
-    def test_silent_when_files_missing(self, tmp_path):
-        with (
-            patch("ai_cli.icon_generator._icon_cache_dir", return_value=tmp_path),
-            patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path),
-        ):
-            cleanup_session_files("nonexistent")  # must not raise
-
-    def test_does_not_remove_other_sessions(self, tmp_path):
-        icon_a = tmp_path / "test-session.png"
-        icon_b = tmp_path / "other-session.png"
-        icon_a.write_bytes(b"a")
-        icon_b.write_bytes(b"b")
-        with (
-            patch("ai_cli.icon_generator._icon_cache_dir", return_value=tmp_path),
-            patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path),
-        ):
-            cleanup_session_files("test-session")
-        assert not icon_a.exists()
-        assert icon_b.exists()
+            cleanup_session_files("nonexistent")  # nothing to remove must not raise
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["other-session.png"]
 
 
 # ---------------------------------------------------------------------------
@@ -613,33 +376,26 @@ class TestCleanupSessionFilesCommand:
 
 
 class TestCleanupSessionFilesErrors:
-    def test_when_icon_unlink_raises_then_continues_to_profile_cleanup(self, tmp_path):
-        """lines 233-234: exception in icon unlink is silently caught; profile is still cleaned."""
-        profile = tmp_path / "ai-cli-session-test-session.json"
-        profile.write_bytes(b"json")
-
-        with (
-            patch("ai_cli.icon_generator._icon_cache_dir", return_value=tmp_path),
-            patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path),
-            patch.object(Path, "unlink", side_effect=[OSError("disk error"), None]),
-        ):
-            cleanup_session_files("test-session")  # must not raise
-
-    def test_when_profile_unlink_raises_then_no_crash(self, tmp_path):
-        """lines 237-238: exception in profile unlink is silently caught."""
+    def test_given_an_unlink_error_on_either_file_when_cleaning_then_nothing_raises(self, tmp_path):
         icon = tmp_path / "test-session.png"
-        icon.write_bytes(b"png")
+        profile = tmp_path / "ai-cli-session-test-session.json"
 
-        def fake_unlink(self_path, **kwargs):
-            if self_path.name.endswith(".json"):
-                raise OSError("profile error")
+        def failing_on(suffix):
+            def fake_unlink(self_path, **kwargs):
+                if self_path.name.endswith(suffix):
+                    raise OSError("disk error")
 
-        with (
-            patch("ai_cli.icon_generator._icon_cache_dir", return_value=tmp_path),
-            patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path),
-            patch.object(Path, "unlink", fake_unlink),
-        ):
-            cleanup_session_files("test-session")  # must not raise
+            return fake_unlink
+
+        for suffix in (".png", ".json"):
+            icon.write_bytes(b"png")
+            profile.write_bytes(b"json")
+            with (
+                patch("ai_cli.icon_generator._icon_cache_dir", return_value=tmp_path),
+                patch("ai_cli.icon_generator._dynamic_profile_dir", return_value=tmp_path),
+                patch.object(Path, "unlink", failing_on(suffix)),
+            ):
+                cleanup_session_files("test-session")
 
 
 class TestSourceLogoPath:

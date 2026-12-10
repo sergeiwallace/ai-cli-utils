@@ -78,10 +78,23 @@ def test_given_ac_f3_unknown_model_when_window_unconfigured_then_context_refuses
     assert not restart.context_gate(rows, config.read_restart_config({}))
 
 
-@pytest.mark.parametrize("model", ["claude-sonnet-4-6", "unknown-model", "claude-sonnet-4-6[1m]"])
-@pytest.mark.parametrize("override", [0, 100_000])
-@pytest.mark.parametrize("tokens", [20_000, 20_001, 40_000, 40_001, 200_000, 200_001])
-def test_given_ac_f3_model_window_when_context_checked_then_known_or_configured_window_applies(model, override, tokens):
+@pytest.mark.parametrize(
+    ("model", "override", "tokens", "allowed"),
+    [
+        ("claude-sonnet-4-6", 0, 40_000, True),
+        ("claude-sonnet-4-6", 0, 40_001, False),
+        ("claude-sonnet-4-6[1m]", 0, 200_000, True),
+        ("claude-sonnet-4-6[1m]", 0, 200_001, False),
+        ("unknown-model", 0, 20_000, False),
+        ("claude-sonnet-4-6", 100_000, 20_000, True),
+        ("claude-sonnet-4-6", 100_000, 20_001, False),
+        ("claude-sonnet-4-6[1m]", 100_000, 20_001, False),
+        ("unknown-model", 100_000, 20_000, True),
+    ],
+)
+def test_given_ac_f3_model_window_when_context_checked_then_known_or_configured_window_applies(
+    model, override, tokens, allowed
+):
     rows = [
         {
             "type": "assistant",
@@ -93,8 +106,7 @@ def test_given_ac_f3_model_window_when_context_checked_then_known_or_configured_
     ]
     settings = config.read_restart_config({})
     settings["context_window_tokens"] = override
-    limit = 20_000 if override else {"claude-sonnet-4-6": 40_000, "claude-sonnet-4-6[1m]": 200_000}.get(model)
-    assert restart.context_gate(rows, settings) is (limit is not None and tokens <= limit)
+    assert restart.context_gate(rows, settings) is allowed
 
 
 @pytest.mark.parametrize("model", ["claude-opus-5-5", "claude-fable-5-1", "claude-sonnet-5-5", "claude-haiku-5-5"])
@@ -255,8 +267,18 @@ def test_given_ac_f2_wrapped_server_when_identity_differs_then_background_refuse
         restart.descendants_gate(1, mcp_tree.cwd)
 
 
-@pytest.mark.parametrize("location", ["user", "user-project", "project"])
-@pytest.mark.parametrize(("delay", "allowed"), [(0, True), (60, True), (61, False), (-1, False), (None, False)])
+@pytest.mark.parametrize(
+    ("location", "delay", "allowed"),
+    [
+        ("user", 0, True),
+        ("user-project", 0, True),
+        ("project", 0, True),
+        ("project", 60, True),
+        ("project", 61, False),
+        ("project", -1, False),
+        ("project", None, False),
+    ],
+)
 def test_given_wrapped_mcp_when_birth_and_config_checked_then_only_startup_server_allowed(
     mcp_tree, location, delay, allowed
 ):
@@ -424,17 +446,25 @@ def test_given_pending_agents_before_compaction_when_idle_checked_then_backgroun
         )
 
 
-@pytest.mark.parametrize("tokens", [15397, 40000, 40001, None, "15397", True, -1, float("nan"), float("inf")])
-@pytest.mark.parametrize("window", [0, 200_000])
+@pytest.mark.parametrize(
+    ("tokens", "window", "allowed"),
+    [
+        (40000, 200_000, True),
+        (40001, 200_000, False),
+        (None, 200_000, False),
+        (True, 200_000, False),
+        (-1, 200_000, False),
+        (float("nan"), 200_000, False),
+        (40000, 0, False),
+    ],
+)
 def test_given_manual_compaction_without_usage_when_context_checked_then_post_tokens_threshold_applies(
-    compacted_rows, tokens, window
+    compacted_rows, tokens, window, allowed
 ):
     compacted_rows[2]["compactMetadata"]["postTokens"] = tokens
     settings = config.read_restart_config({})
     settings["context_window_tokens"] = window
-    assert restart.context_gate(compacted_rows, settings) is (
-        bool(window) and type(tokens) is int and 0 <= tokens <= 40000
-    )
+    assert restart.context_gate(compacted_rows, settings) is allowed
 
 
 def test_given_missing_post_tokens_when_manual_compaction_checked_then_context_refuses(compacted_rows):

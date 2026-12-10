@@ -931,6 +931,29 @@ def read_session_register_config(config: dict) -> dict | None:
     return {"command": command, "timeout_seconds": float(timeout)}
 
 
+DEFAULT_STALE_REF_LOCK_TIMEOUT = 180.0
+
+
+def read_stale_ref_lock_config(config: dict) -> dict | None:
+    """``[stale_ref_lock]``: the command that proves and deletes stale git ref locks, or ``None``.
+
+    The launcher's worktree sync appends each candidate lock path to ``command`` and runs it
+    before it fetches. Raises ``ValueError`` for a setting that is present but unusable.
+    """
+    section = config.get("stale_ref_lock", {})
+    if not isinstance(section, dict):
+        raise ValueError("stale_ref_lock must be a table")
+    command = section.get("command")
+    if command is None or command == []:
+        return None
+    if not isinstance(command, list) or not all(isinstance(word, str) and word for word in command):
+        raise ValueError("invalid stale_ref_lock.command: use a list of non-empty strings")
+    timeout = section.get("timeout_seconds", DEFAULT_STALE_REF_LOCK_TIMEOUT)
+    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("invalid stale_ref_lock.timeout_seconds: use a positive number")
+    return {"command": command, "timeout_seconds": float(timeout)}
+
+
 CODEX_PUBLISHER_DEFAULTS: dict = {
     "command": [],
     "timeout_ms": 15000,
@@ -1153,6 +1176,11 @@ notify_on_exit = true
 [notifications]
 os_fallback = true
 url_schemes = ["https", "http", "file", "vscode"]
+## Command that posts the desktop notification instead of the native banner on macOS and Linux
+## (Windows keeps its toast). It runs with the title and body appended; "{feature}" in any
+## element becomes the caller's feature class ("general" unless the caller names one). A
+## command that cannot be found posts nothing and is reported. Empty uses the native banner.
+# command = ["my-notifier", "--feature", "{feature}"]
 
 [notifications.windows]
 app_id = ""
@@ -1245,6 +1273,10 @@ stale_session_timeout = 15
 ## session instead (so does `ai exit-session`). 0 restarts at once. Default 3. Read at
 ## every clean exit, so a change applies at the next one.
 # restart_stop_window_seconds = 3
+## Seconds an `ai c` launch waits while another launch of the same session is between
+## its worktree sync and its tmux handoff. It then reattaches to the session that launch
+## started, or, if the wait runs out, refuses and names the other launch's pid. Default 120.
+# launch_lock_timeout_seconds = 120
 
 [resume_restore]
 ## A command run before every Claude Code resume (`ai c`, its automatic restarts and the
@@ -1271,6 +1303,17 @@ stale_session_timeout = 15
 # command = ["register-session", "--client", "{client}"]
 ## Seconds the command may run before it is stopped. Default 15.
 # timeout_seconds = 15
+
+[stale_ref_lock]
+## A command that proves a stale git ref lock may be deleted, and deletes it. Before a launch
+## syncs its worktree, every ref lock at least an hour old in the worktree's git dirs
+## (packed-refs.lock, refs/**/*.lock) is appended to the command as an argument. A git killed
+## inside its ref update leaves such a lock, and every later fetch fails on it. The command
+## runs without a shell; its output is reported on one warning line and the sync goes on.
+## Unset: the locks stay and the warning names them.
+# command = ["prove-stale-lock", "rm"]
+## Seconds the command may run before it is stopped. Default 180.
+# timeout_seconds = 180
 
 [tmux]
 ## The multiplexer executable every tmux call runs: the launch, attach, ls and every
@@ -1421,6 +1464,16 @@ stale_after_seconds = 600
 ## Case-insensitive regexes that mark stderr as a credential fault. Replaces the built-in
 ## list (expired tokens, failed SSO refresh, "Permission denied (") when set.
 # reconnect_auth_patterns = ["token (has |is )?expired", "permission denied \\("]
+## A failed attempt whose stderr says this machine's network is down (no route, no name
+## resolution, a connect timeout) does not spend reconnect_attempts either: after a laptop
+## wakes, wifi or VPN can take longer to return than the whole attempt budget lasts. It
+## retries (5s backoff, doubling to 60s) for up to this many seconds of continuous network
+## failure, then gives up with a message naming the network.
+# reconnect_network_wait_seconds = 14400
+## Case-insensitive regexes that mark stderr as a network-down fault. Replaces the built-in
+## list ("Network is unreachable", "No route to host", "Could not resolve hostname", connect
+## timeouts and similar) when set. Credential patterns are checked first.
+# reconnect_network_patterns = ["network is unreachable", "no route to host"]
 
 [sync]
 ## Remote host for cc sync (SSH user@host format). Derived from the default remote machine if not set.
@@ -2216,6 +2269,18 @@ def get_worktree_venv_sync_timeout() -> float:
         return DEFAULT_WORKTREE_VENV_SYNC_TIMEOUT
     if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
         return DEFAULT_WORKTREE_VENV_SYNC_TIMEOUT
+    return float(value)
+
+
+DEFAULT_LAUNCH_LOCK_TIMEOUT = 120.0
+
+
+def get_launch_lock_timeout(config: dict) -> float:
+    """``[session] launch_lock_timeout_seconds`` from ``config``; positive, else the default."""
+    section = config.get("session")
+    value = section.get("launch_lock_timeout_seconds") if isinstance(section, dict) else None
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
+        return DEFAULT_LAUNCH_LOCK_TIMEOUT
     return float(value)
 
 

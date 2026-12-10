@@ -492,7 +492,6 @@ def _attached(world) -> list[str]:
         "-c",
         HOOK_DECLARATION,
         *UPDATE_CHECK_OFF,
-        "--dangerously-bypass-approvals-and-sandbox",
         "--remote",
         f"unix://{_socket(world)}",
     ]
@@ -585,7 +584,17 @@ def test_given_a_fresh_start_whose_first_two_enrolls_see_no_thread_when_the_thir
     }
     [engine] = launch.engines()
     [tui] = launch.tuis()
-    assert engine["argv"] == ["-c", HOOK_DECLARATION, "app-server", "--listen", f"unix://{_socket(world)}"]
+    assert engine["argv"] == [
+        "-c",
+        HOOK_DECLARATION,
+        "-c",
+        'approval_policy="never"',
+        "-c",
+        'sandbox_mode="danger-full-access"',
+        "app-server",
+        "--listen",
+        f"unix://{_socket(world)}",
+    ]
     assert engine["ppid"] == tui["pid"]
     assert engine["env"] == tui["env"] and all(engine["env"].values())
     assert launch.requests("running") == [{"schemaVersion": 1, "recordId": RECORD, "enginePid": engine["engine"]}]

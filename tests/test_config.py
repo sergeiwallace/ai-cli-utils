@@ -40,16 +40,14 @@ def test_given_default_config_when_parsed_then_advertises_only_the_agy_launcher(
     assert not any(table.startswith("gemini") for table in config)
 
 
-@pytest.mark.parametrize(
-    ("key", "value"),
-    [("enabled", "yes"), ("mode", "invalid"), ("boot", 1)],
-)
-def test_given_malformed_sidecar_value_when_read_then_warns_and_disables(key, value):
-    with patch("ai_cli.config._out.warning") as warning:
-        sidecar = get_sidecar_config({"sidecar": {"enabled": True, key: value}})
-
-    assert sidecar["enabled"] is False
-    assert f"sidecar.{key}" in warning.call_args.args[2]
+def test_given_malformed_sidecar_values_when_read_then_each_warns_and_disables():
+    wrong = []
+    for key, value in (("enabled", "yes"), ("mode", "invalid"), ("boot", 1)):
+        with patch("ai_cli.config._out.warning") as warning:
+            sidecar = get_sidecar_config({"sidecar": {"enabled": True, key: value}})
+        if sidecar["enabled"] is not False or f"sidecar.{key}" not in warning.call_args.args[2]:
+            wrong.append(key)
+    assert wrong == []
 
 
 @pytest.mark.skipif(
@@ -113,81 +111,53 @@ def test_given_win32_config_dir_junction_when_loading_then_refuses_target(tmp_pa
 # ---------------------------------------------------------------------------
 
 
-class TestGetXdgConfigHomeWindows:
-    def test_when_win32_and_appdata_set_then_returns_appdata_subdir(self, tmp_path):
-        appdata = str(tmp_path / "AppData" / "Roaming")
-        with patch("sys.platform", "win32"), patch.dict(os.environ, {"APPDATA": appdata}, clear=False):
-            result = get_xdg_config_home()
-        assert result == Path(appdata) / "ai-cli-utils"
+_BASE_DIR_VARS = ("APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
 
-    def test_when_win32_and_appdata_missing_then_falls_back_to_home(self, tmp_path):
-        env = {k: v for k, v in os.environ.items() if k != "APPDATA"}
+
+def test_given_platform_and_base_dir_env_when_resolving_xdg_homes_then_each_path_is_as_tabled(tmp_path):
+    """Windows reads APPDATA/LOCALAPPDATA and ignores every XDG_* variable; elsewhere the
+    XDG variable wins and the home-relative XDG default is the fallback."""
+    t = tmp_path
+    rows = [
+        (get_xdg_config_home, "win32", {"APPDATA": t / "appdata"}, t / "appdata" / "ai-cli-utils"),
+        (get_xdg_config_home, "win32", {}, t / "AppData" / "Roaming" / "ai-cli-utils"),
+        (
+            get_xdg_config_home,
+            "win32",
+            {"APPDATA": t / "Roaming", "XDG_CONFIG_HOME": t / "custom_xdg"},
+            t / "Roaming" / "ai-cli-utils",
+        ),
+        (get_xdg_state_home, "win32", {"LOCALAPPDATA": t / "local"}, t / "local" / "ai-cli-utils"),
+        (get_xdg_state_home, "win32", {}, t / "AppData" / "Local" / "ai-cli-utils"),
+        (
+            get_xdg_state_home,
+            "win32",
+            {"LOCALAPPDATA": t / "Local", "XDG_STATE_HOME": t / "custom_state"},
+            t / "Local" / "ai-cli-utils",
+        ),
+        (get_xdg_cache_home, "win32", {"LOCALAPPDATA": t / "local"}, t / "local" / "ai-cli-utils" / "cache"),
+        (get_xdg_cache_home, "win32", {}, t / "AppData" / "Local" / "ai-cli-utils" / "cache"),
+        (get_xdg_config_home, "linux", {"XDG_CONFIG_HOME": t / "xdg-config"}, t / "xdg-config" / "ai-cli-utils"),
+        (get_xdg_config_home, "linux", {}, t / ".config" / "ai-cli-utils"),
+        (get_xdg_config_home, "darwin", {}, t / ".config" / "ai-cli-utils"),
+        (get_xdg_state_home, "linux", {"XDG_STATE_HOME": t / "xdg-state"}, t / "xdg-state" / "ai-cli-utils"),
+        (get_xdg_state_home, "darwin", {}, t / ".local" / "state" / "ai-cli-utils"),
+        (get_xdg_cache_home, "linux", {"XDG_CACHE_HOME": t / "xdg-cache"}, t / "xdg-cache" / "ai-cli-utils"),
+        (get_xdg_cache_home, "darwin", {}, t / ".cache" / "ai-cli-utils"),
+    ]
+    wrong = []
+    for helper, platform, overrides, expected in rows:
+        env = {k: v for k, v in os.environ.items() if k not in _BASE_DIR_VARS}
+        env.update({k: str(v) for k, v in overrides.items()})
         with (
-            patch("sys.platform", "win32"),
+            patch("sys.platform", platform),
             patch.dict(os.environ, env, clear=True),
             patch("pathlib.Path.home", return_value=tmp_path),
         ):
-            result = get_xdg_config_home()
-        assert result == tmp_path / "AppData" / "Roaming" / "ai-cli-utils"
-
-    def test_when_win32_then_no_xdg_env_lookup(self, tmp_path):
-        appdata = str(tmp_path / "Roaming")
-        custom_xdg = str(tmp_path / "custom_xdg")
-        with (
-            patch("sys.platform", "win32"),
-            patch.dict(os.environ, {"APPDATA": appdata, "XDG_CONFIG_HOME": custom_xdg}, clear=False),
-        ):
-            result = get_xdg_config_home()
-        # On win32, XDG_CONFIG_HOME must be ignored
-        assert "custom_xdg" not in str(result)
-        assert result == Path(appdata) / "ai-cli-utils"
-
-
-class TestGetXdgStateHomeWindows:
-    def test_when_win32_and_localappdata_set_then_returns_localappdata_subdir(self, tmp_path):
-        local = str(tmp_path / "AppData" / "Local")
-        with patch("sys.platform", "win32"), patch.dict(os.environ, {"LOCALAPPDATA": local}, clear=False):
-            result = get_xdg_state_home()
-        assert result == Path(local) / "ai-cli-utils"
-
-    def test_when_win32_and_localappdata_missing_then_falls_back_to_home(self, tmp_path):
-        env = {k: v for k, v in os.environ.items() if k != "LOCALAPPDATA"}
-        with (
-            patch("sys.platform", "win32"),
-            patch.dict(os.environ, env, clear=True),
-            patch("pathlib.Path.home", return_value=tmp_path),
-        ):
-            result = get_xdg_state_home()
-        assert result == tmp_path / "AppData" / "Local" / "ai-cli-utils"
-
-    def test_when_win32_then_no_xdg_env_lookup(self, tmp_path):
-        local = str(tmp_path / "Local")
-        custom_xdg = str(tmp_path / "custom_state")
-        with (
-            patch("sys.platform", "win32"),
-            patch.dict(os.environ, {"LOCALAPPDATA": local, "XDG_STATE_HOME": custom_xdg}, clear=False),
-        ):
-            result = get_xdg_state_home()
-        assert "custom_state" not in str(result)
-        assert result == Path(local) / "ai-cli-utils"
-
-
-class TestGetXdgCacheHomeWindows:
-    def test_when_win32_and_localappdata_set_then_returns_cache_subdir(self, tmp_path):
-        local = str(tmp_path / "AppData" / "Local")
-        with patch("sys.platform", "win32"), patch.dict(os.environ, {"LOCALAPPDATA": local}, clear=False):
-            result = get_xdg_cache_home()
-        assert result == Path(local) / "ai-cli-utils" / "cache"
-
-    def test_when_win32_and_localappdata_missing_then_falls_back_to_home(self, tmp_path):
-        env = {k: v for k, v in os.environ.items() if k != "LOCALAPPDATA"}
-        with (
-            patch("sys.platform", "win32"),
-            patch.dict(os.environ, env, clear=True),
-            patch("pathlib.Path.home", return_value=tmp_path),
-        ):
-            result = get_xdg_cache_home()
-        assert result == tmp_path / "AppData" / "Local" / "ai-cli-utils" / "cache"
+            got = helper()
+        if got != expected:
+            wrong.append((helper.__name__, platform, overrides, got))
+    assert wrong == []
 
 
 # ---------------------------------------------------------------------------
@@ -196,23 +166,6 @@ class TestGetXdgCacheHomeWindows:
 
 
 class TestGetXdgConfigHomePosix:
-    def test_when_xdg_config_home_set_then_uses_it(self, tmp_path):
-        custom = str(tmp_path / "xdg-config")
-        with patch("sys.platform", "linux"), patch.dict(os.environ, {"XDG_CONFIG_HOME": custom}, clear=False):
-            result = get_xdg_config_home()
-        # migration may create ai-cli-utils subdir
-        assert result == Path(custom) / "ai-cli-utils"
-
-    def test_when_xdg_config_home_unset_then_uses_dotconfig(self, tmp_path):
-        env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
-        with (
-            patch("sys.platform", "linux"),
-            patch.dict(os.environ, env, clear=True),
-            patch("pathlib.Path.home", return_value=tmp_path),
-        ):
-            result = get_xdg_config_home()
-        assert result == tmp_path / ".config" / "ai-cli-utils"
-
     def test_when_legacy_ai_cli_dir_exists_then_migrated(self, tmp_path):
         config_base = tmp_path / ".config"
         old_dir = config_base / "ai-cli"
@@ -229,83 +182,9 @@ class TestGetXdgConfigHomePosix:
         assert (config_base / "ai-cli-utils").exists()
 
 
-class TestGetXdgStateHomePosix:
-    def test_when_xdg_state_home_set_then_uses_it(self, tmp_path):
-        custom = str(tmp_path / "xdg-state")
-        with patch("sys.platform", "linux"), patch.dict(os.environ, {"XDG_STATE_HOME": custom}, clear=False):
-            result = get_xdg_state_home()
-        assert result == Path(custom) / "ai-cli-utils"
-
-    def test_when_xdg_state_home_unset_then_uses_local_state(self, tmp_path):
-        env = {k: v for k, v in os.environ.items() if k != "XDG_STATE_HOME"}
-        with (
-            patch("sys.platform", "linux"),
-            patch.dict(os.environ, env, clear=True),
-            patch("pathlib.Path.home", return_value=tmp_path),
-        ):
-            result = get_xdg_state_home()
-        assert result == tmp_path / ".local" / "state" / "ai-cli-utils"
-
-
-class TestGetXdgCacheHomePosix:
-    def test_when_xdg_cache_home_set_then_uses_it(self, tmp_path):
-        custom = str(tmp_path / "xdg-cache")
-        with patch("sys.platform", "linux"), patch.dict(os.environ, {"XDG_CACHE_HOME": custom}, clear=False):
-            result = get_xdg_cache_home()
-        assert result == Path(custom) / "ai-cli-utils"
-
-    def test_when_xdg_cache_home_unset_then_uses_dotcache(self, tmp_path):
-        env = {k: v for k, v in os.environ.items() if k != "XDG_CACHE_HOME"}
-        with (
-            patch("sys.platform", "linux"),
-            patch.dict(os.environ, env, clear=True),
-            patch("pathlib.Path.home", return_value=tmp_path),
-        ):
-            result = get_xdg_cache_home()
-        assert result == tmp_path / ".cache" / "ai-cli-utils"
-
-
 # ---------------------------------------------------------------------------
 # Path type contract — all helpers must return Path objects
 # ---------------------------------------------------------------------------
-
-
-class TestXdgHelpersReturnType:
-    @pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
-    def test_config_home_returns_path(self, tmp_path, platform):
-        env = {}
-        if platform == "win32":
-            env["APPDATA"] = str(tmp_path)
-        with (
-            patch("sys.platform", platform),
-            patch.dict(os.environ, env, clear=False),
-            patch("pathlib.Path.home", return_value=tmp_path),
-        ):
-            assert isinstance(get_xdg_config_home(), Path)
-
-    @pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
-    def test_state_home_returns_path(self, tmp_path, platform):
-        env = {}
-        if platform == "win32":
-            env["LOCALAPPDATA"] = str(tmp_path)
-        with (
-            patch("sys.platform", platform),
-            patch.dict(os.environ, env, clear=False),
-            patch("pathlib.Path.home", return_value=tmp_path),
-        ):
-            assert isinstance(get_xdg_state_home(), Path)
-
-    @pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
-    def test_cache_home_returns_path(self, tmp_path, platform):
-        env = {}
-        if platform == "win32":
-            env["LOCALAPPDATA"] = str(tmp_path)
-        with (
-            patch("sys.platform", platform),
-            patch.dict(os.environ, env, clear=False),
-            patch("pathlib.Path.home", return_value=tmp_path),
-        ):
-            assert isinstance(get_xdg_cache_home(), Path)
 
 
 # ---------------------------------------------------------------------------
@@ -313,30 +192,10 @@ class TestXdgHelpersReturnType:
 # ---------------------------------------------------------------------------
 
 
-class TestPidAlive:
-    def test_when_pid_exists_then_returns_true(self):
-        # os.getpid() is always a live process
-        assert _pid_alive(os.getpid()) is True
-
-    def test_when_pid_does_not_exist_then_returns_false(self):
-        # PID 2**30 is astronomically unlikely to be a real process
-        assert _pid_alive(2**30) is False
-
-    def test_delegates_to_psutil_pid_exists(self):
-        with patch("psutil.pid_exists", return_value=True) as mock_fn:
-            result = _pid_alive(1234)
-        mock_fn.assert_called_once_with(1234)
-        assert result is True
-
-    def test_when_psutil_returns_false_then_returns_false(self):
-        with patch("psutil.pid_exists", return_value=False):
-            assert _pid_alive(1234) is False
-
-    def test_returns_bool(self):
-        # psutil.pid_exists returns bool; _pid_alive must propagate it
-        with patch("psutil.pid_exists", return_value=True):
-            result = _pid_alive(1)
-        assert isinstance(result, bool)
+def test_given_live_and_absent_pids_when_checked_then_only_the_live_one_is_alive():
+    assert _pid_alive(os.getpid()) is True
+    # PID 2**30 is astronomically unlikely to be a real process
+    assert _pid_alive(2**30) is False
 
 
 # ---------------------------------------------------------------------------
@@ -345,24 +204,22 @@ class TestPidAlive:
 
 
 class TestEnvironmentSettings:
-    @pytest.mark.parametrize(
-        ("config", "expected"),
-        [({"project": {"environment_repo": " myenv "}}, "myenv"), ({"project": {}}, ""), ({}, "")],
-    )
-    def test_given_project_config_when_environment_repo_read_then_it_is_the_configured_name(
-        self, config, expected, monkeypatch
+    def test_given_config_when_environment_repo_and_marker_prefix_read_then_each_is_the_configured_value(
+        self, monkeypatch
     ):
-        monkeypatch.setattr("ai_cli.config.load_config", lambda *_args, **_kwargs: config)
-        assert get_environment_repo() == expected
-
-    @pytest.mark.parametrize(
-        ("config", "expected"), [({"worktree": {"marker_prefix": "myenv"}}, "myenv"), ({"worktree": {}}, "")]
-    )
-    def test_given_worktree_config_when_marker_prefix_read_then_it_is_the_configured_prefix(
-        self, config, expected, monkeypatch
-    ):
-        monkeypatch.setattr("ai_cli.config.load_config", lambda *_args, **_kwargs: config)
-        assert get_worktree_marker_prefix() == expected
+        rows = [
+            (get_environment_repo, {"project": {"environment_repo": " myenv "}}, "myenv"),
+            (get_environment_repo, {"project": {}}, ""),
+            (get_environment_repo, {}, ""),
+            (get_worktree_marker_prefix, {"worktree": {"marker_prefix": "myenv"}}, "myenv"),
+            (get_worktree_marker_prefix, {"worktree": {}}, ""),
+        ]
+        wrong = []
+        for reader, config, expected in rows:
+            monkeypatch.setattr("ai_cli.config.load_config", lambda *_args, config=config, **_kwargs: config)
+            if reader() != expected:
+                wrong.append((reader.__name__, config))
+        assert wrong == []
 
 
 class TestDetectMachineProfile:
@@ -384,24 +241,15 @@ class TestDetectMachineProfile:
             result = detect_machine_profile()
         assert result["host_id"] == "unknown"
 
-    @pytest.mark.parametrize(
-        ("platform", "expected"),
-        [("win32", "windows"), ("darwin", "macos"), ("linux", "linux")],
-    )
-    def test_os_type_mapped_from_platform(self, platform, expected):
-        with patch("sys.platform", platform):
-            result = detect_machine_profile()
-        assert result["os_type"] == expected
-
-    def test_unknown_platform_uses_platform_string(self):
-        with patch("sys.platform", "freebsd"):
-            result = detect_machine_profile()
-        assert result["os_type"] == "freebsd"
-
-    def test_returns_dict_with_required_keys(self):
-        result = detect_machine_profile()
-        assert "host_id" in result
-        assert "os_type" in result
+    def test_given_platforms_when_detecting_then_os_type_maps_as_tabled(self):
+        rows = [("win32", "windows"), ("darwin", "macos"), ("linux", "linux"), ("freebsd", "freebsd")]
+        wrong = []
+        for platform, expected in rows:
+            with patch("sys.platform", platform):
+                got = detect_machine_profile()["os_type"]
+            if got != expected:
+                wrong.append((platform, got))
+        assert wrong == []
 
 
 # ---------------------------------------------------------------------------
@@ -426,7 +274,7 @@ os_type = "linux"
 
 
 class TestEnsureMachineProfileRegistered:
-    def test_when_both_missing_then_writes_both_keys(self, tmp_path):
+    def test_when_both_missing_then_writes_both_keys(self, tmp_path, capsys):
         cfg_file = tmp_path / "config.toml"
         cfg_file.write_text(_MINIMAL_CONFIG)
         with (
@@ -438,6 +286,10 @@ class TestEnsureMachineProfileRegistered:
         text = cfg_file.read_text()
         assert 'host_id = "my-laptop"' in text
         assert 'os_type = "windows"' in text
+        assert tomllib.loads(text)["machine"] == {"host_id": "my-laptop", "os_type": "windows"}
+        err = capsys.readouterr().err
+        assert "my-laptop" in err
+        assert "windows" in err
 
     def test_when_both_already_set_then_returns_false_and_no_write(self, tmp_path):
         cfg_file = tmp_path / "config.toml"
@@ -469,33 +321,7 @@ class TestEnsureMachineProfileRegistered:
         assert "[machine]" in text
         assert 'host_id = "box1"' in text
         assert 'os_type = "linux"' in text
-
-    def test_written_config_is_valid_toml(self, tmp_path):
-        import tomllib
-
-        cfg_file = tmp_path / "config.toml"
-        cfg_file.write_text(_MINIMAL_CONFIG)
-        with (
-            patch.dict(os.environ, {"AI_HOST": "testhost"}, clear=False),
-            patch("sys.platform", "linux"),
-        ):
-            ensure_machine_profile_registered(cfg_file, {})
-        with cfg_file.open("rb") as f:
-            parsed = tomllib.load(f)
-        assert parsed["machine"]["host_id"] == "testhost"
-        assert parsed["machine"]["os_type"] == "linux"
-
-    def test_prints_message_on_registration(self, tmp_path, capsys):
-        cfg_file = tmp_path / "config.toml"
-        cfg_file.write_text(_MINIMAL_CONFIG)
-        with (
-            patch.dict(os.environ, {"AI_HOST": "my-laptop"}, clear=False),
-            patch("sys.platform", "win32"),
-        ):
-            ensure_machine_profile_registered(cfg_file, {})
-        captured = capsys.readouterr()
-        assert "my-laptop" in captured.err
-        assert "windows" in captured.err
+        assert tomllib.loads(text)["machine"] == {"host_id": "box1", "os_type": "linux"}
 
 
 class TestProjectPrefixRegistry:
@@ -595,16 +421,15 @@ def test_given_profile_relaunching_wound_down_sessions_when_loading_then_config_
     assert cfg["session_relaunch"]["causes"][-1] == "maintenance_wind_down"
 
 
-@pytest.mark.parametrize("cause", ["manual_exit", "unknown", "not_a_cause"])
-def test_given_relaunch_cause_that_must_never_relaunch_when_loading_then_refused(tmp_path, monkeypatch, cause):
-    _relaunch_causes_config(tmp_path, monkeypatch, f'["host_reboot", "{cause}"]')
-    with pytest.raises(ValueError, match=r"session_relaunch\.causes"):
-        load_config(read_only=True)
+def test_given_relaunch_causes_that_must_never_relaunch_when_loading_then_each_is_refused(tmp_path, monkeypatch):
+    for cause in ("manual_exit", "unknown", "not_a_cause"):
+        _relaunch_causes_config(tmp_path / cause, monkeypatch, f'["host_reboot", "{cause}"]')
+        with pytest.raises(ValueError, match=r"session_relaunch\.causes"):
+            load_config(read_only=True)
 
 
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
+def test_given_a_stop_window_value_when_read_then_a_valid_value_is_used_and_anything_else_is_the_default(tmp_path):
+    rows = [
         ("[session]\nrestart_stop_window_seconds = 0\n", 0),
         ("[session]\nrestart_stop_window_seconds = 7\n", 7),
         ("[session]\nrestart_stop_window_seconds = 1.2\n", 2),
@@ -614,15 +439,14 @@ def test_given_relaunch_cause_that_must_never_relaunch_when_loading_then_refused
         ('[session]\nrestart_stop_window_seconds = "5"\n', 3),
         ("[session]\nrestart_stop_window_seconds = inf\n", 3),
         ("[session\n", 3),
-    ],
-)
-def test_given_a_stop_window_value_when_read_then_a_valid_value_is_used_and_anything_else_is_the_default(
-    tmp_path, text, expected
-):
-    path = tmp_path / "config.toml"
-    path.write_text(text, encoding="utf-8")
-    assert restart_stop_window_seconds(path) == expected
-
-
-def test_given_no_config_file_when_stop_window_read_then_it_is_the_default(tmp_path):
-    assert restart_stop_window_seconds(tmp_path / "missing.toml") == 3
+        (None, 3),
+    ]
+    wrong = []
+    for i, (text, expected) in enumerate(rows):
+        path = tmp_path / f"config-{i}.toml"
+        if text is not None:
+            path.write_text(text, encoding="utf-8")
+        got = restart_stop_window_seconds(path)
+        if got != expected:
+            wrong.append((text, got))
+    assert wrong == []

@@ -30,18 +30,18 @@ from ai_cli.quota import (
 
 
 class TestResetAnchorPersistence:
-    def test_when_record_snapshot_with_reset_at_then_anchor_file_written(self, tmp_path):
+    def test_given_snapshots_with_and_without_reset_at_when_recorded_then_only_a_reset_at_moves_the_anchor(
+        self, tmp_path
+    ):
         import ai_cli.quota_db as qdb
 
         anchor_file = tmp_path / "quota-reset-anchor.txt"
         qdb.set_db_path(tmp_path / "quota.db")
         try:
             with patch.object(qdb, "_get_reset_anchor_path", return_value=anchor_file):
-                qdb.record_quota_snapshot(
-                    usage_percent=64.0,
-                    reset_at="2026-04-18T11:59:00Z",
-                )
-            assert anchor_file.exists()
+                qdb.record_quota_snapshot(usage_percent=64.0, reset_at="2026-04-18T11:59:00Z")
+                assert anchor_file.read_text().strip() == "2026-04-18T11:59:00Z"
+                qdb.record_quota_snapshot(usage_percent=50.0)
             assert anchor_file.read_text().strip() == "2026-04-18T11:59:00Z"
         finally:
             qdb.set_db_path(None)  # type: ignore[arg-type]
@@ -91,19 +91,6 @@ class TestResetAnchorPersistence:
         # Week started AT the reset anchor, not one week before it
         assert week_start == "2026-04-11T10:59:00Z"
 
-    def test_when_record_snapshot_without_reset_at_then_anchor_file_unchanged(self, tmp_path):
-        import ai_cli.quota_db as qdb
-
-        anchor_file = tmp_path / "quota-reset-anchor.txt"
-        anchor_file.write_text("2026-04-18T11:59:00Z")
-        qdb.set_db_path(tmp_path / "quota.db")
-        try:
-            with patch.object(qdb, "_get_reset_anchor_path", return_value=anchor_file):
-                qdb.record_quota_snapshot(usage_percent=50.0)  # no reset_at
-            assert anchor_file.read_text().strip() == "2026-04-18T11:59:00Z"  # unchanged
-        finally:
-            qdb.set_db_path(None)  # type: ignore[arg-type]
-
 
 # --- _get_claude_usage_snapshot ---
 
@@ -117,31 +104,18 @@ class TestResetAnchorPersistence:
 
 
 class TestQuotaRecord:
-    def test_when_called_then_inserts_usage_record(self, tmp_path):
+    def test_when_called_then_inserts_usage_record_with_optional_cost(self, tmp_path):
         import ai_cli.quota_db as qdb
 
         qdb.set_db_path(tmp_path / "quota.db")
         try:
-            result = quota_record("sess-1", "hetzner", "claude-sonnet", 1000)
-            assert result == 0
+            assert quota_record("sess-1", "server-1", "claude-sonnet", 1000) == 0
+            quota_record("sess-2", "laptop-1", "claude-opus", 500, 0.75)
             conn = qdb._get_conn()
-            row = conn.execute("SELECT * FROM usage_records").fetchone()
+            rows = conn.execute("SELECT session_id, total_tokens, cost_usd FROM usage_records ORDER BY id").fetchall()
             conn.close()
-            assert row["session_id"] == "sess-1"
-            assert row["total_tokens"] == 1000
-        finally:
-            qdb.set_db_path(None)  # type: ignore[arg-type]
-
-    def test_when_called_with_cost_usd_then_stored(self, tmp_path):
-        import ai_cli.quota_db as qdb
-
-        qdb.set_db_path(tmp_path / "quota.db")
-        try:
-            quota_record("sess-2", "mac", "claude-opus", 500, 0.75)
-            conn = qdb._get_conn()
-            row = conn.execute("SELECT cost_usd FROM usage_records").fetchone()
-            conn.close()
-            assert row["cost_usd"] == pytest.approx(0.75)
+            assert [(r["session_id"], r["total_tokens"]) for r in rows] == [("sess-1", 1000), ("sess-2", 500)]
+            assert rows[1]["cost_usd"] == pytest.approx(0.75)
         finally:
             qdb.set_db_path(None)  # type: ignore[arg-type]
 
@@ -200,6 +174,7 @@ class TestPublishQuotaSnapshot:
         assert payload["weekly_sonnet_pct"] == 30.0
         assert payload["extra_pct"] == 0.0
         assert "ts" in payload
+        assert payload["reset_at"] is None
 
     def test_when_snapshot_has_reset_at_then_included_in_payload(self):
         """reset_at must be included so receiving machines can update their
@@ -215,25 +190,14 @@ class TestPublishQuotaSnapshot:
         _, payload = mock_client.publish.call_args_list[0][0]
         assert payload["reset_at"] == "2026-04-18T09:59:00Z"
 
-    def test_when_snapshot_has_no_reset_at_then_payload_has_none(self):
-        snap = QuotaSnapshot(weekly_all_models_pct=10.0, reset_at=None)
-        mock_client = self._make_mock_client(connected=True)
-        with patch("ai_cli.messaging.NATSClient", return_value=mock_client):
-            _publish_quota_snapshot(snap)
-        _, payload = mock_client.publish.call_args_list[0][0]
-        assert "reset_at" in payload
-        assert payload["reset_at"] is None
-
-    def test_when_nats_unavailable_then_no_exception(self):
+    def test_given_nats_down_or_refusing_when_publishing_then_nothing_raises(self):
         snap = QuotaSnapshot(weekly_all_models_pct=28.0)
         mock_client = self._make_mock_client(connected=False)
         with patch("ai_cli.messaging.NATSClient", return_value=mock_client):
-            _publish_quota_snapshot(snap)  # must not raise
+            _publish_quota_snapshot(snap)
         mock_client.publish.assert_not_called()
 
-    def test_when_connect_raises_then_no_exception(self):
-        snap = QuotaSnapshot(weekly_all_models_pct=28.0)
-        mock_client = MagicMock()
+        refusing = MagicMock()
 
         async def fake_connect_raises():
             raise ConnectionRefusedError("no server")
@@ -241,10 +205,10 @@ class TestPublishQuotaSnapshot:
         async def fake_close():
             pass
 
-        mock_client.connect = fake_connect_raises
-        mock_client.close = fake_close
-        with patch("ai_cli.messaging.NATSClient", return_value=mock_client):
-            _publish_quota_snapshot(snap)  # must not raise
+        refusing.connect = fake_connect_raises
+        refusing.close = fake_close
+        with patch("ai_cli.messaging.NATSClient", return_value=refusing):
+            _publish_quota_snapshot(snap)
 
     def test_when_js_available_then_writes_snapshot_to_kv(self, monkeypatch):
         monkeypatch.delenv("AI_HOST", raising=False)
@@ -287,15 +251,14 @@ class TestPublishQuotaSnapshot:
         with patch("ai_cli.messaging.NATSClient", return_value=mock_client):
             _publish_quota_snapshot(snap)
         written_keys = [call.args[0] for call in mock_kv.put.call_args_list]
-        assert "quota.claude.current.test-host" in written_keys
-        # Regression guard: old key names must not be written.
-        assert "quota.claude.weekly" not in written_keys
-        assert "quota.claude.current" not in written_keys  # bare key replaced by suffixed
+        # Only the suffixed snapshot key: never the old quota.claude.weekly, the bare key
+        # or the retired scrape-ack key.
+        assert written_keys == ["quota.claude.current.test-host"]
 
     def test_when_publish_then_also_publishes_to_platform_usage_subject(self, monkeypatch):
         """The second publish call targets hw.events.usage.claude.snapshot with a
         UsageConsumer-compatible payload shape (id, machine, used_pct, raw, ...)."""
-        monkeypatch.setenv("AI_HOST", "hetzner")
+        monkeypatch.setenv("AI_HOST", "server-1")
         snap = QuotaSnapshot(weekly_all_models_pct=77.5, reset_at="2026-04-18T09:59:00Z")
         mock_client = self._make_mock_client(connected=True)
         with patch("ai_cli.messaging.NATSClient", return_value=mock_client):
@@ -308,7 +271,7 @@ class TestPublishQuotaSnapshot:
             call for call in mock_client.publish.call_args_list if call.args[0] == "hw.events.usage.claude.snapshot"
         )
         hw_payload = hw_call.args[1]
-        assert hw_payload["machine"] == "hetzner"
+        assert hw_payload["machine"] == "server-1"
         assert hw_payload["used_pct"] == 77.5
         assert hw_payload["tokens_used"] is None
         assert hw_payload["tokens_limit"] is None
@@ -347,7 +310,7 @@ class TestQuotaStatus:
                 "latest_snapshot": {"usage_percent": 65.0, "snapshotted_at": "2026-04-05T10:00:00Z"},
                 "burn_rate": {"expected_pct_per_day": 14.3, "actual_pct_per_day": 18.0, "multiplier": 1.3},
                 "days_remaining": 6.0,
-                "alerts": [],
+                "alerts": ["Approaching weekly limit", "Consider slowing down"],
             },
         ):
             result = quota_status()
@@ -355,19 +318,6 @@ class TestQuotaStatus:
         out = capsys.readouterr().out
         assert "65.0%" in out
         assert "Days to reset" in out
-
-    def test_when_alerts_present_then_prints_them(self, capsys):
-        """line 294: alerts list in status data gets printed."""
-        status_data = {
-            "latest_snapshot": {"usage_percent": 78.5, "snapshotted_at": "2026-04-04T06:00:00Z"},
-            "burn_rate": {},
-            "days_remaining": None,
-            "alerts": ["Approaching weekly limit", "Consider slowing down"],
-        }
-        with patch("ai_cli.quota_db.get_current_status", return_value=status_data):
-            result = quota_status()
-        assert result == 0
-        out = capsys.readouterr().out
         assert "Approaching weekly limit" in out
         assert "Consider slowing down" in out
 
@@ -410,124 +360,6 @@ class TestQuotaHistory:
 # --- _publish_quota_snapshot — machine-suffixed KV key ---
 
 
-class TestPublishQuotaSnapshotKV:
-    def _snap(self, pct: float = 60.0) -> QuotaSnapshot:
-        return QuotaSnapshot(weekly_all_models_pct=pct, session_pct=5.0)
-
-    def _make_mock_client(self):
-        mock_client = MagicMock()
-        mock_client.nc = MagicMock()
-        mock_client.js = MagicMock()
-
-        async def fake_connect():
-            pass
-
-        async def fake_close():
-            pass
-
-        mock_client.connect = fake_connect
-        mock_client.close = fake_close
-
-        async def fake_publish(subject, payload):
-            pass
-
-        mock_client.publish = fake_publish
-        return mock_client
-
-    def test_kv_write_uses_machine_suffix_when_ai_cli_host_set(self, monkeypatch):
-        """KV key is quota.claude.current.{machine} when AI_HOST is set."""
-        monkeypatch.setenv("AI_HOST", "hetzner")
-
-        mock_client = self._make_mock_client()
-        kv_written = {}
-        mock_kv = MagicMock()
-
-        async def fake_put(key, value):
-            kv_written[key] = value
-
-        mock_kv.put = fake_put
-
-        async def fake_key_value(bucket):
-            return mock_kv
-
-        mock_client.js.key_value = fake_key_value
-
-        with patch("ai_cli.messaging.NATSClient", return_value=mock_client):
-            _publish_quota_snapshot(self._snap())
-
-        assert "quota.claude.current.hetzner" in kv_written
-
-    def test_kv_write_uses_legacy_key_when_machine_empty(self, monkeypatch):
-        """KV key is quota.claude.current (no suffix) when AI_HOST is unset."""
-        monkeypatch.delenv("AI_HOST", raising=False)
-
-        mock_client = self._make_mock_client()
-        kv_written = {}
-        mock_kv = MagicMock()
-
-        async def fake_put(key, value):
-            kv_written[key] = value
-
-        mock_kv.put = fake_put
-
-        async def fake_key_value(bucket):
-            return mock_kv
-
-        mock_client.js.key_value = fake_key_value
-
-        with patch("ai_cli.messaging.NATSClient", return_value=mock_client):
-            _publish_quota_snapshot(self._snap())
-
-        assert "quota.claude.current" in kv_written
-        assert "quota.claude.current." not in kv_written
-
-    def test_given_machine_set_when_publishing_then_only_the_snapshot_key_is_written(self, monkeypatch):
-        """The scrape-ack key had one reader, a mid-run monitor that no longer exists."""
-        monkeypatch.setenv("AI_HOST", "hetzner")
-
-        mock_client = self._make_mock_client()
-        kv_written = {}
-        mock_kv = MagicMock()
-
-        async def fake_put(key, value):
-            kv_written[key] = value
-
-        mock_kv.put = fake_put
-
-        async def fake_key_value(bucket):
-            return mock_kv
-
-        mock_client.js.key_value = fake_key_value
-
-        with patch("ai_cli.messaging.NATSClient", return_value=mock_client):
-            _publish_quota_snapshot(self._snap())
-
-        assert set(kv_written) == {"quota.claude.current.hetzner"}
-
-    def test_no_ack_key_when_machine_empty(self, monkeypatch):
-        """No ack key written when AI_HOST is unset."""
-        monkeypatch.delenv("AI_HOST", raising=False)
-
-        mock_client = self._make_mock_client()
-        kv_written = {}
-        mock_kv = MagicMock()
-
-        async def fake_put(key, value):
-            kv_written[key] = value
-
-        mock_kv.put = fake_put
-
-        async def fake_key_value(bucket):
-            return mock_kv
-
-        mock_client.js.key_value = fake_key_value
-
-        with patch("ai_cli.messaging.NATSClient", return_value=mock_client):
-            _publish_quota_snapshot(self._snap())
-
-        assert not any("scrape.ack" in k for k in kv_written)
-
-
 # --- _try_read_kv_snapshot — machine-suffixed key ---
 
 
@@ -563,41 +395,25 @@ class TestTryReadKvSnapshotMachineKey:
         mock_client.js.key_value = fake_key_value
         return mock_client
 
-    def test_reads_machine_suffixed_key_when_ai_cli_host_set(self, monkeypatch):
-        """_try_read_kv_snapshot reads quota.claude.current.{machine} when AI_HOST set."""
-        monkeypatch.setenv("AI_HOST", "hetzner")
-
-        read_keys: list = []
-        mock_client = self._make_mock_client_with_kv(read_keys)
-
-        with (
-            patch("ai_cli.messaging.NATSClient", return_value=mock_client),
-            patch(
-                "ai_cli.config.load_config",
-                return_value={"messaging": {"nats_servers": ["nats://localhost:4222"]}},
-            ),
-        ):
-            _try_read_kv_snapshot()
-
-        assert any(k == "quota.claude.current.hetzner" for k in read_keys)
-
-    def test_reads_legacy_key_when_ai_cli_host_unset(self, monkeypatch):
-        """_try_read_kv_snapshot reads quota.claude.current (no suffix) when AI_HOST unset."""
-        monkeypatch.delenv("AI_HOST", raising=False)
-
-        read_keys: list = []
-        mock_client = self._make_mock_client_with_kv(read_keys)
-
-        with (
-            patch("ai_cli.messaging.NATSClient", return_value=mock_client),
-            patch(
-                "ai_cli.config.load_config",
-                return_value={"messaging": {"nats_servers": ["nats://localhost:4222"]}},
-            ),
-        ):
-            _try_read_kv_snapshot()
-
-        assert any(k == "quota.claude.current" for k in read_keys)
+    def test_given_ai_host_set_or_unset_when_reading_kv_then_the_matching_key_is_read(self, monkeypatch):
+        wrong = []
+        for host, key in (("server-1", "quota.claude.current.server-1"), (None, "quota.claude.current")):
+            if host is None:
+                monkeypatch.delenv("AI_HOST", raising=False)
+            else:
+                monkeypatch.setenv("AI_HOST", host)
+            read_keys: list = []
+            with (
+                patch("ai_cli.messaging.NATSClient", return_value=self._make_mock_client_with_kv(read_keys)),
+                patch(
+                    "ai_cli.config.load_config",
+                    return_value={"messaging": {"nats_servers": ["nats://localhost:4222"]}},
+                ),
+            ):
+                _try_read_kv_snapshot()
+            if key not in read_keys:
+                wrong.append((host, read_keys))
+        assert wrong == []
 
 
 # --- quota_statusline_part ---
@@ -738,137 +554,65 @@ class TestQuotaStatuslinePart:
         finally:
             qdb.set_db_path(None)  # type: ignore[arg-type]
 
-    def test_when_seedling_calm_then_shows_leaf_and_blue_delta(self, tmp_path, capsys, frozen_week):
-        """First 24h, delta < 10% → 🌱 icon, no alert, delta shown (blue = no ANSI color assertion needed)."""
+    def test_given_seedling_phase_usage_when_rendered_then_the_leaf_shows_with_no_alarm(
+        self, tmp_path, capsys, frozen_week
+    ):
+        """First 24h: the seedling icon shows whatever the delta, and no alarm is raised."""
         import ai_cli.quota_db as qdb
 
         _, week_start_dt = frozen_week
-        fixed_now = week_start_dt + timedelta(hours=6)  # 6h in — seedling, delta = 5-3.6 = 1.4%
-
-        qdb.set_db_path(tmp_path / "quota.db")
-        try:
-            with patch("datetime.datetime") as MockDT:
-                MockDT.now.return_value = fixed_now
-                MockDT.strptime.side_effect = datetime.strptime
-                MockDT.fromisoformat.side_effect = datetime.fromisoformat
-                qdb.record_quota_snapshot(usage_percent=5.0, weekly_sonnet_pct=40.0)
-                result = quota_statusline_part()
-            assert result == 0
+        fixed_now = week_start_dt + timedelta(hours=6)  # elapsed ~3.6%
+        wrong = []
+        for usage in (5.0, 18.0, 30.0):
+            qdb.set_db_path(tmp_path / f"quota-{usage}.db")
+            try:
+                with patch("datetime.datetime") as MockDT:
+                    MockDT.now.return_value = fixed_now
+                    MockDT.strptime.side_effect = datetime.strptime
+                    MockDT.fromisoformat.side_effect = datetime.fromisoformat
+                    qdb.record_quota_snapshot(usage_percent=usage, weekly_sonnet_pct=40.0)
+                    result = quota_statusline_part()
+            finally:
+                qdb.set_db_path(None)  # type: ignore[arg-type]
             out = capsys.readouterr().out
-            assert "🌱" in out
-            assert "✅" not in out
-            assert "🚨" not in out
+            if result != 0 or "🌱" not in out or any(icon in out for icon in ("✅", "⚠️", "🚨")):
+                wrong.append((usage, out))
+        assert wrong == []
 
-        finally:
-            qdb.set_db_path(None)  # type: ignore[arg-type]
-
-    def test_when_seedling_elevated_then_shows_leaf_no_alarm(self, tmp_path, capsys, frozen_week):
-        """First 24h: 🌱 always shown regardless of delta — no alarms during seedling phase."""
-        import ai_cli.quota_db as qdb
-
-        _, week_start_dt = frozen_week
-        fixed_now = week_start_dt + timedelta(hours=6)  # elapsed ~3.6%, usage 18% → delta ≈ 14%
-
-        qdb.set_db_path(tmp_path / "quota.db")
-        try:
-            with patch("datetime.datetime") as MockDT:
-                MockDT.now.return_value = fixed_now
-                MockDT.strptime.side_effect = datetime.strptime
-                MockDT.fromisoformat.side_effect = datetime.fromisoformat
-                qdb.record_quota_snapshot(usage_percent=18.0, weekly_sonnet_pct=40.0)
-                result = quota_statusline_part()
-            assert result == 0
-            out = capsys.readouterr().out
-            assert "🌱" in out
-            assert "⚠️" not in out
-            assert "🚨" not in out
-        finally:
-            qdb.set_db_path(None)  # type: ignore[arg-type]
-
-    def test_when_seedling_high_delta_then_shows_leaf_no_alarm(self, tmp_path, capsys, frozen_week):
-        """First 24h, even high delta → 🌱 with no alarm icon (informational only)."""
-        import ai_cli.quota_db as qdb
-
-        _, week_start_dt = frozen_week
-        fixed_now = week_start_dt + timedelta(hours=6)  # elapsed ~3.6%, usage 30% → delta ≈ 26%
-
-        qdb.set_db_path(tmp_path / "quota.db")
-        try:
-            with patch("datetime.datetime") as MockDT:
-                MockDT.now.return_value = fixed_now
-                MockDT.strptime.side_effect = datetime.strptime
-                MockDT.fromisoformat.side_effect = datetime.fromisoformat
-                qdb.record_quota_snapshot(usage_percent=30.0, weekly_sonnet_pct=40.0)
-                result = quota_statusline_part()
-            assert result == 0
-            out = capsys.readouterr().out
-            assert "🌱" in out
-            assert "⚠️" not in out
-            assert "🚨" not in out
-        finally:
-            qdb.set_db_path(None)  # type: ignore[arg-type]
-
-    def test_when_accelerating_then_shows_up_arrow(self, tmp_path, capsys, frozen_week):
-        """Three snapshots with increasing burn rate → ↑ arrow."""
+    def test_given_three_snapshots_when_burn_rate_changes_then_the_arrow_follows_it(
+        self, tmp_path, capsys, frozen_week
+    ):
+        """Snapshots 30 min apart. 20->21->23 is 2 then 4 %/hr (accel +2 > 1, up);
+        20->23->24 is 6 then 2 %/hr (accel -4 < -1, down)."""
         import ai_cli.quota_db as qdb
 
         week_start, week_start_dt = frozen_week
         # 30h into the week, so all three snapshots sit inside it with room to spare.
         fixed_now = week_start_dt + timedelta(hours=30)
-        qdb.set_db_path(tmp_path / "quota.db")
-        try:
-            conn = qdb._get_conn()
-            # Snapshots spaced 30 min apart: slow burn then fast burn
-            # t2 (oldest): 20% at -60min, t1: 21% at -30min (rate=2%/hr), t0: 23% at now (rate=4%/hr)
-            # accel = 4 - 2 = 2 %/hr > 1.0 → ↑
-            for mins_ago, pct in [(60, 20.0), (30, 21.0), (0, 23.0)]:
-                ts = (fixed_now - timedelta(minutes=mins_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
-                conn.execute(
-                    "INSERT INTO quota_snapshots (week_start, usage_percent, weekly_sonnet_pct, snapshotted_at) VALUES (?,?,?,?)",
-                    (week_start, pct, 40.0, ts),
-                )
-            conn.commit()
-            conn.close()
-            with patch("datetime.datetime") as MockDT:
-                MockDT.now.return_value = fixed_now
-                MockDT.strptime.side_effect = datetime.strptime
-                MockDT.fromisoformat.side_effect = datetime.fromisoformat
-                result = quota_statusline_part()
-            assert result == 0
+        wrong = []
+        for pcts, arrow in (((20.0, 21.0, 23.0), "↑"), ((20.0, 23.0, 24.0), "↓")):
+            qdb.set_db_path(tmp_path / f"quota-{arrow}.db")
+            try:
+                conn = qdb._get_conn()
+                for mins_ago, pct in zip((60, 30, 0), pcts, strict=True):
+                    ts = (fixed_now - timedelta(minutes=mins_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    conn.execute(
+                        "INSERT INTO quota_snapshots (week_start, usage_percent, weekly_sonnet_pct, snapshotted_at) VALUES (?,?,?,?)",
+                        (week_start, pct, 40.0, ts),
+                    )
+                conn.commit()
+                conn.close()
+                with patch("datetime.datetime") as MockDT:
+                    MockDT.now.return_value = fixed_now
+                    MockDT.strptime.side_effect = datetime.strptime
+                    MockDT.fromisoformat.side_effect = datetime.fromisoformat
+                    result = quota_statusline_part()
+            finally:
+                qdb.set_db_path(None)  # type: ignore[arg-type]
             out = capsys.readouterr().out
-            assert "↑" in out
-        finally:
-            qdb.set_db_path(None)  # type: ignore[arg-type]
-
-    def test_when_decelerating_then_shows_down_arrow(self, tmp_path, capsys, frozen_week):
-        """Three snapshots with decreasing burn rate → ↓ arrow."""
-        import ai_cli.quota_db as qdb
-
-        week_start, week_start_dt = frozen_week
-        fixed_now = week_start_dt + timedelta(hours=30)
-        qdb.set_db_path(tmp_path / "quota.db")
-        try:
-            conn = qdb._get_conn()
-            # t2: 20% at -60min, t1: 23% at -30min (rate=6%/hr), t0: 24% at now (rate=2%/hr)
-            # accel = 2 - 6 = -4 %/hr < -1.0 → ↓
-            for mins_ago, pct in [(60, 20.0), (30, 23.0), (0, 24.0)]:
-                ts = (fixed_now - timedelta(minutes=mins_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
-                conn.execute(
-                    "INSERT INTO quota_snapshots (week_start, usage_percent, weekly_sonnet_pct, snapshotted_at) VALUES (?,?,?,?)",
-                    (week_start, pct, 40.0, ts),
-                )
-            conn.commit()
-            conn.close()
-            with patch("datetime.datetime") as MockDT:
-                MockDT.now.return_value = fixed_now
-                MockDT.strptime.side_effect = datetime.strptime
-                MockDT.fromisoformat.side_effect = datetime.fromisoformat
-                result = quota_statusline_part()
-            assert result == 0
-            out = capsys.readouterr().out
-            assert "↓" in out
-        finally:
-            qdb.set_db_path(None)  # type: ignore[arg-type]
+            if result != 0 or arrow not in out:
+                wrong.append((pcts, out))
+        assert wrong == []
 
     def test_when_db_error_then_returns_0_no_crash(self, tmp_path, capsys):
         """Exception in DB read must not propagate — statusline must never crash CC."""
@@ -881,62 +625,35 @@ class TestQuotaStatuslinePart:
         finally:
             qdb.set_db_path(None)  # type: ignore[arg-type]
 
-    def test_when_snapshot_stale_then_shows_clock_indicator(self, tmp_path, capsys, frozen_week):
-        """Snapshot >2h old → ⏱ stale indicator appended to output."""
+    def test_given_snapshot_age_when_rendered_then_only_one_over_two_hours_shows_the_clock(
+        self, tmp_path, capsys, frozen_week
+    ):
         import ai_cli.quota_db as qdb
 
         week_start_str, week_start_dt = frozen_week
         fixed_now = week_start_dt + timedelta(hours=30)  # post-seedling
-
-        qdb.set_db_path(tmp_path / "quota.db")
-        try:
-            # Insert a snapshot timestamped 3h before fixed_now
-            conn = qdb._get_conn()
-            stale_ts = (fixed_now - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
-            conn.execute(
-                "INSERT INTO quota_snapshots (week_start, usage_percent, weekly_sonnet_pct, snapshotted_at) VALUES (?,?,?,?)",
-                (week_start_str, 40.0, 40.0, stale_ts),
-            )
-            conn.commit()
-            conn.close()
-            with patch("datetime.datetime") as MockDT:
-                MockDT.now.return_value = fixed_now
-                MockDT.strptime.side_effect = datetime.strptime
-                MockDT.fromisoformat.side_effect = datetime.fromisoformat
-                result = quota_statusline_part()
-            assert result == 0
+        wrong = []
+        for age, stale in ((timedelta(hours=3), True), (timedelta(minutes=20), False)):
+            qdb.set_db_path(tmp_path / f"quota-{stale}.db")
+            try:
+                conn = qdb._get_conn()
+                conn.execute(
+                    "INSERT INTO quota_snapshots (week_start, usage_percent, weekly_sonnet_pct, snapshotted_at) VALUES (?,?,?,?)",
+                    (week_start_str, 40.0, 40.0, (fixed_now - age).strftime("%Y-%m-%dT%H:%M:%SZ")),
+                )
+                conn.commit()
+                conn.close()
+                with patch("datetime.datetime") as MockDT:
+                    MockDT.now.return_value = fixed_now
+                    MockDT.strptime.side_effect = datetime.strptime
+                    MockDT.fromisoformat.side_effect = datetime.fromisoformat
+                    result = quota_statusline_part()
+            finally:
+                qdb.set_db_path(None)  # type: ignore[arg-type]
             out = capsys.readouterr().out
-            assert "⏱" in out
-        finally:
-            qdb.set_db_path(None)  # type: ignore[arg-type]
-
-    def test_when_snapshot_fresh_then_no_clock_indicator(self, tmp_path, capsys, frozen_week):
-        """Snapshot <2h old → no ⏱ indicator."""
-        import ai_cli.quota_db as qdb
-
-        week_start_str, week_start_dt = frozen_week
-        fixed_now = week_start_dt + timedelta(hours=30)
-
-        qdb.set_db_path(tmp_path / "quota.db")
-        try:
-            conn = qdb._get_conn()
-            fresh_ts = (fixed_now - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
-            conn.execute(
-                "INSERT INTO quota_snapshots (week_start, usage_percent, weekly_sonnet_pct, snapshotted_at) VALUES (?,?,?,?)",
-                (week_start_str, 40.0, 40.0, fresh_ts),
-            )
-            conn.commit()
-            conn.close()
-            with patch("datetime.datetime") as MockDT:
-                MockDT.now.return_value = fixed_now
-                MockDT.strptime.side_effect = datetime.strptime
-                MockDT.fromisoformat.side_effect = datetime.fromisoformat
-                result = quota_statusline_part()
-            assert result == 0
-            out = capsys.readouterr().out
-            assert "⏱" not in out
-        finally:
-            qdb.set_db_path(None)  # type: ignore[arg-type]
+            if result != 0 or ("⏱" in out) is not stale:
+                wrong.append((age, out))
+        assert wrong == []
 
     def test_given_stale_snapshot_without_native_input_when_rendered_then_spawns_no_process(
         self, tmp_path, capsys, monkeypatch
@@ -996,13 +713,10 @@ class TestQuotaStatuslinePart:
         assert week_start_str == expected_week_start
         assert week_start_dt == datetime.strptime(expected_week_start, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
 
-    def test_when_real_clock_is_far_in_the_past_then_frozen_week_is_unchanged(self, request):
-        """The injected clock ignores the real one — no wall-clock read survives in this class."""
-        self._assert_frozen_under("2026-03-01T00:00:00Z", request)
-
-    def test_when_real_clock_is_far_in_the_future_then_frozen_week_is_unchanged(self, request):
-        """Same property from the other side of the reference instant."""
-        self._assert_frozen_under("2026-09-01T00:00:00Z", request)
+    def test_when_real_clock_is_far_in_the_past_or_future_then_frozen_week_is_unchanged(self, request):
+        """The injected clock ignores the real one, checked from both sides of the reference."""
+        for real_clock_iso in ("2026-03-01T00:00:00Z", "2026-09-01T00:00:00Z"):
+            self._assert_frozen_under(real_clock_iso, request)
 
 
 class TestQuotaStatuslinePartLegacyDb:
@@ -1113,17 +827,11 @@ class TestQuotaStatuslinePartLegacyDb:
 
 
 class TestTryReadKvSnapshot:
-    def test_returns_none_when_nats_servers_not_configured(self):
-        """_try_read_kv_snapshot returns None when config has no nats_servers."""
+    def test_given_no_nats_servers_or_no_config_when_reading_kv_then_returns_none(self):
         with patch("ai_cli.config.load_config", return_value={}):
-            result = _try_read_kv_snapshot()
-        assert result is None
-
-    def test_returns_none_on_load_config_failure(self):
-        """_try_read_kv_snapshot returns None when load_config raises."""
+            assert _try_read_kv_snapshot() is None
         with patch("ai_cli.config.load_config", side_effect=Exception("no config")):
-            result = _try_read_kv_snapshot()
-        assert result is None
+            assert _try_read_kv_snapshot() is None
 
 
 class TestQuotaStatuslinePartKvSync:
@@ -1184,43 +892,33 @@ class TestQuotaSyncFromRemote:
             }
         }
 
-    def test_when_no_remote_host_then_returns_ex_config(self, capsys):
-        """Missing host/user in config → returns EX_CONFIG without running SSH."""
+    def test_given_no_remote_host_or_no_config_when_syncing_then_returns_ex_config_without_ssh(self, capsys):
         with (
             patch("ai_cli.quota.subprocess.run") as mock_run,
             patch("ai_cli.config.load_config", return_value={"remote": {}}),
         ):
-            result = quota_sync_from_remote()
-
-        assert result == EX_CONFIG
+            assert quota_sync_from_remote() == EX_CONFIG
         mock_run.assert_not_called()
+        with patch("ai_cli.config.load_config", side_effect=RuntimeError("no config")):
+            assert quota_sync_from_remote() == EX_CONFIG
+        assert "could not load config" in capsys.readouterr().err
 
-    def test_when_ssh_fails_then_returns_ex_tempfail(self, capsys):
-        """SSH non-zero exit → returns EX_TEMPFAIL with error message."""
-        mock_result = MagicMock()
-        mock_result.returncode = 1
-        mock_result.stderr = "Connection refused"
-        with (
-            patch("ai_cli.quota.subprocess.run", return_value=mock_result),
-            patch("ai_cli.config.load_config", return_value=self._make_config()),
-        ):
-            result = quota_sync_from_remote()
-
-        assert result == EX_TEMPFAIL
-        out = capsys.readouterr()
-        assert "remote command failed" in out.err
-
-    def test_when_ssh_raises_then_returns_ex_tempfail(self, capsys):
-        """SSH raises (e.g. timeout) → returns EX_TEMPFAIL with error message."""
-        with (
-            patch("ai_cli.quota.subprocess.run", side_effect=TimeoutError("timed out")),
-            patch("ai_cli.config.load_config", return_value=self._make_config()),
-        ):
-            result = quota_sync_from_remote()
-
-        assert result == EX_TEMPFAIL
-        out = capsys.readouterr()
-        assert "SSH failed" in out.err
+    def test_given_ssh_failing_or_raising_when_syncing_then_returns_ex_tempfail_naming_why(self, capsys):
+        rows = [
+            ({"return_value": MagicMock(returncode=1, stderr="Connection refused")}, "remote command failed"),
+            ({"side_effect": TimeoutError("timed out")}, "SSH failed"),
+        ]
+        wrong = []
+        for run, message in rows:
+            with (
+                patch("ai_cli.quota.subprocess.run", **run),
+                patch("ai_cli.config.load_config", return_value=self._make_config()),
+            ):
+                result = quota_sync_from_remote()
+            err = capsys.readouterr().err
+            if result != EX_TEMPFAIL or message not in err:
+                wrong.append((message, result, err))
+        assert wrong == []
 
     def test_when_remote_output_empty_then_returns_0(self, capsys):
         """SSH succeeds but remote DB empty → returns 0 with informational message."""
@@ -1311,15 +1009,6 @@ class TestQuotaSyncFromRemote:
 
         call_args = mock_run.call_args[0][0]
         assert "-i" in call_args
-
-    def test_when_config_load_fails_then_returns_ex_config(self, capsys):
-        """Exception loading config → returns EX_CONFIG."""
-        with patch("ai_cli.config.load_config", side_effect=RuntimeError("no config")):
-            result = quota_sync_from_remote()
-
-        assert result == EX_CONFIG
-        out = capsys.readouterr()
-        assert "could not load config" in out.err
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the remote side of `ai quota sync` is a POSIX shell over ssh")
@@ -1449,30 +1138,14 @@ class TestQuotaStatuslinePartSingleLine:
         finally:
             qdb.set_db_path(None)  # type: ignore[arg-type]
 
-    def test_when_normal_phase_output_is_single_line(self, tmp_path, capsys):
-        """Normal phase (>24h elapsed): output must be exactly one non-empty line."""
-        out = self._run_and_capture(50.0, hours_elapsed=25, tmp_path=tmp_path, capsys=capsys)
-        non_empty = [l for l in out.split("\n") if l]
-        assert len(non_empty) == 1, f"Expected 1 line, got {len(non_empty)}: {out!r}"
-
-    def test_when_seedling_phase_output_is_single_line(self, tmp_path, capsys):
-        """Seedling phase (<24h elapsed): output must be exactly one non-empty line."""
-        out = self._run_and_capture(10.0, hours_elapsed=6, tmp_path=tmp_path, capsys=capsys)
-        non_empty = [l for l in out.split("\n") if l]
-        assert len(non_empty) == 1, f"Expected 1 line, got {len(non_empty)}: {out!r}"
-
-    def test_when_no_data_then_output_is_empty(self, tmp_path, capsys):
-        """No snapshot data: nothing is printed, so no stray line reaches the statusline."""
-        import ai_cli.quota_db as qdb
-
-        qdb.set_db_path(tmp_path / "quota.db")
-        qdb._get_conn().close()
-        try:
-            with patch("ai_cli.quota._try_read_kv_snapshot", return_value=None):
-                quota_statusline_part()
-            assert capsys.readouterr().out == ""
-        finally:
-            qdb.set_db_path(None)  # type: ignore[arg-type]
+    def test_given_normal_and_seedling_phases_when_rendered_then_output_is_one_line(self, tmp_path, capsys):
+        wrong = []
+        for usage, hours in ((50.0, 25), (10.0, 6)):
+            (tmp_path / str(hours)).mkdir()
+            out = self._run_and_capture(usage, hours_elapsed=hours, tmp_path=tmp_path / str(hours), capsys=capsys)
+            if len([line for line in out.split("\n") if line]) != 1:
+                wrong.append((hours, out))
+        assert wrong == []
 
 
 @pytest.mark.skipif(shutil.which("jq") is None, reason="jq not available")
@@ -1565,23 +1238,15 @@ class TestStatuslineScript:
         assert "statusline-part" in self._ai_calls.read_text()
         assert self._quota_cache().read_text().endswith("42% on-track")
 
-    def test_given_valid_input_when_run_then_exits_zero(self):
+    def test_given_valid_input_when_run_then_outputs_one_line_ending_with_erase_to_eol(self):
+        """Multi-line output breaks CC's statusLine rendering; ESC[K at the end clears
+        leftover characters when CC overwrites the status line in place."""
         result = self._run()
         assert result.returncode == 0, f"stderr: {result.stderr!r}"
-
-    def test_given_valid_input_when_run_then_outputs_exactly_one_line(self):
-        """Enforces the single-line contract — multi-line output breaks CC's statusLine rendering."""
-        result = self._run()
-        assert result.returncode == 0
         non_empty = [line for line in result.stdout.split("\n") if line]
         assert len(non_empty) == 1, (
             f"statusline-command.sh must output exactly 1 line; got {len(non_empty)}: {result.stdout!r}"
         )
-
-    def test_given_valid_input_when_run_then_output_ends_with_erase_to_eol(self):
-        """ESC[K at end of output clears leftover chars when CC overwrites the status line in place."""
-        result = self._run()
-        assert result.returncode == 0
         output = result.stdout.rstrip("\n")
         assert output.endswith("\033[K"), f"statusline output must end with ESC[K but ends with: {output[-20:]!r}"
 
@@ -1676,19 +1341,14 @@ class TestQuotaStatuslinePartAdaptiveLabels:
         finally:
             qdb.set_db_path(None)  # type: ignore[arg-type]
 
-    def test_narrow_terminal_uses_ccwk_label(self, tmp_path, capsys):
-        """The primary label is fixed regardless of terminal width."""
-        out = self._capture(42.0, hours_elapsed=30, tmp_path=tmp_path, capsys=capsys, cols=79)
-        assert "ccWk" in out
-        assert "Week" not in out
-        assert "ccF" not in out and "ccS" not in out
-
-    def test_wide_terminal_still_uses_ccwk_label(self, tmp_path, capsys):
-        """Terminal width does not change the primary label."""
-        out = self._capture(42.0, hours_elapsed=30, tmp_path=tmp_path, capsys=capsys, cols=80)
-        assert "ccWk" in out
-        assert "Week" not in out
-        assert "ccF" not in out and "ccS" not in out
+    def test_given_any_terminal_width_when_rendered_then_the_primary_label_is_ccwk(self, tmp_path, capsys):
+        wrong = []
+        for cols in (79, 80, 0):
+            (tmp_path / str(cols)).mkdir()
+            out = self._capture(42.0, hours_elapsed=30, tmp_path=tmp_path / str(cols), capsys=capsys, cols=cols)
+            if "ccWk" not in out or "Week" in out or "ccF" in out or "ccS" in out:
+                wrong.append((cols, out))
+        assert wrong == []
 
     def test_weekly_pace_shows_signed_percentage_points(self, tmp_path, capsys):
         """Under pace keeps the negative sign; color remains a supporting signal."""
@@ -1699,13 +1359,6 @@ class TestQuotaStatuslinePartAdaptiveLabels:
         clean = re.sub(r"\033\[[0-9;]*m", "", out)
         assert "→ -79%" in clean
         assert "\033[38;2;34;197;94m" in out  # green truecolor anchor = on track
-
-    def test_zero_cols_still_uses_ccwk_label(self, tmp_path, capsys):
-        """An unset width does not change the primary label."""
-        out = self._capture(42.0, hours_elapsed=30, tmp_path=tmp_path, capsys=capsys, cols=0)
-        assert "ccWk" in out
-        assert "Week" not in out
-        assert "ccF" not in out and "ccS" not in out
 
     def test_labels_appear_left_of_percentages(self, tmp_path, capsys):
         """Label (W or Week) appears before the usage percentage in the output."""

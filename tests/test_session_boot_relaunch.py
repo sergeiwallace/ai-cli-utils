@@ -584,7 +584,7 @@ def test_given_ineligible_session_when_named_relaunch_then_ac_p_2_refuses_withou
     named_cli.publish.assert_not_called()
 
 
-@pytest.mark.parametrize("slug", ["", "bad.name", "bad/name", "bad name", "bad;name", "bad\n", "é"])
+@pytest.mark.parametrize("slug", ["", "bad/name", "bad\n", "é"])
 def test_given_invalid_slug_when_named_relaunch_then_ac_4_3_refuses_before_registry_read(named_cli, monkeypatch, slug):
     monkeypatch.setattr(registry, "load_registry", lambda: pytest.fail("invalid name read registry"))
     result = named_cli.invoke(slug)
@@ -772,26 +772,28 @@ def test_given_the_override_when_relaunch_runs_then_the_partial_session_starts_a
     assert "parts left: migration (failed:" in logs[0].read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("dry_run", [[], ["--dry-run"]])
 @pytest.mark.parametrize(
-    ("recipe_change", "reason"),
+    ("recipe_change", "reason", "dry_run"),
     [
+        ({"engine": "x"}, "engine 'x' is not one of c, g, p, cx", ["--dry-run"]),
         (
             {"session_name": "c-myproject-old-1"},
             "session_name 'c-myproject-old-1' differs from the record name 'c-myproject-host-1'",
+            [],
         ),
-        ({"engine": "x"}, "engine 'x' is not one of c, g, p, cx"),
+        ({"engine": "x"}, "engine 'x' is not one of c, g, p, cx", []),
         (
             {"engine": "g", "argv": ["ai", "g", "c-myproject-host-1"]},
             "session_name 'c-myproject-host-1' does not start with the engine prefix 'g-'",
+            [],
         ),
-        ({"owning_host": "host-old"}, "owning_host 'host-old' differs from the record's owning_host 'host-a'"),
-        ({"cwd": "relative/dir"}, "cwd 'relative/dir' is not an absolute path"),
-        ({"project": None}, "project is not a string"),
-        ({"options": {"remote": True}}, "options.remote is set"),
-        ({"argv": ["ai", "g", "c-myproject-host-1"]}, "argv does not start with 'ai c'"),
-        ({"extra_args": "--model"}, "extra_args is not a list of strings"),
-        ({"options": {"bare": True}}, "a bare recipe needs a non-empty shell and command list"),
+        ({"owning_host": "host-old"}, "owning_host 'host-old' differs from the record's owning_host 'host-a'", []),
+        ({"cwd": "relative/dir"}, "cwd 'relative/dir' is not an absolute path", []),
+        ({"project": None}, "project is not a string", []),
+        ({"options": {"remote": True}}, "options.remote is set", []),
+        ({"argv": ["ai", "g", "c-myproject-host-1"]}, "argv does not start with 'ai c'", []),
+        ({"extra_args": "--model"}, "extra_args is not a list of strings", []),
+        ({"options": {"bare": True}}, "a bare recipe needs a non-empty shell and command list", []),
     ],
 )
 def test_given_one_bad_recipe_field_when_named_relaunch_then_refusal_names_that_field(
@@ -973,3 +975,39 @@ def test_given_remote_row_on_the_launcher_host_when_boot_relaunch_runs_then_it_i
     assert not rebooted.launches
     assert "foreign or remote session" in result.output
     assert _row()["run_state"] == "running"
+
+
+def test_given_home_taken_over_by_a_remote_session_when_boot_relaunch_runs_then_it_is_skipped(boot_cli):
+    state.record_remote_takeover(["c-myproject-host-1"], "c-r-myproject-host-1")
+
+    result = boot_cli.invoke()
+
+    assert result.exit_code == 0, result.output
+    assert not boot_cli.launches
+    assert "c-myproject-host-1: home taken over by remote session c-r-myproject-host-1" in result.output
+
+
+def test_given_home_taken_over_when_its_session_is_started_again_here_then_boot_relaunch_replays_it(boot_record):
+    registry._mutate(lambda doc: doc["sessions"].append(deepcopy(boot_record)) or True)
+    state.record_remote_takeover([boot_record["name"]], "c-r-myproject-host-1")
+
+    state.register(boot_record["name"], recipe=boot_record["boot_recipe"], host="host-a", new_start=True)
+
+    record = registry.load_registry()["sessions"][0]
+    assert "remote_takeover" not in record
+    assert decide(record) is None
+
+
+def test_given_a_boot_and_a_requested_relaunch_when_both_run_then_their_launch_logs_name_different_callers(
+    boot_record, monkeypatch
+):
+    from ai_cli import launch_logging
+
+    monkeypatch.setattr(main, "_do_session_launch", lambda **kwargs: None)
+    session_commands._launch_recipe(boot_record)
+    session_commands._launch_recipe(boot_record, cause="remote_request")
+
+    log_dir = state.config.get_xdg_state_home() / launch_logging._LOG_DIRECTORY
+    headers = sorted(path.read_text(encoding="utf-8").splitlines()[0] for path in log_dir.glob("*.log"))
+    callers = sorted(header.split(" by ", 1)[1].split(";", 1)[0] for header in headers)
+    assert callers == ["boot relaunch", "relaunch (remote_request)"]

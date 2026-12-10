@@ -303,6 +303,7 @@ Arguments:
 | `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[firstmate] homes_dir>/&lt;machine-key>)  [default: ""] |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID)  [default: ""] |
 | `-F` | `--firstmate` |  | Launch as the firstmate session (one per machine; with -R, on the remote machine) |
+| `-T` | `--take-over` |  | With -R: launch even though the remote host's own session for this home is registered but not running, and record the takeover so that host's boot relaunch skips its session |
 | `-P` | `--allow-partial-migration` |  | Start the session even though a recorded migration to its name is partial; the parts left are written into the launch log |
 | `-d` | `--dry-run` |  | Print the resolved launch plan and exit; creates and starts nothing |
 | `-v` | `--verbose` |  | Show additional launch progress details |
@@ -506,6 +507,7 @@ Arguments:
 | `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[firstmate] homes_dir>/&lt;machine-key>)  [default: ""] |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID)  [default: ""] |
 | `-F` | `--firstmate` |  | Launch as the firstmate session (one per machine; with -R, on the remote machine) |
+| `-T` | `--take-over` |  | With -R: launch even though the remote host's own session for this home is registered but not running, and record the takeover so that host's boot relaunch skips its session |
 | `-P` | `--allow-partial-migration` |  | Start the session even though a recorded migration to its name is partial; the parts left are written into the launch log |
 | `-d` | `--dry-run` |  | Print the resolved launch plan and exit; creates and starts nothing |
 | `-v` | `--verbose` |  | Show additional launch progress details |
@@ -661,6 +663,7 @@ Arguments:
 | `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[firstmate] homes_dir>/&lt;machine-key>)  [default: ""] |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID)  [default: ""] |
 | `-F` | `--firstmate` |  | Launch as the firstmate session (one per machine; with -R, on the remote machine) |
+| `-T` | `--take-over` |  | With -R: launch even though the remote host's own session for this home is registered but not running, and record the takeover so that host's boot relaunch skips its session |
 | `-P` | `--allow-partial-migration` |  | Start the session even though a recorded migration to its name is partial; the parts left are written into the launch log |
 | `-d` | `--dry-run` |  | Print the resolved launch plan and exit; creates and starts nothing |
 | `-v` | `--verbose` |  | Show additional launch progress details |
@@ -1080,6 +1083,7 @@ Send a notification through the configured channels
 | `-p` | `--priority` | `[urgent\|high\|default\|low]` | Notification priority  [default: default] |
 | `-c` | `--channel` | `[discord\|os]` | Only attempt this channel (repeatable); the OS fallback still fires when every channel fails |
 | `-S` | `--source` | `TEXT` | Source recorded in the notification log (e.g. nightly-job) |
+| `-f` | `--feature` | `TEXT` | Feature class passed to a configured [notifications] command as {feature}  [default: general] |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai p
@@ -1110,6 +1114,7 @@ Arguments:
 | `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[firstmate] homes_dir>/&lt;machine-key>)  [default: ""] |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID)  [default: ""] |
 | `-F` | `--firstmate` |  | Launch as the firstmate session (one per machine; with -R, on the remote machine) |
+| `-T` | `--take-over` |  | With -R: launch even though the remote host's own session for this home is registered but not running, and record the takeover so that host's boot relaunch skips its session |
 | `-P` | `--allow-partial-migration` |  | Start the session even though a recorded migration to its name is partial; the parts left are written into the launch log |
 | `-d` | `--dry-run` |  | Print the resolved launch plan and exit; creates and starts nothing |
 | `-v` | `--verbose` |  | Show additional launch progress details |

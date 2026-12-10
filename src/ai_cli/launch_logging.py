@@ -22,6 +22,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TextIO
 
+import psutil
+
 from . import config
 from . import output as _out
 from .atomic_file import replace_file
@@ -41,6 +43,8 @@ _STARTUP_DIAGNOSTIC_SECONDS = 15
 _PANE_TAIL_LINES = 12
 AGENT_TAIL_LIMIT = 8192
 _MAX_LOGS_PER_SESSION = 20
+_CALLER_ARGV_WORDS = 4
+_CALLER_WORD_LIMIT = 120
 
 # Breaks a launch-log path tie when the clock cannot. See create_launch_log.
 _PATH_UNIQUIFIER = itertools.count()
@@ -231,8 +235,35 @@ class LaunchLog:
         return self.stderr._stream  # type: ignore[attr-defined]
 
 
-def create_launch_log(session_name: str) -> LaunchLog:
+def launch_caller(entry: str) -> str:
+    """Name what started this launch: its entry point and its parent process.
+
+    Two launches of one session a few seconds apart are told apart by this alone. Only the
+    parent's first few argv words are kept, enough to name a script without copying the
+    values of its later options, and they stop at the first word holding whitespace or
+    ``=``: that is a shell's ``-c`` script or an assignment, either of which can carry a
+    secret. A parent the OS will not describe is written as unknown.
+    """
+    parent_pid = os.getppid()
+    try:
+        parent = psutil.Process(parent_pid)
+        argv = parent.cmdline()
+        name = parent.name()
+    except (psutil.Error, OSError):
+        argv, name = [], ""
+    words = itertools.takewhile(
+        lambda word: word and "=" not in word and not any(char.isspace() for char in word),
+        argv[:_CALLER_ARGV_WORDS],
+    )
+    command = " ".join(word[:_CALLER_WORD_LIMIT] for word in words) or name[:_CALLER_WORD_LIMIT]
+    return f"{entry}; parent pid {parent_pid} ({command or 'unknown'})"
+
+
+def create_launch_log(session_name: str, *, entry: str = "ai c") -> LaunchLog:
     """Create a timestamped launch log and retain only recent logs per session.
+
+    ``entry`` names the code path that started the launch; the header records it with the
+    parent process (:func:`launch_caller`).
 
     If the log directory or file cannot be created, the launch gets a log that
     records nothing rather than an error: diagnostics are never why a launch fails.
@@ -262,7 +293,7 @@ def create_launch_log(session_name: str) -> LaunchLog:
     except OSError:
         return LaunchLog(path=None)
     launch_log = LaunchLog(path=path, _file=log_file, _session_name=safe_name)
-    launch_log.write_line(_out.file_text_line(f"launch log started for session {safe_name}"))
+    launch_log.write_line(_out.file_text_line(f"launch log started for session {safe_name} by {launch_caller(entry)}"))
     return launch_log
 
 

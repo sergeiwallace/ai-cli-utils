@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
+import stat
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -60,6 +62,7 @@ PARTS = (
 
 @dataclass
 class HomePlan:
+    project_dir: Path
     moves: list[m.PlannedMove] = field(default_factory=list)
     #: ``(part, action)``: each write and the part it is reported under.
     actions: list[tuple[str, Callable[[], object]]] = field(default_factory=list)
@@ -87,6 +90,34 @@ def _stale_transcript(path: Path, old_wt: Path, new_wt: Path, old: str) -> bool:
     return False
 
 
+def _same_project_contents(left: Path, right: Path) -> bool:
+    left_stat, right_stat = left.lstat(), right.lstat()
+    if stat.S_ISDIR(left_stat.st_mode) and stat.S_ISDIR(right_stat.st_mode):
+        children = {child.name for child in left.iterdir()}
+        return children == {child.name for child in right.iterdir()} and all(
+            _same_project_contents(left / name, right / name) for name in sorted(children)
+        )
+    if not (stat.S_ISREG(left_stat.st_mode) and stat.S_ISREG(right_stat.st_mode)):
+        return False
+    if left_stat.st_size != right_stat.st_size:
+        return False
+    with left.open("rb") as left_file, right.open("rb") as right_file:
+        for block in iter(lambda: left_file.read(65536), b""):
+            if block != right_file.read(len(block)):
+                return False
+        return not right_file.read(1)
+
+
+def _redundant_project_dir(old: Path, new: Path) -> Path | None:
+    if old.is_symlink() or new.is_symlink() or not (old.is_dir() and new.is_dir()):
+        return None
+    if next(old.iterdir(), None) is None:
+        return old
+    if next(new.iterdir(), None) is None:
+        return new
+    return old if _same_project_contents(old, new) else None
+
+
 def plan_home(
     repo: Path,
     old_wt: Path,
@@ -94,6 +125,7 @@ def plan_home(
     old: str,
     new: str,
     home: Path,
+    state: Path,
     *,
     link_pairs: list[tuple[Path, Path]],
 ) -> HomePlan:
@@ -101,10 +133,11 @@ def plan_home(
 
     ``link_pairs`` are the roots the migration renames; each link in the slot naming one is planned.
     """
-    plan = HomePlan()
+    old_pd, new_pd = m.cc_project_dir(old_wt, home), m.cc_project_dir(new_wt, home)
+    plan = HomePlan(project_dir=old_pd if old_pd.is_dir() else new_pd)
 
-    def add(kind, source, dest, action):
-        plan.moves.append(m.PlannedMove(kind, str(source), str(dest), "rewrite"))
+    def add(kind, source, dest, action, *, verb="rewrite"):
+        plan.moves.append(m.PlannedMove(kind, str(source), str(dest), verb))
         plan.actions.append((kind, action))
 
     old_branch, new_branch = f"wt-{old}", f"wt-{new}"
@@ -178,12 +211,27 @@ def plan_home(
         add("venv back-pointer", record, new_wt, lambda: repoint_checkout_record(record, old_wt, new_wt))
     plan.links = _links.scan([(new_wt, new_wt)], link_pairs)
     plan.moves += [m.PlannedMove(*line) for line in _links.describe(plan.links)]
-    old_pd, new_pd = m.cc_project_dir(old_wt, home), m.cc_project_dir(new_wt, home)
-    if old_pd.exists() and new_pd.exists():
-        raise m.MigrationError(f"both project directories exist: {old_pd} and {new_pd}; refusing to merge")
-    if old_pd.is_dir():
+    if os.path.lexists(old_pd) and os.path.lexists(new_pd):
+        redundant = _redundant_project_dir(old_pd, new_pd)
+        if redundant is None:
+            raise m.MigrationError(
+                f"both project directories exist: {old_pd} and {new_pd}; "
+                "reconcile their contents and move the redundant directory aside before finishing the migration"
+            )
+        archive = m._entry_archive(redundant.parent, state, old, new, part="project-dir")
+        target = m._archive_target(archive, redundant.name)
+
+        def archive_project_dir():
+            """Keep the retained history at OLD or NEW so an interrupted finish can resume."""
+            archive.mkdir(mode=0o700, parents=True, exist_ok=True)
+            redundant.rename(m._archive_target(archive, redundant.name))
+
+        add("project dir", redundant, target, archive_project_dir, verb="archive")
+        if redundant == old_pd:
+            plan.project_dir = new_pd
+    project = plan.project_dir
+    if project == old_pd:
         add("project dir", old_pd, new_pd, lambda: old_pd.rename(new_pd))
-    project = old_pd if old_pd.is_dir() else new_pd
     for path in sorted(project.glob("*.jsonl")):
         if _stale_transcript(path, old_wt, new_wt, old):
             dest = new_pd / path.name

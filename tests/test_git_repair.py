@@ -54,7 +54,8 @@ def _symlinks_available(tmp_path) -> bool:
 # --- _git_env ---
 
 
-def test_git_env_when_targeting_vars_present_then_strips_them():
+def test_git_env_when_targeting_and_innocuous_vars_present_then_strips_only_the_targeting_ones():
+    """The prompt containment is a default, not a clamp: an explicit GIT_TERMINAL_PROMPT is kept."""
     base = {
         "GIT_DIR": "/tmp/somewhere/.git",
         "GIT_WORK_TREE": "/tmp/somewhere",
@@ -67,36 +68,21 @@ def test_git_env_when_targeting_vars_present_then_strips_them():
         "GIT_CONFIG_GLOBAL": "/tmp/home/.gitconfig",
         "PATH": "/usr/bin",
     }
-
-    result = _git_env(base)
-
-    for var in _GIT_TARGETING_VARS:
-        assert var not in result
-    assert result["PATH"] == "/usr/bin"
-
-
-def test_git_env_when_innocuous_git_vars_present_then_keeps_them():
-    base = {
-        "GIT_DIR": "/tmp/somewhere/.git",
+    kept = {
         "GIT_SSH": "/usr/bin/ssh",
         "GIT_SSH_COMMAND": "ssh -o foo=bar",
-        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_TERMINAL_PROMPT": "1",
         "GIT_AUTHOR_NAME": "Test",
         "GIT_AUTHOR_EMAIL": "t@t",
         "GIT_COMMITTER_NAME": "Test",
         "GIT_COMMITTER_EMAIL": "t@t",
     }
 
-    result = _git_env(base)
+    result = _git_env({**base, **kept})
 
-    assert "GIT_DIR" not in result
-    assert result["GIT_SSH"] == "/usr/bin/ssh"
-    assert result["GIT_SSH_COMMAND"] == "ssh -o foo=bar"
-    assert result["GIT_TERMINAL_PROMPT"] == "0"
-    assert result["GIT_AUTHOR_NAME"] == "Test"
-    assert result["GIT_AUTHOR_EMAIL"] == "t@t"
-    assert result["GIT_COMMITTER_NAME"] == "Test"
-    assert result["GIT_COMMITTER_EMAIL"] == "t@t"
+    assert [var for var in _GIT_TARGETING_VARS if var in result] == []
+    assert result["PATH"] == "/usr/bin"
+    assert {k: result.get(k) for k in kept} == kept
 
 
 def test_git_env_when_no_base_given_then_scrubs_os_environ():
@@ -137,78 +123,38 @@ def test_git_env_when_caller_left_prompt_unset_then_real_git_refuses_to_prompt(t
     assert "terminal prompts disabled" in result.stderr, result.stderr
 
 
-def test_git_env_when_caller_set_prompt_explicitly_then_value_is_not_overridden():
-    """The containment is a default, not a clamp: a caller that deliberately wants
-    an interactive git keeps it."""
-    assert _git_env({"GIT_TERMINAL_PROMPT": "1"})["GIT_TERMINAL_PROMPT"] == "1"
-
-
 # --- repair_bare_worktree_config ---
 
 
-def test_repair_when_bare_true_then_resets_false_and_reports_repaired(tmp_path):
-    def mock_run(cmd, **kwargs):
-        if "core.bare" in cmd and "--get" in cmd:
-            return MagicMock(returncode=0, stdout="true\n")
-        if "core.worktree" in cmd and "--get" in cmd:
-            return MagicMock(returncode=1, stdout="")
-        return MagicMock(returncode=0, stdout="")
+def test_given_bare_and_worktree_config_states_when_repairing_then_only_the_corrupt_keys_are_fixed(tmp_path):
+    stale = "/some/sibling/.worktrees/myproject-37\n"
+    rows = {
+        "bare true": ("true\n", None, True, True, False),
+        "stale worktree": ("false\n", stale, True, False, True),
+        "both": ("true\n", stale, True, True, True),
+        "healthy": ("false\n", None, False, False, False),
+    }
+    wrong = {}
+    for label, (bare, worktree, repaired, resets_bare, unsets_worktree) in rows.items():
 
-    with patch("subprocess.run", side_effect=mock_run) as mock_subprocess:
-        result = repair_bare_worktree_config(tmp_path)
+        def mock_run(cmd, bare=bare, worktree=worktree, **kwargs):
+            if "core.bare" in cmd and "--get" in cmd:
+                return MagicMock(returncode=0, stdout=bare)
+            if "core.worktree" in cmd and "--get" in cmd:
+                return MagicMock(returncode=0, stdout=worktree) if worktree else MagicMock(returncode=1, stdout="")
+            return MagicMock(returncode=0, stdout="")
 
-    assert result is True
-    set_calls = [c.args[0] for c in mock_subprocess.call_args_list if "config" in c.args[0] and "false" in c.args[0]]
-    assert any("core.bare" in c for c in set_calls)
-
-
-def test_repair_when_stale_worktree_config_then_unsets_and_reports_repaired(tmp_path):
-    def mock_run(cmd, **kwargs):
-        if "core.bare" in cmd and "--get" in cmd:
-            return MagicMock(returncode=0, stdout="false\n")
-        if "core.worktree" in cmd and "--get" in cmd:
-            return MagicMock(returncode=0, stdout="/some/sibling/.worktrees/hub-37\n")
-        return MagicMock(returncode=0, stdout="")
-
-    with patch("subprocess.run", side_effect=mock_run) as mock_subprocess:
-        result = repair_bare_worktree_config(tmp_path)
-
-    assert result is True
-    unset_calls = [c.args[0] for c in mock_subprocess.call_args_list if "--unset" in c.args[0]]
-    assert any("core.worktree" in c for c in unset_calls)
-
-
-def test_repair_when_both_bare_true_and_stale_worktree_then_repairs_both(tmp_path):
-    def mock_run(cmd, **kwargs):
-        if "core.bare" in cmd and "--get" in cmd:
-            return MagicMock(returncode=0, stdout="true\n")
-        if "core.worktree" in cmd and "--get" in cmd:
-            return MagicMock(returncode=0, stdout="/some/sibling/.worktrees/hub-37\n")
-        return MagicMock(returncode=0, stdout="")
-
-    with patch("subprocess.run", side_effect=mock_run) as mock_subprocess:
-        result = repair_bare_worktree_config(tmp_path)
-
-    assert result is True
-    calls = [c.args[0] for c in mock_subprocess.call_args_list]
-    assert any("core.bare" in c and "false" in c for c in calls)
-    assert any("--unset" in c and "core.worktree" in c for c in calls)
-
-
-def test_repair_when_healthy_repo_then_noop_and_returns_false(tmp_path):
-    def mock_run(cmd, **kwargs):
-        if "core.bare" in cmd and "--get" in cmd:
-            return MagicMock(returncode=0, stdout="false\n")
-        if "core.worktree" in cmd and "--get" in cmd:
-            return MagicMock(returncode=1, stdout="")
-        return MagicMock(returncode=0, stdout="")
-
-    with patch("subprocess.run", side_effect=mock_run) as mock_subprocess:
-        result = repair_bare_worktree_config(tmp_path)
-
-    assert result is False
-    set_calls = [c.args[0] for c in mock_subprocess.call_args_list if "false" in c.args[0] or "--unset" in c.args[0]]
-    assert set_calls == []
+        with patch("subprocess.run", side_effect=mock_run) as mock_subprocess:
+            result = repair_bare_worktree_config(tmp_path)
+        calls = [c.args[0] for c in mock_subprocess.call_args_list]
+        got = (
+            result,
+            any("core.bare" in c and "false" in c and "--get" not in c for c in calls),
+            any("--unset" in c and "core.worktree" in c for c in calls),
+        )
+        if got != (repaired, resets_bare, unsets_worktree):
+            wrong[label] = got
+    assert wrong == {}
 
 
 def test_repair_when_real_repo_corrupted_then_fixes_it_end_to_end(tmp_path):
@@ -734,6 +680,7 @@ def test_unmerged_paths_when_index_has_conflict_stages_then_returns_those_paths(
     (local / "f.txt").write_text("local-change\n")
     _remote_edits_same_line(remote)
     assert unmerged_paths(local) == set()
+    assert operation_in_progress(local) is None
 
     pull_rebase_autostash(local)
 
@@ -791,13 +738,6 @@ def test_pull_rebase_autostash_when_rebase_body_conflicts_then_not_reported_as_s
     assert unmerged_paths(local), "and it does leave conflict stages"
     assert operation_in_progress(local) == "rebase-merge"
     assert stranded is None, "an in-progress rebase is visible by ordinary means"
-
-
-def test_operation_in_progress_when_repo_clean_then_none(tmp_path):
-    remote = _make_remote(tmp_path / "remote")
-    local = _clone(remote, tmp_path / "local")
-
-    assert operation_in_progress(local) is None
 
 
 def test_unmerged_paths_when_path_has_spaces_and_non_ascii_then_decoded_intact(tmp_path):
@@ -967,14 +907,6 @@ def test_detect_phantom_deleted_files_when_tracked_regular_file_missing_then_rep
 
     assert detect_phantom_deleted_files(repo) == ["docs/plan.md"]
     assert _git(repo, "show", "HEAD:docs/plan.md").returncode == 0  # content still safe
-
-
-def test_detect_phantom_deleted_files_when_worktree_clean_then_empty(tmp_path):
-    """Negative control: the detector must be silent on a healthy tree, otherwise
-    firing on the sick one proves nothing."""
-    repo = _init_repo(tmp_path)
-
-    assert detect_phantom_deleted_files(repo) == []
 
 
 def test_detect_phantom_deleted_files_when_file_modified_not_deleted_then_ignored(tmp_path):

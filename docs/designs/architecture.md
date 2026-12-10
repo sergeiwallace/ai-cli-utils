@@ -74,7 +74,8 @@ The tool installs as a single `ai` command. There is no server component — all
 | `sync.py` | Bidirectional CC session data sync (conversation JSONL + memory files) via bare git staging repo over SSH; defines `SyncConfig` |
 | `telemetry.py` | Event recording pipeline: caller → NATS JetStream → background writer → SQLite (`~/.ai-cli/telemetry.db`). Launch log records skip the bus: `store_log_records` writes the batch `output.py` buffered straight to the store, taking the write lock first with a 30 ms timeout, its only wait ([launcher-output-standard.md](launcher-output-standard.md) T-7) |
 | `memory.py` | inotify/FSEvents-based memory file watcher; debounces MEMORY.md writes; publishes `memory.dream.*` NATS events |
-| `notifications.py` | Unified notification delivery: `Notifier` class fires all configured channels in parallel (Discord or Slack webhook, OS native); `NotificationResult` per-channel result tracking; OS fallback fires when all primaries fail; `NotificationManager` for iTerm2 badge updates via OSC escape sequences |
+| `notifications.py` | Unified notification delivery: `Notifier` class fires all configured channels in parallel (Discord or Slack webhook, OS native); `NotificationResult` per-channel result tracking; OS fallback fires when all primaries fail, through a configured `[notifications] command` or the native banner; `notify_desktop` is the same OS rung for callers outside `Notifier` (sync conflicts); `NotificationManager` for iTerm2 badge updates via OSC escape sequences |
+| `native_banner.py` | The operating system's own desktop banner (osascript, notify-send, Windows toast), used when no notification command is configured |
 | `vpn_watch.py` | Circus-managed daemon; polls VPN state; publishes `vpn.state.changed` to NATS |
 | `process_hygiene.py` | Orphaned process detection and cleanup for mosh-server, session watchers, autossh, circusd, and nats-server |
 | `layout.py` | iTerm2 YAML layout templating; generates Dynamic Profiles; builds windows/panes via iTerm2 Python API |
@@ -127,6 +128,7 @@ The tool installs as a single `ai` command. There is no server component — all
 | `internal_actions.py` | Single registry of `ai internal` subcommands read by dispatcher and help screens |
 | `iterm2_restore.py` | Re-attach registered sessions after an iTerm2 restart (macOS) |
 | `launch_imports.py` | Platform import capability map and actionable import-failure diagnostics |
+| `launch_lock.py` | One launch of a session at a time: an OS file lock held from the worktree sync to the tmux handoff, bounded by `[session] launch_lock_timeout_seconds` |
 | `launch_logging.py` | Persistent, bounded log files for session-launch and remote-attach diagnostics |
 | `launch_permissions.py` | Permission mode and Antigravity option resolution for session launches |
 | `live_sessions.py` | Read-only census of launcher-managed Codex sessions |

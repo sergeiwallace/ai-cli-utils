@@ -63,55 +63,31 @@ def _git(path: Path, *args: str) -> subprocess.CompletedProcess[str]:
 # ---------------------------------------------------------------------------
 
 
-class TestParseWorkspaceFolders:
-    def test_valid_workspace_returns_absolute_paths(self, tmp_path):
-        proj1 = tmp_path / "proj1"
-        proj2 = tmp_path / "proj2"
-        ws = _make_workspace(tmp_path, [proj1, proj2])
-        result = _parse_workspace_folders(ws)
-        assert result == [proj1.resolve(), proj2.resolve()]
-
-    def test_json5_comments_stripped(self, tmp_path):
-        ws = tmp_path / "test.code-workspace"
-        ws.write_text(f'// workspace comment\n{{"folders": [{{"path": {json.dumps(str(tmp_path / "p"))}}}]}}')
-        result = _parse_workspace_folders(ws)
-        assert result == [(tmp_path / "p").resolve()]
-
-    def test_json5_trailing_commas_stripped(self, tmp_path):
-        ws = tmp_path / "test.code-workspace"
-        ws.write_text(f'{{"folders": [{{"path": {json.dumps(str(tmp_path / "p"))},}},]}}')
-        result = _parse_workspace_folders(ws)
-        assert result == [(tmp_path / "p").resolve()]
-
-    def test_json5_comments_and_trailing_commas_together(self, tmp_path):
-        p1 = tmp_path / "proj1"
-        p2 = tmp_path / "proj2"
-        content = f"""// My workspace
-{{
-    "folders": [
-        {{"path": {json.dumps(str(p1))}}}, // first
-        {{"path": {json.dumps(str(p2))}}}, // second
-    ],
-}}"""
-        ws = tmp_path / "test.code-workspace"
+def test_given_workspace_files_when_parsed_then_folders_resolve_through_comments_and_trailing_commas(tmp_path):
+    """VS Code workspace files are a JSON5 subset: comments and trailing commas must parse."""
+    p1, p2 = tmp_path / "proj1", tmp_path / "proj2"
+    j1, j2 = json.dumps(str(p1)), json.dumps(str(p2))
+    rows = [
+        (json.dumps({"folders": [{"path": str(p1)}, {"path": str(p2)}]}), [p1, p2]),
+        (f'// workspace comment\n{{"folders": [{{"path": {j1}}}]}}', [p1]),
+        (f'{{"folders": [{{"path": {j1}}},]}}', [p1]),
+        (
+            f'// My workspace\n{{\n "folders": [\n  {{"path": {j1}}}, // first\n  {{"path": {j2}}}, // second\n ],\n}}',
+            [p1, p2],
+        ),
+        ('{"folders": []}', []),
+        ('{"folders": [{"path": "subdir"}]}', [tmp_path / "subdir"]),
+    ]
+    ws = tmp_path / "test.code-workspace"
+    wrong = []
+    for content, expected in rows:
         ws.write_text(content)
-        result = _parse_workspace_folders(ws)
-        assert result == [p1.resolve(), p2.resolve()]
-
-    def test_missing_file_raises_file_not_found(self, tmp_path):
-        with pytest.raises(FileNotFoundError, match="not found"):
-            _parse_workspace_folders(tmp_path / "missing.code-workspace")
-
-    def test_empty_folders_returns_empty_list(self, tmp_path):
-        ws = tmp_path / "test.code-workspace"
-        ws.write_text('{"folders": []}')
-        assert _parse_workspace_folders(ws) == []
-
-    def test_relative_paths_resolved_relative_to_workspace_dir(self, tmp_path):
-        ws = tmp_path / "test.code-workspace"
-        ws.write_text('{"folders": [{"path": "subdir"}]}')
-        result = _parse_workspace_folders(ws)
-        assert result == [(tmp_path / "subdir").resolve()]
+        got = _parse_workspace_folders(ws)
+        if got != [p.resolve() for p in expected]:
+            wrong.append((content, got))
+    assert wrong == []
+    with pytest.raises(FileNotFoundError, match="not found"):
+        _parse_workspace_folders(tmp_path / "missing.code-workspace")
 
 
 # ---------------------------------------------------------------------------
@@ -120,20 +96,26 @@ class TestParseWorkspaceFolders:
 
 
 class TestWsPull:
-    def test_clean_main_tree_pulls(self, tmp_path):
+    def test_given_a_clean_main_tree_and_worktree_when_pulling_then_both_are_pulled_and_counted(self, tmp_path, capsys):
         repo = tmp_path / "myrepo"
         repo.mkdir()
+        wt = tmp_path / "wt1"
+        wt.mkdir()
         ws = _make_workspace(tmp_path, [repo])
-        run = _git_run_factory(worktree_output=_worktree_porcelain(repo, []))
+        run = _git_run_factory(worktree_output=_worktree_porcelain(repo, [(wt, "wt-branch")]))
 
         with patch("ai_cli.workspace._run", side_effect=run) as mock_run:
             result = ws_pull(ws)
 
         assert result == 0
-        pull_calls = [c for c in mock_run.call_args_list if "pull" in c.args[0]]
-        assert len(pull_calls) == 1
+        pulled = [c.args[0][2] for c in mock_run.call_args_list if "pull" in c.args[0]]
+        assert pulled == [str(repo), str(wt)]
+        out = capsys.readouterr().out
+        assert "2 pulled" in out
+        assert "0 stashed" in out
+        assert "0 skipped" in out
 
-    def test_dirty_main_tree_stash_pull_pop_in_order(self, tmp_path):
+    def test_given_a_dirty_main_tree_when_pulling_then_it_is_stashed_pulled_and_popped_in_order(self, tmp_path, capsys):
         repo = tmp_path / "myrepo"
         repo.mkdir()
         ws = _make_workspace(tmp_path, [repo])
@@ -163,33 +145,7 @@ class TestWsPull:
             ws_pull(ws)
 
         assert call_log == ["stash_push", "pull", "stash_pop"]
-
-    def test_dirty_main_tree_warning_logged(self, tmp_path, capsys):
-        repo = tmp_path / "myrepo"
-        repo.mkdir()
-        ws = _make_workspace(tmp_path, [repo])
-        run = _git_run_factory(main_dirty=True, worktree_output=_worktree_porcelain(repo, []))
-
-        with patch("ai_cli.workspace._run", side_effect=run):
-            ws_pull(ws)
-
-        out = capsys.readouterr().out
-        assert "stashed+pulled" in out
-
-    def test_clean_worktree_pulled(self, tmp_path):
-        repo = tmp_path / "myrepo"
-        repo.mkdir()
-        wt = tmp_path / "wt1"
-        wt.mkdir()
-        ws = _make_workspace(tmp_path, [repo])
-        wt_output = _worktree_porcelain(repo, [(wt, "wt-branch")])
-
-        with patch("ai_cli.workspace._run", side_effect=_git_run_factory(worktree_output=wt_output)) as mock_run:
-            ws_pull(ws)
-
-        pull_cmds = [c for c in mock_run.call_args_list if "pull" in c.args[0]]
-        # main pull + worktree pull
-        assert len(pull_cmds) == 2
+        assert "stashed+pulled" in capsys.readouterr().out
 
     def test_dirty_worktree_skipped_and_logged(self, tmp_path, capsys):
         repo = tmp_path / "myrepo"
@@ -223,82 +179,36 @@ class TestWsPull:
         pull_cmds = [c for c in mock_run.call_args_list if "pull" in c.args[0]]
         assert not any(str(wt) in str(c.args[0]) for c in pull_cmds)
 
-    def test_non_existent_folder_silently_skipped(self, tmp_path, capsys):
+    def test_given_a_missing_or_non_git_folder_when_pulling_then_it_is_skipped_and_only_non_git_is_named(
+        self, tmp_path, capsys
+    ):
         missing = tmp_path / "ghost"
-        ws = _make_workspace(tmp_path, [missing])
-
-        with patch("ai_cli.workspace._run") as mock_run:
-            result = ws_pull(ws)
-
-        assert result == 0
-        mock_run.assert_not_called()
-
-    def test_non_git_folder_skipped_with_warning(self, tmp_path, capsys):
         notgit = tmp_path / "notgit"
         notgit.mkdir()
-        ws = _make_workspace(tmp_path, [notgit])
-        run = _git_run_factory(is_repo=False)
+        rows = [(missing, False, ""), (notgit, True, "not a git repo")]
+        wrong = []
+        for folder, probed, message in rows:
+            with patch("ai_cli.workspace._run", side_effect=_git_run_factory(is_repo=False)) as mock_run:
+                result = ws_pull(_make_workspace(tmp_path, [folder]))
+            out = capsys.readouterr().out
+            pulled = [c for c in mock_run.call_args_list if "pull" in c.args[0]]
+            if result != 0 or mock_run.called is not probed or pulled or message not in out:
+                wrong.append((folder.name, result, mock_run.call_args_list, out))
+        assert wrong == []
 
-        with patch("ai_cli.workspace._run", side_effect=run):
-            ws_pull(ws)
-
-        out = capsys.readouterr().out
-        assert "not a git repo" in out
-
-    def test_dry_run_no_git_pull_calls(self, tmp_path):
+    def test_given_clean_or_dirty_trees_when_dry_run_then_nothing_is_pulled_or_stashed(self, tmp_path):
         repo = tmp_path / "myrepo"
         repo.mkdir()
         wt = tmp_path / "wt1"
         wt.mkdir()
         ws = _make_workspace(tmp_path, [repo])
-        wt_output = _worktree_porcelain(repo, [(wt, "wt-branch")])
-        run = _git_run_factory(worktree_output=wt_output)
-
-        with patch("ai_cli.workspace._run", side_effect=run) as mock_run:
-            ws_pull(ws, dry_run=True)
-
-        pull_cmds = [c for c in mock_run.call_args_list if "pull" in c.args[0]]
-        assert len(pull_cmds) == 0
-
-    def test_dry_run_no_stash_calls(self, tmp_path):
-        repo = tmp_path / "myrepo"
-        repo.mkdir()
-        ws = _make_workspace(tmp_path, [repo])
-        run = _git_run_factory(main_dirty=True, worktree_output=_worktree_porcelain(repo, []))
-
-        with patch("ai_cli.workspace._run", side_effect=run) as mock_run:
-            ws_pull(ws, dry_run=True)
-
-        stash_cmds = [c for c in mock_run.call_args_list if "stash" in c.args[0]]
-        assert len(stash_cmds) == 0
-
-    def test_summary_line_counts_correctly(self, tmp_path, capsys):
-        repo = tmp_path / "myrepo"
-        repo.mkdir()
-        wt = tmp_path / "wt1"
-        wt.mkdir()
-        ws = _make_workspace(tmp_path, [repo])
-        wt_output = _worktree_porcelain(repo, [(wt, "wt-branch")])
-        run = _git_run_factory(worktree_output=wt_output)
-
-        with patch("ai_cli.workspace._run", side_effect=run):
-            ws_pull(ws)
-
-        out = capsys.readouterr().out
-        assert "2 pulled" in out
-        assert "0 stashed" in out
-        assert "0 skipped" in out
-
-    def test_returns_zero_on_success(self, tmp_path):
-        repo = tmp_path / "myrepo"
-        repo.mkdir()
-        ws = _make_workspace(tmp_path, [repo])
-        run = _git_run_factory(worktree_output=_worktree_porcelain(repo, []))
-
-        with patch("ai_cli.workspace._run", side_effect=run):
-            result = ws_pull(ws)
-
-        assert result == 0
+        mutating = []
+        for dirty in (False, True):
+            run = _git_run_factory(main_dirty=dirty, worktree_output=_worktree_porcelain(repo, [(wt, "wt-branch")]))
+            with patch("ai_cli.workspace._run", side_effect=run) as mock_run:
+                ws_pull(ws, dry_run=True)
+            mutating += [c.args[0] for c in mock_run.call_args_list if "pull" in c.args[0] or "stash" in c.args[0]]
+        assert mutating == []
 
     def test_clean_worktree_when_pull_rebase_conflicts_then_aborts_and_reports_failure(self, tmp_path, capsys):
         remote = tmp_path / "remote"
@@ -344,196 +254,84 @@ class TestWsPull:
 # ---------------------------------------------------------------------------
 
 
-class TestUpstreamDrift:
-    def test_non_wt_branch_returns_none(self, tmp_path):
-        def run(cmd):
-            if "--abbrev-ref" in cmd and "HEAD" in cmd:
-                return (0, "main\n", "")
-            return (0, "", "")
+def test_given_branch_upstream_and_expected_upstream_when_checking_drift_then_only_real_drift_warns(tmp_path):
+    """Only a canonical wt-* branch can drift, and only from an expectation that resolves.
 
-        with patch("ai_cli.workspace._run", side_effect=run):
-            assert _upstream_drift(tmp_path) is None
+    A worktree tracking a non-main integration branch is NOT drift: hardcoding
+    ``origin/main`` as the expectation made this the reported-drift case in exactly
+    the repositories the fix targets, and in those repos origin/main is itself the
+    drifted state. An unresolvable expectation must not be reported as drift.
+    """
+    no_upstream = (128, "", "fatal: no upstream configured for branch 'wt-session-1'")
+    rows = [
+        # HEAD answer, upstream answer, expected upstream, fragments of the warning (None = no warning)
+        ((0, "main\n", ""), (0, "", ""), "origin/main", None),
+        ((128, "", "fatal: not a git repository"), (0, "", ""), "origin/main", None),
+        ((0, "wt-session-1\n", ""), no_upstream, "origin/main", ["no upstream"]),
+        ((0, "wt-session-1\n", ""), (0, "origin/wt-session-1\n", ""), "origin/main", ["origin/wt-session-1"]),
+        ((0, "wt-session-1\n", ""), (0, "origin/workspace\n", ""), "origin/workspace", None),
+        ((0, "wt-session-1\n", ""), (0, "origin/main\n", ""), "origin/workspace", ["origin/main", "origin/workspace"]),
+        ((0, "wt-session-1\n", ""), (0, "origin/anything\n", ""), None, None),
+        ((0, "wt-session-1\n", ""), (0, "origin/main\n", ""), "origin/main", None),
+    ]
+    wrong = []
+    for head, upstream, expected, fragments in rows:
 
-    def test_head_rev_parse_fails_returns_none(self, tmp_path):
-        def run(cmd):
-            if "--abbrev-ref" in cmd and "HEAD" in cmd:
-                return (128, "", "fatal: not a git repository")
-            return (0, "", "")
-
-        with patch("ai_cli.workspace._run", side_effect=run):
-            assert _upstream_drift(tmp_path) is None
-
-    def test_wt_branch_no_upstream_returns_warning(self, tmp_path):
-        def run(cmd):
+        def run(cmd, head=head, upstream=upstream):
             joined = " ".join(cmd)
-            if "--abbrev-ref" in joined and "HEAD" in joined:
-                return (0, "wt-session-1\n", "")
             if "@{u}" in joined:
-                return (128, "", "fatal: no upstream configured for branch 'wt-session-1'")
-            return (0, "", "")
-
-        with patch("ai_cli.workspace._run", side_effect=run):
-            result = _upstream_drift(tmp_path)
-        assert result is not None
-        assert "no upstream" in result
-
-    def test_wt_branch_wrong_upstream_returns_warning(self, tmp_path):
-        def run(cmd):
-            joined = " ".join(cmd)
+                return upstream
             if "--abbrev-ref" in joined and "HEAD" in joined:
-                return (0, "wt-session-1\n", "")
-            if "@{u}" in joined:
-                return (0, "origin/wt-session-1\n", "")
+                return head
             return (0, "", "")
 
         with (
             patch("ai_cli.workspace._run", side_effect=run),
-            patch("ai_cli.workspace._expected_upstream", return_value="origin/main"),
+            patch("ai_cli.workspace._expected_upstream", return_value=expected),
         ):
             result = _upstream_drift(tmp_path)
-        assert result is not None
-        assert "origin/wt-session-1" in result
-
-    def test_wt_branch_tracking_repo_integration_branch_returns_none(self, tmp_path):
-        """A worktree tracking a non-main integration branch is NOT drift.
-
-        Hardcoding ``origin/main`` as the expectation made this the reported-drift case
-        in exactly the repositories the fix targets.
-        """
-
-        def run(cmd):
-            joined = " ".join(cmd)
-            if "--abbrev-ref" in joined and "HEAD" in joined:
-                return (0, "wt-session-1\n", "")
-            if "@{u}" in joined:
-                return (0, "origin/workspace\n", "")
-            return (0, "", "")
-
-        with (
-            patch("ai_cli.workspace._run", side_effect=run),
-            patch("ai_cli.workspace._expected_upstream", return_value="origin/workspace"),
-        ):
-            assert _upstream_drift(tmp_path) is None
-
-    def test_wt_branch_tracking_main_when_integration_branch_differs_returns_warning(self, tmp_path):
-        """origin/main is itself the drifted state in a repo that integrates elsewhere."""
-
-        def run(cmd):
-            joined = " ".join(cmd)
-            if "--abbrev-ref" in joined and "HEAD" in joined:
-                return (0, "wt-session-1\n", "")
-            if "@{u}" in joined:
-                return (0, "origin/main\n", "")
-            return (0, "", "")
-
-        with (
-            patch("ai_cli.workspace._run", side_effect=run),
-            patch("ai_cli.workspace._expected_upstream", return_value="origin/workspace"),
-        ):
-            result = _upstream_drift(tmp_path)
-        assert result is not None
-        assert "origin/main" in result
-        assert "origin/workspace" in result
-
-    def test_wt_branch_when_expected_upstream_unresolvable_returns_none(self, tmp_path):
-        """An unresolvable expectation must not be reported as drift — do not guess."""
-
-        def run(cmd):
-            joined = " ".join(cmd)
-            if "--abbrev-ref" in joined and "HEAD" in joined:
-                return (0, "wt-session-1\n", "")
-            if "@{u}" in joined:
-                return (0, "origin/anything\n", "")
-            return (0, "", "")
-
-        with (
-            patch("ai_cli.workspace._run", side_effect=run),
-            patch("ai_cli.workspace._expected_upstream", return_value=None),
-        ):
-            assert _upstream_drift(tmp_path) is None
-
-    def test_wt_branch_correct_upstream_returns_none(self, tmp_path):
-        def run(cmd):
-            joined = " ".join(cmd)
-            if "--abbrev-ref" in joined and "HEAD" in joined:
-                return (0, "wt-session-1\n", "")
-            if "@{u}" in joined:
-                return (0, "origin/main\n", "")
-            return (0, "", "")
-
-        with (
-            patch("ai_cli.workspace._run", side_effect=run),
-            patch("ai_cli.workspace._expected_upstream", return_value="origin/main"),
-        ):
-            assert _upstream_drift(tmp_path) is None
+        ok = result is None if fragments is None else result is not None and all(f in result for f in fragments)
+        if not ok:
+            wrong.append((head, upstream, expected, result))
+    assert wrong == []
 
 
-# ---------------------------------------------------------------------------
-# ws_pull drift reporting
-# ---------------------------------------------------------------------------
+def test_given_a_drifted_or_tracking_worktree_when_pulling_then_only_drift_is_reported_and_the_pull_succeeds(
+    tmp_path, capsys
+):
+    repo = tmp_path / "myrepo"
+    repo.mkdir()
+    wt = tmp_path / "wt1"
+    wt.mkdir()
+    ws = _make_workspace(tmp_path, [repo])
+    wt_output = _worktree_porcelain(repo, [(wt, "wt-branch")])
+    rows = [
+        # the worktree's upstream answer, drift reported
+        ((128, "", "fatal: no upstream configured for branch 'wt-branch'"), True),
+        ((0, "origin/main\n", ""), False),
+    ]
+    wrong = []
+    for upstream, reported in rows:
 
-
-class TestWsPullDriftReporting:
-    def test_ws_pull_when_worktree_drifted_then_logs_warning(self, tmp_path, capsys):
-        repo = tmp_path / "myrepo"
-        repo.mkdir()
-        wt = tmp_path / "wt1"
-        wt.mkdir()
-        ws = _make_workspace(tmp_path, [repo])
-        wt_output = _worktree_porcelain(repo, [(wt, "wt-branch")])
-
-        def run(cmd):
+        def run(cmd, upstream=upstream):
             joined = " ".join(cmd)
             if "--abbrev-ref" in joined and "HEAD" in joined and str(wt) in joined:
                 return (0, "wt-branch\n", "")
             if "@{u}" in joined and str(wt) in joined:
-                return (128, "", "fatal: no upstream configured for branch 'wt-branch'")
+                return upstream
             if "rev-parse" in joined:
                 return (0, ".git\n", "")
-            if "status" in joined and "--porcelain" in joined:
-                return (0, "", "")
             if "worktree" in joined and "list" in joined:
                 return (0, wt_output, "")
-            if "pull" in joined:
-                return (0, "", "")
             return (0, "", "")
 
         with patch("ai_cli.workspace._run", side_effect=run):
             result = ws_pull(ws)
-
         out = capsys.readouterr().out
-        assert "(not tracking origin/main)" in out
-        assert result == 0  # report-only, never fails the pull
-
-    def test_ws_pull_when_no_drift_then_no_warning(self, tmp_path, capsys):
-        repo = tmp_path / "myrepo"
-        repo.mkdir()
-        wt = tmp_path / "wt1"
-        wt.mkdir()
-        ws = _make_workspace(tmp_path, [repo])
-        wt_output = _worktree_porcelain(repo, [(wt, "wt-branch")])
-
-        def run(cmd):
-            joined = " ".join(cmd)
-            if "--abbrev-ref" in joined and "HEAD" in joined and str(wt) in joined:
-                return (0, "wt-branch\n", "")
-            if "@{u}" in joined and str(wt) in joined:
-                return (0, "origin/main\n", "")
-            if "rev-parse" in joined:
-                return (0, ".git\n", "")
-            if "status" in joined and "--porcelain" in joined:
-                return (0, "", "")
-            if "worktree" in joined and "list" in joined:
-                return (0, wt_output, "")
-            if "pull" in joined:
-                return (0, "", "")
-            return (0, "", "")
-
-        with patch("ai_cli.workspace._run", side_effect=run):
-            ws_pull(ws)
-
-        out = capsys.readouterr().out
-        assert "not tracking origin/main" not in out
+        # report-only, never fails the pull
+        if result != 0 or ("(not tracking origin/main)" in out) is not reported:
+            wrong.append((upstream, result, out))
+    assert wrong == []
 
 
 # ---------------------------------------------------------------------------

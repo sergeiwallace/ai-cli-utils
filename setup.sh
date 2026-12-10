@@ -118,6 +118,11 @@ if ! command -v gh &>/dev/null; then
 else
     if gh repo create "$PROJECT_NAME" --private --source=. --remote=origin 2>/dev/null; then
         ok "GitHub repo created: $PROJECT_NAME (private)"
+        if gh api -X PATCH "repos/{owner}/{repo}" -f squash_merge_commit_title=PR_TITLE -f squash_merge_commit_message=COMMIT_MESSAGES >/dev/null 2>&1; then
+            ok "Squash merges take the PR title and the commit messages."
+        else
+            warn "Could not set the squash-merge defaults. Set them in the repository settings."
+        fi
     else
         warn "Repo creation failed — it may already exist. Add remote manually."
     fi
@@ -129,7 +134,7 @@ if git log --oneline -1 &>/dev/null; then
 else
     git add -A
     git commit -m "$(cat <<'COMMITEOF'
-chore: Initial scaffold from project-template
+chore: initial scaffold from project-template
 COMMITEOF
 )"
     ok "Initial commit created."
