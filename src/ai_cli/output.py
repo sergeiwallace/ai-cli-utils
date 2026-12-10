@@ -97,7 +97,7 @@ class Tag(StrEnum):
     COLOR = "color"
     CONFIG = "config"
     COPIER = "copier"
-    COS = "cos"
+    FIRSTMATE = "firstmate"
     DAEMON = "daemon"
     DELETE = "delete"
     DOCTOR = "doctor"

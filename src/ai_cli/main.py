@@ -4734,8 +4734,8 @@ def _resolve_resume_target(
 def _new_session_note(engine: str, name: str, naming_prefix: str, title: str) -> str | None:
     """The line saying a positional word started a NEW session, when the title is not what was typed.
 
-    ``ai c cos`` meant as a resume and ``ai c cos`` meant as a label look the same; the
-    reserved title (``...-cos-rae``) is the only difference, so it is said before anything
+    ``ai c ops`` meant as a resume and ``ai c ops`` meant as a label look the same; the
+    reserved title (``...-ops-rae``) is the only difference, so it is said before anything
     is created rather than discovered afterwards.
     """
     typed = _session._slot_name(name, naming_prefix) if name else ""
@@ -8233,7 +8233,7 @@ def _running_chief(registration: dict | None, naming_prefix: str, session_name: 
     found = [(match.group(1), name) for name in names if (match := pattern.match(name.casefold()))]
     if len(found) > 1:
         _out.error(
-            Tag.COS,
+            Tag.FIRSTMATE,
             "start",
             "several firstmate tmux sessions are running and none is registered "
             f"({', '.join(name for _agent, name in found)}); there is one chief per machine. "
@@ -8321,7 +8321,7 @@ def _prepare_chief_launch(
         chief_name = _firstmate.required_setting("session_name").casefold()
         session_name = _firstmate.chief_session_name(str(options.get("name") or ""))
     except _firstmate.FirstmateError as exc:
-        _out.error(Tag.COS, "start", f"{exc}")
+        _out.error(Tag.FIRSTMATE, "start", f"{exc}")
         sys.exit(1)
     # The chief always launches into its configured project, whatever repository the
     # command ran from: `-p` may name it (by directory or alias) but never another project.
@@ -8350,13 +8350,13 @@ def _prepare_chief_launch(
         _firstmate.validate_chief_home(home)
         existing = _firstmate.read_registration(home)
     except _firstmate.FirstmateError as exc:
-        _out.error(Tag.COS, "start", f"{exc}")
+        _out.error(Tag.FIRSTMATE, "start", f"{exc}")
         sys.exit(1)
     config = _config.load_config()
     try:
         prefix = options.get("project_prefix") or _config.resolve_project_prefix_by_name(chief_project)
     except _config.ProjectPrefixError as exc:
-        _out.error(Tag.COS, "start", f"{exc}")
+        _out.error(Tag.FIRSTMATE, "start", f"{exc}")
         sys.exit(1)
     is_remote = _session._resolve_is_remote(options.get("is_remote", False))
     bare = bool(options.get("bare")) or _tmux_setup.config_opts_out(config)
@@ -8365,7 +8365,7 @@ def _prepare_chief_launch(
         launch_naming = _session_naming.resolve_launch_naming(prefix, config, dry_run=dry_run)
         naming_prefix = launch_naming.prefix
     except _session_naming.HostAliasError as exc:
-        _out.error(Tag.COS, "start", f"{exc}")
+        _out.error(Tag.FIRSTMATE, "start", f"{exc}")
         sys.exit(1)
 
     def register(ai_name: str, tmux_target: str) -> None:
@@ -8382,7 +8382,7 @@ def _prepare_chief_launch(
             launch_cwd=str(Path.cwd()),
             instance_key_prefix=instance_key_prefix,
         )
-        _out.emit(Tag.COS, "register", f"firstmate registered: agent {ai_name} (FM_HOME={home})", err=True)
+        _out.emit(Tag.FIRSTMATE, "register", f"firstmate registered: agent {ai_name} (FM_HOME={home})", err=True)
 
     requested_slot = _requested_chief_slot(session_name, naming)
     named = bool(naming.custom)
@@ -8400,7 +8400,7 @@ def _prepare_chief_launch(
         running_slot = _firstmate.chief_slot(agent)
         if not asked_for(running_slot):
             _out.error(
-                Tag.COS,
+                Tag.FIRSTMATE,
                 "start",
                 f"a firstmate is already running on this machine (agent {agent!r}, tmux session {target!r}) "
                 f"and {requested_slot} is not it; there is one chief per machine. Attach to it with "
@@ -8430,11 +8430,11 @@ def _prepare_chief_launch(
                 _split_attach(target, _launch_reporter.active())
                 sys.exit(0)
             _out.emit(
-                Tag.COS, "attach", f"attaching to the running firstmate {agent} (tmux session {target})", err=True
+                Tag.FIRSTMATE, "attach", f"attaching to the running firstmate {agent} (tmux session {target})", err=True
             )
             _do_attach(target)
         _out.emit(
-            Tag.COS,
+            Tag.FIRSTMATE,
             "attach",
             f"firstmate {agent} is in tmux session {target} but its process has exited; "
             f"resuming it as {running_slot} (its worktree and conversation)",
@@ -8449,7 +8449,7 @@ def _prepare_chief_launch(
         registered_slot = _firstmate.chief_slot(str(existing.get("native_agent_name")))
         if asked_for(registered_slot):
             _out.emit(
-                Tag.COS,
+                Tag.FIRSTMATE,
                 "start",
                 f"firstmate {existing.get('native_agent_name')} is registered but not running; "
                 f"resuming it as {registered_slot} (its worktree and conversation)",
@@ -8470,7 +8470,7 @@ def _prepare_chief_launch(
         renamed = re.sub(rf"(^|-){re.escape(retired)}(-|$)", rf"\g<1>{chief_name}\g<2>", resumed_name, count=1)
         end_first = f"end its tmux session (`tmux kill-session -t ={running[1]}`), then " if running else ""
         _out.error(
-            Tag.COS,
+            Tag.FIRSTMATE,
             "start",
             f"firstmate {resumed_name} is named with the retired segment {retired!r}; relaunching it as "
             f"{renamed} would start a new conversation and leave its worktree behind. "
@@ -8499,7 +8499,7 @@ def _prepare_chief_launch(
             firstmate=True,
         )
     except _session.SessionSlotAmbiguityError as exc:
-        _out.error(Tag.COS, "start", f"{exc}")
+        _out.error(Tag.FIRSTMATE, "start", f"{exc}")
         sys.exit(1)
     # A human name is reserved here, once. The ordinary launch that follows is handed the
     # full title, which it reattaches to rather than picking a second name.
@@ -8513,7 +8513,7 @@ def _prepare_chief_launch(
         if (worktrees / resumed_name).is_dir() and not (worktrees / ai_name).exists():
             end_first = f"end its tmux session (`tmux kill-session -t ={running[1]}`), then " if running else ""
             _out.error(
-                Tag.COS,
+                Tag.FIRSTMATE,
                 "start",
                 f"firstmate {resumed_name} is recorded under a name this host no longer gives it "
                 f"({ai_name}); relaunching would start a new conversation and leave its worktree behind. "
@@ -8529,7 +8529,7 @@ def _prepare_chief_launch(
         # about to fail to attach to, then failed on a session name prefixed twice.
         if _chief_has_saved_session(engine, ai_name, chief_project):
             _out.emit(
-                Tag.COS,
+                Tag.FIRSTMATE,
                 "resume",
                 f"firstmate {ai_name} is not running; resuming its saved session as {requested_slot}",
                 err=True,
@@ -8537,7 +8537,7 @@ def _prepare_chief_launch(
             options["resume"] = False
         else:
             _out.error(
-                Tag.COS,
+                Tag.FIRSTMATE,
                 "resume",
                 f"no resumable chief session for {ai_name} on {_config.detect_machine_profile()['host_id']}: "
                 "nothing running, and no saved session to resume; start one with "
