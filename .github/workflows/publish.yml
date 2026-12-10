@@ -52,7 +52,7 @@ jobs:
           UV_NO_MODIFY_PATH: "1"
           UV_DISABLE_UPDATE: "1"
         run: |
-          curl -LsSf https://astral.sh/uv/install.sh -o "$RUNNER_TEMP/uv-installer.sh"
+          curl -LsSf --retry 3 https://astral.sh/uv/install.sh -o "$RUNNER_TEMP/uv-installer.sh"
           sh "$RUNNER_TEMP/uv-installer.sh"
           "$UV_INSTALL_DIR/uv" --version
           echo "$UV_INSTALL_DIR" >> "$GITHUB_PATH"

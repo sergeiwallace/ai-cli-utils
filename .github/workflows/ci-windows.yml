@@ -167,7 +167,7 @@ jobs:
       - name: Install Dolt
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri https://github.com/dolthub/dolt/releases/download/v2.3.4/dolt-windows-amd64.zip -OutFile "$env:RUNNER_TEMP\dolt.zip"
+          Invoke-WebRequest -MaximumRetryCount 3 -RetryIntervalSec 5 -Uri https://github.com/dolthub/dolt/releases/download/v2.3.4/dolt-windows-amd64.zip -OutFile "$env:RUNNER_TEMP\dolt.zip"
           Expand-Archive "$env:RUNNER_TEMP\dolt.zip" -DestinationPath "$env:RUNNER_TEMP\dolt"
           $bin = Get-ChildItem -Recurse -Filter dolt.exe "$env:RUNNER_TEMP\dolt" | Select-Object -First 1
           $bin.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
