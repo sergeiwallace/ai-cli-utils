@@ -1654,7 +1654,7 @@ class TestCdpLaunchAttestation:
         mock_proc = MagicMock()
         mock_proc.pid = os.getpid()
         version_response = MagicMock()
-        version_response.read.return_value = json.dumps({"Browser": "Chrome/135.0.0.0"}).encode("utf-8")
+        version_response.read.return_value = json.dumps({"Browser": "Chrome/135"}).encode("utf-8")
 
         with (
             patch("ai_cli.tunnel.get_xdg_state_home", return_value=state_dir),
@@ -1677,7 +1677,7 @@ class TestCdpLaunchAttestation:
         assert record["endpoint_host"] == "127.0.0.1"
         assert record["port"] == 9222
         assert record["pid"] == os.getpid()
-        assert record["browser_product"] == "Chrome/135.0.0.0"
+        assert record["browser_product"] == "Chrome/135"
         assert record["user_data_dir"] == str(canonical_root)
         assert record["profile_directory"] == "Work"
         assert isinstance(record["process_started_at"], str) and record["process_started_at"]
@@ -1738,7 +1738,7 @@ class TestCdpLaunchAttestation:
         (state_dir / "cdp-9222.pid").write_text("12345")
         (state_dir / "cdp-9333.pid").write_text("99999")
         live_record = {
-            "browser_product": "Chrome/135.0.0.0",
+            "browser_product": "Chrome/135",
             "endpoint_host": "127.0.0.1",
             "pid": 12345,
             "port": 9222,

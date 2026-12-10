@@ -22,7 +22,7 @@ import psutil
 from . import output as _out
 from .atomic_file import replace_file
 from .config import _pid_alive, get_remote_machine, get_xdg_data_home, get_xdg_state_home, resolve_base_dir
-from .output import Tag
+from .output import Tag, Untagged
 from .transport import _is_vpn_active
 
 _PROCESS_STATE_VERSION = 1
@@ -761,7 +761,7 @@ def _cmd_cdp_status(*, as_json: bool = False) -> None:
             attestation = read_cdp_attestation(port_num, state_dir=state_dir)
             if attestation is not None and attestation.get("pid") == registered[0].pid:
                 records.append(attestation)
-        print(json.dumps(records, indent=2, sort_keys=True))
+        _out.raw(Untagged.JSON, json.dumps(records, indent=2, sort_keys=True))
         return
     if not pid_files:
         _out.emit(Tag.TUNNEL, "status", "No CDP processes registered.")
