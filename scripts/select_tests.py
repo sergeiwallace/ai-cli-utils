@@ -814,6 +814,19 @@ def import_bindings(module: ast.Module) -> dict[str, tuple]:
     return found
 
 
+def is_main_guard(test: ast.expr) -> bool:
+    return (
+        isinstance(test, ast.Compare)
+        and isinstance(test.left, ast.Name)
+        and test.left.id == "__name__"
+        and len(test.ops) == 1
+        and isinstance(test.ops[0], ast.Eq)
+        and len(test.comparators) == 1
+        and isinstance(test.comparators[0], ast.Constant)
+        and test.comparators[0].value == "__main__"
+    )
+
+
 def is_type_checking(test: ast.expr) -> bool:
     return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
         isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
@@ -865,6 +878,8 @@ def statements(module: ast.Module) -> list[Statement]:
                 found.append(Statement("import", names, start, end, typing_only=True))
             else:
                 found.append(Statement("other", (), start, end))
+        elif isinstance(node, ast.If) and is_main_guard(node.test) and not node.orelse:
+            found.append(Statement("main", (), start, end))
         elif isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign):
             found.append(Statement("bind", bound_names(node), start, end))
         elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
@@ -1844,7 +1859,7 @@ class Planner:
                     else:
                         reasons = self.bound_name_reasons(hub, name, detail, among)
                         found += reasons or self.undeclared(hub, name, detail, where)
-            elif stmt.kind == "other":
+            elif stmt.kind in ("other", "main"):
                 found += self.every_importer(hub, among, f"module-level statement changed at line {stmt.start}")
         if imports_touched and not self.moved_bindings(hub):
             note = f"import statements changed ({', '.join(imports_touched)}); no name they bind changed"
