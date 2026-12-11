@@ -713,8 +713,8 @@ and writes `junit.xml`. A run that has not ended a minute later exits with statu
 fails this way shows `session deadline of N s reached` in its log; the stacks under it say where each process was.
 
 A worker that dies is named at once, as `[gw2] crashed while running <test id>`, under xdist's own
-`[gw2] node down` line. A pytest-timeout kill inside a worker is one such death, and it prints no stack, because the
-worker's stdout is discarded. `tests/test_ci_session_deadline_contract.py` keeps each lane's deadline, its grace and five
+`[gw2] node down` line. A pytest-timeout kill inside a worker is one such death. Its `Timeout` banner and thread stacks
+appear just above that line, written to the worker's stderr because a worker's stdout is discarded. `tests/test_ci_session_deadline_contract.py` keeps each lane's deadline, its grace and five
 minutes of setup inside the job's `timeout-minutes`. Raise a job's cap and its deadline together. The measured stall
 that led to this is in `docs/bugs/ci-shard-stall-leaves-no-evidence.md`.
 

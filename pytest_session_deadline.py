@@ -14,8 +14,9 @@ later, the controller writes its stacks again and exits with pytest's interrupte
 
 A worker that dies is named as soon as xdist reports it: ``[gw2] crashed while running
 <test id>``. Before this, the crashed test appeared only in the final summary, which a cancelled
-job never prints. A thread-method pytest-timeout kill inside a worker is one such death, and it
-writes its stacks to the worker's discarded stdout, so this line is all the log shows of it.
+job never prints. A thread-method pytest-timeout kill inside a worker is one such death. Its
+report and thread stacks would go to the worker's discarded stdout, so a worker's thread timer is
+set here instead, and on expiry it writes pytest-timeout's own report to the worker's stderr.
 
 A deadline in place of pytest-timeout's ``--session-timeout``: that option is checked between
 tests, so it cannot end a session stuck after its last test, in a session-finish hook or with the
@@ -196,6 +197,34 @@ def pytest_runtest_protocol(item: pytest.Item):
     finally:
         watchdog.current = None
         watchdog.last = item.nodeid
+
+
+def _timeout_to_stderr(item: pytest.Item, settings: Any) -> None:
+    import pytest_timeout
+
+    capture = item.config.pluginmanager.getplugin("capturemanager")
+    if capture is not None:
+        capture.suspend_global_capture(item)
+    stream = os.fdopen(os.dup(_stderr_fileno()), "w", encoding="utf-8", errors="replace")
+    writer = type(item.config.get_terminal_writer())(stream)
+    item.config.get_terminal_writer = lambda: writer
+    pytest_timeout.timeout_timer(item, settings)
+
+
+@pytest.hookimpl(optionalhook=True, tryfirst=True)
+def pytest_timeout_set_timer(item: pytest.Item, settings: Any) -> bool | None:
+    if getattr(item.config, "workerinput", None) is None or settings.method != "thread":
+        return None
+    timer = threading.Timer(settings.timeout, _timeout_to_stderr, (item, settings))
+    timer.name = f"pytest_timeout {item.nodeid}"
+
+    def cancel() -> None:
+        timer.cancel()
+        timer.join()
+
+    item.cancel_timeout = cancel
+    timer.start()
+    return True
 
 
 @pytest.hookimpl(optionalhook=True)

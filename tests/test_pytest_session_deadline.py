@@ -222,3 +222,43 @@ def test_given_a_controller_that_ignores_the_interrupt_when_the_grace_runs_out_t
     assert elapsed < deadline + grace + scaled(15), output
     assert f"the session did not end within {grace} s of its deadline" in output, output
     assert output.count("_ignores_interrupts") >= 2, output
+
+
+def test_given_a_test_that_outlives_its_thread_timeout_in_a_worker_when_the_shard_runs_then_the_log_shows_its_stack(
+    tmp_path,
+):
+    (tmp_path / "test_hang.py").write_text(
+        dedent("""\
+        import time
+
+        import pytest
+
+
+        def _hangs_in_the_test_body():
+            time.sleep(600)
+
+
+        @pytest.mark.timeout(2, method="thread")
+        def test_hangs():
+            _hangs_in_the_test_body()
+        """),
+        encoding="utf-8",
+    )
+    table = _write_table(tmp_path, deadline_seconds=int(scaled(300)), grace_seconds=30)
+    result = subprocess.run(
+        _pytest_command(table, "test_hang.py"),
+        cwd=tmp_path,
+        env=_env(),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=scaled(120),
+        check=False,
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode != 0, output
+    assert "crashed while running test_hang.py::test_hangs" in output, output
+    assert "Timeout" in output, output
+    assert "_hangs_in_the_test_body" in output, output
