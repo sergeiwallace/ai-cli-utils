@@ -16,7 +16,8 @@ from .direnv_setup import PROJECT_ENV_REFUSED_EXIT
 from .iterm2_restore import INHERITED_LAUNCH_REASON_VAR, LAUNCH_REASON_VAR
 from .launch_logging import AGENT_DIAGNOSTIC_ENV, LAUNCH_LOG_ENV, MIN_AGENT_COLUMNS, MIN_AGENT_ROWS
 from .launch_permissions import CLAUDE_UNLOCKED_SETTINGS
-from .session_lifecycle_script import session_state_functions
+from .session_lifecycle_script import lifecycle_command, session_state_functions
+from .session_run_state import FULL_EXIT_START_ENV
 
 # Interpreters that can run the generated session template, most preferred first.
 # zsh stays first because that is what every host has used to date; the ordering,
@@ -753,6 +754,8 @@ def get_engine_script(
         _child_status=$?
         _supervisor_foreground=0"""
     _child_run = _windows_child_run if windows else _posix_child_run
+    _full_exit_option = " --full-exit-protocol" if not windows and engine in ("c", "cx", "g") else ""
+    _full_exit_check = shlex.join(lifecycle_command(registry_path()))
     _agent_run = WINDOWS_AGENT_RUN if windows else POSIX_AGENT_RUN
     _scope_save, _scope_wrap, _scope_fallback, _scope_stop = session_scope_blocks(
         session_scope_slice(session)
@@ -928,8 +931,9 @@ def get_engine_script(
     # BEGIN RUN STATE supervisor-generation
       if ! $_ai_probe; then
         _ai_supervisor_pid=$(_ai_native_pid "$$") || exit 1
-        AI_CLI_RUN_GENERATION=$(ai sessions _begin "$tmux_session" --supervisor-pid "$_ai_supervisor_pid" --launch-metadata {shlex.quote(_generation_meta)}) || exit 1
+        AI_CLI_RUN_GENERATION=$(ai sessions _begin "$tmux_session" --supervisor-pid "$_ai_supervisor_pid" --launch-metadata {shlex.quote(_generation_meta)}{_full_exit_option}) || exit 1
         export AI_CLI_RUN_GENERATION
+        unset {FULL_EXIT_START_ENV}
       fi
     # END RUN STATE
       generation_token=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))' 2>/dev/null || true)
@@ -1046,6 +1050,10 @@ def get_engine_script(
           "$_ai_state_dir/session-agent-exits-$tmux_session" "$_ai_reload_reason_file"
         ai internal release-color-slot "$ai_name" 2>/dev/null
         ai internal cleanup-session-files "$ai_name" 2>/dev/null
+    # BEGIN RUN STATE maintenance-cleanup
+        # A maintenance driver proves the pane is safe to remove after this supervisor exits.
+        if ${{_full_exit_held:-false}}; then return; fi
+    # END RUN STATE
 {_scope_stop}    # BEGIN RUN STATE return-client
         # A client `ai c` switched in from another tmux session goes back there before this
         # session ends, rather than leaving tmux with it (tmux_ownership.return_switched_client).
@@ -1292,7 +1300,22 @@ def get_engine_script(
         _heartbeat_pid=$!
         disown "$_heartbeat_pid" 2>/dev/null || true
       fi
+    # BEGIN RUN STATE maintenance-admission
+      _full_exit_held=false
+      _check_full_exit() {{
+        if [[ -z "{_full_exit_option}" ]] || $_ai_probe || [[ -z "${{AI_CLI_RUN_GENERATION:-}}" ]]; then return; fi
+        local _decision
+        if _decision=$({_full_exit_check} sessions _supervisor-full-exit "$tmux_session" "$AI_CLI_RUN_GENERATION" "$_ai_supervisor_pid") && [[ "$_decision" == continue ]]; then
+          return
+        fi
+        _full_exit_held=true
+      }}
+    # END RUN STATE
 {agy_supervisor_init}      while true; do
+    # BEGIN RUN STATE maintenance-spawn-gate
+        _check_full_exit
+        if $_full_exit_held; then break; fi
+    # END RUN STATE
         if [[ -f "$_ai_state_dir/sessions/$tmux_session.sh" ]]; then
           _supervisor_script="$_ai_state_dir/sessions/$tmux_session.sh"
         fi
@@ -1306,6 +1329,10 @@ def get_engine_script(
     # END RUN STATE
 {agy_supervisor_before_child}{_child_run}
 {agy_supervisor_after_child}        rm -f "$_supervisor_child_ready_path"
+    # BEGIN RUN STATE maintenance-restart-gate
+        _check_full_exit
+        if $_full_exit_held; then break; fi
+    # END RUN STATE
         if [[ -f "$_ai_state_dir/session-int-exit-$tmux_session" ]]; then
     # BEGIN RUN STATE supervisor-interrupt
           _ai_final_manual_exit
@@ -2439,6 +2466,14 @@ with open(path, 'w') as f:
       fi
     # END BACKGROUND ATTACH
 
+    # BEGIN RUN STATE maintenance-child-exit
+      # Stop before any restart window, continuation event or template refresh.
+      if [[ -n "{_full_exit_option}" ]] && ! $_ai_probe && [[ -n "${{AI_CLI_RUN_GENERATION:-}}" ]]; then
+        if ! _full_exit_decision=$({_full_exit_check} sessions _supervisor-full-exit "$tmux_session" "$AI_CLI_RUN_GENERATION") || [[ "$_full_exit_decision" != continue ]]; then
+          exit 77
+        fi
+      fi
+    # END RUN STATE
     # BEGIN SHELL RETURN interrupt-exit
       # Status 130 is a deliberate stop. So is a clean exit inside the startup
       # guard: a raw-mode TUI consumes an early Ctrl+C and exits 0, and treating
