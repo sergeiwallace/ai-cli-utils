@@ -91,7 +91,7 @@ def plan_renames(
     )
     stores = _m._stores(projects, repo_root)
     no_bd = bool(stores) and shutil.which(_m.BD_COMMAND[0]) is None
-    beads = [] if no_bd else _m._plan_beads(old, new, stores, state)
+    beads = [] if no_bd else _m._plan_beads(old, new, stores, state, projects_dir=projects)
     agents = _agents.plan_agents(
         old,
         new,

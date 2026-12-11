@@ -202,6 +202,10 @@ def finish_command(old: str, new: str, repo: Path) -> str:
 REKEY_PARTS = frozenset({"beads issue", "beads store"})
 
 
+def failure_reason(exc: Exception) -> str:
+    return m._one_line(str(exc)) or type(exc).__name__
+
+
 def rekey_only(left: dict[str, str]) -> bool:
     """Whether every part in ``left`` is the Beads re-key, and nothing else is left."""
     return bool(left) and left.keys() <= REKEY_PARTS
