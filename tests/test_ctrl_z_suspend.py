@@ -167,6 +167,30 @@ def _pane(sock: str, session: str) -> str:
     ).stdout
 
 
+def _every_pane(sock: str) -> str:
+    listed = subprocess.run(
+        [
+            "tmux",
+            "-S",
+            sock,
+            "list-panes",
+            "-a",
+            "-F",
+            "#{session_name}:#{pane_id} dead=#{pane_dead} #{pane_current_command}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if listed.returncode:
+        return f"no tmux server on {sock}: {listed.stderr.strip()}"
+    panes = []
+    for row in listed.stdout.splitlines():
+        pane_id = row.split()[0].partition(":")[2]
+        panes.append(f"{row}\n{_pane(sock, pane_id).rstrip()}")
+    return "\n".join(panes) or "no panes"
+
+
 def _release(pids: list[int]) -> None:
     """Teardown for anything a failing test left stopped: continue it, then end it."""
     for pid in pids:
@@ -264,7 +288,9 @@ def test_given_session_whose_pane_foreground_is_stopped_when_ai_c_reattaches_the
         agent_pid = 0
         try:
             _drive_launch_against_real_tmux(sock, tmp_path, name="1", script_body=body)
-            assert _wait_for(lambda: bool(_lines(agent_pid_file))), "the pane's agent never started"
+            assert _wait_for(lambda: bool(_lines(agent_pid_file))), (
+                f"the pane's agent never started: {_every_pane(sock)}"
+            )
             agent_pid = int(_lines(agent_pid_file)[0])
             assert _wait_for(lambda: _state(agent_pid) == "T"), f"the agent never stopped: {_state(agent_pid)!r}"
             time.sleep(1)
