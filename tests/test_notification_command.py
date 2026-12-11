@@ -27,7 +27,7 @@ class _Spawns:
 
 
 @pytest.fixture(autouse=True)
-def _no_operator_webhook(monkeypatch):
+def _no_host_webhook(monkeypatch):
     monkeypatch.delenv("DISCORD_AI_NOTIFICATIONS_BOT_WEB_HOOK_URL", raising=False)
 
 

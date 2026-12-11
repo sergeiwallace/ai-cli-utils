@@ -4015,10 +4015,9 @@ def _auto_migrate_legacy_launch(
     def progress(line: str) -> None:
         reporter.phase("migrate").outcome(line)
 
+    run = functools.partial(migrate_session, repo_root, old, target, regenerate_script=_engine_script_from_meta)
     try:
-        plan = migrate_session(
-            repo_root, old, target, dry_run=True, regenerate_script=_engine_script_from_meta, progress=progress
-        )
+        plan = run(dry_run=True, progress=progress)
     except Exception as exc:
         reason = " ".join(str(exc).split()) or type(exc).__name__
         reporter.warning("migrate", f"kept legacy session {old}: {reason}; migrate manually with `{manual}`")
@@ -4030,7 +4029,7 @@ def _auto_migrate_legacy_launch(
         )
         return session_id, ai_name
     try:
-        result = migrate_session(repo_root, old, target, regenerate_script=_engine_script_from_meta, progress=progress)
+        result = run(preview=plan, progress=progress)
     except Exception as exc:
         reason = " ".join(str(exc).split()) or type(exc).__name__
         reporter.warning("migrate", f"automatic migration {old} -> {target} failed: {reason}; retry with `{manual}`")
@@ -5113,6 +5112,7 @@ def _do_session_launch(
     agy_overrides: "_launch_permissions.AgyLaunchOverrides | None" = None,
     take_over: bool = False,
     firstmate: bool = False,
+    full_exit_boot: str = "",
 ) -> None:
     agent_diagnostic_path = os.environ.pop(AGENT_DIAGNOSTIC_ENV, "")
     # One reporter for every line this launch prints. Defaulting to the active one
@@ -6536,6 +6536,8 @@ def _do_session_launch(
             raise RuntimeError(str(exc)) from exc
         sys.exit(1)
 
+    restored = launch_reason or is_remote or remote
+    auth, _fx_env = _session_launch_state.admit(reporter, session_id, full_exit_boot, name, restored, detached)
     # Worktree setup
     worktree_path = Path(replay_recipe["cwd"]) if replay_recipe is not None else None
     probe_repo = None
@@ -6987,7 +6989,7 @@ def _do_session_launch(
             _exec_with_direnv(
                 target_root,
                 command,
-                handoff=handoff if probe else _session_launch_state.handoff(session_id, handoff),
+                handoff=handoff if probe else _session_launch_state.handoff(session_id, handoff, authorization=auth),
             )
 
     # tmux panes inherit their session environment from the long-lived server,
@@ -6995,7 +6997,8 @@ def _do_session_launch(
     # a server created before this launch cannot select a stale script or agent.
     # The pane is renamed by live client tty, so ITERM_SESSION_ID is intentionally
     # excluded.
-    _tmux_env_flags = build_tmux_env_flags(os.environ, launch_reason=launch_reason)
+    _env_reason = "" if launch_reason == "terminal_restore" else launch_reason
+    _tmux_env_flags = build_tmux_env_flags(os.environ, launch_reason=_env_reason) + _fx_env
     if agent_diagnostic_path:
         _tmux_env_flags += ["-e", f"{AGENT_DIAGNOSTIC_ENV}={agent_diagnostic_path}"]
     if agy_sign_in_token:
@@ -10361,15 +10364,12 @@ def _migrate_one_to_name(
             new = str(pending["new_title"])
             if name and new != slot.title_for(name):
                 raise AdoptionError(f"{old} already has a migration to {new}; refusing a different target")
-            result = _migrate_session_for_names(
-                repo_root, old, new, dry_run=True, new_is_reserved=True, pair_recorded=True
-            )
+            run = functools.partial(_migrate_session_for_names, repo_root, old, new, new_is_reserved=True)
+            result = run(dry_run=True, pair_recorded=True)
             if not dry_run:
                 if not yes and not _out.confirm(Tag.MIGRATE, "migrate", f"Finish migrating {old} to {new}?"):
                     return 2
-                result = _migrate_session_for_names(
-                    repo_root, old, new, dry_run=False, new_is_reserved=True, pair_recorded=True
-                )
+                result = run(dry_run=False, pair_recorded=True, preview=result if yes else None)
             if result.failed:
                 if not dry_run:
                     try:
@@ -11169,10 +11169,10 @@ def cmd_migrate_session(
     if not beads_only and not accept_kept_hold:
         _require_current_installed_build(dry_run=dry_run)
 
-    def _run(preview: bool):
+    def _run(preview: bool, frozen=None):
         if beads_only:
             return rekey_beads(repo_root, old, new, dry_run=preview, progress=_migrate_progress)
-        run = finish_session if finish else migrate_session
+        run = finish_session if finish else functools.partial(migrate_session, preview=frozen)
         return run(
             repo_root,
             old,
@@ -11190,12 +11190,12 @@ def cmd_migrate_session(
         if not dry_run and not result.no_op:
             # A live session refuses the writing run, so there is nothing to confirm, unless the
             # finish defers only NEW's own files and writes the rest.
-            if not yes and (not result.live or result.deferred):
+            if prompted := not yes and (not result.live or result.deferred):
                 _print_migration(result)
                 if not _out.confirm(Tag.MIGRATE, "migrate", f"Migrate {old} to {new}?"):
                     _out.emit(Tag.MIGRATE, "migrate", "Aborted.", err=True)
                     sys.exit(1)
-            result = _run(False)
+            result = _run(False, None if prompted else result)
     except (AdoptionError, RuntimeError) as exc:
         _out.error(Tag.MIGRATE, "migrate", f"{exc}")
         _print_migration_refusal(str(exc))

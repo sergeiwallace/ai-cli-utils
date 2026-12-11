@@ -14,6 +14,7 @@ from . import session_migrate as m
 from . import session_migrate_links as _links
 from .branch_rename import recover_branch_anchored
 from .session import _registered_worktree_at, registered_worktrees
+from .session_adopt import _APPEND_ONLY_SERIES_SUFFIXES, _can_concat_series, _concat_series
 from .venv_relocate import needs_relocation, repoint_checkout_record, stale_checkout_record
 from .worktree_move import _locked
 
@@ -62,7 +63,7 @@ PARTS = (
 
 @dataclass
 class HomePlan:
-    project_dir: Path
+    projects: list[Path]
     moves: list[m.PlannedMove] = field(default_factory=list)
     #: ``(part, action)``: each write and the part it is reported under.
     actions: list[tuple[str, Callable[[], object]]] = field(default_factory=list)
@@ -118,6 +119,44 @@ def _redundant_project_dir(old: Path, new: Path) -> Path | None:
     return old if _same_project_contents(old, new) else None
 
 
+def _project_conflict(source: Path, dest: Path) -> m.MigrationError:
+    return m.MigrationError(
+        f"both project directories exist and cannot be merged at {source} and {dest}; "
+        "reconcile these entries before finishing the migration"
+    )
+
+
+def _move_project_entry(source: Path, dest: Path) -> None:
+    if os.path.lexists(dest):
+        raise _project_conflict(source, dest)
+    source.rename(dest)
+
+
+def _plan_project_merge(source: Path, dest: Path, archive: Path, add: Callable) -> None:
+    """Preflight every entry before scheduling a merge into a retained project directory."""
+    if not all(path.is_dir() and not path.is_symlink() for path in (source, dest)):
+        raise _project_conflict(source, dest)
+    for entry in sorted(source.iterdir()):
+        target = dest / entry.name
+        if not os.path.lexists(target):
+            add("project dir", entry, target, lambda p=entry, q=target: _move_project_entry(p, q), verb="move")
+        elif _same_project_contents(entry, target):
+            add(
+                "project dir",
+                entry,
+                m._archive_target(archive, entry.name),
+                lambda p=entry: m._archive_file(p, archive),
+                verb="archive",
+            )
+        elif _can_concat_series(entry, target):
+            add("project dir", entry, target, lambda p=entry, q=target: _concat_series(p, q), verb="concat")
+        elif entry.name in _APPEND_ONLY_SERIES_SUFFIXES and entry.is_dir() and target.is_dir():
+            _plan_project_merge(entry, target, archive / entry.name, add)
+        else:
+            raise _project_conflict(entry, target)
+    add("project dir", source, "empty directory", source.rmdir, verb="remove")
+
+
 def plan_home(
     repo: Path,
     old_wt: Path,
@@ -134,7 +173,7 @@ def plan_home(
     ``link_pairs`` are the roots the migration renames; each link in the slot naming one is planned.
     """
     old_pd, new_pd = m.cc_project_dir(old_wt, home), m.cc_project_dir(new_wt, home)
-    plan = HomePlan(project_dir=old_pd if old_pd.is_dir() else new_pd)
+    plan = HomePlan(projects=[old_pd if old_pd.is_dir() else new_pd])
 
     def add(kind, source, dest, action, *, verb="rewrite"):
         plan.moves.append(m.PlannedMove(kind, str(source), str(dest), verb))
@@ -214,25 +253,29 @@ def plan_home(
     if os.path.lexists(old_pd) and os.path.lexists(new_pd):
         redundant = _redundant_project_dir(old_pd, new_pd)
         if redundant is None:
-            raise m.MigrationError(
-                f"both project directories exist: {old_pd} and {new_pd}; "
-                "reconcile their contents and move the redundant directory aside before finishing the migration"
-            )
-        archive = m._entry_archive(redundant.parent, state, old, new, part="project-dir")
-        target = m._archive_target(archive, redundant.name)
+            archive = m._entry_archive(old_pd.parent, state, old, new, part="project-dir")
+            _plan_project_merge(old_pd, new_pd, archive / old_pd.name, add)
+            plan.projects = [new_pd, old_pd]
+        else:
+            archive = m._entry_archive(redundant.parent, state, old, new, part="project-dir")
+            target = m._archive_target(archive, redundant.name)
 
-        def archive_project_dir():
-            """Keep the retained history at OLD or NEW so an interrupted finish can resume."""
-            archive.mkdir(mode=0o700, parents=True, exist_ok=True)
-            redundant.rename(m._archive_target(archive, redundant.name))
+            def archive_project_dir():
+                """Keep the retained history at OLD or NEW so an interrupted finish can resume."""
+                archive.mkdir(mode=0o700, parents=True, exist_ok=True)
+                redundant.rename(m._archive_target(archive, redundant.name))
 
-        add("project dir", redundant, target, archive_project_dir, verb="archive")
-        if redundant == old_pd:
-            plan.project_dir = new_pd
-    project = plan.project_dir
-    if project == old_pd:
-        add("project dir", old_pd, new_pd, lambda: old_pd.rename(new_pd))
-    for path in sorted(project.glob("*.jsonl")):
+            add("project dir", redundant, target, archive_project_dir, verb="archive")
+            if redundant == old_pd:
+                plan.projects = [new_pd]
+    if plan.projects == [old_pd]:
+        add("project dir", old_pd, new_pd, lambda: _move_project_entry(old_pd, new_pd))
+
+    retained = {}
+    for project in plan.projects:
+        for path in sorted(project.glob("*.jsonl")):
+            retained.setdefault(path.name, path)
+    for path in retained.values():
         if _stale_transcript(path, old_wt, new_wt, old):
             dest = new_pd / path.name
 
@@ -242,7 +285,8 @@ def plan_home(
                 m.neutralise_worktree_state(dest, new_wt)
 
             add("transcript title", path, dest, rewrite)
-    for move in m.plan_job_names(project, old, new, home):
+    job_moves = {move.source: move for project in plan.projects for move in m.plan_job_names(project, old, new, home)}
+    for move in job_moves.values():
         plan.moves.append(move)
         plan.actions.append((move.kind, lambda record=Path(move.source): _job_name(record, old, new)))
     return plan
@@ -335,7 +379,13 @@ def summarize(result: m.MigrationResult, *, resumed: bool) -> None:
     result.parts = parts
 
 
-def run(repo: Path, old: str, new: str, **kwargs) -> m.MigrationResult:
+def run(repo: Path, old: str, new: str, *, preview: m.MigrationResult | None = None, **kwargs) -> m.MigrationResult:
+    """Plan, then write, the migration of ``old`` to ``new``: a fresh start, or the finish of one that moved.
+
+    A writing run freezes a read-only plan before its first write. ``preview`` is a dry run of
+    this pair its caller made just before, with nothing waiting between them, and serves as
+    that frozen plan, so the pair is not planned twice in a row; without one, the run plans.
+    """
     repo = repo.resolve()
     state = kwargs.get("state_dir") or m._config.get_xdg_state_home()
     old_wt, new_wt = repo / ".worktrees" / old, repo / ".worktrees" / new
@@ -355,7 +405,8 @@ def run(repo: Path, old: str, new: str, **kwargs) -> m.MigrationResult:
         result = call(repo, old, new, **kwargs)
     else:
         # Freeze the read-only plan before any writes, including hook preflights.
-        preview = call(repo, old, new, **{**kwargs, "dry_run": True})
+        if preview is None or not preview.dry_run or (preview.old, preview.new) != (old, new):
+            preview = call(repo, old, new, **{**kwargs, "dry_run": True})
         if preview.live:
             raise m.LiveSessionError(preview.live)
         try:
