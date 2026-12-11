@@ -472,6 +472,9 @@ statement holding it:
   with no test reaching it is unknown impact.
 - Any other module-level statement (an `if`, a call) selects every test file importing the
   hub, with reason `module-level statement changed at line n`.
+- An `if __name__ == "__main__":` block with no `else` is selected the same way. It runs only
+  when the module is executed as a script, never at import, so in a module the conftest imports
+  it is not import-time code and a change to it is not global impact.
 
 The same symbol mapping applies to every module `tests/conftest.py` imports: a change to a
 name the conftest uses (`from ai_cli.main import _REMOTE_SHELL_PROBE_CMD`, a `patch` target in a
