@@ -1,6 +1,7 @@
 """Migrate legacy session names and finish recorded migrations at launch."""
 
 import contextlib
+import functools
 import os
 import shlex
 import subprocess
@@ -309,15 +310,11 @@ def _auto_migrate_legacy_launch(
     def progress(line: str) -> None:
         reporter.phase("migrate").outcome(line)
 
+    run = functools.partial(
+        migrate_session, repo_root, old, target, regenerate_script=_engine_command._engine_script_from_meta
+    )
     try:
-        plan = migrate_session(
-            repo_root,
-            old,
-            target,
-            dry_run=True,
-            regenerate_script=_engine_command._engine_script_from_meta,
-            progress=progress,
-        )
+        plan = run(dry_run=True, progress=progress)
     except Exception as exc:
         reason = " ".join(str(exc).split()) or type(exc).__name__
         reporter.warning("migrate", f"kept legacy session {old}: {reason}; migrate manually with `{manual}`")
@@ -329,9 +326,7 @@ def _auto_migrate_legacy_launch(
         )
         return session_id, ai_name
     try:
-        result = migrate_session(
-            repo_root, old, target, regenerate_script=_engine_command._engine_script_from_meta, progress=progress
-        )
+        result = run(preview=plan, progress=progress)
     except Exception as exc:
         reason = " ".join(str(exc).split()) or type(exc).__name__
         reporter.warning("migrate", f"automatic migration {old} -> {target} failed: {reason}; retry with `{manual}`")

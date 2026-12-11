@@ -2692,13 +2692,17 @@ def finish_session(
     moved = _moved_paths(
         old, new, old_wt.resolve(strict=False), new_wt, agent_plan, _agents._repos(projects, repo_root)
     )
-    record_project = home_plan.project_dir
-    records = _plan_subagent_records(record_project, moved)
-    records += _plan_job_records(record_project, old_pd, new_pd, moved, home)
+    records_by_path = {}
+    for project in reversed(home_plan.projects):
+        for record in _plan_subagent_records(project, moved) + _plan_job_records(project, old_pd, new_pd, moved, home):
+            path = new_pd / record.path.relative_to(old_pd) if old_pd in record.path.parents else record.path
+            records_by_path[path] = record
+    records = list(records_by_path.values())
     moves += [record.planned() for record in records]
+    memory_project = next((p for p in home_plan.projects if (p / "memory").is_dir()), home_plan.projects[0])
     project_dirs: list[tuple[Path, Path | None]] = [
         (cc_project_dir(repo_root, home), None),
-        (record_project, new_pd if record_project == old_pd else None),
+        (memory_project, new_pd if memory_project == old_pd else None),
     ]
     held_moves = _plan_held_output(old, new, project_dirs)
     memory_moves, index_moves = _plan_memory(old, new, project_dirs, _session_names(home, repo_root, old, new))
@@ -3083,13 +3087,19 @@ def _apply_chief(moves: list[PlannedMove], old: str, new: str) -> None:
         _cos._write_private_json(_cos.registry_path(home), registry)
 
 
-def migrate_session(repo_root: Path, old: str, new: str, **kwargs) -> MigrationResult:
-    """Start or resume the same migration; current artifacts decide which parts remain."""
+def migrate_session(
+    repo_root: Path, old: str, new: str, *, preview: MigrationResult | None = None, **kwargs
+) -> MigrationResult:
+    """Start or resume the same migration; current artifacts decide which parts remain.
+
+    ``preview``, a dry run of this pair made just before with nothing waiting between them,
+    is the writing run's frozen plan instead of a second dry run (see the resume ``run``).
+    """
     from .session_migrate_resume import run
     from .session_migrate_status import verify
 
     try:
-        result = run(repo_root, old, new, **kwargs)
+        result = run(repo_root, old, new, preview=preview, **kwargs)
     except (OSError, ValueError) as exc:
         raise MigrationError(f"cannot inspect migration artifacts: {type(exc).__name__}: {exc}") from exc
     if not result.dry_run:

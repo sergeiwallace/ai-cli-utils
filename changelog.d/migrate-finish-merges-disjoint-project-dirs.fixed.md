@@ -1,0 +1,1 @@
+- Session launch can finish a recorded migration when both Claude Code project directories contain disjoint history. It preserves both histories and names any conflicting entries that need manual reconciliation.

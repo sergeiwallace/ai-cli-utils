@@ -1,4 +1,5 @@
 import contextlib
+import functools
 import json
 import os
 import re
@@ -3874,15 +3875,12 @@ def _migrate_one_to_name(
             new = str(pending["new_title"])
             if name and new != slot.title_for(name):
                 raise AdoptionError(f"{old} already has a migration to {new}; refusing a different target")
-            result = _migrate_session_for_names(
-                repo_root, old, new, dry_run=True, new_is_reserved=True, pair_recorded=True
-            )
+            run = functools.partial(_migrate_session_for_names, repo_root, old, new, new_is_reserved=True)
+            result = run(dry_run=True, pair_recorded=True)
             if not dry_run:
                 if not yes and not _out.confirm(Tag.MIGRATE, "migrate", f"Finish migrating {old} to {new}?"):
                     return 2
-                result = _migrate_session_for_names(
-                    repo_root, old, new, dry_run=False, new_is_reserved=True, pair_recorded=True
-                )
+                result = run(dry_run=False, pair_recorded=True, preview=result if yes else None)
             if result.failed:
                 if not dry_run:
                     try:
@@ -4682,10 +4680,10 @@ def cmd_migrate_session(
     if not beads_only and not accept_kept_hold:
         _require_current_installed_build(dry_run=dry_run)
 
-    def _run(preview: bool):
+    def _run(preview: bool, frozen=None):
         if beads_only:
             return rekey_beads(repo_root, old, new, dry_run=preview, progress=_migrate_progress)
-        run = finish_session if finish else migrate_session
+        run = finish_session if finish else functools.partial(migrate_session, preview=frozen)
         return run(
             repo_root,
             old,
@@ -4703,12 +4701,12 @@ def cmd_migrate_session(
         if not dry_run and not result.no_op:
             # A live session refuses the writing run, so there is nothing to confirm, unless the
             # finish defers only NEW's own files and writes the rest.
-            if not yes and (not result.live or result.deferred):
+            if prompted := not yes and (not result.live or result.deferred):
                 _print_migration(result)
                 if not _out.confirm(Tag.MIGRATE, "migrate", f"Migrate {old} to {new}?"):
                     _out.emit(Tag.MIGRATE, "migrate", "Aborted.", err=True)
                     sys.exit(1)
-            result = _run(False)
+            result = _run(False, None if prompted else result)
     except (AdoptionError, RuntimeError) as exc:
         _out.error(Tag.MIGRATE, "migrate", f"{exc}")
         _print_migration_refusal(str(exc))
