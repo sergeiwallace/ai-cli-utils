@@ -985,6 +985,9 @@ def read_codex_publisher_config(config: dict) -> dict:
         value = result[key]
         if type(value) is not int or not 0 < value <= limit:
             raise ValueError(f"invalid codex.publisher.{key}: use a whole number from 1 to {limit}")
+    lease = result.get("lease_seconds")
+    if lease is not None and (type(lease) is not int or not 3 <= lease <= 86_400):
+        raise ValueError("invalid codex.publisher.lease_seconds: use a whole number from 3 to 86400")
     if not isinstance(result["remote_flag"], str) or not re.fullmatch(
         r"--?[A-Za-z][A-Za-z0-9-]*", result["remote_flag"]
     ):
