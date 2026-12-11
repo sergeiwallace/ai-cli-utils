@@ -16,7 +16,7 @@ from name_fleet import FLOW_BACKEND, HOST, OTHER_HOST, build_fleet, git
 from test_session_auto_migrate import _launch
 from test_session_migrate import NEW, OLD, run_cli, slot, stores  # noqa: F401  (slot and stores are fixtures)
 
-from ai_cli import main
+from ai_cli import main, session_migrate_cli
 from ai_cli import name_registry as reg
 
 STEM = "myrepo-box"  # the legacy slot myrepo-3 predates the host alias in names
@@ -29,7 +29,7 @@ def fleet(tmp_path, monkeypatch, slot):  # noqa: F811
     (tmp_path / "fleet").mkdir()
     fleet = build_fleet(tmp_path / "fleet", monkeypatch)
     monkeypatch.setattr("ai_cli.session._tmux_session_names", list)
-    monkeypatch.setattr("ai_cli.main._migration_stem", lambda repo_root: STEM)
+    monkeypatch.setattr("ai_cli.session_migrate_cli._migration_stem", lambda repo_root: STEM)
     monkeypatch.setattr("ai_cli.session_naming.resolve_host_alias", lambda: "box")
     fleet.slot = slot
     return fleet
@@ -194,7 +194,7 @@ def test_given_a_max_length_inside_the_limits_when_migrated_then_the_name_is_no_
     (tmp_path / "fleet").mkdir()
     fleet = build_fleet(tmp_path / "fleet", monkeypatch, names=["bert", "cleo", "dora"])
     monkeypatch.setattr("ai_cli.session._tmux_session_names", list)
-    monkeypatch.setattr("ai_cli.main._migration_stem", lambda repo_root: STEM)
+    monkeypatch.setattr("ai_cli.session_migrate_cli._migration_stem", lambda repo_root: STEM)
     fleet.slot = slot
 
     code, out, err = migrate(fleet, OLD, "--to-name", "--max-length", "3")
@@ -206,14 +206,14 @@ def test_given_a_max_length_inside_the_limits_when_migrated_then_the_name_is_no_
 def test_given_the_rename_failing_with_nothing_left_when_migrated_then_the_row_and_intent_are_released(
     fleet, monkeypatch
 ):
-    real = main._migrate_session_for_names
+    real = session_migrate_cli._migrate_session_for_names
 
     def fail_before_writing(repo_root, old, new, **kwargs):
         if not kwargs.get("dry_run"):
             raise RuntimeError("simulated failure before the first write")
         return real(repo_root, old, new, **kwargs)
 
-    monkeypatch.setattr(main, "_migrate_session_for_names", fail_before_writing)
+    monkeypatch.setattr(session_migrate_cli, "_migrate_session_for_names", fail_before_writing)
 
     code, out, err = migrate(fleet, OLD, "--to-name", "cleo")
 
@@ -226,7 +226,7 @@ def test_given_the_rename_failing_with_nothing_left_when_migrated_then_the_row_a
 def test_given_the_rename_failing_half_way_when_migrated_then_the_row_is_held_incomplete_and_a_rerun_resumes(
     fleet, monkeypatch
 ):
-    real = main._migrate_session_for_names
+    real = session_migrate_cli._migrate_session_for_names
     calls = {"n": 0}
 
     def fail_after_moving(repo_root, old, new, **kwargs):
@@ -238,7 +238,7 @@ def test_given_the_rename_failing_half_way_when_migrated_then_the_row_is_held_in
             raise RuntimeError("simulated failure after the worktree moved")
         return real(repo_root, old, new, **kwargs)
 
-    monkeypatch.setattr(main, "_migrate_session_for_names", fail_after_moving)
+    monkeypatch.setattr(session_migrate_cli, "_migrate_session_for_names", fail_after_moving)
 
     code, out, err = migrate(fleet, OLD, "--to-name", "cleo")
 
@@ -258,15 +258,15 @@ def test_given_the_rename_failing_half_way_when_migrated_then_the_row_is_held_in
 
 
 def test_given_an_intent_whose_rename_finished_when_reconciled_then_it_completes_once(fleet, monkeypatch):
-    real = main._complete_migration_for_names
+    real = session_migrate_cli._complete_migration_for_names
     monkeypatch.setattr(
-        main,
+        session_migrate_cli,
         "_complete_migration_for_names",
         lambda *a, **k: (_ for _ in ()).throw(reg.RegistryContendedError("simulated")),
     )
     code, _out, _err = migrate(fleet, OLD, "--to-name", "cleo")
     assert code != 0
-    monkeypatch.setattr(main, "_complete_migration_for_names", real)
+    monkeypatch.setattr(session_migrate_cli, "_complete_migration_for_names", real)
 
     first = CliRunner().invoke(main._cli_group, ["reconcile-names"])
     tip = fleet.tip()
@@ -521,7 +521,7 @@ def unpublished(tmp_path, monkeypatch, slot):  # noqa: F811
     (tmp_path / "fleet").mkdir()
     fleet = build_fleet(tmp_path / "fleet", monkeypatch, publish=False)
     monkeypatch.setattr("ai_cli.session._tmux_session_names", list)
-    monkeypatch.setattr("ai_cli.main._migration_stem", lambda repo_root: STEM)
+    monkeypatch.setattr("ai_cli.session_migrate_cli._migration_stem", lambda repo_root: STEM)
     monkeypatch.setattr("ai_cli.session_naming.resolve_host_alias", lambda: "box")
     fleet.slot = slot
     return fleet
@@ -628,7 +628,7 @@ def test_given_a_migration_killed_at_a_durable_boundary_when_run_again_then_it_r
         monkeypatch.setattr(shutil, "move", die_between_moves)
     else:
         seam = "_migrate_session_for_names" if boundary == "intent-committed" else "_complete_migration_for_names"
-        real = getattr(main, seam)
+        real = getattr(session_migrate_cli, seam)
 
         def die_once(*args, **kwargs):
             if not killed and not kwargs.get("dry_run"):
@@ -636,7 +636,7 @@ def test_given_a_migration_killed_at_a_durable_boundary_when_run_again_then_it_r
                 raise _Killed
             return real(*args, **kwargs)
 
-        monkeypatch.setattr(main, seam, die_once)
+        monkeypatch.setattr(session_migrate_cli, seam, die_once)
     with pytest.raises(_Killed):
         migrate(fleet, OLD, "--to-name", "cleo")
     assert killed == [boundary]
@@ -663,7 +663,7 @@ def _named_then_host_alias_changed(fleet, monkeypatch) -> str:
     """Migrate OLD to the name cleo, then change the host alias from box to new; returns the session's title."""
     code, out, err = migrate(fleet, OLD, "--to-name", "cleo")
     assert code == 0, out + err
-    monkeypatch.setattr("ai_cli.main._migration_stem", lambda repo_root: NEW_STEM)
+    monkeypatch.setattr("ai_cli.session_migrate_cli._migration_stem", lambda repo_root: NEW_STEM)
     monkeypatch.setattr("ai_cli.session_naming.resolve_host_alias", lambda: "new")
     return f"{STEM}-cleo"
 
@@ -704,14 +704,14 @@ def test_given_a_host_alias_change_when_the_own_name_rename_fails_with_nothing_l
 ):
     titled = _named_then_host_alias_changed(fleet, monkeypatch)
     before = fleet.rows()["cleo"]
-    real = main._migrate_session_for_names
+    real = session_migrate_cli._migrate_session_for_names
 
     def fail_before_writing(repo_root, old, new, **kwargs):
         if not kwargs.get("dry_run"):
             raise RuntimeError("simulated failure before the first write")
         return real(repo_root, old, new, **kwargs)
 
-    monkeypatch.setattr(main, "_migrate_session_for_names", fail_before_writing)
+    monkeypatch.setattr(session_migrate_cli, "_migrate_session_for_names", fail_before_writing)
 
     code, out, err = migrate(fleet, titled, "--to-name", "cleo")
 
