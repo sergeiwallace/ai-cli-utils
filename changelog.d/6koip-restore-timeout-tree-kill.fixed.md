@@ -1,0 +1,1 @@
+- A `[resume_restore]` command that times out is now ended with every process it started, so a hung restore can no longer outlast its `timeout_seconds` or change files after the resume was stopped.
