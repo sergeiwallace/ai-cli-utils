@@ -125,6 +125,7 @@ from .canonical_worktrees import (
 )
 from .cc_migrate import _rewrite_line, cc_project_dir, transcript_agent_names, transcript_titles
 from .git_repair import _git_env
+from .git_transport import remote_refuses_writes
 from .session_adopt import (
     AdoptionError,
     LiveSessionError,
@@ -1443,26 +1444,6 @@ def _apply_beads(
             published.outcome = _publish_store(publish, old, new, store, changed, result)
 
 
-def _remote_refuses_writes(output: str) -> bool:
-    if re.search(
-        r"\b(?:auth(?:entication|orization) failed|unauthenticated|unauthorized|"
-        r"(?:bad|invalid|expired) (?:credentials|token)|token (?:is )?(?:invalid|expired)|"
-        r"connection (?:timed out|refused|reset)|could not resolve host)\b",
-        output,
-        re.IGNORECASE,
-    ):
-        return False
-    return bool(
-        re.search(
-            r"\b(?:forbidden|(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|returned error)[: =]+403|"
-            r"(?:remote|repo(?:sitory)?) (?:is |was |has been )?(?:read[ -]only|archived)|"
-            r"(?:read[ -]only|archived) (?:remote|repo(?:sitory)?))\b",
-            output,
-            re.IGNORECASE,
-        )
-    )
-
-
 PUBLISH_CONVERGE_ROUNDS = 3
 
 
@@ -1572,7 +1553,7 @@ def _run_publish(
     if ran.returncode != 0:
         output = _without_progress(f"{ran.stderr}\n{ran.stdout}")
         why = _one_line(output) or "(no output)"
-        if _remote_refuses_writes(output):
+        if remote_refuses_writes(output):
             return f"remote read-only or forbidden (exit {ran.returncode}): {why}"
         result.moves.append(PlannedMove("beads store", str(store.path), f"exit {ran.returncode}", "publish failed"))
         result.warnings.append(
