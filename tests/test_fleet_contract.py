@@ -33,6 +33,7 @@ def home(tmp_path, monkeypatch) -> Path:
     monkeypatch.setattr(config, "_REPORTED_HOST_ID_PROBLEMS", set())
     monkeypatch.setattr(socket, "gethostname", _no_hostname)
     monkeypatch.delenv("AI_HOST", raising=False)
+    monkeypatch.delenv("AI_CLI_HOST_SOURCE", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
