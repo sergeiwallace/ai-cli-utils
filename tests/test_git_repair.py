@@ -1223,7 +1223,7 @@ def test_given_stranded_autostash_pop_when_pull_completes_then_reports_stranded_
 
 def test_given_pushed_branch_when_session_launches_then_tip_unchanged_and_banner_reports_distance(tmp_path, capsys):
     """AC-4: end-to-end _do_session_launch on a real git repo leaves a pushed branch tip intact."""
-    from ai_cli.main import _do_session_launch
+    from ai_cli.session_launch.launch import _do_session_launch
 
     remote, seed = _make_bare_remote_with_main(tmp_path)
     worktree = _clone(remote, tmp_path / "worktree")
@@ -1240,11 +1240,13 @@ def test_given_pushed_branch_when_session_launches_then_tip_unchanged_and_banner
         patch("ai_cli.main._direnv_setup.ensure_direnv", return_value=MagicMock(installed=True, detail="")),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
         patch("ai_cli.trust.ensure_workspace_trusted"),
-        patch("ai_cli.main._resolve_session_identity", return_value=("c-myproject-1", "myproject-1")),
+        patch(
+            "ai_cli.session_launch.identity._resolve_session_identity", return_value=("c-myproject-1", "myproject-1")
+        ),
         patch("ai_cli.session.detect_repo_root", return_value=None),
         patch("ai_cli.session.create_worktree", return_value=(worktree, False)),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
-        patch("ai_cli.main._exec_with_direnv", side_effect=SystemExit(0)),
+        patch("ai_cli.session_launch.terminal._exec_with_direnv", side_effect=SystemExit(0)),
     ):
         with pytest.raises(SystemExit) as exc_info:
             _do_session_launch(
@@ -1274,7 +1276,7 @@ def test_given_pushed_branch_when_session_launches_then_tip_unchanged_and_banner
 
 def test_given_resolved_staged_merge_when_launch_syncs_published_merge_mode_then_preserves_merge_head(tmp_path, capsys):
     """P1 #1: launch must not run git merge --abort on a user's resolved, staged, uncommitted merge."""
-    from ai_cli.main import _do_session_launch
+    from ai_cli.session_launch.launch import _do_session_launch
 
     remote, seed = _make_bare_remote_with_main(tmp_path)
     worktree = _clone(remote, tmp_path / "worktree")
@@ -1298,12 +1300,14 @@ def test_given_resolved_staged_merge_when_launch_syncs_published_merge_mode_then
         patch("ai_cli.main._direnv_setup.ensure_direnv", return_value=MagicMock(installed=True, detail="")),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
         patch("ai_cli.trust.ensure_workspace_trusted"),
-        patch("ai_cli.main._resolve_session_identity", return_value=("c-myproject-1", "myproject-1")),
+        patch(
+            "ai_cli.session_launch.identity._resolve_session_identity", return_value=("c-myproject-1", "myproject-1")
+        ),
         patch("ai_cli.session.detect_repo_root", return_value=None),
         patch("ai_cli.session.create_worktree", return_value=(worktree, False)),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
         patch("ai_cli.config.get_worktree_published_branch_sync", return_value="merge"),
-        patch("ai_cli.main._exec_with_direnv", side_effect=SystemExit(0)),
+        patch("ai_cli.session_launch.terminal._exec_with_direnv", side_effect=SystemExit(0)),
     ):
         with pytest.raises(SystemExit) as exc_info:
             _do_session_launch(

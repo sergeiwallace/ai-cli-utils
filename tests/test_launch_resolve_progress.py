@@ -105,7 +105,7 @@ def test_given_a_new_session_when_a_real_launch_reserves_its_name_then_the_reser
         patch("ai_cli.main._process_manager._start_stale_session_reaper_for_launch"),
         patch("ai_cli.session.cleanup_stale_sessions"),
         patch("ai_cli.trust.ensure_workspace_trusted"),
-        patch("ai_cli.main._finish_recorded_migrations", side_effect=SystemExit(_NAMED)),
+        patch("ai_cli.session_launch.migration._finish_recorded_migrations", side_effect=SystemExit(_NAMED)),
     ):
         code, out, err, _refreshed = launch("-b")
 

@@ -3,7 +3,7 @@
 Depends on: config.py, output.py, transport.py.
 
 POSIX-only, listed in ``launch_imports.POSIX_ONLY_MODULES``, and imported only on the
-pty path, which ``main._runs_on_pty`` closes on any platform that gate rejects. Separately,
+pty path, which ``session_launch.terminal._runs_on_pty`` closes on any platform that gate rejects. Separately,
 ``compact_transport.resolve()`` never picks the pty on a platform without ``os.openpty``
 (Windows), so a bare launch there keeps replacing itself with the agent through ``execvp``. A Windows pseudo-console
 would need a dependency this package does not carry.

@@ -11,7 +11,8 @@ import subprocess
 
 import pytest
 
-from ai_cli import codex_session, main
+from ai_cli import codex_session
+from ai_cli.session_launch import terminal as launch_terminal
 
 UNLOCKED = "--dangerously-bypass-approvals-and-sandbox"
 REMOTE = ["--remote", "unix:///run/session-1.sock"]
@@ -49,7 +50,7 @@ def launched(monkeypatch, tmp_path):
         monkeypatch.setattr(codex_session, "exclusive_process_flags", lambda *a, **k: ["--no-daemon"])
         monkeypatch.setattr(codex_session, "_take_prompt", lambda: None)
         monkeypatch.setattr("ai_cli.codex_control.start", lambda *_a, **_k: None)
-        monkeypatch.setattr(main, "_exec_handoff", fake_handoff)
+        monkeypatch.setattr(launch_terminal, "_exec_handoff", fake_handoff)
         monkeypatch.setattr(
             subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="codex-cli 0.174.0\n")
         )

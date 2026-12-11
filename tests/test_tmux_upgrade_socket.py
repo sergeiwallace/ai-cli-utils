@@ -13,6 +13,8 @@ from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from launch_naming import human_names  # noqa: F401
 
 from ai_cli import main, session, tmux_binary, tmux_setup
+from ai_cli.session_launch import launch as session_launch
+from ai_cli.session_launch import terminal as launch_terminal
 from tests.test_session_launch_integration import _STANDARD_LAUNCH_PATCHES, _base_launch_kwargs
 
 pytestmark = [
@@ -147,7 +149,7 @@ def tmux_world(tmp_path, monkeypatch):
     def set_client(version):
         config.write_text(f"[tmux]\nbinary = {json.dumps(binaries[version])}\n", encoding="utf-8")
 
-    monkeypatch.setattr(main, "_exec_handoff", handoff)
+    monkeypatch.setattr(launch_terminal, "_exec_handoff", handoff)
     return SimpleNamespace(seed=seed, read=read, fail_start=fail_start, set_client=set_client)
 
 
@@ -155,7 +157,7 @@ def tmux_world(tmp_path, monkeypatch):
 def launch(monkeypatch, tmux_world):
     for target, options in _STANDARD_LAUNCH_PATCHES:
         monkeypatch.setattr(target, Mock(**options))
-    monkeypatch.setattr(main, "_track_launch", Mock())
+    monkeypatch.setattr(session_launch, "_track_launch", Mock())
     monkeypatch.setattr("ai_cli.agy_session.subscription_refusal", lambda **_: None)
     monkeypatch.setattr("ai_cli.agy_session.sign_in_cache_token", lambda *_: None)
 
@@ -163,7 +165,7 @@ def launch(monkeypatch, tmux_world):
         kwargs = _base_launch_kwargs()
         kwargs.update(engine="g")
         with pytest.raises(SystemExit) as exited:
-            main._do_session_launch(**kwargs)
+            session_launch._do_session_launch(**kwargs)
         return exited.value.code
 
     return run

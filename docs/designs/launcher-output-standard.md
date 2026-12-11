@@ -296,7 +296,7 @@ Phase 1, as built under today's Click renderer:
   the width is unknown.
 - **Exit (L7).** The transport `finally` path fences after the last attempt. The `atexit`
   flush closes any open line.
-- **Exec helper.** Every `os.execvp` in the package goes through `main._exec_handoff`,
+- **Exec helper.** Every `os.execvp` in the package goes through `session_launch.terminal._exec_handoff`,
   which calls `flush_sinks()` first. `tests/test_output_enforcement.py` fails any other
   exec.
 - **Found while reproducing.** `launch_logging._LoggingStderr` subclasses `typing.TextIO`,
