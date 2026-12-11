@@ -65,8 +65,8 @@ def _write_stub_process_identity(path: Path, pid: int, port: int) -> bool:
 
 @pytest.fixture(autouse=True)
 def _managed_process_state_writer():
-    with patch("ai_cli.tunnel._write_process_identity", side_effect=_write_stub_process_identity):
-        yield
+    with patch("ai_cli.tunnel._write_process_identity", side_effect=_write_stub_process_identity) as writer:
+        yield writer
 
 
 def test_given_cdp_identity_stub_when_compared_to_real_writer_then_shape_matches_and_reader_accepts_it(tmp_path):
@@ -1210,7 +1210,7 @@ class TestCdpDispatch:
 
 
 @pytest.fixture
-def cdp_cli(tmp_path, monkeypatch):
+def cdp_cli(tmp_path, monkeypatch, _managed_process_state_writer):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("APPDATA", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
@@ -1243,7 +1243,7 @@ def cdp_cli(tmp_path, monkeypatch):
         return exc.value.code
 
     monkeypatch.setattr(tunnel, "_port_in_use", lambda port: port in browsers)
-    monkeypatch.setattr(tunnel, "_write_process_identity", _REAL_WRITE_PROCESS_IDENTITY)
+    _managed_process_state_writer.side_effect = _REAL_WRITE_PROCESS_IDENTITY
     monkeypatch.setattr(urllib.request, "urlopen", lambda *args, **kwargs: None)
     monkeypatch.setattr(psutil, "Process", lambda pid: browsers[pid - 10000])
     monkeypatch.setattr(psutil, "process_iter", lambda: iter(browsers.values()))
