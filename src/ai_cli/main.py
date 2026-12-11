@@ -31,6 +31,7 @@ from . import codex_session as _codex_session
 from . import compact_transport as _compact_transport
 from . import config as _config
 from . import direnv_setup as _direnv_setup
+from . import doctor_advisories as _doctor_advisories
 from . import firstmate as _firstmate
 from . import iterm2 as _iterm2
 from . import iterm2_restore as _iterm2_restore
@@ -8992,8 +8993,7 @@ def cmd_doctor(dry_run):
     ):
         _out.emit(Tag.DOCTOR, "check", f"  {'OK  ' if present else 'MISS'}  {label:<8} {note}")
 
-    if sshd_advisory := _transport.check_local_sshd_max_startups():
-        _out.emit(Tag.DOCTOR, "check", f"  WARN  {'sshd':<8} {sshd_advisory}")
+    _doctor_advisories.emit()
 
     # Each agent CLI resolved as a launch from here resolves it: on the PATH of this
     # directory's direnv environment, through shutil.which (PATHEXT on Windows). A shell's
