@@ -151,7 +151,7 @@ The tool installs as a single `ai` command. There is no server component — all
 | `session_adopt_renames.py` | Name-keyed migration steps shared with retitling `ai adopt-session` |
 | `session_bare_owner.py` | Observe a directly exec'd bare agent without changing its terminal process |
 | `session_boot_unit.py` | Install a terminal-independent, one-shot boot relaunch service |
-| `session_cli/` | The engine commands `ai c`, `ai g`, `ai p` and `ai cx`: their shared options, the dispatch to an ordinary or a firstmate (chief) launch, the launch-time install check and re-exec, the optional Dolt server and wake sidecar ensures, and `ai attach`. One-way imports: `command.py` uses `chief.py`, `install.py` and `services.py`; `chief.py` uses `attach.py`; none imports `main.py` |
+| `session_cli/` | The engine commands `ai c`, `ai g`, `ai p` and `ai cx`: their shared options, the dispatch to an ordinary or a firstmate (chief) launch, the launch-time install check and re-exec, the optional Dolt server and wake sidecar ensures, and `ai attach`. One-way imports: its `command` module uses `chief`, `install` and `services`, and `chief` uses `attach`; none imports `main.py` |
 | `session_clients.py` | Unified contract (find, probe, rename, roll back) across AI client session stores |
 | `session_commands.py` | Session lifecycle, relaunch, and publication commands |
 | `session_delete.py` | Delete every artifact of one session and free its name (`ai delete-session`) |
@@ -159,7 +159,7 @@ The tool installs as a single `ai` command. There is no server component — all
 | `session_exit.py` | Durable, generation-fenced teardown for owning-host sessions |
 | `session_health.py` | Read-only health samples for supervised sessions and trigger streak evaluation |
 | `host_fence.py` | Boot-scoped fence that holds automatic launches during a batch exit, and the pending-launch reservations |
-| `session_launch/` | The session launch behind the engine commands (`_do_session_launch` and its steps): terminal handoffs, Claude Code resume, engine command and scripts, remote allocation, agy single runs, legacy-name migration and session identity; `launch.py` uses the rest and none uses it |
+| `session_launch/` | The session launch behind the engine commands (`_do_session_launch` and its steps): terminal handoffs, Claude Code resume, engine command and scripts, remote allocation, agy single runs, legacy-name migration and session identity; its `launch` module uses the rest and none uses it |
 | `session_launch_state.py` | Owning-host launch registration and lifecycle handoff adapters |
 | `session_lifecycle.py` | Bound lifecycle CLI subprocesses and retain final-exit veto state |
 | `session_lifecycle_script.py` | Shell helpers shared by the persistent supervisor and replaceable child body |
