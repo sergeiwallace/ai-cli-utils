@@ -125,7 +125,7 @@ def test_given_a_worker_that_dies_mid_test_when_the_shard_runs_then_the_log_name
     assert "1 failed" in output, output
     assert "FAILED test_wait.py" not in output, output
     assert "session deadline" not in output, output
-    assert (tmp_path / "junit.xml").exists()
+    assert (tmp_path / "junit.xml").exists(), output
 
 
 def test_given_a_worker_stuck_after_its_last_test_when_the_deadline_passes_then_the_run_prints_its_stack_and_ends_with_a_summary(
@@ -167,12 +167,14 @@ def test_given_a_worker_stuck_after_its_last_test_when_the_deadline_passes_then_
 
     assert result.returncode != 0, output
     assert elapsed < deadline + grace, output
-    assert f"session deadline of {deadline} s reached outside any test, after test_quick.py::test_quick" in output
+    assert f"session deadline of {deadline} s reached outside any test, after test_quick.py::test_quick" in output, (
+        output
+    )
     assert "_stuck_in_sessionfinish" in output, output
     assert "1 passed" in output, output
     junit = tmp_path / "junit.xml"
     assert junit.exists(), output
-    assert 'name="test_quick"' in junit.read_text(encoding="utf-8")
+    assert 'name="test_quick"' in junit.read_text(encoding="utf-8"), output
 
 
 def test_given_a_controller_that_ignores_the_interrupt_when_the_grace_runs_out_then_the_run_exits_interrupted_with_its_stack(

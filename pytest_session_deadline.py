@@ -85,6 +85,14 @@ def _seconds(value: float) -> str:
     return f"{value:g} s"
 
 
+def _stderr_fileno() -> int:
+    """The descriptor behind ``sys.stderr``: on Windows an xdist worker's fd 2 is ``NUL`` and its stderr is a copy."""
+    try:
+        return sys.stderr.fileno()
+    except (AttributeError, OSError, ValueError):
+        return 2
+
+
 @dataclass
 class _Watchdog:
     """One process's deadline: report at ``fire_at``; the controller also interrupts, then exits after ``grace``."""
@@ -97,7 +105,7 @@ class _Watchdog:
     last: str | None = None
 
     def __post_init__(self) -> None:
-        self._stderr = os.dup(2)
+        self._stderr = os.dup(_stderr_fileno())
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="session-deadline", daemon=True)
         self._thread.start()
