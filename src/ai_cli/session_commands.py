@@ -17,11 +17,13 @@ from pathlib import Path
 
 import click
 import psutil
+from portalocker.exceptions import LockException
 
 from . import (
     canonical_worktrees,
     config,
     firstmate,
+    host_fence,
     name_registry,
     output,
     session_boot_unit,
@@ -57,6 +59,50 @@ def sessions(ctx):
 
 
 sessions.add_command(enrol)
+
+
+@sessions.group("_host-fence", hidden=True, help="Manage this boot's automatic launch fence.")
+def host_fence_command():
+    pass
+
+
+@host_fence_command.command("take", help="Hold automatic launches for this boot.")
+@click.option("-r", "--request-id", required=True, help="Request claiming the launch fence")
+def take_host_fence(request_id):
+    try:
+        host_fence.take(request_id)
+    except (ValueError, OSError, registry.RegistryError, LockException) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@host_fence_command.command("release", help="Release an owned launch fence.")
+@click.option("-r", "--request-id", required=True, help="Request that owns the launch fence")
+def release_host_fence(request_id):
+    try:
+        host_fence.release(request_id)
+    except (ValueError, OSError, registry.RegistryError, LockException) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@host_fence_command.command("status", help="Show the launch fence and pending pre-fence reservations.")
+@click.option("-j", "--json", "as_json", is_flag=True, help="Print the fence and reservations as JSON")
+def host_fence_status(as_json):
+    try:
+        result = host_fence.status()
+    except (ValueError, OSError, registry.RegistryError, psutil.Error) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if as_json:
+        output.raw(Untagged.JSON, json.dumps(result))
+    elif result["state"] == "none":
+        output.raw(Untagged.INTERNAL_REPLY, "none")
+    else:
+        label = "held, stale boot" if result["state"] == "stale-boot" else "held"
+        output.raw(
+            Untagged.INTERNAL_REPLY,
+            f"{label} by {result['holder']} (request {result['request_id']}, boot {result['boot_id']})",
+        )
+        for row in result["reservations"]:
+            output.raw(Untagged.INTERNAL_REPLY, f"pending launch: {row['name']} (pid {row['pid']})")
 
 
 @sessions.command(
@@ -200,7 +246,7 @@ def begin(name, launch_metadata, supervisor_pid, full_exit_protocol):
                 name,
                 recovery_recipe=recipe,
                 supervisor=supervisor,
-                authorization=os.environ.get(state.FULL_EXIT_START_ENV, "") if full_exit_protocol else "",
+                authorization=os.environ.get(state.FULL_EXIT_START_ENV, ""),
             ),
         )
     except Exception as exc:
@@ -260,21 +306,20 @@ def bind_exit_tmux(name, generation, session_id, token):
 @click.argument("name")
 @click.argument("generation")
 @click.argument("supervisor_pid", type=int, required=False)
-def supervisor_full_exit(name, generation, supervisor_pid):
+@click.option("-e", "--explicit-start", is_flag=True, help="Honor explicit authorization for the initial spawn")
+def supervisor_full_exit(name, generation, supervisor_pid, explicit_start):
     from . import session_exit
 
     try:
-        rows = registry.load_registry()["sessions"]
-        if not any(r.get("kind") == "local" and r.get("name") == name for r in rows):
-            output.raw(Untagged.INTERNAL_REPLY, "continue")
-            return
-        if supervisor_pid is None:
-            row = state._find(registry.load_registry(), name)
-            if row.get("generation") != generation:
+        doc = registry.load_registry()
+        row = next((r for r in doc["sessions"] if r.get("kind") == "local" and r.get("name") == name), None)
+        authorization = "explicit" if explicit_start else ""
+        if row is None or supervisor_pid is None:
+            if row is not None and row.get("generation") != generation:
                 raise ValueError("stale supervisor generation")
-            held = bool(state.full_exit(row))
+            held = bool(state.full_exit(row or {}) or host_fence.refusal(doc, authorization))
         else:
-            held = session_exit.supervisor_full_exit(name, generation, supervisor_pid)
+            held = session_exit.supervisor_full_exit(name, generation, supervisor_pid, authorization=authorization)
         output.raw(Untagged.INTERNAL_REPLY, "hold" if held else "continue")
     except (ValueError, OSError, psutil.Error, registry.RegistryError, session_exit.LockException) as exc:
         raise click.ClickException(str(exc)) from exc
@@ -1211,7 +1256,7 @@ def _relaunch_named(slug: str, *, dry_run: bool, allow_partial_migration: bool =
 
     def select(doc):
         record = _owned_record(doc, slug)
-        if refusal := state.start_refusal(record):
+        if refusal := host_fence.refusal(doc) or state.start_refusal(record):
             raise click.ClickException(f"{slug}: {refusal}; use an explicit local named launch")
         alive = registry._local_session_alive(slug)
         if alive is not False:
@@ -1287,6 +1332,9 @@ def relaunch(slug, boot, dry_run, allow_partial_migration):
             session_reconcile.reconcile(names={slug})
         _relaunch_named(slug, dry_run=dry_run, allow_partial_migration=allow_partial_migration)
         return
+    if refusal := host_fence.refusal(registry.load_registry()):
+        output.emit(output.Tag.SESSIONS, "session", refusal)
+        return
     if not dry_run:
         session_reconcile.reconcile()
     heal_live_sessions(dry_run=dry_run)
@@ -1321,6 +1369,9 @@ def relaunch(slug, boot, dry_run, allow_partial_migration):
         def reserve(
             current, snapshot=snapshot, readiness=readiness, selected=selected, initial_veto=veto, gone=gone, down=down
         ):
+            if refusal := host_fence.refusal(current):
+                selected.update(veto=refusal)
+                return False
             for record in current["sessions"]:
                 if (record.get("kind"), record.get("owning_host"), record.get("name")) != (
                     snapshot.get("kind"),
@@ -1369,8 +1420,9 @@ def relaunch(slug, boot, dry_run, allow_partial_migration):
         registry._mutate(reserve, timeout=2)
         if not selected:
             continue
-        record, veto = selected["record"], selected["veto"]
+        veto = selected["veto"]
         if veto is None:
+            record = selected["record"]
             try:
                 _launch_recipe(record, allow_partial_migration=allow_partial_migration)
                 reason = "relaunched detached"
@@ -1503,9 +1555,12 @@ def run_once(launch_log, name, command, probe):
 
     generation = None
     if not probe:
-        generation = state.begin(
-            name, command=list(command), authorization=os.environ.get(state.FULL_EXIT_START_ENV, "")
-        )
+        try:
+            generation = state.begin(
+                name, command=list(command), authorization=os.environ.pop(state.FULL_EXIT_START_ENV, "")
+            )
+        except (ValueError, OSError, registry.RegistryError, LockException) as exc:
+            raise click.ClickException(str(exc)) from exc
         if not state.mark_running(name, generation=generation, sequence=time.monotonic_ns()):
             raise click.ClickException("startup persistence failed; agent was not started")
     cause = "manual_exit"
