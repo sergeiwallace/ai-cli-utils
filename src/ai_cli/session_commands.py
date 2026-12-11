@@ -1582,4 +1582,4 @@ def retire_identity_command(name):
         retired = retire_identity(name, lambda line: output.emit(output.Tag.RETIRE, "retire", line))
     except (RetireError, OSError, RuntimeError, ValueError, psutil.Error, portalocker.exceptions.LockException) as exc:
         raise click.ClickException(str(exc)) from exc
-    output.raw(output.Untagged.RETIRE_IDENTITY, f"{'retired' if retired else 'already retired'}: {name}")
+    output.raw(Untagged.RETIRE_IDENTITY, f"{'retired' if retired else 'already retired'}: {name}")
