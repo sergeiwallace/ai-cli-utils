@@ -18,6 +18,8 @@ from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_agy_control import bridge_tmp_path as bridge_tmp_path
 
 from ai_cli import agy_session, main, session_clients, session_launch_state, session_script, tmux_ownership
+from ai_cli.session_cli import attach as cli_attach
+from ai_cli.session_cli import install as cli_install
 from ai_cli.session_launch import agy_once as launch_agy_once
 from ai_cli.session_launch import claude_resume as launch_claude_resume
 from ai_cli.session_launch import engine_command as launch_engine_command
@@ -1164,8 +1166,8 @@ def test_given_legacy_gemini_live_pane_when_ai_g_resumes_or_ls_runs_then_identif
     (tmp_path / "sessions" / "g-myproject-stale.agy.json").write_text("{}", encoding="utf-8")
     (tmp_path / "sessions" / "g-myproject-new.agy.json").write_text("{}", encoding="utf-8")
 
-    assert main._g_session_client("g-myproject-old") == "gemini"
-    assert main._g_session_client("g-myproject-new") == "agy"
+    assert cli_attach._g_session_client("g-myproject-old") == "gemini"
+    assert cli_attach._g_session_client("g-myproject-new") == "agy"
 
     # 1. Marker naming another client (e.g. gemini) MUST refuse even if a stale .agy.json exists.
     with patch.object(
@@ -2072,7 +2074,7 @@ def _setup_agy_cli_tmux_env(tmp_path, monkeypatch, session_name: str = "g-myproj
     monkeypatch.setattr(main._session, "get_project_prefix", lambda *_a, **_kw: "myproject")
     monkeypatch.setattr(main._session, "detect_repo_root", lambda *_a, **_kw: None)
     monkeypatch.setattr(main._session, "_tmux_session_names", lambda *_a, **_kw: [session_name])
-    monkeypatch.setattr(main, "trigger_background_update", lambda *_a, **_kw: None)
+    monkeypatch.setattr(cli_install, "trigger_background_update", lambda *_a, **_kw: None)
     monkeypatch.setattr(main._iterm2, "_emit_iterm2_profile_setup", lambda *_a, **_kw: None)
     monkeypatch.setattr(launch_identity, "_resolve_session_identity", lambda *a, **kw: (session_name, "myproject-1"))
     monkeypatch.setattr(main.sys, "stdin", type("FakeTTY", (), {"isatty": lambda self: True})())
@@ -3477,7 +3479,7 @@ def test_given_stopped_worktree_agy_slot_when_checking_saved_no_worktree_cwd_the
     ],
 )
 def test_given_pane_command_name_when_classifying_g_client_then_matches_only_real_clients(command_name, expected):
-    assert main._classify_g_command_name(command_name) == expected
+    assert cli_attach._classify_g_command_name(command_name) == expected
 
 
 def test_given_manually_started_agy_pane_without_metadata_when_do_attach_runs_then_prints_agy_label(
@@ -3521,7 +3523,7 @@ def test_given_g_session_without_metadata_when_probing_live_panes_then_handles_m
         "run",
         lambda *_a, **_kw: type("R", (), {"returncode": 0, "stdout": b"agy\tbash\n"})(),
     )
-    assert main._g_session_client("g-myproject-1") == "agy"
+    assert cli_attach._g_session_client("g-myproject-1") == "agy"
 
     # 2. Explicit non-agy/non-gemini (or padded/space-only) @ai_cli_client marker refuses fallback.
     for raw_marker in (b"legacy\tagy\n", b" agy \tagy\n", b" \tagy\n"):
@@ -3530,7 +3532,7 @@ def test_given_g_session_without_metadata_when_probing_live_panes_then_handles_m
             "run",
             lambda *_a, _raw=raw_marker, **_kw: type("R", (), {"returncode": 0, "stdout": _raw})(),
         )
-        assert main._g_session_client("g-myproject-marked-other") is None
+        assert cli_attach._g_session_client("g-myproject-marked-other") is None
 
     # 3. Malformed single-field row is ignored and never treated as an authoritative marker.
     monkeypatch.setattr(
@@ -3538,7 +3540,7 @@ def test_given_g_session_without_metadata_when_probing_live_panes_then_handles_m
         "run",
         lambda *_a, **_kw: type("R", (), {"returncode": 0, "stdout": b"agy\n"})(),
     )
-    assert main._g_session_client("g-myproject-malformed") is None
+    assert cli_attach._g_session_client("g-myproject-malformed") is None
 
     # 4. Non-UTF-8 bytes in tmux stdout are decoded with replacement instead of raising UnicodeDecodeError.
     monkeypatch.setattr(
@@ -3546,7 +3548,7 @@ def test_given_g_session_without_metadata_when_probing_live_panes_then_handles_m
         "run",
         lambda *_a, **_kw: type("R", (), {"returncode": 0, "stdout": b"\t\xff\xfe\n\tagy\n"})(),
     )
-    assert main._g_session_client("g-myproject-nonutf8") == "agy"
+    assert cli_attach._g_session_client("g-myproject-nonutf8") == "agy"
 
     # 5. Multi-pane session with one agy pane and one helper shell still resolves to agy.
     monkeypatch.setattr(
@@ -3554,7 +3556,7 @@ def test_given_g_session_without_metadata_when_probing_live_panes_then_handles_m
         "run",
         lambda *_a, **_kw: type("R", (), {"returncode": 0, "stdout": b"\tbash\n\tagy\n"})(),
     )
-    assert main._g_session_client("g-myproject-2") == "agy"
+    assert cli_attach._g_session_client("g-myproject-2") == "agy"
 
     # 6. Multi-pane session with both agy and gemini is ambiguous -> None.
     monkeypatch.setattr(
@@ -3562,7 +3564,7 @@ def test_given_g_session_without_metadata_when_probing_live_panes_then_handles_m
         "run",
         lambda *_a, **_kw: type("R", (), {"returncode": 0, "stdout": b"\tagy\n\tgemini\n"})(),
     )
-    assert main._g_session_client("g-myproject-3") is None
+    assert cli_attach._g_session_client("g-myproject-3") is None
 
     # 7. Plain shell pane or empty output -> None.
     monkeypatch.setattr(
@@ -3570,13 +3572,13 @@ def test_given_g_session_without_metadata_when_probing_live_panes_then_handles_m
         "run",
         lambda *_a, **_kw: type("R", (), {"returncode": 0, "stdout": b"\tzsh\n"})(),
     )
-    assert main._g_session_client("g-myproject-4") is None
+    assert cli_attach._g_session_client("g-myproject-4") is None
     monkeypatch.setattr(
         main.subprocess,
         "run",
         lambda *_a, **_kw: type("R", (), {"returncode": 0, "stdout": b""})(),
     )
-    assert main._g_session_client("g-myproject-empty") is None
+    assert cli_attach._g_session_client("g-myproject-empty") is None
 
     # 8. Nonzero exit, missing tmux binary, and timeout degrade cleanly to None with exact argv + timeout=5.
     monkeypatch.setattr(
@@ -3584,13 +3586,13 @@ def test_given_g_session_without_metadata_when_probing_live_panes_then_handles_m
         "run",
         lambda *_a, **_kw: type("R", (), {"returncode": 1, "stdout": b"\tagy\n"})(),
     )
-    assert main._g_session_client("g-myproject-nonzero") is None
+    assert cli_attach._g_session_client("g-myproject-nonzero") is None
 
     def raise_missing(*_a, **_kw):
         raise FileNotFoundError("tmux")
 
     monkeypatch.setattr(main.subprocess, "run", raise_missing)
-    assert main._g_session_client("g-myproject-missing-tmux") is None
+    assert cli_attach._g_session_client("g-myproject-missing-tmux") is None
 
     timeout_calls: list[tuple[list[str], dict[str, object]]] = []
 
@@ -3599,9 +3601,9 @@ def test_given_g_session_without_metadata_when_probing_live_panes_then_handles_m
         raise main.subprocess.TimeoutExpired(["tmux"], 5)
 
     monkeypatch.setattr(main.subprocess, "run", raise_timeout)
-    assert main._g_session_client("g-myproject-5") is None
+    assert cli_attach._g_session_client("g-myproject-5") is None
     assert len(timeout_calls) == 1
-    assert timeout_calls[0][0][-4:] == ["-t", "=g-myproject-5:", "-F", main._G_PANE_QUERY_FORMAT]
+    assert timeout_calls[0][0][-4:] == ["-t", "=g-myproject-5:", "-F", cli_attach._G_PANE_QUERY_FORMAT]
     assert timeout_calls[0][1].get("timeout") == 5
     assert timeout_calls[0][1].get("text") is False
 
@@ -3673,7 +3675,7 @@ def test_given_multiple_unmetadated_g_sessions_when_ls_runs_then_batches_into_si
             },
         )(),
     )
-    assert main._probe_all_g_session_clients_from_tmux() == {
+    assert cli_attach._probe_all_g_session_clients_from_tmux() == {
         "g-myproject-1": None,
         "g-myproject-other": None,
         "g-myproject-space": None,
@@ -3683,7 +3685,7 @@ def test_given_multiple_unmetadated_g_sessions_when_ls_runs_then_batches_into_si
         raise main.subprocess.TimeoutExpired(["tmux"], 5)
 
     monkeypatch.setattr(main.subprocess, "run", raise_timeout)
-    assert main._probe_all_g_session_clients_from_tmux() == {}
+    assert cli_attach._probe_all_g_session_clients_from_tmux() == {}
 
 
 def test_given_stopped_no_worktree_agy_slot_in_subdir_when_resuming_with_explicit_no_worktree_flag_via_cli_then_keeps_caller_cwd(

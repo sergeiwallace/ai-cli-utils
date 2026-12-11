@@ -63,7 +63,7 @@ def test_given_a_launch_that_fails_after_writing_the_script_then_the_script_surv
         patch("ai_cli.config.get_xdg_state_home", return_value=state),
         patch("ai_cli.tmux_setup.tmux_runs", return_value=True),
         patch("ai_cli.session.get_project_prefix", return_value="session"),
-        patch("ai_cli.main.trigger_background_update"),
+        patch("ai_cli.session_cli.install.trigger_background_update"),
         patch("ai_cli.session.cleanup_stale_sessions"),
         patch("ai_cli.session_launch.identity._resolve_session_identity", return_value=(SESSION, "session-tst-1")),
         patch("ai_cli.session.create_worktree", return_value=_worktree(tmp_path)),

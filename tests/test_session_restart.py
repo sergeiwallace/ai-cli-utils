@@ -29,6 +29,7 @@ from ai_cli import config, internal_dispatch, main, session_script
 from ai_cli import session_restart as restart
 from ai_cli import session_run_state as run_state
 from ai_cli.process_probe import ProcessIdentity, StartTimeMatch
+from ai_cli.session_cli import command as cli_command
 from ai_cli.session_launch import engine_command as launch_engine_command
 from ai_cli.session_launch import remote as launch_remote
 
@@ -1669,7 +1670,7 @@ def test_given_slot_when_restart_then_no_launch(world, monkeypatch):
     monkeypatch.setattr(main._session_naming, "resolve_host_alias", lambda: "box")
     monkeypatch.setattr(main._session, "_tmux_session_names", lambda: [world.session])
     launch = Mock(side_effect=AssertionError("launch reached"))
-    monkeypatch.setattr(main, "_dispatch_session", launch)
+    monkeypatch.setattr(cli_command, "_dispatch_session", launch)
     code, report, _ = world.cli("c", "1", "-p", "myproject", "-X")
     assert code == 0 and report["reason"] == "restarted"
     launch.assert_not_called()

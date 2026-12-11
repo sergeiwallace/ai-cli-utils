@@ -36,7 +36,7 @@ import pytest
 from conftest import is_update_child
 
 from ai_cli import main, self_update
-from ai_cli.main import _install_decision, cli, trigger_background_update
+from ai_cli.main import cli
 from ai_cli.self_update import (
     SKIP_AUTO_UPDATE_ENV,
     UPDATE_VERBOSE_ENV,
@@ -44,6 +44,9 @@ from ai_cli.self_update import (
     _do_update_or_deploy,
     _installed_source_fingerprint,
 )
+from ai_cli.session_cli import install as cli_install
+from ai_cli.session_cli import services as cli_services
+from ai_cli.session_cli.install import _install_decision, trigger_background_update
 from ai_cli.session_launch import launch as session_launch
 from ai_cli.session_launch import terminal as launch_terminal
 
@@ -115,8 +118,8 @@ def launch_version_check(tmp_path, monkeypatch, project, state):
 
     with (
         patch.object(self_update, "_auto_update_if_stale", new=_auto_update_if_stale),
-        patch.object(main, "_ensure_dolt_server"),
-        patch.object(main, "trigger_background_update"),
+        patch.object(cli_services, "_ensure_dolt_server"),
+        patch.object(cli_install, "trigger_background_update"),
         patch.object(self_update, "_running_uv_tool_venv", return_value=None),
         patch.object(main._tunnel, "_ensure_nats_tunnel"),
         patch.object(launch_terminal, "_exec_handoff", side_effect=SystemExit(42)),
@@ -153,7 +156,7 @@ def test_given_a_slow_version_check_when_launching_then_it_warns_once_and_contin
         return read_text(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_text", slow_read)
-    monkeypatch.setattr(main, "_LAUNCH_VERSION_CHECK_TIMEOUT", 0.05, raising=False)
+    monkeypatch.setattr(cli_install, "_LAUNCH_VERSION_CHECK_TIMEOUT", 0.05, raising=False)
     try:
         with pytest.raises(SystemExit) as exc:
             cli()
@@ -548,13 +551,13 @@ class TestEscapeHatches:
             patch.dict(os.environ, {SKIP_AUTO_UPDATE_ENV: "1"}),
             patch("sys.argv", ["ai", "c", "1"]),
             patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main._ensure_dolt_server"),
-            patch("ai_cli.main._ensure_wake_sidecar"),
-            patch("ai_cli.main._sync_launch_client", side_effect=AssertionError("must not sync client")),
+            patch("ai_cli.session_cli.services._ensure_dolt_server"),
+            patch("ai_cli.session_cli.services._ensure_wake_sidecar"),
+            patch("ai_cli.session_cli.install._sync_launch_client", side_effect=AssertionError("must not sync client")),
             patch("ai_cli.self_update._auto_update_if_stale", side_effect=AssertionError("must not auto-update")),
             patch("ai_cli.main._tunnel._ensure_nats_tunnel"),
             patch("ai_cli.main._process_manager._start_stale_session_reaper_for_launch"),
-            patch("ai_cli.main.run_launch_extensions"),
+            patch("ai_cli.session_cli.command.run_launch_extensions"),
             patch("ai_cli.session_launch.launch._do_session_launch", side_effect=SystemExit(0)),
             patch("subprocess.Popen", side_effect=AssertionError("must not spawn background upgrade")),
         ):

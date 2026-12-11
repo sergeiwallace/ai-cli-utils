@@ -15,6 +15,7 @@ from name_fleet import FLOW_BACKEND, HOST, HOST_ALIAS, OTHER_HOST, REPO, STEM, b
 
 from ai_cli import main, session_title
 from ai_cli import name_registry as reg
+from ai_cli.session_cli import command as cli_command
 from ai_cli.session_launch import identity as launch_identity
 
 pytestmark = FLOW_BACKEND
@@ -266,7 +267,7 @@ def test_given_the_short_and_long_name_flags_when_parsed_then_they_mean_the_same
     def capture(ctx, **options):
         seen.append({"options": options, "args": list(ctx.args)})
 
-    command = main.click.command(context_settings=main.SESSION_CONTEXT)(main._session_options(capture))
+    command = main.click.command(context_settings=cli_command.SESSION_CONTEXT)(cli_command._session_options(capture))
     from click.testing import CliRunner
 
     runner = CliRunner()

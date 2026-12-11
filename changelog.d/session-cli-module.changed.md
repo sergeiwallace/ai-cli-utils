@@ -1,0 +1,1 @@
+- The `ai c`, `ai g`, `ai p` and `ai cx` commands, the firstmate launch and `ai attach` moved out of `main.py` into a package of their own, `ai_cli.session_cli`. Behaviour is unchanged.

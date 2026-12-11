@@ -36,6 +36,8 @@ from . import transport as _transport
 from .internal_actions import INTERNAL_ACTIONS, UNKNOWN_ACTION_USAGE, internal_usage
 from .launch_reporter import LaunchReporter
 from .output import Tag, Untagged
+from .session_cli import chief as _chief_launch
+from .session_cli import install as _launch_install
 from .session_launch import claude_resume as _claude_resume
 from .session_launch import engine_command as _engine_command
 from .session_launch import identity as _session_identity
@@ -620,7 +622,7 @@ def _dispatch_internal(argv: list[str]) -> None:
         def forwarded_value(flag: str) -> str:
             return forwarded[forwarded.index(flag) + 1] if flag in forwarded[:-1] else ""
 
-        session_id = _main._running_chief_session(
+        session_id = _chief_launch._running_chief_session(
             forwarded_value("--machine-key"), forwarded_value("--fm-home"), forwarded_value("--name")
         )
         if not session_id:
@@ -628,7 +630,7 @@ def _dispatch_internal(argv: list[str]) -> None:
         _out.raw(Untagged.INTERNAL_REPLY, json.dumps({"session_id": session_id}))
         sys.exit(0)
     elif action == "get-version":
-        _out.raw(Untagged.INTERNAL_REPLY, _main._pkg_version_string())
+        _out.raw(Untagged.INTERNAL_REPLY, _launch_install._pkg_version_string())
         sys.exit(0)
     elif action == "get-migration-format":
         from .session_migrate import MIGRATION_FORMAT

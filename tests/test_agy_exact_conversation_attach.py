@@ -18,6 +18,7 @@ from test_session_reload_loop import _pane_history, _start_session, _wait_for_ag
 from test_session_reload_loop import tmux_socket as tmux_socket
 
 from ai_cli import agy_session, config, main, tmux_ownership
+from ai_cli.session_cli import attach as cli_attach
 from ai_cli.session_launch import agy_once as launch_agy_once
 from ai_cli.session_launch import claude_resume as launch_claude_resume
 from ai_cli.session_launch import terminal as launch_terminal
@@ -644,8 +645,8 @@ def test_given_real_tmux_manual_agy_pane_without_metadata_when_attaching_then_la
         time.sleep(0.05)
 
     assert observed_cmd == "agy", f"expected pane_current_command='agy', got {observed_cmd!r}"
-    assert main._g_session_client("g-myproject-manual") == "agy"
-    assert main._g_session_client("g-myproject-shell") is None
+    assert cli_attach._g_session_client("g-myproject-manual") == "agy"
+    assert cli_attach._g_session_client("g-myproject-shell") is None
 
     attach_calls: list[list[str]] = []
     monkeypatch.setattr(launch_claude_resume, "_resume_suspended_panes", lambda _name: None)
@@ -709,9 +710,9 @@ def test_given_real_tmux_marked_g_session_without_metadata_when_attaching_then_l
         check=True,
     )
 
-    assert main._g_session_client("g-myproject-marked") == "agy"
-    assert main._g_session_client("g-myproject-other") is None
-    assert main._probe_all_g_session_clients_from_tmux() == {
+    assert cli_attach._g_session_client("g-myproject-marked") == "agy"
+    assert cli_attach._g_session_client("g-myproject-other") is None
+    assert cli_attach._probe_all_g_session_clients_from_tmux() == {
         "g-myproject-marked": "agy",
         "g-myproject-other": None,
     }

@@ -17,7 +17,9 @@ from ai_cli import main as main_module
 from ai_cli import session as session_module
 from ai_cli import tmux_setup as tmux_setup_module
 from ai_cli.launch_reporter import InstallOrigin, LaunchReporter
-from ai_cli.main import _launch_install_origin, cli
+from ai_cli.main import cli
+from ai_cli.session_cli import command as command_module
+from ai_cli.session_cli.install import _launch_install_origin
 from ai_cli.session_launch import launch as launch_module
 from ai_cli.session_launch.launch import _do_session_launch
 
@@ -114,7 +116,7 @@ def test_given_reexec_marker_when_session_command_starts_then_it_reports_continu
         patch("sys.argv", ["ai", "c"]),
         patch("ai_cli.self_update._auto_update_if_stale", return_value=False),
         patch("ai_cli.session_launch.launch._do_session_launch"),
-        patch("ai_cli.main.trigger_background_update"),
+        patch("ai_cli.session_cli.install.trigger_background_update"),
         patch("ai_cli.tunnel._ensure_nats_tunnel"),
     ):
         with pytest.raises(SystemExit) as exc_info:
@@ -426,8 +428,8 @@ def test_given_no_launch_when_installed_is_asked_then_none_even_after_active_mad
 
 
 def _launch_functions() -> list[ast.FunctionDef]:
-    """``_session_command`` in the CLI module, and every function of the launch module but its two plan printers."""
-    cli_tree = ast.parse(Path(main_module.__file__).read_text(encoding="utf-8"))
+    """``_session_command`` in the engine command module, and every function of the launch module but its two plan printers."""
+    cli_tree = ast.parse(Path(command_module.__file__).read_text(encoding="utf-8"))
     launch_tree = ast.parse(Path(launch_module.__file__).read_text(encoding="utf-8"))
     return [
         node for node in ast.walk(cli_tree) if isinstance(node, ast.FunctionDef) and node.name == "_session_command"
@@ -453,7 +455,7 @@ def test_given_the_launch_path_when_scanned_then_no_line_bypasses_the_reporter()
         if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "print"
     ]
     assert prints == []
-    for module in (main_module, launch_module):
+    for module in (main_module, command_module, launch_module):
         assert "if reporter is not None" not in Path(module.__file__).read_text(encoding="utf-8")
 
 
@@ -565,10 +567,10 @@ def test_given_quiet_session_command_when_it_starts_then_the_active_reporter_car
 
     with (
         patch("sys.argv", ["ai", "c", "-q"]),
-        patch("ai_cli.main._ensure_dolt_server"),
+        patch("ai_cli.session_cli.services._ensure_dolt_server"),
         patch("ai_cli.self_update._auto_update_if_stale", return_value=False),
         patch("ai_cli.session_launch.launch._do_session_launch", side_effect=_capture),
-        patch("ai_cli.main.trigger_background_update"),
+        patch("ai_cli.session_cli.install.trigger_background_update"),
         patch("ai_cli.tunnel._ensure_nats_tunnel"),
     ):
         with pytest.raises(SystemExit) as exc_info:
