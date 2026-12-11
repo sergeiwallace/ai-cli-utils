@@ -1348,7 +1348,7 @@ class TestCliDispatchExtended:
         with (
             patch("sys.argv", ["ai", "color", "#e74c3c"]),
             patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch.dict(os.environ, {"AI_TMUX_SESSION": "session-1"}),
             patch("ai_cli.iterm2._load_iterm2_config", return_value=cfg),
             patch.dict("sys.modules", {"ai_cli.icon_generator": mock_ig}),
@@ -1362,7 +1362,7 @@ class TestCliDispatchExtended:
         with (
             patch("sys.argv", ["ai", "tunnel", "stop", "9222"]),
             patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch("ai_cli.tunnel._cmd_tunnel_stop") as mock_stop,
         ):
             with pytest.raises(SystemExit) as exc:
@@ -1374,7 +1374,7 @@ class TestCliDispatchExtended:
         with (
             patch("sys.argv", ["ai", "tunnel", "status"]),
             patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch("ai_cli.tunnel._cmd_tunnel_status") as mock_status,
         ):
             with pytest.raises(SystemExit) as exc:
@@ -1393,7 +1393,7 @@ class TestCliDispatchExtended:
         with (
             patch("sys.argv", ["ai", "color", first_name]),
             patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch.dict(os.environ, {"AI_TMUX_SESSION": "session-1"}),
             patch("ai_cli.iterm2._load_iterm2_config", return_value=cfg),
             patch.dict("sys.modules", {"ai_cli.icon_generator": mock_ig}),
@@ -1409,7 +1409,7 @@ class TestCliDispatchExtended:
         with (
             patch("sys.argv", ["ai", "color", "notacolor"]),
             patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch.dict(os.environ, {"AI_TMUX_SESSION": "session-1"}),
             patch("ai_cli.iterm2._load_iterm2_config", return_value=cfg),
         ):
@@ -1423,7 +1423,7 @@ class TestCliDispatchExtended:
         with (
             patch("sys.argv", ["ai", "color", "#e74c3c"]),
             patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch.dict(os.environ, {"AI_TMUX_SESSION": "session-1"}),
             patch("ai_cli.iterm2._load_iterm2_config", return_value=cfg),
             patch("ai_cli.icon_generator.cleanup_session_files", side_effect=RuntimeError("icon err")),
@@ -1835,7 +1835,7 @@ class TestDoSessionLaunchRegistryDiscovery:
             patch("ai_cli.config._get_project_registry_path", return_value=registry_path),
             patch("ai_cli.config._get_projects_dir", return_value=projects_dir),
             patch("ai_cli.session._get_projects_dir", return_value=projects_dir),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch("ai_cli.self_update._auto_update_if_stale"),
             patch("ai_cli.tunnel._ensure_nats_tunnel"),
             patch("ai_cli.session._resolve_is_remote", return_value=False),

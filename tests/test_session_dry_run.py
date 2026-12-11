@@ -21,7 +21,7 @@ import pytest
 from conftest import remote_allocation_reply, run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
-from ai_cli.main import _session_options
+from ai_cli.session_cli.command import _session_options
 from ai_cli.session_launch.launch import _do_session_launch
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")

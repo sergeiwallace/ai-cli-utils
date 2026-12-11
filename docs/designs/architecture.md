@@ -45,7 +45,7 @@ The tool installs as a single `ai` command. There is no server component — all
 
 | File | Description |
 |------|-------------|
-| `main.py` | Primary Click CLI entrypoint (`ai` command; ~4,600 lines): command dispatch and the click declarations of every command; hands `ai internal` to `internal_dispatch.py`, `ai update`/`ai deploy` to `self_update.py`, session launch to the `session_launch` package and the `ai migrate-session`/`ai adopt-session` work to `session_migrate_cli.py`, and delegates subsystem logic to the dedicated modules below |
+| `main.py` | Primary Click CLI entrypoint (`ai` command; ~3,300 lines): command dispatch and the click declarations of every command; hands `ai c`/`ai g`/`ai p`/`ai cx` to `session_cli/`, `ai internal` to `internal_dispatch.py`, `ai update`/`ai deploy` to `self_update.py`, session launch to the `session_launch` package and the `ai migrate-session`/`ai adopt-session` work to `session_migrate_cli.py`, and delegates subsystem logic to the dedicated modules below |
 | `output.py` | The one terminal-output interface: `emit(tag, op, message)` requires a `Tag` enum member and an operation from the configured vocabulary, and prefixes every line `[<tag>] <op>: `; `warning`/`error`, tagged prompts, `run_relayed` for child-process output, and `raw(Untagged.<reason>, ...)` for the named machine-readable exceptions. structlog builds one `Record` per line and Rich renders each element; owns TTY / `NO_COLOR` styling and the structured relay of a child `ai`'s records. Each record also goes to the per-launch log file (plain, datetime first, at or above `[output.sinks.file] min_level`) and, at or above `[output.sinks.telemetry] min_level`, to a telemetry buffer stored in one batch by `flush_sinks()` before a handoff or exit ([launcher-output-standard.md](launcher-output-standard.md) T-7). `store()` sends a record to those two sinks only, for the session script's lines, whose `ai internal emit` reply the script prints itself |
 | `output_settings.py` | The `[output]` table of `config.toml`: schema, load-time validation and call-time reading for every log-line element (enabled, order, delimiters, styles, patterns, operation vocabulary, datetime format and zone), layered over `data/output.toml`. An invalid table is set aside whole and each error names the file and dotted key; the file is re-read whenever it changes. Without a user table it never imports pydantic ([launcher-output-standard.md](launcher-output-standard.md) T-3) |
 | `output_validation.py` | The pydantic schema and checks for a user's `[output]` table, imported only when one exists ([launcher-output-standard.md](launcher-output-standard.md) T-3) |
@@ -151,6 +151,7 @@ The tool installs as a single `ai` command. There is no server component — all
 | `session_adopt_renames.py` | Name-keyed migration steps shared with retitling `ai adopt-session` |
 | `session_bare_owner.py` | Observe a directly exec'd bare agent without changing its terminal process |
 | `session_boot_unit.py` | Install a terminal-independent, one-shot boot relaunch service |
+| `session_cli/` | The engine commands `ai c`, `ai g`, `ai p` and `ai cx`: their shared options, the dispatch to an ordinary or a firstmate (chief) launch, the launch-time install check and re-exec, the optional Dolt server and wake sidecar ensures, and `ai attach`. One-way imports: its `command` module uses `chief`, `install` and `services`, and `chief` uses `attach`; none imports `main.py` |
 | `session_clients.py` | Unified contract (find, probe, rename, roll back) across AI client session stores |
 | `session_commands.py` | Session lifecycle, relaunch, and publication commands |
 | `session_delete.py` | Delete every artifact of one session and free its name (`ai delete-session`) |
@@ -158,6 +159,7 @@ The tool installs as a single `ai` command. There is no server component — all
 | `session_exit.py` | Durable, generation-fenced teardown for owning-host sessions |
 | `session_health.py` | Read-only health samples for supervised sessions and trigger streak evaluation |
 | `host_fence.py` | Boot-scoped fence that holds automatic launches during a batch exit, and the pending-launch reservations |
+| `session_launch/` | The session launch behind the engine commands (`_do_session_launch` and its steps): terminal handoffs, Claude Code resume, engine command and scripts, remote allocation, agy single runs, legacy-name migration and session identity; its `launch` module uses the rest and none uses it |
 | `session_launch_state.py` | Owning-host launch registration and lifecycle handoff adapters |
 | `session_lifecycle.py` | Bound lifecycle CLI subprocesses and retain final-exit veto state |
 | `session_lifecycle_script.py` | Shell helpers shared by the persistent supervisor and replaceable child body |

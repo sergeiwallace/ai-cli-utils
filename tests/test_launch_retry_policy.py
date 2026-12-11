@@ -71,12 +71,12 @@ def sidecar(tmp_path):
         return int(counter.read_text()) if counter.exists() else 0
 
     with ExitStack() as stack:
-        stack.enter_context(patch("ai_cli.main._ensure_dolt_server"))
+        stack.enter_context(patch("ai_cli.session_cli.services._ensure_dolt_server"))
         stack.enter_context(patch("ai_cli.main._tunnel._ensure_nats_tunnel"))
         launched = stack.enter_context(patch("ai_cli.session_launch.launch._do_session_launch"))
         stack.enter_context(patch("ai_cli.process_manager._start_stale_session_reaper_for_launch"))
         stack.enter_context(patch("ai_cli.session_launch.terminal._wake_sidecar_script", return_value=script))
-        stack.enter_context(patch("ai_cli.main._sidecar_unit_manager_available", return_value=True))
+        stack.enter_context(patch("ai_cli.session_cli.services._sidecar_unit_manager_available", return_value=True))
         yield MagicMock(plan=plan, calls=calls, launched=launched)
 
 

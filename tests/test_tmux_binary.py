@@ -29,6 +29,7 @@ from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from ai_cli import config as _config
 from ai_cli import tmux_binary, tmux_setup
 from ai_cli.main import cli
+from ai_cli.session_cli import attach as cli_attach
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -637,7 +638,7 @@ def test_given_tmux_client_server_mismatch_when_do_attach_runs_then_surfaces_std
         patch.object(tmux_binary, "which", return_value="/usr/bin/tmux"),
         pytest.raises(SystemExit) as exc_info,
     ):
-        _main._do_attach("c-myproject-1")
+        cli_attach._do_attach("c-myproject-1")
 
     assert exc_info.value.code == 1
     captured = capsys.readouterr()
@@ -657,7 +658,7 @@ def test_given_absent_tmux_session_when_do_attach_runs_then_reports_no_tmux_sess
         patch.object(_main.subprocess, "run", return_value=fake),
         pytest.raises(SystemExit) as exc_info,
     ):
-        _main._do_attach("c-myproject-1")
+        cli_attach._do_attach("c-myproject-1")
 
     assert exc_info.value.code == 1
     captured = capsys.readouterr()
@@ -665,12 +666,11 @@ def test_given_absent_tmux_session_when_do_attach_runs_then_reports_no_tmux_sess
 
 
 def test_given_missing_configured_tmux_when_do_attach_runs_then_reports_refusal_and_exits_one(tmp_path, capsys) -> None:
-    from ai_cli import main as _main
 
     missing = tmp_path / "missing-tmux"
     _write_config(f"[tmux]\nbinary = {_toml_path(missing)}\n")
     with pytest.raises(SystemExit) as exc_info:
-        _main._do_attach("c-myproject-1")
+        cli_attach._do_attach("c-myproject-1")
 
     assert exc_info.value.code == 1
     captured = capsys.readouterr()
@@ -687,7 +687,7 @@ def test_given_tmux_not_on_path_when_do_attach_runs_then_reports_not_found_and_e
         patch.object(_main.subprocess, "run", side_effect=FileNotFoundError("tmux")),
         pytest.raises(SystemExit) as exc_info,
     ):
-        _main._do_attach("c-myproject-1")
+        cli_attach._do_attach("c-myproject-1")
 
     assert exc_info.value.code == 1
     captured = capsys.readouterr()

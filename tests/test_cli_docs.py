@@ -17,7 +17,8 @@ import pytest
 from click.testing import CliRunner
 
 from ai_cli.cli_help import command_summary
-from ai_cli.main import SESSION_CONTEXT, _cli_group
+from ai_cli.main import _cli_group
+from ai_cli.session_cli.command import SESSION_CONTEXT
 from scripts import generate_docs as gen
 
 REPO = Path(__file__).resolve().parents[1]

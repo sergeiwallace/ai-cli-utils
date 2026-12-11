@@ -17,6 +17,7 @@ from ai_cli import main, session_commands, session_script
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
 from ai_cli.iterm2_restore import LAUNCH_REASON_VAR
+from ai_cli.session_cli import attach as cli_attach
 from ai_cli.session_launch import agy_once as launch_agy_once
 from ai_cli.session_launch import engine_command as launch_engine_command
 from ai_cli.session_launch import identity as launch_identity
@@ -381,7 +382,7 @@ def test_given_detached_boot_launch_when_attach_used_later_then_ac_2_5_existing_
     handoff = Mock(side_effect=SystemExit(0))
     monkeypatch.setattr(launch_terminal, "_exec_handoff", handoff)
     with pytest.raises(SystemExit):
-        main._do_attach(boot_record["name"])
+        cli_attach._do_attach(boot_record["name"])
     handoff.assert_called_once_with("tmux", ["tmux", "attach-session", "-t", boot_record["name"]])
 
 

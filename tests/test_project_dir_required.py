@@ -38,7 +38,7 @@ def launch_boundary():
     and none of them participates in resolving the project directory.
     """
     with (
-        patch("ai_cli.main.trigger_background_update"),
+        patch("ai_cli.session_cli.install.trigger_background_update"),
         patch("ai_cli.self_update._auto_update_if_stale"),
         patch("ai_cli.direnv_setup.ensure_direnv"),
         patch("ai_cli.config.detect_machine_profile", return_value=_HOST),
