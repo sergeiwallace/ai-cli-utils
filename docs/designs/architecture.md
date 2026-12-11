@@ -53,6 +53,7 @@ The tool installs as a single `ai` command. There is no server component — all
 | `launch_reporter.py` | The launch phase grammar (`[launch] Phase: outcome`, heartbeats, elapsed, `Ready:` handoff), written through `output` under `Tag.LAUNCH` |
 | `config.py` | XDG path helpers, `load_config`, session map read/write, project registry (loaded from `myproject.toml`) |
 | `direnv_setup.py` | Portable checks and approval helpers for project `.envrc` files |
+| `doctor_advisories.py` | The advisory rows `ai doctor` prints after its tool checks: the sshd warning and project alias conflicts |
 | `git_repair.py` | Detects and repairs missing tracked symlinks, phantom deletions, and bare-worktree configuration |
 | `session.py` | Session naming (`c-myproject-1` etc.), worktree creation/cleanup, legacy Gemini UUID/checkpoint lookup |
 | `agy_session.py` | Antigravity subscription guard, slot confirmation, and conversation resume |
