@@ -54,6 +54,12 @@ def _plain_environment(tmp_path, monkeypatch):
 def _windows_without_tmux(stack: ExitStack) -> None:
     for target, kwargs in [
         ("ai_cli.main.sys", {"new": _WindowsSys()}),
+        ("ai_cli.session_launch.terminal.sys", {"new": _WindowsSys()}),
+        ("ai_cli.session_launch.engine_command.sys", {"new": _WindowsSys()}),
+        ("ai_cli.session_launch.remote.sys", {"new": _WindowsSys()}),
+        ("ai_cli.session_launch.agy_once.sys", {"new": _WindowsSys()}),
+        ("ai_cli.session_launch.identity.sys", {"new": _WindowsSys()}),
+        ("ai_cli.session_launch.launch.sys", {"new": _WindowsSys()}),
         ("ai_cli.tmux_setup.tmux_present", {"return_value": False}),
         ("ai_cli.tmux_setup.tmux_runs", {"return_value": False}),
         ("ai_cli.compact_transport.probe_pty", {"return_value": NO_PTY_PLATFORM}),
@@ -71,7 +77,10 @@ def _dry_run(capsys, *flags: str) -> str:
             ("ai_cli.config.validate_registry_completeness", {"return_value": True}),
             ("ai_cli.session.get_project_prefix", {"return_value": "myproject"}),
             ("ai_cli.session.is_current_project_resolved", {"return_value": True}),
-            ("ai_cli.main._resolve_session_identity", {"return_value": ("c-myproject-7", "myproject-7")}),
+            (
+                "ai_cli.session_launch.identity._resolve_session_identity",
+                {"return_value": ("c-myproject-7", "myproject-7")},
+            ),
             ("ai_cli.main.os.execvp", {"side_effect": AssertionError("a dry run must not exec")}),
             # The checkout this runs in may carry an .envrc on a runner without direnv; that
             # warning belongs to direnv, not to the tmux and pty behaviour under test here.
@@ -138,6 +147,12 @@ def test_given_windows_with_a_working_tmux_opted_out_when_doctor_runs_then_it_do
     with ExitStack() as stack:
         for target, kwargs in [
             ("ai_cli.main.sys", {"new": _WindowsSys()}),
+            ("ai_cli.session_launch.terminal.sys", {"new": _WindowsSys()}),
+            ("ai_cli.session_launch.engine_command.sys", {"new": _WindowsSys()}),
+            ("ai_cli.session_launch.remote.sys", {"new": _WindowsSys()}),
+            ("ai_cli.session_launch.agy_once.sys", {"new": _WindowsSys()}),
+            ("ai_cli.session_launch.identity.sys", {"new": _WindowsSys()}),
+            ("ai_cli.session_launch.launch.sys", {"new": _WindowsSys()}),
             ("ai_cli.tmux_setup.tmux_runs", {"return_value": True}),
             ("ai_cli.tmux_setup.config_opts_out", {"return_value": True}),
             ("ai_cli.compact_transport.probe_pty", {"return_value": NO_PTY_PLATFORM}),

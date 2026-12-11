@@ -9,6 +9,8 @@ from conftest import run_cli
 from test_session_wake_watcher import launch  # noqa: F401
 
 from ai_cli import iterm2, main
+from ai_cli.session_launch import launch as session_launch
+from ai_cli.session_launch import terminal as launch_terminal
 
 SESSION = "c-myproject-tst-ada"
 CALLER_TTY = "/dev/ttys004"
@@ -19,18 +21,18 @@ def split_launch(launch, monkeypatch):  # noqa: F811
     """The tmux launch fixture on a macOS host whose new session has a live pane."""
     monkeypatch.setattr(main.sys, "platform", "darwin", raising=False)
     monkeypatch.setattr(iterm2, "sys", SimpleNamespace(platform="darwin"))
-    monkeypatch.setattr(main, "_tmux_session_has_live_pane", lambda name: True)
+    monkeypatch.setattr(launch_terminal, "_tmux_session_has_live_pane", lambda name: True)
     monkeypatch.delenv("TMUX", raising=False)
     monkeypatch.delenv("TMUX_PANE", raising=False)
     monkeypatch.setattr(iterm2, "_current_pane_tty", lambda: CALLER_TTY)
-    report = main._report_detached_launch
+    report = session_launch._report_detached_launch
 
     def report_then_exit(*args, **kwargs):
         """A detached launch returns and the command exits 0; the fixture waits for that exit."""
         report(*args, **kwargs)
         raise SystemExit(0)
 
-    monkeypatch.setattr(main, "_report_detached_launch", report_then_exit)
+    monkeypatch.setattr(session_launch, "_report_detached_launch", report_then_exit)
     launch.osascript = []
 
     def osascript(result):
@@ -100,7 +102,7 @@ def test_given_a_launch_inside_tmux_when_splitting_then_the_tmux_client_terminal
 
     split_launch.use_osascript(split_launch.with_osascript(OK))
     with patch("ai_cli.main.subprocess.run", side_effect=tmux):
-        main._split_attach(SESSION, main._launch_reporter.active())
+        session_launch._split_attach(SESSION, main._launch_reporter.active())
 
     assert 'if tty of s is "/dev/ttys009"' in split_launch.osascript[0][0][-1]
 
@@ -186,7 +188,7 @@ def test_given_the_split_flag_when_any_engine_launches_then_it_launches_detached
         seen.update(kwargs)
 
     with (
-        patch("ai_cli.main._do_session_launch", side_effect=record),
+        patch("ai_cli.session_launch.launch._do_session_launch", side_effect=record),
         patch("ai_cli.config.load_config", return_value={}),
     ):
         code, _, stderr = run_cli(["ai", engine, flag, "-d", "1"])
@@ -198,7 +200,7 @@ def test_given_the_split_flag_when_any_engine_launches_then_it_launches_detached
 
 @pytest.mark.parametrize(("conflict", "named"), [("-R", "-R/--remote"), ("-b", "-b/--bare")])
 def test_given_split_with_a_remote_or_bare_launch_when_launching_then_it_refuses_before_launching(conflict, named):
-    with patch("ai_cli.main._do_session_launch", side_effect=AssertionError("must not launch")):
+    with patch("ai_cli.session_launch.launch._do_session_launch", side_effect=AssertionError("must not launch")):
         code, _, stderr = run_cli(["ai", "g", "-A", conflict, "1"])
 
     assert code != 0

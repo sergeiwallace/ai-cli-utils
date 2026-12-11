@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from ai_cli import codex_session as identity
+from ai_cli.session_launch import terminal as launch_terminal
 
 SLOT = "cx-myproject-1"
 OLD = "11111111-2222-4333-8444-555555555555"
@@ -120,12 +121,12 @@ def test_given_unbound_metadata_when_prepared_then_even_present_candidate_is_not
 
 @pytest.mark.skipif(os.name != "posix", reason="Existing POSIX exec identity requirement")
 def test_given_legacy_slot_when_launch_approved_then_fake_handoff_starts_new_thread(legacy_slot, monkeypatch):
-    from ai_cli import codex_control, main
+    from ai_cli import codex_control
 
     _, record, _ = legacy_slot
     calls = []
     monkeypatch.setattr(codex_control, "start", lambda path: calls.append(path))
-    monkeypatch.setattr(main, "_exec_handoff", lambda binary, argv: calls.append(argv))
+    monkeypatch.setattr(launch_terminal, "_exec_handoff", lambda binary, argv: calls.append(argv))
     monkeypatch.setenv(identity.SLOT_RECORD_ENV, "fixture-record")
     monkeypatch.setenv(identity.LAUNCH_TOKEN_ENV, "fixture-token")
     assert identity.main(invocation(legacy_slot, operation="launch", options=("--start-fresh", SLOT))) == 0

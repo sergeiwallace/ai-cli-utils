@@ -14,8 +14,9 @@ import pytest
 from click.testing import CliRunner
 from name_fleet import HOST, HOST_ALIAS, POLICY_TOML, REPO, STEM, build_fleet, quiet_reporter
 
-from ai_cli import main, session_title
+from ai_cli import session_title
 from ai_cli.main import _cli_group
+from ai_cli.session_launch import identity as launch_identity
 
 POLICY_WITH_HOST = POLICY_TOML + f"\n[hosts.{HOST}]\nenabled = false\n"
 
@@ -91,7 +92,7 @@ def test_given_a_freshly_seeded_config_when_a_launch_names_its_session_then_no_l
     monkeypatch.setattr("ai_cli.session._tmux_session_names", list)
     reporter, stream = quiet_reporter()
 
-    _session_id, title = main._resolve_session_identity(
+    _session_id, title = launch_identity._resolve_session_identity(
         "c",
         STEM,
         "",
@@ -99,7 +100,7 @@ def test_given_a_freshly_seeded_config_when_a_launch_names_its_session_then_no_l
         is_remote=False,
         use_tmux=True,
         legacy_prefix=REPO,
-        naming=main._NamingRequest(),
+        naming=launch_identity._NamingRequest(),
         repo=REPO,
         repo_alias=REPO,
         host_alias=HOST_ALIAS,

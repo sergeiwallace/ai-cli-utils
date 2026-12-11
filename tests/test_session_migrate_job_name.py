@@ -18,7 +18,7 @@ import test_session_migrate
 from test_session_migrate import NEW, OLD, UUID, _migrate, run_cli
 
 from ai_cli.cc_migrate import cc_project_dir
-from ai_cli.main import _find_migrated_cc_session
+from ai_cli.session_launch.claude_resume import _find_migrated_cc_session
 
 slot = test_session_migrate.slot
 

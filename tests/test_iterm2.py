@@ -218,8 +218,8 @@ class TestAssignIterm2ColorSlot:
         assert len({slot1, slot2, slot3}) == 3
 
     def test_when_all_slots_occupied_uses_hash_based_fallback(self, tmp_path):
-        # When all palette slots are occupied, fallback is MD5(ai_name) % len(palette).
-        # md5("session-4") % 2 == 1, so slot 1 = blue (#1e88e5). The third name is
+        # When all palette slots are occupied, fallback is SHA-256(ai_name) % len(palette).
+        # sha256("session-5") % 2 == 1, so slot 1 = blue (#1e88e5). The third name is
         # chosen for that parity on purpose: a name hashing to 0 would expect the
         # FIRST palette entry, which is also what a broken fallback that ignored the
         # hash and returned slot 0 would give -- so the assertion would hold for the
@@ -230,7 +230,7 @@ class TestAssignIterm2ColorSlot:
                 with patch("ai_cli.iterm2._load_iterm2_config", return_value=cfg):
                     _assign_iterm2_color_slot("session-1", "c")
                     _assign_iterm2_color_slot("session-2", "c")
-                    slot3 = _assign_iterm2_color_slot("session-4", "c")
+                    slot3 = _assign_iterm2_color_slot("session-5", "c")
         assert slot3 == "1e88e5"
 
     def test_stale_lease_pruned_on_assignment(self, tmp_path):

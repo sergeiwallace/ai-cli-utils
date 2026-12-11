@@ -114,7 +114,7 @@ def test_given_the_projects_root_as_cwd_when_launching_for_real_with_p_then_the_
         patch("ai_cli.main._tunnel._ensure_nats_tunnel"),
         patch("ai_cli.main._process_manager._start_stale_session_reaper_for_launch"),
         patch("ai_cli.trust.ensure_workspace_trusted"),
-        patch("ai_cli.main._exec_with_direnv", side_effect=handoff),
+        patch("ai_cli.session_launch.terminal._exec_with_direnv", side_effect=handoff),
         pytest.raises(_Handoff),
     ):
         run_cli(["ai", "c", "-N", "cleo", "-p", "myp", "-b"], config=_CONFIG)
