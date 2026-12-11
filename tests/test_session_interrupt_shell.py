@@ -329,7 +329,7 @@ def pane_session(request, tmp_path, monkeypatch):
                     f"sys.exit(run_ssh_with_reconnect({[str(fake_remote)]!r}, "
                     f"{[sys.executable, '-c', 'pass']!r}))\n"
                     if remote
-                    else f"from ai_cli.main import _exec_handoff\n_exec_handoff({attach[0]!r}, {attach!r})\n"
+                    else f"from ai_cli.session_launch.terminal import _exec_handoff\n_exec_handoff({attach[0]!r}, {attach!r})\n"
                 )
             )
             assert tmux("new-session", "-d", "-s", "caller", "-c", str(local_dir), shell, "-i").returncode == 0
@@ -361,7 +361,9 @@ def pane_session(request, tmp_path, monkeypatch):
             assert subprocess.run([*outer, *client], capture_output=True, check=False, timeout=10).returncode == 0
             assert _wait(lambda: bool(tmux("list-clients", "-t", "=caller").stdout)), self.capture()
             runner = tmp_path / "switch.py"
-            runner.write_text(f"from ai_cli.main import _attach_terminal\n_attach_terminal({'=' + self.name!r})\n")
+            runner.write_text(
+                f"from ai_cli.session_launch.terminal import _attach_terminal\n_attach_terminal({'=' + self.name!r})\n"
+            )
             stamp = 'printf \'%s\\n%s\\n\' "$$" "$PWD" > '
             command = (
                 stamp

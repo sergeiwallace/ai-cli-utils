@@ -9,10 +9,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from ai_cli import config, main
+from ai_cli import config
 from ai_cli import process_probe as probes
 from ai_cli import session_restart as restart
 from ai_cli.process_probe import ProcfsProbe, PsutilProbe, StartTimeMatch
+from ai_cli.session_launch import claude_resume as launch_claude_resume
 
 
 def test_given_non_utf8_locale_when_adapter_outputs_utf8_then_text_is_preserved(monkeypatch):
@@ -357,7 +358,7 @@ def test_given_string_marker_when_registry_liveness_checked_then_birth_is_compar
     root = tmp_path / "101"
     root.mkdir()
     (root / "stat").write_text("101 (claude) S " + "0 " * 18 + "21660029\n", encoding="utf-8")
-    assert main._cc_record_liveness({"pid": 101, "procStart": recorded}, tmp_path) == (
+    assert launch_claude_resume._cc_record_liveness({"pid": 101, "procStart": recorded}, tmp_path) == (
         "live" if recorded == "21660029" else "unproven"
     )
 

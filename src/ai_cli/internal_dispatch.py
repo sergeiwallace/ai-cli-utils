@@ -36,6 +36,12 @@ from . import transport as _transport
 from .internal_actions import INTERNAL_ACTIONS, UNKNOWN_ACTION_USAGE, internal_usage
 from .launch_reporter import LaunchReporter
 from .output import Tag, Untagged
+from .session_launch import claude_resume as _claude_resume
+from .session_launch import engine_command as _engine_command
+from .session_launch import identity as _session_identity
+from .session_launch import launch as _session_launch
+from .session_launch import remote as _remote_launch
+from .session_launch import terminal as _terminal
 
 _EMIT_TARGETS = {"terminal", "plain"}
 
@@ -54,7 +60,7 @@ def _internal_emit(args: list[str]) -> int:
     to the launch log and to telemetry, under their ``[output.sinks.*]`` settings.
     """
     usage = internal_usage("emit")
-    if len(args) < 5 or args[1] not in _main._EMIT_LEVELS or args[3] not in _EMIT_TARGETS:
+    if len(args) < 5 or args[1] not in _terminal._EMIT_LEVELS or args[3] not in _EMIT_TARGETS:
         _out.emit(Tag.INTERNAL, "usage", usage, err=True)
         return 1
     try:
@@ -66,7 +72,7 @@ def _internal_emit(args: list[str]) -> int:
         _out.emit(Tag.INTERNAL, "usage", f"ai internal emit: {args[2]!r} is not in the operation vocabulary", err=True)
         return 1
     color = args[3] == "terminal" and _out.color_allowed()
-    record = _out.make_record(tag, " ".join(args[4:]), op=args[2], level=_main._EMIT_LEVELS[args[1]])
+    record = _out.make_record(tag, " ".join(args[4:]), op=args[2], level=_terminal._EMIT_LEVELS[args[1]])
     _out.raw(Untagged.INTERNAL_REPLY, _out.render_record(record, color=color))
     _store_session_records([record])
     return 0
@@ -436,25 +442,25 @@ def _dispatch_internal(argv: list[str]) -> None:
             found = (
                 _main._pick_cc_restart_transcript(cwd, title)
                 if restarting
-                else _main._pick_cc_resume_transcript(cwd, title, Tag.INTERNAL)
+                else _claude_resume._pick_cc_resume_transcript(cwd, title, Tag.INTERNAL)
             )
             if found is None:
-                lone = _main._find_lone_mismatched_cc_session(cwd, title)
-                if lone is not None and _main._confirm_mismatched_title_resume(title, lone):
+                lone = _claude_resume._find_lone_mismatched_cc_session(cwd, title)
+                if lone is not None and _claude_resume._confirm_mismatched_title_resume(title, lone):
                     found = lone
             return found
 
         try:
-            matched, _restored = _main._pick_with_archive_restore(_main._cc_project_dir(cwd), pick)
+            matched, _restored = _claude_resume._pick_with_archive_restore(_claude_resume._cc_project_dir(cwd), pick)
         except _transcript_restore.TranscriptRestoreError as exc:
             _out.error(Tag.INTERNAL, "resume", str(exc))
             sys.exit(_RESTORE_FAILED_STATUS)
-        except _main._ClaudeRestartTranscriptError as exc:
+        except _claude_resume._ClaudeRestartTranscriptError as exc:
             _out.error(Tag.INTERNAL, "resume", str(exc))
             sys.exit(1)
         if matched is not None:
-            _main._cc_session_id(matched)
-            is_live, pid = _main._cc_session_is_live(matched)
+            _claude_resume._cc_session_id(matched)
+            is_live, pid = _claude_resume._cc_session_is_live(matched)
             if is_live:
                 if restarting:
                     _out.raw(Untagged.INTERNAL_REPLY, str(matched))
@@ -547,7 +553,7 @@ def _dispatch_internal(argv: list[str]) -> None:
             project_dir = _config._find_project_dir(project) if project else None
             try:
                 repo_root = project_dir if project_dir and project_dir.is_dir() else _session.detect_repo_root()
-                target = _main._resolve_resume_target(
+                target = _session_identity._resolve_resume_target(
                     engine,
                     naming_prefix,
                     launch_naming.legacy_prefix,
@@ -564,7 +570,7 @@ def _dispatch_internal(argv: list[str]) -> None:
             if target.session:
                 session_id, ai_name = target.session, _session._session_slot_name(engine, target.session)
             else:
-                session_id, ai_name = _main._session_id(engine, target.title, True), target.title
+                session_id, ai_name = _session_identity._session_id(engine, target.title, True), target.title
             _out.raw(Untagged.INTERNAL_REPLY, json.dumps({"session_id": session_id, "ai_name": ai_name}))
             sys.exit(0)
         # The remote host names and reserves the session, so the row's machine is the
@@ -572,7 +578,7 @@ def _dispatch_internal(argv: list[str]) -> None:
         from . import name_prompt as _name_prompt
 
         try:
-            session_id, ai_name = _main._resolve_session_identity(
+            session_id, ai_name = _session_identity._resolve_session_identity(
                 engine,
                 naming_prefix,
                 name,
@@ -603,7 +609,7 @@ def _dispatch_internal(argv: list[str]) -> None:
                         }
                     ),
                 )
-            _main._naming_exit(_launch_reporter.active(), exc.message, exc.code)
+            _session_identity._naming_exit(_launch_reporter.active(), exc.message, exc.code)
         _out.raw(Untagged.INTERNAL_REPLY, json.dumps({"session_id": session_id, "ai_name": ai_name}))
         sys.exit(0)
     elif action == "resolve-chief-session":
@@ -644,12 +650,12 @@ def _dispatch_internal(argv: list[str]) -> None:
             sys.exit(1)
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            script = _main._engine_script_from_meta(meta, expected_session=tmux_session)
+            script = _engine_command._engine_script_from_meta(meta, expected_session=tmux_session)
         except Exception as exc:
             _out.emit(Tag.INTERNAL, "refresh", f"Failed to read session metadata: {exc}", err=True)
             sys.exit(1)
         stable_path = state_dir / "sessions" / f"{tmux_session}.sh"
-        _main._write_launch_script_if_changed(stable_path, script)
+        _engine_command._write_launch_script_if_changed(stable_path, script)
         _out.raw(Untagged.INTERNAL_REPLY, str(stable_path))
         sys.exit(0)
     elif action == "write-stable-script":
@@ -881,7 +887,7 @@ def _dispatch_internal(argv: list[str]) -> None:
         handoff_session_name = str(state.get("session_name") or "") or None
         on_clean_exit = (
             functools.partial(
-                _main._mark_session_ended,
+                _session_launch._mark_session_ended,
                 reporter,
                 record_id,
                 kind="remote",
@@ -892,7 +898,7 @@ def _dispatch_internal(argv: list[str]) -> None:
             if record_id
             else None
         )
-        on_exit_receipt = (lambda: _main._receive_remote_exit(record_id)) if record_id else None
+        on_exit_receipt = (lambda: _remote_launch._receive_remote_exit(record_id)) if record_id else None
         try:
             if state["mode"] == "ssh":
                 outcome_raw = state.get("outcome_path")

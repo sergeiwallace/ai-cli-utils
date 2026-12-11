@@ -30,7 +30,8 @@ from pathlib import Path
 import test_reload_progress
 from test_reload_progress import SESSION, Session, harness_environment, session_factory  # noqa: F401
 
-from ai_cli import main, session_script
+from ai_cli import session_script
+from ai_cli.session_launch import engine_command as launch_engine_command
 
 pytestmark = pytest.mark.real_pty
 
@@ -83,7 +84,7 @@ def generation_swap(monkeypatch, tmp_path, session_factory):  # noqa: F811
                 worktree_dir=str(tmp_path / "worktree"),
                 launch_log_path=str(child_log) if child_log is not None else None,
             )
-        assert main._write_launch_script_if_changed(script, replacement)
+        assert launch_engine_command._write_launch_script_if_changed(script, replacement)
         stamp = int(time.time()) + 3600
         os.utime(script, (stamp, stamp))
         release.write_text("", encoding="utf-8")

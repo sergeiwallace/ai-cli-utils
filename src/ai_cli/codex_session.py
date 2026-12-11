@@ -918,7 +918,7 @@ def main(argv: list[str] | None = None) -> int:
                     command.append(prompt)
                 # POSIX exec preserves pid and birth marker, including through
                 # executable shims. No child can run before the reservation exists.
-                from .main import _exec_handoff
+                from .session_launch.terminal import _exec_handoff
 
                 close_launch_log()
                 _exec_handoff(command[0], command)
