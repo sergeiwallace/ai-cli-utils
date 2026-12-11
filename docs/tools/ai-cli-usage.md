@@ -151,6 +151,7 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai release-name`](../reference/cli.md#ai-release-name) | Session names: release one name once its worktree and transcript are both gone |
 | [`ai remove-name`](../reference/cli.md#ai-remove-name) | Session names: remove a name that was added by hand |
 | [`ai resolve-name`](../reference/cli.md#ai-resolve-name) | Session names: print the current title of a session title, following every recorded rename |
+| [`ai retire-identity`](../reference/cli.md#ai-retire-identity) | Retire a registered Claude Code, Codex, or Antigravity session by its title. |
 | [`ai retire-session`](../reference/cli.md#ai-retire-session) | Retire a dead session's worktree (its home slot `.worktrees/NAME`, or a probe's): anchor its branch tips, then remove the checkout and its registry entry. |
 | [`ai seed-name-verdicts`](../reference/cli.md#ai-seed-name-verdicts) | Session names: apply the owner's approvals from a seed file, after checking it part by part against the owner-approved oracle the cutover record pins |
 | [`ai session-reaper`](../reference/cli.md#ai-session-reaper) | Independently managed stale-session reaper |
@@ -1018,9 +1019,9 @@ Python cleanup survives it.
 ### ai cdp
 
 ```bash
-ai cdp start [-p|--port N] [-I|--no-incognito] [-t|--tunnel] [-L|--forward]
-ai cdp stop  [-p|--port N] [-t|--tunnel]
-ai cdp status
+ai cdp start [-p|--port N] [-P|--profile NAME] [-I|--no-incognito] [-t|--tunnel] [-L|--forward]
+ai cdp stop  [-p|--port N] [-P|--profile NAME] [-t|--tunnel]
+ai cdp status [-p|--port N] [-P|--profile NAME]
 ```
 
 Launches and manages a Chrome, Chromium or Microsoft Edge instance with the Chrome DevTools
@@ -1030,29 +1031,38 @@ manually. Edge is supported because some managed endpoints ship Edge and no Chro
 Chromium-derived it takes the same flags and is found by the same port scan, so nothing
 downstream distinguishes them.
 
-- `start` — launches Chrome in the background with `--remote-debugging-port=<port>` and
-  `--user-data-dir=/tmp/chrome-debug-<port>` (required to force a fresh process). Adds
-  `--incognito` by default (disable with `--no-incognito` / `-I`). Waits up to 5 s for
-  `localhost:<port>/json/version` to respond, then prints `CDP ready at localhost:<port>`.
-  Idempotent — prints "already running" if a live process is registered on that port.
-  Writes PID to `~/.local/state/ai-cli-utils/cdp-<port>.pid`.
+- `start` launches Chrome in the background with the selected user-data directory and port.
+  Use `-I`/`--no-incognito` to keep sign-ins across browser restarts. If another process
+  holds the requested port, use the port reported by `start` in subsequent commands.
   - `-t`/`--tunnel` — also starts an SSH tunnel for the CDP port after Chrome launches.
     Defaults to a **reverse tunnel** (`-R`) so remote machines can reach the local Chrome
     via `localhost:<port>`. Pass `-L`/`--forward` to use a forward tunnel instead.
-- `stop` — sends SIGTERM to the registered process and removes the PID file.
-  Silent if no process is registered on that port. Pass `-t`/`--tunnel` to also stop
-  the SSH tunnel registered on the same port.
-- `status` — lists all registered CDP processes with port, PID, and alive/dead state.
-  Cleans up stale PID files for dead processes.
+- `stop` terminates the registered browser and removes its PID and launch attestation.
+  Omit `--port` to use the configured default. Pass `-t`/`--tunnel` to also stop the SSH
+  tunnel on that port.
+- `status` lists registered processes for the selected profile and removes stale records.
+  Pass `--port` to check a specific port. Omit `--profile` to list the default profile's processes.
 
-Options and defaults: [`ai cdp start`](../reference/cli.md#ai-cdp-start) and
-[`ai cdp stop`](../reference/cli.md#ai-cdp-stop) in the CLI reference.
+Profile names accept ASCII letters, digits, underscores, and hyphens. Names are case-insensitive.
+If `[cdp].profile_dir` ends in `automation`, `--profile account-2` uses the sibling directory
+`automation-account-2` and keeps its own process records. Use a different port for each
+running profile.
+
+```bash
+ai cdp start --profile account-2 --port 9333 --no-incognito
+ai cdp status --profile account-2
+ai cdp stop --profile account-2 --port 9333
+```
+
+See the reference for [`ai cdp start`](../reference/cli.md#ai-cdp-start),
+[`ai cdp status`](../reference/cli.md#ai-cdp-status), and [`ai cdp stop`](../reference/cli.md#ai-cdp-stop).
 
 **Config (`[cdp]` section in `config.toml`):**
 
 ```toml
 [cdp]
 # binary_path = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+# profile_dir = "~/.local/share/ai-cli-utils/chrome-profiles/automation"
 # port = 9222
 # wm_class = "cdp-chrome"
 ```
@@ -1116,9 +1126,13 @@ a push to `main`.
 The pull request route uses `copier-update/<short-template-sha>` as the head branch and
 targets `main`. It reports an existing open pull request for that head, or uses `gh` to
 open one. If the remote branch already exists, the command reuses it. The run summary shows
-the pull request number and URL. A pending pull request counts as success. If the branch push
-or a `gh` command fails, the command saves a verified backup anchor, files a recovery issue,
-and returns a nonzero exit code.
+the pull request number and URL. A pending pull request counts as success.
+
+With publishing enabled, the command checks GitHub for archived repositories before preparing
+updates. If the host explicitly rejects publication because a repository is archived or read-only,
+a clean temporary checkout is removed and the project counts as skipped. Skipped projects appear
+in the summary and contribute zero failures. Other pull request publication failures go through
+recovery, which saves a verified backup anchor, files a recovery issue, and returns a nonzero exit code.
 
 A project with no `.beads/` of its own, because its work is tracked in another repository's
 store, never gets a store created. When its entry in the fleet project registry

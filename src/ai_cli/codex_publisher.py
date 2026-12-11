@@ -73,6 +73,7 @@ class Settings:
     refresh_seconds: int
     enroll_window_seconds: int
     remote_flag: str
+    lease_seconds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -94,12 +95,18 @@ def load_settings(*, report: bool) -> Settings | None:
         return None
     if not section["command"]:
         return None
+    lease = section.get("lease_seconds")
+    refresh = section["refresh_seconds"]
+    timeout = section["timeout_ms"]
+    if lease is not None:
+        refresh = min(refresh, 10, lease // 3)
     return Settings(
         tuple(section["command"]),
-        section["timeout_ms"],
-        section["refresh_seconds"],
+        timeout,
+        refresh,
         section["enroll_window_seconds"],
         section["remote_flag"],
+        lease,
     )
 
 
@@ -178,7 +185,10 @@ def run_phase(
         )
     except OSError as exc:
         return PhaseResult("not-started", f"the publisher could not be started ({exc.strerror or exc})")
-    deadline = time.monotonic() + settings.timeout_ms / 1000
+    timeout_ms = settings.timeout_ms
+    if phase == "refresh" and settings.lease_seconds is not None:
+        timeout_ms = min(timeout_ms, 15000, settings.lease_seconds * 1000 // 3)
+    deadline = time.monotonic() + timeout_ms / 1000
     pending_input: bytes | None = payload
     while True:
         if cancelled is not None and cancelled():
@@ -193,9 +203,7 @@ def run_phase(
         except subprocess.TimeoutExpired:
             if cancelled is None or time.monotonic() >= deadline:
                 _kill_group(child)
-                return PhaseResult(
-                    "uncertain", f"the publisher's {phase} did not answer within {settings.timeout_ms} ms"
-                )
+                return PhaseResult("uncertain", f"the publisher's {phase} did not answer within {timeout_ms} ms")
             pending_input = None
     _record_diagnostics(phase, stderr)
     response = _parse_response(stdout, phase)
@@ -592,7 +600,8 @@ def monitor(tmux_session: str, wrapper_pid: int, launch_id: str) -> int:
     request = {"schemaVersion": SCHEMA_VERSION, "recordId": handoff["recordId"], "enginePid": engine_pid}
     tick = min(HEARTBEAT_SECONDS, settings.refresh_seconds)
     started = time.monotonic()
-    next_tick = started + tick
+    enroll_tick = min(tick, settings.enroll_window_seconds / 2)
+    next_tick = started + enroll_tick
     enrolled = False
     last_refresh = started
     refresh_failures = 0
@@ -612,7 +621,7 @@ def monitor(tmux_session: str, wrapper_pid: int, launch_id: str) -> int:
             return 0
         now = time.monotonic()
         if active and now >= next_tick:
-            next_tick = now + tick
+            next_tick = now + tick if enrolled else min(now + enroll_tick, started + settings.enroll_window_seconds)
             if not enrolled:
                 if now - started >= settings.enroll_window_seconds:
                     _finish(settings, path, state)
@@ -627,17 +636,22 @@ def monitor(tmux_session: str, wrapper_pid: int, launch_id: str) -> int:
                     if result.outcome == "accepted":
                         if _enroll_slot(handoff, settings.timeout_ms):
                             enrolled, last_refresh = True, time.monotonic()
+                            next_tick = last_refresh + tick
+                            if settings.lease_seconds is not None:
+                                last_refresh -= settings.refresh_seconds
+                                next_tick = time.monotonic()
                         else:
                             result = PhaseResult("unavailable", "the attached Codex thread could not be identified")
                             active = _give_up(settings, path, state, "enroll", result)
                     elif result.outcome != "pending":
                         active = _give_up(settings, path, state, "enroll", result)
             elif now - last_refresh >= settings.refresh_seconds:
+                refresh_started = time.monotonic()
                 result = run_phase(settings, "refresh", request, cancelled=stopping)
                 if result.outcome == "interrupted":
                     continue
                 if result.outcome == "accepted":
-                    last_refresh = time.monotonic()
+                    last_refresh = refresh_started if settings.lease_seconds is not None else time.monotonic()
                     refresh_failures = 0
                     next_tick = last_refresh + tick
                 elif result.outcome == "unavailable":

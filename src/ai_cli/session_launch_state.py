@@ -8,7 +8,7 @@ from pathlib import Path
 
 import portalocker
 
-from . import config, host_fence, session_registry
+from . import config, host_fence, name_registry, session_registry
 from . import session_run_state as state
 
 
@@ -184,11 +184,16 @@ def admit(reporter, session_id: str, boot_authorization: str, name, restored, de
         return host_fence.reserve(doc, session_id)
 
     try:
+        registry = name_registry.discover().registry
+        title = state.canonical_name(session_id)
+        if registry is not None and (retirement := name_registry.cached_retirement(registry, title)):
+            raise ValueError(f"{title} is {retirement} and its name stays reserved")
         session_registry._mutate(admit_and_reserve, dirty=False, timeout=2)
     except (
         ValueError,
         OSError,
         session_registry.RegistryError,
+        name_registry.RegistryError,
         portalocker.exceptions.LockException,
     ) as exc:
         refusal = (

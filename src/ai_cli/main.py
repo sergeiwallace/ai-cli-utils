@@ -31,6 +31,7 @@ from . import codex_session as _codex_session
 from . import compact_transport as _compact_transport
 from . import config as _config
 from . import direnv_setup as _direnv_setup
+from . import doctor_advisories as _doctor_advisories
 from . import firstmate as _firstmate
 from . import iterm2 as _iterm2
 from . import iterm2_restore as _iterm2_restore
@@ -8992,8 +8993,7 @@ def cmd_doctor(dry_run):
     ):
         _out.emit(Tag.DOCTOR, "check", f"  {'OK  ' if present else 'MISS'}  {label:<8} {note}")
 
-    if sshd_advisory := _transport.check_local_sshd_max_startups():
-        _out.emit(Tag.DOCTOR, "check", f"  WARN  {'sshd':<8} {sshd_advisory}")
+    _doctor_advisories.emit()
 
     # Each agent CLI resolved as a launch from here resolves it: on the PATH of this
     # directory's direnv environment, through shutil.which (PATHEXT on Windows). A shell's
@@ -11589,33 +11589,33 @@ def cmd_cdp_group():
 
 @cmd_cdp_group.command("start", help="Launch Chrome with a CDP port")
 @click.option("-p", "--port", type=int, default=None, help="CDP port (default: [cdp].port in config)")
+@_tunnel._cdp_profile_option
 @click.option("-I", "--no-incognito", is_flag=True, help="Use a normal (persistent) profile")
 @click.option("-t", "--tunnel", is_flag=True, help="Start an SSH tunnel alongside Chrome")
 @click.option("-L", "--forward", is_flag=True, help="Use forward tunnel (default: reverse)")
-def cmd_cdp_start(port, no_incognito, tunnel, forward):
+def cmd_cdp_start(port, profile, no_incognito, tunnel, forward):
     config = _config.load_config()
-    _default_port = config.get("cdp", {}).get("port", 9222)
-    if port is None:
-        port = _default_port
-    _tunnel._cmd_cdp_start(port, not no_incognito, config, tunnel=tunnel, forward=forward)
+    port = config.get("cdp", {}).get("port", 9222) if port is None else port
+    _tunnel._cmd_cdp_start(port, not no_incognito, config, tunnel=tunnel, forward=forward, profile=profile)
     sys.exit(0)
 
 
 @cmd_cdp_group.command("stop", help="Stop a CDP-launched Chrome instance")
 @click.option("-p", "--port", type=int, default=None, help="CDP port")
+@_tunnel._cdp_profile_option
 @click.option("-t", "--tunnel", is_flag=True, help="Also stop the SSH tunnel for this port")
-def cmd_cdp_stop(port, tunnel):
+def cmd_cdp_stop(port, profile, tunnel):
     config = _config.load_config()
-    _default_port = config.get("cdp", {}).get("port", 9222)
-    if port is None:
-        port = _default_port
-    _tunnel._cmd_cdp_stop(port, tunnel=tunnel)
+    port = config.get("cdp", {}).get("port", 9222) if port is None else port
+    _tunnel._cmd_cdp_stop(port, tunnel=tunnel, profile=profile)
     sys.exit(0)
 
 
 @cmd_cdp_group.command("status", help="Show CDP Chrome status")
-def cmd_cdp_status():
-    _tunnel._cmd_cdp_status()
+@click.option("-p", "--port", type=int, help="Show only this CDP port")
+@_tunnel._cdp_profile_option
+def cmd_cdp_status(port, profile):
+    _tunnel._cmd_cdp_status(profile=profile, port=port)
     sys.exit(0)
 
 

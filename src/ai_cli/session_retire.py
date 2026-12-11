@@ -64,6 +64,7 @@ from pathlib import Path
 import psutil
 
 from . import config as _config
+from . import launch_lock, name_registry, session_naming, session_reconcile, session_run_state
 from . import session_migrate as _session_migrate
 from . import session_registry as _session_registry
 from . import vscode_interpreter_state as _vscode
@@ -78,7 +79,9 @@ from .stale_session_reaper import (
     HEARTBEAT_VERSION,
     current_boot_generation,
     encode_ledger_component,
+    heartbeat_path,
     read_reaper_config,
+    remove_heartbeat,
 )
 
 ANCHOR_NAMESPACE = "refs/preserved/retire-session"
@@ -131,6 +134,23 @@ def _resolve(repo: Path, ref: str) -> str | None:
     return res.stdout.strip() if res.returncode == 0 and res.stdout.strip() else None
 
 
+def _session_heartbeats(name: str, state: Path) -> Iterator[tuple[Path, dict | str]]:
+    variants = set(_session_variants(name))
+    prefixes = tuple(f"{encode_ledger_component(v)}-" for v in variants)
+    for path in sorted((state / "session-heartbeats").glob("*.json")):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            if path.name.startswith(prefixes):
+                yield path, f"{path} is unreadable"
+            continue
+        if not isinstance(record, dict) or record.get("session_name") not in variants:
+            if not isinstance(record, dict) and path.name.startswith(prefixes):
+                yield path, f"{path} is not a heartbeat record"
+            continue
+        yield path, record
+
+
 def _fresh_heartbeats(name: str, state: Path, threshold: int, boot: str | None, now: float) -> list[str]:
     """Every heartbeat of a tmux session hosting ``name`` that does not prove it dead.
 
@@ -139,22 +159,10 @@ def _fresh_heartbeats(name: str, state: Path, threshold: int, boot: str | None, 
     record, an unknown boot or a stamp in the future cannot prove the session dead,
     so each counts as fresh.
     """
-    directory = state / "session-heartbeats"
-    if not directory.is_dir():
-        return []
-    variants = set(_session_variants(name))
-    prefixes = tuple(f"{encode_ledger_component(v)}-" for v in variants)
     found: list[str] = []
-    for path in sorted(directory.glob("*.json")):
-        try:
-            record = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            if path.name.startswith(prefixes):
-                found.append(f"{path} is unreadable")
-            continue
-        if not isinstance(record, dict) or record.get("session_name") not in variants:
-            if not isinstance(record, dict) and path.name.startswith(prefixes):
-                found.append(f"{path} is not a heartbeat record")
+    for path, record in _session_heartbeats(name, state):
+        if isinstance(record, str):
+            found.append(record)
             continue
         stamp = record.get("monotonic_recorded_at")
         if record.get("version") != HEARTBEAT_VERSION or boot is None:
@@ -563,7 +571,7 @@ def _plan_anchors(repo: Path, name: str, branch: str | None) -> list[Anchor]:
     return anchors
 
 
-def _drop_session_rows(name: str, *, dry_run: bool) -> int:
+def _drop_session_rows(name: str, *, dry_run: bool, expected: list[dict] | None = None) -> int:
     """Drop this machine's run-state rows for ``name`` (every engine and remote variant)."""
     names = set(_session_variants(name))
     if not _session_registry.registry_path().exists():
@@ -580,11 +588,159 @@ def _drop_session_rows(name: str, *, dry_run: bool) -> int:
                 dropped.append(record)
             else:
                 kept.append(record)
+        if expected is not None and dropped != expected:
+            raise RetireError(f"the run-state records for {name} changed; retry identity retirement")
         doc["sessions"] = kept
         return bool(dropped)
 
     _session_registry._mutate(drop, timeout=2)
     return len(dropped)
+
+
+def _stop_identity(name: str, host: str, records: list[dict]) -> list[dict]:
+    from . import session_exit
+    from .session_adopt import live_sessions
+
+    named = {row["name"]: row for row in records}
+    live_tmux = set(_session_migrate._tmux_names()) & set(_session_variants(name))
+    live_claude = any(session.name == name for session in live_sessions())
+    if live_tmux - named.keys() or (live_claude and not any(key.startswith("c-") for key in named)):
+        raise RetireError(f"{name} has a live process without a matching run-state record; stop it first")
+
+    for key, row in named.items():
+        supervisor = row.get("supervisor_identity") or {}
+        recorded_supervisor = (
+            supervisor
+            and row.get("generation")
+            and supervisor.get("generation") == row["generation"]
+            and session_exit._process(session_exit.ProcessIdentity(supervisor["pid"], supervisor["started_at"]))
+        )
+        alive = True if recorded_supervisor else session_reconcile._process_alive(row)
+        teardown = session_run_state.exit_teardown(row)
+        pending = bool(teardown and not teardown.get("complete"))
+        if key not in live_tmux and alive is False and not (live_claude and key.startswith("c-")) and not pending:
+            continue
+        resolved, targets, self_exit = session_exit.resolve_exit(key)
+        if self_exit:
+            raise RetireError(f"run `ai retire-identity {name}` from outside the session")
+        if (key in live_tmux and not targets.get("tmux")) or not any(targets.values()):
+            raise RetireError(f"{key} has no verified teardown targets; stop it first")
+        result = session_exit.exit_session(
+            key,
+            host=host,
+            generation=resolved["generation"],
+            agent=session_exit.ProcessIdentity(**targets["agent"]) if targets.get("agent") else None,
+            supervisor=session_exit.ProcessIdentity(**targets["supervisor"]) if targets.get("supervisor") else None,
+            tmux=session_exit.TmuxIdentity(**targets["tmux"]) if targets.get("tmux") else None,
+        )
+        if not result.complete:
+            raise RetireError(f"could not stop {key}: {'; '.join(result.errors)}")
+        named[key] = session_run_state._find(_session_registry.load_registry(), key)
+    if set(_session_migrate._tmux_names()).intersection(named) or any(
+        session.name == name for session in live_sessions()
+    ):
+        raise RetireError(f"{name} is still running; stop it before retiring the identity")
+
+    expected = []
+
+    def fence(doc: dict) -> bool:
+        matched = [
+            row
+            for row in doc["sessions"]
+            if row.get("kind") == "local" and _names_old_session(row, _session_variants(name))
+        ]
+        if matched != list(named.values()):
+            raise RetireError(f"the run-state records for {name} changed; retry identity retirement")
+        changed = False
+        for row in matched:
+            if row.get("relaunch") != "never" or row.get("relaunch_set_by") != "owner":
+                row.update(relaunch="never", relaunch_set_by="owner", relaunch_changed_at=_session_registry._now())
+                changed = True
+        expected.extend(matched)
+        return changed
+
+    if records:
+        _session_registry._mutate(fence, timeout=2)
+    return expected
+
+
+@launch_lock.released_on_return
+def retire_identity(name: str, report: Callable[[str], None]) -> bool:
+    """Retire a registered session identity. Return False if it was already retired."""
+    from . import name_commands
+
+    session_naming.validate_session_text(name)
+    registry, reason = name_commands.existing_registry()
+    if registry is None:
+        raise RetireError(reason)
+    if name_registry.cached_retirement(registry, name) == name_registry.RETIRED:
+        return False
+    snapshot = registry.snapshot()
+    _token, hold = name_registry.retirement_hold(snapshot, name)
+    if hold.get("source") == name_registry.RETIRED:
+        return False
+    client = hold.get("client")
+    if client not in ("claude-code", "codex", "agy"):
+        raise RetireError(f"{client} identity retirement is not supported")
+    if not session_naming.machine_identity(name_commands._host()).holds(hold):
+        raise RetireError(f"run `ai retire-identity {name}` on the owning host ({hold['machine']})")
+
+    state_dir = _config.get_xdg_state_home()
+    cfg = _config.load_config()
+    reaper = read_reaper_config(cfg)
+    threshold = reaper.stale_after_seconds if reaper else DEFAULT_STALE_AFTER_SECONDS
+
+    def check_heartbeats() -> None:
+        fresh = _fresh_heartbeats(name, state_dir, threshold, current_boot_generation(), time.monotonic())
+        if fresh:
+            raise RetireError(f"{name} may still be running: " + "; ".join(fresh))
+
+    check_heartbeats()
+    variants = _session_variants(name)
+    for key in sorted(variants):
+        launch_lock.acquire(key, timeout=_config.get_launch_lock_timeout(cfg))
+    snapshot = registry.snapshot()
+    token, current = name_registry.retirement_hold(snapshot, name)
+    if current.get("source") == name_registry.RETIRED:
+        return False
+    if current != hold:
+        raise RetireError(f"the name hold for {name} changed; retry identity retirement")
+    check_heartbeats()
+
+    doc = _session_registry.load_registry()
+    host = cfg.get("machine", {}).get("host_id") or doc["machine"]
+    here = session_naming.machine_identity(host)
+    records = [row for row in doc["sessions"] if row.get("kind") == "local" and _names_old_session(row, variants)]
+    if any(not here.matches(row.get("owning_host", host)) for row in records):
+        raise RetireError(f"{name} has a run-state record owned by another host")
+    expected = _stop_identity(name, host, records)
+    report("stop: session stopped and automatic relaunch disabled")
+
+    check_heartbeats()
+    hold = (
+        current
+        if current.get("source") == name_registry.RETIRING
+        else name_registry.mark_identity_retirement(registry, token, current, name_registry.RETIRING)
+    )
+    heartbeats = 0
+    for path, record in _session_heartbeats(name, state_dir):
+        if isinstance(record, str):
+            raise RetireError(record)
+        key, generation = record["session_name"], record.get("generation_token")
+        if not isinstance(generation, str) or path != heartbeat_path(state_dir, key, generation):
+            raise RetireError(f"{path} cannot be verified as a session heartbeat")
+        if not remove_heartbeat(state_dir, key, generation) and path.exists():
+            raise RetireError(f"could not remove heartbeat {path}")
+        heartbeats += 1
+    dropped = _drop_session_rows(name, dry_run=False, expected=expected)
+    report(f"cleanup: dropped {dropped} session record(s) and {heartbeats} heartbeat(s)")
+
+    try:
+        name_registry.mark_identity_retirement(registry, token, hold, name_registry.RETIRED)
+    except (OSError, name_registry.RegistryError) as exc:
+        raise RetireError(f"could not reserve the name; retry `ai retire-identity {name}`: {exc}") from exc
+    report("reserve: name stays held")
+    return True
 
 
 def session_worktree(repo_root: Path, name: str, registered: list[Path]) -> Path:

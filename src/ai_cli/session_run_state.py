@@ -18,6 +18,7 @@ from . import session_registry as registry
 LOGGER = logging.getLogger(__name__)
 WIND_DOWN_CAUSE = "maintenance_wind_down"
 _SYSTEMD_UNIT_RE = re.compile(r"[A-Za-z0-9:_@.\\-]+")
+_BOOT_BY_FAMILY_DEFAULTS = {"antigravity": False}
 DEFAULTS = {
     "on_boot": False,
     "causes": ["host_reboot", "terminal_quit_or_crash", "maintenance_wind_down"],
@@ -46,13 +47,19 @@ def validate_boot_after_units(value: object) -> list[str]:
     return list(dict.fromkeys(value))
 
 
-def settings() -> dict:
+def settings(*, read_only: bool = False) -> dict:
     """Read configuration on every operation; unsafe boot causes are refused."""
-    cfg = config.load_config()
+    cfg = config.load_config(read_only=read_only)
     result = DEFAULTS | cfg.get("session_relaunch", {})
     if not isinstance(result["causes"], list) or any(c not in DEFAULTS["causes"] for c in result["causes"]):
         raise ValueError(f"session_relaunch.causes permits only {', '.join(DEFAULTS['causes'])}")
     result["boot_after_units"] = validate_boot_after_units(result["boot_after_units"])
+    by_family = result.get("on_boot_by_family", {})
+    if not isinstance(by_family, dict) or any(
+        family not in FAMILIES.values() or not isinstance(enabled, bool) for family, enabled in by_family.items()
+    ):
+        raise ValueError(f"session_relaunch.on_boot_by_family requires booleans for {', '.join(FAMILIES.values())}")
+    result["on_boot_by_family"] = _BOOT_BY_FAMILY_DEFAULTS | by_family
     result["publish"] = PUBLISH_DEFAULTS | result.get("publish", {})
     result["publish"]["host"] = result["publish"]["host"] or cfg.get("machine", {}).get("host_id", "")
     return result
@@ -223,7 +230,7 @@ def boot_veto(
         return f"cause {settled} is disabled by profile"
     if not intent and (refusal := not_running_at_reboot(record, boot_id=boot_id, booted=booted)):
         return refusal
-    return boot_recipe_refusal(record)
+    return boot_recipe_refusal(record) or boot_family_veto(record, cfg)
 
 
 def default_relaunch(record: dict) -> None:
@@ -314,6 +321,14 @@ def family_for(name: str, engine: str | None = None) -> str | None:
         return FAMILIES[engine]
     match = _ENGINE_PREFIX.match(name)
     return FAMILIES[match.group(1)] if match else None
+
+
+def boot_family_veto(record: dict, cfg: dict) -> str | None:
+    """Why automatic startup is disabled for the record's client family."""
+    family = family_for(record.get("name", ""))
+    if family is not None and not cfg.get("on_boot_by_family", _BOOT_BY_FAMILY_DEFAULTS).get(family, True):
+        return f"session_relaunch.on_boot_by_family.{family} is off"
+    return None
 
 
 def canonical_name(name: str) -> str:

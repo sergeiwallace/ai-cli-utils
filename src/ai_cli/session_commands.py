@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import click
+import portalocker
 import psutil
 from portalocker.exceptions import LockException
 
@@ -1616,3 +1617,24 @@ def render_title():
     from .agy_quota import cmd_render_agy_title
 
     sys.exit(cmd_render_agy_title())
+
+
+@click.command(
+    "retire-identity",
+    help=(
+        "Retire a registered Claude Code, Codex, or Antigravity session by its title. "
+        "Stop the session, disable automatic relaunch, clear its run-state records, and reserve its name. "
+        "Preserve the worktree and branch. A fresh heartbeat blocks retirement."
+    ),
+)
+@click.argument("name")
+def retire_identity_command(name):
+    import psutil
+
+    from .session_retire import RetireError, retire_identity
+
+    try:
+        retired = retire_identity(name, lambda line: output.emit(output.Tag.RETIRE, "retire", line))
+    except (RetireError, OSError, RuntimeError, ValueError, psutil.Error, portalocker.exceptions.LockException) as exc:
+        raise click.ClickException(str(exc)) from exc
+    output.raw(Untagged.RETIRE_IDENTITY, f"{'retired' if retired else 'already retired'}: {name}")
