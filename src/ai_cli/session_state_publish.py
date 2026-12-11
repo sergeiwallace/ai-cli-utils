@@ -48,6 +48,13 @@ def render(doc: dict, host: str) -> str:
             "changed_at": record.get("changed_at") or record.get("launched_at") or "",
             "relaunch": record.get("relaunch", "auto"),
         }
+        intent = state.full_exit(record)
+        if intent.get("phase") == "exited":
+            fields.update(
+                generation=record["generation"],
+                exit_receipt_id=intent["receipt_id"],
+                exit_verified_at=intent["completed_at"],
+            )
         lines += ["", f"[sessions.{quote(record['name'])}]"]
         lines += [f"{key} = {quote(value)}" for key, value in fields.items()]
     return "\n".join(lines) + "\n"

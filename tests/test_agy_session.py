@@ -1425,7 +1425,7 @@ def test_given_bare_headless_print_launch_with_pty_transport_when_dispatched_the
     )
     monkeypatch.setattr(main._session, "is_current_project_resolved", lambda: True)
     monkeypatch.setattr(main._session, "get_project_prefix", lambda *_a, **_kw: "myproject")
-    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _sid, h: h)
+    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _sid, h, **_kw: h)
 
     from click.testing import CliRunner
 
@@ -1779,7 +1779,7 @@ def test_given_headless_print_without_bare_and_use_pty_false_when_dispatched_the
     monkeypatch.setattr(main, "_resolve_session_identity", lambda *a, **kw: (SLOT, AI_NAME))
     monkeypatch.setattr(main._session, "is_current_project_resolved", lambda: True)
     monkeypatch.setattr(main._session, "get_project_prefix", lambda *_a, **_kw: "myproject")
-    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _sid, h: h)
+    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _sid, h, **_kw: h)
 
     # Without -b and with use_pty=false, headless print still routes synchronously (never detached tmux / PTY refusal).
     result = CliRunner().invoke(
@@ -2011,7 +2011,7 @@ def test_given_darwin_signin_probe_timeout_when_ai_g_runs_then_warns_once_and_re
     monkeypatch.setattr(main, "_resolve_session_identity", lambda *a, **kw: (SLOT, AI_NAME))
     monkeypatch.setattr(main._session, "is_current_project_resolved", lambda: True)
     monkeypatch.setattr(main._session, "get_project_prefix", lambda *_a, **_kw: "myproject")
-    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _sid, h: h)
+    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _sid, h, **_kw: h)
     monkeypatch.setattr(
         main._compact_transport,
         "resolve",
@@ -2816,7 +2816,7 @@ def test_given_mismatched_tmux_server_when_agy_print_mode_launches_then_skips_tm
         raise SystemExit(0)
 
     monkeypatch.setattr(main, "_exec_handoff", fake_handoff)
-    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _name, delegate: delegate)
+    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _name, delegate, **_kw: delegate)
     monkeypatch.setattr(main.sys, "argv", ["ai", "g", "1", "--no-worktree", "--", *extra_argv])
 
     with pytest.raises(SystemExit) as exc:
@@ -2879,7 +2879,7 @@ def test_given_detached_replay_with_print_args_when_tmux_healthy_then_still_runs
 
     monkeypatch.setattr(main.subprocess, "run", fake_run)
     monkeypatch.setattr(main, "_exec_handoff", fake_handoff)
-    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _name, delegate: delegate)
+    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _name, delegate, **_kw: delegate)
 
     with pytest.raises(SystemExit) as exc:
         main._do_session_launch(
@@ -3195,7 +3195,7 @@ def test_given_stopped_no_worktree_agy_slot_when_resuming_without_dash_W_then_re
     monkeypatch.setattr(main._session, "cleanup_stale_sessions", lambda _cfg: None)
     monkeypatch.setattr(main, "_finish_recorded_migrations", lambda *_a, **_kw: None)
     monkeypatch.setattr(main._session_launch_state, "register_launch", lambda *_a, **_kw: None)
-    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _name, delegate: delegate)
+    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _name, delegate, **_kw: delegate)
 
     slot = "g-myproject-box-1"
     _write_agy_slot_record(state_dir, slot, repo_root.resolve())
@@ -4162,7 +4162,7 @@ def test_given_darwin_unconfined_ai_g_when_launched_then_execs_agy_directly_with
     monkeypatch.setattr(main, "_resolve_session_identity", lambda *a, **kw: (SLOT, AI_NAME))
     monkeypatch.setattr(main._session, "is_current_project_resolved", lambda: True)
     monkeypatch.setattr(main._session, "get_project_prefix", lambda *_a, **_kw: "myproject")
-    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _sid, h: h)
+    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _sid, h, **_kw: h)
     monkeypatch.setattr(
         main._compact_transport,
         "resolve",
