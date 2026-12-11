@@ -403,7 +403,7 @@ def _fresh_launch_metadata(
             or meta["ai_name"] != new_wt.name
             or not cwd.is_absolute()
             or cwd.resolve() != new_wt.resolve()
-            or script.read_bytes() != regenerate_script(meta).encode()
+            or script.read_text(encoding="utf-8") != regenerate_script(meta)
         ):
             return None
         return metadata_stat.st_mtime_ns
