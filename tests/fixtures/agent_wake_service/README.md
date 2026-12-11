@@ -1,14 +1,14 @@
-# agent-wake service port shapes
+# agent-wake service port cases
 
-Each `<command>-<reason>.json` file is the exact stdout of `agent-wake service <command> --json`:
+`manifest.json` lists every case as `{"schema": 1, "cases": [...]}`. Each case has these fields:
 
-- `ensure-<reason>.json`: one file per `reason` value of `ensure`.
-- `show-wake-sidecar-disabled.json`: `show` for a disabled config.
-- `show-<mode>.json`: `show` for an enabled config, one file per `mode`.
+- `id`: the case name, `show-` or `ensure-` and then the state it covers.
+- `argv`: the arguments `agent-wake` was given.
+- `stdout`: the file, `<id>.json`, that holds the exact bytes the port printed.
+- `exit`: the exit code it returned.
+- `setup`: how the package produced the case, which these tests do not read.
 
-The `<name>.exit` beside each file holds the expected exit code as a bare integer.
-
-These names match the agent-wake package's `tests/contract/service_port/` files. The tests run a fake
-`agent-wake` (`tests/fake_agent_wake.py`) that prints these files, so the launcher is tested against
-the shapes the package promises. Copy the package's files over these when they change, so a drift on
-either side fails here.
+This layout matches the agent-wake package's `tests/contract/service_port/`. The tests run a fake
+`agent-wake` (`tests/fake_agent_wake.py`) that answers a chosen case from the manifest, so the launcher
+is tested against the answers the package promises. Copy the package's directory over this one when it
+changes, so a drift on either side fails here.

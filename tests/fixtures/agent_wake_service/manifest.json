@@ -1,0 +1,126 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "ensure-disabled-wake-sidecar",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-disabled-wake-sidecar.json",
+      "exit": 0,
+      "setup": {}
+    },
+    {
+      "id": "ensure-disabled-unknown-key",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-disabled-unknown-key.json",
+      "exit": 0,
+      "setup": {}
+    },
+    {
+      "id": "ensure-unsupported-platform",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-unsupported-platform.json",
+      "exit": 0,
+      "setup": {}
+    },
+    {
+      "id": "ensure-unit-not-installed",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-unit-not-installed.json",
+      "exit": 0,
+      "setup": {}
+    },
+    {
+      "id": "ensure-already-active",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-already-active.json",
+      "exit": 0,
+      "setup": {}
+    },
+    {
+      "id": "ensure-unit-started",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-unit-started.json",
+      "exit": 0,
+      "setup": {}
+    },
+    {
+      "id": "ensure-unit-manager-refused",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-unit-manager-refused.json",
+      "exit": 1,
+      "setup": {}
+    },
+    {
+      "id": "show-machine",
+      "argv": [
+        "service",
+        "show",
+        "--json"
+      ],
+      "stdout": "show-machine.json",
+      "exit": 0,
+      "setup": {}
+    },
+    {
+      "id": "show-session",
+      "argv": [
+        "service",
+        "show",
+        "--json"
+      ],
+      "stdout": "show-session.json",
+      "exit": 0,
+      "setup": {}
+    },
+    {
+      "id": "show-both",
+      "argv": [
+        "service",
+        "show",
+        "--json"
+      ],
+      "stdout": "show-both.json",
+      "exit": 0,
+      "setup": {}
+    },
+    {
+      "id": "show-disabled-wake-sidecar",
+      "argv": [
+        "service",
+        "show",
+        "--json"
+      ],
+      "stdout": "show-disabled-wake-sidecar.json",
+      "exit": 0,
+      "setup": {}
+    }
+  ]
+}
