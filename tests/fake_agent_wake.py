@@ -9,19 +9,47 @@ from pathlib import Path
 SHAPES = Path(__file__).parent / "fixtures" / "agent_wake_service"
 
 
-def shape(name: str) -> dict:
-    """One frozen service-port answer, by file stem (``ensure-unit-started``, ``show-session``)."""
-    return json.loads((SHAPES / f"{name}.json").read_text(encoding="utf-8"))
+def cases() -> list[dict]:
+    """Every case in the service-port manifest."""
+    return json.loads((SHAPES / "manifest.json").read_text(encoding="utf-8"))["cases"]
 
 
-def shape_text(name: str) -> str:
-    """The same answer as the exact text the port prints."""
-    return (SHAPES / f"{name}.json").read_text(encoding="utf-8")
+def case(case_id: str) -> dict:
+    """One manifest case by id (``ensure-unit-started``, ``show-session``)."""
+    return next(entry for entry in cases() if entry["id"] == case_id)
 
 
-def exit_code(name: str) -> int:
-    """The exit code the port returns with that answer."""
-    return int((SHAPES / f"{name}.exit").read_text(encoding="utf-8").strip())
+def case_ids(command: str) -> list[str]:
+    """The ids of every case for ``agent-wake service <command>``."""
+    return [entry["id"] for entry in cases() if entry["argv"][:2] == ["service", command]]
+
+
+def shape_text(case_id: str) -> str:
+    """The exact stdout of a case."""
+    return (SHAPES / case(case_id)["stdout"]).read_text(encoding="utf-8")
+
+
+def shape(case_id: str) -> dict:
+    """The stdout of a case, parsed."""
+    return json.loads(shape_text(case_id))
+
+
+def exit_code(case_id: str) -> int:
+    """The exit code of a case."""
+    return case(case_id)["exit"]
+
+
+def answering(case_id: str, record: Path | None = None) -> str:
+    """A fake body that answers ``case_id`` from the manifest, appending its argv to ``record`` when given."""
+    log = "" if record is None else f"open({str(record)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+    return (
+        "import json, pathlib, sys\n"
+        f"shapes = pathlib.Path({str(SHAPES)!r})\n"
+        f"case = next(c for c in json.loads((shapes / 'manifest.json').read_text())['cases'] if c['id'] == {case_id!r})\n"
+        f"{log}"
+        "sys.stdout.write((shapes / case['stdout']).read_text())\n"
+        "sys.exit(case['exit'])\n"
+    )
 
 
 def install(directory: Path, body: str) -> Path:

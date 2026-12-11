@@ -60,13 +60,13 @@ def _ensure_notice(shape: str) -> str | None:
     return None
 
 
-_ENSURE_SHAPES = sorted(path.stem for path in fake_agent_wake.SHAPES.glob("ensure-*.json"))
+_ENSURE_SHAPES = fake_agent_wake.case_ids("ensure")
 
 
-def test_given_the_shape_files_when_listed_then_every_frozen_ensure_reason_is_present():
-    reasons = {"wake-sidecar-disabled", "unsupported-platform", "unit-not-installed", "already-active"}
-    reasons |= {"unit-started", "unit-manager-refused"}
-    assert {f"ensure-{reason}" for reason in reasons} <= set(_ENSURE_SHAPES)
+def test_given_the_manifest_when_read_then_every_frozen_ensure_state_has_a_case():
+    reasons = {fake_agent_wake.shape(case_id)["reason"].split(":")[0] for case_id in _ENSURE_SHAPES}
+    assert {"wake-sidecar-disabled", "unknown-key", "unsupported-platform", "unit-not-installed"} <= reasons
+    assert {"already-active", "unit-started", "unit-manager-refused"} <= reasons
 
 
 @pytest.mark.parametrize("shape", _ENSURE_SHAPES)
@@ -175,21 +175,12 @@ def test_given_disabled_local_sidecar_without_agent_wake_when_launching_then_say
     assert "wake sidecar" not in stderr
 
 
-_RECORDS_ARGV = """\
-import pathlib, sys
-here = pathlib.Path(__file__).parent
-with (here / "argv").open("a") as log:
-    log.write(" ".join(sys.argv[1:]) + "\\n")
-sys.stdout.write({answer!r})
-"""
-
-
 @pytest.mark.skipif(sys.platform == "win32", reason="a local launch never runs agent-wake on Windows (no unit manager)")
 def test_given_agent_wake_on_path_when_local_launch_then_runs_service_ensure_from_path(
     local_launch, tmp_path, monkeypatch
 ):
     tools = tmp_path / "tools"
-    fake_agent_wake.install(tools, _RECORDS_ARGV.format(answer=fake_agent_wake.shape_text("ensure-unit-started")))
+    fake_agent_wake.install(tools, fake_agent_wake.answering("ensure-unit-started", record=tools / "argv"))
     fake_agent_wake.prepend_to_path(monkeypatch, tools)
 
     assert launch_terminal._agent_wake() == str(tools / "agent-wake")
