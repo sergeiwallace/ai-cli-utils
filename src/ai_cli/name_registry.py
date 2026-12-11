@@ -200,6 +200,9 @@ LEGACY_STATUSES = {"excluded": "rejected", "needs-review": "unreviewed"}
 SCOPE_KINDS = ("repo", "host", "session")
 # A spare the cutover import holds for an old offline client; ordinary commands never release it.
 QUARANTINED = "cutover-quarantined"
+RETIRING = "retiring"
+RETIRED = "retired"
+RETIREMENT_SOURCES = (RETIRING, RETIRED)
 VERDICT_VALUES = ("approved", "rejected")
 
 
@@ -505,7 +508,15 @@ class Snapshot:
         row = self.rows.get(token)
         if row is None:
             return None
-        return f"{row.get('title') or 'a spare'}@{row.get('machine')}"
+        holder = f"{row.get('title') or 'a spare'}@{row.get('machine')}"
+        source = row.get("source")
+        return f"{holder} ({source})" if source in RETIREMENT_SOURCES else holder
+
+    def retirement_for(self, title: str) -> str | None:
+        for row in self.rows.values():
+            if row.get("title") == title and row.get("source") in RETIREMENT_SOURCES:
+                return row["source"]
+        return None
 
     def rows_of(self, machine: str, kind: str | None = None) -> list[dict]:
         here = session_naming.machine_identity(machine)
@@ -1391,6 +1402,7 @@ def _held_by_session(snapshot: Snapshot, name: str, slot: Slot, session: str | N
         session is not None
         and row is not None
         and row["kind"] == "session"
+        and row.get("source") not in RETIREMENT_SOURCES
         and row.get("title") == session
         and session_naming.machine_identity(slot.machine).holds(row)
     )
@@ -1720,6 +1732,13 @@ def last_known_snapshot(registry: Registry) -> Snapshot:
     if isinstance(registry, FleetRegistry) and snapshot.tip is None:
         return registry.snapshot()
     return snapshot
+
+
+def cached_retirement(registry: Registry, title: str) -> str | None:
+    from .name_sqlite import SqliteRegistry
+
+    snapshot = registry.inspect() if isinstance(registry, SqliteRegistry) else registry.snapshot(fetch=False)
+    return snapshot.retirement_for(title)
 
 
 def known_names(registry: Registry | None) -> frozenset[str]:
@@ -2198,6 +2217,36 @@ def _renaming(snapshot: Snapshot, row: dict) -> bool:
     )
 
 
+def retirement_hold(snapshot: Snapshot, title: str) -> tuple[str, dict]:
+    rows = [(token, row) for token, row in snapshot.rows.items() if row.get("title") == title]
+    if len(rows) != 1:
+        raise WriteRefusedError(f"{title} must have exactly one session-name registry record")
+    token, row = rows[0]
+    if row.get("state") != "active" or _renaming(snapshot, row):
+        raise WriteRefusedError(f"{title} has an incomplete migration; finish it before retiring the identity")
+    return token, row
+
+
+def mark_identity_retirement(registry: Registry, token: str, seen: dict, source: str) -> dict:
+    """Record intent before local cleanup so an interrupted retirement still blocks launch and release."""
+    title = seen["title"]
+    updated = {**seen, "source": source}
+
+    def build(tip: Snapshot) -> Change | None:
+        current_token, current = retirement_hold(tip, title)
+        if current_token != token or (current != seen and current != updated):
+            raise WriteRefusedError(f"the name hold for {title} changed")
+        if current == updated:
+            return None
+        return Change(
+            {row_path(token): checked_row(updated)},
+            f"session-names: mark {title} {source}",
+        )
+
+    registry.transact(build)
+    return updated
+
+
 def _over_limits(name: str, policy: dict) -> bool:
     low, high = name_list.limits(policy)
     return not low <= len(name) <= high
@@ -2241,6 +2290,9 @@ def reconcile(
         if not here.holds(row) or row["kind"] == "spare":
             continue
         if title is not None and row.get("title") != title:
+            continue
+        if row.get("source") in RETIREMENT_SOURCES:
+            report.held[token] = row["source"]
             continue
         if row.get("state") == "migration-incomplete":
             report.held[token] = "migration-incomplete: run the same `ai migrate-session` command again"
@@ -2286,6 +2338,7 @@ def reconcile(
                     row is not None
                     and tip.blobs.get(token) == blob
                     and here.holds(row)
+                    and row.get("source") not in RETIREMENT_SOURCES
                     and row.get("state") != "migration-incomplete"
                     and not _renaming(tip, row)
                 ):
@@ -2367,6 +2420,8 @@ def release_name(
     row = snapshot.rows.get(name)
     if row is None:
         raise WriteRefusedError(f"no session holds {name}")
+    if row.get("source") in RETIREMENT_SOURCES:
+        raise WriteRefusedError(f"{name} is {row['source']} and stays reserved")
     if not session_naming.machine_identity(machine).holds(row):
         raise WriteRefusedError(
             f"{name} is held by {snapshot.holder(name)}; only {row.get('machine')} can test its worktree and transcript"
@@ -2544,6 +2599,8 @@ def reserve_for_migration(
         return lambda snapshot: build(snapshot, locked)
 
     def build(snapshot: Snapshot, locked: bool) -> Change:
+        if retirement := snapshot.retirement_for(old_title):
+            raise WriteRefusedError(f"{old_title} is {retirement} and its name stays reserved")
         if name is None:
             request, warnings = pick_request(
                 registry,

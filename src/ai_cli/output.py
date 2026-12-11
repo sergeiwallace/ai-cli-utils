@@ -151,6 +151,7 @@ class Untagged(StrEnum):
     TERMINAL_CONTROL = "a terminal escape sequence, not a line"
     TABLE = "an aligned table a person reads; a tag on each row would break its columns"
     CAPABILITY = "a capability token a deployment's probe matches as a whole line"
+    RETIRE_IDENTITY = "the exact retirement outcome a session manager parses"
 
 
 class Level(StrEnum):

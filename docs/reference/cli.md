@@ -80,6 +80,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai release-name`](#ai-release-name) | Session names: release one name once its worktree and transcript are both gone |
 | [`ai remove-name`](#ai-remove-name) | Session names: remove a name that was added by hand |
 | [`ai resolve-name`](#ai-resolve-name) | Session names: print the current title of a session title, following every recorded rename |
+| [`ai retire-identity`](#ai-retire-identity) | Retire a registered Claude Code, Codex, or Antigravity session by its title. |
 | [`ai retire-session`](#ai-retire-session) | Retire a dead session's worktree (its home slot `.worktrees/NAME`, or a probe's): anchor its branch tips, then remove the checkout and its registry entry. |
 | [`ai seed-name-verdicts`](#ai-seed-name-verdicts) | Session names: apply the owner's approvals from a seed file, after checking it part by part against the owner-approved oracle the cutover record pins |
 | [`ai session-reaper`](#ai-session-reaper) | Independently managed stale-session reaper |
@@ -1403,6 +1404,22 @@ Arguments:
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-j` | `--json` |  | Print one JSON object with the title, current title and chain |
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai retire-identity
+
+```text
+ai retire-identity [OPTIONS] NAME
+```
+
+Retire a registered Claude Code, Codex, or Antigravity session by its title. Stop the session, disable automatic relaunch, clear its run-state records, and reserve its name. Preserve the worktree and branch. A fresh heartbeat blocks retirement.
+
+Arguments:
+
+- `NAME`
+
+| Short | Long | Value | Description |
+|---|---|---|---|
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai retire-session
