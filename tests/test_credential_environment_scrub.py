@@ -16,6 +16,7 @@ PLANTED_CREDENTIALS = {
     "PLANTED_CLIENT_SECRET": "planted-secret-value",
     "PLANTED_DB_PASSWORD": "planted-password-value",
     "PLANTED_API_KEY": "planted-api-key-value",
+    "DISCORD_AI_NOTIFICATIONS_BOT_WEB_HOOK_URL": "https://example.com/test-webhook",
     "PLANTED_AI_CORE_DATABASE_URL": "postgresql+psycopg://u:planted-dsn-value@host/db",
     "DOPPLER_PLANTED_CONFIG": "planted-doppler-value",
     "AWS_PLANTED_PROFILE": "planted-aws-value",
@@ -34,7 +35,8 @@ def test_given_credential_names_when_classified_then_only_credentials_are_named(
 
 @pytest.mark.skipif(os.environ.get("AI_CLI_SCRUB_INNER") != "1", reason="reports from the inner session only")
 def test_inner_session_reports_surviving_names():
-    print("SURVIVORS=" + json.dumps(_credential_environment_names(os.environ)))
+    surviving = set(_credential_environment_names(os.environ)) | PLANTED_CREDENTIALS.keys() & os.environ.keys()
+    print("SURVIVORS=" + json.dumps(sorted(surviving)))
     print("KEPT=" + json.dumps(sorted(name for name in PLANTED_BENIGN if name in os.environ)))
 
 
