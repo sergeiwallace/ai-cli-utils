@@ -40,8 +40,10 @@ def test_inner_session_reports_surviving_names():
     print("KEPT=" + json.dumps(sorted(name for name in PLANTED_BENIGN if name in os.environ)))
 
 
-def test_given_credentials_in_the_launching_environment_when_a_session_starts_then_none_reaches_it():
+def test_given_credentials_in_the_launching_environment_when_a_session_starts_then_none_reaches_it(monkeypatch):
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-vv")
     environment = {**os.environ, **PLANTED_CREDENTIALS, **PLANTED_BENIGN, "AI_CLI_SCRUB_INNER": "1"}
+    environment.pop("PYTEST_ADDOPTS", None)
     completed = subprocess.run(
         [
             sys.executable,
