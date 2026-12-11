@@ -1474,6 +1474,16 @@ stale_after_seconds = 600
 ## list ("Network is unreachable", "No route to host", "Could not resolve hostname", connect
 ## timeouts and similar) when set. Credential patterns are checked first.
 # reconnect_network_patterns = ["network is unreachable", "no route to host"]
+## A failed attempt whose ssh child was killed by a signal on this machine (exit -9 is
+## SIGKILL), or whose handshake timed out during banner exchange, is this machine killing
+## or starving its own ssh, as under a load far past its core count. It does not spend
+## reconnect_attempts: it retries (5s backoff, doubling to 60s, jittered) for up to this
+## many seconds of continuous local failure, naming the signal and the load, then gives up.
+# reconnect_local_wait_seconds = 14400
+## Case-insensitive regexes that mark stderr as a local fault. Replaces the built-in list
+## ("timed out during banner exchange") when set. Checked before the credential and network
+## patterns; a signal exit always counts.
+# reconnect_local_patterns = ["timed out during banner exchange"]
 
 [sync]
 ## Remote host for cc sync (SSH user@host format). Derived from the default remote machine if not set.

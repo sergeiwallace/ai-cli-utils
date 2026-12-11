@@ -175,6 +175,10 @@ DEFAULT_NETWORK_FAULT_PATTERNS = (
     r"could not connect to the endpoint url",
 )
 
+DEFAULT_LOCAL_FAULT_PATTERNS = (r"timed out during banner exchange",)
+
+_OVERLOADED_LOAD_PER_CORE = 2.0
+
 _STDERR_TAIL_LINES = 20
 
 
@@ -308,6 +312,9 @@ class _OutageWait:
     A credential fault and a down local network both fail every reattach in seconds, and
     neither is fixed by retrying sooner, so each gets a slower backoff for up to
     ``wait_seconds`` of continuous failure. Any other outcome resets it.
+
+    ``signal_exits`` also matches an attempt whose ssh child was killed by a signal
+    (a negative return code), which carries no stderr to match.
     """
 
     def __init__(
@@ -321,8 +328,10 @@ class _OutageWait:
         faults: int = 0,
         elapsed: float | None = None,
         delay: float | None = None,
+        signal_exits: bool = False,
     ) -> None:
         self.cause = cause
+        self.signal_exits = signal_exits
         self.patterns = tuple(patterns)
         self.wait_seconds = float(wait_seconds)
         self.backoff_seconds = float(backoff_seconds)
@@ -334,6 +343,9 @@ class _OutageWait:
     @property
     def verdict(self) -> str:
         return f"awaiting_{self.cause}"
+
+    def matches(self, returncode: int, stderr_tail: str) -> bool:
+        return (self.signal_exits and returncode < 0) or _matches_any(stderr_tail, self.patterns)
 
     def elapsed(self) -> float | None:
         return (_monotonic() - self.since) if self.since is not None else None
@@ -363,20 +375,47 @@ def _outage_wait_handoff(waits: Sequence[_OutageWait]) -> dict[str, Any]:
     return fields
 
 
-def _match_outage_wait(waits: Sequence[_OutageWait], stderr_tail: str) -> _OutageWait | None:
-    """The first wait whose patterns match *stderr_tail*; every other wait's outage ends."""
-    matched = next((wait for wait in waits if _matches_any(stderr_tail, wait.patterns)), None)
+def _match_outage_wait(waits: Sequence[_OutageWait], returncode: int, stderr_tail: str) -> _OutageWait | None:
+    """The first wait that matches the attempt's exit and stderr; every other wait's outage ends."""
+    matched = next((wait for wait in waits if wait.matches(returncode, stderr_tail)), None)
     for wait in waits:
         if wait is not matched:
             wait.reset()
     return matched
 
 
-def _emit_outage_wait(wait: _OutageWait, returncode: int, connected: str, stderr_tail: str) -> None:
+def _local_load_note() -> str:
+    """Say this machine is overloaded when its load average shows it, else nothing."""
+    try:
+        load = os.getloadavg()[0]
+    except (AttributeError, OSError):
+        return ""
+    cores = os.cpu_count() or 1
+    if load < _OVERLOADED_LOAD_PER_CORE * cores:
+        return ""
+    return f"; this machine is overloaded (load {load:.1f} on {cores} cores)"
+
+
+def _local_fault_line(returncode: int) -> str:
+    if returncode < 0:
+        return f"ssh was {_transport_exit_label(returncode)} on this machine"
+    return f"The ssh handshake timed out during banner exchange (ssh exit {returncode})"
+
+
+def _emit_outage_wait(wait: _OutageWait, returncode: int, connected: str, stderr_tail: str, delay: float) -> None:
     retry = (
-        f"retrying in {wait.delay:.0f}s, for up to {wait.wait_seconds / 60:.0f} minutes. "
+        f"retrying in {delay:.0f}s, for up to {wait.wait_seconds / 60:.0f} minutes. "
         "This does not use the reconnect budget."
     )
+    if wait.cause == "local":
+        _out.emit(
+            Tag.TRANSPORT,
+            "local-wait",
+            f"\n{_local_fault_line(returncode)} after {connected} connected{_local_load_note()}. "
+            f"The remote session keeps running; {retry}",
+            err=True,
+        )
+        return
     if wait.cause == "auth":
         _out.emit(
             Tag.TRANSPORT,
@@ -398,6 +437,15 @@ def _emit_outage_wait(wait: _OutageWait, returncode: int, connected: str, stderr
 
 
 def _emit_outage_gave_up(wait: _OutageWait, returncode: int, waited: float) -> None:
+    if wait.cause == "local":
+        _out.error(
+            Tag.TRANSPORT,
+            "local-wait",
+            f"\n{_local_fault_line(returncode)}, and this machine kept failing ssh for {waited / 60:.0f} "
+            "minutes — giving up. The remote session is most likely still running; reattach with the "
+            "same command once this machine has recovered.",
+        )
+        return
     if wait.cause == "auth":
         _out.error(
             Tag.TRANSPORT,
@@ -640,6 +688,10 @@ def run_ssh_with_reconnect(
     network_backoff_seconds: float = 5.0,
     max_network_backoff_seconds: float = 60.0,
     network_fault_patterns: Sequence[str] = DEFAULT_NETWORK_FAULT_PATTERNS,
+    local_wait_seconds: float = 4 * 3600.0,
+    local_backoff_seconds: float = 5.0,
+    max_local_backoff_seconds: float = 60.0,
+    local_fault_patterns: Sequence[str] = DEFAULT_LOCAL_FAULT_PATTERNS,
     on_exit_receipt: Callable[[], bool] | None = None,
     diagnostic_ssh_args: list[str] | None = None,
     remote_diagnostic_file: str = "",
@@ -691,6 +743,12 @@ def run_ssh_with_reconnect(
     ``network_wait_seconds`` clock, records cause ``network`` and gives up visibly when that
     clock runs out.
 
+    A failed attempt whose ssh child was killed by a signal (a negative return code, such as
+    -9 for SIGKILL), or whose stderr matches ``local_fault_patterns`` (a handshake that timed
+    out during banner exchange), is THIS machine killing or starving its own ssh, as on a
+    host loaded far past its core count. It waits on its own ``local_wait_seconds`` clock,
+    names the signal or the timeout and the load, and records cause ``local``.
+
     The outcome record also carries this process's id, launch time and the ``ai update``
     commit it started on, and it is rewritten at every drop (verdict ``reconnecting``,
     ``awaiting_auth`` or ``awaiting_network``), so a ladder still running has its budget on disk. A running process
@@ -721,12 +779,24 @@ def run_ssh_with_reconnect(
                 drops=drops,
                 auth_faults=auth_wait.faults,
                 network_faults=network_wait.faults,
+                local_faults=local_wait.faults,
                 cause=cause,
                 last_error=last_error,
                 **identity,
             )
 
     handoff = _handoff or {}
+    local_wait = _OutageWait(
+        "local",
+        local_fault_patterns,
+        local_wait_seconds,
+        local_backoff_seconds,
+        max_local_backoff_seconds,
+        faults=int(handoff.get("local_faults", 0)),
+        elapsed=handoff.get("local_elapsed"),
+        delay=handoff.get("local_delay"),
+        signal_exits=True,
+    )
     attempt = int(handoff.get("attempt", 0))
     drops = int(handoff.get("drops", 0))
     auth_wait = _OutageWait(
@@ -749,7 +819,7 @@ def run_ssh_with_reconnect(
         elapsed=handoff.get("network_elapsed"),
         delay=handoff.get("network_delay"),
     )
-    outage_waits = (auth_wait, network_wait)
+    outage_waits = (local_wait, auth_wait, network_wait)
     delay = float(_handoff.get("delay", backoff_seconds)) if _handoff else backoff_seconds
     returncode = int(_handoff.get("last_exit_code", 0)) if _handoff else 0
     verdict = "error"
@@ -825,6 +895,10 @@ def run_ssh_with_reconnect(
                             "network_backoff_seconds": network_backoff_seconds,
                             "max_network_backoff_seconds": max_network_backoff_seconds,
                             "network_fault_patterns": list(network_fault_patterns),
+                            "local_wait_seconds": local_wait_seconds,
+                            "local_backoff_seconds": local_backoff_seconds,
+                            "max_local_backoff_seconds": max_local_backoff_seconds,
+                            "local_fault_patterns": list(local_fault_patterns),
                             "diagnostic_ssh_args": list(diagnostic_ssh_args) if diagnostic_ssh_args else None,
                             "remote_diagnostic_file": remote_diagnostic_file,
                             "terminal_exit_codes": sorted(terminal_exits),
@@ -864,7 +938,7 @@ def run_ssh_with_reconnect(
                     delay = backoff_seconds
                     for outage in outage_waits:
                         outage.reset()
-                outage = _match_outage_wait(outage_waits, stderr_tail)
+                outage = _match_outage_wait(outage_waits, returncode, stderr_tail)
                 if outage is not None:
                     cause = outage.cause
                     waited = outage.begin()
@@ -873,8 +947,9 @@ def run_ssh_with_reconnect(
                         _emit_outage_gave_up(outage, returncode, waited)
                         break
                     record(outage.verdict)
-                    _emit_outage_wait(outage, returncode, connected, stderr_tail)
-                    time.sleep(outage.delay)
+                    wait_delay = _jittered_backoff(outage.delay)
+                    _emit_outage_wait(outage, returncode, connected, stderr_tail, wait_delay)
+                    time.sleep(wait_delay)
                     outage.advance()
                     continue
                 cause = "transport"
@@ -1343,6 +1418,8 @@ async def _run_transport_loop(
     auth_fault_patterns = remote_cfg.get("reconnect_auth_patterns", DEFAULT_AUTH_FAULT_PATTERNS)
     network_wait_seconds = float(remote_cfg.get("reconnect_network_wait_seconds", 4 * 3600))
     network_fault_patterns = remote_cfg.get("reconnect_network_patterns", DEFAULT_NETWORK_FAULT_PATTERNS)
+    local_wait_seconds = float(remote_cfg.get("reconnect_local_wait_seconds", 4 * 3600))
+    local_fault_patterns = remote_cfg.get("reconnect_local_patterns", DEFAULT_LOCAL_FAULT_PATTERNS)
     terminal_exits = frozenset(terminal_exit_codes) | DEFAULT_REMOTE_TERMINAL_EXIT_CODES
 
     state_dir = get_xdg_state_home()
@@ -1382,7 +1459,18 @@ async def _run_transport_loop(
         elapsed=handoff.get("network_elapsed"),
         delay=handoff.get("network_delay"),
     )
-    ssh_outage_waits = (ssh_auth_wait, ssh_network_wait)
+    ssh_local_wait = _OutageWait(
+        "local",
+        local_fault_patterns,
+        local_wait_seconds,
+        5.0,
+        60.0,
+        faults=int(handoff.get("local_faults", 0)),
+        elapsed=handoff.get("local_elapsed"),
+        delay=handoff.get("local_delay"),
+        signal_exits=True,
+    )
+    ssh_outage_waits = (ssh_local_wait, ssh_auth_wait, ssh_network_wait)
     ssh_delay = float(_handoff.get("delay", backoff_seconds)) if _handoff else backoff_seconds
     ssh_last_error = str(_handoff.get("last_error", "")) if _handoff else ""
     ssh_last_exit = int(_handoff.get("last_exit_code", 0)) if _handoff else 0
@@ -1401,6 +1489,7 @@ async def _run_transport_loop(
                 drops=ssh_drops,
                 auth_faults=ssh_auth_wait.faults,
                 network_faults=ssh_network_wait.faults,
+                local_faults=ssh_local_wait.faults,
                 cause=ssh_cause,
                 last_error=ssh_last_error,
                 **identity,
@@ -1468,7 +1557,7 @@ async def _run_transport_loop(
                         ssh_delay = backoff_seconds
                         for outage in ssh_outage_waits:
                             outage.reset()
-                    outage = _match_outage_wait(ssh_outage_waits, stderr_tail)
+                    outage = _match_outage_wait(ssh_outage_waits, ssh_last_exit, stderr_tail)
                     if outage is not None:
                         ssh_cause = outage.cause
                         waited = outage.begin()
@@ -1478,8 +1567,9 @@ async def _run_transport_loop(
                             exit_code = ssh_last_exit
                             break
                         record_ssh_outcome(outage.verdict)
-                        _emit_outage_wait(outage, ssh_last_exit, connected, stderr_tail)
-                        await asyncio.sleep(outage.delay)
+                        wait_delay = _jittered_backoff(outage.delay)
+                        _emit_outage_wait(outage, ssh_last_exit, connected, stderr_tail, wait_delay)
+                        await asyncio.sleep(wait_delay)
                         outage.advance()
                         continue
                     ssh_cause = "transport"
@@ -1772,7 +1862,7 @@ async def _run_transport_loop(
                         ssh_delay = backoff_seconds
                         for outage in ssh_outage_waits:
                             outage.reset()
-                    outage = _match_outage_wait(ssh_outage_waits, stderr_tail)
+                    outage = _match_outage_wait(ssh_outage_waits, ssh_last_exit, stderr_tail)
                     if outage is not None:
                         ssh_cause = outage.cause
                         waited = outage.begin()
@@ -1782,8 +1872,9 @@ async def _run_transport_loop(
                             exit_code = ssh_last_exit
                             break
                         record_ssh_outcome(outage.verdict)
-                        _emit_outage_wait(outage, ssh_last_exit, connected, stderr_tail)
-                        await asyncio.sleep(outage.delay)
+                        wait_delay = _jittered_backoff(outage.delay)
+                        _emit_outage_wait(outage, ssh_last_exit, connected, stderr_tail, wait_delay)
+                        await asyncio.sleep(wait_delay)
                         outage.advance()
                         continue
                     ssh_cause = "transport"

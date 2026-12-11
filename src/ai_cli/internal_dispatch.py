@@ -917,6 +917,12 @@ def _dispatch_internal(argv: list[str]) -> None:
                     network_fault_patterns=tuple(
                         state.get("network_fault_patterns") or _transport.DEFAULT_NETWORK_FAULT_PATTERNS
                     ),
+                    local_wait_seconds=float(state.get("local_wait_seconds", 4 * 3600.0)),
+                    local_backoff_seconds=float(state.get("local_backoff_seconds", 5.0)),
+                    max_local_backoff_seconds=float(state.get("max_local_backoff_seconds", 60.0)),
+                    local_fault_patterns=tuple(
+                        state.get("local_fault_patterns") or _transport.DEFAULT_LOCAL_FAULT_PATTERNS
+                    ),
                     on_exit_receipt=on_exit_receipt,
                     diagnostic_ssh_args=list(state["diagnostic_ssh_args"])
                     if state.get("diagnostic_ssh_args")

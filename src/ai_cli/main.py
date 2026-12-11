@@ -6011,6 +6011,10 @@ def _do_session_launch(
                     network_fault_patterns=remote_cfg.get(
                         "reconnect_network_patterns", _transport.DEFAULT_NETWORK_FAULT_PATTERNS
                     ),
+                    local_wait_seconds=remote_cfg.get("reconnect_local_wait_seconds", 4 * 3600),
+                    local_fault_patterns=remote_cfg.get(
+                        "reconnect_local_patterns", _transport.DEFAULT_LOCAL_FAULT_PATTERNS
+                    ),
                     # A partial, not a lambda: pyright narrows `_record_id` here in the
                     # conditional, but not inside a closure in a function this large.
                     on_clean_exit=(
