@@ -1,0 +1,1 @@
+{"actions": ["wake"], "active": false, "boot": false, "boot_managed": false, "disabled_reason": null, "enabled": true, "host": "golden-host", "mode": "machine", "platform": "systemd", "unit": "agent-wake.service"}
