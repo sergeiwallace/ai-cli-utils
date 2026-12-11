@@ -157,6 +157,7 @@ The tool installs as a single `ai` command. There is no server component — all
 | `session_enrol.py` | Validate live launch evidence before enrolling relaunch recipes and refreshing scripts |
 | `session_exit.py` | Durable, generation-fenced teardown for owning-host sessions |
 | `session_health.py` | Read-only health samples for supervised sessions and trigger streak evaluation |
+| `host_fence.py` | Boot-scoped fence that holds automatic launches during a batch exit, and the pending-launch reservations |
 | `session_launch_state.py` | Owning-host launch registration and lifecycle handoff adapters |
 | `session_lifecycle.py` | Bound lifecycle CLI subprocesses and retain final-exit veto state |
 | `session_lifecycle_script.py` | Shell helpers shared by the persistent supervisor and replaceable child body |
