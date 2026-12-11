@@ -2692,13 +2692,17 @@ def finish_session(
     moved = _moved_paths(
         old, new, old_wt.resolve(strict=False), new_wt, agent_plan, _agents._repos(projects, repo_root)
     )
-    record_project = home_plan.project_dir
-    records = _plan_subagent_records(record_project, moved)
-    records += _plan_job_records(record_project, old_pd, new_pd, moved, home)
+    records_by_path = {}
+    for project in reversed(home_plan.projects):
+        for record in _plan_subagent_records(project, moved) + _plan_job_records(project, old_pd, new_pd, moved, home):
+            path = new_pd / record.path.relative_to(old_pd) if old_pd in record.path.parents else record.path
+            records_by_path[path] = record
+    records = list(records_by_path.values())
     moves += [record.planned() for record in records]
+    memory_project = next((p for p in home_plan.projects if (p / "memory").is_dir()), home_plan.projects[0])
     project_dirs: list[tuple[Path, Path | None]] = [
         (cc_project_dir(repo_root, home), None),
-        (record_project, new_pd if record_project == old_pd else None),
+        (memory_project, new_pd if memory_project == old_pd else None),
     ]
     held_moves = _plan_held_output(old, new, project_dirs)
     memory_moves, index_moves = _plan_memory(old, new, project_dirs, _session_names(home, repo_root, old, new))
