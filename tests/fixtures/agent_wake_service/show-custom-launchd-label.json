@@ -1,0 +1,1 @@
+{"actions": ["wake"], "active": true, "boot": false, "boot_managed": true, "disabled_reason": null, "enabled": true, "host": "golden-host", "mode": "machine", "platform": "launchd", "unit": "org.example.custom-wake"}
