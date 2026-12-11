@@ -15,10 +15,13 @@ from unittest.mock import MagicMock, patch
 
 import psutil
 import pytest
+from click.testing import CliRunner
 from process_ownership import owned_sleeper, reap, spawn_owned, spawn_owned_sleeper
 
+from ai_cli import config as cli_config
 from ai_cli import tunnel
 from ai_cli.main import (
+    _cli_group,
     _cmd_cdp_start,
     _cmd_cdp_status,
     _cmd_cdp_stop,
@@ -1171,10 +1174,11 @@ class TestCdpDispatch:
             (["stop", "-p", "7777"], {}, "_cmd_cdp_stop", ((7777,), {"tunnel": False})),
             (["stop", "--tunnel"], {}, "_cmd_cdp_stop", ((9222,), {"tunnel": True})),
             (["stop", "-t"], {}, "_cmd_cdp_stop", ((9222,), {"tunnel": True})),
-            (["status"], {}, "_cmd_cdp_status", None),
+            (["status"], {}, "_cmd_cdp_status", ((), {"port": None})),
         ]
         wrong = []
         for argv, config, handler, expected in rows:
+            expected_args, expected_options = expected
             with (
                 patch("sys.argv", ["ai", "cdp", *argv]),
                 patch("ai_cli.config.load_config", return_value=config),
@@ -1184,7 +1188,7 @@ class TestCdpDispatch:
                 with pytest.raises(SystemExit) as exc:
                     cli()
             calls = [(c.args, c.kwargs) for c in mock_handler.call_args_list]
-            if exc.value.code != 0 or len(calls) != 1 or (expected is not None and calls[0] != expected):
+            if exc.value.code != 0 or calls != [(expected_args, {**expected_options, "profile": None})]:
                 wrong.append((argv, exc.value.code, calls))
         assert wrong == []
 
@@ -1203,6 +1207,110 @@ class TestCdpDispatch:
             if exc.value.code != 1 or not message:
                 wrong.append((argv, exc.value.code, err))
         assert wrong == []
+
+
+@pytest.fixture
+def cdp_cli(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "state"))
+    config_dir = cli_config.get_xdg_config_home()
+    config_dir.mkdir(parents=True)
+    binary = tmp_path / "chrome"
+    binary.touch()
+    root = tmp_path / "chrome-data"
+    (config_dir / "config.toml").write_text(
+        f'[machine]\nhost_id = "test-host"\nos_type = "{sys.platform}"\n'
+        f"[cdp]\nbinary_path = {json.dumps(str(binary))}\nprofile_dir = {json.dumps(str(root))}\nport = 9222\n",
+        encoding="utf-8",
+    )
+    browsers = {}
+
+    def launch(argv, **kwargs):
+        port = int(next(arg.split("=")[1] for arg in argv if arg.startswith("--remote-debugging-port=")))
+        process = MagicMock(pid=port + 10000, stdout="")
+        process.exe.return_value = str(binary)
+        process.create_time.return_value = 1.0
+        process.cmdline.return_value = argv
+        browsers[port] = process
+        return process
+
+    def invoke(*args):
+        monkeypatch.setattr(sys, "argv", ["ai", "cdp", *args])
+        with pytest.raises(SystemExit) as exc:
+            cli()
+        return exc.value.code
+
+    monkeypatch.setattr(tunnel, "_port_in_use", lambda port: port in browsers)
+    monkeypatch.setattr(tunnel, "_write_process_identity", _REAL_WRITE_PROCESS_IDENTITY)
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *args, **kwargs: None)
+    monkeypatch.setattr(psutil, "Process", lambda pid: browsers[pid - 10000])
+    monkeypatch.setattr(psutil, "process_iter", lambda: iter(browsers.values()))
+    if sys.platform == "darwin":
+        monkeypatch.setattr(subprocess, "run", launch)
+    else:
+        monkeypatch.setattr(subprocess, "Popen", launch)
+    return invoke, root, cli_config.get_xdg_state_home(), browsers
+
+
+def test_given_default_and_named_profiles_when_cdp_starts_then_each_uses_its_own_user_data(cdp_cli):
+    invoke, root, state, browsers = cdp_cli
+    assert invoke("start") == 0
+    result = CliRunner().invoke(
+        _cli_group, ["cdp", "start", "--profile", "Account_2-test", "--port", "9333", "--no-incognito"]
+    )
+    assert result.exit_code == 0, result.output
+    assert invoke("start", "-P", "account-3", "-p", "9444", "-I") == 0
+    assert f"--user-data-dir={root.resolve()}" in browsers[9222].cmdline()
+    assert "--incognito" in browsers[9222].cmdline()
+    assert (state / "cdp-9222.pid").is_file()
+    for name, port in (("account_2-test", 9333), ("account-3", 9444)):
+        profile_root = root.with_name(f"{root.name}-{name}").resolve()
+        argv = browsers[port].cmdline()
+        assert f"--user-data-dir={profile_root}" in argv
+        assert "--profile-directory=Default" in argv
+        assert "--incognito" not in argv
+        assert profile_root.is_dir()
+
+
+def test_given_parallel_profiles_when_cdp_status_and_stop_select_one_then_only_its_records_are_used(cdp_cli, capsys):
+    invoke, root, state, browsers = cdp_cli
+    assert invoke("start") == 0
+    assert invoke("start", "-P", "account-2", "-p", "9333", "-I") == 0
+    named_state = state / "cdp-profile-account-2"
+    assert (named_state / "cdp-9333.pid").is_file()
+    assert (named_state / "cdp-9333.attestation.json").is_file()
+    capsys.readouterr()
+    assert invoke("status") == 0
+    out = capsys.readouterr().out
+    assert "port 9222:" in out and "port 9333:" not in out
+    assert invoke("status", "--profile", "account-2") == 0
+    out = capsys.readouterr().out
+    assert "port 9333:" in out and "port 9222:" not in out
+    assert invoke("status", "-P", "account-2", "-p", "9333") == 0
+    assert "port 9333:" in capsys.readouterr().out
+    assert invoke("status", "--profile", "account-2", "--port", "9222") == 0
+    assert "No CDP processes registered" in capsys.readouterr().out
+    assert invoke("stop", "--profile", "account-2", "--port", "9222") == 0
+    browsers[9222].terminate.assert_not_called()
+    assert invoke("stop", "--profile", "account-2", "--port", "9333") == 0
+    browsers[9333].terminate.assert_called_once_with()
+    browsers[9222].terminate.assert_not_called()
+    assert (state / "cdp-9222.pid").is_file()
+    assert (state / "cdp-9222.attestation.json").is_file()
+    assert not list(state.rglob("cdp-9333.*"))
+    assert root.with_name(f"{root.name}-account-2").is_dir()
+
+
+@pytest.mark.parametrize("action", ["start", "status", "stop"])
+def test_given_an_invalid_name_when_cdp_selects_a_profile_then_it_rejects_the_option(cdp_cli, capsys, action):
+    invoke, root, state, browsers = cdp_cli
+    assert invoke(action, "--profile", "../outside") == 1
+    assert "use only letters, digits, underscores and hyphens" in capsys.readouterr().err
+    assert not browsers
+    assert not root.exists()
+    assert not list(state.glob("cdp*"))
 
 
 class TestClearStaleSingletonLock:

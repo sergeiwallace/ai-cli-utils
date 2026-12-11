@@ -388,6 +388,7 @@ Launch Chrome with a CDP port
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-p` | `--port` | `INTEGER` | CDP port (default: [cdp].port in config) |
+| `-P` | `--profile` | `NAME` | Select a named CDP profile (case-insensitive) |
 | `-I` | `--no-incognito` |  | Use a normal (persistent) profile |
 | `-t` | `--tunnel` |  | Start an SSH tunnel alongside Chrome |
 | `-L` | `--forward` |  | Use forward tunnel (default: reverse) |
@@ -403,6 +404,8 @@ Show CDP Chrome status
 
 | Short | Long | Value | Description |
 |---|---|---|---|
+| `-p` | `--port` | `INTEGER` | Show only this CDP port |
+| `-P` | `--profile` | `NAME` | Select a named CDP profile (case-insensitive) |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai cdp stop
@@ -416,6 +419,7 @@ Stop a CDP-launched Chrome instance
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-p` | `--port` | `INTEGER` | CDP port |
+| `-P` | `--profile` | `NAME` | Select a named CDP profile (case-insensitive) |
 | `-t` | `--tunnel` |  | Also stop the SSH tunnel for this port |
 | `-h` | `--help` |  | Show this message and exit. |
 
