@@ -72,17 +72,9 @@ def _capture_process_create_time(pid: int) -> float | None:
 
 def _clean_stale_transport_files() -> None:
     """Remove transport-*.json state files whose parent process is no longer alive."""
-    state_dir = _get_state_dir()
-    for f in state_dir.glob("transport-*.json"):
-        try:
-            data = json.loads(f.read_text())
-            parent_pid = data.get("parent_pid")
-            if parent_pid and not psutil.pid_exists(parent_pid):
-                raise ProcessLookupError(parent_pid)
-        except (ProcessLookupError, PermissionError):
-            f.unlink(missing_ok=True)
-        except Exception:  # noqa: S110 -- an unreadable or half-written file may belong to a live writer; only a proved-dead parent removes one
-            pass
+    from .transport import live_transport_states
+
+    live_transport_states(_get_state_dir())
 
 
 def _verdict_for(score: int) -> str:

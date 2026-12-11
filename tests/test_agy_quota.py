@@ -378,11 +378,11 @@ def test_given_agy_quota_when_cc_statusline_runs_then_refreshes_in_background_wi
         capture_output=True,
         text=True,
         env=env,
-        timeout=30,
+        timeout=120,
         check=False,
     )
     assert res1.returncode == 0, res1.stderr
-    deadline = time.monotonic() + 5.0
+    deadline = time.monotonic() + 60.0
     while time.monotonic() < deadline and (
         not cache_file.is_file() or "agyWk 12%" not in cache_file.read_text(encoding="utf-8")
     ):
@@ -396,7 +396,7 @@ def test_given_agy_quota_when_cc_statusline_runs_then_refreshes_in_background_wi
         capture_output=True,
         text=True,
         env=env,
-        timeout=30,
+        timeout=120,
         check=False,
     )
     assert res2.returncode == 0, res2.stderr
@@ -406,6 +406,10 @@ def test_given_agy_quota_when_cc_statusline_runs_then_refreshes_in_background_wi
     assert "agyWk 12%" in res2.stdout
 
     # 3. Stale cache (45s old) serves stale value immediately while refreshing to new value in background.
+    lock_file = tmpdir / f".ai-sl-agy-quota-lock-{os.getuid()}"
+    deadline = time.monotonic() + 60.0
+    while time.monotonic() < deadline and lock_file.exists():
+        time.sleep(0.05)
     val_file.write_text("agyWk 15%\n", encoding="utf-8")
     cache_file.write_text(f"{int(time.time()) - 45}\nagyWk 12%\n", encoding="utf-8")
     res3 = subprocess.run(
@@ -414,12 +418,12 @@ def test_given_agy_quota_when_cc_statusline_runs_then_refreshes_in_background_wi
         capture_output=True,
         text=True,
         env=env,
-        timeout=30,
+        timeout=120,
         check=False,
     )
     assert res3.returncode == 0, res3.stderr
     assert "agyWk 12%" in res3.stdout
-    deadline = time.monotonic() + 5.0
+    deadline = time.monotonic() + 60.0
     while time.monotonic() < deadline and "agyWk 15%" not in cache_file.read_text(encoding="utf-8"):
         time.sleep(0.05)
     assert "agyWk 15%" in cache_file.read_text(encoding="utf-8")

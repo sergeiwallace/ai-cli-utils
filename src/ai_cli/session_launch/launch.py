@@ -1184,12 +1184,7 @@ def _launch_on_remote_host(
                 backoff_seconds=remote_cfg.get("reconnect_backoff", 2.0),
                 stable_seconds=remote_cfg.get("reconnect_stable_seconds", 300),
                 outcome_path=_transport.transport_outcome_path(_r_ai_name),
-                auth_wait_seconds=remote_cfg.get("reconnect_auth_wait_seconds", 4 * 3600),
-                auth_fault_patterns=remote_cfg.get("reconnect_auth_patterns", _transport.DEFAULT_AUTH_FAULT_PATTERNS),
-                network_wait_seconds=remote_cfg.get("reconnect_network_wait_seconds", 4 * 3600),
-                network_fault_patterns=remote_cfg.get(
-                    "reconnect_network_patterns", _transport.DEFAULT_NETWORK_FAULT_PATTERNS
-                ),
+                **_transport.outage_wait_settings(remote_cfg),
                 # A partial, not a lambda: pyright narrows `_record_id` here in the
                 # conditional, but not inside a closure in a function this large.
                 on_clean_exit=(
