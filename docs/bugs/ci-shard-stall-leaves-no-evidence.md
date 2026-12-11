@@ -95,9 +95,10 @@ the three shard steps load it, and the lint job's `--collect-only` runs no tests
 checks that each shard step loads the table and that each lane's deadline, its grace and five minutes of setup fit in
 that job's `timeout-minutes` (GitHub's 360 when a job sets none).
 
-Not fixed here: a pytest-timeout kill inside a worker still prints no stack, because that output goes to the worker's
-discarded stdout. The crash line now names the test, and the stack needs a change in how pytest-timeout or xdist
-routes a worker's terminal output.
+A pytest-timeout kill inside a worker printed no stack at first, because that output went to the worker's discarded
+stdout. The plugin now sets a worker's thread-method timer itself, through pytest-timeout's `pytest_timeout_set_timer`
+hook. On expiry it suspends pytest's capture, points pytest-timeout's terminal writer at the worker's stderr and runs
+pytest-timeout's own report, so the `Timeout` banner and every thread's stack reach the job log above the crash line.
 
 <!-- /doc:region name="fix" -->
 
