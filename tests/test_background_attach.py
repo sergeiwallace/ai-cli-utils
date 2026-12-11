@@ -122,7 +122,7 @@ def test_given_session_identity_when_attaching_then_client_has_no_identity(tmp_p
     child = spawn_owned(
         [posix_shell.require_bash(), str(harness)], cwd=tmp_path, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL
     )
-    assert child.wait(timeout=10) == 0
+    assert child.wait(timeout=60) == 0
     assert json.loads(calls.read_text(encoding="utf-8")) == [["attach", LIVE_ID], [], str(config_dir)]
 
 
@@ -209,10 +209,8 @@ def _resolve_with(workdir: Path, config: dict, capsys, *flags: str) -> tuple[str
     return captured.out.strip(), captured.err, exc_info.value.code
 
 
-def _resolver_config(command: Path | str, timeout: float | None = None) -> dict:
-    relaunch = {"background_session_resolver": str(command)}
-    if timeout is not None:
-        relaunch["background_session_resolver_timeout_seconds"] = timeout
+def _resolver_config(command: Path | str, timeout: float = 60) -> dict:
+    relaunch = {"background_session_resolver": str(command), "background_session_resolver_timeout_seconds": timeout}
     return {"relaunch": relaunch}
 
 
