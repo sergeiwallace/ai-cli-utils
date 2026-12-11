@@ -87,9 +87,9 @@ works inside the slot. A ``--finish`` dry run, of either kind, never refuses a l
 session: it plans as usual and names the live session, so a running session can be
 checked read-only; only its writing run refuses.
 
-Nothing is overwritten. A destination that already exists is reported and left
-alone, and a lock is never carried to the new name (the session is not running,
-so it has no holder).
+An existing destination is preserved. Finish archives superseded launcher files
+when the destination's launch can be verified. Unresolved collisions are reported,
+and locks are never carried to the new name.
 """
 
 from __future__ import annotations
@@ -380,7 +380,53 @@ def _highwatermark(ns: Path) -> int:
         return 0
 
 
-def _plan_state(old: str, new: str, state: Path) -> list[PlannedMove]:
+def _fresh_launch_metadata(
+    state: Path, session: str, new_wt: Path, regenerate_script: Callable[[dict], str] | None
+) -> int | None:
+    """Return the metadata timestamp when both destination files attest to the same launch."""
+    meta_path = state / f"session-meta-{session}.json"
+    script = state / "sessions" / f"{session}.sh"
+    if any(path.is_symlink() or not path.is_file() for path in (meta_path, script)):
+        return None
+    if regenerate_script is None:
+        from .main import _engine_script_from_meta
+
+        regenerate_script = _engine_script_from_meta
+    try:
+        metadata_stat = meta_path.stat()
+        meta = json.loads(meta_path.read_bytes())
+        if not isinstance(meta, dict) or meta.get("probe"):
+            return None
+        cwd = Path(meta["worktree_dir"])
+        if (
+            meta["session"] != session
+            or meta["ai_name"] != new_wt.name
+            or not cwd.is_absolute()
+            or cwd.resolve() != new_wt.resolve()
+            or script.read_text(encoding="utf-8") != regenerate_script(meta)
+        ):
+            return None
+        return metadata_stat.st_mtime_ns
+    except (OSError, KeyError, RuntimeError, TypeError, ValueError):
+        return None
+
+
+def _predates_launch(path: Path, launched: int | None) -> bool:
+    if launched is None or path.is_symlink() or not path.is_file():
+        return False
+    with contextlib.suppress(OSError):
+        return path.stat().st_mtime_ns < launched
+    return False
+
+
+def _plan_state(
+    old: str,
+    new: str,
+    state: Path,
+    *,
+    launch_home: Path | None = None,
+    regenerate_script: Callable[[dict], str] | None = None,
+) -> list[PlannedMove]:
     moves: list[PlannedMove] = []
     for old_session, new_session in zip(_session_variants(old), _session_variants(new), strict=True):
         pairs = [
@@ -391,13 +437,19 @@ def _plan_state(old: str, new: str, state: Path) -> list[PlannedMove]:
                 for stem in _STATE_FILE_STEMS
             ),
         ]
+        launched = None
+        if launch_home is not None and any(source.exists() and dest.exists() for _, source, dest in pairs[:2]):
+            launched = _fresh_launch_metadata(state, new_session, launch_home, regenerate_script)
         for kind, source, dest in pairs:
             if source.exists():
-                action = "conflict" if dest.exists() else "move"
-                if kind == "session meta" and dest.is_file():
-                    expected = _renamed_meta(source, old, new)
-                    if json.loads(dest.read_text(encoding="utf-8")) == expected:
-                        action = "finish source removal"
+                action = "conflict" if os.path.lexists(dest) else "move"
+                if action == "conflict" and kind in {"session meta", "wrapper script"}:
+                    if _predates_launch(source, launched):
+                        action = ARCHIVE_PLANNED
+                    elif kind == "session meta" and dest.is_file() and not dest.is_symlink():
+                        with contextlib.suppress(OSError, ValueError, TypeError):
+                            if json.loads(dest.read_bytes()) == _renamed_meta(source, old, new):
+                                action = "finish source removal"
                 moves.append(PlannedMove(kind, str(source), str(dest), action))
         lock = state / f"ai-watcher-lock-{old_session}"
         if lock.exists():
@@ -2496,7 +2548,7 @@ def _start_session(
     _apply_record_rewrites(records, old_pd, new_pd, result)
 
     _apply_task_rekey(old, new, home, result, state, repo_root)
-    _apply_state(state_moves, old, new, old_wt, new_wt, regenerate_script, result)
+    _apply_state(state_moves, old, new, state, repo_root, regenerate_script, result)
     _remove_stale_locks(state_moves)
     _apply_session_maps(map_moves, old, new, home, state)
     if iterm2_moves:
@@ -2580,7 +2632,7 @@ def _apply_task_rekey(
             {"part": "resume", "source": str(conflict.source), "archive": str(target), "kept": str(conflict.dest)}
         )
     result.resume_moves = [m for m in result.resume_moves if m.action != "conflict"]
-    result.moves = [m for m in result.moves if m.action != ARCHIVE_PLANNED]
+    result.moves = [m for m in result.moves if (m.kind, m.action) != ("resume", ARCHIVE_PLANNED)]
     result.moves += [PlannedMove("resume", row["source"], row["archive"], ARCHIVE_DONE) for row in archived]
     _record_archived(state, old, new, repo_root, archived)
     if not tasks:
@@ -2760,7 +2812,10 @@ def finish_session(
             PlannedMove("session-home marker", key, f"{_agents.renamed_key(key, slot_renames)} = {new_wt}", "rewrite")
         )
     moves += [PlannedMove(*line) for line in _agents.describe(agent_plan)]
-    state_moves = _plan_state(old, new, state)
+    recorded = (old, new, repo_root) in recorded_migrations(state)
+    state_moves = _plan_state(
+        old, new, state, launch_home=new_wt if recorded else None, regenerate_script=regenerate_script
+    )
     map_moves = _plan_session_maps(old, new, home, state)
     old_pd, new_pd = cc_project_dir(old_wt, home), cc_project_dir(new_wt, home)
     moved = _moved_paths(
@@ -2822,7 +2877,7 @@ def finish_session(
         )
     _remove_stale_locks(lock_moves)
     _apply_task_rekey(old, new, home, result, state, repo_root, tasks=not deferring)
-    _apply_state(state_moves, old, new, old_wt, new_wt, regenerate_script, result)
+    _apply_state(state_moves, old, new, state, repo_root, regenerate_script, result)
     _remove_stale_locks(state_moves)
     _apply_session_maps(map_moves, old, new, home, state)
     if iterm2_moves:
@@ -2888,6 +2943,8 @@ def _write_migration_file(path: Path, data: bytes, *, expected: bytes | None = N
 
 def _renamed_meta(source: Path, old: str, new: str) -> dict:
     meta = json.loads(source.read_text(encoding="utf-8"))
+    if not isinstance(meta, dict):
+        raise ValueError(f"session metadata {source} must be an object")
     old_session = source.name[len("session-meta-") : -len(".json")]
     new_session = old_session[: -len(old)] + new
     meta.update(ai_name=new, session=new_session, prefix=new_session.rsplit("-", 1)[0] + "-")
@@ -2902,11 +2959,28 @@ def _apply_state(
     moves: list[PlannedMove],
     old: str,
     new: str,
-    old_wt: Path,
-    new_wt: Path,
+    state: Path,
+    repo_root: Path,
     regenerate_script: Callable[[dict], str] | None,
     result: MigrationResult,
 ) -> None:
+    for item in [m for m in moves if m.action == ARCHIVE_PLANNED]:
+        source, dest = Path(item.source), Path(item.dest)
+        session = dest.stem.removeprefix("session-meta-")
+        launched = _fresh_launch_metadata(state, session, result.new_worktree, regenerate_script)
+        if not _predates_launch(source, launched):
+            item.action = "conflict"
+            result.warnings.append(f"{item.kind} {source} was NOT moved: could not verify launch state at {dest}")
+            continue
+        backup = _archive_file(source, archive_dir(state, old, new) / "launcher-state")
+        item.dest, item.action = str(backup), ARCHIVE_DONE
+        _record_archived(
+            state,
+            old,
+            new,
+            repo_root,
+            [{"part": item.kind, "source": str(source), "archive": str(backup), "kept": str(dest)}],
+        )
     metas: dict[str, dict] = {}
     for item in [m for m in moves if m.kind == "session meta" and m.action in {"move", "finish source removal"}]:
         source, dest = Path(item.source), Path(item.dest)
