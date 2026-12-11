@@ -1,0 +1,1 @@
+- Finish a recorded session rename when the destination was launched with a different wrapper version and the launcher files attest to the same launch.
