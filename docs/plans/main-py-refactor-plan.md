@@ -592,6 +592,10 @@ The session launch subsystem is the `session_launch` package. Its size was measu
 
 `_finish_recorded_migrations`, listed under 3.2, moved here with the launch that calls it. `launch.py` has a ceiling of its own in `config/module-size.toml`.
 
+### Phase 3.2 as built
+
+The migration and adoption helpers are `session_migrate_cli.py`: `_migrate_one_to_name`, `_migrate_all_to_names`, the recorded-migration finish and status (`_finish_all_recorded`, `_migration_status`, `_remote_migration_status`), the installed-build check (`_require_current_installed_build`), the adoption helpers (`_adopt_agy`, `_adopt_unmanaged`, `_adoption_title`) and the printouts both commands share. None of them uses anything defined in `main.py`, so the module imports nothing from it. The `cmd_migrate_session` and `cmd_adopt_session` click declarations stay in `main.py` with the other commands and call the module, as `ai update` calls `self_update.py`. `main.py` went from 5,594 to 4,623 lines.
+
 **Target:** `main.py` at or under 8,000 lines once 3.1 to 3.5 land. A further target is decided after that, from what is left in the module.
 
 ---
