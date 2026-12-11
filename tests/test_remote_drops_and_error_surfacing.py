@@ -577,3 +577,55 @@ def test_given_network_outage_in_transport_loop_when_network_returns_then_it_wai
     assert "does not use the reconnect budget" in err
     assert outcome["failed_attempts"] == 0
     assert outcome["network_faults"] == 2
+
+
+def test_given_sigkilled_ssh_and_banner_timeouts_in_transport_loop_when_the_host_recovers_then_it_reattaches_without_spending_budget(
+    tmp_path, capsys
+):
+    """The SSH leg of the VPN-switching loop classifies a client-host fault the same way the
+    pure-SSH runner does: an ssh child killed by SIGKILL (exit -9) and a banner-exchange
+    timeout wait on the local clock instead of ending the session on a one-attempt budget."""
+    banner_reason = "Connection timed out during banner exchange\nConnection to UNKNOWN port 65535 timed out\n"
+    procs = [
+        _make_proc(-9),
+        _make_proc(255, stderr_text=banner_reason),
+        _make_proc(-9),
+        _make_proc(0),
+    ]
+    popen_mock = MagicMock(side_effect=_spawn_writing_stderr(procs))
+    clock = {"now": 0.0}
+
+    def advance_clock():
+        val = clock["now"]
+        clock["now"] += 10.0
+        return val
+
+    async def fake_sleep(seconds):
+        clock["now"] += seconds
+
+    config = {
+        "messaging": {"nats_servers": []},
+        "remote": {"reconnect_attempts": 1, "reconnect_local_wait_seconds": 1800},
+    }
+
+    async def run():
+        with (
+            patch("ai_cli.transport.get_xdg_state_home", return_value=tmp_path),
+            patch("ai_cli.transport._is_vpn_active", return_value=True),
+            patch("ai_cli.messaging.NATSClient", return_value=_mock_nats()),
+            patch("subprocess.Popen", popen_mock),
+            patch("ai_cli.transport._monotonic", side_effect=advance_clock),
+            patch("subprocess.run"),
+            patch("asyncio.sleep", side_effect=fake_sleep),
+        ):
+            return await _run_transport_loop(SSH_ARGS, MOSH_ARGS, CLEANUP_CMD, "c-r-session-1", config)
+
+    code = asyncio.run(run())
+    err = capsys.readouterr().err
+    outcome = json.loads((tmp_path / "transport-outcomes" / "c-r-session-1.json").read_text(encoding="utf-8"))
+    assert code == 0
+    assert popen_mock.call_count == 4
+    assert "killed by SIGKILL" in err
+    assert "Network unreachable" not in err
+    assert outcome["failed_attempts"] == 0
+    assert outcome["local_faults"] == 3
