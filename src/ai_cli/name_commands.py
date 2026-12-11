@@ -19,7 +19,7 @@ from . import name_list
 from . import name_registry as reg
 from . import output as _out
 from .output import Tag, Untagged
-from .session_commands import explain_restart, set_restart
+from .session_commands import explain_restart, retire_identity_command, set_restart
 
 EXIT_REFUSED = 2
 EXIT_UNREADABLE = 3
@@ -1054,6 +1054,7 @@ def probe_transcripts_command(as_json: bool) -> None:
 
 
 COMMANDS = (
+    retire_identity_command,
     sync_names_command,
     add_name_command,
     remove_name_command,

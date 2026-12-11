@@ -11295,27 +11295,6 @@ def cmd_retire_session(name, repo, dry_run, yes):
     sys.exit(1 if result.warnings else 0)
 
 
-@_cli_group.command(
-    "retire-identity",
-    help=(
-        "Retire a registered Claude Code, Codex, or Antigravity session by its title. "
-        "Stop the session, disable automatic relaunch, clear its run-state records, and reserve its name. "
-        "Preserve the worktree and branch. A fresh heartbeat blocks retirement."
-    ),
-)
-@click.argument("name")
-def cmd_retire_identity(name):
-    import psutil
-
-    from .session_retire import RetireError, retire_identity
-
-    try:
-        retired = retire_identity(name, lambda line: _out.emit(Tag.RETIRE, "retire", line))
-    except (RetireError, OSError, RuntimeError, ValueError, psutil.Error, portalocker.exceptions.LockException) as exc:
-        raise click.ClickException(str(exc)) from exc
-    _out.raw(Untagged.RETIRE_IDENTITY, f"{'retired' if retired else 'already retired'}: {name}")
-
-
 def _print_deletion(report) -> None:
     """Each step of a ``delete-session`` run, what it kept, where it archived, and where it stopped."""
     where = f"owning host {report.owning_host}: " if report.remote else ""
