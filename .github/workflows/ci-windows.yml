@@ -183,7 +183,7 @@ jobs:
         with:
           name: select-plan
       - shell: msys2 {0}
-        run: uv run --python 3.14 pytest --tb=short ${SELECT_PLAN_ARGS:-} -p pytest_ci_shard --ci-shard=${{ matrix.shard }} --ci-shard-durations=config/test-durations-windows-tests.json --durations=15 --junitxml=junit.xml
+        run: uv run --python 3.14 pytest --tb=short ${SELECT_PLAN_ARGS:-} -p pytest_session_deadline --session-deadlines=config/ci-session-deadlines.toml -p pytest_ci_shard --ci-shard=${{ matrix.shard }} --ci-shard-durations=config/test-durations-windows-tests.json --durations=15 --junitxml=junit.xml
         env:
           SELECT_PLAN_ARGS: ${{ needs.plan.outputs.mode == 'selected' && '-p pytest_select_plan --select-plan=select-plan.json' || '' }}
           AI_CLI_ALLOW_ELEVATED: "1"
