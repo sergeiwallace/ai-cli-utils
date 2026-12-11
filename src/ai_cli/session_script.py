@@ -755,6 +755,7 @@ def get_engine_script(
         _supervisor_foreground=0"""
     _child_run = _windows_child_run if windows else _posix_child_run
     _full_exit_option = " --full-exit-protocol" if not windows and engine in ("c", "cx", "g") else ""
+    _supervisor_gate_pid = ' "$_ai_supervisor_pid"' if _full_exit_option else ""
     _full_exit_check = shlex.join(lifecycle_command(registry_path()))
     _agent_run = WINDOWS_AGENT_RUN if windows else POSIX_AGENT_RUN
     _scope_save, _scope_wrap, _scope_fallback, _scope_stop = session_scope_blocks(
@@ -929,7 +930,9 @@ def get_engine_script(
         "$_ai_state_dir/session-agent-exits-$tmux_session" \
         "$_ai_progress_marker" "$_ai_reload_reason_file" "$_ai_reload_run_file"
     # BEGIN RUN STATE supervisor-generation
+      _first_spawn_options=()
       if ! $_ai_probe; then
+        if [[ "${{{FULL_EXIT_START_ENV}:-}}" == explicit ]]; then _first_spawn_options=(--explicit-start); fi
         _ai_supervisor_pid=$(_ai_native_pid "$$") || exit 1
         AI_CLI_RUN_GENERATION=$(ai sessions _begin "$tmux_session" --supervisor-pid "$_ai_supervisor_pid" --launch-metadata {shlex.quote(_generation_meta)}{_full_exit_option}) || exit 1
         export AI_CLI_RUN_GENERATION
@@ -1303,9 +1306,9 @@ def get_engine_script(
     # BEGIN RUN STATE maintenance-admission
       _full_exit_held=false
       _check_full_exit() {{
-        if [[ -z "{_full_exit_option}" ]] || $_ai_probe || [[ -z "${{AI_CLI_RUN_GENERATION:-}}" ]]; then return; fi
+        if {str(windows).lower()} || $_ai_probe || [[ -z "${{AI_CLI_RUN_GENERATION:-}}" ]]; then return; fi
         local _decision
-        if _decision=$({_full_exit_check} sessions _supervisor-full-exit "$tmux_session" "$AI_CLI_RUN_GENERATION" "$_ai_supervisor_pid") && [[ "$_decision" == continue ]]; then
+        if _decision=$({_full_exit_check} sessions _supervisor-full-exit "$tmux_session" "$AI_CLI_RUN_GENERATION"{_supervisor_gate_pid} "$@") && [[ "$_decision" == continue ]]; then
           return
         fi
         _full_exit_held=true
@@ -1313,7 +1316,8 @@ def get_engine_script(
     # END RUN STATE
 {agy_supervisor_init}      while true; do
     # BEGIN RUN STATE maintenance-spawn-gate
-        _check_full_exit
+        _check_full_exit "${{_first_spawn_options[@]}}"
+        _first_spawn_options=()
         if $_full_exit_held; then break; fi
     # END RUN STATE
         if [[ -f "$_ai_state_dir/sessions/$tmux_session.sh" ]]; then
