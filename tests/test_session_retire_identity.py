@@ -37,6 +37,7 @@ def session(tmp_path, monkeypatch, request):
     monkeypatch.setattr("ai_cli.session_naming.resolve_host_alias", lambda: HOST_ALIAS)
     monkeypatch.setattr("ai_cli.session._tmux_session_names", list)
     monkeypatch.setattr("ai_cli.session_registry._local_session_alive", lambda _name: False)
+    monkeypatch.setattr("ai_cli.session_reconcile._process_alive", lambda _record: False)
     name_registry.reserve_hand_chosen(
         fleet.registry,
         TOKEN,
