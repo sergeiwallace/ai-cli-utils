@@ -2475,10 +2475,10 @@ def _installed_build_reads_this_migration_format(monkeypatch):
 
     A test of the probe or the update path replaces this with its own stub.
     """
-    from ai_cli import main
+    from ai_cli import session_migrate_cli
     from ai_cli.session_migrate import MIGRATION_FORMAT
 
-    monkeypatch.setattr(main, "_installed_migration_format", lambda: ("ai", MIGRATION_FORMAT))
+    monkeypatch.setattr(session_migrate_cli, "_installed_migration_format", lambda: ("ai", MIGRATION_FORMAT))
 
 
 @pytest.fixture

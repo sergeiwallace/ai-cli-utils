@@ -159,6 +159,16 @@ tests = [
 reason = "the root conftest replaces the session-launch auto-update with a mock so no test reinstalls the package; it changes no test body that does not launch, and these tests put the real auto-update back and drive its reinstall, lock and backoff paths"
 
 [[conftest_guards]]
+name = "migration-installed-build-current"
+units = ["_installed_build_reads_this_migration_format"]
+tests = [
+    "tests/test_migrate_session_installed_build.py",
+    "tests/test_session_migrate_finish_sweep.py",
+    "tests/test_migrate_to_name.py",
+]
+reason = "the root conftest reports the installed ai as current so no migration test probes or updates the real tool; it changes no test body that does not migrate, and these tests put the real probe back and drive the installed-build check and the migrations that run it"
+
+[[conftest_guards]]
 name = "canonical-registry-guard"
 units = ["_guard_real_canonical_worktree_registry"]
 tests = ["tests/test_canonical_registry_isolation.py"]
