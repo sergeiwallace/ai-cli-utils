@@ -1287,6 +1287,7 @@ async def _ensure_tailscale_up(host: str, timeout: int = 20) -> bool:
 _REMOTE_STATUS_PREFIX = "remote-exit-status: "
 _REMOTE_INTERRUPTED_PREFIX = "remote-interrupted: "
 _REMOTE_LAUNCH_LOG_MARKER = "remote-launch-log:"
+_REMOTE_DIAGNOSTIC_READ_TIMEOUT_SECONDS = 20
 _SIGNAL_NAMES = {1: "SIGHUP", 2: "SIGINT", 3: "SIGQUIT", 6: "SIGABRT", 9: "SIGKILL", 13: "SIGPIPE", 15: "SIGTERM"}
 
 
@@ -1335,7 +1336,7 @@ def _read_remote_diagnostic_detail(
             [*diagnostic_ssh_args, diagnostic_command],
             capture_output=True,
             text=True,
-            timeout=5,
+            timeout=_REMOTE_DIAGNOSTIC_READ_TIMEOUT_SECONDS,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
