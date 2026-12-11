@@ -8991,6 +8991,16 @@ def cmd_doctor(dry_run):
     if sshd_advisory := _transport.check_local_sshd_max_startups():
         _out.emit(Tag.DOCTOR, "check", f"  WARN  {'sshd':<8} {sshd_advisory}")
 
+    alias_findings: list[str] = []
+    try:
+        _config.registered_project_names(findings=alias_findings)
+    except _config.ProjectPrefixError as exc:
+        alias_findings.append(str(exc))
+    for finding in alias_findings:
+        _out.emit(Tag.DOCTOR, "check", f"  WARN  {'aliases':<8} {finding}")
+    if not alias_findings:
+        _out.emit(Tag.DOCTOR, "check", f"  OK    {'aliases':<8} no conflicting project aliases")
+
     # Each agent CLI resolved as a launch from here resolves it: on the PATH of this
     # directory's direnv environment, through shutil.which (PATHEXT on Windows). A shell's
     # own lookup can find a program the launch cannot, so that answer proves nothing.

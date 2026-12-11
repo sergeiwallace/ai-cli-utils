@@ -1626,7 +1626,7 @@ ai ps clean              # Kill orphaned processes after a prompt; -f/--force ad
 ai memory watch          # Watch for Claude Code memory file changes
 ai quota publish         # Publish the statusline's native quota reading to NATS
 ai telemetry writer      # Run telemetry writer daemon
-ai doctor [-n/--dry-run] # Check required native tools, direnv, and harness-driven compaction
+ai doctor [-n/--dry-run] # Check required native tools, direnv, harness-driven compaction and project alias conflicts
 ai register -p <path> -x <prefix>  # Register a repository and task prefix
 ai ws pull [-d/--dry-run]          # Pull/rebase repositories in a workspace
 ai upgrade            # Upgrade an installed uv tool from PyPI
