@@ -151,6 +151,7 @@ class Untagged(StrEnum):
     TERMINAL_CONTROL = "a terminal escape sequence, not a line"
     TABLE = "an aligned table a person reads; a tag on each row would break its columns"
     CAPABILITY = "a capability token a deployment's probe matches as a whole line"
+    RETIRE_IDENTITY = "the exact retirement outcome a session manager parses"
 
 
 class Level(StrEnum):
@@ -911,12 +912,15 @@ def ask(tag: Tag, op: str, prompt: str, *, err: bool = False) -> str:
 
 
 def click_failure(exc: click.ClickException) -> None:
-    """Render a Click usage or command error as ``[cli]`` lines on stderr."""
+    """Render a Click usage or command error as ``[cli]`` lines on stderr.
+
+    Only a usage error is tagged ``usage``: any other failure is the command's own, not how it was typed.
+    """
     if isinstance(exc, click.UsageError) and exc.ctx is not None:
         emit(Tag.CLI, "usage", exc.ctx.get_usage(), err=True)
         if exc.ctx.command.get_help_option(exc.ctx) is not None:
             emit(Tag.CLI, "usage", f"Try '{exc.ctx.command_path} {exc.ctx.help_option_names[0]}' for help.", err=True)
-    error(Tag.CLI, "usage", exc.format_message())
+    error(Tag.CLI, "usage" if isinstance(exc, click.UsageError) else "general", exc.format_message())
 
 
 def stream_is_tty(*, err: bool = False, file: TextIO | None = None) -> bool:

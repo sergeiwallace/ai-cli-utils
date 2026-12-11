@@ -1,0 +1,1 @@
+- `ai retire-identity NAME` retires a registered Claude Code, Codex, or Antigravity session on its owning host. It disables automatic relaunch, clears run-state and heartbeat records, and keeps the name reserved. The worktree and branch stay in place.

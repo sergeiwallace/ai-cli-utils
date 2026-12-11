@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import config, session_registry
+from . import config, name_registry, session_registry
 from . import session_run_state as state
 
 
@@ -175,7 +175,11 @@ def admit(reporter, session_id: str, boot_authorization: str, name, restored, de
         records = session_registry.load_registry()["sessions"]
         prior = next((row for row in records if row.get("kind") == "local" and row.get("name") == session_id), {})
         refusal = state.start_refusal(prior, authorization)
-    except (OSError, session_registry.RegistryError) as exc:
+        registry = name_registry.discover().registry
+        title = state.canonical_name(session_id)
+        if registry is not None and (retirement := name_registry.cached_retirement(registry, title)):
+            refusal = f"{title} is {retirement} and its name stays reserved"
+    except (OSError, session_registry.RegistryError, name_registry.RegistryError) as exc:
         prior, refusal = {}, f"cannot read session launch state: {type(exc).__name__}; launch refused"
     if refusal:
         reporter.error("session", refusal)
