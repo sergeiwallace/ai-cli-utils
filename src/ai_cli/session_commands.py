@@ -114,7 +114,9 @@ def exit_receipt(name, generation, timeout):
 @click.argument("name")
 @click.option("--launch-metadata", hidden=True, help="Generated launcher metadata for registration recovery")
 @click.option("--supervisor-pid", type=int, hidden=True, help="Internal: the PID of the session's supervisor process")
-@click.option("--full-exit-protocol", is_flag=True, hidden=True)
+@click.option(
+    "--full-exit-protocol", is_flag=True, hidden=True, help="Internal: the supervisor speaks the full-exit protocol"
+)
 def begin(name, launch_metadata, supervisor_pid, full_exit_protocol):
     # Acquisition precedes the generated shell's terminal reset. A previous
     # agent may have left extended keys enabled, encoding Ctrl+C as text. Use
@@ -262,6 +264,10 @@ def supervisor_full_exit(name, generation, supervisor_pid):
     from . import session_exit
 
     try:
+        rows = registry.load_registry()["sessions"]
+        if not any(r.get("kind") == "local" and r.get("name") == name for r in rows):
+            output.raw(Untagged.INTERNAL_REPLY, "continue")
+            return
         if supervisor_pid is None:
             row = state._find(registry.load_registry(), name)
             if row.get("generation") != generation:

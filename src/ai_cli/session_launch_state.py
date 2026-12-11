@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import config
+from . import config, session_registry
 from . import session_run_state as state
 
 
@@ -167,3 +167,19 @@ def reattach(name: str) -> None:
             state.register(name, recipe=record["boot_recipe"], host=record.get("owning_host", ""))
             return
     state.LOGGER.warning("legacy session has no complete boot recipe; boot replay requires an explicit new launch")
+
+
+def admit(reporter, session_id: str, boot_authorization: str, name, restored, detached: bool):
+    authorization = boot_authorization or ("explicit" if name and not restored else "")
+    try:
+        records = session_registry.load_registry()["sessions"]
+        prior = next((row for row in records if row.get("kind") == "local" and row.get("name") == session_id), {})
+        refusal = state.start_refusal(prior, authorization)
+    except (OSError, session_registry.RegistryError) as exc:
+        prior, refusal = {}, f"cannot read session launch state: {type(exc).__name__}; launch refused"
+    if refusal:
+        reporter.error("session", refusal)
+        if detached:
+            raise RuntimeError(refusal)
+        sys.exit(1)
+    return authorization, state.start_env_flags(prior, authorization)

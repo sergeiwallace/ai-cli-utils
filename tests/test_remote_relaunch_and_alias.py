@@ -102,7 +102,7 @@ def test_given_remote_origin_session_when_begin_recovers_recipe_then_is_remote_i
     monkeypatch.setattr(
         session_commands.state,
         "begin",
-        lambda name, *, recovery_recipe=None, supervisor=None: (
+        lambda name, *, recovery_recipe=None, supervisor=None, **_kw: (
             captured.update(name=name, recipe=recovery_recipe) or "gen-1"
         ),
     )

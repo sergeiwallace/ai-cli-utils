@@ -1523,7 +1523,7 @@ Arguments:
 |---|---|---|---|
 |  | `--launch-metadata` | `TEXT` | Generated launcher metadata for registration recovery |
 |  | `--supervisor-pid` | `INTEGER` | Internal: the PID of the session's supervisor process |
-|  | `--full-exit-protocol` |  |  |
+|  | `--full-exit-protocol` |  | Internal: the supervisor speaks the full-exit protocol |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai sessions _bind-exit-tmux

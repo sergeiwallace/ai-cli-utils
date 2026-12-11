@@ -287,6 +287,10 @@ def start_refusal(record: dict, authorization: str = "") -> str | None:
     return "full exit blocks this launch"
 
 
+def start_env_flags(prior: dict, authorization: str) -> list[str]:
+    return ["-e", f"{FULL_EXIT_START_ENV}={authorization}"] if full_exit(prior) else []
+
+
 def tombstone_path(name: str, host: str) -> Path:
     key = hashlib.sha256(f"{host}\0{name}".encode()).hexdigest()
     return registry.registry_path().parent / "session-safety" / f"{key}.json"

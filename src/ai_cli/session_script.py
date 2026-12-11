@@ -1303,7 +1303,7 @@ def get_engine_script(
     # BEGIN RUN STATE maintenance-admission
       _full_exit_held=false
       _check_full_exit() {{
-        if [[ -z "{_full_exit_option}" ]] || $_ai_probe; then return; fi
+        if [[ -z "{_full_exit_option}" ]] || $_ai_probe || [[ -z "${{AI_CLI_RUN_GENERATION:-}}" ]]; then return; fi
         local _decision
         if _decision=$({_full_exit_check} sessions _supervisor-full-exit "$tmux_session" "$AI_CLI_RUN_GENERATION" "$_ai_supervisor_pid") && [[ "$_decision" == continue ]]; then
           return
