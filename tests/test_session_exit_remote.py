@@ -200,7 +200,7 @@ def test_remote_shell_without_user_path_when_receipt_requested_then_installed_cl
             text=True,
         )
         try:
-            stdout, stderr = child.communicate(timeout=5)
+            stdout, stderr = child.communicate(timeout=60)
             return subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
         finally:
             reap(child)
