@@ -3,7 +3,7 @@
 > GitHub Actions CI is **active** on this repository and its results are a real verification
 > signal. It is not billing-blocked.
 >
-> Last updated: 2026-12-08
+> Last updated: 2026-12-11
 
 ## Current state
 
@@ -695,6 +695,28 @@ timeout. After that fix a full run's tests take about 46 minutes in all, so the 
 full macOS run into up to four shards (`[shards.macos]` in
 `config/test-selection.toml`): two shards left the longest at 31 minutes on 2026-12-06, past
 half the cap.
+
+## A stuck or crashed test shard
+
+Every test shard's pytest step loads `pytest_session_deadline` with `config/ci-session-deadlines.toml`. The table
+holds one deadline per lane, in seconds from the start of the session, and a grace:
+
+| Lane | Deadline | Job cap |
+|---|---|---|
+| Linux | 90 min | none set, so GitHub's 360 min |
+| macOS | 35 min | 45 min |
+| Windows | 30 min | 40 min |
+
+At the deadline each xdist worker writes the test it is running, or the last one it ran, and every thread's stack. The
+controller then writes its own stacks and interrupts pytest as a Ctrl-C would, so the shard still prints its summary
+and writes `junit.xml`. A run that has not ended a minute later exits with status 2 after a second dump. A shard that
+fails this way shows `session deadline of N s reached` in its log; the stacks under it say where each process was.
+
+A worker that dies is named at once, as `[gw2] crashed while running <test id>`, under xdist's own
+`[gw2] node down` line. A pytest-timeout kill inside a worker is one such death, and it prints no stack, because the
+worker's stdout is discarded. `tests/test_ci_session_deadline_contract.py` keeps each lane's deadline, its grace and five
+minutes of setup inside the job's `timeout-minutes`. Raise a job's cap and its deadline together. The measured stall
+that led to this is in `docs/bugs/ci-shard-stall-leaves-no-evidence.md`.
 
 ## bash 3.2 on Linux
 
