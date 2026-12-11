@@ -6,6 +6,7 @@ Depends on: config.py, transport.py.
 import json
 import math
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -17,6 +18,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+import click
 import psutil
 
 from . import output as _out
@@ -436,12 +438,16 @@ def _validate_profile_directory(raw: str) -> str:
     return raw
 
 
-def _resolve_cdp_profile_paths(cdp_cfg: dict, profile_directory: str | None) -> tuple[Path, str, Path, Path]:
+def _resolve_cdp_profile_paths(
+    cdp_cfg: dict, profile_directory: str | None, *, profile: str | None = None
+) -> tuple[Path, str, Path, Path]:
     """Resolve and validate canonical user-data-dir, active profile directory, and sentinel path."""
     if "profile_dir" in cdp_cfg:
         raw_user_data_dir = Path(cdp_cfg["profile_dir"]).expanduser()
     else:
         raw_user_data_dir = get_xdg_data_home() / "chrome-profiles" / "automation"
+    if profile is not None:
+        raw_user_data_dir = raw_user_data_dir.with_name(f"{raw_user_data_dir.name}-{profile}")
     if raw_user_data_dir.is_symlink():
         raise ValueError(f"CDP user-data directory must not be a symlink: {raw_user_data_dir}")
     raw_user_data_dir.mkdir(parents=True, exist_ok=True)
@@ -567,8 +573,9 @@ def _cmd_cdp_start(
     forward: bool = False,
     *,
     profile_directory: str | None = None,
+    profile: str | None = None,
 ) -> None:
-    state_dir = get_xdg_state_home()
+    state_dir = _cdp_state_dir(profile)
     pid_file = state_dir / f"cdp-{port}.pid"
     attestation_file = cdp_attestation_path(state_dir, port)
 
@@ -615,7 +622,7 @@ def _cmd_cdp_start(
     cdp_cfg = config.get("cdp", {})
     try:
         user_data_dir, profile_name, _profile_path, sentinel_path = _resolve_cdp_profile_paths(
-            cdp_cfg, profile_directory
+            cdp_cfg, profile_directory, profile=profile
         )
     except (ValueError, OSError) as exc:
         _out.error(Tag.TUNNEL, "start", str(exc))
@@ -724,8 +731,13 @@ def _cmd_cdp_start(
         _cmd_tunnel_start(port, port, forward=forward, config=config)
 
 
-def _cmd_cdp_stop(port: int, tunnel: bool = False) -> None:
+def _cdp_state_dir(profile: str | None) -> Path:
     state_dir = get_xdg_state_home()
+    return state_dir if profile is None else state_dir / f"cdp-profile-{profile}"
+
+
+def _cmd_cdp_stop(port: int, tunnel: bool = False, *, profile: str | None = None) -> None:
+    state_dir = _cdp_state_dir(profile)
     pid_file = state_dir / f"cdp-{port}.pid"
     attestation_file = cdp_attestation_path(state_dir, port)
     if not pid_file.exists():
@@ -745,9 +757,9 @@ def _cmd_cdp_stop(port: int, tunnel: bool = False) -> None:
         _cmd_tunnel_stop(port)
 
 
-def _cmd_cdp_status(*, as_json: bool = False) -> None:
-    state_dir = get_xdg_state_home()
-    pid_files = sorted(state_dir.glob("cdp-*.pid"))
+def _cmd_cdp_status(*, as_json: bool = False, profile: str | None = None, port: int | None = None) -> None:
+    state_dir = _cdp_state_dir(profile)
+    pid_files = sorted(state_dir.glob(f"cdp-{port if port is not None else '*'}.pid"))
     if as_json:
         records: list[dict] = []
         for pid_file in pid_files:
@@ -767,13 +779,13 @@ def _cmd_cdp_status(*, as_json: bool = False) -> None:
         _out.emit(Tag.TUNNEL, "status", "No CDP processes registered.")
         return
     for pid_file in pid_files:
-        port = pid_file.stem[len("cdp-") :]
-        port_num = int(port)
+        port_text = pid_file.stem[len("cdp-") :]
+        port_num = int(port_text)
         registered = _registered_process(pid_file, port_num)
         if registered is None:
             pid_file.unlink(missing_ok=True)
             cdp_attestation_path(state_dir, port_num).unlink(missing_ok=True)
-            _out.emit(Tag.TUNNEL, "status", f"port {port}: stale record")
+            _out.emit(Tag.TUNNEL, "status", f"port {port_text}: stale record")
             continue
         attestation = read_cdp_attestation(port_num, state_dir=state_dir)
         profile_suffix = ""
@@ -781,4 +793,21 @@ def _cmd_cdp_status(*, as_json: bool = False) -> None:
             profile_name = attestation.get("profile_directory")
             if isinstance(profile_name, str) and profile_name:
                 profile_suffix = f" profile={profile_name}"
-        _out.emit(Tag.TUNNEL, "status", f"port {port}: PID {registered[0].pid} (alive){profile_suffix}")
+        _out.emit(Tag.TUNNEL, "status", f"port {port_text}: PID {registered[0].pid} (alive){profile_suffix}")
+
+
+def _cdp_profile_name(_ctx: click.Context, _param: click.Parameter, value: str | None) -> str | None:
+    if value is None:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+        raise click.BadParameter("use only letters, digits, underscores and hyphens")
+    return value.lower()
+
+
+_cdp_profile_option = click.option(
+    "-P",
+    "--profile",
+    metavar="NAME",
+    callback=_cdp_profile_name,
+    help="Select a named CDP profile (case-insensitive)",
+)
