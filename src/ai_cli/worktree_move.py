@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import click
@@ -169,4 +170,4 @@ def main(checkouts: tuple[Path, ...]) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
