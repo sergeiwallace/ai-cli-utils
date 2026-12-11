@@ -1,0 +1,1 @@
+- `ai migrate-session --finish` now archives a superseded wrapper when the destination wrapper proves the new launch and has no separate session metadata file.

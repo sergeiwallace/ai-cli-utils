@@ -21,6 +21,19 @@ def _snapshot(path):
     return path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns
 
 
+def _launcher_wrapper(state, worktree):
+    return get_engine_script(
+        "c",
+        NEW,
+        f"c-{NEW}",
+        "c-myrepo-",
+        "myrepo",
+        worktree_dir=str(worktree),
+        project_name="myrepo",
+        launch_log_path=str(state / "launch.log"),
+    )
+
+
 @pytest.fixture
 def collision(migrated):
     state = migrated["state"]
@@ -44,16 +57,7 @@ def collision(migrated):
     for path in (old_meta, old_script):
         os.utime(path, (1_700_000_000, 1_700_000_000))
 
-    script = get_engine_script(
-        "c",
-        NEW,
-        f"c-{NEW}",
-        "c-myrepo-",
-        "myrepo",
-        worktree_dir=str(repo / ".worktrees" / NEW),
-        project_name="myrepo",
-        launch_log_path=str(state / "launch.log"),
-    )
+    script = _launcher_wrapper(state, repo / ".worktrees" / NEW)
     metadata_line = next(
         line
         for line in script.splitlines()
@@ -143,3 +147,45 @@ def test_given_an_unproven_destination_when_finished_then_the_collision_names_bo
     assert code == 1, out + err
     assert any(str(sources[index]) in line and str(destinations[index]) in line for line in (out + err).splitlines())
     assert all(_snapshot(path) == saved for path, saved in before.items())
+
+
+@pytest.fixture(params=["matching", "different worktree"])
+def wrapper_only(migrated, tmp_path, request):
+    state, repo = migrated["state"], migrated["repo"]
+    destination_meta = state / f"session-meta-c-{NEW}.json"
+    destination_meta.rename(tmp_path / destination_meta.name)
+    source = state / "sessions" / f"c-{OLD}.sh"
+    destination = state / "sessions" / f"c-{NEW}.sh"
+    matches = request.param == "matching"
+    worktree = repo / (".worktrees" if matches else "other-worktrees") / NEW
+    source.write_text(f"ai_name={OLD}\n", encoding="utf-8")
+    os.utime(source, (1_700_000_000, 1_700_000_000))
+    destination.write_text(_launcher_wrapper(state, worktree), encoding="utf-8")
+    return migrated, source, destination, destination_meta, matches
+
+
+def test_given_a_wrapper_only_collision_when_finished_then_only_an_attested_wrapper_is_kept(wrapper_only):
+    migrated, source, destination, destination_meta, matches = wrapper_only
+    state, repo = migrated["state"], migrated["repo"]
+    old_before, new_before = _snapshot(source), _snapshot(destination)
+
+    code, out, err = _finish(repo, "-y")
+
+    assert _snapshot(destination) == new_before
+    assert not destination_meta.exists()
+    rows = test_session_migrate_on_launch._ledger(migrated)
+    archived = [item for row in rows for item in row.get("archived", []) if item["source"] == str(source)]
+    if matches:
+        assert code == 0, out + err
+        assert not source.exists()
+        (item,) = archived
+        assert item["kept"] == str(destination)
+        saved = state / item["archive"]
+        assert saved.is_relative_to(state / "session-migration-archive")
+        assert saved.read_bytes() == old_before[0]
+        assert rows[-1]["verified"] is True
+    else:
+        assert code == 1, out + err
+        assert any(str(source) in line and str(destination) in line for line in (out + err).splitlines())
+        assert _snapshot(source) == old_before
+        assert not archived

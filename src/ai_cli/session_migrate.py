@@ -382,12 +382,12 @@ def _highwatermark(ns: Path) -> int:
         return 0
 
 
-def _wrapper_attests_launch(script: str, meta: dict) -> bool:
+def _wrapper_launch_metadata(script: str, session: str) -> dict | None:
     names_session = False
-    carries_metadata = False
+    metadata = None
     for raw in script.splitlines():
         line = raw.lstrip()
-        if line.startswith("tmux_session=") and shlex.split(line, comments=True) == [f"tmux_session={meta['session']}"]:
+        if line.startswith("tmux_session=") and shlex.split(line, comments=True) == [f"tmux_session={session}"]:
             names_session = True
         begin = re.match(r"(?:if\s+)?(?:\w+=\$\()?ai\s+sessions\s+_begin\s+", line)
         if begin is None:
@@ -396,38 +396,45 @@ def _wrapper_attests_launch(script: str, meta: dict) -> bool:
         lexer.whitespace_split = True
         args = list(lexer)
         if args.count("--launch-metadata") != 1:
-            return False
+            return None
         index = args.index("--launch-metadata") + 1
         if index == len(args):
-            return False
+            return None
         embedded = json.loads(args[index])
-        if not isinstance(embedded, dict) or any(
-            embedded.get(key) != meta[key] for key in ("session", "ai_name", "worktree_dir")
-        ):
-            return False
-        carries_metadata = True
-    return names_session and carries_metadata
+        if not isinstance(embedded, dict) or (metadata is not None and embedded != metadata):
+            return None
+        metadata = embedded
+    return metadata if names_session else None
+
+
+def _launch_identity_matches(meta: object, session: str, new_wt: Path) -> bool:
+    if not isinstance(meta, dict) or meta.get("probe"):
+        return False
+    if meta.get("session") != session or meta.get("ai_name") != new_wt.name:
+        return False
+    cwd = Path(meta["worktree_dir"])
+    return cwd.is_absolute() and cwd.resolve() == new_wt.resolve()
 
 
 def _fresh_launch_metadata(state: Path, session: str, new_wt: Path) -> int | None:
-    """Return the metadata timestamp when both destination files attest to the same launch."""
+    """Return the timestamp of the destination artifact that attests to the launch."""
     meta_path = state / f"session-meta-{session}.json"
     script = state / "sessions" / f"{session}.sh"
-    if any(path.is_symlink() or not path.is_file() for path in (meta_path, script)):
-        return None
     try:
-        metadata_stat = meta_path.stat()
-        meta = json.loads(meta_path.read_bytes())
-        if not isinstance(meta, dict) or meta.get("probe"):
+        script_stat = script.lstat()
+        if not stat.S_ISREG(script_stat.st_mode):
             return None
-        cwd = Path(meta["worktree_dir"])
-        if (
-            meta["session"] != session
-            or meta["ai_name"] != new_wt.name
-            or not cwd.is_absolute()
-            or cwd.resolve() != new_wt.resolve()
-            or not _wrapper_attests_launch(script.read_text(encoding="utf-8"), meta)
-        ):
+        embedded = _wrapper_launch_metadata(script.read_text(encoding="utf-8"), session)
+        if embedded is None or not _launch_identity_matches(embedded, session, new_wt):
+            return None
+        try:
+            metadata_stat = meta_path.lstat()
+        except FileNotFoundError:
+            return script_stat.st_mtime_ns
+        if not stat.S_ISREG(metadata_stat.st_mode):
+            return None
+        meta = json.loads(meta_path.read_bytes())
+        if not _launch_identity_matches(meta, session, new_wt):
             return None
         return metadata_stat.st_mtime_ns
     except (OSError, KeyError, RuntimeError, TypeError, ValueError):
