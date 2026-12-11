@@ -253,6 +253,29 @@ tests = [
 ]
 reason = "the root conftest replaces the background name reconcile's process start with a no-op, so a launch a test drives never starts a real reconcile; it changes no test body that does not launch, and the trigger tests put the real start back and drive it from a launch and a dry run (D-17)"
 
+[[conftest_guards]]
+name = "host-supervisor-and-sidecar-refusal"
+units = ["_refuse_the_hosts_dolt_supervisor", "_refuse_the_hosts_wake_sidecar"]
+tests = [
+    "tests/test_dolt_server_launch.py",
+    "tests/test_wake_sidecar_launch.py",
+    "tests/test_session_wake_watcher.py",
+    "tests/test_launch_retry_policy.py",
+    "tests/test_launch_waits_bounded.py",
+]
+reason = "the root conftest hides the host's own Dolt supervisor and wake-sidecar scripts from a launch; it changes no test body, and only a launch that looks for those scripts sees it: the supervisor and sidecar launch tests and the wait and retry tests that drive them"
+
+[[conftest_guards]]
+name = "windows-handoff-as-exec"
+units = ["_windows_handoff_is_an_exec"]
+tests = [
+    "tests/test_windows_exec_handoff.py",
+    "tests/test_windows_direnv_exec.py",
+    "tests/test_windows_pathext_agent.py",
+    "tests/test_remote.py",
+]
+reason = "the root conftest routes the launcher's Windows run-and-wait handoff to os.execvp, which launch tests already intercept; it changes no test body, and the Windows handoff tests put the real handoff back and drive it"
+
 [[import_names]]
 package = "pyyaml"
 modules = ["yaml"]
@@ -383,7 +406,7 @@ reason = "runs every tracked shell suite, and they test these hooks and this scr
 [[scanners]]
 name = "module-size-ratchet"
 tests = ["tests/test_module_size_ratchet.py"]
-paths = ["src/ai_cli/main.py", "src/ai_cli/self_update.py", "config/module-size.toml"]
+paths = ["src/ai_cli/main.py", "src/ai_cli/internal_dispatch.py", "src/ai_cli/self_update.py", "src/ai_cli/session_launch/launch.py", "config/module-size.toml"]
 reason = "counts the lines of every module config/module-size.toml puts under a ceiling"
 
 [[scanners]]
@@ -517,6 +540,30 @@ tests = [
 ]
 paths = []
 reason = "enumerates only a temporary directory the test creates"
+
+[[map]]
+name = "main-calls-into-session-launch"
+paths = ["src/ai_cli/main.py"]
+symbols = [
+    "_agy_once",
+    "_launch_migration",
+    "_cc_restart_records",
+    "_pick_cc_restart_transcript",
+    "_in_own_tmux_session",
+    "_finish_migrations_on_restart",
+    "_running_chief_session",
+    "_REFRESH_BURST_WINDOW_SECS",
+]
+tests = [
+    "tests/test_agy_exact_conversation_attach.py",
+    "tests/test_agy_session.py",
+    "tests/test_restart_transcript_resolution.py",
+    "tests/test_session_migrate_finish_while_live.py",
+    "tests/test_session_script_restart_finish.py",
+    "tests/test_firstmate.py",
+    "tests/test_runaway_loop_guards.py",
+]
+reason = "these main.py symbols now call the moved launch helpers in the session_launch package; the agy client probe, restart transcript, finish-migrations, chief-session and live-script refresh tests drive them through the CLI and ai internal"
 
 [[map]]
 name = "launch-install-freshness"

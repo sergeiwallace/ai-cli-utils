@@ -14,8 +14,8 @@ import subprocess
 
 import pytest
 
-from ai_cli import main as ai_main
 from ai_cli import session_commands
+from ai_cli.session_launch import terminal as launch_terminal
 
 pytestmark = [
     pytest.mark.real_tmux,
@@ -49,7 +49,7 @@ def other_session_with_a_window_named_like_the_absent_session():
 def test_given_a_window_named_like_an_absent_session_when_its_live_pane_is_checked_then_only_the_exact_session_answers(
     other_session_with_a_window_named_like_the_absent_session, session, expected
 ):
-    assert ai_main._tmux_session_has_live_pane(session) is expected
+    assert launch_terminal._tmux_session_has_live_pane(session) is expected
 
 
 @pytest.mark.parametrize(

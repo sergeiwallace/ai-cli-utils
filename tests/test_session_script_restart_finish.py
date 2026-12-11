@@ -30,7 +30,9 @@ from process_ownership import bounded_supervisor, owned_sleeper, watch_session
 from test_restart_transcript_resolution import LATEST_ID, _record_exit
 from test_session_migrate import NEW, OLD
 
-from ai_cli import main, session_run_state
+from ai_cli import session_run_state, session_script
+from ai_cli.session_launch import claude_resume as launch_claude_resume
+from ai_cli.session_launch import engine_command as launch_engine_command
 
 slot = test_session_migrate.slot
 migrated = test_session_migrate_on_launch.migrated
@@ -172,7 +174,7 @@ while True:
     restart_case = getattr(request, "param", None)
     if restart_case:
         (root / "resolve-transcript").touch()
-        project = main._cc_project_dir(new_wt)
+        project = launch_claude_resume._cc_project_dir(new_wt)
         latest = project / f"{LATEST_ID}.jsonl"
         latest.write_text(json.dumps({"customTitle": NEW, "type": "custom-title"}) + "\n", encoding="utf-8")
         os.utime(latest, (2_000_000_000, 2_000_000_000))
@@ -182,7 +184,7 @@ while True:
         if restart_case == "recorded":
             _record_exit(new_wt, latest, stamped=latest, title=NEW)
     if restart_case == "live-at-launch":
-        project = main._cc_project_dir(new_wt)
+        project = launch_claude_resume._cc_project_dir(new_wt)
         project.mkdir(parents=True, exist_ok=True)
         latest = project / f"{LATEST_ID}.jsonl"
         latest.write_text(json.dumps({"customTitle": NEW, "type": "custom-title"}) + "\n", encoding="utf-8")
@@ -202,8 +204,8 @@ while True:
         },
         host="host-a",
     )
-    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: posix_shell.bash())
-    source = main._engine_script_from_meta(
+    monkeypatch.setattr(session_script, "resolve_session_shell", lambda: posix_shell.bash())
+    source = launch_engine_command._engine_script_from_meta(
         {
             "engine": "c",
             "ai_name": NEW,
