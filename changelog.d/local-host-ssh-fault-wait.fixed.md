@@ -1,0 +1,1 @@
+- Keep reattaching, without spending the reconnect budget, when this machine kills ssh by a signal or times out its handshake under load, and ignore a killed launcher's leftover transport state file on the next launch.

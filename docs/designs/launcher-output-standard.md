@@ -1426,7 +1426,8 @@ makes it visible and does not fix it.
       `test_given_an_output_call_without_a_vocabulary_operation_when_scanned_then_it_is_reported`. At
       run time: `test_given_an_operation_outside_the_vocabulary_when_a_producer_emits_then_it_is_refused`.
     - [x] When `ai c -R` reattaches, `[transport]` lines shall render `reconnect:` (or `auth-wait:`,
-      or `network-wait:` while this machine's network is down) and `[dolt_server]` lines `ensure:`. Proved by
+      `network-wait:` while this machine's network is down, or `local-wait:` while this machine kills or
+      starves its own ssh) and `[dolt_server]` lines `ensure:`. Proved by
       `test_given_a_dropped_link_when_ai_c_r_reattaches_then_transport_and_dolt_lines_carry_operations`.
       The reconnect, credential and network-down notices carry `reconnect:`, `auth-wait:` and
       `network-wait:`. ssh's own stderr,

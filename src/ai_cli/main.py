@@ -2468,10 +2468,8 @@ def _do_reconnect(requested: "list[int] | None", config: dict) -> None:
     # Load active transport state files for annotation
     _state_dir = _config.get_xdg_state_home()
     _transport_by_session: dict[str, str] = {}
-    for _tf in _state_dir.glob("transport-*.json"):
-        with contextlib.suppress(Exception):
-            _td = json.loads(_tf.read_text())
-            _transport_by_session[_td.get("session", "")] = _td.get("transport", "")
+    for _td in _transport.live_transport_states(_state_dir):
+        _transport_by_session[str(_td.get("session", ""))] = str(_td.get("transport", ""))
 
     _out.emit(
         Tag.REMOTE, "reconnect", f"Found {len(remote_sessions)} remote session(s). Run each in a separate terminal:\n"
@@ -2484,9 +2482,9 @@ def _do_reconnect(requested: "list[int] | None", config: dict) -> None:
             (alias for alias in sorted(aliases, key=len, reverse=True) if title.startswith(f"{alias}-")), ""
         )
         _transport_tag = ""
-        _transport = _transport_by_session.get(session_name, "")
-        if _transport:
-            _transport_tag = f"  [{_transport} connected]"
+        _transport_kind = _transport_by_session.get(session_name, "")
+        if _transport_kind:
+            _transport_tag = f"  [{_transport_kind} connected]"
         project_arg = f" -p {shlex.quote(proj_prefix)}" if proj_prefix else ""
         _out.emit(Tag.REMOTE, "reconnect", f"  ai c {shlex.quote(session_name)} -R{project_arg}{_transport_tag}")
     sys.exit(0)
@@ -6004,14 +6002,7 @@ def _do_session_launch(
                     backoff_seconds=remote_cfg.get("reconnect_backoff", 2.0),
                     stable_seconds=remote_cfg.get("reconnect_stable_seconds", 300),
                     outcome_path=_transport.transport_outcome_path(_r_ai_name),
-                    auth_wait_seconds=remote_cfg.get("reconnect_auth_wait_seconds", 4 * 3600),
-                    auth_fault_patterns=remote_cfg.get(
-                        "reconnect_auth_patterns", _transport.DEFAULT_AUTH_FAULT_PATTERNS
-                    ),
-                    network_wait_seconds=remote_cfg.get("reconnect_network_wait_seconds", 4 * 3600),
-                    network_fault_patterns=remote_cfg.get(
-                        "reconnect_network_patterns", _transport.DEFAULT_NETWORK_FAULT_PATTERNS
-                    ),
+                    **_transport.outage_wait_settings(remote_cfg),
                     # A partial, not a lambda: pyright narrows `_record_id` here in the
                     # conditional, but not inside a closure in a function this large.
                     on_clean_exit=(

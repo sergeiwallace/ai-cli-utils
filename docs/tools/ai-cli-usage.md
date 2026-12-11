@@ -988,6 +988,18 @@ longer to return than the whole attempt budget lasts. An attempt whose stderr ma
 record reads verdict `awaiting_network`, cause `network`. When the wait runs out it says so
 under `network-wait:` and leaves verdict `gave_up`, cause `network`.
 
+**A client host that kills or starves its own ssh is not a dropped link either.** On a
+machine loaded far past its core count, ssh children can die by a signal (the runner sees
+exit -9 for SIGKILL) and new attempts time out during banner exchange, while the remote
+session keeps running. An attempt killed by a signal, or whose stderr matches `[remote]
+reconnect_local_patterns` (by default `timed out during banner exchange`), does not spend
+`reconnect_attempts`. It says which of the two happened and, when the 1-minute load is at
+least twice the core count, that this machine is overloaded. It retries on a jittered 5s
+backoff doubling to 60s for up to `[remote] reconnect_local_wait_seconds` (default 14400),
+then reattaches by itself. While it waits, the outcome record reads verdict
+`awaiting_local`, cause `local`; when the wait runs out it says so under `local-wait:`.
+These patterns are checked before the credential and network patterns.
+
 **A remote launch that refuses is not a dropped link.** When the remote `ai`
 refuses to launch (a chief home it cannot find, a session that must be migrated first), it
 exits 78 rather than 1. ssh relays that status, and the ladder stops on it with one message
