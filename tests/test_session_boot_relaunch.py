@@ -213,6 +213,48 @@ def test_given_dry_run_when_cli_runs_then_each_winning_veto_prints_without_write
     boot_cli.publish.assert_not_called()
 
 
+@pytest.mark.parametrize("antigravity", [None, True, False])
+def test_given_family_config_when_boot_is_previewed_then_it_only_admits_eligible_families(
+    boot_record, monkeypatch, tmp_path, antigravity
+):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.delenv("AI_HOST", raising=False)
+    monkeypatch.setattr(session_commands, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(registry, "current_boot_id", lambda: "current-boot")
+    monkeypatch.setattr(registry, "_local_session_alive", lambda _name: False)
+    config_path = tmp_path / "ai-cli-utils" / "config.toml"
+    config_path.parent.mkdir()
+    override = "" if antigravity is None else f"on_boot_by_family.antigravity = {str(antigravity).lower()}\n"
+    config_path.write_text(
+        '[machine]\nhost_id = "host-a"\nos_type = "linux"\n[session_relaunch]\non_boot = true\n' + override,
+        encoding="utf-8",
+    )
+    agy = deepcopy(boot_record)
+    agy.update(id="record-2", name="g-myproject-host-2")
+    agy["boot_recipe"].update(engine="g", session_name=agy["name"], argv=["ai", "g", agy["name"]])
+    manual = deepcopy(agy)
+    manual.update(
+        id="record-3", name="g-myproject-host-3", run_state="exited", supervisor_exit={"cause": "manual_exit"}
+    )
+    manual["boot_recipe"].update(session_name=manual["name"], argv=["ai", "g", manual["name"]])
+    registry._mutate(lambda doc: doc["sessions"].extend([boot_record, agy, manual]) or True)
+    before = registry.registry_path().stat()
+
+    result = CliRunner().invoke(main._cli_group, ["sessions", "relaunch", "--boot", "--dry-run"])
+
+    assert result.exit_code == 0, result.output
+    assert f"{boot_record['name']}: would relaunch detached: host_reboot" in result.output
+    assert f"{manual['name']}: cause manual_exit forbids boot relaunch" in result.output
+    decision = (
+        "would relaunch detached: host_reboot"
+        if antigravity
+        else "session_relaunch.on_boot_by_family.antigravity is off"
+    )
+    assert f"{agy['name']}: {decision}" in result.output
+    after = registry.registry_path().stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
 @pytest.fixture
 def detached_launch(boot_record, monkeypatch):
     monkeypatch.chdir(boot_record["boot_recipe"]["cwd"])
