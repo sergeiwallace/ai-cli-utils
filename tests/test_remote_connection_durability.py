@@ -14,6 +14,7 @@ neither the existing ``ConnectTimeout`` options nor the fast-failure branches in
 
 import asyncio
 import json
+import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -925,7 +926,7 @@ class TestALocalHostFaultDoesNotSpendTheReconnectBudget:
 
         assert rc == 0
         err = capsys.readouterr().err
-        assert "killed by SIGKILL" in err
+        assert ("exit -9" if sys.platform == "win32" else "killed by SIGKILL") in err
         assert "this machine" in err
         assert "overloaded" in err
         assert "65" in err

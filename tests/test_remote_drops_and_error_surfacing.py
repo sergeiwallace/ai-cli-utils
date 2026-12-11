@@ -625,7 +625,7 @@ def test_given_sigkilled_ssh_and_banner_timeouts_in_transport_loop_when_the_host
     outcome = json.loads((tmp_path / "transport-outcomes" / "c-r-session-1.json").read_text(encoding="utf-8"))
     assert code == 0
     assert popen_mock.call_count == 4
-    assert "killed by SIGKILL" in err
+    assert ("exit -9" if sys.platform == "win32" else "killed by SIGKILL") in err
     assert "Network unreachable" not in err
     assert outcome["failed_attempts"] == 0
     assert outcome["local_faults"] == 3

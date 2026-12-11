@@ -905,24 +905,7 @@ def _dispatch_internal(argv: list[str]) -> None:
                     on_clean_exit=on_clean_exit,
                     stable_seconds=float(state.get("stable_seconds", 300.0)),
                     outcome_path=Path(outcome_raw) if outcome_raw else None,
-                    auth_wait_seconds=float(state.get("auth_wait_seconds", 4 * 3600.0)),
-                    auth_backoff_seconds=float(state.get("auth_backoff_seconds", 30.0)),
-                    max_auth_backoff_seconds=float(state.get("max_auth_backoff_seconds", 900.0)),
-                    auth_fault_patterns=tuple(
-                        state.get("auth_fault_patterns") or _transport.DEFAULT_AUTH_FAULT_PATTERNS
-                    ),
-                    network_wait_seconds=float(state.get("network_wait_seconds", 4 * 3600.0)),
-                    network_backoff_seconds=float(state.get("network_backoff_seconds", 5.0)),
-                    max_network_backoff_seconds=float(state.get("max_network_backoff_seconds", 60.0)),
-                    network_fault_patterns=tuple(
-                        state.get("network_fault_patterns") or _transport.DEFAULT_NETWORK_FAULT_PATTERNS
-                    ),
-                    local_wait_seconds=float(state.get("local_wait_seconds", 4 * 3600.0)),
-                    local_backoff_seconds=float(state.get("local_backoff_seconds", 5.0)),
-                    max_local_backoff_seconds=float(state.get("max_local_backoff_seconds", 60.0)),
-                    local_fault_patterns=tuple(
-                        state.get("local_fault_patterns") or _transport.DEFAULT_LOCAL_FAULT_PATTERNS
-                    ),
+                    **_transport.handoff_outage_wait_settings(state),
                     on_exit_receipt=on_exit_receipt,
                     diagnostic_ssh_args=list(state["diagnostic_ssh_args"])
                     if state.get("diagnostic_ssh_args")

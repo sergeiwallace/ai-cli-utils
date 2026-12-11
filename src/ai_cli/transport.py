@@ -671,6 +671,33 @@ def _try_reexec_reconnect(
         return False
 
 
+def outage_wait_settings(remote_cfg: dict) -> dict[str, Any]:
+    """The ``[remote]`` outage-wait settings, as keyword arguments for :func:`run_ssh_with_reconnect`."""
+    return {
+        "auth_wait_seconds": remote_cfg.get("reconnect_auth_wait_seconds", 4 * 3600),
+        "auth_fault_patterns": remote_cfg.get("reconnect_auth_patterns", DEFAULT_AUTH_FAULT_PATTERNS),
+        "network_wait_seconds": remote_cfg.get("reconnect_network_wait_seconds", 4 * 3600),
+        "network_fault_patterns": remote_cfg.get("reconnect_network_patterns", DEFAULT_NETWORK_FAULT_PATTERNS),
+        "local_wait_seconds": remote_cfg.get("reconnect_local_wait_seconds", 4 * 3600),
+        "local_fault_patterns": remote_cfg.get("reconnect_local_patterns", DEFAULT_LOCAL_FAULT_PATTERNS),
+    }
+
+
+def handoff_outage_wait_settings(state: dict) -> dict[str, Any]:
+    """The outage-wait arguments a reconnect handoff carries, for :func:`run_ssh_with_reconnect`."""
+    settings: dict[str, Any] = {}
+    for cause, backoff, max_backoff, patterns in (
+        ("auth", 30.0, 900.0, DEFAULT_AUTH_FAULT_PATTERNS),
+        ("network", 5.0, 60.0, DEFAULT_NETWORK_FAULT_PATTERNS),
+        ("local", 5.0, 60.0, DEFAULT_LOCAL_FAULT_PATTERNS),
+    ):
+        settings[f"{cause}_wait_seconds"] = float(state.get(f"{cause}_wait_seconds", 4 * 3600.0))
+        settings[f"{cause}_backoff_seconds"] = float(state.get(f"{cause}_backoff_seconds", backoff))
+        settings[f"max_{cause}_backoff_seconds"] = float(state.get(f"max_{cause}_backoff_seconds", max_backoff))
+        settings[f"{cause}_fault_patterns"] = tuple(state.get(f"{cause}_fault_patterns") or patterns)
+    return settings
+
+
 def run_ssh_with_reconnect(
     ssh_args: list[str],
     cleanup_cmd: list[str],
