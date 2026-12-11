@@ -2642,8 +2642,8 @@ def registered_project_names(
     def conflict_message(alias: str, first: str, second: str) -> str:
         return (
             f"Conflicting project aliases for prefix {alias!r}: {first!r} (in {origins[first.casefold()]}) and "
-            f"{second!r} (in {origins[second.casefold()]}). Fix: give one of them another task prefix in the "
-            f"file named. The fleet registry wins, so a local entry may only add a prefix the fleet "
+            f"{second!r} (in {origins[second.casefold()]}). Fix: assign unique task prefixes in the files "
+            f"named. The fleet registry wins, so a local entry may only add a prefix the fleet "
             f"registry{fleet_named} does not hold."
         )
 
@@ -2723,6 +2723,16 @@ def registered_project_names(
                 _warned_unrelated_alias_conflicts.add(conflict)
                 _out.warning(Tag.CONFIG, "load", conflict_message(*conflict))
     return names
+
+
+def project_alias_findings() -> list[str]:
+    """Every project alias conflict and ignored local prefix on this host, as ``ai doctor`` reports them."""
+    findings: list[str] = []
+    try:
+        registered_project_names(findings=findings)
+    except ProjectPrefixError as exc:
+        findings.append(str(exc))
+    return findings
 
 
 def validate_remote_project(project: str, prefix: str) -> None:
