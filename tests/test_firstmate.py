@@ -27,6 +27,8 @@ from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from launch_naming import record_stopped_session
 
 from ai_cli import firstmate as cos
+from ai_cli.session_launch import launch as session_launch
+from ai_cli.session_launch import remote as launch_remote
 from ai_cli.transport import REMOTE_LAUNCH_REFUSED_EXIT
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
@@ -218,7 +220,7 @@ def _launch_patches(stack: ExitStack, live: bool, real_names: bool = False):
     session listing it probes, so a test can assert the naming convention the launcher
     actually produces rather than a stubbed string.
     """
-    launch = stack.enter_context(patch("ai_cli.main._do_session_launch"))
+    launch = stack.enter_context(patch("ai_cli.session_launch.launch._do_session_launch"))
     # The attach execs tmux and never returns; SystemExit(0) stands in for that.
     launch.attach = stack.enter_context(patch("ai_cli.main._do_attach", side_effect=SystemExit(0)))
     targets: list[tuple[str, dict]] = [
@@ -235,7 +237,7 @@ def _launch_patches(stack: ExitStack, live: bool, real_names: bool = False):
     if not real_names:
         targets.append(
             (
-                "ai_cli.main._resolve_session_identity",
+                "ai_cli.session_launch.identity._resolve_session_identity",
                 {"return_value": ("c-hub-chief-1", "hub-chief-1")},
             )
         )
@@ -274,16 +276,16 @@ class TestCosCommand:
     def test_given_host_alias_when_chief_registered_then_names_equal_the_launch_plan(
         self, seeded_home, monkeypatch, command, suffix
     ):
-        from ai_cli import main, session_naming
+        from ai_cli import session_naming
 
         monkeypatch.setattr(session_naming, "resolve_host_alias", lambda: "box")
-        real_launch = main._do_session_launch
+        real_launch = session_launch._do_session_launch
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False, real_names=True)
             stack.enter_context(patch("ai_cli.session._resolve_is_remote", return_value=False))
             stack.enter_context(patch("ai_cli.session.is_current_project_resolved", return_value=True))
             stack.enter_context(patch("ai_cli.tmux_setup.tmux_present", return_value=True))
-            plan = stack.enter_context(patch("ai_cli.main._print_launch_plan"))
+            plan = stack.enter_context(patch("ai_cli.session_launch.launch._print_launch_plan"))
             # The pi and codex engines refuse to start without their binary on PATH; a CI runner has
             # neither, and this test is about names, not about those binaries.
             real_which = shutil.which
@@ -356,7 +358,7 @@ class TestCosCommand:
     def test_given_missing_home_when_launched_then_refuses_before_any_launch(self, tmp_path, monkeypatch):
         monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
         monkeypatch.setenv(cos.MACHINE_KEY_ENV, "machine-key-1")
-        with patch("ai_cli.main._do_session_launch") as launch:
+        with patch("ai_cli.session_launch.launch._do_session_launch") as launch:
             code, _out, err = run_cli(["ai", "c", "-F"])
         assert code == 1
         assert "does not exist" in err
@@ -366,7 +368,7 @@ class TestCosCommand:
     def test_given_no_machine_key_when_launched_then_refuses_naming_the_env_var(self, tmp_path, monkeypatch):
         monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
         monkeypatch.delenv(cos.MACHINE_KEY_ENV, raising=False)
-        with patch("ai_cli.main._do_session_launch") as launch:
+        with patch("ai_cli.session_launch.launch._do_session_launch") as launch:
             code, _out, err = run_cli(["ai", "c", "-F"])
         assert code == 1
         assert cos.MACHINE_KEY_ENV in err
@@ -577,7 +579,7 @@ class TestChiefFlag:
         assert code == 0, err
 
     def test_given_chief_options_without_chief_when_launched_then_usage_error(self, seeded_home):
-        with patch("ai_cli.main._do_session_launch") as launch:
+        with patch("ai_cli.session_launch.launch._do_session_launch") as launch:
             code, _out, err = run_cli(["ai", "c", "-k", "machine-key-1"])
         assert code == 1
         assert "--firstmate" in err
@@ -612,7 +614,7 @@ class TestChiefFlag:
 
 
 def test_tmux_env_forwarding_carries_the_chief_home_and_role_only_when_set():
-    from ai_cli.main import build_tmux_env_flags
+    from ai_cli.session_launch.engine_command import build_tmux_env_flags
 
     flags = build_tmux_env_flags({"PATH": "/bin", "FM_HOME": "/state/chief", "AI_SESSION_ROLE": "firstmate"})
     assert "FM_HOME=/state/chief" in flags
@@ -849,15 +851,15 @@ class TestChiefSessionName:
 
 def _real_plan(stack: ExitStack, monkeypatch):
     """Run the real launch up to its read-only local plan, recording the plan and the cwd."""
-    from ai_cli import main, session_naming
+    from ai_cli import session_naming
 
     monkeypatch.setattr(session_naming, "resolve_host_alias", lambda: "fw")
-    real_launch = main._do_session_launch
+    real_launch = session_launch._do_session_launch
     launch = _launch_patches(stack, live=False, real_names=True)
     stack.enter_context(patch("ai_cli.session._resolve_is_remote", return_value=False))
     stack.enter_context(patch("ai_cli.tmux_setup.tmux_present", return_value=True))
     stack.enter_context(patch("ai_cli.direnv_setup.ensure_direnv"))
-    plan = stack.enter_context(patch("ai_cli.main._print_launch_plan"))
+    plan = stack.enter_context(patch("ai_cli.session_launch.launch._print_launch_plan"))
     plan.side_effect = lambda **_kwargs: plan.__dict__.setdefault("cwd", Path.cwd())
 
     def dry_launch(**kwargs):
@@ -949,7 +951,7 @@ class TestChiefLaunchForms:
 
     @pytest.mark.parametrize("name", ["chief-x", "chief-review", "hub-fw-chief-x"])
     def test_given_a_malformed_chief_name_without_the_flag_when_launched_then_refuses(self, name, seeded_home):
-        with patch("ai_cli.main._do_session_launch") as launch:
+        with patch("ai_cli.session_launch.launch._do_session_launch") as launch:
             code, _out, err = run_cli(["ai", "c", name])
         assert code == 1
         assert "chief-N" in err
@@ -958,7 +960,7 @@ class TestChiefLaunchForms:
 
     @pytest.mark.parametrize("argv", [["chief", "-p", "other-repo"], ["--firstmate", "-p", "other-repo"]])
     def test_given_another_project_when_chief_launched_then_refuses(self, argv, seeded_home):
-        with patch("ai_cli.main._do_session_launch") as launch:
+        with patch("ai_cli.session_launch.launch._do_session_launch") as launch:
             code, _out, err = run_cli(["ai", "c", *argv])
         assert code == 1
         assert "always launches into myhub" in err
@@ -1171,7 +1173,10 @@ class TestResumeAndCreate:
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False, real_names=True)
             stack.enter_context(
-                patch("ai_cli.main._find_cc_session_candidates_by_title", return_value=[Path("t.jsonl")])
+                patch(
+                    "ai_cli.session_launch.claude_resume._find_cc_session_candidates_by_title",
+                    return_value=[Path("t.jsonl")],
+                )
             )
             code, _out, err = run_cli(["ai", "c", "chief-1", "-r"])
             kwargs = launch.call_args.kwargs
@@ -1196,7 +1201,9 @@ class TestResumeAndCreate:
     ):
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False, real_names=True)
-            stack.enter_context(patch("ai_cli.main._find_cc_session_candidates_by_title", return_value=[]))
+            stack.enter_context(
+                patch("ai_cli.session_launch.claude_resume._find_cc_session_candidates_by_title", return_value=[])
+            )
             code, _out, err = run_cli(["ai", *argv])
             launch.assert_not_called()
         assert code == exit_code
@@ -1342,7 +1349,7 @@ class TestProjectOptionWins:
 
     @pytest.mark.parametrize("argv", [["c", "chief-1", "-p", "-hub"], ["c", "7", "-p", "-hub"]])
     def test_given_a_dash_led_project_when_launched_then_the_typo_is_named(self, argv, seeded_home):
-        with patch("ai_cli.main._do_session_launch") as launch:
+        with patch("ai_cli.session_launch.launch._do_session_launch") as launch:
             code, _out, err = run_cli(["ai", *argv])
         assert code == 1
         assert "Did you mean `-p hub`?" in err
@@ -1351,7 +1358,7 @@ class TestProjectOptionWins:
         assert not cos.registration_path(seeded_home).exists()
 
     def test_given_another_repo_with_a_chief_when_launched_then_refuses_naming_the_chief_alias(self, seeded_home):
-        with patch("ai_cli.main._do_session_launch") as launch:
+        with patch("ai_cli.session_launch.launch._do_session_launch") as launch:
             code, _out, err = run_cli(["ai", "c", "chief-1", "-p", "other-repo"])
         assert code == 1
         assert "-p/--project other-repo names another project" in err
@@ -1645,7 +1652,7 @@ class TestRemoteChiefPaneName:
         with (
             patch("ai_cli.main.sys.platform", "linux"),
             patch("shutil.which", side_effect=_which_finding("ssh")),
-            patch("ai_cli.main._request_remote_chief_session", return_value=remote_session),
+            patch("ai_cli.session_launch.remote._request_remote_chief_session", return_value=remote_session),
             patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None) as lease,
             patch("ai_cli.iterm2._emit_iterm2_profile_setup") as profile,
         ):
@@ -1680,7 +1687,7 @@ class TestRemoteChiefPaneName:
 
     @pytest.mark.parametrize("reply", ["", "not json", "[]", '{"other": 1}', '{"session_id": 7}'])
     def test_given_an_unusable_reply_when_remote_chief_asked_then_it_is_no_answer(self, reply):
-        from ai_cli.main import _request_remote_chief_session
+        from ai_cli.session_launch.remote import _request_remote_chief_session
 
         with patch("ai_cli.main.subprocess.run") as run:
             run.return_value.returncode = 0
@@ -1688,7 +1695,7 @@ class TestRemoteChiefPaneName:
             assert _request_remote_chief_session(["ssh", "host"], "zsh") == ""
 
     def test_given_a_failed_command_when_remote_chief_asked_then_it_is_no_answer(self):
-        from ai_cli.main import _request_remote_chief_session
+        from ai_cli.session_launch.remote import _request_remote_chief_session
 
         with patch("ai_cli.main.subprocess.run") as run:
             run.return_value.returncode = 1
@@ -1696,7 +1703,7 @@ class TestRemoteChiefPaneName:
             assert _request_remote_chief_session(["ssh", "host"], "zsh") == ""
 
     def test_given_ssh_cannot_start_when_remote_chief_asked_then_it_is_no_answer(self):
-        from ai_cli.main import _request_remote_chief_session
+        from ai_cli.session_launch.remote import _request_remote_chief_session
 
         with patch("ai_cli.main.subprocess.run", side_effect=OSError("no ssh")):
             assert _request_remote_chief_session(["ssh", "host"], "zsh") == ""
@@ -1704,7 +1711,7 @@ class TestRemoteChiefPaneName:
     def test_given_chief_home_options_when_remote_chief_asked_then_they_reach_the_remote_command(self):
         import shlex
 
-        from ai_cli.main import _request_remote_chief_session
+        from ai_cli.session_launch.remote import _request_remote_chief_session
 
         with patch("ai_cli.main.subprocess.run") as run:
             run.return_value.returncode = 0
@@ -1766,7 +1773,7 @@ class TestExplicitChiefName:
         import shlex
         import subprocess
 
-        from ai_cli import config, launch_reporter, main, name_registry
+        from ai_cli import config, launch_reporter, name_registry
 
         holder_alias = holder.replace("-", "")
         slot = name_registry.Slot(CHIEF_PROJECT, "hub", holder_alias, "firstmate", holder, "claude-code")
@@ -1811,7 +1818,7 @@ class TestExplicitChiefName:
         def remote_preflight(argv, **kwargs):
             if argv[0] != "ssh":
                 return run_subprocess(argv, **kwargs)
-            if argv[-1] == main._REMOTE_SHELL_PROBE_CMD:
+            if argv[-1] == launch_remote._REMOTE_SHELL_PROBE_CMD:
                 return subprocess.CompletedProcess(argv, 0, "/bin/sh\n", "")
             command = shlex.split(shlex.split(argv[-1])[-1].split("; ", 1)[1])
             if command[1] == "update":
@@ -1870,7 +1877,7 @@ class TestExplicitChiefName:
 
         from name_fleet import OTHER_HOST
 
-        from ai_cli import main, name_registry, session_naming
+        from ai_cli import name_registry, session_naming
 
         host = session_naming.host_id()
         holder = host if held_here else OTHER_HOST
@@ -1889,7 +1896,7 @@ class TestExplicitChiefName:
         def remote_preflight(argv, **kwargs):
             if argv[0] != "ssh":
                 return run_subprocess(argv, **kwargs)
-            if argv[-1] == main._REMOTE_SHELL_PROBE_CMD:
+            if argv[-1] == launch_remote._REMOTE_SHELL_PROBE_CMD:
                 return subprocess.CompletedProcess(argv, 0, "/bin/sh\n", "")
             command = shlex.split(shlex.split(argv[-1])[-1].split("; ", 1)[1])
             if command[1] == "update":
@@ -1939,7 +1946,7 @@ class TestExplicitChiefName:
         with (
             patch("ai_cli.main.sys.platform", "linux"),
             patch("ai_cli.firstmate.write_registration", side_effect=_explode),
-            patch("ai_cli.main._request_remote_chief_session", return_value="") as asked,
+            patch("ai_cli.session_launch.remote._request_remote_chief_session", return_value="") as asked,
             patch("shutil.which", side_effect=_which_finding("codex", "ssh")),
         ):
             runner = _run_cli_with_args(
@@ -2078,16 +2085,16 @@ class TestRenamedChiefSegment:
     def test_given_a_renamed_segment_when_any_client_launches_the_chief_then_session_and_tmux_names_carry_it(
         self, seeded_home, monkeypatch, engine, suffix, is_remote
     ):
-        from ai_cli import main, session_naming
+        from ai_cli import session_naming
 
         monkeypatch.setattr(session_naming, "resolve_host_alias", lambda: "box")
-        real_launch = main._do_session_launch
+        real_launch = session_launch._do_session_launch
         with ExitStack() as stack:
             launch = _launch_patches(stack, live=False, real_names=True)
             stack.enter_context(patch("ai_cli.session._resolve_is_remote", return_value=is_remote))
             stack.enter_context(patch("ai_cli.session.is_current_project_resolved", return_value=True))
             stack.enter_context(patch("ai_cli.tmux_setup.tmux_present", return_value=True))
-            plan = stack.enter_context(patch("ai_cli.main._print_launch_plan"))
+            plan = stack.enter_context(patch("ai_cli.session_launch.launch._print_launch_plan"))
             real_which = shutil.which
             stack.enter_context(
                 patch(

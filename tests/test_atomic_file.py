@@ -171,8 +171,8 @@ _DATETIME = re.compile(r"tzinfo=|microsecond=")
 _NOT_ADOPTED = {
     ("ai_cli/codex_session.py", "os.replace(staged_name, path.name, src_dir_fd=directory, dst_dir_fd=directory)"),
     ("ai_cli/background_attach.py", "prompt_file.replace(kept)"),
-    ("ai_cli/main.py", "temporary.replace(script_path)"),
-    ("ai_cli/main.py", "script_path.replace(aside)"),
+    ("ai_cli/session_launch/engine_command.py", "temporary.replace(script_path)"),
+    ("ai_cli/session_launch/engine_command.py", "script_path.replace(aside)"),
     ("ai_cli/session_clients.py", "change.path.replace(change.moved_from)"),
     ("ai_cli/session_clients.py", "record.path.replace(target)"),
     ("ai_cli/session_migrate_links.py", "temporary.replace(path)"),

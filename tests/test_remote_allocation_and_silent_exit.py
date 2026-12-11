@@ -12,7 +12,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import posix_shell
 import pytest
 
-from ai_cli import main, transport
+from ai_cli import transport
+from ai_cli.session_launch import launch as session_launch
+from ai_cli.session_launch import remote as launch_remote
 
 local_posix_shell = pytest.mark.skipif(
     sys.platform == "win32" or posix_shell.bash() is None,
@@ -44,7 +46,7 @@ def test_given_remote_allocation_with_progress_and_stderr_error_when_exiting_2_t
     completed = subprocess.CompletedProcess(["ssh"], 2, stdout="", stderr=stderr)
     with patch("ai_cli.main.subprocess.run", return_value=completed):
         with pytest.raises(RuntimeError) as exc_info:
-            main._request_remote_session_allocation(
+            launch_remote._request_remote_session_allocation(
                 ["ssh", "-T", "user@host"], "cx", "myproject", "", "bash", ["--name", "demo", "--project", "myproject"]
             )
     message = str(exc_info.value)
@@ -67,7 +69,7 @@ def test_given_remote_allocation_with_stderr_progress_and_stdout_error_when_exit
     completed = subprocess.CompletedProcess(["ssh"], 2, stdout=stdout, stderr=stderr)
     with patch("ai_cli.main.subprocess.run", return_value=completed):
         with pytest.raises(RuntimeError) as exc_info:
-            main._request_remote_session_allocation(
+            launch_remote._request_remote_session_allocation(
                 ["ssh", "-T", "user@host"], "cx", "myproject", "", "bash", ["--name", "alpha", "--project", "myproject"]
             )
     message = str(exc_info.value)
@@ -124,13 +126,16 @@ def test_given_remote_update_timeout_when_proceeding_to_allocation_then_warns_ab
         patch("ai_cli.config.get_project_aliases", return_value={}),
         patch("ai_cli.config.resolve_project_alias", return_value="myproject"),
         patch("ai_cli.config.resolve_project_prefix_by_name", return_value="myp"),
-        patch("ai_cli.main._resolve_remote_shell", return_value="bash"),
+        patch("ai_cli.session_launch.remote._resolve_remote_shell", return_value="bash"),
         patch("ai_cli.main.shutil.which", return_value="/usr/bin/codex"),
-        patch("ai_cli.main._update_remote_ai_cli", return_value=(False, "timed out after 30s")),
-        patch("ai_cli.main._request_remote_session_allocation", side_effect=RuntimeError("allocation boom")),
+        patch("ai_cli.session_launch.remote._update_remote_ai_cli", return_value=(False, "timed out after 30s")),
+        patch(
+            "ai_cli.session_launch.remote._request_remote_session_allocation",
+            side_effect=RuntimeError("allocation boom"),
+        ),
     ):
         with pytest.raises(SystemExit) as exited:
-            main._do_session_launch(
+            session_launch._do_session_launch(
                 engine="cx",
                 name="",
                 resume=False,
@@ -156,7 +161,7 @@ def test_given_remote_update_timeout_when_proceeding_to_allocation_then_warns_ab
 
 
 def _run_mosh_loop(tmp_path, remote_cmd: str, *, seconds: float, mosh_returncode: int | None = None) -> int:
-    from ai_cli.main import _mosh_remote_command
+    from ai_cli.session_launch.remote import _mosh_remote_command
 
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)

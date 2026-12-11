@@ -19,7 +19,7 @@ from test_session_migrate_on_launch import migrated as migrated
 from test_session_migrate_on_launch import slot as slot
 
 from ai_cli.cc_migrate import cc_project_dir
-from ai_cli.main import _REMOTE_SHELL_PROBE_CMD
+from ai_cli.session_launch.remote import _REMOTE_SHELL_PROBE_CMD
 from ai_cli.session_migrate import MIGRATION_ARCHIVE, _record_migration
 
 
@@ -226,7 +226,7 @@ def test_given_a_remote_migration_refusal_when_transport_ends_then_cli_reports_o
     monkeypatch.setattr("ai_cli.config.resolve_project_prefix_by_name", lambda _project: "myproject")
     monkeypatch.setattr("ai_cli.transport._is_vpn_active", lambda *_args: vpn)
     monkeypatch.setattr("ai_cli.transport._ensure_vpn_watcher", lambda _config: None)
-    monkeypatch.setattr("ai_cli.main._track_launch", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("ai_cli.session_launch.launch._track_launch", lambda *_args, **_kwargs: None)
     with (
         patch("ai_cli.messaging.NATSClient", return_value=_nats()),
         patch("subprocess.run", side_effect=run),
