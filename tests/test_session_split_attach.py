@@ -8,7 +8,7 @@ import pytest
 from conftest import run_cli
 from test_session_wake_watcher import launch  # noqa: F401
 
-from ai_cli import iterm2, main
+from ai_cli import iterm2, launch_reporter, main
 from ai_cli.session_launch import launch as session_launch
 from ai_cli.session_launch import terminal as launch_terminal
 
@@ -102,7 +102,7 @@ def test_given_a_launch_inside_tmux_when_splitting_then_the_tmux_client_terminal
 
     split_launch.use_osascript(split_launch.with_osascript(OK))
     with patch("ai_cli.main.subprocess.run", side_effect=tmux):
-        session_launch._split_attach(SESSION, main._launch_reporter.active())
+        session_launch._split_attach(SESSION, launch_reporter.active())
 
     assert 'if tty of s is "/dev/ttys009"' in split_launch.osascript[0][0][-1]
 

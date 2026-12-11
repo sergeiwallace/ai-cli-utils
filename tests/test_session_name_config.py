@@ -17,6 +17,7 @@ from ai_cli import config as _config
 from ai_cli import name_registry as reg
 from ai_cli import session_title
 from ai_cli.main import _cli_group
+from ai_cli.session_cli import command as cli_command
 from ai_cli.session_launch import identity as launch_identity
 
 LAYERS = ["flag", "environment", "local", "host", "defaults", "built-in"]
@@ -206,7 +207,7 @@ def test_given_a_per_launch_length_option_when_launched_then_it_is_handled_as_an
     def capture(ctx, **options):
         seen.append({"options": options, "args": list(ctx.args)})
 
-    command = main.click.command(context_settings=main.SESSION_CONTEXT)(main._session_options(capture))
+    command = main.click.command(context_settings=cli_command.SESSION_CONTEXT)(cli_command._session_options(capture))
     CliRunner().invoke(command, ["probe", "--name-max-length", "6"])
     CliRunner().invoke(command, ["probe", "--some-engine-flag", "6"])
 

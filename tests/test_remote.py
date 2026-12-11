@@ -198,7 +198,7 @@ def test_given_ssh_binary_missing_when_remote_flag_used_then_exits_naming_it(cap
         patch("sys.argv", ["ai", "c", "1", "--remote"]),
         patch("ai_cli.config.load_config", return_value=_WINDOWS_SSH_REMOTE),
         patch("ai_cli.session.get_project_prefix", return_value="test-project"),
-        patch("ai_cli.main.trigger_background_update"),
+        patch("ai_cli.session_cli.install.trigger_background_update"),
         patch("ai_cli.main.subprocess.run", side_effect=_answering_allocation(lambda *_a, **_k: MagicMock())),
         patch("ai_cli.transport.run_ssh_with_reconnect") as runner,
         pytest.raises(SystemExit) as exc_info,
@@ -253,7 +253,7 @@ def test_given_unknown_remote_alias_when_remote_machine_selected_then_prints_con
     with (
         patch("sys.argv", ["ai", "c", "1", "-R", "-m", "missing"]),
         patch("ai_cli.config.load_config", return_value=config),
-        patch("ai_cli.main.trigger_background_update"),
+        patch("ai_cli.session_cli.install.trigger_background_update"),
         pytest.raises(SystemExit) as exc_info,
     ):
         cli()
@@ -382,7 +382,7 @@ def test_remote_flag_when_called_then_passes_project_prefix_to_server():
         patch("ai_cli.config.load_config", return_value=config),
         patch("ai_cli.session.get_project_prefix", return_value="session"),
         patch("ai_cli.transport.run_ssh_with_reconnect", return_value=0) as runner,
-        patch("ai_cli.main.trigger_background_update"),
+        patch("ai_cli.session_cli.install.trigger_background_update"),
         patch(
             "ai_cli.main.subprocess.run",
             side_effect=_answering_allocation(lambda *_a, **_k: MagicMock(returncode=1, stdout="", stderr="")),
@@ -530,7 +530,7 @@ def test_given_remote_host_lacks_zsh_when_launched_then_uses_probed_shell_not_ha
         patch("ai_cli.config.load_config", return_value=config),
         patch("ai_cli.session.get_project_prefix", return_value="session"),
         patch("ai_cli.transport.run_ssh_with_reconnect", return_value=0) as runner,
-        patch("ai_cli.main.trigger_background_update"),
+        patch("ai_cli.session_cli.install.trigger_background_update"),
         patch("ai_cli.main.subprocess.run", side_effect=fake_probe),
     ):
         with pytest.raises(SystemExit):
@@ -566,7 +566,7 @@ def test_remote_flag_when_host_not_configured_then_exits_with_error():
         patch("sys.argv", ["ai", "c", "--remote"]),
         patch("ai_cli.config.load_config", return_value=config),
         patch("ai_cli.session.get_project_prefix", return_value="test-project"),
-        patch("ai_cli.main.trigger_background_update"),
+        patch("ai_cli.session_cli.install.trigger_background_update"),
         patch("sys.stderr", io.StringIO()),
     ):
         with pytest.raises(SystemExit) as exc_info:
@@ -629,7 +629,7 @@ class TestRemoteSessionIterm2Emit:
                 patch("ai_cli.config.load_config", return_value=config),
                 patch("ai_cli.session.get_project_prefix", return_value="session"),
                 patch("ai_cli.config.get_project_aliases", return_value={}),
-                patch("ai_cli.main.trigger_background_update"),
+                patch("ai_cli.session_cli.install.trigger_background_update"),
                 patch("ai_cli.iterm2._assign_iterm2_color_slot", mock_slot),
                 patch("ai_cli.iterm2._emit_iterm2_profile_setup", mock_emit),
                 patch("ai_cli.main.subprocess.run", mock_preflight_run),
@@ -656,7 +656,7 @@ class TestRemoteSessionIterm2Emit:
             patch("ai_cli.config.load_config", return_value=config),
             patch("ai_cli.session.get_project_prefix", return_value="session"),
             patch("ai_cli.config.get_project_aliases", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch("ai_cli.iterm2._assign_iterm2_color_slot", mock_slot),
             patch("ai_cli.iterm2._emit_iterm2_profile_setup", mock_emit),
             patch("ai_cli.main.subprocess.run", mock_preflight_run),
@@ -690,7 +690,7 @@ class TestRemoteSessionIterm2Emit:
             patch("ai_cli.config.load_config", return_value=config),
             patch("ai_cli.session.get_project_prefix", return_value="session"),
             patch("ai_cli.config.get_project_aliases", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
             patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
             patch("ai_cli.main.subprocess.run", side_effect=fake_probe),
@@ -719,7 +719,7 @@ class TestRemoteSessionIterm2Emit:
             patch("ai_cli.config.load_config", return_value=config),
             patch("ai_cli.session.get_project_prefix", return_value="session"),
             patch("ai_cli.config.get_project_aliases", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
             patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
             patch(
@@ -814,7 +814,7 @@ class TestRemoteSessionIterm2Emit:
             patch("ai_cli.config.load_config", return_value=config),
             patch("ai_cli.session.get_project_prefix", return_value="session"),
             patch("ai_cli.config.get_project_aliases", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch("ai_cli.main.subprocess.run", side_effect=remote_preflight),
             patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
             patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
@@ -909,7 +909,7 @@ def _run_remote_named_launch(
         patch("ai_cli.session.get_project_prefix", return_value="hub"),
         patch("ai_cli.config.get_project_aliases", return_value={}),
         patch("ai_cli.config.resolve_project_prefix_by_name", return_value="hub"),
-        patch("ai_cli.main.trigger_background_update"),
+        patch("ai_cli.session_cli.install.trigger_background_update"),
         patch("ai_cli.session_launch.launch._track_launch"),
         patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
         patch("ai_cli.iterm2._emit_iterm2_profile_setup"),

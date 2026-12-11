@@ -222,12 +222,12 @@ def _launch_patches(stack: ExitStack, live: bool, real_names: bool = False):
     """
     launch = stack.enter_context(patch("ai_cli.session_launch.launch._do_session_launch"))
     # The attach execs tmux and never returns; SystemExit(0) stands in for that.
-    launch.attach = stack.enter_context(patch("ai_cli.main._do_attach", side_effect=SystemExit(0)))
+    launch.attach = stack.enter_context(patch("ai_cli.session_cli.attach._do_attach", side_effect=SystemExit(0)))
     targets: list[tuple[str, dict]] = [
         ("ai_cli.firstmate.tmux_panes_all_dead", {"return_value": False}),
         ("ai_cli.session._tmux_session_names", {"return_value": []}),
-        ("ai_cli.main._ensure_dolt_server", {}),
-        ("ai_cli.main._launch_install_origin", {}),
+        ("ai_cli.session_cli.services._ensure_dolt_server", {}),
+        ("ai_cli.session_cli.install._launch_install_origin", {}),
         ("ai_cli.main._tunnel._ensure_nats_tunnel", {}),
         ("ai_cli.session.get_project_prefix", {"return_value": "myproject"}),
         ("ai_cli.firstmate.tmux_has_session", {"return_value": live}),
@@ -1829,10 +1829,10 @@ class TestExplicitChiefName:
         with ExitStack() as stack:
             stack.enter_context(patch("shutil.which", side_effect=_which_finding("ssh")))
             stack.enter_context(patch("ai_cli.main.subprocess.run", side_effect=remote_preflight))
-            stack.enter_context(patch("ai_cli.main._ensure_wake_sidecar"))
+            stack.enter_context(patch("ai_cli.session_cli.services._ensure_wake_sidecar"))
             stack.enter_context(patch("ai_cli.direnv_setup.ensure_direnv"))
-            stack.enter_context(patch("ai_cli.main._ensure_dolt_server"))
-            stack.enter_context(patch("ai_cli.main._launch_install_origin"))
+            stack.enter_context(patch("ai_cli.session_cli.services._ensure_dolt_server"))
+            stack.enter_context(patch("ai_cli.session_cli.install._launch_install_origin"))
             stack.enter_context(patch("ai_cli.main._tunnel._ensure_nats_tunnel"))
             stack.enter_context(patch("ai_cli.session._tmux_session_names", return_value=[]))
             stack.enter_context(patch("ai_cli.config.detect_machine_profile", return_value=launcher_profile))
@@ -1907,10 +1907,10 @@ class TestExplicitChiefName:
         with ExitStack() as stack:
             stack.enter_context(patch("shutil.which", side_effect=_which_finding("ssh")))
             stack.enter_context(patch("ai_cli.main.subprocess.run", side_effect=remote_preflight))
-            stack.enter_context(patch("ai_cli.main._ensure_wake_sidecar"))
+            stack.enter_context(patch("ai_cli.session_cli.services._ensure_wake_sidecar"))
             stack.enter_context(patch("ai_cli.direnv_setup.ensure_direnv"))
-            stack.enter_context(patch("ai_cli.main._ensure_dolt_server"))
-            stack.enter_context(patch("ai_cli.main._launch_install_origin"))
+            stack.enter_context(patch("ai_cli.session_cli.services._ensure_dolt_server"))
+            stack.enter_context(patch("ai_cli.session_cli.install._launch_install_origin"))
             stack.enter_context(patch("ai_cli.main._tunnel._ensure_nats_tunnel"))
             stack.enter_context(patch("ai_cli.session._tmux_session_names", return_value=[]))
             stack.enter_context(patch("ai_cli.session_naming.resolve_host_alias", return_value="box"))

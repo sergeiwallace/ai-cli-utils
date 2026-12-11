@@ -55,7 +55,7 @@ def _launch_third(slot) -> tuple[int, str, str, list[str]]:
             ("ai_cli.session._tmux_session_names", {"return_value": []}),
             ("ai_cli.config._get_projects_dir", {"return_value": slot["repo"].parent}),
             ("ai_cli.trust.ensure_workspace_trusted", {}),
-            ("ai_cli.main._ensure_dolt_server", {}),
+            ("ai_cli.session_cli.services._ensure_dolt_server", {}),
             ("ai_cli.tunnel._ensure_nats_tunnel", {}),
         ):
             stack.enter_context(patch(target, **kwargs))

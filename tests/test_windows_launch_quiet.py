@@ -54,6 +54,11 @@ def _plain_environment(tmp_path, monkeypatch):
 def _windows_without_tmux(stack: ExitStack) -> None:
     for target, kwargs in [
         ("ai_cli.main.sys", {"new": _WindowsSys()}),
+        ("ai_cli.session_cli.attach.sys", {"new": _WindowsSys()}),
+        ("ai_cli.session_cli.chief.sys", {"new": _WindowsSys()}),
+        ("ai_cli.session_cli.command.sys", {"new": _WindowsSys()}),
+        ("ai_cli.session_cli.install.sys", {"new": _WindowsSys()}),
+        ("ai_cli.session_cli.services.sys", {"new": _WindowsSys()}),
         ("ai_cli.session_launch.terminal.sys", {"new": _WindowsSys()}),
         ("ai_cli.session_launch.engine_command.sys", {"new": _WindowsSys()}),
         ("ai_cli.session_launch.remote.sys", {"new": _WindowsSys()}),

@@ -211,8 +211,8 @@ class TestClaudeSessionReaperAutoStart:
     @pytest.mark.parametrize("engine", ["c", "g", "p", "cx"])
     def test_given_local_session_launch_when_dispatched_then_reaper_start_is_scheduled(self, engine):
         with (
-            patch("ai_cli.main._ensure_dolt_server"),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.services._ensure_dolt_server"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch("ai_cli.self_update._auto_update_if_stale", return_value=False),
             patch("ai_cli.main._tunnel._ensure_nats_tunnel"),
             patch("ai_cli.session_launch.launch._do_session_launch"),
@@ -411,7 +411,7 @@ class TestCliErrorPaths:
         with (
             patch("sys.argv", ["ai", "c"]),
             patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch("ai_cli.main._cli_group", side_effect=click.exceptions.Abort()),
         ):
             with pytest.raises(SystemExit) as exc:
@@ -428,7 +428,7 @@ class TestCliErrorPaths:
         with (
             patch("sys.argv", ["ai", "c"]),
             patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch("ai_cli.main._cli_group", side_effect=exc_obj),
         ):
             with pytest.raises(SystemExit) as exc:
@@ -463,7 +463,7 @@ class TestReconnectTransportError:
         with (
             patch("sys.argv", ["ai", "reconnect"]),
             patch("ai_cli.config.load_config", return_value=config),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch("ai_cli.config.get_xdg_state_home", return_value=state_dir),
             patch("subprocess.run", side_effect=fake_run),
         ):
@@ -574,7 +574,7 @@ class TestSessionAutoUpdateRestart:
         with (
             patch("sys.argv", ["ai", "c", "session-1"]),
             patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch("ai_cli.self_update._auto_update_if_stale", return_value=True),
             patch("shutil.which", return_value="/usr/bin/ai"),
             patch("os.execvp", side_effect=SystemExit(0)) as execvp,
@@ -659,7 +659,7 @@ class TestSessionLaunchExtraArgsName:
             patch("sys.argv", ["ai", "c", "-R", "--", "myname"]),
             patch("ai_cli.config.load_config", return_value={"remote": {}}),
             patch("ai_cli.session.get_project_prefix", return_value="test-project"),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
@@ -675,7 +675,7 @@ class TestRemoteLaunchWithNoRemoteHost:
             patch("sys.argv", ["ai", "c", "1", "-R"]),
             patch("ai_cli.config.load_config", return_value={"remote": {}}),
             patch("ai_cli.session.get_project_prefix", return_value="test-project"),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch.dict(os.environ, {"AI_HOST": "build-host-a"}),
         ):
             with pytest.raises(SystemExit) as exc:
