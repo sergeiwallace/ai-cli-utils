@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import time
 from types import SimpleNamespace
 
@@ -146,6 +147,7 @@ def test_given_a_live_verified_supervisor_without_a_fresh_heartbeat_when_retired
         reap(supervisor)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="boot relaunch is supported on macOS and Linux")
 @pytest.mark.parametrize("session", [("agy", "g")], indirect=True)
 def test_given_cleanup_write_failure_when_reboot_is_previewed_then_relaunch_is_vetoed_and_retry_finishes(
     session, monkeypatch
