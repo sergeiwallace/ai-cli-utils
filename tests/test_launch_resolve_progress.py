@@ -98,9 +98,9 @@ def test_given_a_new_session_when_a_real_launch_reserves_its_name_then_the_reser
     launch,
 ):
     with (
-        patch("ai_cli.main._ensure_dolt_server"),
-        patch("ai_cli.main._ensure_wake_sidecar"),
-        patch("ai_cli.main._sync_launch_client", return_value=None),
+        patch("ai_cli.session_cli.services._ensure_dolt_server"),
+        patch("ai_cli.session_cli.services._ensure_wake_sidecar"),
+        patch("ai_cli.session_cli.install._sync_launch_client", return_value=None),
         patch("ai_cli.main._tunnel._ensure_nats_tunnel"),
         patch("ai_cli.main._process_manager._start_stale_session_reaper_for_launch"),
         patch("ai_cli.session.cleanup_stale_sessions"),

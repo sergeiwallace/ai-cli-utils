@@ -34,6 +34,7 @@ from process_wait import process_wait_seconds
 
 from ai_cli import launch_reporter, tmux_ownership, tmux_setup
 from ai_cli.canonical_worktrees import register_canonical_worktree
+from ai_cli.session_cli import install as cli_install
 from ai_cli.session_launch.launch import _do_session_launch
 from ai_cli.session_launch.remote import _REMOTE_SHELL_PROBE_CMD
 
@@ -1853,12 +1854,12 @@ def _run_ai_c() -> object:
         for target, options in _STANDARD_LAUNCH_PATCHES:
             stack.enter_context(patch(target, **options))
         for target in (
-            "ai_cli.main._ensure_dolt_server",
-            "ai_cli.main._ensure_wake_sidecar",
-            "ai_cli.main.trigger_background_update",
+            "ai_cli.session_cli.services._ensure_dolt_server",
+            "ai_cli.session_cli.services._ensure_wake_sidecar",
+            "ai_cli.session_cli.install.trigger_background_update",
             "ai_cli.main._tunnel._ensure_nats_tunnel",
             "ai_cli.main._process_manager._start_stale_session_reaper_for_launch",
-            "ai_cli.main.run_launch_extensions",
+            "ai_cli.session_cli.command.run_launch_extensions",
         ):
             stack.enter_context(patch(target))
         stack.enter_context(patch("ai_cli.self_update._auto_update_if_stale", return_value=False))
@@ -1887,13 +1888,12 @@ def test_given_a_launch_reason_in_the_environment_when_ai_c_runs_then_only_one_s
     A shell or agent inside a relaunched session carries the reason its session was handed,
     marked as inherited. ``ai c <new-name>`` run there must start the new session fresh.
     """
-    from ai_cli import main
 
     monkeypatch.setenv("AI_CLI_LAUNCH_REASON", "host_reboot")
     if inherited is None:
-        monkeypatch.delenv(main._INHERITED_LAUNCH_REASON_VAR, raising=False)
+        monkeypatch.delenv(cli_install._INHERITED_LAUNCH_REASON_VAR, raising=False)
     else:
-        monkeypatch.setenv(main._INHERITED_LAUNCH_REASON_VAR, inherited)
+        monkeypatch.setenv(cli_install._INHERITED_LAUNCH_REASON_VAR, inherited)
 
     _run_ai_c()
 
@@ -1915,7 +1915,7 @@ def test_given_reinstall_continuation_inside_tmux_when_it_hands_off_then_the_cli
     tmux = attached_caller["tmux"]
     monkeypatch.setenv("TMUX", f"{attached_caller['socket']},1,0")
     monkeypatch.setenv("TMUX_PANE", attached_caller["pane"])
-    monkeypatch.setenv(main._LAUNCH_REEXEC_ENV, "1")
+    monkeypatch.setenv(cli_install._LAUNCH_REEXEC_ENV, "1")
     monkeypatch.setattr(main.sys.stdin, "isatty", lambda: True, raising=False)
 
     code = _run_ai_c()
@@ -1956,12 +1956,12 @@ stubs = [
     ("ai_cli.iterm2._configure_tmux_for_iterm2", {}),
     ("ai_cli.session_script.get_engine_script", {"return_value": "sleep 4\\n"}),
     ("ai_cli.session._resolve_is_remote", {"return_value": False}),
-    ("ai_cli.main._ensure_dolt_server", {}),
-    ("ai_cli.main._ensure_wake_sidecar", {}),
-    ("ai_cli.main.trigger_background_update", {}),
+    ("ai_cli.session_cli.services._ensure_dolt_server", {}),
+    ("ai_cli.session_cli.services._ensure_wake_sidecar", {}),
+    ("ai_cli.session_cli.install.trigger_background_update", {}),
     ("ai_cli.main._tunnel._ensure_nats_tunnel", {}),
     ("ai_cli.main._process_manager._start_stale_session_reaper_for_launch", {}),
-    ("ai_cli.main.run_launch_extensions", {}),
+    ("ai_cli.session_cli.command.run_launch_extensions", {}),
     ("ai_cli.self_update._auto_update_if_stale", {"return_value": False}),
     ("ai_cli.config.load_config", {"return_value": {"worktree": {"enabled": False}}}),
 ]

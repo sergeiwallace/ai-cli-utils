@@ -99,7 +99,7 @@ def _capture_remote_argv(transport_mode: str):
         patch("ai_cli.config.load_config", return_value=config),
         patch("ai_cli.session.get_project_prefix", return_value="session"),
         patch("ai_cli.config.get_project_aliases", return_value={}),
-        patch("ai_cli.main.trigger_background_update"),
+        patch("ai_cli.session_cli.install.trigger_background_update"),
         patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
         patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
         patch("ai_cli.main.subprocess.run", side_effect=fake_probe),

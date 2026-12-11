@@ -177,10 +177,10 @@ def test_given_explicit_provider_without_model_on_strict_pi_when_launching_then_
 
     with (
         patch("ai_cli.pi_session.provider_requires_model", return_value=True),
-        patch("ai_cli.main._ensure_dolt_server"),
-        patch("ai_cli.main._ensure_wake_sidecar"),
-        patch("ai_cli.main._launch_install_origin"),
-        patch("ai_cli.main._sync_launch_client", return_value=None),
+        patch("ai_cli.session_cli.services._ensure_dolt_server"),
+        patch("ai_cli.session_cli.services._ensure_wake_sidecar"),
+        patch("ai_cli.session_cli.install._launch_install_origin"),
+        patch("ai_cli.session_cli.install._sync_launch_client", return_value=None),
         patch("ai_cli.main._tunnel._ensure_nats_tunnel"),
     ):
         code, _out, err = run_cli(

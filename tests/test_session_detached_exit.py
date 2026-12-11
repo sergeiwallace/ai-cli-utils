@@ -52,9 +52,9 @@ with ExitStack() as stack:
     }.items():
         stack.enter_context(patch(target, return_value=value))
     for target in (
-        "ai_cli.main._ensure_dolt_server",
-        "ai_cli.main._ensure_wake_sidecar",
-        "ai_cli.main.trigger_background_update",
+        "ai_cli.session_cli.services._ensure_dolt_server",
+        "ai_cli.session_cli.services._ensure_wake_sidecar",
+        "ai_cli.session_cli.install.trigger_background_update",
         "ai_cli.session_launch.migration._finish_recorded_migrations",
         "ai_cli.session_launch.terminal._start_session_wake_watcher",
         "ai_cli.session_launch.launch._track_launch",

@@ -95,7 +95,7 @@ def _run_remote_launch(argv: list[str], live_remote_sessions: list[str]):
         patch("ai_cli.session.get_project_prefix", return_value="myproject"),
         patch("ai_cli.config.get_project_aliases", return_value={}),
         patch("ai_cli.config.resolve_project_prefix_by_name", return_value="myproject"),
-        patch("ai_cli.main.trigger_background_update"),
+        patch("ai_cli.session_cli.install.trigger_background_update"),
         patch("ai_cli.session_launch.launch._track_launch") as track,
         patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
         patch("ai_cli.iterm2._emit_iterm2_profile_setup") as iterm2_setup,

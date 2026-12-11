@@ -34,6 +34,9 @@ source: internal
     - [D-1: Run a second pass or retire the size target](#d-1)
   - [The ratchet](#the-ratchet)
   - [Extraction phases](#extraction-phases)
+  - [Phase 3.1 as built](#phase-31-as-built)
+  - [Phase 3.2 as built](#phase-32-as-built)
+  - [Phase 3.5 as built](#phase-35-as-built)
 - [Batch Plan](#batch-plan)
 - [Human Gates](#human-gates)
 - [Open Questions](#open-questions)
@@ -595,6 +598,20 @@ The session launch subsystem is the `session_launch` package. Its size was measu
 ### Phase 3.2 as built
 
 The migration and adoption helpers are `session_migrate_cli.py`: `_migrate_one_to_name`, `_migrate_all_to_names`, the recorded-migration finish and status (`_finish_all_recorded`, `_migration_status`, `_remote_migration_status`), the installed-build check (`_require_current_installed_build`), the adoption helpers (`_adopt_agy`, `_adopt_unmanaged`, `_adoption_title`) and the printouts both commands share. None of them uses anything defined in `main.py`, so the module imports nothing from it. The `cmd_migrate_session` and `cmd_adopt_session` click declarations stay in `main.py` with the other commands and call the module, as `ai update` calls `self_update.py`. `main.py` went from 5,594 to 4,623 lines.
+
+### Phase 3.5 as built
+
+The chief launch and the session command group are the `session_cli` package. The listed functions are about 700 lines; with every `main.py` definition they call, so that neither module imports the other, they are about 1,300. `main.py` went from 4,623 lines, after phase 3.2, to 3,304. The package splits by concern, with imports in one direction (`command` uses `chief`, `install` and `services`; `chief` uses `attach`; none imports `main.py`):
+
+| Module | Holds |
+|---|---|
+| `command.py` | `SESSION_CONTEXT`, `_session_options`, `_session_command`, `_probe_naming` and `_dispatch_session`: the engine commands' shared options and their route to the ordinary or the chief launch |
+| `chief.py` | `_prepare_chief_launch` and the chief helpers beside it (`_names_chief_project`, `_chief_project_alias`, `_chief_has_saved_session`, `_running_chief`, `_requested_chief_slot`, `_running_chief_session`) |
+| `install.py` | The launch-time install check: `_check_launch_install`, `trigger_background_update`, `_pkg_version_string`, `_take_launch_reason`, `_launch_install_origin`, `_sync_launch_client`, `_install_decision`, `_launch_mode_label` and their constants |
+| `services.py` | The optional Dolt server and wake sidecar ensures (`_ensure_dolt_server`, `_dolt_server_script`, `_ensure_wake_sidecar`, `_sidecar_unit_manager_available`) |
+| `attach.py` | `_do_attach` and the probes that tell an agy `g-` session from a legacy gemini one, including the batch probe `ai ls` uses |
+
+The Click commands `ai c`, `ai g`, `ai p` and `ai cx` stay in `main.py` and call `command.py`. `ai internal` reaches `_running_chief_session` and `_pkg_version_string` in their new modules, so `internal_dispatch.py` gained two import lines and its ceiling went from 1,030 to 1,032. Nothing was left behind from the phase's list.
 
 **Target:** `main.py` at or under 8,000 lines once 3.1 to 3.5 land. A further target is decided after that, from what is left in the module.
 

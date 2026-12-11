@@ -76,7 +76,7 @@ def _launch(
             ("ai_cli.session._tmux_session_names", {"return_value": list(tmux or [])}),
             ("ai_cli.config._get_projects_dir", {"return_value": slot["repo"].parent}),
             ("ai_cli.trust.ensure_workspace_trusted", {}),
-            ("ai_cli.main._ensure_dolt_server", {}),
+            ("ai_cli.session_cli.services._ensure_dolt_server", {}),
             ("ai_cli.tunnel._ensure_nats_tunnel", {}),
         )
         if live is not None:
@@ -144,7 +144,7 @@ def _replay(slot) -> list[dict]:
             ("ai_cli.tmux_setup.probe", {"return_value": SimpleNamespace(versions_disagree=False)}),
             ("ai_cli.tmux_setup.report_lines", {"return_value": []}),
             ("ai_cli.config._get_projects_dir", {"return_value": slot["repo"].parent}),
-            ("ai_cli.main._ensure_dolt_server", {}),
+            ("ai_cli.session_cli.services._ensure_dolt_server", {}),
             ("ai_cli.tunnel._ensure_nats_tunnel", {}),
         )
         for target, kwargs in patches:

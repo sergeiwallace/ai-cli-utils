@@ -1182,7 +1182,7 @@ class TestCdpDispatch:
             with (
                 patch("sys.argv", ["ai", "cdp", *argv]),
                 patch("ai_cli.config.load_config", return_value=config),
-                patch("ai_cli.main.trigger_background_update"),
+                patch("ai_cli.session_cli.install.trigger_background_update"),
                 patch(f"ai_cli.tunnel.{handler}") as mock_handler,
             ):
                 with pytest.raises(SystemExit) as exc:
@@ -1198,7 +1198,7 @@ class TestCdpDispatch:
             with (
                 patch("sys.argv", ["ai", "cdp", *argv]),
                 patch("ai_cli.config.load_config", return_value={}),
-                patch("ai_cli.main.trigger_background_update"),
+                patch("ai_cli.session_cli.install.trigger_background_update"),
             ):
                 with pytest.raises(SystemExit) as exc:
                     cli()

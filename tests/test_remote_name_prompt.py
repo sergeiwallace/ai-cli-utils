@@ -13,9 +13,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 from name_fleet import HOST, OTHER_HOST, REPO, build_fleet
 
-from ai_cli import internal_dispatch, main, name_prompt
+from ai_cli import internal_dispatch, name_prompt
 from ai_cli import name_registry as reg
 from ai_cli.main import cli
+from ai_cli.session_cli import chief as cli_chief
 from ai_cli.session_launch import identity as launch_identity
 from ai_cli.session_launch import remote as launch_remote
 from ai_cli.session_launch.remote import _REMOTE_SHELL_PROBE_CMD
@@ -156,7 +157,7 @@ def _run_remote_cli(argv: list[str], *, terminal: bool, reader: ScriptedIO | Non
         patch("ai_cli.session_launch.identity._prompt_line", side_effect=prompt_fn),
         patch("ai_cli.main.shutil.which", side_effect=fake_which),
         patch("ai_cli.direnv_setup.ensure_direnv"),
-        patch("ai_cli.main.trigger_background_update"),
+        patch("ai_cli.session_cli.install.trigger_background_update"),
         patch("ai_cli.session_launch.launch._track_launch"),
         patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
         patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
@@ -425,11 +426,11 @@ def test_given_remote_cli_launch_with_word_without_tty_when_run_then_exits_two_w
 
 def test_given_remote_firstmate_with_allow_name_when_prepared_then_allow_name_is_forwarded(monkeypatch):
     monkeypatch.setattr(
-        main._firstmate, "required_setting", lambda key: {"project": REPO, "session_name": "chief"}[key]
+        cli_chief._firstmate, "required_setting", lambda key: {"project": REPO, "session_name": "chief"}[key]
     )
     options = {"name": "", "project": "", "remote": True}
 
-    args = main._prepare_chief_launch(
+    args = cli_chief._prepare_chief_launch(
         "c", "", "", options, launch_identity._NamingRequest(custom="dirk", allow_name=True)
     )
 

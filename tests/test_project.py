@@ -20,6 +20,7 @@ from ai_cli.main import (
     validate_registry_completeness,
 )
 from ai_cli.self_update import _find_aicli_project_path
+from ai_cli.session_cli import chief as cli_chief
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -613,7 +614,6 @@ class TestCaseInsensitiveProjectAliasLookup:
     def test_given_mixed_case_alias_when_checking_chief_and_session_registry_then_resolves(self):
         """Chief project matching and session_registry remote lookup honor case-insensitive aliases."""
         from ai_cli import config as config_mod
-        from ai_cli import main as main_mod
         from ai_cli import session_registry
 
         registered_prefixes = {"myproject": "MP", "myhub": "HUB"}
@@ -627,8 +627,8 @@ class TestCaseInsensitiveProjectAliasLookup:
             patch("ai_cli.config.get_project_aliases", return_value={"hub": "myhub", "mp": "myproject"}),
             patch("ai_cli.config.resolve_project_prefix_by_name", side_effect=fake_prefix),
         ):
-            assert main_mod._names_chief_project("HUB", "myhub") is True
-            assert main_mod._names_chief_project("Hub", "myhub") is True
+            assert cli_chief._names_chief_project("HUB", "myhub") is True
+            assert cli_chief._names_chief_project("Hub", "myhub") is True
             session_name, reason = session_registry._remote_session("Mp", "1")
             assert session_name == "c-r-mp-1"
             assert reason == ""
