@@ -13,9 +13,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from click.testing import CliRunner
 from conftest import TEST_BOOT_ID, run_cli
 
-from ai_cli import iterm2_restore
+from ai_cli import iterm2_restore, main
 
 _IDLE = "/dev/ttys101"
 _BUSY = "/dev/ttys102"
@@ -511,6 +512,52 @@ def test_given_no_session_survived_when_previewing_a_startup_restore_then_it_say
     assert "arrangement: would restore 'layout-a' with it2" in out
     assert "it2" not in machine.system.kinds()
     assert machine.system.typed() == []
+
+
+@pytest.mark.parametrize("antigravity", [None, True])
+def test_given_family_config_when_iterm2_starts_then_it_only_relaunches_eligible_families(
+    machine, monkeypatch, tmp_path, antigravity
+):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    config_path = tmp_path / "ai-cli-utils" / "config.toml"
+    config_path.parent.mkdir()
+    override = "" if antigravity is None else "on_boot_by_family.antigravity = true\n"
+    config_path.write_text(
+        '[machine]\nhost_id = "test"\nos_type = "macos"\n[session_relaunch]\non_boot = true\n' + override,
+        encoding="utf-8",
+    )
+    machine.config("on_startup = true\n[iterm2.persistence.restore.relaunch.scenarios]\nmanual_exit = true")
+    claude = _record("c-myproject-1", boot_id="previous-boot")
+    agy = _record("g-myproject-2", boot_id="previous-boot") | {"relaunch_argv": ["ai", "g", "2"]}
+    manual = _record("g-myproject-3", boot_id="previous-boot", exit_cause="manual_exit")
+    manual.update(relaunch_argv=["ai", "g", "3"], run_state="exited", supervisor_exit=manual["exit"])
+    machine.seat(claude, agy, manual)
+    machine.system.gone.update(record["name"] for record in (claude, agy, manual))
+
+    result = CliRunner().invoke(main._cli_group, ["iterm2", "restore", "--startup"])
+
+    assert result.exit_code == 0, result.output
+    assert [where for where, _ in machine.system.typed()] == (
+        ["/dev/ttys300", "/dev/ttys301"] if antigravity else ["/dev/ttys300"]
+    )
+    assert "g-myproject-3: skipped (cause=manual_exit" in result.output
+    rows = json.loads(machine.registry.read_text(encoding="utf-8"))["sessions"]
+    assert {row["id"] for row in rows} == {record["id"] for record in (claude, agy, manual)}
+
+
+def test_given_detached_and_unverified_agy_sessions_when_iterm2_starts_then_only_the_live_tmux_session_reattaches(
+    machine,
+):
+    machine.config("on_startup = true")
+    detached = _record("g-myproject-1") | {"relaunch_argv": ["ai", "g", "1"]}
+    remote = _record("g-r-myproject-2", kind="remote") | {"relaunch_argv": ["ai", "g", "-R", "2"]}
+    machine.seat(detached, remote)
+
+    code, out, _ = _restore("--startup")
+
+    assert code == 0
+    assert [where for where, _ in machine.system.typed()] == ["/dev/ttys300"]
+    assert "g-r-myproject-2: skipped (session_relaunch.on_boot_by_family.antigravity is off)" in out
 
 
 def test_given_startup_when_iterm2_has_no_window_yet_then_it_waits_for_the_arrangement_then_fills(machine):
