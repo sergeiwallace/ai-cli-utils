@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from textwrap import dedent
 
+from process_ownership import reap, spawn_owned
 from process_wait import scaled
 
 REPO = Path(__file__).resolve().parents[1]
@@ -89,7 +90,7 @@ def test_given_a_worker_that_dies_mid_test_when_the_shard_runs_then_the_log_name
     table = _write_table(tmp_path, deadline_seconds=int(scaled(300)), grace_seconds=30)
     release = tmp_path / "release"
     lines: list[str] = []
-    process = subprocess.Popen(
+    process = spawn_owned(
         _pytest_command(table, "--dist", "loadfile", "test_crash.py", "test_wait.py"),
         cwd=tmp_path,
         env=_env(
@@ -116,9 +117,7 @@ def test_given_a_worker_that_dies_mid_test_when_the_shard_runs_then_the_log_name
     try:
         process.wait(timeout=scaled(120))
     finally:
-        if process.poll() is None:
-            process.kill()
-            process.wait()
+        reap(process)
     reader.join(timeout=scaled(10))
     output = "".join(lines)
 
