@@ -389,7 +389,7 @@ def _fresh_launch_metadata(
     if any(path.is_symlink() or not path.is_file() for path in (meta_path, script)):
         return None
     if regenerate_script is None:
-        from .main import _engine_script_from_meta
+        from .session_launch.engine_command import _engine_script_from_meta
 
         regenerate_script = _engine_script_from_meta
     try:
