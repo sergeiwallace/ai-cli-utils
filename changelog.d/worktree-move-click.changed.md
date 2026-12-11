@@ -1,0 +1,1 @@
+- `python -m ai_cli.worktree_move` parses its arguments with Click, like every other entry point, and now answers `-h`. Its behaviour and exit codes are unchanged.
