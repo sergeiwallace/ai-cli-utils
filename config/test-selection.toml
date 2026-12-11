@@ -92,6 +92,12 @@ tests = ["tests/test_pytest_ci_shard.py", "tests/test_pytest_terminal_group.py",
 reason = "loaded only by -p pytest_ci_shard, it chooses which collected tests each CI shard runs and changes no test body; its own tests drive it through pytest over synthetic suites and duration tables, and the other two run it beside the plugins it is loaded with (D-12)"
 
 [[full_triggers]]
+name = "session-deadline-plugin"
+paths = ["pytest_session_deadline.py", "config/ci-session-deadlines.toml"]
+tests = ["tests/test_pytest_session_deadline.py", "tests/test_ci_session_deadline_contract.py"]
+reason = "loaded only by -p pytest_session_deadline in the CI test shards, it ends a stuck session with every thread's stack and names a crashed worker's test, and changes no test body; its own tests drive it through real pytest runs over tiny suites, the contract test checks each lane's deadline against its job's cap, and every shard of the pull request's own run loads it"
+
+[[full_triggers]]
 name = "pytest-plugins"
 paths = ["pytest_*.py"]
 reason = "a root pytest plugin runs for every test"
