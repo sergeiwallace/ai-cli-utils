@@ -191,13 +191,10 @@ def pytest_runtest_protocol(item: pytest.Item):
 
 
 @pytest.hookimpl(optionalhook=True)
-def pytest_handlecrashitem(crashitem: str, report: Any, sched: Any) -> None:
-    config = getattr(sched, "config", None)
-    reporter = config.pluginmanager.get_plugin("terminalreporter") if config is not None else None
-    node = getattr(report, "node", None)
-    gateway = getattr(node, "gateway", None)
-    worker = f"[{gateway.id}] " if gateway is not None else ""
-    line = f"{worker}crashed while running {crashitem}"
+def pytest_handlecrashitem(crashitem: str, report: Any) -> None:
+    node = report.node
+    reporter = node.config.pluginmanager.get_plugin("terminalreporter")
+    line = f"[{node.gateway.id}] crashed while running {crashitem}"
     if reporter is not None:
         reporter.write_line(line)
     else:
