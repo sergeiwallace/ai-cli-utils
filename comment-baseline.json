@@ -104,7 +104,6 @@
   "src/ai_cli/session_migrate.py": 65,
   "src/ai_cli/session_migrate_agents.py": 12,
   "src/ai_cli/session_migrate_hooks.py": 6,
-  "src/ai_cli/session_migrate_issues.py": 2,
   "src/ai_cli/session_migrate_links.py": 15,
   "src/ai_cli/session_migrate_references.py": 4,
   "src/ai_cli/session_migrate_resume.py": 8,

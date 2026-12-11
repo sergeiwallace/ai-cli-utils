@@ -3693,6 +3693,7 @@ def _finish_recorded_migrations(
     """
     from .session_migrate import (
         MIGRATION_FORMAT,
+        _one_line,
         finish_session,
         kept_hold_acceptances,
         noted_deferral,
@@ -3747,7 +3748,7 @@ def _finish_recorded_migrations(
                     repo, old, ai_name, regenerate_script=_engine_script_from_meta, progress=progress
                 )
             except Exception as exc:  # a finish that raises is a part left, never a launch
-                left = {"migration": f"failed: {' '.join(str(exc).split()) or type(exc).__name__}"}
+                left = {"migration": f"failed: {_one_line(str(exc)) or type(exc).__name__}"}
             else:
                 for move in result.moves:
                     reporter.detail("migrate", move.describe())
@@ -3853,7 +3854,14 @@ def _finish_migrations_on_restart(tmux_session: str, ai_name: str, reporter: Lau
     first time (:func:`_report_deferral`). Only a pair with no ``finished`` row is tried, so a
     restart with nothing pending costs one ledger read.
     """
-    from .session_migrate import _session_variants, _tmux_names, finish_session, noted_deferral, pending_finishes
+    from .session_migrate import (
+        _one_line,
+        _session_variants,
+        _tmux_names,
+        finish_session,
+        noted_deferral,
+        pending_finishes,
+    )
     from .session_migrate_status import deferred_only, finish_command, left_after
 
     pending = pending_finishes(ai_name, _config.get_xdg_state_home())
@@ -3877,7 +3885,7 @@ def _finish_migrations_on_restart(tmux_session: str, ai_name: str, reporter: Lau
                 repo, old, ai_name, regenerate_script=_engine_script_from_meta, tmux_names=others, progress=progress
             )
         except Exception as exc:  # a refused or failed finish never stops the restart
-            reason = " ".join(str(exc).split()) or type(exc).__name__
+            reason = _one_line(str(exc)) or type(exc).__name__
             reporter.warning("migrate", f"{pair} not finished: {reason}; restarting the agent; run `{command}`")
             continue
         for move in result.moves:
