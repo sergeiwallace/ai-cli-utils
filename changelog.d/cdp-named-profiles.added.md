@@ -1,0 +1,1 @@
+- `ai cdp start`, `status`, and `stop` accept `-P`/`--profile NAME` to manage separate Chrome profiles. Use `--no-incognito` to keep sign-ins across launches.
