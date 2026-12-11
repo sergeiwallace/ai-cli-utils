@@ -13,6 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import NoReturn
 
+from .. import cli_help as _cli_help
 from .. import compact_transport as _compact_transport
 from .. import config as _config
 from .. import direnv_setup as _direnv_setup
@@ -37,17 +38,25 @@ def _environment_roots() -> list[Path]:
     return [_find_project_dir(repo), Path.cwd()] if repo else [Path.cwd()]
 
 
-def _wake_sidecar_script() -> Path | None:
-    """Locate the optional wake-sidecar CLI in the environment repo's checkout, else the cwd."""
-    for root in _environment_roots():
-        script = root / "scripts" / "wake_sidecar_cli.py"
-        if script.is_file():
-            return script
-    return None
+AGENT_WAKE_RELEASE = "v0.1.2"
 
 
-def _run_wake_sidecar(script: Path, command: str) -> subprocess.CompletedProcess[str]:
-    """``<script> <command> --json`` under the ``wake_sidecar`` retry policy, read now.
+def agent_wake_install_command() -> str:
+    """``uv tool install`` for the pinned agent-wake release, published by the same owner as this package."""
+    repository = _cli_help.repository_url()
+    if repository is None:
+        return "uv tool install agent-wake"
+    owner = repository.rsplit("/", 1)[0]
+    return f"uv tool install 'agent-wake @ git+{owner}/agent-wake@{AGENT_WAKE_RELEASE}'"
+
+
+def _agent_wake() -> str | None:
+    """The ``agent-wake`` command on ``PATH``, whose ``service`` port runs the optional wake sidecar."""
+    return shutil.which("agent-wake")
+
+
+def _run_wake_sidecar(agent_wake: str, command: str) -> subprocess.CompletedProcess[str]:
+    """``agent-wake service <command> --json`` under the ``wake_sidecar`` retry policy, read now.
 
     Only a timeout is retried: both commands are idempotent reads or ensures, so a second
     try cannot start the unit twice, and any answer the CLI gives is definite.
@@ -56,7 +65,7 @@ def _run_wake_sidecar(script: Path, command: str) -> subprocess.CompletedProcess
     def attempt(current: _retry.Attempt) -> subprocess.CompletedProcess[str]:
         try:
             return subprocess.run(
-                [sys.executable, str(script), command, "--json"],
+                [agent_wake, "service", command, "--json"],
                 capture_output=True,
                 text=True,
                 timeout=current.timeout,
@@ -88,25 +97,21 @@ def _session_wake_watch_loop(config: dict, slug: str) -> str | None:
     """Resolve the optional watcher command using the effective sidecar mode."""
     if sys.platform == "win32":
         return None
-    script = _wake_sidecar_script()
+    agent_wake = _agent_wake()
+    if agent_wake is None:
+        return None
     try:
-        if script is None:
-            result = _config.get_sidecar_config(config)
-        else:
-            completed = _run_wake_sidecar(script, "show")
-            if completed.returncode != 0:
-                return None
-            result = json.loads(completed.stdout)
+        completed = _run_wake_sidecar(agent_wake, "show")
+        if completed.returncode != 0:
+            return None
+        result = json.loads(completed.stdout)
         if (
             not isinstance(result, dict)
             or result.get("enabled") is not True
             or result.get("mode") not in {"session", "both"}
         ):
             return None
-        if script is None:
-            # Local settings cannot supply the optional watcher implementation.
-            return None
-        command = shlex.join([sys.executable, str(script), "watch", "--session", slug])
+        command = shlex.join([agent_wake, "service", "watch", "--session", slug])
         # POSIX-only: the shell belongs to the tmux window and retries every exit.
         return f"while :; do {command}; sleep 2; done"
     except (OSError, _retry.RetryExhaustedError, ValueError, TypeError):

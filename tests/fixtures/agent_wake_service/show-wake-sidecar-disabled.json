@@ -1,0 +1,1 @@
+{"actions": ["wake"], "active": false, "boot": false, "boot_managed": false, "disabled_reason": "wake-sidecar-disabled", "enabled": false, "host": "host-a", "mode": "session", "platform": "systemd", "unit": "agent-wake.service"}
