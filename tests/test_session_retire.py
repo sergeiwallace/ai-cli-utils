@@ -441,6 +441,7 @@ def interrupted(slot, monkeypatch):
 
     Git locks the new checkout as ``initializing``, takes ``index.lock`` and writes the
     files before the index, so a kill leaves no index and each file empty or cut short.
+    The resident-process scan sees only the processes this test started.
     """
     admin = _admin_dir(slot["wt"])
     (admin / "index").unlink()
@@ -449,6 +450,9 @@ def interrupted(slot, monkeypatch):
     (slot["wt"] / ".gitignore").write_bytes(b"")
     (slot["wt"] / "README.md").write_bytes(b"h")
     monkeypatch.setattr("ai_cli.session_retire.DEAD_CHECKOUT_QUIET_SECONDS", 0)
+    monkeypatch.setattr(
+        "ai_cli.session_retire.psutil.process_iter", lambda: iter(psutil.Process().children(recursive=True))
+    )
     return {**slot, "admin": admin}
 
 
