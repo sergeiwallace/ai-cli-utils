@@ -1368,6 +1368,8 @@ causes = ["host_reboot", "terminal_quit_or_crash"]
 network_wait_seconds = 120
 network_probe = "api.anthropic.com:443"
 boot_after_units = []
+## Automatic startup defaults to false for antigravity and true for claude, codex, and pi.
+# on_boot_by_family.antigravity = true
 
 [session_relaunch.exit_persistence]
 ## Bounds for final-exit persistence, captured before loading the project environment.

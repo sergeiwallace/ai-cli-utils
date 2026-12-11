@@ -1317,7 +1317,13 @@ on_boot = true
 causes = ["host_reboot", "terminal_quit_or_crash", "maintenance_wind_down"]
 network_wait_seconds = 120
 network_probe = "api.anthropic.com:443" # Empty disables the network wait
+# on_boot_by_family.antigravity = true  # Opt in to Antigravity startup relaunch
 ```
+
+`on_boot_by_family` defaults to `false` for `antigravity` and `true` for `claude`, `codex`,
+and `pi`. Each command reads it from `config.toml` when it runs. The family switch also
+applies when iTerm2 startup restore would start a stopped session. Boot replay still
+requires `on_boot = true`, and finalized manual exits stay down under either family setting.
 
 ```bash
 ai sessions boot-unit install -d       # --dry-run: inspect exact unit, path and enable/disable plan

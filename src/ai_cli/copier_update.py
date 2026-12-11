@@ -81,6 +81,7 @@ from .copier_recovery import (
     _push_backup_anchor,
 )
 from .git_repair import _creator_env, _git_env, repair_bare_worktree_config
+from .git_transport import remote_refuses_writes
 from .output import Tag
 
 EX_CONFIG = 78
@@ -1791,6 +1792,7 @@ def _update_one_isolated(
     leftover from a prior run that is not provably disposable returns ``kept`` with
     its path and reason, and nothing is removed. When inspect=True, an ok result
     contains copied content before that cleanup.
+    A confirmed read-only remote returns ``archived`` after a clean checkout is removed.
     """
     root = _repo_root(project_dir)
     if root is None:
@@ -1868,6 +1870,16 @@ def _update_one_isolated(
         dirty = _git_read(["-C", str(wt_dir), "status", "--porcelain"])
         if dirty is None:
             return "recoveryfail", f"{wt_dir}: backup anchor: could not inspect failed update; nothing removed"
+        if (
+            status == "pushfail"
+            and not dirty.strip()
+            and isinstance(detail, str)
+            and remote_refuses_writes(detail, include_forbidden=False)
+        ):
+            _cleanup_worktree(root, wt_dir, branch)
+            if not _worktree_removed(root, wt_dir, branch):
+                return "recoveryfail", f"{wt_dir}: archived repository worktree or branch cleanup failed"
+            return "archived", ""
         # A rejected push may retain only an actual committed update ahead of the
         # original base. Resolve HEAD in root, not in the linked checkout.
         keep_commit = False
@@ -2103,6 +2115,9 @@ def _run_isolated_prepared(
             pending += 1
         elif status == "nochange":
             _out.cont(Tag.COPIER, "update", "· no changes" + note)
+        elif status == "archived":
+            _out.cont(Tag.COPIER, "update", "skipped: archived")
+            skipped += 1
         elif status == "conflict":
             assert isinstance(detail, list)  # conflict status returns list[str] of paths
             _out.cont(

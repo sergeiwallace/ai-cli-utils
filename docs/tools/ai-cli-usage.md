@@ -1128,9 +1128,13 @@ a push to `main`.
 The pull request route uses `copier-update/<short-template-sha>` as the head branch and
 targets `main`. It reports an existing open pull request for that head, or uses `gh` to
 open one. If the remote branch already exists, the command reuses it. The run summary shows
-the pull request number and URL. A pending pull request counts as success. If the branch push
-or a `gh` command fails, the command saves a verified backup anchor, files a recovery issue,
-and returns a nonzero exit code.
+the pull request number and URL. A pending pull request counts as success.
+
+With publishing enabled, the command checks GitHub for archived repositories before preparing
+updates. If the host explicitly rejects publication because a repository is archived or read-only,
+a clean temporary checkout is removed and the project counts as skipped. Skipped projects appear
+in the summary and contribute zero failures. Other pull request publication failures go through
+recovery, which saves a verified backup anchor, files a recovery issue, and returns a nonzero exit code.
 
 A project with no `.beads/` of its own, because its work is tracked in another repository's
 store, never gets a store created. When its entry in the fleet project registry
