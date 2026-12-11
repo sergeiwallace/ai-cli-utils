@@ -41,8 +41,9 @@ from process_ownership import watch_tmux_directory
 from process_wait import process_wait_seconds
 
 from ai_cli import session_naming as _session_naming
-from ai_cli.main import _REMOTE_SHELL_PROBE_CMD, cli
+from ai_cli.main import cli
 from ai_cli.session import build_session_name
+from ai_cli.session_launch.remote import _REMOTE_SHELL_PROBE_CMD
 from ai_cli.session_script import get_engine_script
 
 if sys.platform != "win32":
@@ -95,7 +96,7 @@ def _run_remote_launch(argv: list[str], live_remote_sessions: list[str]):
         patch("ai_cli.config.get_project_aliases", return_value={}),
         patch("ai_cli.config.resolve_project_prefix_by_name", return_value="myproject"),
         patch("ai_cli.main.trigger_background_update"),
-        patch("ai_cli.main._track_launch") as track,
+        patch("ai_cli.session_launch.launch._track_launch") as track,
         patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
         patch("ai_cli.iterm2._emit_iterm2_profile_setup") as iterm2_setup,
         patch("ai_cli.main.subprocess.run", side_effect=remote_ssh),

@@ -17,6 +17,9 @@ from ai_cli.launch_permissions import (
     remote_permission_args,
     resolve_launch_permissions,
 )
+from ai_cli.session_launch import engine_command as launch_engine_command
+from ai_cli.session_launch import launch as session_launch
+from ai_cli.session_launch import terminal as launch_terminal
 from ai_cli.session_script import get_engine_script
 
 
@@ -161,19 +164,27 @@ def test_given_codex_permission_flags_when_unlocked_sandboxed_or_user_overridden
 
 def test_given_bare_engine_command_when_unlocked_vs_sandboxed_then_sets_claude_and_codex_flags(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
-    monkeypatch.setattr(main, "_is_root", lambda: False)
+    monkeypatch.setattr(launch_engine_command, "_is_root", lambda: False)
     monkeypatch.setattr(codex_session.os, "environ", dict(os.environ))
     monkeypatch.setattr(codex_session, "exclusive_process_flags", lambda: ["--no-daemon"])
     monkeypatch.setattr(codex_session, "find_thread", lambda _name: None)
 
-    cc_unlocked = main._bare_engine_command("c", "myproject-1", tmp_path, None, "--no-sandbox", [], sandbox=False)
-    cc_sandboxed = main._bare_engine_command("c", "myproject-1", tmp_path, None, "-s", [], sandbox=True)
+    cc_unlocked = launch_engine_command._bare_engine_command(
+        "c", "myproject-1", tmp_path, None, "--no-sandbox", [], sandbox=False
+    )
+    cc_sandboxed = launch_engine_command._bare_engine_command(
+        "c", "myproject-1", tmp_path, None, "-s", [], sandbox=True
+    )
     assert "--dangerously-skip-permissions" in cc_unlocked
     assert "--dangerously-skip-permissions" not in cc_sandboxed
     assert "--settings" not in cc_sandboxed
 
-    cx_unlocked = main._bare_engine_command("cx", "myproject-1", tmp_path, None, "--no-sandbox", [], sandbox=False)
-    cx_sandboxed = main._bare_engine_command("cx", "myproject-1", tmp_path, None, "-s", [], sandbox=True)
+    cx_unlocked = launch_engine_command._bare_engine_command(
+        "cx", "myproject-1", tmp_path, None, "--no-sandbox", [], sandbox=False
+    )
+    cx_sandboxed = launch_engine_command._bare_engine_command(
+        "cx", "myproject-1", tmp_path, None, "-s", [], sandbox=True
+    )
     assert cx_unlocked == ["codex", "--dangerously-bypass-approvals-and-sandbox", "--no-daemon"]
     assert cx_sandboxed == ["codex", "--sandbox", "workspace-write", "--no-daemon"]
 
@@ -196,7 +207,7 @@ def test_given_codex_session_launch_when_unlocked_vs_sandboxed_then_passes_mode_
         lambda *_a, **_kw: type("R", (), {"returncode": 0, "stdout": "codex-cli 0.172.0\n"})(),
     )
     monkeypatch.setattr("ai_cli.codex_control.start", lambda _record: True)
-    monkeypatch.setattr(main, "_exec_handoff", fake_exec)
+    monkeypatch.setattr(launch_terminal, "_exec_handoff", fake_exec)
 
     record = tmp_path / "cx-myproject-1.codex.json"
     with patch.object(
@@ -280,7 +291,7 @@ def test_given_generated_session_script_when_refreshed_from_meta_then_keeps_perm
         "agy_cmd": "agy",
         "agy_args": ["--dangerously-skip-permissions", "--mode", "auto", "--effort", "high"],
     }
-    refreshed = main._engine_script_from_meta(meta, expected_session="g-myproject-1")
+    refreshed = launch_engine_command._engine_script_from_meta(meta, expected_session="g-myproject-1")
     assert "--dangerously-skip-permissions --mode auto --effort high" in refreshed
 
 
@@ -304,10 +315,10 @@ def test_given_agy_dry_run_when_printing_plan_then_lists_mode_every_agy_option_a
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session.get_project_prefix", return_value="test"),
         patch("ai_cli.session.is_current_project_resolved", return_value=True),
-        patch("ai_cli.main._resolve_session_identity", return_value=("g-test-1", "test-1")),
+        patch("ai_cli.session_launch.identity._resolve_session_identity", return_value=("g-test-1", "test-1")),
         patch("ai_cli.tmux_setup.tmux_present", return_value=True),
     ):
-        main._do_session_launch(
+        session_launch._do_session_launch(
             engine="g",
             name="1",
             resume=False,
@@ -360,7 +371,7 @@ def test_given_remote_launch_when_no_override_vs_explicit_override_then_forwards
         patch("ai_cli.config.resolve_project_alias", return_value="myproject"),
         patch("ai_cli.config.resolve_project_prefix_by_name", return_value="myp"),
     ):
-        main._do_session_launch(
+        session_launch._do_session_launch(
             engine="g",
             name="1",
             resume=False,
@@ -390,7 +401,7 @@ def test_given_remote_launch_when_no_override_vs_explicit_override_then_forwards
         patch("ai_cli.config.resolve_project_alias", return_value="myproject"),
         patch("ai_cli.config.resolve_project_prefix_by_name", return_value="myp"),
     ):
-        main._do_session_launch(
+        session_launch._do_session_launch(
             engine="g",
             name="1",
             resume=False,

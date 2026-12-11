@@ -4,7 +4,7 @@ import os
 import pytest
 from conftest import run_cli
 
-from ai_cli.main import _cc_project_dir
+from ai_cli.session_launch.claude_resume import _cc_project_dir
 
 TITLE = "test-session"
 OLD_ID = "11111111-1111-4111-8111-111111111111"

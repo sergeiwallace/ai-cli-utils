@@ -18,7 +18,7 @@ def local_launch():
     with ExitStack() as stack:
         stack.enter_context(patch("ai_cli.main._ensure_dolt_server"))
         stack.enter_context(patch("ai_cli.main._tunnel._ensure_nats_tunnel"))
-        launch = stack.enter_context(patch("ai_cli.main._do_session_launch"))
+        launch = stack.enter_context(patch("ai_cli.session_launch.launch._do_session_launch"))
         stack.enter_context(patch("ai_cli.process_manager._start_stale_session_reaper_for_launch"))
         yield launch
 
@@ -43,7 +43,7 @@ def test_given_stopped_sidecar_when_two_local_launches_then_starts_exactly_once(
     actions = iter([_successful_result("started", "unit started"), _successful_result("none")])
 
     with (
-        patch("ai_cli.main._wake_sidecar_script", return_value=wake_script),
+        patch("ai_cli.session_launch.terminal._wake_sidecar_script", return_value=wake_script),
         patch("ai_cli.main._sidecar_unit_manager_available", return_value=True),
         patch("ai_cli.main.subprocess.run", side_effect=lambda *_args, **_kwargs: next(actions)) as run,
     ):
@@ -70,7 +70,7 @@ def test_given_sidecar_failure_when_local_launch_then_launch_succeeds(local_laun
         stderr="",
     )
     with (
-        patch("ai_cli.main._wake_sidecar_script", return_value=wake_script),
+        patch("ai_cli.session_launch.terminal._wake_sidecar_script", return_value=wake_script),
         patch("ai_cli.main._sidecar_unit_manager_available", return_value=True),
         patch("ai_cli.main.subprocess.run", return_value=failed),
     ):
@@ -88,7 +88,7 @@ def test_given_sidecar_timeout_when_local_launch_then_launch_succeeds(local_laun
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "user-config"))
     monkeypatch.setenv("APPDATA", str(tmp_path / "user-config"))
     with (
-        patch("ai_cli.main._wake_sidecar_script", return_value=wake_script),
+        patch("ai_cli.session_launch.terminal._wake_sidecar_script", return_value=wake_script),
         patch("ai_cli.main._sidecar_unit_manager_available", return_value=True),
         patch(
             "ai_cli.main.subprocess.run",
@@ -116,7 +116,7 @@ def test_given_remote_launch_when_dispatched_then_does_not_call_sidecar(local_la
 
 def test_given_unsupported_platform_when_local_launch_then_does_not_call_sidecar(local_launch, wake_script):
     with (
-        patch("ai_cli.main._wake_sidecar_script", return_value=wake_script),
+        patch("ai_cli.session_launch.terminal._wake_sidecar_script", return_value=wake_script),
         patch("ai_cli.main._sidecar_unit_manager_available", return_value=False),
         patch("ai_cli.main.subprocess.run") as run,
     ):
@@ -128,7 +128,7 @@ def test_given_unsupported_platform_when_local_launch_then_does_not_call_sidecar
 
 def test_given_enabled_local_sidecar_without_implementation_when_launching_then_warns_once(local_launch):
     with (
-        patch("ai_cli.main._wake_sidecar_script", return_value=None),
+        patch("ai_cli.session_launch.terminal._wake_sidecar_script", return_value=None),
         patch("ai_cli.main._sidecar_unit_manager_available", return_value=True),
     ):
         code, _stdout, stderr = run_cli(

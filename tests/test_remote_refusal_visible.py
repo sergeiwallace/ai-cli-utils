@@ -59,7 +59,7 @@ def _nats() -> MagicMock:
 
 def _remote_loop(tmp_path, remote_cmd: str, *, seconds: float) -> int | None:
     """Run the transport loop with mosh standing in as a local shell running the real wrapper."""
-    from ai_cli.main import _mosh_remote_command
+    from ai_cli.session_launch.remote import _mosh_remote_command
 
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
@@ -139,7 +139,7 @@ def test_given_a_failed_remote_agent_when_transport_and_tmux_exit_zero_then_the_
 ):
     from ai_cli import output
     from ai_cli.launch_logging import open_launch_log
-    from ai_cli.main import _remote_agent_diagnostic_setup
+    from ai_cli.session_launch.remote import _remote_agent_diagnostic_setup
 
     message = "agent exited with status 7: Agent could not initialize the workspace"
     remote_cmd = (
@@ -178,7 +178,7 @@ def test_given_a_failed_remote_agent_when_transport_and_tmux_exit_zero_then_the_
 @local_posix_shell
 def test_given_the_mosh_wrapper_when_the_remote_command_writes_progress_then_stderr_stays_on_the_terminal(tmp_path):
     """The remote side's progress lines must reach the screen while it works, not a file."""
-    from ai_cli.main import _mosh_remote_command
+    from ai_cli.session_launch.remote import _mosh_remote_command
 
     home = tmp_path / "home"
     home.mkdir()
@@ -199,7 +199,7 @@ def test_given_the_mosh_wrapper_when_the_remote_command_writes_progress_then_std
 @pytest.mark.skipif(shutil.which("zsh") is None, reason="requires the remote host's zsh")
 @pytest.mark.parametrize("exit_code", [0, 78])
 def test_given_a_zsh_login_shell_when_the_mosh_wrapper_runs_then_it_preserves_stderr_and_exit_code(tmp_path, exit_code):
-    from ai_cli.main import _mosh_remote_command
+    from ai_cli.session_launch.remote import _mosh_remote_command
 
     wrapper = _mosh_remote_command(f"printf 'remote diagnostic\\n' >&2; exit {exit_code}", DIAGNOSTIC)
     done = subprocess.run(
