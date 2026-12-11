@@ -18,8 +18,8 @@ from name_fleet import FLOW_BACKEND, HOST, OTHER_HOST, build_fleet
 from test_migrate_to_name import STEM, migrate
 from test_session_migrate import OLD
 
-from ai_cli import main
 from ai_cli import name_registry as reg
+from ai_cli.session_launch import identity as launch_identity
 
 fleet = test_migrate_to_name.fleet
 slot = test_session_migrate.slot
@@ -109,7 +109,7 @@ def test_given_this_machines_own_spare_when_a_name_launch_is_dry_run_then_it_rep
     _seed_spare(built.registry, "cleo", HOST)
     before = built.tip()
 
-    launch(dry_run=True, naming=main._NamingRequest(custom="cleo"))
+    launch(dry_run=True, naming=launch_identity._NamingRequest(custom="cleo"))
 
     text = "".join(capsys.readouterr())
     assert "this machine's spare" in text
@@ -123,7 +123,7 @@ def test_given_this_machines_own_spare_when_a_name_launch_chooses_it_then_the_sp
     built = build_fleet(tmp_path, monkeypatch)
     spare = _seed_spare(built.registry, "cleo", HOST)
 
-    ai_name = test_session_name_launch.named(launch, naming=main._NamingRequest(custom="cleo"))
+    ai_name = test_session_name_launch.named(launch, naming=launch_identity._NamingRequest(custom="cleo"))
 
     rows = built.rows()
     taken = rows["cleo"]
@@ -141,7 +141,7 @@ def test_given_another_machines_spare_when_a_name_launch_chooses_it_then_it_is_r
     before = built.tip()
 
     with pytest.raises(SystemExit):
-        launch(naming=main._NamingRequest(custom="cleo"))
+        launch(naming=launch_identity._NamingRequest(custom="cleo"))
 
     assert f"cleo is held by a spare@{OTHER_HOST}" in "".join(capsys.readouterr())
     assert built.tip() == before

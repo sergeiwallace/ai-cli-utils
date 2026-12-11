@@ -75,7 +75,7 @@ def _launch(checkout: Path, argv=("ai", "c", "session-1", "-R")):
         patch("ai_cli.main._ensure_dolt_server"),
         patch("ai_cli.main.trigger_background_update"),
         patch("ai_cli.tunnel._ensure_nats_tunnel"),
-        patch("ai_cli.main._do_session_launch", session_launch),
+        patch("ai_cli.session_launch.launch._do_session_launch", session_launch),
         patch("ai_cli.main.os.execvp", execvp),
         patch("sys.stderr", stderr),
         pytest.raises(SystemExit),

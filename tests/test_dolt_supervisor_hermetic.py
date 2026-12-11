@@ -33,7 +33,7 @@ def _launch_commands(projects_dir) -> list[list[str]]:
         patch("ai_cli.main.load_config", return_value={}),
         patch("ai_cli.config._get_projects_dir", return_value=projects_dir),
         patch("ai_cli.main.subprocess.run", run),
-        patch("ai_cli.main._do_session_launch"),
+        patch("ai_cli.session_launch.launch._do_session_launch"),
         patch("ai_cli.main.trigger_background_update"),
         patch("ai_cli.tunnel._ensure_nats_tunnel"),
         pytest.raises(SystemExit),

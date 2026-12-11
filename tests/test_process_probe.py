@@ -44,8 +44,8 @@ import pytest
 from process_ownership import reap, spawn_owned, spawn_owned_python
 
 from ai_cli import process_probe
-from ai_cli.main import _cc_record_liveness, _cc_session_is_live
 from ai_cli.process_probe import ProcfsProbe, PsutilProbe, StartTimeMatch, probe_for
+from ai_cli.session_launch.claude_resume import _cc_record_liveness, _cc_session_is_live
 
 #: Long enough that no test races the process's own exit, short enough that one
 #: escaping a killed run cannot linger for the rest of the day.

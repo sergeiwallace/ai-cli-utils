@@ -1089,7 +1089,7 @@ def repair_policy(dry_run):
 
 def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migration: bool = False) -> None:
     from .launch_logging import create_launch_log
-    from .main import _do_session_launch
+    from .session_launch.launch import _do_session_launch
 
     recipe = record["boot_recipe"]
     options = recipe["options"]
@@ -1156,7 +1156,7 @@ def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migr
 
 def _launch_failure(exc: BaseException) -> str:
     """The recorded reason a replay did not start: a partial-migration refusal names its finish command."""
-    from .main import PartialMigrationRefusal
+    from .session_launch.migration import PartialMigrationRefusal
 
     if isinstance(exc, PartialMigrationRefusal):
         return f"refused: {exc.reason}"

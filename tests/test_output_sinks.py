@@ -29,7 +29,8 @@ from test_output_datetime import _at, _Clock
 
 from ai_cli import config as _config
 from ai_cli import output as _out
-from ai_cli.main import _REMOTE_SHELL_PROBE_CMD, cli
+from ai_cli.main import cli
+from ai_cli.session_launch.remote import _REMOTE_SHELL_PROBE_CMD
 
 pytestmark = [
     pytest.mark.usefixtures("refuse_the_hosts_naming_registry"),

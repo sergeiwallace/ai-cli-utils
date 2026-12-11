@@ -433,7 +433,7 @@ def test_given_an_untagged_echo_when_the_session_script_is_scanned_then_it_is_re
 
 # The one function allowed to exec: it closes any open line and
 # flushes both streams first, because an exec skips atexit and stdio buffers.
-EXEC_HELPER = ("main.py", "_exec_handoff")
+EXEC_HELPER = ("session_launch/terminal.py", "_exec_handoff")
 _OS_EXEC = re.compile(r"^(?:os\.)?exec(?:l|le|lp|lpe|v|ve|vp|vpe)$")
 
 
@@ -445,14 +445,16 @@ def scan_execs(source: str, file: str) -> list[Violation]:
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module == "os":
             found.extend(
-                Violation(file, node.lineno, f"imports os.{alias.name}; exec through main._exec_handoff")
+                Violation(
+                    file, node.lineno, f"imports os.{alias.name}; exec through session_launch.terminal._exec_handoff"
+                )
                 for alias in node.names
                 if _OS_EXEC.match(alias.name)
             )
         elif isinstance(node, ast.Call):
             func = _dotted(node.func)
             if func.startswith("os.") and _OS_EXEC.match(func) and (file, owner.get(id(node), "")) != EXEC_HELPER:
-                found.append(Violation(file, node.lineno, f"{func} outside main._exec_handoff"))
+                found.append(Violation(file, node.lineno, f"{func} outside session_launch.terminal._exec_handoff"))
     return found
 
 
@@ -460,7 +462,7 @@ def test_given_the_package_source_when_scanned_then_every_exec_goes_through_the_
     violations = [
         violation
         for path in sorted(PACKAGE.rglob("*.py"))
-        for violation in scan_execs(path.read_text(encoding="utf-8"), path.name)
+        for violation in scan_execs(path.read_text(encoding="utf-8"), path.relative_to(PACKAGE).as_posix())
     ]
     helper = ast.parse((PACKAGE / EXEC_HELPER[0]).read_text(encoding="utf-8"))
     body = next(n for n in helper.body if isinstance(n, ast.FunctionDef) and n.name == EXEC_HELPER[1])
@@ -499,7 +501,7 @@ _REPORTER = re.compile(r"^(?:reporter|self\.reporter|_?launch_reporter\.active\(
 OP_ADAPTER_ALLOWLIST = {
     ("launch_reporter.py", "LaunchReporter._emit", "op"): "forwards the phase operation its caller names",
     ("launch_reporter.py", "LaunchReporter.detail", "op"): "forwards the detail operation its caller names",
-    ("main.py", "_do_session_launch", "_tmux_phase"): (
+    ("session_launch/launch.py", "_preflight_tmux", "_tmux_phase"): (
         "the tmux report's phases; tmux_setup.report_lines names each as a literal, checked below"
     ),
 }
@@ -570,7 +572,7 @@ def test_given_the_package_source_when_scanned_then_every_output_call_passes_a_v
         violation
         for path in sorted(PACKAGE.rglob("*.py"))
         if path.name != "output.py"
-        for violation in scan_operations(path.read_text(encoding="utf-8"), path.name)
+        for violation in scan_operations(path.read_text(encoding="utf-8"), path.relative_to(PACKAGE).as_posix())
     ]
     assert not violations, "output calls without a vocabulary operation:\n" + "\n".join(map(str, violations))
     phases = _tmux_report_phases()

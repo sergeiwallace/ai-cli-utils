@@ -1522,7 +1522,7 @@ def _restart_pin_gate(supervisor: int, cwd: Path, session: str) -> None:
 
 
 def managed_gate(record: dict, settings: dict, *, prepared: Managed | None = None) -> Managed:
-    from .main import _engine_script_from_meta
+    from .session_launch.engine_command import _engine_script_from_meta
 
     try:
         session, pane = _pane(record)
@@ -1655,7 +1655,7 @@ def _digest(script: Path) -> str:
 
 
 def prepare_request(record: dict, managed: Managed, settings: dict) -> dict:
-    from .main import _engine_script_from_meta, _write_launch_script_if_changed
+    from .session_launch.engine_command import _engine_script_from_meta, _write_launch_script_if_changed
 
     _, _, path = state_paths(managed.session)
     if path.exists():
@@ -2566,7 +2566,7 @@ def _fresh(record_path: Path, original: dict) -> dict:
 
 def exec_replacement(session: str, argv: list[str]) -> int:
     """A pinned child reports exec success through a close-on-exec connection."""
-    from .main import _exec_handoff
+    from .session_launch.terminal import _exec_handoff
 
     def connect(port: int) -> socket.socket:
         opened = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
