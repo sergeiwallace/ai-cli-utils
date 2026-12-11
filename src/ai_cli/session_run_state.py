@@ -12,7 +12,7 @@ from pathlib import Path
 
 import portalocker
 
-from . import agy_session, config, session_naming
+from . import agy_session, config, host_fence, session_naming
 from . import session_registry as registry
 
 LOGGER = logging.getLogger(__name__)
@@ -294,8 +294,8 @@ def start_refusal(record: dict, authorization: str = "") -> str | None:
     return "full exit blocks this launch"
 
 
-def start_env_flags(prior: dict, authorization: str) -> list[str]:
-    return ["-e", f"{FULL_EXIT_START_ENV}={authorization}"] if full_exit(prior) else []
+def start_env_flags(authorization: str) -> list[str]:
+    return ["-e", f"{FULL_EXIT_START_ENV}={authorization}"]
 
 
 def tombstone_path(name: str, host: str) -> Path:
@@ -552,6 +552,7 @@ def register(name: str, *, recipe: dict, host: str, new_start: bool = False, pro
         if probe:
             existing["probe"] = True
         default_relaunch(existing)
+        host_fence.settle(doc, name)
         result.update(existing)
         return True
 
@@ -580,8 +581,9 @@ def can_begin(name: str) -> None:
         if os.name != "nt" and not os.access(target, mode):
             raise OSError(f"registry generation storage unavailable: {target}")
     with portalocker.Lock(lock_path, mode="r+", timeout=2):
-        record = _find(registry.load_registry(), name)
-        if refusal := start_refusal(record):
+        doc = registry.load_registry()
+        record = _find(doc, name)
+        if refusal := host_fence.refusal(doc) or start_refusal(record):
             raise ValueError(refusal)
         if not record.get("boot_recipe"):
             raise ValueError("session has no boot recipe; refusing an untracked start")
@@ -601,6 +603,8 @@ def begin(
     generation = str(uuid.uuid4())
 
     def change(doc):
+        if refusal := host_fence.refusal(doc, authorization):
+            raise ValueError(refusal)
         if recovery_recipe is not None:
             host = recovery_recipe["owning_host"]
             here = session_naming.machine_identity(host)
