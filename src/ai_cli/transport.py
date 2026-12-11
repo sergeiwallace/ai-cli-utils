@@ -1141,6 +1141,52 @@ def _write_transport_state(
     path.write_text(json.dumps(state))
 
 
+def _transport_state_launcher_gone(state: dict) -> bool:
+    """Whether the launcher that wrote *state* has provably exited.
+
+    The pid alone is not proof after a reboot, which reuses pids: a process that started
+    after the record was written is a different process.
+    """
+    pid = state.get("parent_pid")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        created = psutil.Process(pid).create_time()
+    except psutil.NoSuchProcess:
+        return True
+    except (psutil.Error, OSError):
+        return False
+    try:
+        written = datetime.fromisoformat(str(state.get("started_at"))).timestamp()
+    except (TypeError, ValueError):
+        return False
+    return created > written + 1
+
+
+def live_transport_states(state_dir: Path) -> list[dict]:
+    """The transport state records of launchers still running; a proved-dead one is removed.
+
+    A launcher killed by SIGKILL never reaches the unlink after its transport child, so its
+    record stays behind and would otherwise read as a live session. A record that cannot be
+    read may belong to a launcher writing it right now, so it is kept and counted as live.
+    """
+    states: list[dict] = []
+    for path in state_dir.glob("transport-*.json"):
+        try:
+            state = json.loads(path.read_text())
+        except (OSError, ValueError):
+            states.append({})
+            continue
+        if not isinstance(state, dict):
+            states.append({})
+        elif _transport_state_launcher_gone(state):
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+        else:
+            states.append(state)
+    return states
+
+
 def _ensure_vpn_watcher(config: dict) -> None:
     """Start the watch-vpn Circus watcher if not already running.
 
@@ -1149,7 +1195,7 @@ def _ensure_vpn_watcher(config: dict) -> None:
     """
     state_dir = get_xdg_state_home()
     # If other transport sessions exist they already started the watcher
-    if list(state_dir.glob("transport-*.json")):
+    if live_transport_states(state_dir):
         return
     with contextlib.suppress(Exception):  # Non-fatal — transport loop still works without watcher
         from .process_manager import _ensure_circusd
@@ -1182,7 +1228,7 @@ def _ensure_vpn_watcher(config: dict) -> None:
 def _maybe_stop_vpn_watcher() -> None:
     """Stop the watch-vpn Circus watcher if no transport sessions remain."""
     state_dir = get_xdg_state_home()
-    if list(state_dir.glob("transport-*.json")):
+    if live_transport_states(state_dir):
         return  # Other sessions still active
     with contextlib.suppress(Exception):
         endpoint = f"ipc://{state_dir}/circus.endpoint"
