@@ -489,7 +489,7 @@ stale_after_seconds = 600
 # fleet_registry = "~/projects/myconfig-repo/config.toml"
 ## The sibling repository under projects_dir that supplies your environment's shared
 ## tooling: its config/machine-host-aliases.toml is the authoritative host-alias registry,
-## and its scripts/dolt_server.py and scripts/wake_sidecar_cli.py are run when present.
+## and its scripts/dolt_server.py is run when present.
 ## Unset: those are looked for only in the current repository, and every sibling's alias
 ## registry is read with equal weight.
 # environment_repo = "myenv"
@@ -554,7 +554,9 @@ enabled = false
 mode = "machine"
 ## Declare that the operating system starts the sidecar instead of the launcher.
 boot = false
-## When the [project] environment_repo checkout is present, its machine profile is authoritative and these values are ignored.
+## The sidecar runs through the agent-wake command on PATH (`agent-wake service`). Once agent-wake is
+## installed, its own service configuration is authoritative; these values only decide whether a
+## missing agent-wake is reported.
 
 [update]
 ## Additional venv paths to install ai-cli-utils into after 'ai update'

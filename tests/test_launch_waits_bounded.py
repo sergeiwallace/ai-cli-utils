@@ -19,6 +19,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import fake_agent_wake
 import pytest
 from conftest import run_cli
 from name_fleet import build_fleet, git, policy_of
@@ -58,10 +59,14 @@ def _calls(script: Path) -> int:
     return int(counter.read_text()) if counter.exists() else 0
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="a local launch never runs agent-wake on Windows (no unit manager), and a .cmd fake outlives its kill",
+)
 def test_given_a_hung_sidecar_and_a_total_budget_when_launching_then_the_ensure_costs_no_more_than_the_budget(
     tmp_path, monkeypatch
 ):
-    script = _hanging_script(tmp_path / "myhub" / "scripts", "wake_sidecar_cli.py")
+    script = fake_agent_wake.install(tmp_path / "myhub", _HANGS)
     _write_config(
         tmp_path,
         monkeypatch,
@@ -79,7 +84,7 @@ def test_given_a_hung_sidecar_and_a_total_budget_when_launching_then_the_ensure_
         stack.enter_context(patch("ai_cli.main._tunnel._ensure_nats_tunnel"))
         launched = stack.enter_context(patch("ai_cli.session_launch.launch._do_session_launch"))
         stack.enter_context(patch("ai_cli.process_manager._start_stale_session_reaper_for_launch"))
-        stack.enter_context(patch("ai_cli.session_launch.terminal._wake_sidecar_script", return_value=script))
+        stack.enter_context(patch("ai_cli.session_launch.terminal._agent_wake", return_value=str(script)))
         stack.enter_context(patch("ai_cli.main._sidecar_unit_manager_available", return_value=True))
         started = time.monotonic()
         code, _out, err = run_cli(["ai", "c", "session-1"])
@@ -310,7 +315,7 @@ def test_given_a_delay_that_overshoots_the_total_when_retrying_then_it_stops_bef
 def test_given_a_hung_sidecar_when_the_ensure_and_the_show_lookup_both_run_then_together_they_stay_within_twice_the_total(
     tmp_path, monkeypatch
 ):
-    script = _hanging_script(tmp_path / "myhub" / "scripts", "wake_sidecar_cli.py")
+    script = fake_agent_wake.install(tmp_path / "myhub", _HANGS)
     _write_config(
         tmp_path,
         monkeypatch,
@@ -321,7 +326,7 @@ def test_given_a_hung_sidecar_when_the_ensure_and_the_show_lookup_both_run_then_
     errors, warnings = [], []
 
     with (
-        patch("ai_cli.session_launch.terminal._wake_sidecar_script", return_value=script),
+        patch("ai_cli.session_launch.terminal._agent_wake", return_value=str(script)),
         patch("ai_cli.main._sidecar_unit_manager_available", return_value=True),
         patch("ai_cli.main._out.error", side_effect=lambda *args, **_kwargs: errors.append(args)),
         patch("ai_cli.main._out.warning", side_effect=lambda *args, **_kwargs: warnings.append(args)),

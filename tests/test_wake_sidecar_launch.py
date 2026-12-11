@@ -1,16 +1,19 @@
-"""Launcher coverage for the optional machine wake sidecar."""
+"""Launcher coverage for the optional machine wake sidecar, run through ``agent-wake service ensure``."""
 
-import json
 import subprocess
 import sys
 from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import fake_agent_wake
 import pytest
 from conftest import run_cli
 
 from ai_cli import retry
+from ai_cli.session_launch import terminal as launch_terminal
+
+AGENT_WAKE = "/opt/tools/bin/agent-wake"
 
 
 @pytest.fixture
@@ -23,27 +26,17 @@ def local_launch():
         yield launch
 
 
-@pytest.fixture
-def wake_script(tmp_path):
-    script = tmp_path / "myhub" / "scripts" / "wake_sidecar_cli.py"
-    script.parent.mkdir(parents=True)
-    script.write_text("", encoding="utf-8")
-    return script
-
-
-def _successful_result(action: str, reason: str = "already active"):
+def _answer(name: str):
     return SimpleNamespace(
-        returncode=0,
-        stdout=json.dumps({"action": action, "reason": reason, "unit": "example-sidecar.service"}),
-        stderr="",
+        returncode=fake_agent_wake.exit_code(name), stdout=fake_agent_wake.shape_text(name), stderr=""
     )
 
 
-def test_given_stopped_sidecar_when_two_local_launches_then_starts_exactly_once(local_launch, wake_script):
-    actions = iter([_successful_result("started", "unit started"), _successful_result("none")])
+def test_given_stopped_sidecar_when_two_local_launches_then_starts_exactly_once(local_launch):
+    actions = iter([_answer("ensure-unit-started"), _answer("ensure-already-active")])
 
     with (
-        patch("ai_cli.session_launch.terminal._wake_sidecar_script", return_value=wake_script),
+        patch("ai_cli.session_launch.terminal._agent_wake", return_value=AGENT_WAKE),
         patch("ai_cli.main._sidecar_unit_manager_available", return_value=True),
         patch("ai_cli.main.subprocess.run", side_effect=lambda *_args, **_kwargs: next(actions)) as run,
     ):
@@ -52,47 +45,76 @@ def test_given_stopped_sidecar_when_two_local_launches_then_starts_exactly_once(
 
     assert first[0] == second[0] == 0
     assert run.call_count == 2
-    assert run.call_args.args[0] == [
-        sys.executable,
-        str(wake_script),
-        "ensure",
-        "--json",
-    ]
+    assert run.call_args.args[0] == [AGENT_WAKE, "service", "ensure", "--json"]
     assert run.call_args.kwargs["timeout"] == retry.shipped_table()["wake_sidecar"]["timeout_seconds"]
     assert (first[2] + second[2]).count("wake sidecar started") == 1
     assert local_launch.call_count == 2
 
 
-def test_given_sidecar_failure_when_local_launch_then_launch_succeeds(local_launch, wake_script):
-    failed = SimpleNamespace(
-        returncode=1,
-        stdout=json.dumps({"action": "failed", "reason": "unit unavailable", "unit": "example-sidecar.service"}),
-        stderr="",
-    )
+def _ensure_notice(shape: str) -> str | None:
+    answer = fake_agent_wake.shape(shape)
+    if answer["action"] == "started":
+        return "wake sidecar started"
+    if answer["action"] == "failed":
+        return f"wake sidecar failed: {answer['reason']}; launch continues"
+    return None
+
+
+_ENSURE_SHAPES = sorted(path.stem for path in fake_agent_wake.SHAPES.glob("ensure-*.json"))
+
+
+def test_given_the_shape_files_when_listed_then_every_frozen_ensure_reason_is_present():
+    reasons = {"wake-sidecar-disabled", "unsupported-platform", "unit-not-installed", "already-active"}
+    reasons |= {"unit-started", "unit-manager-refused"}
+    assert {f"ensure-{reason}" for reason in reasons} <= set(_ENSURE_SHAPES)
+
+
+@pytest.mark.parametrize("shape", _ENSURE_SHAPES)
+def test_given_each_frozen_ensure_answer_when_local_launch_then_launch_continues(local_launch, shape):
+    notice = _ensure_notice(shape)
     with (
-        patch("ai_cli.session_launch.terminal._wake_sidecar_script", return_value=wake_script),
+        patch("ai_cli.session_launch.terminal._agent_wake", return_value=AGENT_WAKE),
         patch("ai_cli.main._sidecar_unit_manager_available", return_value=True),
-        patch("ai_cli.main.subprocess.run", return_value=failed),
+        patch("ai_cli.main.subprocess.run", return_value=_answer(shape)),
     ):
-        code, _stdout, stderr = run_cli(["ai", "g", "session-1"])
+        code, _stdout, stderr = run_cli(["ai", "c", "session-1"])
 
     assert code == 0
-    assert "wake sidecar failed: unit unavailable" in stderr
+    if notice is None:
+        assert "wake sidecar" not in stderr
+    else:
+        assert notice in stderr
     local_launch.assert_called_once()
 
 
-def test_given_sidecar_timeout_when_local_launch_then_launch_succeeds(local_launch, wake_script, tmp_path, monkeypatch):
+@pytest.mark.parametrize("stdout", ["not json", '{"action": "started"}', "[]", ""])
+def test_given_ensure_output_outside_the_frozen_shapes_when_local_launch_then_logs_invalid_and_continues(
+    local_launch, stdout
+):
+    with (
+        patch("ai_cli.session_launch.terminal._agent_wake", return_value=AGENT_WAKE),
+        patch("ai_cli.main._sidecar_unit_manager_available", return_value=True),
+        patch("ai_cli.main.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=stdout, stderr="")),
+    ):
+        code, _stdout, stderr = run_cli(["ai", "c", "session-1"])
+
+    assert code == 0
+    assert "wake sidecar failed: invalid ensure response; launch continues" in stderr
+    local_launch.assert_called_once()
+
+
+def test_given_sidecar_timeout_when_local_launch_then_launch_succeeds(local_launch, tmp_path, monkeypatch):
     config = tmp_path / "user-config" / "ai-cli-utils" / "config.toml"
     config.parent.mkdir(parents=True)
     config.write_text("[retry.wake_sidecar]\ndelay_seconds = 0\n", encoding="utf-8")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "user-config"))
     monkeypatch.setenv("APPDATA", str(tmp_path / "user-config"))
     with (
-        patch("ai_cli.session_launch.terminal._wake_sidecar_script", return_value=wake_script),
+        patch("ai_cli.session_launch.terminal._agent_wake", return_value=AGENT_WAKE),
         patch("ai_cli.main._sidecar_unit_manager_available", return_value=True),
         patch(
             "ai_cli.main.subprocess.run",
-            side_effect=subprocess.TimeoutExpired(cmd=["wake-sidecar", "ensure"], timeout=3),
+            side_effect=subprocess.TimeoutExpired(cmd=["agent-wake", "service", "ensure"], timeout=3),
         ),
     ):
         code, _stdout, stderr = run_cli(["ai", "p", "session-1"])
@@ -114,9 +136,9 @@ def test_given_remote_launch_when_dispatched_then_does_not_call_sidecar(local_la
     local_launch.assert_called_once()
 
 
-def test_given_unsupported_platform_when_local_launch_then_does_not_call_sidecar(local_launch, wake_script):
+def test_given_unsupported_platform_when_local_launch_then_does_not_call_sidecar(local_launch):
     with (
-        patch("ai_cli.session_launch.terminal._wake_sidecar_script", return_value=wake_script),
+        patch("ai_cli.session_launch.terminal._agent_wake", return_value=AGENT_WAKE),
         patch("ai_cli.main._sidecar_unit_manager_available", return_value=False),
         patch("ai_cli.main.subprocess.run") as run,
     ):
@@ -126,9 +148,9 @@ def test_given_unsupported_platform_when_local_launch_then_does_not_call_sidecar
     run.assert_not_called()
 
 
-def test_given_enabled_local_sidecar_without_implementation_when_launching_then_warns_once(local_launch):
+def test_given_enabled_local_sidecar_without_agent_wake_when_launching_then_names_the_install_once(local_launch):
     with (
-        patch("ai_cli.session_launch.terminal._wake_sidecar_script", return_value=None),
+        patch("ai_cli.session_launch.terminal._agent_wake", return_value=None),
         patch("ai_cli.main._sidecar_unit_manager_available", return_value=True),
     ):
         code, _stdout, stderr = run_cli(
@@ -137,4 +159,57 @@ def test_given_enabled_local_sidecar_without_implementation_when_launching_then_
         )
 
     assert code == 0
-    assert stderr.count("no wake sidecar implementation was found") == 1
+    assert stderr.count("wake sidecar unavailable: agent-wake is not on PATH") == 1
+    assert "uv tool install 'agent-wake @ git+https://github.com/" in stderr
+    local_launch.assert_called_once()
+
+
+def test_given_disabled_local_sidecar_without_agent_wake_when_launching_then_says_nothing(local_launch):
+    with (
+        patch("ai_cli.session_launch.terminal._agent_wake", return_value=None),
+        patch("ai_cli.main._sidecar_unit_manager_available", return_value=True),
+    ):
+        code, _stdout, stderr = run_cli(["ai", "c", "session-1"])
+
+    assert code == 0
+    assert "wake sidecar" not in stderr
+
+
+_RECORDS_ARGV = """\
+import pathlib, sys
+here = pathlib.Path(__file__).parent
+with (here / "argv").open("a") as log:
+    log.write(" ".join(sys.argv[1:]) + "\\n")
+sys.stdout.write({answer!r})
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a local launch never runs agent-wake on Windows (no unit manager)")
+def test_given_agent_wake_on_path_when_local_launch_then_runs_service_ensure_from_path(
+    local_launch, tmp_path, monkeypatch
+):
+    tools = tmp_path / "tools"
+    fake_agent_wake.install(tools, _RECORDS_ARGV.format(answer=fake_agent_wake.shape_text("ensure-unit-started")))
+    fake_agent_wake.prepend_to_path(monkeypatch, tools)
+
+    assert launch_terminal._agent_wake() == str(tools / "agent-wake")
+    with patch("ai_cli.main._sidecar_unit_manager_available", return_value=True):
+        code, _stdout, stderr = run_cli(["ai", "c", "session-1"])
+
+    assert code == 0, stderr
+    assert (tools / "argv").read_text().splitlines() == ["service ensure --json"]
+    assert "wake sidecar started" in stderr
+    assert "not on PATH" not in stderr
+    local_launch.assert_called_once()
+
+
+def test_given_no_repository_url_in_the_metadata_when_agent_wake_is_missing_then_names_the_plain_install(local_launch):
+    with (
+        patch("ai_cli.session_launch.terminal._agent_wake", return_value=None),
+        patch("ai_cli.session_launch.terminal._cli_help.repository_url", return_value=None),
+        patch("ai_cli.main._sidecar_unit_manager_available", return_value=True),
+    ):
+        code, _stdout, stderr = run_cli(["ai", "c", "session-1"], config={"sidecar": {"enabled": True}})
+
+    assert code == 0
+    assert "install it with uv tool install agent-wake; launch continues" in stderr

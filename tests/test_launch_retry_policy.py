@@ -26,6 +26,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import fake_agent_wake
 import pytest
 from conftest import run_cli
 from name_fleet import HOST, HOST_ALIAS, REPO, build_fleet, git
@@ -57,9 +58,11 @@ print(json.dumps({"action": "started", "reason": "unit-started", "unit": "exampl
 
 @pytest.fixture
 def sidecar(tmp_path):
-    script = tmp_path / "myhub" / "scripts" / "wake_sidecar_cli.py"
-    script.parent.mkdir(parents=True)
-    script.write_text(_SIDECAR, encoding="utf-8")
+    if sys.platform == "win32":
+        pytest.skip(
+            "a local launch never runs agent-wake on Windows (no unit manager), and a .cmd fake outlives its kill"
+        )
+    script = fake_agent_wake.install(tmp_path / "myhub", _SIDECAR)
 
     def plan(*steps: str) -> Path:
         (script.parent / "plan").write_text(" ".join(steps), encoding="utf-8")
@@ -75,7 +78,7 @@ def sidecar(tmp_path):
         stack.enter_context(patch("ai_cli.main._tunnel._ensure_nats_tunnel"))
         launched = stack.enter_context(patch("ai_cli.session_launch.launch._do_session_launch"))
         stack.enter_context(patch("ai_cli.process_manager._start_stale_session_reaper_for_launch"))
-        stack.enter_context(patch("ai_cli.session_launch.terminal._wake_sidecar_script", return_value=script))
+        stack.enter_context(patch("ai_cli.session_launch.terminal._agent_wake", return_value=str(script)))
         stack.enter_context(patch("ai_cli.main._sidecar_unit_manager_available", return_value=True))
         yield MagicMock(plan=plan, calls=calls, launched=launched)
 

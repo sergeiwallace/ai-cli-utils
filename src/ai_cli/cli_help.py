@@ -122,8 +122,8 @@ class HelpGroup(click.Group):
 HelpGroup.group_class = HelpGroup
 
 
-def guide_url() -> str:
-    """The CLI guide's URL, from the installed distribution's ``Repository`` project URL."""
+def repository_url() -> str | None:
+    """The installed distribution's ``Repository`` project URL without a trailing slash, if it has one."""
     from importlib import metadata
 
     try:
@@ -133,8 +133,14 @@ def guide_url() -> str:
     for entry in entries:
         label, _, url = entry.partition(",")
         if label.strip().casefold() == "repository" and url.strip():
-            return f"{url.strip().rstrip('/')}/blob/main/{GUIDE_PATH}"
-    return GUIDE_PATH
+            return url.strip().rstrip("/")
+    return None
+
+
+def guide_url() -> str:
+    """The CLI guide's URL, from the installed distribution's ``Repository`` project URL."""
+    repository = repository_url()
+    return f"{repository}/blob/main/{GUIDE_PATH}" if repository else GUIDE_PATH
 
 
 def command_tree(group: click.Group, ctx: click.Context) -> list[tuple[int, str, click.Command]]:

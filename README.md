@@ -1871,18 +1871,26 @@ notify_on_exit = true          # desktop notifications on task completion
 # extra_venvs = []             # optional: additional venv paths to reinstall into after 'ai update'
 ```
 
-On a local session launch, `ai` asks the `[project] environment_repo` checkout to ensure its
-machine wake sidecar is running. That checkout's machine profile is authoritative when
-present, so the local `[sidecar]` values are ignored. The check is bounded, never runs
-for remote launches, and never blocks a session after a sidecar failure. Without a
-sidecar implementation, setting `enabled = true` prints one notice and continues.
+On a local session launch, `ai` runs `agent-wake service ensure --json` to make sure the
+machine wake sidecar is running. `agent-wake` is found on `PATH`, and its own service
+configuration is authoritative, so the local `[sidecar]` values are ignored while it is
+installed. The ensure only starts a unit that is already installed. It is bounded, never
+runs for remote launches, and never blocks a session after a sidecar failure. Without
+`agent-wake` on `PATH`, setting `enabled = true` prints one notice naming the install
+command and continues:
+
+```sh
+uv tool install 'agent-wake @ git+https://github.com/sergeiwallace/agent-wake@v0.1.2'  # public-hygiene: allow
+```
 
 With `mode = "session"`, each new local tmux session gets a detached `wake-watch`
 window running the watcher for that session's name. The window keeps the main window
 selected and restarts the watcher two seconds after any exit. `mode = "both"` also
 starts the session watcher alongside the machine sidecar. Reattaching leaves existing
 windows alone. Bare launches, remote launches, and Windows do not create watcher windows.
-The optional sidecar CLI must be installed for either watcher mode to run.
+The mode comes from `agent-wake service show --json`, and the window runs
+`agent-wake service watch --session <name>`, so `agent-wake` must be on `PATH` for either
+watcher mode to run.
 
 To add another machine, give it a short alias and select it for one launch with
 `ai c -R -m alias` (or `ai c --remote --remote-machine alias`). `-R` alone uses

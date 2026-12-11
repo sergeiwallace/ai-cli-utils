@@ -105,7 +105,7 @@
   "src/ai_cli/session_launch/launch.py": 461,
   "src/ai_cli/session_launch/migration.py": 3,
   "src/ai_cli/session_launch/remote.py": 15,
-  "src/ai_cli/session_launch/terminal.py": 3,
+  "src/ai_cli/session_launch/terminal.py": 2,
   "src/ai_cli/session_launch_state.py": 1,
   "src/ai_cli/session_lifecycle.py": 5,
   "src/ai_cli/session_list_view.py": 6,

@@ -3121,19 +3121,20 @@ def _refuse_the_hosts_dolt_supervisor(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _refuse_the_hosts_wake_sidecar(monkeypatch):
-    """Never let a session-launch test discover the host's wake sidecar CLI."""
+def _refuse_the_hosts_wake_sidecar(monkeypatch, tmp_path_factory):
+    """Never let a session-launch test run the host's ``agent-wake``; a fake under the test temp root is found."""
     from ai_cli.session_launch import terminal as launch_terminal
 
-    real = launch_terminal._wake_sidecar_script
+    real = launch_terminal._agent_wake
+    test_root = tmp_path_factory.getbasetemp().resolve()
 
     def hermetic():
-        script = real()
-        if script is not None and dolt_supervisor_is_the_hosts(script):
+        found = real()
+        if found is None or test_root not in Path(found).resolve().parents:
             return None
-        return script
+        return found
 
-    monkeypatch.setattr(launch_terminal, "_wake_sidecar_script", hermetic)
+    monkeypatch.setattr(launch_terminal, "_agent_wake", hermetic)
 
 
 @pytest.fixture(autouse=True)
