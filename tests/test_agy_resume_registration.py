@@ -18,7 +18,8 @@ from test_agy_control import FAKE_RUNNER
 from test_agy_control import bridge_tmp_path as bridge_tmp_path
 from test_agy_session import AI_NAME, CONV_1, SLOT, _mark_writer_dead, _seed_agy_home
 
-from ai_cli import agy_control, agy_session, main
+from ai_cli import agy_control, agy_session
+from ai_cli.session_launch import terminal as launch_terminal
 
 
 @pytest.fixture(autouse=True)
@@ -355,7 +356,7 @@ def test_given_resumed_unconfined_launch_when_main_starts_control_then_ai_tmux_s
     launch = agy_session.launch_command("myagy", record, worktree, SLOT, AI_NAME, fresh=False, route="local-tmux")[3:]
     with (
         patch.object(agy_session, "_detect_version", return_value="1.5.14"),
-        patch.object(main, "_exec_handoff", side_effect=fake_exec),
+        patch.object(launch_terminal, "_exec_handoff", side_effect=fake_exec),
         pytest.raises(SystemExit) as exc_info,
     ):
         agy_session.main(launch)

@@ -8,7 +8,7 @@ source: internal
 
 # main.py Refactor — Module Extraction + CLI Dispatch Redesign
 
-**Status:** IN PROGRESS (Phases 1 and 2 implemented; Phase 3, a second extraction pass under a size ratchet, decided 2026-12-10)
+**Status:** IN PROGRESS (Phases 1 and 2 implemented; Phase 3, a second extraction pass under a size ratchet, decided 2026-12-10; phase 3.1 implemented)
 **Created:** 2026-04-07
 **Tasks:** one task for Phase 1, one for Phase 2
 
@@ -575,6 +575,23 @@ Each phase moves one subsystem into a module of its own, keeps the existing test
 | 3.4 | Update and deploy | `_do_update_or_deploy`, `_auto_update_if_stale` and their helpers | about 500 |
 | 3.5 | Chief launch and the session command group | `_prepare_chief_launch`, `_session_options`, `_session_command`, `_dispatch_session` | about 700 |
 
+### Phase 3.1 as built
+
+The session launch subsystem is the `session_launch` package. Its size was measured as about 3,200 lines from the listed functions; the helpers only they use bring it to about 6,200, because every helper they call must move with them or `main.py` and the package would import each other. The package splits by concern, with imports in one direction (`launch` uses all the others; none uses `launch`):
+
+| Module | Holds |
+|---|---|
+| `terminal.py` | The exec, tmux attach, PTY and direnv handoffs, and the wake watcher |
+| `claude_resume.py` | Finding the Claude Code or Pi session a launch resumes, and refusing a live one |
+| `engine_command.py` | The bare engine command, the generated session scripts and the tmux environment flags |
+| `remote.py` | The remote shell probe, the remote session allocation and the mosh plan |
+| `agy_once.py` | The marked tmux session an agy single run prints into |
+| `migration.py` | Legacy-name migration at launch and finishing recorded migrations |
+| `identity.py` | Session name, resume target and reserved title resolution |
+| `launch.py` | `_do_session_launch`, now an orchestrator over named steps (`_preflight_tmux`, `_launch_on_remote_host`, `_prepare_session_worktree`, `_launch_bare`, `_launch_once`, `_create_tmux_session` and the rest) |
+
+`_finish_recorded_migrations`, listed under 3.2, moved here with the launch that calls it. `launch.py` has a ceiling of its own in `config/module-size.toml`.
+
 **Target:** `main.py` at or under 8,000 lines once 3.1 to 3.5 land. A further target is decided after that, from what is left in the module.
 
 ---
@@ -653,3 +670,4 @@ All batches on `feature/main-py-refactor` branch. Each batch is a separate commi
 | 2026-04-19 | Patch-target unification | ``main.py`` imports extracted modules as underscore-prefixed namespaces (``_config``, ``_handoff``, ...) and uses qualified call sites (``_config.load_config()``). Test patches for names that live in extracted modules now target the owning module — ``patch("ai_cli.config.load_config")`` — via a scripted sweep of 407 substitutions across 9 test files. Re-exports retained for backwards compatibility. |
 | 2026-04-19 | Pre-existing test fixes | Fixed two deploy-test failures (uv binary path resolution) and four quota-scrape test failures (new-session/kill-session after 3caa545). Both sets were pre-existing on ``main`` and unrelated to the Click migration; addressed here so the Phase 2 green gate is meaningful. |
 | 2026-12-10 | Phase 3 decided | D-1 (c): a line ceiling for `main.py` in `config/module-size.toml`, held by `tests/test_module_size_ratchet.py`, then five extraction phases that each lower it, to a target of 8,000 lines. |
+| 2026-12-10 | Phase 3.1 implemented | The session launch subsystem moved into the `session_launch` package and `_do_session_launch` was split into named steps; `main.py` went from 12,081 lines (after phase 3.4) to 5,596, under the 8,000 target. `internal_dispatch.py` calls the moved helpers in the package, which adds six import lines and raises its ceiling to 1,041. |

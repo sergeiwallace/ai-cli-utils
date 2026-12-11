@@ -16,7 +16,8 @@ from conftest import remote_allocation_reply
 
 from ai_cli import output, transport
 from ai_cli.launch_logging import open_launch_log
-from ai_cli.main import _REMOTE_SHELL_PROBE_CMD, _run_transport_loop, cli
+from ai_cli.main import _run_transport_loop, cli
+from ai_cli.session_launch.remote import _REMOTE_SHELL_PROBE_CMD
 
 local_posix_shell = pytest.mark.skipif(
     sys.platform == "win32" or posix_shell.bash() is None,
@@ -129,7 +130,7 @@ def test_given_remote_launch_when_ssh_argv_is_built_then_it_captures_remote_stde
 def test_given_ssh_remote_refusal_under_transport_loop_when_remote_exits_78_then_terminal_and_launch_log_record_reason(
     tmp_path, capsys
 ):
-    from ai_cli.main import _mosh_remote_command
+    from ai_cli.session_launch.remote import _mosh_remote_command
 
     home = tmp_path / "home"
     home.mkdir()
@@ -190,7 +191,7 @@ def test_given_ssh_remote_refusal_under_transport_loop_when_remote_exits_78_then
 def test_given_ssh_remote_refusal_under_pure_ssh_when_remote_exits_78_then_terminal_launch_log_and_outcome_record_reason(
     tmp_path, capsys, monkeypatch
 ):
-    from ai_cli.main import _mosh_remote_command
+    from ai_cli.session_launch.remote import _mosh_remote_command
 
     home = tmp_path / "home"
     home.mkdir()

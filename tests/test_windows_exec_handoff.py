@@ -17,9 +17,15 @@ import pytest
 
 from ai_cli import main
 from ai_cli.main import cli
+from ai_cli.session_launch import agy_once as launch_agy_once
+from ai_cli.session_launch import engine_command as launch_engine_command
+from ai_cli.session_launch import identity as launch_identity
+from ai_cli.session_launch import launch as session_launch
+from ai_cli.session_launch import remote as launch_remote
+from ai_cli.session_launch import terminal as launch_terminal
 
 # Taken at import, before the suite's autouse fixture routes it to os.execvp.
-_RUN_ON_THIS_CONSOLE = main._run_on_this_console
+_RUN_ON_THIS_CONSOLE = launch_terminal._run_on_this_console
 
 
 class _WindowsSys:
@@ -33,8 +39,18 @@ class _WindowsSys:
 
 @pytest.fixture
 def windows_launcher(monkeypatch):
-    monkeypatch.setattr(main, "_run_on_this_console", _RUN_ON_THIS_CONSOLE)
-    monkeypatch.setattr(main, "sys", _WindowsSys())
+    monkeypatch.setattr(launch_terminal, "_run_on_this_console", _RUN_ON_THIS_CONSOLE)
+    launch_sys = _WindowsSys()
+    for module in (
+        main,
+        launch_terminal,
+        launch_engine_command,
+        launch_remote,
+        launch_agy_once,
+        launch_identity,
+        session_launch,
+    ):
+        monkeypatch.setattr(module, "sys", launch_sys)
     previous = signal.getsignal(signal.SIGINT)
     yield
     signal.signal(signal.SIGINT, previous)
@@ -47,7 +63,7 @@ def test_given_windows_when_handing_off_then_launcher_waits_for_the_program_and_
     finished = tmp_path / "finished"
     program = "import pathlib, sys, time; time.sleep(0.3); pathlib.Path(sys.argv[1]).write_text('done'); sys.exit(7)"
     with pytest.raises(SystemExit) as exc_info:
-        main._exec_handoff(sys.executable, [sys.executable, "-c", program, str(finished)])
+        launch_terminal._exec_handoff(sys.executable, [sys.executable, "-c", program, str(finished)])
     assert exc_info.value.code == 7
     assert finished.read_text() == "done"
 
@@ -74,7 +90,7 @@ def test_given_windows_when_handing_off_then_the_program_starts_with_ctrl_c_and_
 
     monkeypatch.setattr(main.subprocess, "Popen", recording)
     with pytest.raises(SystemExit):
-        main._exec_handoff(sys.executable, [sys.executable, "-c", program, str(seen)])
+        launch_terminal._exec_handoff(sys.executable, [sys.executable, "-c", program, str(seen)])
     assert seen.read_text() == str(signal.default_int_handler)
     assert during_wait == [signal.SIG_IGN]
 
@@ -85,7 +101,7 @@ def test_given_windows_when_program_is_missing_then_the_error_surfaces_and_ctrl_
     before = signal.getsignal(signal.SIGINT)
     missing = (tmp_path / "no-such-program").as_posix()
     with pytest.raises(FileNotFoundError):
-        main._exec_handoff(missing, [missing])
+        launch_terminal._exec_handoff(missing, [missing])
     assert signal.getsignal(signal.SIGINT) == before
 
 
@@ -97,7 +113,10 @@ def test_given_windows_when_upgrading_then_the_launcher_still_execs_so_uv_can_re
         patch("shutil.which", return_value=uv_path),
         patch("ai_cli.self_update._should_use_uv_link_mode_copy", return_value=False),
         patch("os.execvp", side_effect=SystemExit(0)) as exec_call,
-        patch("ai_cli.main._run_on_this_console", side_effect=AssertionError("must not wait on its own upgrade")),
+        patch(
+            "ai_cli.session_launch.terminal._run_on_this_console",
+            side_effect=AssertionError("must not wait on its own upgrade"),
+        ),
         pytest.raises(SystemExit),
     ):
         cli()

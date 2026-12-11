@@ -17,9 +17,10 @@ import pytest
 from click.testing import CliRunner
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
-from ai_cli import config, internal_dispatch, main, session_enrol, session_naming
+from ai_cli import config, internal_dispatch, main, session_enrol, session_naming, session_script
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
+from ai_cli.session_launch import engine_command as launch_engine_command
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -37,7 +38,7 @@ def live_sessions(tmp_path, monkeypatch, register_repo):
     monkeypatch.setattr(registry, "registry_path", lambda: root / "registry.json")
     cfg = {"machine": {"host_id": "host-a"}}
     monkeypatch.setattr(config, "load_config", lambda **kwargs: cfg)
-    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: "bash")
+    monkeypatch.setattr(session_script, "resolve_session_shell", lambda: "bash")
     monkeypatch.delenv("AI_HOST", raising=False)
     rows, leaders, metadata = {}, {}, {}
     commands = []
@@ -57,7 +58,7 @@ def live_sessions(tmp_path, monkeypatch, register_repo):
         }
         script = root / "sessions" / f"{name}.sh"
         script.parent.mkdir(exist_ok=True)
-        source = main._engine_script_from_meta(meta)
+        source = launch_engine_command._engine_script_from_meta(meta)
         if legacy:
             # Old supervisors do not acquire a generation. Their launch metadata
             # and exact stable-script invocation still prove the session's origin.
@@ -98,7 +99,7 @@ def test_given_registered_repo_when_rendering_enrolment_script_then_wrong_alias_
     before = script.read_bytes()
     meta = {**live_sessions.meta["c-session-1"], "ai_name": "wrong-1", "session": "c-wrong-1"}
     with pytest.raises(session_naming.NamingConventionError, match="repo alias rule"):
-        main._engine_script_from_meta(meta)
+        launch_engine_command._engine_script_from_meta(meta)
     assert script.read_bytes() == before
     assert not registry.registry_path().exists()
 
@@ -134,7 +135,7 @@ def test_given_windows_text_defaults_when_bulk_enrolled_then_utf8_script_uses_lf
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)[0]["status"] == "registered"
     source = script.read_bytes()
-    assert source == main._engine_script_from_meta(live_sessions.meta["c-session-1"]).encode("utf-8")
+    assert source == launch_engine_command._engine_script_from_meta(live_sessions.meta["c-session-1"]).encode("utf-8")
     assert b"\r\n" not in source
     assert state.valid_boot_recipe(registry.load_registry()["sessions"][0])
 
@@ -148,7 +149,7 @@ def test_given_windows_text_defaults_when_template_refreshed_then_utf8_script_us
     result = CliRunner().invoke(command)
     assert result.exit_code == 0, result.output
     source = Path(result.output.strip()).read_bytes()
-    assert main._engine_script_from_meta(live_sessions.meta["c-session-1"]).encode("utf-8") in source
+    assert launch_engine_command._engine_script_from_meta(live_sessions.meta["c-session-1"]).encode("utf-8") in source
     assert b"\r\n" not in source
 
 
@@ -192,7 +193,7 @@ def test_given_legacy_supervisor_when_bulk_enrolled_then_valid_local_recipe_with
     assert (record["relaunch"], record["relaunch_set_by"]) == ("auto", "default") and "generation" not in record
     assert record["boot_recipe"]["options"]["is_remote"] is remote
     assert script.read_bytes() != source
-    assert script.read_text(encoding="utf-8") == main._engine_script_from_meta(w.meta[name])
+    assert script.read_text(encoding="utf-8") == launch_engine_command._engine_script_from_meta(w.meta[name])
     assert {cmd[1] for cmd in w.commands} == {"list-sessions", "list-panes"}
 
 
@@ -228,7 +229,7 @@ def test_given_pre_codex_thread_script_when_enrolled_then_only_unchanged_active_
     else:
         assert report["status"] == "registered", report
         assert state.valid_boot_recipe(registry.load_registry()["sessions"][0])
-        assert script.read_text(encoding="utf-8") == main._engine_script_from_meta(w.meta[name])
+        assert script.read_text(encoding="utf-8") == launch_engine_command._engine_script_from_meta(w.meta[name])
 
 
 def test_given_existing_ownership_and_policy_when_bulk_repeated_then_bytes_and_records_survive(live_sessions):
@@ -255,7 +256,7 @@ def test_given_registered_legacy_script_when_bulk_runs_then_script_refreshes_wit
     result = invoke("-a", "-j")
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)[0]["status"] == "already-registered"
-    assert script.read_text(encoding="utf-8") == main._engine_script_from_meta(w.meta["c-session-1"])
+    assert script.read_text(encoding="utf-8") == launch_engine_command._engine_script_from_meta(w.meta["c-session-1"])
     assert registry.registry_path().read_bytes() == before
 
 
@@ -415,7 +416,7 @@ def test_given_upgrade_entry_when_invoked_then_other_live_session_is_enrolled_wi
     assert state.valid_boot_recipe(record) and "generation" not in record
     assert record["relaunch"] == "auto"
     script = w.root / "sessions/c-session-1.sh"
-    assert script.read_text(encoding="utf-8") == main._engine_script_from_meta(w.meta["c-session-1"])
+    assert script.read_text(encoding="utf-8") == launch_engine_command._engine_script_from_meta(w.meta["c-session-1"])
     assert all(cmd[1] in ("list-sessions", "list-panes") for cmd in w.commands)
 
 

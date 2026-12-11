@@ -12,14 +12,14 @@ from conftest import _run_cli_with_args, remote_allocation_reply, run_cli
 import ai_cli.config as config_module
 import ai_cli.session_naming as session_naming
 from ai_cli.host_env import refresh_host_env as _REAL_REFRESH_HOST_ENV
-from ai_cli.main import (
+from ai_cli.main import cli
+from ai_cli.session import build_session_name
+from ai_cli.session_launch.remote import (
     _REMOTE_SHELL_PROBE_CMD,
     _request_remote_session_allocation,
     _resolve_remote_shell,
     _update_remote_ai_cli,
-    cli,
 )
-from ai_cli.session import build_session_name
 
 _REAL_HOST_ID = session_naming.host_id
 _REAL_ALIAS_SOURCES = session_naming.alias_sources
@@ -322,7 +322,7 @@ def test_given_windows_when_ssh_called_then_runs_ssh_on_this_console(capsys):
         patch("ai_cli.main.shutil.which", side_effect=_which_without("")),
         patch("sys.argv", ["ai", "ssh"]),
         patch("ai_cli.config.load_config", return_value=config),
-        patch("ai_cli.main._run_on_this_console", return_value=0) as mock_console,
+        patch("ai_cli.session_launch.terminal._run_on_this_console", return_value=0) as mock_console,
         pytest.raises(SystemExit) as exc_info,
     ):
         cli()
@@ -339,7 +339,7 @@ def test_given_ssh_binary_missing_when_ssh_called_then_exits_naming_it(capsys):
         patch("sys.argv", ["ai", "ssh"]),
         patch("ai_cli.config.load_config", return_value=config),
         patch("ai_cli.main.os.execvp") as mock_exec,
-        patch("ai_cli.main._run_on_this_console") as mock_console,
+        patch("ai_cli.session_launch.terminal._run_on_this_console") as mock_console,
         pytest.raises(SystemExit) as exc_info,
     ):
         cli()
@@ -426,7 +426,7 @@ def test_given_forwarded_take_over_when_the_remote_side_runs_then_its_launch_rec
     launch = MagicMock()
     with (
         patch("sys.argv", ["ai", "c", "--is-remote", "-d", "2", *argv_tail]),
-        patch("ai_cli.main._do_session_launch", launch),
+        patch("ai_cli.session_launch.launch._do_session_launch", launch),
         pytest.raises(SystemExit),
     ):
         cli()
@@ -510,7 +510,7 @@ def test_given_dry_run_when_remote_launch_previewed_then_remote_update_is_not_at
     pins the cli()-level integration through ``_run_cli_with_args``.
     """
     config = {"remote": {"host": "192.0.2.10", "user": "ubuntu", "port": 22, "identity_file": "", "transport": "ssh"}}
-    with patch("ai_cli.main._update_remote_ai_cli") as mock_update:
+    with patch("ai_cli.session_launch.remote._update_remote_ai_cli") as mock_update:
         _run_cli_with_args(["ai", "c", "1", "--remote", "--dry-run"], config)
     mock_update.assert_not_called()
 
@@ -910,13 +910,13 @@ def _run_remote_named_launch(
         patch("ai_cli.config.get_project_aliases", return_value={}),
         patch("ai_cli.config.resolve_project_prefix_by_name", return_value="hub"),
         patch("ai_cli.main.trigger_background_update"),
-        patch("ai_cli.main._track_launch"),
+        patch("ai_cli.session_launch.launch._track_launch"),
         patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
         patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
         patch("ai_cli.main.subprocess.run", side_effect=remote_ssh),
         patch("ai_cli.transport.run_ssh_with_reconnect", handoff),
         patch("ai_cli.main.time.sleep"),
-        patch("ai_cli.main._NEGATIVE_STATUS_IS_SIGNAL", negative_is_signal),
+        patch("ai_cli.session_launch.remote._NEGATIVE_STATUS_IS_SIGNAL", negative_is_signal),
         patch("sys.stderr", stderr),
         pytest.raises(SystemExit) as exc_info,
     ):

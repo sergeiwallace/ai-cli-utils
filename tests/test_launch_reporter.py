@@ -17,7 +17,9 @@ from ai_cli import main as main_module
 from ai_cli import session as session_module
 from ai_cli import tmux_setup as tmux_setup_module
 from ai_cli.launch_reporter import InstallOrigin, LaunchReporter
-from ai_cli.main import _do_session_launch, _launch_install_origin, cli
+from ai_cli.main import _launch_install_origin, cli
+from ai_cli.session_launch import launch as launch_module
+from ai_cli.session_launch.launch import _do_session_launch
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -69,15 +71,17 @@ def test_given_local_launch_when_worktree_and_handoff_run_then_they_are_reported
         patch("ai_cli.main._direnv_setup.ensure_direnv"),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
         patch("ai_cli.trust.ensure_workspace_trusted"),
-        patch("ai_cli.main._resolve_session_identity", return_value=("c-myproject-1", "myproject-1")),
+        patch(
+            "ai_cli.session_launch.identity._resolve_session_identity", return_value=("c-myproject-1", "myproject-1")
+        ),
         patch("ai_cli.session.detect_repo_root", return_value=None),
         patch("ai_cli.session.create_worktree", return_value=(worktree, False)),
-        patch("ai_cli.main.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
-        patch("ai_cli.main.detect_missing_tracked_symlinks", return_value=[]),
-        patch("ai_cli.main.detect_phantom_deleted_files", return_value=[]),
+        patch("ai_cli.session_launch.launch.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
+        patch("ai_cli.session_launch.launch.detect_missing_tracked_symlinks", return_value=[]),
+        patch("ai_cli.session_launch.launch.detect_phantom_deleted_files", return_value=[]),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
         patch("ai_cli.main.subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")),
-        patch("ai_cli.main._exec_with_direnv", side_effect=SystemExit(0)),
+        patch("ai_cli.session_launch.terminal._exec_with_direnv", side_effect=SystemExit(0)),
     ):
         with pytest.raises(SystemExit):
             _do_session_launch(
@@ -109,7 +113,7 @@ def test_given_reexec_marker_when_session_command_starts_then_it_reports_continu
     with (
         patch("sys.argv", ["ai", "c"]),
         patch("ai_cli.self_update._auto_update_if_stale", return_value=False),
-        patch("ai_cli.main._do_session_launch"),
+        patch("ai_cli.session_launch.launch._do_session_launch"),
         patch("ai_cli.main.trigger_background_update"),
         patch("ai_cli.tunnel._ensure_nats_tunnel"),
     ):
@@ -422,9 +426,16 @@ def test_given_no_launch_when_installed_is_asked_then_none_even_after_active_mad
 
 
 def _launch_functions() -> list[ast.FunctionDef]:
-    tree = ast.parse(Path(main_module.__file__).read_text(encoding="utf-8"))
-    wanted = {"_do_session_launch", "_session_command", "_exit_missing_project_dir"}
-    return [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name in wanted]
+    """``_session_command`` in the CLI module, and every function of the launch module but its two plan printers."""
+    cli_tree = ast.parse(Path(main_module.__file__).read_text(encoding="utf-8"))
+    launch_tree = ast.parse(Path(launch_module.__file__).read_text(encoding="utf-8"))
+    return [
+        node for node in ast.walk(cli_tree) if isinstance(node, ast.FunctionDef) and node.name == "_session_command"
+    ] + [
+        node
+        for node in launch_tree.body
+        if isinstance(node, ast.FunctionDef) and node.name not in {"_print_launch_plan", "_print_agy_tmux_launch"}
+    ]
 
 
 def test_given_the_launch_path_when_scanned_then_no_line_bypasses_the_reporter():
@@ -434,7 +445,7 @@ def test_given_the_launch_path_when_scanned_then_no_line_bypasses_the_reporter()
     report of resolved values, not progress, and stdout is the right stream for it.
     """
     functions = _launch_functions()
-    assert {node.name for node in functions} == {"_do_session_launch", "_session_command", "_exit_missing_project_dir"}
+    assert {"_do_session_launch", "_session_command", "_exit_missing_project_dir"} <= {node.name for node in functions}
     prints = [
         f"{node.name}:{call.lineno}"
         for node in functions
@@ -442,8 +453,8 @@ def test_given_the_launch_path_when_scanned_then_no_line_bypasses_the_reporter()
         if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "print"
     ]
     assert prints == []
-    source = Path(main_module.__file__).read_text(encoding="utf-8")
-    assert "if reporter is not None" not in source
+    for module in (main_module, launch_module):
+        assert "if reporter is not None" not in Path(module.__file__).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -468,15 +479,17 @@ def test_given_no_reporter_when_launching_then_the_active_reporter_is_used(tmp_p
         patch("ai_cli.main._direnv_setup.ensure_direnv", return_value=MagicMock(installed=True, detail="")),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
         patch("ai_cli.trust.ensure_workspace_trusted"),
-        patch("ai_cli.main._resolve_session_identity", return_value=("c-myproject-1", "myproject-1")),
+        patch(
+            "ai_cli.session_launch.identity._resolve_session_identity", return_value=("c-myproject-1", "myproject-1")
+        ),
         patch("ai_cli.session.detect_repo_root", return_value=None),
         patch("ai_cli.session.create_worktree", return_value=(worktree, True)),
-        patch("ai_cli.main.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
-        patch("ai_cli.main.detect_missing_tracked_symlinks", return_value=[]),
-        patch("ai_cli.main.detect_phantom_deleted_files", return_value=[]),
+        patch("ai_cli.session_launch.launch.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
+        patch("ai_cli.session_launch.launch.detect_missing_tracked_symlinks", return_value=[]),
+        patch("ai_cli.session_launch.launch.detect_phantom_deleted_files", return_value=[]),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
         patch("ai_cli.main.subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")),
-        patch("ai_cli.main._exec_with_direnv", side_effect=SystemExit(0)),
+        patch("ai_cli.session_launch.terminal._exec_with_direnv", side_effect=SystemExit(0)),
     ):
         with pytest.raises(SystemExit):
             _do_session_launch(
@@ -554,7 +567,7 @@ def test_given_quiet_session_command_when_it_starts_then_the_active_reporter_car
         patch("sys.argv", ["ai", "c", "-q"]),
         patch("ai_cli.main._ensure_dolt_server"),
         patch("ai_cli.self_update._auto_update_if_stale", return_value=False),
-        patch("ai_cli.main._do_session_launch", side_effect=_capture),
+        patch("ai_cli.session_launch.launch._do_session_launch", side_effect=_capture),
         patch("ai_cli.main.trigger_background_update"),
         patch("ai_cli.tunnel._ensure_nats_tunnel"),
     ):

@@ -140,19 +140,19 @@ def env(tmp_path, monkeypatch, interactive_terminal, tmux_available, register_re
 
     with ExitStack() as stack:
         for target, kwargs in (
-            ("ai_cli.main._exec_with_direnv", {"side_effect": start_engine}),
-            ("ai_cli.main._exec_handoff", {"side_effect": handoff}),
+            ("ai_cli.session_launch.terminal._exec_with_direnv", {"side_effect": start_engine}),
+            ("ai_cli.session_launch.terminal._exec_handoff", {"side_effect": handoff}),
             (
-                "ai_cli.main._tmux_ownership.capture_tmux_session_identity",
+                "ai_cli.tmux_ownership.capture_tmux_session_identity",
                 {"return_value": SimpleNamespace(session_id="$42")},
             ),
             ("ai_cli.main._iterm2._emit_iterm2_profile_setup", {}),
             ("ai_cli.main._iterm2._configure_tmux_for_iterm2", {}),
             ("ai_cli.main._iterm2._rename_tmux_window", {}),
-            ("ai_cli.main._start_session_wake_watcher", {}),
-            ("ai_cli.main._resume_suspended_panes", {}),
-            ("ai_cli.main.pull_rebase_autostash", {"return_value": (make_subprocess_result(0), None)}),
-            ("ai_cli.main._refresh_claude_plugins", {}),
+            ("ai_cli.session_launch.terminal._start_session_wake_watcher", {}),
+            ("ai_cli.session_launch.claude_resume._resume_suspended_panes", {}),
+            ("ai_cli.session_launch.launch.pull_rebase_autostash", {"return_value": (make_subprocess_result(0), None)}),
+            ("ai_cli.session_launch.terminal._refresh_claude_plugins", {}),
             ("ai_cli.session.cleanup_stale_sessions", {}),
             ("ai_cli.trust.ensure_workspace_trusted", {}),
             ("ai_cli.main._ensure_dolt_server", {}),

@@ -12,6 +12,7 @@ from ai_cli import launch_logging
 from ai_cli import output as _out
 from ai_cli.launch_logging import _MAX_LOGS_PER_SESSION, create_launch_log, record_agent_exit
 from ai_cli.launch_reporter import LaunchReporter
+from ai_cli.session_launch import terminal as launch_terminal
 
 
 @pytest.mark.parametrize(
@@ -287,7 +288,7 @@ def test_given_remote_attach_process_when_run_remote_tmux_attach_exits_then_stat
     log.close()
 
     with pytest.raises(SystemExit) as exc_info:
-        main._run_remote_tmux_attach(
+        launch_terminal._run_remote_tmux_attach(
             [sys.executable, "-c", "import sys; sys.exit(23)"],
             session_name="c-r-myproject-1",
             launch_log_path=str(log_path),
@@ -318,7 +319,7 @@ def test_given_remote_attach_receives_sigterm_when_run_remote_tmux_attach_then_s
 
     child_code = f"import os, signal, time; os.kill({os.getpid()}, signal.SIGTERM); time.sleep(10)"
     with pytest.raises(SystemExit) as exc_info:
-        main._run_remote_tmux_attach(
+        launch_terminal._run_remote_tmux_attach(
             [sys.executable, "-c", child_code],
             session_name="c-r-myproject-2",
             launch_log_path=str(log_path),
@@ -346,7 +347,7 @@ def test_given_missing_tmux_binary_when_run_remote_tmux_attach_then_error_surfac
 
     missing = str(tmp_path / "nonexistent-tmux-binary")
     with pytest.raises(SystemExit) as exc_info:
-        main._run_remote_tmux_attach(
+        launch_terminal._run_remote_tmux_attach(
             [missing, "attach-session", "-t", "c-r-myproject-3"],
             session_name="c-r-myproject-3",
             launch_log_path=str(log_path),
@@ -360,12 +361,11 @@ def test_given_missing_tmux_binary_when_run_remote_tmux_attach_then_error_surfac
 
 
 def test_given_remote_launch_when_attach_for_launch_runs_then_routes_to_logged_remote_attach(monkeypatch):
-    from ai_cli import main
 
     monkeypatch.delenv("TMUX", raising=False)
     calls: list[tuple[list[str], str, str]] = []
     monkeypatch.setattr(
-        main,
+        launch_terminal,
         "_run_remote_tmux_attach",
         lambda args, *, session_name, launch_log_path: (
             calls.append((list(args), session_name, launch_log_path)),
@@ -374,7 +374,7 @@ def test_given_remote_launch_when_attach_for_launch_runs_then_routes_to_logged_r
     )
 
     with pytest.raises(SystemExit) as exc_info:
-        main._attach_for_launch(
+        launch_terminal._attach_for_launch(
             "c-r-myproject-1",
             session_name="c-r-myproject-1",
             is_remote=True,

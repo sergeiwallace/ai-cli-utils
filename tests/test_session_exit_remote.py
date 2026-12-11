@@ -259,7 +259,7 @@ def _commit_exit_without_cleanup(owner, generation, proc):
 
 
 def _disconnect_once(monkeypatch):
-    from ai_cli.main import _receive_remote_exit
+    from ai_cli.session_launch.remote import _receive_remote_exit
 
     attempts = []
     monkeypatch.setattr(transport, "restore_terminal", lambda: None)

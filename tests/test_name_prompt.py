@@ -597,13 +597,14 @@ _CHILD = textwrap.dedent(
     """
     import json, sys
     from pathlib import Path
-    from ai_cli import config, main, name_prompt
+    from ai_cli import config, name_prompt
+    from ai_cli.session_launch import identity
     from ai_cli import name_registry as reg
     repo = Path(sys.argv[1])
     registry = reg.discover().registry
     slot = reg.Slot(repo="myrepo", repo_alias="myrepo", host_alias="box", label=None, machine="box-one",
                     client="claude-code")
-    io = name_prompt.PromptIO(terminal=config._can_prompt(), ask=main._prompt_line,
+    io = name_prompt.PromptIO(terminal=config._can_prompt(), ask=identity._prompt_line,
                               say=lambda message: sys.stderr.write(message + "\\n"))
     try:
         reservation = name_prompt.choose_by_hand(registry, slot, sys.argv[3], io=io, words=frozenset(),
