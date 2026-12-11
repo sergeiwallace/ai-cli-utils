@@ -13,6 +13,9 @@ from test_session_boot_relaunch import detached_launch as detached_launch
 from ai_cli import main, session_commands
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
+from ai_cli.session_launch import identity as launch_identity
+from ai_cli.session_launch import launch as session_launch
+from ai_cli.session_launch import terminal as launch_terminal
 
 
 def _sessions(*args, **kwargs):
@@ -92,9 +95,11 @@ def test_given_held_fence_when_a_local_launch_is_requested_then_tmux_receives_ex
     _take()
     name = boot_record["name"]
     monkeypatch.setattr(main._session, "cleanup_stale_sessions", lambda _config: None)
-    monkeypatch.setattr(main, "_resolve_session_identity", lambda *args, **kwargs: (name, name.removeprefix("c-")))
+    monkeypatch.setattr(
+        launch_identity, "_resolve_session_identity", lambda *args, **kwargs: (name, name.removeprefix("c-"))
+    )
     monkeypatch.setattr(main._session_naming, "resolve_or_prompt_host_alias", lambda *args, **kwargs: "host")
-    main._do_session_launch(
+    session_launch._do_session_launch(
         engine="c",
         name=name,
         resume=False,
@@ -145,7 +150,7 @@ def test_given_registered_run_when_fence_is_taken_then_only_explicit_start_conti
 def test_given_admission_in_flight_when_fence_is_taken_then_status_lists_its_reservation(
     boot_cli, detached_launch, boot_record, monkeypatch
 ):
-    prepare = main._prepare_project_environment
+    prepare = launch_terminal._prepare_project_environment
 
     def take_during_launch(*args, **kwargs):
         status = _take()
@@ -153,7 +158,7 @@ def test_given_admission_in_flight_when_fence_is_taken_then_status_lists_its_res
         assert status["reservations"][0]["pid"] == os.getpid()
         return prepare(*args, **kwargs)
 
-    monkeypatch.setattr(main, "_prepare_project_environment", take_during_launch)
+    monkeypatch.setattr(launch_terminal, "_prepare_project_environment", take_during_launch)
     boot_cli.real_launch(boot_record)
     assert _status()["reservations"] == []
 
