@@ -32,7 +32,7 @@ from pathlib import Path
 
 import psutil
 import pytest
-from conftest import tmux_runnable
+from conftest import TMUX_ISOLATION_PARENT, tmux_runnable
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from legacy_run_state import legacy_run_state_helpers  # noqa: F401  (autouse fixture)
 from process_ownership import watch_tmux_directory
@@ -86,7 +86,7 @@ def _lines(path: Path) -> list[str]:
 def tmux_socket(monkeypatch):
     if not _TMUX_RUNNABLE:
         pytest.skip(_TMUX_SKIP_REASON)
-    sock_dir = tempfile.mkdtemp(prefix="ai-cli-ctrlz-")
+    sock_dir = tempfile.mkdtemp(prefix="ai-cli-ctrlz-", dir=TMUX_ISOLATION_PARENT)
     monkeypatch.setenv("XDG_RUNTIME_DIR", sock_dir)
     sock = f"{sock_dir}/tmux.sock"
     with watch_tmux_directory(Path(sock_dir)):
@@ -233,7 +233,7 @@ def test_given_session_whose_pane_foreground_is_stopped_when_ai_c_reattaches_the
 
     if not _TMUX_RUNNABLE:
         pytest.skip(_TMUX_SKIP_REASON)
-    sock_dir = tempfile.mkdtemp(prefix="ai-cli-ctrlz-attach-")
+    sock_dir = tempfile.mkdtemp(prefix="ai-cli-ctrlz-attach-", dir=TMUX_ISOLATION_PARENT)
     sock = f"{sock_dir}/tmux.sock"
     agent_pid_file, resumed = tmp_path / "agent-pid", tmp_path / "resumed"
     # The production shape, not a simplification of it: the pane leader stays
