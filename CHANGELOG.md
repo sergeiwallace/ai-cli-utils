@@ -23,6 +23,12 @@ Note: the Gemini CLI was deprecated; `ai g` now launches the Antigravity CLI (ag
 
 ### Fixed
 
+- A remote client attached to a session that `ai exit-session` ended on its owning host no longer
+  quits with `usage: Error: remote exit unresolved` when it disconnects before that host finishes
+  the cleanup. The client retries the owning host's cleanup for up to 30 seconds and then ends
+  cleanly. If the cleanup still cannot finish, the client says the remote session ended, gives
+  the cleanup errors, names `ai exit-session <session>` on that host as the repair, and prints the
+  relaunch command. Command errors other than usage errors are no longer labelled `usage`.
 - A chief-of-staff session relaunched from its recorded launch recipe (a boot or `remote_request`
   relaunch) keeps `AI_SESSION_ROLE` and `FM_HOME`: the replay hands them over only when this
   machine's validated chief home registers that very session as its chief. Any other replayed

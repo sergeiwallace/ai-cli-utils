@@ -7,6 +7,7 @@ import subprocess
 import sys
 from unittest.mock import AsyncMock, Mock
 
+import click
 import psutil
 import pytest
 from click.testing import CliRunner
@@ -199,7 +200,7 @@ def test_remote_shell_without_user_path_when_receipt_requested_then_installed_cl
             text=True,
         )
         try:
-            stdout, stderr = child.communicate(timeout=5)
+            stdout, stderr = child.communicate(timeout=60)
             return subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
         finally:
             reap(child)
@@ -243,3 +244,79 @@ def test_prior_client_receipt_when_session_is_reattached_then_new_client_require
     assert "exit_receipt_client_id" not in row
     monkeypatch.setattr(subprocess, "run", Mock(side_effect=subprocess.TimeoutExpired("ssh", 1)))
     assert session_exit.receive_remote_exit(row["id"]) is False
+
+
+def _commit_exit_without_cleanup(owner, generation, proc):
+    from unittest.mock import patch
+
+    targets = {
+        "agent": None,
+        "supervisor": {"pid": proc.pid, "started_at": psutil.Process(proc.pid).create_time()},
+        "tmux": None,
+    }
+    with patch.object(registry, "registry_path", lambda: owner):
+        state.request_manual_exit("c-session-1", host="host-a", generation=generation, targets=targets)
+
+
+def _disconnect_once(monkeypatch):
+    from ai_cli.main import _receive_remote_exit
+
+    attempts = []
+    monkeypatch.setattr(transport, "restore_terminal", lambda: None)
+
+    def call(*a, **kw):
+        attempts.append(a)
+        return 255
+
+    monkeypatch.setattr(subprocess, "call", call)
+    result = transport.run_ssh_with_reconnect(
+        ["ssh", "user@example.com"], ["cleanup"], on_exit_receipt=lambda: _receive_remote_exit("mirror")
+    )
+    return result, attempts
+
+
+def test_remote_exit_committed_before_cleanup_when_transport_disconnects_then_client_finishes_cleanup(
+    remote_run, monkeypatch
+):
+    proc, generation, client, owner, _ = remote_run
+    _commit_exit_without_cleanup(owner, generation, proc)
+    monkeypatch.setattr(session_exit, "REMOTE_CLEANUP_RETRY_INTERVAL", 0)
+
+    result, attempts = _disconnect_once(monkeypatch)
+
+    assert result == 0 and len(attempts) == 1
+    proc.wait(timeout=3)
+    teardown = state.exit_teardown(json.loads(owner.read_text())["sessions"][0])
+    assert teardown["complete"] is True
+    row = json.loads(client.read_text())["sessions"][0]
+    assert row["generation"] == generation and row["run_state"] == "exited"
+
+
+def test_remote_exit_cleanup_that_cannot_finish_when_transport_disconnects_then_client_names_end_and_next_steps(
+    remote_run, monkeypatch, capsys
+):
+    from ai_cli import output
+
+    proc, generation, client, owner, _ = remote_run
+    _commit_exit_without_cleanup(owner, generation, proc)
+
+    def relaunchable(doc):
+        doc["sessions"][0]["relaunch_argv"] = ["ai", "c", "session-1", "-R"]
+        return True
+
+    registry._mutate(relaunchable)
+    monkeypatch.setattr(session_exit, "_cleanup", lambda targets, timeout: ["tmux session identity mismatch"])
+    monkeypatch.setattr(session_exit, "REMOTE_CLEANUP_WAIT", 0)
+    before = client.read_bytes()
+
+    with pytest.raises(click.ClickException) as raised:
+        _disconnect_once(monkeypatch)
+    output.click_failure(raised.value)
+
+    err = capsys.readouterr().err
+    assert "usage" not in err
+    assert "remote session c-session-1 on server has ended (manual_exit at " in err
+    assert "will not reconnect" in err and "tmux session identity mismatch" in err
+    assert "`ai exit-session c-session-1` on server" in err
+    assert "`ai c session-1 -R`" in err
+    assert client.read_bytes() == before
