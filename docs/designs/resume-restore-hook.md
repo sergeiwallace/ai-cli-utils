@@ -81,7 +81,7 @@ Call sites:
 | Restoring an old conversation gives it a fresh mtime, so it outranks the one the user meant | The restored file is set back to the archive's mtime when it came back newer |
 | A command that exits 0 but restored nothing resumes onto a missing file or a fresh conversation | `restore_archived` checks the transcript exists and stops the resume otherwise |
 | A mistyped setting silently disables the restore | A present but invalid setting stops the resume and names the key |
-| A hung command blocks a restart forever | `timeout_seconds` (default 300) ends it and stops the resume |
+| A hung command blocks a restart forever | `timeout_seconds` (default 300) ends it and every process it started (`bounded_run.kill_tree`), then stops the resume |
 | One extra `ai internal` process per Claude Code start | It returns at once with no command configured; accepted |
 
 ## Design Decisions

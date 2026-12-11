@@ -50,16 +50,16 @@ Both names have launcher files in the local state directory.
 
 1. Interrupt a recorded rename after moving the worktree and before moving the launcher files.
 2. Launch the destination name using `-P` so the launcher creates the new metadata and wrapper.
-3. Preview `ai migrate-session --finish --dry-run session-1 session-2`. The original
-   planner reports both collisions even though the new session owns both destinations.
+3. Preview `ai migrate-session --finish --dry-run session-1 session-2` after a tool
+   upgrade that changed the wrapper template. The previous planner reports both
+   collisions even when the new wrapper and metadata identify the same launch.
 
 ## Root Cause Analysis
 
-The state planner recognizes a metadata copy left by an interrupted rename when it
-matches the renamed source. Launching the destination writes a different recipe and
-its generated wrapper. The planner treated that recipe and every occupied wrapper
-path as conflicts. The CLI regression reproduces both warnings after the worktree
-has already moved, which rules out the worktree move itself as the cause.
+The planner originally treated the new launch recipe and occupied wrapper path as
+conflicts. The first fix accepted them when the running version could regenerate
+the wrapper byte for byte. A different template or interpreter path then caused
+both conflicts to return even though the stored launch identity still matched.
 
 ## Prior Fix Attempts
 
@@ -69,28 +69,33 @@ allows startup while the rename is partial and leaves both old filenames in plac
 ## Fix
 
 `session_migrate.py` extends launcher-state planning and the existing migration archive.
-For a pair recorded in the destination worktree's repository, it checks that the
-destination metadata names the expected session and worktree, that regenerating the
-wrapper from the recipe matches the installed wrapper byte for byte, and that the old
-file predates the destination metadata. A writing run checks the evidence again before
-moving each old file directly into the archive and records the archive and retained
-paths in the migration ledger. The archive preserves the old bytes if finish is
-interrupted after the move. Dry runs report the planned archive.
+For a recorded pair, finish checks that both destination files are regular,
+non-symlink files. The metadata must describe a non-probe launch, name the
+destination session and worktree, and resolve to that worktree. The wrapper must
+name the destination session, have a modification time at least as recent as the
+metadata, and carry `--launch-metadata` JSON with the same `session`, `ai_name`
+and `worktree_dir`. Each old file must predate the destination metadata. A
+writing run checks this evidence again before moving each old file directly into
+the archive and records the archive and retained paths in the migration ledger.
+Dry runs report the planned archive.
 
 The caller search found explicit finish, the finish sweep, automatic launch-time finish,
 supervisor restart, status, and interrupted migrate-session recovery. They share the
-same finish planner. An unproven collision still reports both paths. Reasons include
-a mismatched recipe or worktree, a missing or changed companion file, a different
-wrapper template, or an old file at least as recent as the destination metadata.
+same finish planner and archive-time check. Normal migration still uses the
+generator when it must rebuild a moved wrapper. An unproven collision still
+reports both paths. This includes missing or mismatched launch metadata, or an old
+file at least as recent as the destination metadata. The order in which a launch
+writes the wrapper and the metadata does not matter.
 
 ## Verification
 
-The CLI regression reported both original “already exists” warnings before the fix.
-After the fix, the four test cases passed their assertions for explicit finish while
-the new session is live, automatic finish on launch, and separate metadata and wrapper
-conflicts. The tests verify archive contents and ledger entries and check that the
-new files keep their bytes, inode and mtime through finish and a repeat.
-The local sandbox denied process enumeration in the pytest leak guard at teardown.
+The CLI regression covers explicit and automatic finish, including a wrapper
+with an older interpreter line. It verifies archive contents and ledger entries
+and checks that the retained files keep their bytes, inode and mtime through
+finish and a repeat. It also checks conflicts for mismatched worktrees and
+timestamp ordering. A direct probe of the launch check rejected the older
+template before the change and accepted it afterward. Run the CLI coverage with
+`pytest tests/test_session_migrate_stale_launch_state.py`.
 
 ## Lessons Learned
 
@@ -111,6 +116,7 @@ both paths visible when the evidence is incomplete.
 | Date | Change | Result |
 | --- | --- | --- |
 | 2026-12-10 | Extend finish to archive proven stale launcher files | Verified finish keeps the destination artifacts. |
+| 2026-12-11 | Verify the launch identity embedded in the wrapper | A wrapper from another version can attest the same launch. |
 
 <!-- /doc:region name="fix_log" -->
 

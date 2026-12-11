@@ -60,14 +60,22 @@ def collision(migrated):
         if line.strip().startswith("printf '%s' ")
         and line.endswith('> "$_ai_state_dir/session-meta-$tmux_session.json"')
     )
-    new_script.write_text(script, encoding="utf-8")
     new_meta.write_text(shlex.split(metadata_line)[2], encoding="utf-8")
+    new_script.write_text(script, encoding="utf-8")
+    os.utime(new_script, ns=(new_meta.stat().st_mtime_ns,) * 2)
     return migrated, (old_meta, old_script), (new_meta, new_script)
 
 
-@pytest.mark.parametrize("entry", ["finish", "launch"])
-def test_given_new_launched_first_when_migration_finishes_then_stale_state_is_archived(collision, entry):
+@pytest.mark.parametrize(("entry", "older_template"), [("finish", False), ("launch", False), ("finish", True)])
+def test_given_new_launched_first_when_migration_finishes_then_stale_state_is_archived(
+    collision, entry, older_template
+):
     migrated, sources, destinations = collision
+    if older_template:
+        wrapper = destinations[1]
+        script = wrapper.read_text(encoding="utf-8")
+        assert "python3 -c " in script
+        wrapper.write_text(script.replace("python3 -c ", "/usr/bin/python3 -c ", 1), encoding="utf-8")
     before = {path: _snapshot(path) for path in (*sources, *destinations)}
     state, repo = migrated["state"], migrated["repo"]
     archive = state / "session-migration-archive"
@@ -103,7 +111,7 @@ def test_given_new_launched_first_when_migration_finishes_then_stale_state_is_ar
     assert test_session_migrate_on_launch._ledger(migrated) == rows
 
 
-@pytest.mark.parametrize("unproven", ["metadata", "wrapper"])
+@pytest.mark.parametrize("unproven", ["metadata", "wrapper", "newer-source"])
 def test_given_an_unproven_destination_when_finished_then_the_collision_names_both_paths(collision, unproven):
     migrated, sources, destinations = collision
     index = 0 if unproven == "metadata" else 1
@@ -111,9 +119,23 @@ def test_given_an_unproven_destination_when_finished_then_the_collision_names_bo
         meta = json.loads(destinations[index].read_bytes())
         meta["worktree_dir"] = str(migrated["repo"])
         destinations[index].write_text(json.dumps(meta), encoding="utf-8")
+    elif unproven == "wrapper":
+        wrapper = destinations[index]
+        script = wrapper.read_text(encoding="utf-8")
+        worktree = json.loads(destinations[0].read_bytes())["worktree_dir"]
+        expected = f'"worktree_dir": {json.dumps(worktree)}'
+        embedded = [line for line in script.splitlines() if "--launch-metadata " in line]
+        assert embedded and all(expected in line for line in embedded)
+        lines = [
+            line.replace(expected, f'"worktree_dir": {json.dumps(str(migrated["repo"]))}')
+            if "--launch-metadata " in line
+            else line
+            for line in script.splitlines(keepends=True)
+        ]
+        wrapper.write_text("".join(lines), encoding="utf-8")
     else:
-        with destinations[index].open("a", encoding="utf-8") as file:
-            file.write("\ninvalid artifact\n")
+        for source in sources:
+            os.utime(source, ns=(destinations[0].stat().st_mtime_ns,) * 2)
     before = {path: _snapshot(path) for path in (*sources, *destinations)}
 
     code, out, err = _finish(migrated["repo"], "-y", tmux=[f"c-{NEW}"])

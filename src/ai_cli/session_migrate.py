@@ -100,6 +100,7 @@ import json
 import mmap
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -125,6 +126,7 @@ from .canonical_worktrees import (
 )
 from .cc_migrate import _rewrite_line, cc_project_dir, transcript_agent_names, transcript_titles
 from .git_repair import _git_env
+from .git_transport import remote_refuses_writes
 from .session_adopt import (
     AdoptionError,
     LiveSessionError,
@@ -380,18 +382,39 @@ def _highwatermark(ns: Path) -> int:
         return 0
 
 
-def _fresh_launch_metadata(
-    state: Path, session: str, new_wt: Path, regenerate_script: Callable[[dict], str] | None
-) -> int | None:
+def _wrapper_attests_launch(script: str, meta: dict) -> bool:
+    names_session = False
+    carries_metadata = False
+    for raw in script.splitlines():
+        line = raw.lstrip()
+        if line.startswith("tmux_session=") and shlex.split(line, comments=True) == [f"tmux_session={meta['session']}"]:
+            names_session = True
+        begin = re.match(r"(?:if\s+)?(?:\w+=\$\()?ai\s+sessions\s+_begin\s+", line)
+        if begin is None:
+            continue
+        lexer = shlex.shlex(line[begin.end() :], posix=True, punctuation_chars=")")
+        lexer.whitespace_split = True
+        args = list(lexer)
+        if args.count("--launch-metadata") != 1:
+            return False
+        index = args.index("--launch-metadata") + 1
+        if index == len(args):
+            return False
+        embedded = json.loads(args[index])
+        if not isinstance(embedded, dict) or any(
+            embedded.get(key) != meta[key] for key in ("session", "ai_name", "worktree_dir")
+        ):
+            return False
+        carries_metadata = True
+    return names_session and carries_metadata
+
+
+def _fresh_launch_metadata(state: Path, session: str, new_wt: Path) -> int | None:
     """Return the metadata timestamp when both destination files attest to the same launch."""
     meta_path = state / f"session-meta-{session}.json"
     script = state / "sessions" / f"{session}.sh"
     if any(path.is_symlink() or not path.is_file() for path in (meta_path, script)):
         return None
-    if regenerate_script is None:
-        from .session_launch.engine_command import _engine_script_from_meta
-
-        regenerate_script = _engine_script_from_meta
     try:
         metadata_stat = meta_path.stat()
         meta = json.loads(meta_path.read_bytes())
@@ -403,7 +426,7 @@ def _fresh_launch_metadata(
             or meta["ai_name"] != new_wt.name
             or not cwd.is_absolute()
             or cwd.resolve() != new_wt.resolve()
-            or script.read_text(encoding="utf-8") != regenerate_script(meta)
+            or not _wrapper_attests_launch(script.read_text(encoding="utf-8"), meta)
         ):
             return None
         return metadata_stat.st_mtime_ns
@@ -425,7 +448,6 @@ def _plan_state(
     state: Path,
     *,
     launch_home: Path | None = None,
-    regenerate_script: Callable[[dict], str] | None = None,
 ) -> list[PlannedMove]:
     moves: list[PlannedMove] = []
     for old_session, new_session in zip(_session_variants(old), _session_variants(new), strict=True):
@@ -439,7 +461,7 @@ def _plan_state(
         ]
         launched = None
         if launch_home is not None and any(source.exists() and dest.exists() for _, source, dest in pairs[:2]):
-            launched = _fresh_launch_metadata(state, new_session, launch_home, regenerate_script)
+            launched = _fresh_launch_metadata(state, new_session, launch_home)
         for kind, source, dest in pairs:
             if source.exists():
                 action = "conflict" if os.path.lexists(dest) else "move"
@@ -1495,26 +1517,6 @@ def _apply_beads(
             published.outcome = _publish_store(publish, old, new, store, changed, result)
 
 
-def _remote_refuses_writes(output: str) -> bool:
-    if re.search(
-        r"\b(?:auth(?:entication|orization) failed|unauthenticated|unauthorized|"
-        r"(?:bad|invalid|expired) (?:credentials|token)|token (?:is )?(?:invalid|expired)|"
-        r"connection (?:timed out|refused|reset)|could not resolve host)\b",
-        output,
-        re.IGNORECASE,
-    ):
-        return False
-    return bool(
-        re.search(
-            r"\b(?:forbidden|(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|returned error)[: =]+403|"
-            r"(?:remote|repo(?:sitory)?) (?:is |was |has been )?(?:read[ -]only|archived)|"
-            r"(?:read[ -]only|archived) (?:remote|repo(?:sitory)?))\b",
-            output,
-            re.IGNORECASE,
-        )
-    )
-
-
 PUBLISH_CONVERGE_ROUNDS = 3
 
 
@@ -1624,7 +1626,7 @@ def _run_publish(
     if ran.returncode != 0:
         output = _without_progress(f"{ran.stderr}\n{ran.stdout}")
         why = _one_line(output) or "(no output)"
-        if _remote_refuses_writes(output):
+        if remote_refuses_writes(output):
             return f"remote read-only or forbidden (exit {ran.returncode}): {why}"
         result.moves.append(PlannedMove("beads store", str(store.path), f"exit {ran.returncode}", "publish failed"))
         result.warnings.append(
@@ -2813,9 +2815,7 @@ def finish_session(
         )
     moves += [PlannedMove(*line) for line in _agents.describe(agent_plan)]
     recorded = (old, new, repo_root) in recorded_migrations(state)
-    state_moves = _plan_state(
-        old, new, state, launch_home=new_wt if recorded else None, regenerate_script=regenerate_script
-    )
+    state_moves = _plan_state(old, new, state, launch_home=new_wt if recorded else None)
     map_moves = _plan_session_maps(old, new, home, state)
     old_pd, new_pd = cc_project_dir(old_wt, home), cc_project_dir(new_wt, home)
     moved = _moved_paths(
@@ -2967,7 +2967,7 @@ def _apply_state(
     for item in [m for m in moves if m.action == ARCHIVE_PLANNED]:
         source, dest = Path(item.source), Path(item.dest)
         session = dest.stem.removeprefix("session-meta-")
-        launched = _fresh_launch_metadata(state, session, result.new_worktree, regenerate_script)
+        launched = _fresh_launch_metadata(state, session, result.new_worktree)
         if not _predates_launch(source, launched):
             item.action = "conflict"
             result.warnings.append(f"{item.kind} {source} was NOT moved: could not verify launch state at {dest}")

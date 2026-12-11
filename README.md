@@ -1317,7 +1317,13 @@ on_boot = true
 causes = ["host_reboot", "terminal_quit_or_crash", "maintenance_wind_down"]
 network_wait_seconds = 120
 network_probe = "api.anthropic.com:443" # Empty disables the network wait
+# on_boot_by_family.antigravity = true  # Opt in to Antigravity startup relaunch
 ```
+
+`on_boot_by_family` defaults to `false` for `antigravity` and `true` for `claude`, `codex`,
+and `pi`. Each command reads it from `config.toml` when it runs. The family switch also
+applies when iTerm2 startup restore would start a stopped session. Boot replay still
+requires `on_boot = true`, and finalized manual exits stay down under either family setting.
 
 ```bash
 ai sessions boot-unit install -d       # --dry-run: inspect exact unit, path and enable/disable plan
@@ -1626,7 +1632,7 @@ ai ps clean              # Kill orphaned processes after a prompt; -f/--force ad
 ai memory watch          # Watch for Claude Code memory file changes
 ai quota publish         # Publish the statusline's native quota reading to NATS
 ai telemetry writer      # Run telemetry writer daemon
-ai doctor [-n/--dry-run] # Check required native tools, direnv, and harness-driven compaction
+ai doctor [-n/--dry-run] # Check required native tools, direnv, harness-driven compaction and project alias conflicts
 ai register -p <path> -x <prefix>  # Register a repository and task prefix
 ai ws pull [-d/--dry-run]          # Pull/rebase repositories in a workspace
 ai upgrade            # Upgrade an installed uv tool from PyPI

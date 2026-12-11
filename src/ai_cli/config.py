@@ -985,6 +985,9 @@ def read_codex_publisher_config(config: dict) -> dict:
         value = result[key]
         if type(value) is not int or not 0 < value <= limit:
             raise ValueError(f"invalid codex.publisher.{key}: use a whole number from 1 to {limit}")
+    lease = result.get("lease_seconds")
+    if lease is not None and (type(lease) is not int or not 3 <= lease <= 86_400):
+        raise ValueError("invalid codex.publisher.lease_seconds: use a whole number from 3 to 86400")
     if not isinstance(result["remote_flag"], str) or not re.fullmatch(
         r"--?[A-Za-z][A-Za-z0-9-]*", result["remote_flag"]
     ):
@@ -1368,6 +1371,8 @@ causes = ["host_reboot", "terminal_quit_or_crash"]
 network_wait_seconds = 120
 network_probe = "api.anthropic.com:443"
 boot_after_units = []
+## Automatic startup defaults to false for antigravity and true for claude, codex, and pi.
+# on_boot_by_family.antigravity = true
 
 [session_relaunch.exit_persistence]
 ## Bounds for final-exit persistence, captured before loading the project environment.
@@ -2613,7 +2618,9 @@ _warned_absent_alias_conflicts: set[tuple[str, str, str]] = set()
 _warned_unrelated_alias_conflicts: set[tuple[str, str, str]] = set()
 
 
-def registered_project_names(*, project: str | None = None, prefix: str = "") -> dict[str, str]:
+def registered_project_names(
+    *, project: str | None = None, prefix: str = "", findings: list[str] | None = None
+) -> dict[str, str]:
     """Map every registered task prefix (lowercased) to the project name ``-p`` accepts for it.
 
     Unlike :func:`get_project_aliases` this keeps a project whose prefix equals its name
@@ -2627,20 +2634,35 @@ def registered_project_names(*, project: str | None = None, prefix: str = "") ->
     present project owns the prefix and a warning names the absent one. Raises
     :class:`ProjectPrefixError` when a registry cannot be read. With a launch target
     supplied, present-project conflicts elsewhere warn once and leave the launch usable.
+    With ``findings`` supplied, every conflict and ignored entry is appended to it as the
+    message a launch would print, instead of being raised or warned, which is how
+    ``ai doctor`` reports them all.
     """
     names: dict[str, str] = {}
+    origins: dict[str, str] = {}
     conflicts: set[tuple[str, str, str]] = set()
+    fleet_path = get_fleet_registry_path()
+    fleet_named = f" ({fleet_path})" if fleet_path is not None else ""
 
     def conflict_message(alias: str, first: str, second: str) -> str:
         return (
-            f"Conflicting project aliases for prefix {alias!r}: {first!r} and {second!r}. "
-            "Fix: assign unique task prefixes in the project registries on both machines."
+            f"Conflicting project aliases for prefix {alias!r}: {first!r} (in {origins[first.casefold()]}) and "
+            f"{second!r} (in {origins[second.casefold()]}). Fix: assign unique task prefixes in the files "
+            f"named. The fleet registry wins, so a local entry may only add a prefix the fleet "
+            f"registry{fleet_named} does not hold."
         )
+
+    def warn(message: str) -> None:
+        if findings is not None:
+            findings.append(message)
+        else:
+            _out.warning(Tag.CONFIG, "load", message)
 
     def present(name: str) -> bool:
         return _find_project_dir(name).is_dir()
 
-    def add(prefix: str, name: str) -> None:
+    def add(prefix: str, name: str, origin: str) -> None:
+        origins.setdefault(name.casefold(), origin)
         key = prefix.lower()
         previous = names.get(key)
         if previous is None:
@@ -2654,27 +2676,28 @@ def registered_project_names(*, project: str | None = None, prefix: str = "") ->
                 if name.casefold() == directory.name.casefold():
                     names[key] = name
                 return
-            if project is None:
+            if findings is not None:
+                findings.append(conflict_message(prefix, previous, name))
+            elif project is None:
                 raise ProjectPrefixError(conflict_message(prefix, previous, name))
-            conflicts.add((key, previous, name))
+            else:
+                conflicts.add((key, previous, name))
             return
         winner, loser = (name, previous) if present(name) and not present(previous) else (previous, name)
         names[key] = winner
         warning_key = (key, winner.casefold(), loser.casefold())
-        if warning_key not in _warned_absent_alias_conflicts:
-            _warned_absent_alias_conflicts.add(warning_key)
-            _out.warning(
-                Tag.CONFIG,
-                "load",
-                f"Prefix {prefix!r} is registered for both {previous!r} and {name!r}, and not both are "
-                f"checked out on this host; using {winner!r}. Fix: assign unique task prefixes in the "
-                "shared registry.",
+        if findings is not None or warning_key not in _warned_absent_alias_conflicts:
+            if findings is None:
+                _warned_absent_alias_conflicts.add(warning_key)
+            warn(
+                f"Prefix {prefix!r} is registered for both {previous!r} (in {origins[previous.casefold()]}) and "
+                f"{name!r} (in {origins[name.casefold()]}), and not both are checked out on this host; using "
+                f"{winner!r}. Fix: assign unique task prefixes in the shared registry."
             )
 
-    fleet_path = get_fleet_registry_path()
     fleet_entries = _projects_table_entries(fleet_path) if fleet_path is not None and fleet_path.is_file() else {}
     for entry in fleet_entries.values():
-        add(entry["prefix"], entry["name"])
+        add(entry["prefix"], entry["name"], str(fleet_path))
     for p in load_project_registry():
         if p.get("task_prefix") and p.get("name"):
             local_prefix, name = str(p["task_prefix"]), str(p["name"])
@@ -2682,20 +2705,19 @@ def registered_project_names(*, project: str | None = None, prefix: str = "") ->
             if fleet_entry is not None and fleet_entry["prefix"].lower() != local_prefix.lower():
                 source = str(_get_project_registry_path())
                 warning_key = (source, name.lower(), local_prefix.lower(), fleet_entry["prefix"])
-                if warning_key not in _warned_stale_project_aliases:
-                    _out.warning(
-                        Tag.CONFIG,
-                        "load",
+                if findings is not None or warning_key not in _warned_stale_project_aliases:
+                    warn(
                         f"Ignoring stale task_prefix {local_prefix!r} for project {name!r}; "
                         f"the fleet registry declares {fleet_entry['prefix']!r}. "
                         f"If {source} is in a repository checkout, pull it first: the fix may already "
-                        "be upstream. Otherwise edit the project's task_prefix there to match the fleet registry.",
+                        "be upstream. Otherwise edit the project's task_prefix there to match the fleet registry."
                     )
-                    _warned_stale_project_aliases.add(warning_key)
+                    if findings is None:
+                        _warned_stale_project_aliases.add(warning_key)
                 continue
-            add(local_prefix, name)
+            add(local_prefix, name, str(_get_project_registry_path()))
     for root, entry in _registry_entries().items():
-        add(entry["prefix"], Path(root).name)
+        add(entry["prefix"], Path(root).name, f"{_config_path()} [project_registry]")
     if project is not None:
         selected = {project.casefold(), names.get(project.lower(), project).casefold()}
         for conflict in sorted(conflicts):
@@ -2706,6 +2728,16 @@ def registered_project_names(*, project: str | None = None, prefix: str = "") ->
                 _warned_unrelated_alias_conflicts.add(conflict)
                 _out.warning(Tag.CONFIG, "load", conflict_message(*conflict))
     return names
+
+
+def project_alias_findings() -> list[str]:
+    """Every project alias conflict and ignored local prefix on this host, as ``ai doctor`` reports them."""
+    findings: list[str] = []
+    try:
+        registered_project_names(findings=findings)
+    except ProjectPrefixError as exc:
+        findings.append(str(exc))
+    return findings
 
 
 def validate_remote_project(project: str, prefix: str) -> None:

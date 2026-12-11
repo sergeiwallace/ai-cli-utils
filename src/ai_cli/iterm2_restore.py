@@ -21,6 +21,7 @@ from pathlib import Path
 
 from . import iterm2 as _iterm2
 from . import session_registry as _session_registry
+from . import session_run_state as _state
 
 IT2_PATH = Path("/Applications/iTerm.app/Contents/Resources/utilities/it2")
 #: Bound on each AppleScript call; iTerm2 that does not answer in this long stops the run.
@@ -219,7 +220,7 @@ def _relaunch_target(record: dict) -> tuple:
 
 
 def _placed(
-    selected: list[_Entry], settings: dict, startup: bool, echo: Callable[[str], None]
+    selected: list[_Entry], settings: dict, startup: bool, echo: Callable[[str], None], boot_settings: dict | None
 ) -> tuple[list[_Entry], list[_Entry]]:
     """Choose the existing pane each session goes back into; return (to restore, skipped).
 
@@ -270,6 +271,13 @@ def _placed(
         elif not fill:
             reason = "fill_arrangement = false; restore opens no new tab"
         elif tty and tty in idle and tty not in claimed:
+            if (
+                boot_settings is not None
+                and (reason := _startup_relaunch_veto(record, boot_settings))
+                and (record.get("kind") != "local" or _session_registry._local_session_alive(chosen.name) is not True)
+            ):
+                skipped.append(_Entry(record, "skipped", reason))
+                continue
             claimed.add(tty)
             chosen_targets[target] = chosen.name
             placements[id(chosen)] = _Entry(record, "restore", _where(panes[tty]), tty)
@@ -279,6 +287,12 @@ def _placed(
         skipped.append(_Entry(record, "skipped", reason))
     entries = [placements[id(e)] for e in selected if id(e) in placements]
     return entries, skipped
+
+
+def _startup_relaunch_veto(record: dict, boot_settings: dict) -> str | None:
+    if _state.cause(record) == "manual_exit":
+        return "cause=manual_exit; finalized exit forbids startup relaunch"
+    return _state.boot_family_veto(record, boot_settings)
 
 
 def _shell_command(record: dict, cause: str | None = None) -> str:
@@ -438,6 +452,10 @@ def restore(
     settings = config["restore"]
     relaunch = settings["relaunch"]
     previewing = dry_run or (settings["confirm"] and not startup)
+    try:
+        boot_settings = _state.settings(read_only=True) if startup and relaunch["on_terminal_reopen"] else None
+    except ValueError as exc:
+        raise _iterm2.PersistenceConfigError(str(exc)) from exc
 
     # The sweep: a record proved dead with no exit cause gets one before anything is
     # filtered. A record whose session is alive is never classified (it is re-attached).
@@ -467,7 +485,11 @@ def restore(
 
     causes: dict[str, str] = {}
     filtered: list[_Entry] = []
+    retained: list[_Entry] = []
     for record, _ in dead:
+        if boot_settings is not None and (rule := _startup_relaunch_veto(record, boot_settings)) is not None:
+            retained.append(_Entry(record, "skipped", rule))
+            continue
         cause = _exit_cause(record)
         rule = (
             "full exit blocks terminal restore"
@@ -503,13 +525,13 @@ def restore(
     wants_arrangement = bool(name) and "arrangement" in settings["mode"]
 
     if previewing:
-        entries, already_open = _placed(selected, settings, startup, echo)
+        entries, already_open = _placed(selected, settings, startup, echo, boot_settings)
         if wants_arrangement:
             echo(_arrangement_plan(name, settings, survivors))
         for entry in entries:
             command = _shell_command(entry.record, causes.get(entry.record.get("id")))
             echo(f"{entry.name}: would restore ({entry.detail}): {command}")
-        for entry in already_open + skipped + filtered:
+        for entry in already_open + skipped + filtered + retained:
             echo(_line(entry))
         if dry_run:
             return 0
@@ -523,7 +545,7 @@ def restore(
         echo(_not_reopened(name, survivors))
     elif wants_arrangement:
         echo(_restore_arrangement(name, settings["use_it2"]))
-    entries, not_placed = _placed(selected, settings, startup, echo)
+    entries, not_placed = _placed(selected, settings, startup, echo, boot_settings)
     for index, entry in enumerate(entries):
         if index:
             time.sleep(settings["stagger_seconds"])
@@ -556,6 +578,6 @@ def restore(
         if cause:
             entry.detail += f"; cause={cause}"
         echo(_line(entry))
-    for entry in not_placed + skipped + filtered:
+    for entry in not_placed + skipped + filtered + retained:
         echo(_line(entry))
     return 0

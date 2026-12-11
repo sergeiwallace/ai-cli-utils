@@ -206,12 +206,16 @@ def test_given_session_name_is_prefix_of_another_when_pruning_then_longer_sessio
 
 
 def test_given_cli_dry_run_with_two_project_prefixes_and_same_number_when_invoked_then_each_gets_resolved_launch_log(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, register_repo
 ):
     from click.testing import CliRunner
 
     from ai_cli import main
 
+    register_repo(tmp_path, "myproject")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("ai_cli.config._get_projects_dir", lambda: tmp_path)
+    monkeypatch.setattr("ai_cli.session._get_projects_dir", lambda: tmp_path)
     monkeypatch.setattr("ai_cli.config.get_xdg_state_home", lambda: tmp_path)
     monkeypatch.setattr("ai_cli.config.load_config", lambda **_kwargs: {"naming": {"host_alias": "host"}})
     monkeypatch.setattr("ai_cli.session._tmux_session_names", lambda: set())

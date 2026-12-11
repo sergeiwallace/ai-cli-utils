@@ -1243,6 +1243,7 @@ class TestClearStaleSingletonLock:
         with (
             patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
             patch("ai_cli.tunnel.get_xdg_data_home", return_value=tmp_path),
+            patch("ai_cli.tunnel._port_in_use", return_value=False),
             patch("ai_cli.tunnel._find_chrome_binary", return_value="/usr/bin/chromium"),
             patch("ai_cli.tunnel._clear_stale_singleton_lock") as mock_clear,
             patch("subprocess.Popen", return_value=MagicMock(pid=1)),

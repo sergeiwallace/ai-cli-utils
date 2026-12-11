@@ -18,10 +18,12 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from unittest.mock import patch
 
 import posix_shell
+import psutil
 import pytest
 from conftest import run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
@@ -44,17 +46,20 @@ TITLE = "myproject-box-1"
 SESSION = f"c-{TITLE}"
 
 _RESTORE_TOOL = """\
-import json, sys, time
+import json, os, sys, time
 from pathlib import Path
 
 project, session_id, log, mode = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), sys.argv[4]
 with log.open("a", encoding="utf-8") as out:
-    out.write(json.dumps({"session_id": session_id, "at": time.time()}) + "\\n")
+    out.write(json.dumps({"session_id": session_id, "at": time.time(), "pid": os.getpid()}) + "\\n")
 if mode == "fail":
     print(f"restore failed: archive for {session_id} does not verify; it is kept")
     sys.exit(3)
 if mode == "hang":
     time.sleep(60)
+if mode == "grandchild-hang":
+    import subprocess
+    subprocess.run([sys.executable, __file__, str(project), session_id, str(log), "hang"])
 archives = [project / f"{session_id}.jsonl.zst", *sorted((project / session_id).glob("**/*.jsonl.zst"))]
 for archive in archives:
     if archive.is_file():
@@ -204,6 +209,7 @@ def test_given_no_restore_command_when_bare_claude_resumes_a_plain_transcript_th
     [
         ("fail", None, ["exit 3", "restore failed: archive for", "does not verify; it is kept"]),
         ("hang", 1, ["timed out after 1s"]),
+        ("grandchild-hang", 1, ["timed out after 1s"]),
     ],
 )
 def test_given_a_failing_restore_command_when_a_bare_launch_resumes_then_it_stops_with_its_output_and_status(
@@ -241,6 +247,19 @@ def test_given_a_failing_restore_command_when_a_bare_launch_resumes_then_it_stop
     for text in expected:
         assert text in stderr
     assert (project / f"{SESSION_ID}.jsonl.zst").is_file()
+    assert [call["pid"] for call in _calls(hook["log"]) if _running(call["pid"])] == []
+
+
+def _running(pid: int) -> bool:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
+                return False
+        except psutil.NoSuchProcess:
+            return False
+        time.sleep(0.05)
+    return True
 
 
 def test_given_a_restore_command_without_the_placeholder_when_resuming_then_it_refuses_naming_the_setting(
