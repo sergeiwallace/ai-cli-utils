@@ -1,0 +1,1 @@
+- Session migration now skips unchanged and retired issue stores, records read-only remotes without blocking completion, and keeps retryable publish errors concise.

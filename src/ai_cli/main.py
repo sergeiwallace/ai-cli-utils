@@ -1055,7 +1055,7 @@ def _finish_migrations_on_restart(tmux_session: str, ai_name: str, reporter: Lau
     restart with nothing pending costs one ledger read.
     """
     from .session_migrate import _session_variants, _tmux_names, finish_session, noted_deferral, pending_finishes
-    from .session_migrate_status import deferred_only, finish_command, left_after
+    from .session_migrate_status import deferred_only, failure_reason, finish_command, left_after
 
     pending = pending_finishes(ai_name, _config.get_xdg_state_home())
     if not pending:
@@ -1083,7 +1083,7 @@ def _finish_migrations_on_restart(tmux_session: str, ai_name: str, reporter: Lau
                 progress=progress,
             )
         except Exception as exc:  # a refused or failed finish never stops the restart
-            reason = " ".join(str(exc).split()) or type(exc).__name__
+            reason = failure_reason(exc)
             reporter.warning("migrate", f"{pair} not finished: {reason}; restarting the agent; run `{command}`")
             continue
         for move in result.moves:

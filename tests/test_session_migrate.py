@@ -984,6 +984,9 @@ elif args[0] == "update":
     issue = next(i for i in issues if i["id"] == args[1])
     if issue["status"] == "in_progress" and issue["assignee"] != actor and "--force" not in args:
         sys.exit(f"Error: held by {issue['assignee']}; coordinate with the holder")
+    if data["fail"].get(store) == "reassigned":
+        issue["assignee"] = "other-1"
+        db.write_text(json.dumps(data))
     if issue["assignee"] != opt("--if-assignee"):
         sys.exit(13)
     issue["assignee"] = opt("--assignee")
@@ -1079,7 +1082,8 @@ if control.get("revert"):
 if control.get("sleep"):
     time.sleep(control["sleep"])
 if control["exit"]:
-    print(f"publish refused: exit {control['exit']}", file=sys.stderr)
+    print(control.get("stdout", ""))
+    print(control.get("stderr", f"publish refused: exit {control['exit']}"), file=sys.stderr)
     sys.exit(control["exit"])
 """
 
@@ -1095,6 +1099,7 @@ def publish(stores, tmp_path, monkeypatch):
     control.write_text(json.dumps({"exit": 0}), encoding="utf-8")
     monkeypatch.setenv("FAKE_PUBLISH_CONTROL", str(control))
     monkeypatch.setenv("FAKE_PUBLISH_LOG", str(root / "calls.jsonl"))
+    monkeypatch.setenv("PYTHONIOENCODING", "utf-8")
     config = get_xdg_config_home() / "migrate-session-publish.d"
     config.mkdir(parents=True)
     (config / "beads.toml").write_text(

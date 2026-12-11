@@ -87,9 +87,9 @@ works inside the slot. A ``--finish`` dry run, of either kind, never refuses a l
 session: it plans as usual and names the live session, so a running session can be
 checked read-only; only its writing run refuses.
 
-Nothing is overwritten. A destination that already exists is reported and left
-alone, and a lock is never carried to the new name (the session is not running,
-so it has no holder).
+An existing destination is preserved. Finish archives superseded launcher files
+when the destination's launch can be verified. Unresolved collisions are reported,
+and locks are never carried to the new name.
 """
 
 from __future__ import annotations
@@ -380,7 +380,53 @@ def _highwatermark(ns: Path) -> int:
         return 0
 
 
-def _plan_state(old: str, new: str, state: Path) -> list[PlannedMove]:
+def _fresh_launch_metadata(
+    state: Path, session: str, new_wt: Path, regenerate_script: Callable[[dict], str] | None
+) -> int | None:
+    """Return the metadata timestamp when both destination files attest to the same launch."""
+    meta_path = state / f"session-meta-{session}.json"
+    script = state / "sessions" / f"{session}.sh"
+    if any(path.is_symlink() or not path.is_file() for path in (meta_path, script)):
+        return None
+    if regenerate_script is None:
+        from .main import _engine_script_from_meta
+
+        regenerate_script = _engine_script_from_meta
+    try:
+        metadata_stat = meta_path.stat()
+        meta = json.loads(meta_path.read_bytes())
+        if not isinstance(meta, dict) or meta.get("probe"):
+            return None
+        cwd = Path(meta["worktree_dir"])
+        if (
+            meta["session"] != session
+            or meta["ai_name"] != new_wt.name
+            or not cwd.is_absolute()
+            or cwd.resolve() != new_wt.resolve()
+            or script.read_text(encoding="utf-8") != regenerate_script(meta)
+        ):
+            return None
+        return metadata_stat.st_mtime_ns
+    except (OSError, KeyError, RuntimeError, TypeError, ValueError):
+        return None
+
+
+def _predates_launch(path: Path, launched: int | None) -> bool:
+    if launched is None or path.is_symlink() or not path.is_file():
+        return False
+    with contextlib.suppress(OSError):
+        return path.stat().st_mtime_ns < launched
+    return False
+
+
+def _plan_state(
+    old: str,
+    new: str,
+    state: Path,
+    *,
+    launch_home: Path | None = None,
+    regenerate_script: Callable[[dict], str] | None = None,
+) -> list[PlannedMove]:
     moves: list[PlannedMove] = []
     for old_session, new_session in zip(_session_variants(old), _session_variants(new), strict=True):
         pairs = [
@@ -391,13 +437,19 @@ def _plan_state(old: str, new: str, state: Path) -> list[PlannedMove]:
                 for stem in _STATE_FILE_STEMS
             ),
         ]
+        launched = None
+        if launch_home is not None and any(source.exists() and dest.exists() for _, source, dest in pairs[:2]):
+            launched = _fresh_launch_metadata(state, new_session, launch_home, regenerate_script)
         for kind, source, dest in pairs:
             if source.exists():
-                action = "conflict" if dest.exists() else "move"
-                if kind == "session meta" and dest.is_file():
-                    expected = _renamed_meta(source, old, new)
-                    if json.loads(dest.read_text(encoding="utf-8")) == expected:
-                        action = "finish source removal"
+                action = "conflict" if os.path.lexists(dest) else "move"
+                if action == "conflict" and kind in {"session meta", "wrapper script"}:
+                    if _predates_launch(source, launched):
+                        action = ARCHIVE_PLANNED
+                    elif kind == "session meta" and dest.is_file() and not dest.is_symlink():
+                        with contextlib.suppress(OSError, ValueError, TypeError):
+                            if json.loads(dest.read_bytes()) == _renamed_meta(source, old, new):
+                                action = "finish source removal"
                 moves.append(PlannedMove(kind, str(source), str(dest), action))
         lock = state / f"ai-watcher-lock-{old_session}"
         if lock.exists():
@@ -716,9 +768,17 @@ class _Leftover:
     kept: str | None = None
 
 
+def _without_progress(reason: str) -> str:
+    reason = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|[\u2800-\u28ff]+", "", reason)
+    return "\n".join(line for line in reason.splitlines() if line.strip() not in {"", "|", "/", "-", "\\"})
+
+
 def _one_line(reason: str) -> str:
-    reason = re.sub(r":\s*\n\s*", ": ", reason.strip())
-    return "; ".join(part.strip() for part in reason.splitlines() if part.strip())
+    from .copier_pr import _redact
+
+    reason = re.sub(r":\s*\n\s*", ": ", _redact(_without_progress(reason)).strip())
+    line = "; ".join(part.strip() for part in reason.splitlines() if part.strip())
+    return line if len(line) <= 1000 else f"{line[:744]} […] {line[-250:]}"
 
 
 def _registered_slot(repo: Path, name: str) -> Path | None:
@@ -1130,7 +1190,7 @@ def clean_leftovers(
     result.moves.append(PlannedMove(ALREADY_MIGRATED, str(home_slot), "", "report"))
     if refusal is not None:
         _live_note(result, refusal)
-    beads = _plan_beads(old, new, _stores(projects_dir, repo_root), state, progress)
+    beads = _plan_beads(old, new, _stores(projects_dir, repo_root), state, progress, projects_dir=projects_dir)
     _describe_beads(old, new, beads, result)
     if not dry_run:
         result.warnings += _apply_leftovers(old, leftovers, home=home, state=state, proc_dir=proc_dir, tmux=tmux)
@@ -1281,17 +1341,23 @@ def _held_by(path: Path, old: str) -> tuple[list[str], str | None]:
     return issues, error
 
 
-def _plan_beads(old: str, new: str, stores: list[Path], state: Path, progress: Progress | None = None) -> list[_Store]:
+def _plan_beads(
+    old: str, new: str, stores: list[Path], state: Path, progress: Progress | None = None, *, projects_dir: Path
+) -> list[_Store]:
     """Read each store's issues held by ``old``: exactly that name, any status but closed.
 
     Each store's read is reported through ``progress`` as it starts and ends.
     """
+    from .copier_update import _load_archived_repos
     from .session_migrate_issues import inspect_comments, intents, unpublished
 
     recorded = intents(state, old, new)
     waiting = unpublished(state, old, new)
+    excluded = _load_archived_repos(projects_dir, include_retired_stores=True) if stores or recorded else frozenset()
     planned: list[_Store] = []
     for path in dict.fromkeys([*stores, *recorded]):
+        if path.name in excluded:
+            continue
         store = _Store(path, state=state, unpublished=path in waiting)
         planned.append(store)
         with timed(progress, f"beads store {path}", f"reading issues on {old}") as step:
@@ -1312,7 +1378,10 @@ def _describe_beads(old: str, new: str, stores: list[_Store], result: MigrationR
     """Name every issue the run re-keys (or, with ``held``, leaves and why) and every unreadable store."""
     from .session_migrate_status import command_line
 
+    pending_publish = result.dry_run and any(s.unpublished for s in stores) and _beads_publish() is not None
     for store in stores:
+        if pending_publish and store.unpublished:
+            result.moves.append(PlannedMove("beads store", str(store.path), "", "publish pending"))
         if store.no_bd:
             listing = command_line(["bd", "list", "--assignee", old, "--all"])
             updating = command_line(["bd", "update", "ID", "--assignee", new, "--if-assignee", old])
@@ -1342,11 +1411,12 @@ def _describe_beads(old: str, new: str, stores: list[_Store], result: MigrationR
         result.warnings.append(f"beads issues on {old} were NOT re-keyed to {new}: {held}")
 
 
-def _rekey_store(old: str, new: str, store: _Store, result: MigrationResult) -> tuple[int, list[str]]:
-    """Re-key ``store``'s issues on ``old`` and comment each; ``(issues re-keyed, issues commented)``."""
+def _rekey_store(old: str, new: str, store: _Store, result: MigrationResult) -> tuple[int, int, int]:
+    """Return counts of updates, comments, and updates refused because the assignee changed."""
     from .session_migrate_issues import note
 
     changed = 0
+    reassigned = 0
     comments = list(store.comments)
     for issue in store.issues:
         where = f"beads issue {issue} in {store.path}"
@@ -1356,6 +1426,7 @@ def _rekey_store(old: str, new: str, store: _Store, result: MigrationResult) -> 
             result.warnings.append(f"{where} FAILED to re-key: {_one_line(str(exc))}")
             continue
         if done.returncode == 13:
+            reassigned += 1
             result.warnings.append(f"{where} was left alone: its assignee is no longer {old}")
             continue
         if done.returncode != 0:
@@ -1363,6 +1434,7 @@ def _rekey_store(old: str, new: str, store: _Store, result: MigrationResult) -> 
             continue
         changed += 1
         comments.append(issue)
+    commented = 0
     for issue in comments:
         where = f"beads issue {issue} in {store.path}"
         try:
@@ -1371,7 +1443,16 @@ def _rekey_store(old: str, new: str, store: _Store, result: MigrationResult) -> 
             noted = subprocess.CompletedProcess([], 1, "", str(exc))
         if noted.returncode != 0:
             result.warnings.append(f"{where} was re-keyed but its comment FAILED: {_one_line(noted.stderr)}")
-    return changed, comments
+        else:
+            commented += 1
+    return changed, commented, reassigned
+
+
+def _beads_publish() -> _hooks.BeadsPublish | _hooks.HookConfigError | None:
+    try:
+        return _hooks.load_beads_publish()
+    except _hooks.HookConfigError as exc:
+        return exc
 
 
 def _apply_beads(
@@ -1383,23 +1464,24 @@ def _apply_beads(
     moves without ``--force`` (which bd refuses beside ``--if-assignee`` anyway), and
     ``--if-assignee`` keeps it from touching an issue anyone else picked up meanwhile.
     """
-    from .session_migrate_issues import remember
+    from .session_migrate_issues import remember, remember_publish_result
 
-    try:
-        publish: _hooks.BeadsPublish | Exception | None = _hooks.load_beads_publish()
-    except _hooks.HookConfigError as exc:
-        publish = exc
+    publish = _beads_publish()
     for store in [
         s for s in stores if not s.no_bd and s.error is None and (s.issues or s.comments or (s.unpublished and publish))
     ]:
         if store.state is None:
             raise MigrationError(f"missing issue migration intent directory for {store.path}")
-        remember(store.state, store.path, old, new, store.issues)
+        remember(store.state, store.path, old, new, store.issues + store.comments, pending=store.unpublished)
         with timed(progress, f"beads store {store.path}", f"re-keying {len(store.issues)} issue(s) to {new}") as step:
-            changed, comments = _rekey_store(old, new, store, result)
+            changed, commented, reassigned = _rekey_store(old, new, store, result)
             step.outcome = f"re-keyed {changed}"
+        if not (changed or commented or store.unpublished):
+            if reassigned == len(store.issues) and not store.comments:
+                remember_publish_result(store.state, store.path, old, new, skipped="no changes")
+            continue
         if publish is None:
-            if changed or comments:
+            if changed or commented:
                 result.moves.append(
                     PlannedMove(
                         "beads store",
@@ -1410,69 +1492,108 @@ def _apply_beads(
                 )
             continue
         with timed(progress, f"beads store {store.path}", "publishing") as published:
-            published.outcome = (
-                "published" if _publish_store(publish, old, new, store, changed, result) else "publish failed"
-            )
+            published.outcome = _publish_store(publish, old, new, store, changed, result)
+
+
+def _remote_refuses_writes(output: str) -> bool:
+    if re.search(
+        r"\b(?:auth(?:entication|orization) failed|unauthenticated|unauthorized|"
+        r"(?:bad|invalid|expired) (?:credentials|token)|token (?:is )?(?:invalid|expired)|"
+        r"connection (?:timed out|refused|reset)|could not resolve host)\b",
+        output,
+        re.IGNORECASE,
+    ):
+        return False
+    return bool(
+        re.search(
+            r"\b(?:forbidden|(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|returned error)[: =]+403|"
+            r"(?:remote|repo(?:sitory)?) (?:is |was |has been )?(?:read[ -]only|archived)|"
+            r"(?:read[ -]only|archived) (?:remote|repo(?:sitory)?))\b",
+            output,
+            re.IGNORECASE,
+        )
+    )
 
 
 PUBLISH_CONVERGE_ROUNDS = 3
 
 
 def _publish_store(
-    publish: _hooks.BeadsPublish | Exception, old: str, new: str, store: _Store, changed: int, result: MigrationResult
-) -> bool:
+    publish: _hooks.BeadsPublish | _hooks.HookConfigError,
+    old: str,
+    new: str,
+    store: _Store,
+    changed: int,
+    result: MigrationResult,
+) -> str:
     """Publish ``store``, then re-read it for issues still on ``old``, re-keying newcomers.
 
     An issue on ``old`` that this run never tried to re-key appeared after its plan read the
     store, such as one a peer filed meanwhile: it is re-keyed and the store published again,
     up to :data:`PUBLISH_CONVERGE_ROUNDS` more times. A peer's burst of filings lands within a
     round or two; a store still gaining issues after three is being written steadily, and a
-    later ``--finish`` re-keys what it holds then. A refused, failed or timed-out publish, an
+    later ``--finish`` re-keys what it holds then. If the remote refuses writes, the remaining
+    rounds only re-key locally and resolve the publish intent once OLD has no issues left.
+    A retryable or timed-out publish, an
     issue this run re-keyed that is back on ``old``, or newcomers still arriving after the last
     round, is a ``FAILED`` or ``NOT`` warning, so the run exits 1 and records no ``finished``
-    row; the next run of the same pair publishes the store again. Returns whether every
-    publish command succeeded.
+    row. The next run can retry the unfinished work.
     """
-    from .session_migrate_issues import remember, remember_published
+    from .session_migrate_issues import remember, remember_publish_result
 
+    state = store.state
+    if state is None:
+        raise MigrationError(f"missing issue migration intent directory for {store.path}")
     where = f"beads store {store.path}"
     tried = set(store.issues)
+    skipped = ""
+    needs_publish = True
     for round_ in range(PUBLISH_CONVERGE_ROUNDS + 1):
-        if not _run_publish(publish, store, result):
-            return False
-        if store.state is not None:
-            remember_published(store.state, store.path, old, new)
+        if needs_publish and not skipped:
+            detail = _run_publish(publish, store, result)
+            if detail is None:
+                return "publish failed"
+            skipped = detail
+            if not skipped:
+                remember_publish_result(state, store.path, old, new)
+        local = "was left local" if skipped else "was published"
         left, error = _held_by(store.path, old)
         if error is not None:
-            result.warnings.append(f"{where} was published but FAILED to re-read: {error}")
+            result.warnings.append(f"{where} {local} but FAILED to re-read: {error}")
+            break
+        if not left:
+            if skipped:
+                remember_publish_result(state, store.path, old, new, skipped="remote read-only")
             break
         fresh = [issue for issue in left if issue not in tried]
-        if not left or len(fresh) < len(left) or round_ == PUBLISH_CONVERGE_ROUNDS:
-            if left:
-                result.warnings.append(
-                    f"{where} was published but still holds {', '.join(left)} on {old}: NOT converged"
-                )
+        if len(fresh) < len(left) or round_ == PUBLISH_CONVERGE_ROUNDS:
+            result.warnings.append(f"{where} {local} but still holds {', '.join(left)} on {old}: NOT converged")
             break
         tried.update(fresh)
-        if store.state is not None:
-            remember(store.state, store.path, old, new, fresh)
-        more, _ = _rekey_store(old, new, _Store(store.path, issues=fresh, state=store.state), result)
+        remember(state, store.path, old, new, fresh, pending=bool(skipped))
+        more, commented, reassigned = _rekey_store(old, new, _Store(store.path, issues=fresh), result)
         changed += more
-    result.moves.append(PlannedMove("beads store", str(store.path), f"{changed} re-keyed", "published"))
-    return True
+        needs_publish = bool(more or commented)
+        if not (skipped or needs_publish) and reassigned == len(fresh):
+            remember_publish_result(state, store.path, old, new, skipped="no changes")
+    outcome = "publish skipped" if skipped else "published"
+    result.moves.append(PlannedMove("beads store", str(store.path), skipped or f"{changed} re-keyed", outcome))
+    return outcome
 
 
-def _run_publish(publish: _hooks.BeadsPublish | Exception, store: _Store, result: MigrationResult) -> bool:
-    """Run the configured publish command once for ``store``; a failure is a ``FAILED`` warning.
+def _run_publish(
+    publish: _hooks.BeadsPublish | _hooks.HookConfigError, store: _Store, result: MigrationResult
+) -> str | None:
+    """Return empty text on success, a skip reason for read-only remotes, or None on failure.
 
     A timeout stops only the command itself: a process it started may still be publishing, and
     is left to finish, because the next run's publish is safe to repeat.
     """
     where = f"beads store {store.path}"
-    if isinstance(publish, Exception):
+    if isinstance(publish, _hooks.HookConfigError):
         result.moves.append(PlannedMove("beads store", str(store.path), _one_line(str(publish)), "publish failed"))
         result.warnings.append(f"{where} publish FAILED: {_one_line(str(publish))}")
-        return False
+        return None
     env = {k: v for k, v in os.environ.items() if k not in ("BEADS_DIR", "BEADS_DB")}
     command = _hooks.publish_command(publish.argv, store.path)
     seconds = f"{publish.timeout_s:g} s"
@@ -1483,6 +1604,8 @@ def _run_publish(publish: _hooks.BeadsPublish | Exception, store: _Store, result
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=env,
             timeout=publish.timeout_s,
             check=False,
@@ -1493,19 +1616,22 @@ def _run_publish(publish: _hooks.BeadsPublish | Exception, store: _Store, result
             f"{where} publish FAILED (timed out after {seconds}): {_one_line(' '.join(command))} -- a push it started may still"
             " be running; re-run the same migrate-session command once it ends, or raise timeout_s in the publish file"
         )
-        return False
+        return None
     except OSError as exc:
         result.moves.append(PlannedMove("beads store", str(store.path), "could not start", "publish failed"))
         result.warnings.append(f"{where} publish FAILED: could not start {command[0]}: {_one_line(str(exc))}")
-        return False
+        return None
     if ran.returncode != 0:
-        why = _one_line(ran.stderr or ran.stdout or "(no output)")
+        output = _without_progress(f"{ran.stderr}\n{ran.stdout}")
+        why = _one_line(output) or "(no output)"
+        if _remote_refuses_writes(output):
+            return f"remote read-only or forbidden (exit {ran.returncode}): {why}"
         result.moves.append(PlannedMove("beads store", str(store.path), f"exit {ran.returncode}", "publish failed"))
         result.warnings.append(
             f"{where} publish FAILED (exit {ran.returncode}): {why} -- re-run the same migrate-session command"
         )
-        return False
-    return True
+        return None
+    return ""
 
 
 def _append_ledger(state: Path, old: str, new: str, repo_root: Path, **fields: object) -> None:
@@ -1934,7 +2060,7 @@ def rekey_beads(
     evidence = _migration_evidence(old, new, state)
     if evidence:
         result.moves.append(PlannedMove("migration record", evidence, "", "report"))
-    beads = _plan_beads(old, new, _stores(projects, repo_root), state, progress)
+    beads = _plan_beads(old, new, _stores(projects, repo_root), state, progress, projects_dir=projects)
     held = "" if evidence else f"this host holds no record that {old} was migrated to {new} here"
     _describe_beads(old, new, beads, result, held=held)
     if evidence and not dry_run:
@@ -2350,7 +2476,7 @@ def _start_session(
 
     _plan_task_rekey(old, new, home, result, state)
     hooks = _plan_hooks(old, new, repo_root, moves, progress=progress)
-    beads = _plan_beads(old, new, _stores(projects, repo_root), state, progress)
+    beads = _plan_beads(old, new, _stores(projects, repo_root), state, progress, projects_dir=projects)
     _describe_beads(old, new, beads, result)
     others = {"home": home, "state": state, "proc_dir": proc_dir, "tmux": tmux, "repo_root": repo_root}
     if dry_run:
@@ -2422,7 +2548,7 @@ def _start_session(
     _apply_record_rewrites(records, old_pd, new_pd, result)
 
     _apply_task_rekey(old, new, home, result, state, repo_root)
-    _apply_state(state_moves, old, new, old_wt, new_wt, regenerate_script, result)
+    _apply_state(state_moves, old, new, state, repo_root, regenerate_script, result)
     _remove_stale_locks(state_moves)
     _apply_session_maps(map_moves, old, new, home, state)
     if iterm2_moves:
@@ -2506,7 +2632,7 @@ def _apply_task_rekey(
             {"part": "resume", "source": str(conflict.source), "archive": str(target), "kept": str(conflict.dest)}
         )
     result.resume_moves = [m for m in result.resume_moves if m.action != "conflict"]
-    result.moves = [m for m in result.moves if m.action != ARCHIVE_PLANNED]
+    result.moves = [m for m in result.moves if (m.kind, m.action) != ("resume", ARCHIVE_PLANNED)]
     result.moves += [PlannedMove("resume", row["source"], row["archive"], ARCHIVE_DONE) for row in archived]
     _record_archived(state, old, new, repo_root, archived)
     if not tasks:
@@ -2686,7 +2812,10 @@ def finish_session(
             PlannedMove("session-home marker", key, f"{_agents.renamed_key(key, slot_renames)} = {new_wt}", "rewrite")
         )
     moves += [PlannedMove(*line) for line in _agents.describe(agent_plan)]
-    state_moves = _plan_state(old, new, state)
+    recorded = (old, new, repo_root) in recorded_migrations(state)
+    state_moves = _plan_state(
+        old, new, state, launch_home=new_wt if recorded else None, regenerate_script=regenerate_script
+    )
     map_moves = _plan_session_maps(old, new, home, state)
     old_pd, new_pd = cc_project_dir(old_wt, home), cc_project_dir(new_wt, home)
     moved = _moved_paths(
@@ -2720,7 +2849,7 @@ def finish_session(
     evidence = _migration_evidence(old, new, state)
     if evidence:
         moves.append(PlannedMove("migration record", evidence, "", "report"))
-    beads = _plan_beads(old, new, _stores(projects, repo_root), state, progress)
+    beads = _plan_beads(old, new, _stores(projects, repo_root), state, progress, projects_dir=projects)
     held = "" if evidence else f"this host holds no record that {old} was migrated to {new} here"
     _describe_beads(old, new, beads, result, held=held)
     others = {"home": home, "state": state, "proc_dir": proc_dir, "tmux": tmux, "repo_root": repo_root}
@@ -2748,7 +2877,7 @@ def finish_session(
         )
     _remove_stale_locks(lock_moves)
     _apply_task_rekey(old, new, home, result, state, repo_root, tasks=not deferring)
-    _apply_state(state_moves, old, new, old_wt, new_wt, regenerate_script, result)
+    _apply_state(state_moves, old, new, state, repo_root, regenerate_script, result)
     _remove_stale_locks(state_moves)
     _apply_session_maps(map_moves, old, new, home, state)
     if iterm2_moves:
@@ -2814,6 +2943,8 @@ def _write_migration_file(path: Path, data: bytes, *, expected: bytes | None = N
 
 def _renamed_meta(source: Path, old: str, new: str) -> dict:
     meta = json.loads(source.read_text(encoding="utf-8"))
+    if not isinstance(meta, dict):
+        raise ValueError(f"session metadata {source} must be an object")
     old_session = source.name[len("session-meta-") : -len(".json")]
     new_session = old_session[: -len(old)] + new
     meta.update(ai_name=new, session=new_session, prefix=new_session.rsplit("-", 1)[0] + "-")
@@ -2828,11 +2959,28 @@ def _apply_state(
     moves: list[PlannedMove],
     old: str,
     new: str,
-    old_wt: Path,
-    new_wt: Path,
+    state: Path,
+    repo_root: Path,
     regenerate_script: Callable[[dict], str] | None,
     result: MigrationResult,
 ) -> None:
+    for item in [m for m in moves if m.action == ARCHIVE_PLANNED]:
+        source, dest = Path(item.source), Path(item.dest)
+        session = dest.stem.removeprefix("session-meta-")
+        launched = _fresh_launch_metadata(state, session, result.new_worktree, regenerate_script)
+        if not _predates_launch(source, launched):
+            item.action = "conflict"
+            result.warnings.append(f"{item.kind} {source} was NOT moved: could not verify launch state at {dest}")
+            continue
+        backup = _archive_file(source, archive_dir(state, old, new) / "launcher-state")
+        item.dest, item.action = str(backup), ARCHIVE_DONE
+        _record_archived(
+            state,
+            old,
+            new,
+            repo_root,
+            [{"part": item.kind, "source": str(source), "archive": str(backup), "kept": str(dest)}],
+        )
     metas: dict[str, dict] = {}
     for item in [m for m in moves if m.kind == "session meta" and m.action in {"move", "finish source removal"}]:
         source, dest = Path(item.source), Path(item.dest)

@@ -584,7 +584,7 @@ def _load_mirror_excludes(projects_dir: Path) -> dict[str, tuple[str, ...]]:
     return {source_repo: tuple(sorted(paths))}
 
 
-def _load_archived_repos(projects_dir: Path) -> frozenset[str]:
+def _load_archived_repos(projects_dir: Path, *, include_retired_stores: bool = False) -> frozenset[str]:
     """Names of repositories the fleet manifest marks archived.
 
     A stale copy of one can linger in the projects directory with no remote and no issue store,
@@ -599,10 +599,16 @@ def _load_archived_repos(projects_dir: Path) -> frozenset[str]:
     except (OSError, UnicodeError, yaml.YAMLError):
         _out.warning(Tag.COPIER, "update", f"Could not read {path}. Continuing without archived-repo exclusions.")
         return frozenset()
-    rows = data.get("archived_repos") if isinstance(data, dict) else None
-    if not isinstance(rows, list):
+    if not isinstance(data, dict):
         return frozenset()
-    return frozenset(row["repo"] for row in rows if isinstance(row, dict) and isinstance(row.get("repo"), str))
+    sections = ("archived_repos", "retired_stores") if include_retired_stores else ("archived_repos",)
+    return frozenset(
+        row["repo"]
+        for section in sections
+        if isinstance(rows := data.get(section), list)
+        for row in rows
+        if isinstance(row, dict) and isinstance(row.get("repo"), str)
+    )
 
 
 def _mirror_skip_note(paths: tuple[str, ...]) -> str:

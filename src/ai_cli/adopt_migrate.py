@@ -157,8 +157,9 @@ def _plan(repo: Path, first_name: str, adapter: Adapter, selector: str, source: 
     result = session_migrate.MigrationResult(old, destination.title, transfer.workspace, worktree)
     beads = []
     if assignee and assignee != destination.title:
-        stores = session_migrate._stores(config._get_projects_dir().resolve(), repo)
-        beads = session_migrate._plan_beads(assignee, destination.title, stores, state)
+        projects = config._get_projects_dir().resolve()
+        stores = session_migrate._stores(projects, repo)
+        beads = session_migrate._plan_beads(assignee, destination.title, stores, state, projects_dir=projects)
         session_migrate._describe_beads(assignee, destination.title, beads, result)
         if result.failed:
             raise AdoptionError("\n".join(result.warnings))

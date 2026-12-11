@@ -26,6 +26,11 @@ class _Spawns:
         return subprocess.CompletedProcess(argv, self.returncode, self.stdout, "")
 
 
+@pytest.fixture(autouse=True)
+def _no_host_webhook(monkeypatch):
+    monkeypatch.delenv("DISCORD_AI_NOTIFICATIONS_BOT_WEB_HOOK_URL", raising=False)
+
+
 @pytest.fixture
 def spawns():
     recorder = _Spawns()
