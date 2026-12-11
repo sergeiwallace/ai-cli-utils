@@ -3,10 +3,10 @@
 import getpass
 import os
 import time
-
-import psutil
+from dataclasses import asdict
 
 from . import session_registry as registry
+from .process_probe import probe_for
 
 _FENCE = "host_fence"
 _RESERVATIONS = "launch_reservations"
@@ -65,17 +65,15 @@ def release(request_id: str) -> None:
 
 def _live_reservations(doc: dict, boot: str) -> list[dict]:
     """Keep reservations whose launcher cannot be proved gone."""
+    probe = probe_for()
     live = []
     for row in doc.get(_RESERVATIONS, []):
-        if row["boot_id"] != boot:
+        pid = row["pid"]
+        if row["boot_id"] != boot or probe.has_ended(pid):
             continue
-        try:
-            if psutil.Process(row["pid"]).create_time() != row["started_at"]:
-                continue
-        except (psutil.NoSuchProcess, ProcessLookupError):
+        current = probe.capture_identity(pid)
+        if current and row.get("identity") and asdict(current) != row["identity"]:
             continue
-        except psutil.AccessDenied:
-            pass
         live.append(row)
     return live
 
@@ -85,16 +83,15 @@ def reserve(doc: dict, name: str) -> bool:
     boot = registry.current_boot_id()
     if not boot:
         return False
-    process = psutil.Process()
-    doc[_RESERVATIONS] = [
-        row for row in _live_reservations(doc, boot) if (row["name"], row["pid"]) != (name, process.pid)
-    ]
+    pid = os.getpid()
+    identity = probe_for().capture_identity(pid)
+    doc[_RESERVATIONS] = [row for row in _live_reservations(doc, boot) if (row["name"], row["pid"]) != (name, pid)]
     doc[_RESERVATIONS].append(
         {
             "name": name,
             "boot_id": boot,
-            "pid": process.pid,
-            "started_at": process.create_time(),
+            "pid": pid,
+            "identity": asdict(identity) if identity else None,
             "admitted_ns": time.monotonic_ns(),
         }
     )
@@ -129,7 +126,7 @@ def status() -> dict:
         "state": "held" if current else "stale-boot",
         **{key: fence[key] for key in ("holder", "request_id", "boot_id", "taken_at")},
         "reservations": [
-            {key: row[key] for key in ("name", "pid", "started_at")}
+            {"name": row["name"], "pid": row["pid"], "identity": row.get("identity")}
             for row in reservations
             if row["admitted_ns"] <= fence["taken_ns"]
         ],

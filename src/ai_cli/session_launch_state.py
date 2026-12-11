@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 
 import portalocker
-import psutil
 
 from . import config, host_fence, session_registry
 from . import session_run_state as state
@@ -191,7 +190,6 @@ def admit(reporter, session_id: str, boot_authorization: str, name, restored, de
         OSError,
         session_registry.RegistryError,
         portalocker.exceptions.LockException,
-        psutil.Error,
     ) as exc:
         refusal = (
             str(exc)
