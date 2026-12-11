@@ -426,7 +426,6 @@ def _fresh_launch_metadata(state: Path, session: str, new_wt: Path) -> int | Non
             or meta["ai_name"] != new_wt.name
             or not cwd.is_absolute()
             or cwd.resolve() != new_wt.resolve()
-            or script.stat().st_mtime_ns < metadata_stat.st_mtime_ns
             or not _wrapper_attests_launch(script.read_text(encoding="utf-8"), meta)
         ):
             return None

@@ -83,10 +83,9 @@ The caller search found explicit finish, the finish sweep, automatic launch-time
 supervisor restart, status, and interrupted migrate-session recovery. They share the
 same finish planner and archive-time check. Normal migration still uses the
 generator when it must rebuild a moved wrapper. An unproven collision still
-reports both paths. This includes missing or mismatched launch metadata, a wrapper
-older than the metadata, or an old file at least as recent as the destination
-metadata. A launch can write the metadata after publishing its wrapper, so that
-ordering can still require intervention.
+reports both paths. This includes missing or mismatched launch metadata, or an old
+file at least as recent as the destination metadata. The order in which a launch
+writes the wrapper and the metadata does not matter.
 
 ## Verification
 

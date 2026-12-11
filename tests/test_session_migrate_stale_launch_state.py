@@ -111,7 +111,7 @@ def test_given_new_launched_first_when_migration_finishes_then_stale_state_is_ar
     assert test_session_migrate_on_launch._ledger(migrated) == rows
 
 
-@pytest.mark.parametrize("unproven", ["metadata", "wrapper", "older-wrapper", "newer-source"])
+@pytest.mark.parametrize("unproven", ["metadata", "wrapper", "newer-source"])
 def test_given_an_unproven_destination_when_finished_then_the_collision_names_both_paths(collision, unproven):
     migrated, sources, destinations = collision
     index = 0 if unproven == "metadata" else 1
@@ -133,8 +133,6 @@ def test_given_an_unproven_destination_when_finished_then_the_collision_names_bo
             for line in script.splitlines(keepends=True)
         ]
         wrapper.write_text("".join(lines), encoding="utf-8")
-    elif unproven == "older-wrapper":
-        os.utime(destinations[index], (1_700_000_000, 1_700_000_000))
     else:
         for source in sources:
             os.utime(source, ns=(destinations[0].stat().st_mtime_ns,) * 2)
