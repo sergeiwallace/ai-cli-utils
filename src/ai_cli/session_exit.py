@@ -16,7 +16,7 @@ from pathlib import Path
 import psutil
 from portalocker.exceptions import LockException
 
-from . import session_naming, tmux_binary
+from . import host_fence, session_naming, tmux_binary
 from . import session_registry as registry
 from . import session_run_state as state
 
@@ -541,7 +541,7 @@ def full_exit_operation(name: str, generation: str, request: str, operation: str
     return reply
 
 
-def supervisor_full_exit(name: str, generation: str, supervisor_pid: int) -> bool:
+def supervisor_full_exit(name: str, generation: str, supervisor_pid: int, *, authorization: str = "") -> bool:
     """Tell the owning wrapper to finish without spawning a replacement."""
     matched = False
 
@@ -552,6 +552,7 @@ def supervisor_full_exit(name: str, generation: str, supervisor_pid: int) -> boo
             raise ValueError("stale supervisor generation")
         intent = state.full_exit(row)
         if not intent:
+            matched = bool(host_fence.refusal(doc, authorization))
             return False
         _require_exit_boot(intent)
         matched = True
