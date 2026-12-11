@@ -17,11 +17,12 @@ import sys
 import uuid
 from pathlib import Path
 
+from . import bounded_run, configured_command
 from . import config as _config
-from . import configured_command
 
 CAPABILITY = "transcript-restore"
 ARCHIVE_SUFFIX = ".jsonl.zst"
+_DRAIN_SECONDS = 5.0
 
 
 class TranscriptRestoreError(RuntimeError):
@@ -49,22 +50,26 @@ def _run(settings: dict, session_id: str) -> None:
     stopped = f"Transcript restore for session {session_id} failed"
     try:
         argv = configured_command.resolve(argv)
-        result = subprocess.run(
-            argv,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=timeout,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        output = (exc.output or b"").decode(errors="replace").strip()
-        raise TranscriptRestoreError(_message(f"{stopped} (timed out after {timeout:g}s)", argv, output)) from exc
+        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     except OSError as exc:
         raise TranscriptRestoreError(_message(f"{stopped} (could not start: {exc})", argv, "")) from exc
-    if result.returncode != 0:
-        output = result.stdout.decode(errors="replace").strip()
-        raise TranscriptRestoreError(_message(f"{stopped} (exit {result.returncode})", argv, output))
+    with process:
+        try:
+            raw, _ = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            bounded_run.kill_tree(process)
+            try:
+                raw, _ = process.communicate(timeout=_DRAIN_SECONDS)
+            except subprocess.TimeoutExpired:
+                raw = b""
+            output = raw.decode(errors="replace").strip()
+            raise TranscriptRestoreError(_message(f"{stopped} (timed out after {timeout:g}s)", argv, output)) from exc
+        except BaseException:
+            bounded_run.kill_tree(process)
+            raise
+    if process.returncode != 0:
+        output = raw.decode(errors="replace").strip()
+        raise TranscriptRestoreError(_message(f"{stopped} (exit {process.returncode})", argv, output))
 
 
 def _message(headline: str, argv: list[str], output: str) -> str:

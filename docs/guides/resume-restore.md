@@ -56,7 +56,7 @@ a pinned restart and a bare (`-b`) launch.
 ## When it fails
 
 A non-zero exit, a timeout or a command that cannot start stops the resume before Claude
-Code starts. The launcher prints the session id, the exit status (or the timeout), the
+Code starts. At the timeout the launcher ends the command and every process it started. The launcher prints the session id, the exit status (or the timeout), the
 command and its output. In a tmux session the session then ends and the terminal returns to
 the shell that ran `ai c`, with that output kept in the session's launch log: fix the cause,
 then run `ai c NAME` again. A bare launch exits 1.
