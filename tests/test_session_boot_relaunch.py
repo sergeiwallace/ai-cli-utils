@@ -215,15 +215,14 @@ def test_given_dry_run_when_cli_runs_then_each_winning_veto_prints_without_write
 
 @pytest.mark.parametrize("antigravity", [None, True, False])
 def test_given_family_config_when_boot_is_previewed_then_it_only_admits_eligible_families(
-    boot_record, monkeypatch, tmp_path, antigravity
+    boot_record, monkeypatch, antigravity
 ):
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     monkeypatch.delenv("AI_HOST", raising=False)
     monkeypatch.setattr(session_commands, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(registry, "current_boot_id", lambda: "current-boot")
     monkeypatch.setattr(registry, "_local_session_alive", lambda _name: False)
-    config_path = tmp_path / "ai-cli-utils" / "config.toml"
-    config_path.parent.mkdir()
+    config_path = Path(state.config.config_file_text())
+    config_path.parent.mkdir(exist_ok=True)
     override = "" if antigravity is None else f"on_boot_by_family.antigravity = {str(antigravity).lower()}\n"
     config_path.write_text(
         '[machine]\nhost_id = "host-a"\nos_type = "linux"\n[session_relaunch]\non_boot = true\n' + override,
