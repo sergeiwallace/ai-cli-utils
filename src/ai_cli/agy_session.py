@@ -1554,7 +1554,7 @@ def main(argv: list[str] | None = None) -> int:
                     os.environ["AGY_RUN_AGY_BIN"] = shutil.which(base_argv[0]) or base_argv[0]
                     exec_argv = _interactive_argv(launcher, cwd_path, bridge_dir, exec_argv[1:])
 
-                from .main import _exec_handoff
+                from .session_launch.terminal import _exec_handoff
 
                 close_launch_log()
                 _exec_handoff(exec_argv[0], exec_argv)

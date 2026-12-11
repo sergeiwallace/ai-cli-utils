@@ -305,7 +305,7 @@ def _launch_plan(capsys, **overrides):
     tripwired below so a regression shows up as a raised error rather than as a
     quietly created session.
     """
-    from ai_cli.main import _do_session_launch
+    from ai_cli.session_launch.launch import _do_session_launch
 
     def _explode(*_args, **_kwargs):
         raise _MutationTripwire("a dry run reached a mutating call")
@@ -339,7 +339,7 @@ def _launch_plan(capsys, **overrides):
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session.get_project_prefix", return_value="test"),
         patch("ai_cli.session.is_current_project_resolved", return_value=True),
-        patch("ai_cli.main._resolve_session_identity", return_value=("c-test-7", "test-7")),
+        patch("ai_cli.session_launch.identity._resolve_session_identity", return_value=("c-test-7", "test-7")),
     ):
         _do_session_launch(**kwargs)
     captured = capsys.readouterr()

@@ -11,6 +11,8 @@ from ai_cli import codex_adopt, codex_session, config, main, name_registry, sess
 from ai_cli.launch_reporter import LaunchReporter
 from ai_cli.name_sqlite import SqliteRegistry
 from ai_cli.session_clients import PRESENT
+from ai_cli.session_launch import engine_command as launch_engine_command
+from ai_cli.session_launch import identity as launch_identity
 
 THREAD = "11111111-2222-4333-8444-555555555555"
 OTHER = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
@@ -139,11 +141,11 @@ def test_given_codex_outside_git_when_transferred_then_the_same_thread_resumes(e
     assert rows[1]["payload"]["cwd"] == str(env.worktree / "notes")
     assert rows[2]["payload"]["text"] == str(env.outside)
     assert codex_session._client().probe_thread(env.worktree, THREAD).state == PRESENT
-    resume = main._resolve_resume_target(
+    resume = launch_identity._resolve_resume_target(
         "cx", "myrepo-tst", None, "ada", is_remote=False, bare=True, repo_root=env.repo, reporter=LaunchReporter()
     )
     assert resume.title == title
-    assert main._bare_engine_command("cx", resume.title, env.worktree, None, "", [], resume=True) == [
+    assert launch_engine_command._bare_engine_command("cx", resume.title, env.worktree, None, "", [], resume=True) == [
         "codex",
         "--dangerously-bypass-approvals-and-sandbox",
         "resume",

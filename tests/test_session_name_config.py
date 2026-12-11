@@ -17,6 +17,7 @@ from ai_cli import config as _config
 from ai_cli import name_registry as reg
 from ai_cli import session_title
 from ai_cli.main import _cli_group
+from ai_cli.session_launch import identity as launch_identity
 
 LAYERS = ["flag", "environment", "local", "host", "defaults", "built-in"]
 LAYER_LABEL = {
@@ -134,11 +135,9 @@ def test_given_an_invalid_environment_value_when_launching_then_it_exits_two_bef
     before = fleet.tip()
     from name_fleet import quiet_reporter
 
-    from ai_cli import main
-
     reporter, stream = quiet_reporter()
     with pytest.raises(SystemExit) as caught:
-        main._resolve_session_identity(
+        launch_identity._resolve_session_identity(
             "c",
             "myrepo-box",
             "",
@@ -146,7 +145,7 @@ def test_given_an_invalid_environment_value_when_launching_then_it_exits_two_bef
             is_remote=False,
             use_tmux=True,
             legacy_prefix="myrepo",
-            naming=main._NamingRequest(),
+            naming=launch_identity._NamingRequest(),
             repo="myrepo",
             repo_alias="myrepo",
             host_alias="box",

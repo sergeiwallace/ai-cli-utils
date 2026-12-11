@@ -20,8 +20,8 @@ from name_fleet import STEM
 from test_iterm2 import make_iterm2_config
 
 from ai_cli import firstmate, session, session_adopt, session_naming, session_registry, session_title
-from ai_cli import main as main_module
 from ai_cli.iterm2 import _assign_iterm2_color_slot, _iterm2_palette
+from ai_cli.session_launch import launch as session_launch
 from ai_cli.session_script import get_engine_script
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
@@ -218,16 +218,15 @@ def test_given_index_named_sessions_when_colours_are_assigned_then_the_lowest_fr
 def test_given_a_launch_when_its_relaunch_command_is_recorded_then_a_human_title_replaces_the_naming_flags(
     monkeypatch, argv, name, expected
 ):
-    from ai_cli import main
 
     monkeypatch.setattr(sys, "argv", ["ai", *argv])
     session_name = f"{STEM}-probe-cleo" if name != "3" else f"{STEM}-3"
 
-    assert main._relaunch_argv(name, session_name) == expected
+    assert session_launch._relaunch_argv(name, session_name) == expected
 
 
-@pytest.mark.parametrize("flag", main_module._NAMING_FLAGS)
+@pytest.mark.parametrize("flag", session_launch._NAMING_FLAGS)
 def test_given_a_naming_flag_when_a_human_named_relaunch_is_recorded_then_the_flag_is_dropped(monkeypatch, flag):
     monkeypatch.setattr(sys, "argv", ["ai", "c", "-N", "cleo", flag, "probe"])
 
-    assert main_module._relaunch_argv("probe", f"{STEM}-probe-cleo") == ["ai", "c", f"{STEM}-probe-cleo"]
+    assert session_launch._relaunch_argv("probe", f"{STEM}-probe-cleo") == ["ai", "c", f"{STEM}-probe-cleo"]

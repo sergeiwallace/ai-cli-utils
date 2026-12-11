@@ -51,7 +51,9 @@ def test_given_missing_direnv_and_tmux_when_dry_running_through_cli_then_no_inst
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session.get_project_prefix", return_value="myproject"),
         patch("ai_cli.session.is_current_project_resolved", return_value=True),
-        patch("ai_cli.main._resolve_session_identity", return_value=("c-myproject-7", "myproject-7")),
+        patch(
+            "ai_cli.session_launch.identity._resolve_session_identity", return_value=("c-myproject-7", "myproject-7")
+        ),
         patch("ai_cli.main.os.execvp", side_effect=AssertionError("a dry run must not exec")),
     ):
         with pytest.raises(SystemExit) as exc_info:
