@@ -581,10 +581,10 @@ def _reconnect_reexec_argv(handoff_path: Path) -> list[str]:
 
 
 def _exec_reconnect_handoff(handoff_path: Path) -> NoReturn:
-    from . import main as _main
+    from .session_launch import terminal as _terminal
 
     argv = _reconnect_reexec_argv(handoff_path)
-    _main._exec_handoff(argv[0], argv)
+    _terminal._exec_handoff(argv[0], argv)
 
 
 def _try_reexec_reconnect(
@@ -1243,7 +1243,7 @@ def _read_remote_diagnostic_detail(
 def _read_remote_diagnostic(diagnostic_ssh_args: list[str], remote_diagnostic_file: str) -> tuple[int | None, str]:
     """``(the remote command's recorded exit status or None, its saved diagnostic)``, both then removed.
 
-    One read-only SSH command reads what the mosh wrapper left (:func:`ai_cli.main._mosh_remote_command`):
+    One read-only SSH command reads what the mosh wrapper left (:func:`ai_cli.session_launch.remote._mosh_remote_command`):
     the ``.status`` file a nonzero exit writes, the last 50 stderr lines, and the recorded
     agent startup diagnostic. tmux can exit successfully even when the agent did not.
     """

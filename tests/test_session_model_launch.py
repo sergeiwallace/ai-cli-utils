@@ -9,7 +9,10 @@ from unittest.mock import patch
 
 import pytest
 
-from ai_cli import agy_session, codex_session, firstmate, main, session_model, session_script
+from ai_cli import agy_session, codex_session, firstmate, session_model, session_script
+from ai_cli.session_launch import claude_resume as launch_claude_resume
+from ai_cli.session_launch import engine_command as launch_engine_command
+from ai_cli.session_launch import terminal as launch_terminal
 
 
 @pytest.fixture(autouse=True)
@@ -323,10 +326,10 @@ def test_given_personal_policy_when_building_bare_claude_command_then_injects_de
     _write_firstmate_config(cfg)
     _set_config_home(monkeypatch, cfg)
     monkeypatch.delenv(firstmate.ROLE_ENV, raising=False)
-    monkeypatch.setattr(main, "_is_root", lambda: False)
-    monkeypatch.setattr(main, "_pick_with_archive_restore", lambda *_a, **_kw: (None, None))
+    monkeypatch.setattr(launch_engine_command, "_is_root", lambda: False)
+    monkeypatch.setattr(launch_claude_resume, "_pick_with_archive_restore", lambda *_a, **_kw: (None, None))
 
-    ordinary = main._bare_engine_command("c", "myproject-ada", tmp_path, None, "", [])
+    ordinary = launch_engine_command._bare_engine_command("c", "myproject-ada", tmp_path, None, "", [])
     assert ordinary == [
         "claude",
         "--dangerously-skip-permissions",
@@ -340,7 +343,9 @@ def test_given_personal_policy_when_building_bare_claude_command_then_injects_de
         "myproject-ada",
     ]
 
-    override = main._bare_engine_command("c", "myproject-ada", tmp_path, None, "", ["--model", "haiku"])
+    override = launch_engine_command._bare_engine_command(
+        "c", "myproject-ada", tmp_path, None, "", ["--model", "haiku"]
+    )
     assert override == [
         "claude",
         "--dangerously-skip-permissions",
@@ -355,7 +360,7 @@ def test_given_personal_policy_when_building_bare_claude_command_then_injects_de
     ]
 
     monkeypatch.setenv(firstmate.ROLE_ENV, firstmate.ROLE)
-    chief = main._bare_engine_command("c", "myproject-chief-1", tmp_path, None, "", [])
+    chief = launch_engine_command._bare_engine_command("c", "myproject-chief-1", tmp_path, None, "", [])
     assert chief == [
         "claude",
         "--dangerously-skip-permissions",
@@ -375,10 +380,10 @@ def test_given_api_policy_when_building_bare_claude_command_then_uses_opus(tmp_p
     _write_policy(cfg, API_POLICY)
     _set_config_home(monkeypatch, cfg)
     monkeypatch.delenv(firstmate.ROLE_ENV, raising=False)
-    monkeypatch.setattr(main, "_is_root", lambda: False)
-    monkeypatch.setattr(main, "_pick_with_archive_restore", lambda *_a, **_kw: (None, None))
+    monkeypatch.setattr(launch_engine_command, "_is_root", lambda: False)
+    monkeypatch.setattr(launch_claude_resume, "_pick_with_archive_restore", lambda *_a, **_kw: (None, None))
 
-    cmd = main._bare_engine_command("c", "myproject-ada", tmp_path, None, "", [])
+    cmd = launch_engine_command._bare_engine_command("c", "myproject-ada", tmp_path, None, "", [])
     assert cmd == [
         "claude",
         "--dangerously-skip-permissions",
@@ -464,7 +469,7 @@ def test_given_personal_policy_when_building_bare_codex_command_then_injects_res
     _write_firstmate_config(cfg)
 
     monkeypatch.setattr(codex_session, "find_thread", lambda _name: None)
-    fresh = main._bare_engine_command("cx", "myproject-ada", tmp_path, None, "", [])
+    fresh = launch_engine_command._bare_engine_command("cx", "myproject-ada", tmp_path, None, "", [])
     assert fresh == [
         "codex",
         "--dangerously-bypass-approvals-and-sandbox",
@@ -476,7 +481,7 @@ def test_given_personal_policy_when_building_bare_codex_command_then_injects_res
     ]
 
     monkeypatch.setattr(codex_session, "find_thread", lambda _name: "11111111-1111-1111-1111-111111111111")
-    resumed = main._bare_engine_command("cx", "myproject-ada", tmp_path, None, "", [])
+    resumed = launch_engine_command._bare_engine_command("cx", "myproject-ada", tmp_path, None, "", [])
     assert resumed == [
         "codex",
         "--dangerously-bypass-approvals-and-sandbox",
@@ -491,7 +496,7 @@ def test_given_personal_policy_when_building_bare_codex_command_then_injects_res
     assert resumed[:3] == ["codex", "--dangerously-bypass-approvals-and-sandbox", "resume"]
 
     monkeypatch.setenv(firstmate.ROLE_ENV, firstmate.ROLE)
-    chief = main._bare_engine_command("cx", "myproject-chief-1", tmp_path, None, "", [])
+    chief = launch_engine_command._bare_engine_command("cx", "myproject-chief-1", tmp_path, None, "", [])
     assert chief == [
         "codex",
         "--dangerously-bypass-approvals-and-sandbox",
@@ -504,7 +509,9 @@ def test_given_personal_policy_when_building_bare_codex_command_then_injects_res
         "11111111-1111-1111-1111-111111111111",
     ]
 
-    override = main._bare_engine_command("cx", "myproject-chief-1", tmp_path, None, "", ["-m", "gpt-6-luna"])
+    override = launch_engine_command._bare_engine_command(
+        "cx", "myproject-chief-1", tmp_path, None, "", ["-m", "gpt-6-luna"]
+    )
     assert override == [
         "codex",
         "--dangerously-bypass-approvals-and-sandbox",
@@ -546,7 +553,7 @@ def test_given_personal_policy_when_codex_trampoline_launches_then_passes_resolv
     execs: list[list[str]] = []
     with (
         patch("ai_cli.codex_control.start"),
-        patch.object(main, "_exec_handoff", side_effect=lambda _bin, argv: execs.append(list(argv))),
+        patch.object(launch_terminal, "_exec_handoff", side_effect=lambda _bin, argv: execs.append(list(argv))),
     ):
         assert (
             codex_session.main(
@@ -694,7 +701,7 @@ def test_given_personal_policy_when_unconfined_agy_main_launches_then_passes_mod
     execs: list[list[str]] = []
     with (
         patch("ai_cli.trust.ensure_agy_workspace_trusted"),
-        patch.object(main, "_exec_handoff", side_effect=lambda _bin, argv: execs.append(list(argv))),
+        patch.object(launch_terminal, "_exec_handoff", side_effect=lambda _bin, argv: execs.append(list(argv))),
     ):
         assert (
             agy_session.main(

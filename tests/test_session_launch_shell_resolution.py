@@ -43,7 +43,7 @@ from legacy_run_state import legacy_run_state_helpers  # noqa: F401  (autouse fi
 from process_ownership import watch_tmux_directory
 from process_wait import process_wait_seconds
 
-from ai_cli.main import _do_session_launch
+from ai_cli.session_launch.launch import _do_session_launch
 from ai_cli.session_script import SESSION_SHELL_PREFERENCE, get_engine_script
 
 # Binaries the launch path and the harness scripts legitimately reach for. The
@@ -1080,7 +1080,7 @@ def test_given_direnv_available_when_once_launched_then_the_engine_runs_under_di
     # untouched: `_find_envrc` still reads the real .envrc above, `_direnv_prefix`
     # still makes the real decision, and the stub direnv below is really exec'd by
     # the command the launch path produced.
-    with patch("ai_cli.main._direnv_env_usable", return_value=True):
+    with patch("ai_cli.session_launch.terminal._direnv_env_usable", return_value=True):
         argv = _capture_once_argv(tmp_path)
     interpreter, command = argv[-3], argv[-1]
 

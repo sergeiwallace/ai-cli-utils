@@ -11,7 +11,8 @@ from unittest.mock import patch
 import pytest
 from conftest import run_cli
 
-from ai_cli import config, main, pi_session
+from ai_cli import config, pi_session
+from ai_cli.session_launch import engine_command as launch_engine_command
 from ai_cli.session_script import get_engine_script
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell script stub")
@@ -87,8 +88,10 @@ def test_given_pi_requiring_model_and_explicit_model_arg_when_building_flags_the
 
 def test_given_pi_requiring_model_when_generating_bare_and_tmux_commands_then_matches_policy():
     with patch("ai_cli.pi_session.provider_requires_model", return_value=True):
-        bare_default = main._bare_engine_command("p", "myproject-1", Path.cwd(), None, "--no-sandbox", [])
-        bare_with_model = main._bare_engine_command(
+        bare_default = launch_engine_command._bare_engine_command(
+            "p", "myproject-1", Path.cwd(), None, "--no-sandbox", []
+        )
+        bare_with_model = launch_engine_command._bare_engine_command(
             "p",
             "myproject-1",
             Path.cwd(),
@@ -139,7 +142,7 @@ def test_given_pi_meta_with_model_and_args_when_regenerated_then_preserves_model
     repo.mkdir()
     register_repo(repo, "myrepo")
     with patch("ai_cli.pi_session.provider_requires_model", return_value=True):
-        script = main._engine_script_from_meta(
+        script = launch_engine_command._engine_script_from_meta(
             {
                 "engine": "p",
                 "ai_name": "myrepo-tst-1",

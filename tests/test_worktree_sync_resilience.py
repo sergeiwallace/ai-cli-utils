@@ -9,8 +9,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
-from ai_cli import launch_logging, main, output
+from ai_cli import launch_logging, output
 from ai_cli.git_repair import operation_in_progress, sync_worktree_branch
+from ai_cli.session_launch import launch as session_launch
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -167,14 +168,17 @@ def test_given_detached_head_worktree_when_session_launches_then_no_pull_warning
             patch("ai_cli.main._direnv_setup.ensure_direnv", return_value=MagicMock(installed=True, detail="")),
             patch("ai_cli.session._resolve_is_remote", return_value=False),
             patch("ai_cli.trust.ensure_workspace_trusted"),
-            patch("ai_cli.main._resolve_session_identity", return_value=("c-myproject-1", "myproject-1")),
+            patch(
+                "ai_cli.session_launch.identity._resolve_session_identity",
+                return_value=("c-myproject-1", "myproject-1"),
+            ),
             patch("ai_cli.session.detect_repo_root", return_value=None),
             patch("ai_cli.session.create_worktree", return_value=(worktree, False)),
             patch("ai_cli.config.get_current_project_name", return_value="myproject"),
-            patch("ai_cli.main._exec_with_direnv", side_effect=SystemExit(0)),
+            patch("ai_cli.session_launch.terminal._exec_with_direnv", side_effect=SystemExit(0)),
         ):
             with pytest.raises(SystemExit) as exc_info:
-                main._do_session_launch(
+                session_launch._do_session_launch(
                     engine="c",
                     name="1",
                     resume=False,

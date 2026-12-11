@@ -9,9 +9,10 @@ from click.testing import CliRunner
 from name_fleet import HOST, HOST_ALIAS, REPO, STEM, build_fleet, quiet_reporter
 
 from ai_cli import config as _config
-from ai_cli import main, session_naming, session_title
 from ai_cli import name_registry as reg
+from ai_cli import session_naming, session_title
 from ai_cli.main import _cli_group
+from ai_cli.session_launch import identity as launch_identity
 
 ENGINES = ("c", "cx", "p", "g")
 
@@ -38,9 +39,9 @@ def fleet(tmp_path, monkeypatch):
     return result
 
 
-def _resolve_launch(engine: str, *, naming: main._NamingRequest | None = None, dry_run: bool = False) -> str:
+def _resolve_launch(engine: str, *, naming: launch_identity._NamingRequest | None = None, dry_run: bool = False) -> str:
     reporter, _stream = quiet_reporter()
-    _session_id, title = main._resolve_session_identity(
+    _session_id, title = launch_identity._resolve_session_identity(
         engine,
         STEM,
         "",
@@ -48,7 +49,7 @@ def _resolve_launch(engine: str, *, naming: main._NamingRequest | None = None, d
         is_remote=False,
         use_tmux=True,
         legacy_prefix=REPO,
-        naming=naming or main._NamingRequest(),
+        naming=naming or launch_identity._NamingRequest(),
         repo=REPO,
         repo_alias=REPO,
         host_alias=HOST_ALIAS,
@@ -116,7 +117,7 @@ def test_given_invalid_reserved_config_when_launching_then_it_exits_two_before_r
     reporter, stream = quiet_reporter()
 
     with pytest.raises(SystemExit) as caught:
-        main._resolve_session_identity(
+        launch_identity._resolve_session_identity(
             "c",
             STEM,
             "",
@@ -124,7 +125,7 @@ def test_given_invalid_reserved_config_when_launching_then_it_exits_two_before_r
             is_remote=False,
             use_tmux=True,
             legacy_prefix=REPO,
-            naming=main._NamingRequest(),
+            naming=launch_identity._NamingRequest(),
             repo=REPO,
             repo_alias=REPO,
             host_alias=HOST_ALIAS,
@@ -194,7 +195,7 @@ def test_given_a_preexisting_spare_later_added_to_reserved_config_when_taking_of
 def test_given_a_user_reserved_name_when_explicitly_requested_with_name_flag_then_launch_allows_it(fleet):
     _write_reserved(["ada"])
 
-    title = _resolve_launch("g", naming=main._NamingRequest(custom="ada"))
+    title = _resolve_launch("g", naming=launch_identity._NamingRequest(custom="ada"))
 
     assert title == f"{STEM}-ada"
     assert fleet.rows()["ada"]["title"] == f"{STEM}-ada"
