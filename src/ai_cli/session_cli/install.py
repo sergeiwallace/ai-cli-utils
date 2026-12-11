@@ -1,4 +1,4 @@
-"""The launch-time install check: version, editable checkout sync, background upgrade and re-exec."""
+"""The launch-time install check: installed version, editable checkout sync, background upgrade and launch reason."""
 
 import contextlib
 import json
