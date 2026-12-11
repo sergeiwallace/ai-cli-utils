@@ -273,6 +273,8 @@ DURABLE_FIELDS = (
     "boot_recipe",
     "supervisor_exit",
     "supervisor_identity",
+    "wind_down",
+    "exited_unroutable",
     "family",
     "canonical_name",
     "agent_identity",
@@ -364,6 +366,8 @@ def mark_ended(
         return
 
     def mark(doc: dict) -> bool:
+        from .session_run_state import full_exit
+
         target = next((r for r in doc["sessions"] if r.get("id") == record_id), None)
         if target is None and launcher_pid is not None:
             target = next((r for r in doc["sessions"] if r.get("launcher_pid") == launcher_pid), None)
@@ -382,7 +386,7 @@ def mark_ended(
                 ),
                 None,
             )
-        if target is None:
+        if target is None or full_exit(target):
             return False
         now = _now()
         if not target.get("ended_at"):
@@ -422,8 +426,12 @@ def record_exit(
     marked: list[dict] = []
 
     def mark(doc: dict) -> bool:
+        from .session_run_state import full_exit
+
         for record in doc["sessions"]:
             if name_or_id in (record.get("id"), record.get("name")):
+                if _document is None and full_exit(record):
+                    continue
                 record["exit"] = {"cause": cause, "at": stamp, "evidence": dict(evidence)}
                 if not record.get("ended_at"):
                     record["ended_at"] = stamp

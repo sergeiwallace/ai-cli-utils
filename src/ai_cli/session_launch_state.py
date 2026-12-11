@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import config
+from . import config, session_registry
 from . import session_run_state as state
 
 
@@ -112,11 +112,11 @@ def single_run_shell(name: str, command: list[str], launch_log: str | None = Non
     return shlex.join(single_run_command(name, command, launch_log, probe=probe))
 
 
-def handoff(name: str, delegate):
+def handoff(name: str, delegate, *, authorization: str = ""):
     def wrapped(file, args):
         import psutil
 
-        generation = state.begin(name, command=list(args))
+        generation = state.begin(name, command=list(args), authorization=authorization)
         if not state.mark_running(name, generation=generation):
             raise RuntimeError("startup persistence failed; agent was not started")
         try:
@@ -167,3 +167,19 @@ def reattach(name: str) -> None:
             state.register(name, recipe=record["boot_recipe"], host=record.get("owning_host", ""))
             return
     state.LOGGER.warning("legacy session has no complete boot recipe; boot replay requires an explicit new launch")
+
+
+def admit(reporter, session_id: str, boot_authorization: str, name, restored, detached: bool):
+    authorization = boot_authorization or ("explicit" if name and not restored else "")
+    try:
+        records = session_registry.load_registry()["sessions"]
+        prior = next((row for row in records if row.get("kind") == "local" and row.get("name") == session_id), {})
+        refusal = state.start_refusal(prior, authorization)
+    except (OSError, session_registry.RegistryError) as exc:
+        prior, refusal = {}, f"cannot read session launch state: {type(exc).__name__}; launch refused"
+    if refusal:
+        reporter.error("session", refusal)
+        if detached:
+            raise RuntimeError(refusal)
+        sys.exit(1)
+    return authorization, state.start_env_flags(prior, authorization)

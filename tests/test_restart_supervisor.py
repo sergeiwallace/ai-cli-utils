@@ -386,6 +386,43 @@ def test_given_failed_request_when_waiting_then_ac_a_1_no_child_relaunch(fenced_
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX supervisor fixture")
 @pytest.mark.real_tmux
+@pytest.mark.parametrize("supervisor_fixture", ["current"], indirect=True)
+def test_given_full_exit_claim_when_the_client_quits_then_the_generated_supervisor_acknowledges_and_stops(
+    supervisor_fixture,
+):
+    root, _script, supervisor = supervisor_fixture
+    launches = root / "launches"
+    agent = psutil.Process(_wait_for(lambda: _launch_records(launches), supervisor)[0]["pid"])
+    registry = session_run_state.registry
+
+    def claim(doc):
+        row = session_run_state._find(doc, SESSION)
+        row["wind_down"] = {
+            "version": 1,
+            "request_id": "request-1",
+            "generation": row["generation"],
+            "boot_id": row["boot_id"],
+            "phase": "quit_claimed",
+            "targets": {
+                "supervisor": {"pid": supervisor.pid, "started_at": psutil.Process(supervisor.pid).create_time()},
+                "agent": {"pid": agent.pid, "started_at": agent.create_time()},
+                "descendants": [],
+            },
+        }
+        return True
+
+    registry._mutate(claim)
+    agent.terminate()
+    assert supervisor.wait(timeout=_PROCESS_WAIT_SECONDS) == 0
+
+    row = session_run_state._find(registry.load_registry(), SESSION)
+    assert row["wind_down"]["supervisor_acknowledged_at"]
+    assert len(_launch_records(launches)) == 1
+    assert len((root / "child-launches").read_text(encoding="utf-8").splitlines()) == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX supervisor fixture")
+@pytest.mark.real_tmux
 @pytest.mark.parametrize("supervisor_fixture", ["fenced"], indirect=True)
 def test_given_failed_request_when_warned_then_ac_a_2_exact_recovery_command(fenced_supervisor):
     root, supervisor = fenced_supervisor

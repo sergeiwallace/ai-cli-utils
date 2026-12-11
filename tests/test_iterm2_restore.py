@@ -985,3 +985,18 @@ def test_given_a_wound_down_record_when_restoring_then_it_follows_the_host_reboo
         "restore.relaunch.scenarios.host_reboot = false)"
     ) in out
     assert machine.system.typed() == []
+
+
+def test_given_full_exit_receipt_when_restoring_then_only_the_neighbor_is_typed(machine):
+    machine.config("[iterm2.persistence.restore.relaunch.scenarios]\nhost_reboot = true")
+    target = _record("c-myproject-9", exit_cause="maintenance_wind_down")
+    target.update(generation="generation-1", wind_down={"version": 1, "generation": "generation-1", "phase": "exited"})
+    machine.system.gone = {target["name"]}
+    machine.seat(target, _record("c-myproject-1"))
+
+    code, out, _ = _restore()
+
+    assert code == 0
+    assert "full exit blocks terminal restore" in out
+    assert [_typed_text(script) for _, script in machine.system.typed()] == ["cd /work/myproject && ai c 1"]
+    assert _registry_records(machine)[target["name"]]["wind_down"] == target["wind_down"]
