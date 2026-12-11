@@ -1,5 +1,7 @@
 """Durable, generation-fenced teardown for an owning-host session."""
 
+import hashlib
+import json
 import math
 import os
 import re
@@ -7,7 +9,9 @@ import signal
 import subprocess
 import sys
 import time
+from copy import deepcopy
 from dataclasses import asdict, dataclass
+from pathlib import Path
 
 import psutil
 from portalocker.exceptions import LockException
@@ -63,8 +67,10 @@ def _process(target: ProcessIdentity) -> psutil.Process | None:
         return None
 
 
-def _tmux(args: list[str], timeout: float = 2) -> str | None:
+def _tmux(args: list[str], timeout: float = 2, *, socket: str | None = None) -> str | None:
     try:
+        if socket is not None:
+            args = ["-S", socket, *args]
         result = subprocess.run(tmux_binary.argv(*args), capture_output=True, text=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired as exc:
         # A loaded host can answer slowly; report it as an ordinary failure to establish ownership.
@@ -94,14 +100,41 @@ def _tmux_server(target: TmuxIdentity, timeout: float = 2) -> int | None:
     return int(fields[2])
 
 
-def _tmux_session_gone(session_id: str, timeout: float = 2) -> bool:
+def _tmux_session_gone(session_id: str, timeout: float = 2, *, socket: str | None = None) -> bool:
     """True when tmux names no session ``session_id``.
 
     ``display-message`` and ``if-shell -F`` accept a target that names no session and
     expand their format with empty fields, exit 0 (tmux 3.7c), so only ``has-session``
     tells a session that ended from one that changed owner.
     """
-    return _tmux(["has-session", "-t", session_id], timeout=timeout) is None
+    arguments = ["has-session", "-t", session_id]
+    if socket is None:
+        return _tmux(arguments, timeout=timeout) is None
+    return _tmux(arguments, timeout=timeout, socket=socket) is None
+
+
+_TMUX_FENCE = "#{session_id}|#{@ai_cli_session_generation}"
+_TMUX_PANE_FENCE = (
+    _TMUX_FENCE
+    + "|#{pid}|#{session_windows}|#{window_linked}|#{window_panes}|#{pane_id}|#{pane_dead}|#{pane_pid}|#{pane_dead_time}"
+)
+
+
+def _kill_tmux(session_id: str, expected: str, *, fence: str = _TMUX_FENCE, socket: str | None = None) -> None:
+    if not re.fullmatch(r"\$[0-9]+", session_id):
+        raise ValueError("invalid tmux session identity")
+    arguments = [
+        "if-shell",
+        "-F",
+        "-t",
+        session_id,
+        f"#{{==:{fence},{expected}}}",
+        f"kill-session -t '{session_id}'",
+        "display-message -p __ownership_mismatch__",
+    ]
+    answer = _tmux(arguments) if socket is None else _tmux(arguments, socket=socket)
+    if answer is not None and "__ownership_mismatch__" in answer and not _tmux_session_gone(session_id, socket=socket):
+        raise ValueError("tmux session identity mismatch")
 
 
 def _cleanup(targets: dict, timeout: float) -> list[str]:
@@ -163,20 +196,385 @@ def _cleanup(targets: dict, timeout: float) -> list[str]:
     errors.extend(f"pid {target.pid} survived teardown" for target in pending)
     # A refused identity must also prevent indirect termination through tmux.
     if tmux and not errors and server is not None:
-        answer = _tmux(
-            [
-                "if-shell",
-                "-F",
-                "-t",
-                tmux.session_id,
-                "#{==:#{session_id}|#{@ai_cli_session_generation}," + tmux.session_id + "|" + tmux.generation + "}",
-                f"kill-session -t '{tmux.session_id}'",
-                "display-message -p __ownership_mismatch__",
-            ]
-        )
-        if answer is not None and "__ownership_mismatch__" in answer and not _tmux_session_gone(tmux.session_id):
-            errors.append("tmux session identity mismatch")
+        _kill_tmux(tmux.session_id, f"{tmux.session_id}|{tmux.generation}")
     return errors
+
+
+def full_exit_socket(session_id: str, server: int) -> dict:
+    """Pin the server socket and birth identity when a compatible wrapper binds."""
+    address = os.environ.get("TMUX", "").rsplit(",", 2)[0] or None
+    socket = _tmux(["display-message", "-p", "-t", session_id, "#{socket_path}"], socket=address)
+    if not socket or not Path(socket).is_absolute():
+        raise ValueError("absolute tmux socket path could not be established")
+    return {"socket": socket, "pid": server, "started_at": psutil.Process(server).create_time()}
+
+
+def _maintenance_tmux(tmux: dict, *, dead: bool) -> None:
+    """Prove single-pane ownership before arming, or before removing a dead pane.
+
+    tmux 3.8 can omit the PID as soon as the PTY closes. The death time
+    corroborates that tmux reaped the child and fences the observed dead pane.
+    """
+    server, session_id, pane, supervisor = (tmux[k] for k in ("server", "session_id", "pane", "supervisor"))
+    if (
+        not re.fullmatch(r"\$[0-9]+", session_id)
+        or not re.fullmatch(r"[A-Za-z0-9_-]+", tmux["generation"])
+        or not re.fullmatch(r"%[0-9]+", pane)
+        or type(supervisor) is not int
+        or type(server["pid"]) is not int
+    ):
+        raise ValueError("invalid full-exit tmux identity")
+    socket = server["socket"]
+    expected = f"{session_id}|{tmux['generation']}|{server['pid']}|1|0|1|{pane}|{int(dead)}"
+    if _tmux_session_gone(session_id, socket=socket):
+        if dead:
+            return
+        raise ValueError("exact tmux session is absent")
+    if psutil.Process(server["pid"]).create_time() != server["started_at"]:
+        raise ValueError("tmux server process identity changed")
+    proof = _tmux(["display-message", "-p", "-t", session_id, _TMUX_PANE_FENCE], socket=socket)
+    identity, _, death_time = (proof or "").rpartition("|")
+    identity, _, pane_pid = identity.rpartition("|")
+    reaped_without_pid = dead and not pane_pid and bool(death_time)
+    if (
+        proof is None
+        or identity != expected
+        or (death_time and not re.fullmatch(r"[1-9][0-9]*", death_time))
+        or (pane_pid != str(supervisor) and not reaped_without_pid)
+    ):
+        raise ValueError("tmux session does not have the one expected owned pane")
+    if dead:
+        _kill_tmux(session_id, proof, fence=_TMUX_PANE_FENCE, socket=socket)
+        if not _tmux_session_gone(session_id, socket=socket):
+            raise ValueError("exact tmux session still exists")
+
+
+def _checkpoint(path: object, request: str, row: dict, agent: dict) -> dict:
+    """Bind the native driver's checkpoint receipt to the request and its contents."""
+    if not isinstance(path, str) or not Path(path).is_absolute():
+        raise ValueError("an absolute checkpoint receipt path is required")
+    try:
+        with Path(path).open("rb") as handle:
+            contents = handle.read(65537)
+        receipt = json.loads(contents) if len(contents) <= 65536 else None
+    except (OSError, ValueError) as exc:
+        raise ValueError("checkpoint receipt could not be read") from exc
+    if (
+        not isinstance(receipt, dict)
+        or receipt.get("name") != row["name"]
+        or receipt.get("generation") != row["generation"]
+        or receipt.get("agent") != agent
+        or receipt.get("request_id") != request
+        or not isinstance(receipt.get("conversation_id"), str)
+        or not receipt["conversation_id"]
+    ):
+        raise ValueError("checkpoint receipt lacks the expected request, client, generation or conversation binding")
+    return {"path": path, "conversation_id": receipt["conversation_id"], "sha256": hashlib.sha256(contents).hexdigest()}
+
+
+def _full_exit_row(doc: dict, name: str, generation: str) -> dict:
+    row = state._find(doc, name)
+    host = state.config.load_config(read_only=True).get("machine", {}).get("host_id") or doc["machine"]
+    if (
+        not generation
+        or row.get("generation") != generation
+        or not session_naming.machine_identity(host).matches(row.get("owning_host"))
+    ):
+        raise ValueError("session host or generation mismatch")
+    return row
+
+
+def _owned_descendants(targets: dict) -> list[dict]:
+    supervisor = _process(ProcessIdentity(**targets["supervisor"]))
+    agent = _process(ProcessIdentity(**targets["agent"]))
+    if supervisor is None or agent is None or supervisor not in agent.parents():
+        raise ValueError("live agent ancestry does not match the recorded supervisor")
+    if supervisor.pid == os.getpid() or supervisor in psutil.Process().parents():
+        raise ValueError("full exit driver must run outside the targeted session")
+    if os.getsid(supervisor.pid) != supervisor.pid:
+        raise ValueError("supervisor does not own its terminal process session")
+    return _descendants(supervisor)
+
+
+def _descendants(supervisor: psutil.Process) -> list[dict]:
+    result = []
+    for process in supervisor.children(recursive=True):
+        try:
+            result.append(asdict(ProcessIdentity(process.pid, process.create_time())))
+        except psutil.NoSuchProcess:
+            continue
+    return result
+
+
+def _session_processes_remain(supervisor_pid: int) -> bool:
+    """Check the POSIX terminal session, including processes reparented during quit."""
+    for process in psutil.process_iter(["status"]):
+        if process.info["status"] in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
+            continue
+        try:
+            if os.getsid(process.pid) == supervisor_pid:
+                return True
+        except ProcessLookupError:
+            continue
+    return False
+
+
+def _require_full_exit_boot(row: dict) -> None:
+    from . import session_boot_unit
+
+    cfg = state.settings()
+    if not cfg["on_boot"] or state.WIND_DOWN_CAUSE not in cfg["causes"]:
+        raise ValueError("boot relaunch for maintenance exits is disabled")
+    if (
+        row.get("relaunch", "auto") not in ("auto", "always")
+        or row.get("remote_takeover")
+        or state.tombstone_path(row["name"], row["owning_host"]).exists()
+    ):
+        raise ValueError("owning session policy or safety state forbids boot relaunch")
+    if not session_boot_unit.manage("status").endswith(": installed and enabled"):
+        raise ValueError("boot relaunch unit is absent, disabled or outdated")
+
+
+def _full_exit_targets(row: dict, reboot: bool) -> tuple[str, dict]:
+    generation = row["generation"]
+    supervisor = row.get("supervisor_identity") or {}
+    boot = registry.current_boot_id()
+    if not boot or boot != row.get("boot_id"):
+        raise ValueError("owning boot identity cannot be verified")
+    if state.run_state(row) != "running" or state.exit_teardown(row) or row.get("wind_down") or row.get("probe"):
+        raise ValueError("session does not have an unclaimed running generation")
+    if (
+        supervisor.get("generation") != generation
+        or supervisor.get("full_exit_protocol") != state.FULL_EXIT_PROTOCOL
+        or not supervisor.get("full_exit_tmux")
+    ):
+        raise ValueError("supervisor does not support full exit; explicitly relaunch it first")
+    agent = _verified_agent(row)
+    if agent is None or state.family_for(row["name"]) not in ("claude", "codex", "antigravity"):
+        raise ValueError("exclusive client identity is missing or unsupported")
+    refusal = state.boot_recipe_refusal(row)
+    if refusal:
+        raise ValueError(refusal)
+    if reboot:
+        _require_full_exit_boot(row)
+    tmux = dict(supervisor["tmux"], server=supervisor["full_exit_tmux"], supervisor=supervisor["pid"])
+    fmt = "#{session_name}|#{pane_id}"
+    placement = _tmux(["display-message", "-p", "-t", tmux["session_id"], fmt], socket=tmux["server"]["socket"])
+    session_name, _, pane = (placement or "").partition("|")
+    if session_name != row["name"] or not re.fullmatch(r"%[0-9]+", pane):
+        raise ValueError("tmux pane has no exact session binding")
+    tmux["pane"] = pane
+    _maintenance_tmux(tmux, dead=False)
+    targets = {"agent": asdict(agent), "supervisor": {k: supervisor[k] for k in ("pid", "started_at")}, "tmux": tmux}
+    targets["descendants"] = _owned_descendants(targets)
+    return boot, targets
+
+
+def _exit_options(generation: str, request: str, payload: dict) -> dict:
+    reboot = payload.get("reboot_auto_launch")
+    source, reboot_source = payload.get("source"), payload.get("reboot_source")
+    if (
+        type(reboot) is not bool
+        or source not in ("maintenance", "handoff")
+        or not isinstance(reboot_source, str)
+        or not reboot_source
+    ):
+        raise ValueError("request must resolve its source, reboot choice and reboot source")
+    return {
+        "request_id": request,
+        "generation": generation,
+        "reboot_auto_launch": reboot,
+        "source": source,
+        "reboot_source": reboot_source,
+    }
+
+
+def _arm_full_exit(row: dict, request: str, payload: dict) -> dict:
+    generation = row["generation"]
+    options = _exit_options(generation, request, payload)
+    previous = state.full_exit(row)
+    if previous:
+        if any(previous.get(k) != v for k, v in options.items()) or previous["checkpoint"]["path"] != payload.get(
+            "checkpoint"
+        ):
+            raise ValueError("request conflicts with the committed full exit")
+        return previous
+    boot, targets = _full_exit_targets(row, options["reboot_auto_launch"])
+    checkpoint = _checkpoint(payload.get("checkpoint"), request, row, targets["agent"])
+    return dict(
+        options,
+        version=state.FULL_EXIT_PROTOCOL,
+        cause=state.WIND_DOWN_CAUSE,
+        phase="armed",
+        at=registry._now(),
+        boot_id=boot,
+        checkpoint=checkpoint,
+        targets=targets,
+        name=row["name"],
+        owning_host=row["owning_host"],
+        client=state.family_for(row["name"]),
+    )
+
+
+def _require_exit_boot(intent: dict) -> None:
+    if intent["phase"] != "exited" and registry.current_boot_id() != intent["boot_id"]:
+        raise ValueError("owning boot changed before completion could be proved")
+
+
+def full_exit_operation(name: str, generation: str, request: str, operation: str, payload: dict) -> dict:
+    """Drive the owning-host maintenance transaction through its durable registry row."""
+    from . import session_reconcile, session_restart
+
+    if operation in ("status", "admission", "preflight"):
+        row = _full_exit_row(registry.load_registry(), name, generation)
+        intent = state.full_exit(row)
+        if operation == "admission":
+            return {"allowed": not intent, "reason": "full exit owns this generation" if intent else None}
+        if operation == "preflight":
+            options = _exit_options(generation, request, payload)
+            boot, targets = _full_exit_targets(row, options["reboot_auto_launch"])
+            return dict(options, phase="ready", boot_id=boot, targets=targets)
+        if not intent or intent["request_id"] != request:
+            raise ValueError("no matching full exit request")
+        _require_exit_boot(intent)
+        return intent
+
+    reply: dict = {}
+
+    def change(doc):
+        row = _full_exit_row(doc, name, generation)
+        intent = state.full_exit(row)
+        if operation == "arm":
+            armed = _arm_full_exit(row, request, payload)
+            _require_exit_boot(armed)
+            reply.update(deepcopy(armed))
+            if intent:
+                return False
+            row["wind_down"] = armed
+            return True
+        if not intent or intent["request_id"] != request:
+            raise ValueError("no matching full exit request")
+        _require_exit_boot(intent)
+        if operation == "cancel":
+            if intent["phase"] != "armed":
+                raise ValueError("quit may have been submitted; recover this request")
+            _maintenance_tmux(intent["targets"]["tmux"], dead=False)
+            _owned_descendants(intent["targets"])
+            row.pop("wind_down")
+            reply.update(deepcopy(intent), phase="cancelled")
+            return True
+        if operation == "claim-quit":
+            reply["quit_authorized"] = intent["phase"] == "armed"
+            if reply["quit_authorized"]:
+                targets = intent["targets"]
+                if _checkpoint(intent["checkpoint"]["path"], request, row, targets["agent"]) != intent["checkpoint"]:
+                    raise ValueError("checkpoint receipt changed before quit")
+                if intent["reboot_auto_launch"]:
+                    _require_full_exit_boot(row)
+                _maintenance_tmux(intent["targets"]["tmux"], dead=False)
+                for identity in _owned_descendants(targets):
+                    if identity not in targets["descendants"]:
+                        targets["descendants"].append(identity)
+                intent["phase"] = "quit_claimed"
+                intent["quit_claimed_at"] = registry._now()
+            reply.update(deepcopy(intent))
+            return reply["quit_authorized"]
+        if operation == "ack-quit":
+            if intent["phase"] == "armed":
+                raise ValueError("quit was not claimed")
+            reply.update(deepcopy(intent))
+            if intent.get("quit_acknowledged_at") or intent["phase"] == "exited":
+                return False
+            intent["quit_acknowledged_at"] = registry._now()
+            reply.update(deepcopy(intent))
+            return True
+        if intent["phase"] == "exited":
+            reply.update(deepcopy(intent))
+            return False
+        if intent["phase"] != "quit_claimed" or not intent.get("supervisor_acknowledged_at"):
+            raise ValueError("waiting for the supervisor to acknowledge final stop")
+        targets = intent["targets"]
+        if any(
+            _process(ProcessIdentity(**target)) is not None
+            for target in [targets["agent"], targets["supervisor"], *targets["descendants"]]
+        ):
+            raise ValueError("recorded client, supervisor or owned descendant is still running")
+        if _session_processes_remain(targets["supervisor"]["pid"]):
+            raise ValueError("a process still belongs to the target terminal session")
+        if session_reconcile._process_alive(row) is not False:
+            raise ValueError("absence of a replacement client or wrapper could not be proved")
+        _maintenance_tmux(targets["tmux"], dead=True)
+        if registry._local_session_alive(name, missing_binary_is_absent=False) is not False:
+            raise ValueError("absence of the named tmux session could not be proved")
+        now = registry._now()
+        intent.update(phase="exited", completed_at=now, receipt_id=request)
+        evidence = {
+            "source": "full_exit",
+            "receipt_id": request,
+            "generation": generation,
+            "client_absent": True,
+            "descendants_absent": True,
+            "supervisor_absent": True,
+            "tmux_absent": True,
+        }
+        registry.record_exit(row["id"], cause=state.WIND_DOWN_CAUSE, evidence=evidence, at=now, _document=doc)
+        row.update(
+            run_state="exited",
+            exited_unroutable=True,
+            changed_at=now,
+            ended_at=now,
+            supervisor_exit=dict(row["exit"]),
+            transition_seq=max(time.monotonic_ns(), row.get("transition_seq", 0) + 1),
+        )
+        reply.update(deepcopy(intent), evidence=evidence)
+        intent["evidence"] = evidence
+        return True
+
+    if operation in ("arm", "claim-quit"):
+        with session_restart.session_lock(name) as check_lock:
+            check_lock()
+            if session_restart.state_paths(name)[2].exists():
+                raise ValueError("a restart request still owns this session")
+            registry._mutate(change, timeout=2)
+    else:
+        registry._mutate(change, timeout=2)
+    return reply
+
+
+def supervisor_full_exit(name: str, generation: str, supervisor_pid: int) -> bool:
+    """Tell the owning wrapper to finish without spawning a replacement."""
+    matched = False
+
+    def change(doc):
+        nonlocal matched
+        row = state._find(doc, name)
+        if row.get("generation") != generation:
+            raise ValueError("stale supervisor generation")
+        intent = state.full_exit(row)
+        if not intent:
+            return False
+        _require_exit_boot(intent)
+        matched = True
+        targets = intent["targets"]
+        if (
+            targets["supervisor"]["pid"] != supervisor_pid
+            or supervisor_pid not in {parent.pid for parent in psutil.Process().parents()}
+            or _process(ProcessIdentity(**targets["supervisor"])) is None
+            or _process(ProcessIdentity(**targets["agent"])) is not None
+        ):
+            raise ValueError("supervisor cannot prove the recorded client has stopped")
+        if intent.get("supervisor_acknowledged_at"):
+            return False
+        supervisor = psutil.Process(supervisor_pid)
+        descendants = targets["descendants"]
+        for identity in _descendants(supervisor):
+            if identity not in descendants:
+                descendants.append(identity)
+        intent["supervisor_acknowledged_at"] = registry._now()
+        return True
+
+    registry._mutate(change, timeout=2)
+    return matched
 
 
 def exit_session(
