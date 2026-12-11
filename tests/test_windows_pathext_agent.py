@@ -24,11 +24,17 @@ from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from launch_naming import stub_identity
 
 from ai_cli import compact_transport, foreground, main
+from ai_cli.session_launch import agy_once as launch_agy_once
+from ai_cli.session_launch import engine_command as launch_engine_command
+from ai_cli.session_launch import identity as launch_identity
+from ai_cli.session_launch import launch as session_launch
+from ai_cli.session_launch import remote as launch_remote
+from ai_cli.session_launch import terminal as launch_terminal
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 # Taken at import, before the suite's autouse fixture routes it to os.execvp.
-_RUN_ON_THIS_CONSOLE = main._run_on_this_console
+_RUN_ON_THIS_CONSOLE = launch_terminal._run_on_this_console
 
 # The real Popen, taken before the suite's spawn guard: the `claude` these tests start is
 # the stand-in below, never a real agent.
@@ -107,8 +113,18 @@ def test_given_windows_and_a_pathext_only_agent_when_a_bare_launch_hands_off_the
     project = tmp_path / "project"
     project.mkdir()
     monkeypatch.chdir(project)
-    monkeypatch.setattr(main, "sys", _WindowsSys())
-    monkeypatch.setattr(main, "_run_on_this_console", _RUN_ON_THIS_CONSOLE)
+    launch_sys = _WindowsSys()
+    for module in (
+        main,
+        launch_terminal,
+        launch_engine_command,
+        launch_remote,
+        launch_agy_once,
+        launch_identity,
+        session_launch,
+    ):
+        monkeypatch.setattr(module, "sys", launch_sys)
+    monkeypatch.setattr(launch_terminal, "_run_on_this_console", _RUN_ON_THIS_CONSOLE)
     with (
         patch("sys.argv", ["ai", "c", "--bare"]),
         patch("ai_cli.config.load_config", return_value={}),

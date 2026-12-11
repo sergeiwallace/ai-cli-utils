@@ -13,7 +13,8 @@ import pytest
 from conftest import remote_allocation_reply
 
 from ai_cli import transport as _transport
-from ai_cli.main import _REMOTE_SHELL_PROBE_CMD, cli
+from ai_cli.main import cli
+from ai_cli.session_launch.remote import _REMOTE_SHELL_PROBE_CMD
 
 LOADED = "1111111111111111111111111111111111111111"
 INSTALLED = "2222222222222222222222222222222222222222"
@@ -83,7 +84,7 @@ def test_given_update_installed_during_remote_ssh_when_link_drops_then_reexecs_i
         patch("ai_cli.session.get_project_prefix", return_value="session"),
         patch("ai_cli.config.get_project_aliases", return_value={}),
         patch("ai_cli.main.trigger_background_update"),
-        patch("ai_cli.main._track_launch", return_value="rec-42"),
+        patch("ai_cli.session_launch.launch._track_launch", return_value="rec-42"),
         patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
         patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
         patch("subprocess.run", side_effect=fake_run),
@@ -112,8 +113,11 @@ def test_given_update_installed_during_remote_ssh_when_link_drops_then_reexecs_i
 
     with (
         patch("sys.argv", ["ai", "internal", "resume-reconnect", str(handoff_path)]),
-        patch("ai_cli.main._mark_session_ended", side_effect=lambda _rep, rid, **_kw: ended_records.append(rid)),
-        patch("ai_cli.main._receive_remote_exit", return_value=False),
+        patch(
+            "ai_cli.session_launch.launch._mark_session_ended",
+            side_effect=lambda _rep, rid, **_kw: ended_records.append(rid),
+        ),
+        patch("ai_cli.session_launch.remote._receive_remote_exit", return_value=False),
         patch("ai_cli.transport.subprocess.call", side_effect=fake_ssh),
         patch("subprocess.run", side_effect=capture_cleanup),
         patch("ai_cli.transport._monotonic", side_effect=lambda: clock["now"]),
@@ -178,7 +182,7 @@ def test_given_credential_outage_during_reexec_handoff_when_resumed_then_waits_w
         patch("ai_cli.session.get_project_prefix", return_value="session"),
         patch("ai_cli.config.get_project_aliases", return_value={}),
         patch("ai_cli.main.trigger_background_update"),
-        patch("ai_cli.main._track_launch", return_value=None),
+        patch("ai_cli.session_launch.launch._track_launch", return_value=None),
         patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
         patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
         patch("subprocess.run", side_effect=_fake_probe),

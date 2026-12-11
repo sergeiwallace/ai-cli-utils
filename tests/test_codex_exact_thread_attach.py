@@ -14,6 +14,8 @@ from test_session_reload_loop import _pane_history, _start_session, _wait_for_ag
 from test_session_reload_loop import tmux_socket as tmux_socket
 
 from ai_cli import main
+from ai_cli.session_launch import claude_resume as launch_claude_resume
+from ai_cli.session_launch import terminal as launch_terminal
 from ai_cli.session_script import get_engine_script
 
 pytestmark = [pytest.mark.real_tmux, pytest.mark.skipif(os.name != "posix", reason="POSIX tmux launcher")]
@@ -77,8 +79,8 @@ def test_given_same_directory_collision_when_local_slot_resumes_then_attach_and_
     assert listed.exit_code == 0, listed.output
     assert SLOT in listed.output
     attached = []
-    monkeypatch.setattr(main, "_resume_suspended_panes", lambda _name: None)
-    monkeypatch.setattr(main, "_exec_tmux", lambda argv: attached.append(argv))
+    monkeypatch.setattr(launch_claude_resume, "_resume_suspended_panes", lambda _name: None)
+    monkeypatch.setattr(launch_terminal, "_exec_tmux", lambda argv: attached.append(argv))
     # Live attach does not require persisted proof; it reaches the same pane even
     # when the native store is unavailable, rather than starting another thread.
     state_record.write_text("unreadable identity metadata\n")

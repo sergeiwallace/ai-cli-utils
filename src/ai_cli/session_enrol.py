@@ -214,7 +214,7 @@ def enrol_session(name: str, *, dry_run: bool = False) -> None:
 
 def _live_recipe(name: str, cwd: str, argv: list[str], host: str) -> tuple[dict, str]:
     """Validate launch evidence and render its current replacement without executing it."""
-    from .main import _engine_script_from_meta
+    from .session_launch.engine_command import _engine_script_from_meta
 
     script = config.get_xdg_state_home() / "sessions" / f"{name}.sh"
     if argv != [str(script)] and not (
@@ -366,7 +366,7 @@ def _enrol_live(name: str, *, dry_run: bool) -> str:
     # terminal command or changes a supervisor generation inside the transaction.
     if _pane_snapshot(name) != pane or script.read_bytes() not in (source, replacement.encode("utf-8")):
         raise ValueError("live pane changed during enrolment; retry")
-    from .main import _write_launch_script_if_changed
+    from .session_launch.engine_command import _write_launch_script_if_changed
 
     status = "registered"
 

@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
-from ai_cli.main import _do_session_launch
+from ai_cli.session_launch.launch import _do_session_launch
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -43,7 +43,7 @@ def local_plan():
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session.get_project_prefix", return_value="test"),
         patch("ai_cli.session.is_current_project_resolved", return_value=True),
-        patch("ai_cli.main._resolve_session_identity", return_value=("c-test-7", "test-7")),
+        patch("ai_cli.session_launch.identity._resolve_session_identity", return_value=("c-test-7", "test-7")),
         patch("ai_cli.tmux_setup.tmux_present", return_value=True),
     ):
         yield
