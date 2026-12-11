@@ -6,7 +6,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import config, name_registry, session_registry
+import portalocker
+
+from . import config, host_fence, name_registry, session_registry
 from . import session_run_state as state
 
 
@@ -171,19 +173,36 @@ def reattach(name: str) -> None:
 
 def admit(reporter, session_id: str, boot_authorization: str, name, restored, detached: bool):
     authorization = boot_authorization or ("explicit" if name and not restored else "")
+    start = boot_authorization or ("explicit" if not restored else "")
+
+    def admit_and_reserve(doc):
+        prior = next(
+            (row for row in doc["sessions"] if row.get("kind") == "local" and row.get("name") == session_id), {}
+        )
+        if refusal := host_fence.refusal(doc, start) or state.start_refusal(prior, authorization):
+            raise ValueError(refusal)
+        return host_fence.reserve(doc, session_id)
+
     try:
-        records = session_registry.load_registry()["sessions"]
-        prior = next((row for row in records if row.get("kind") == "local" and row.get("name") == session_id), {})
-        refusal = state.start_refusal(prior, authorization)
         registry = name_registry.discover().registry
         title = state.canonical_name(session_id)
         if registry is not None and (retirement := name_registry.cached_retirement(registry, title)):
-            refusal = f"{title} is {retirement} and its name stays reserved"
-    except (OSError, session_registry.RegistryError, name_registry.RegistryError) as exc:
-        prior, refusal = {}, f"cannot read session launch state: {type(exc).__name__}; launch refused"
-    if refusal:
+            raise ValueError(f"{title} is {retirement} and its name stays reserved")
+        session_registry._mutate(admit_and_reserve, dirty=False, timeout=2)
+    except (
+        ValueError,
+        OSError,
+        session_registry.RegistryError,
+        name_registry.RegistryError,
+        portalocker.exceptions.LockException,
+    ) as exc:
+        refusal = (
+            str(exc)
+            if isinstance(exc, ValueError)
+            else (f"cannot access session launch state: {type(exc).__name__}; launch refused")
+        )
         reporter.error("session", refusal)
         if detached:
-            raise RuntimeError(refusal)
+            raise RuntimeError(refusal) from exc
         sys.exit(1)
-    return authorization, state.start_env_flags(prior, authorization)
+    return start, state.start_env_flags(start)

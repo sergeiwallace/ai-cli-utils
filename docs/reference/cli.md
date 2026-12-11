@@ -92,6 +92,10 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai sessions _begin`](#ai-sessions-_begin) |  |
 | [`ai sessions _bind-exit-tmux`](#ai-sessions-_bind-exit-tmux) |  |
 | [`ai sessions _exit-receipt`](#ai-sessions-_exit-receipt) |  |
+| [`ai sessions _host-fence`](#ai-sessions-_host-fence) | Manage this boot's automatic launch fence. |
+| [`ai sessions _host-fence release`](#ai-sessions-_host-fence-release) | Release an owned launch fence. |
+| [`ai sessions _host-fence status`](#ai-sessions-_host-fence-status) | Show the launch fence and pending pre-fence reservations. |
+| [`ai sessions _host-fence take`](#ai-sessions-_host-fence-take) | Hold automatic launches for this boot. |
 | [`ai sessions _run`](#ai-sessions-_run) | Keep a local lifecycle owner around bare and once-only agent processes. |
 | [`ai sessions _sequence`](#ai-sessions-_sequence) |  |
 | [`ai sessions _supervisor-full-exit`](#ai-sessions-_supervisor-full-exit) |  |
@@ -385,6 +389,7 @@ Launch Chrome with a CDP port
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-p` | `--port` | `INTEGER` | CDP port (default: [cdp].port in config) |
+| `-P` | `--profile` | `NAME` | Select a named CDP profile (case-insensitive) |
 | `-I` | `--no-incognito` |  | Use a normal (persistent) profile |
 | `-t` | `--tunnel` |  | Start an SSH tunnel alongside Chrome |
 | `-L` | `--forward` |  | Use forward tunnel (default: reverse) |
@@ -400,6 +405,8 @@ Show CDP Chrome status
 
 | Short | Long | Value | Description |
 |---|---|---|---|
+| `-p` | `--port` | `INTEGER` | Show only this CDP port |
+| `-P` | `--profile` | `NAME` | Select a named CDP profile (case-insensitive) |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai cdp stop
@@ -413,6 +420,7 @@ Stop a CDP-launched Chrome instance
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-p` | `--port` | `INTEGER` | CDP port |
+| `-P` | `--profile` | `NAME` | Select a named CDP profile (case-insensitive) |
 | `-t` | `--tunnel` |  | Also stop the SSH tunnel for this port |
 | `-h` | `--help` |  | Show this message and exit. |
 
@@ -1576,6 +1584,57 @@ Arguments:
 |---|---|---|---|
 | `-h` | `--help` |  | Show this message and exit. |
 
+## ai sessions _host-fence
+
+```text
+ai sessions _host-fence [OPTIONS] COMMAND [ARGS]...
+```
+
+Manage this boot's automatic launch fence.
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai sessions _host-fence release
+
+```text
+ai sessions _host-fence release [OPTIONS]
+```
+
+Release an owned launch fence.
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-r` | `--request-id` | `TEXT` | Request that owns the launch fence  [required] |
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai sessions _host-fence status
+
+```text
+ai sessions _host-fence status [OPTIONS]
+```
+
+Show the launch fence and pending pre-fence reservations.
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-j` | `--json` |  | Print the fence and reservations as JSON |
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai sessions _host-fence take
+
+```text
+ai sessions _host-fence take [OPTIONS]
+```
+
+Hold automatic launches for this boot.
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-r` | `--request-id` | `TEXT` | Request claiming the launch fence  [required] |
+| `-h` | `--help` |  | Show this message and exit. |
+
 ## ai sessions _run
 
 ```text
@@ -1619,6 +1678,7 @@ Arguments:
 
 | Short | Long | Value | Description |
 |---|---|---|---|
+| `-e` | `--explicit-start` |  | Honor explicit authorization for the initial spawn |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai sessions boot-unit

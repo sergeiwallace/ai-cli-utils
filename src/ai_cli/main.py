@@ -5100,33 +5100,33 @@ def cmd_cdp_group():
 
 @cmd_cdp_group.command("start", help="Launch Chrome with a CDP port")
 @click.option("-p", "--port", type=int, default=None, help="CDP port (default: [cdp].port in config)")
+@_tunnel._cdp_profile_option
 @click.option("-I", "--no-incognito", is_flag=True, help="Use a normal (persistent) profile")
 @click.option("-t", "--tunnel", is_flag=True, help="Start an SSH tunnel alongside Chrome")
 @click.option("-L", "--forward", is_flag=True, help="Use forward tunnel (default: reverse)")
-def cmd_cdp_start(port, no_incognito, tunnel, forward):
+def cmd_cdp_start(port, profile, no_incognito, tunnel, forward):
     config = _config.load_config()
-    _default_port = config.get("cdp", {}).get("port", 9222)
-    if port is None:
-        port = _default_port
-    _tunnel._cmd_cdp_start(port, not no_incognito, config, tunnel=tunnel, forward=forward)
+    port = config.get("cdp", {}).get("port", 9222) if port is None else port
+    _tunnel._cmd_cdp_start(port, not no_incognito, config, tunnel=tunnel, forward=forward, profile=profile)
     sys.exit(0)
 
 
 @cmd_cdp_group.command("stop", help="Stop a CDP-launched Chrome instance")
 @click.option("-p", "--port", type=int, default=None, help="CDP port")
+@_tunnel._cdp_profile_option
 @click.option("-t", "--tunnel", is_flag=True, help="Also stop the SSH tunnel for this port")
-def cmd_cdp_stop(port, tunnel):
+def cmd_cdp_stop(port, profile, tunnel):
     config = _config.load_config()
-    _default_port = config.get("cdp", {}).get("port", 9222)
-    if port is None:
-        port = _default_port
-    _tunnel._cmd_cdp_stop(port, tunnel=tunnel)
+    port = config.get("cdp", {}).get("port", 9222) if port is None else port
+    _tunnel._cmd_cdp_stop(port, tunnel=tunnel, profile=profile)
     sys.exit(0)
 
 
 @cmd_cdp_group.command("status", help="Show CDP Chrome status")
-def cmd_cdp_status():
-    _tunnel._cmd_cdp_status()
+@click.option("-p", "--port", type=int, help="Show only this CDP port")
+@_tunnel._cdp_profile_option
+def cmd_cdp_status(port, profile):
+    _tunnel._cmd_cdp_status(profile=profile, port=port)
     sys.exit(0)
 
 
