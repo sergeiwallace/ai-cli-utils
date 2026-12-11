@@ -44,7 +44,7 @@ All open criteria below must be met before tagging v1.0.0. Refreshed 2026-12-09 
 | C3 | Usage telemetry & alerting working end-to-end | Open | Phase 3 alerting gaps remain open (tracked by the Phase 3 alerting task). |
 | C4 | Windows out-of-box: installs and runs without manual env var config | Open | Prior POSIX `SIGQUIT` launch blocker is resolved, but bare-mode Windows TUI/keyboard handling, automated Windows tmux/zsh provisioning, and full OS-agnostic CLI work remain open. |
 | C5 | Privacy clean: zero proprietary/personal identifiers in `src/`, `tests/`, and `docs/` | Open | `src/` and `tests/` are gated at 0 violations by `tests/test_public_repo_hygiene.py` in CI; final `docs/` scrub and guard widening remain open. |
-| C6 | CLI interface stable — no known planned breaking changes post-1.0 | Open | Planned Click-to-Typer CLI consolidation decision/parity task remains open; single-source CLI docs (`scripts/generate_docs.py`) and `{verb}-{noun}` / short+long flag conventions are enforced. |
+| C6 | CLI interface stable — no known planned breaking changes post-1.0 | Met (2026-12-11) | The CLI framework decision is made: the `ai` CLI stays on Click, with no Typer migration planned ([cli-framework.md](../designs/cli-framework.md)); single-source CLI docs (`scripts/generate_docs.py`) and `{verb}-{noun}` / short+long flag conventions are enforced. |
 | C7 | First-run UX: new user can install and use core commands from README alone | Open | Tracked by the CLI ergonomics and first-run UX audit task. |
 | C8 | Demo GIF in README | Open | Tracked by the README/portfolio demo recording task. |
 | C9 | No known P0/P1 bugs | Open | Release-time gate: verify zero open P0/P1 bugs before cutting the v1.0.0 tag. |
@@ -62,7 +62,6 @@ All open criteria below must be met before tagging v1.0.0. Refreshed 2026-12-09 
          - C3: Phase 3 alerting gaps
          - C4: Windows bare-mode TUI/keyboard, automated tmux/zsh provisioning, OS-agnostic CLI
          - C5: Final docs/ hygiene scrub and guard widening
-         - C6: CLI interface stability / Typer decision
          - C7 & C8: First-run UX audit and updated README demo
          - C9: Zero open P0/P1 bugs
   ↓
