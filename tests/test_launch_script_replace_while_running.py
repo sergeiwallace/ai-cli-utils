@@ -17,7 +17,7 @@ import posix_shell
 import pytest
 from process_ownership import owned_process
 
-from ai_cli import main
+from ai_cli.session_launch import engine_command as launch_engine_command
 
 _BASH = posix_shell.bash()
 
@@ -31,7 +31,7 @@ def _script(version: str, started: Path) -> str:
 def test_given_a_running_session_script_when_it_is_refreshed_then_the_new_script_replaces_it(tmp_path):
     script = tmp_path / "sessions" / "c-demo-box-1.sh"
     started = tmp_path / "started"
-    assert main._write_launch_script_if_changed(script, _script("v1", started))
+    assert launch_engine_command._write_launch_script_if_changed(script, _script("v1", started))
 
     with owned_process([_BASH, str(script)]) as shell:
         deadline = time.monotonic() + 30
@@ -40,7 +40,7 @@ def test_given_a_running_session_script_when_it_is_refreshed_then_the_new_script
             assert time.monotonic() < deadline, "the session script never started"
             time.sleep(0.05)
 
-        changed = main._write_launch_script_if_changed(script, _script("v2", started))
+        changed = launch_engine_command._write_launch_script_if_changed(script, _script("v2", started))
 
         assert changed is True
         assert "# v2" in script.read_text(encoding="utf-8")
@@ -53,7 +53,7 @@ def test_given_the_running_script_cannot_be_replaced_when_refreshed_on_windows_t
 ):
     script = tmp_path / "sessions" / "c-demo-box-1.sh"
     started = tmp_path / "started"
-    main._write_launch_script_if_changed(script, _script("v1", started))
+    launch_engine_command._write_launch_script_if_changed(script, _script("v1", started))
     real_replace = Path.replace
 
     def replace(self, target):
@@ -61,10 +61,10 @@ def test_given_the_running_script_cannot_be_replaced_when_refreshed_on_windows_t
             raise PermissionError(13, "Access is denied", str(target), 5)
         return real_replace(self, target)
 
-    monkeypatch.setattr(main, "_RUNNING_FILES_REFUSE_REPLACE", True)
+    monkeypatch.setattr(launch_engine_command, "_RUNNING_FILES_REFUSE_REPLACE", True)
     monkeypatch.setattr(Path, "replace", replace)
 
-    assert main._write_launch_script_if_changed(script, _script("v2", started)) is True
+    assert launch_engine_command._write_launch_script_if_changed(script, _script("v2", started)) is True
     assert "# v2" in script.read_text(encoding="utf-8")
     assert sorted(path.name for path in script.parent.iterdir()) == [script.name]
 
@@ -72,14 +72,14 @@ def test_given_the_running_script_cannot_be_replaced_when_refreshed_on_windows_t
 def test_given_a_rename_refused_off_windows_when_refreshed_then_the_error_is_raised(tmp_path, monkeypatch):
     script = tmp_path / "sessions" / "c-demo-box-1.sh"
     started = tmp_path / "started"
-    main._write_launch_script_if_changed(script, _script("v1", started))
+    launch_engine_command._write_launch_script_if_changed(script, _script("v1", started))
 
     def replace(self, target):
         raise PermissionError(13, "Permission denied", str(target))
 
-    monkeypatch.setattr(main, "_RUNNING_FILES_REFUSE_REPLACE", False)
+    monkeypatch.setattr(launch_engine_command, "_RUNNING_FILES_REFUSE_REPLACE", False)
     monkeypatch.setattr(Path, "replace", replace)
 
     with pytest.raises(PermissionError):
-        main._write_launch_script_if_changed(script, _script("v2", started))
+        launch_engine_command._write_launch_script_if_changed(script, _script("v2", started))
     assert "# v1" in script.read_text(encoding="utf-8")

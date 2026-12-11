@@ -26,8 +26,10 @@ from name_fleet import (
     publish_list,
 )
 
-from ai_cli import main, output
 from ai_cli import name_registry as reg
+from ai_cli import output
+from ai_cli.session_launch import identity as launch_identity
+from ai_cli.session_launch import launch as session_launch
 
 pytestmark = [pytest.mark.usefixtures("registry_backend"), FLOW_BACKEND]
 
@@ -58,7 +60,7 @@ def launch(tmp_path, monkeypatch):
         name: str = "",
         *,
         dry_run: bool = False,
-        naming: main._NamingRequest | None = None,
+        naming: launch_identity._NamingRequest | None = None,
         resume: bool = False,
         bare: bool = True,
     ):
@@ -79,7 +81,7 @@ def launch(tmp_path, monkeypatch):
                 *([] if bare else tmux_mode),
                 ("ai_cli.session.create_worktree", {"side_effect": _tripwire}),
                 ("ai_cli.main.os.execvp", {"side_effect": _tripwire}),
-                ("ai_cli.main._finish_recorded_migrations", {"side_effect": _stop_after_naming}),
+                ("ai_cli.session_launch.migration._finish_recorded_migrations", {"side_effect": _stop_after_naming}),
                 ("ai_cli.session.cleanup_stale_sessions", {}),
                 ("ai_cli.trust.ensure_workspace_trusted", {}),
                 ("ai_cli.session.detect_repo_root", {"return_value": tmp_path / "repo"}),
@@ -92,7 +94,7 @@ def launch(tmp_path, monkeypatch):
                 ("ai_cli.session._tmux_session_names", {"return_value": []}),
             ]:
                 stack.enter_context(patch(target, **kwargs))
-            main._do_session_launch(
+            session_launch._do_session_launch(
                 engine="c",
                 name=name,
                 resume=resume,
@@ -301,7 +303,7 @@ def test_given_a_registry_repo_that_predates_human_names_when_a_name_is_asked_fo
     monkeypatch.setattr("ai_cli.config._get_projects_dir", lambda: projects)
 
     with pytest.raises(SystemExit) as caught:
-        launch(naming=main._NamingRequest(custom="cleo"))
+        launch(naming=launch_identity._NamingRequest(custom="cleo"))
 
     assert caught.value.code == 1
     assert "--name cannot be honoured" in capsys.readouterr().err
@@ -312,7 +314,7 @@ def test_given_a_label_and_with_name_when_launched_then_the_label_is_followed_by
 ):
     fleet = build_fleet(tmp_path, monkeypatch)
 
-    ai_name = named(launch, "review", naming=main._NamingRequest(with_name=True))
+    ai_name = named(launch, "review", naming=launch_identity._NamingRequest(with_name=True))
 
     assert ai_name.startswith(f"{STEM}-review-")
     assert fleet.rows()[ai_name.rsplit("-", 1)[-1]]["label"] == "review"
@@ -345,7 +347,7 @@ def test_given_a_clone_that_never_fetched_the_registry_when_a_name_is_asked_for_
 ):
     fleet = _fresh_clone_fleet(tmp_path, monkeypatch)
 
-    ai_name = named(launch, naming=main._NamingRequest(custom="cleo"))
+    ai_name = named(launch, naming=launch_identity._NamingRequest(custom="cleo"))
 
     assert ai_name == f"{STEM}-cleo"
     assert fleet.rows()["cleo"]["machine"] == HOST
@@ -367,7 +369,7 @@ def test_given_a_clone_that_never_fetched_the_registry_when_dry_running_then_it_
 
 @pytest.mark.parametrize(
     ("naming", "dry_run"),
-    [(None, False), (main._NamingRequest(custom="cleo"), False), (None, True)],
+    [(None, False), (launch_identity._NamingRequest(custom="cleo"), False), (None, True)],
     ids=["picked", "custom", "dry-run"],
 )
 @pytest.mark.registry_backends("git")  # the git store's own ref; test_name_dolt covers a host with no Dolt clone yet
@@ -429,7 +431,7 @@ def test_given_a_terminal_inside_tmux_when_a_bare_launch_starts_then_it_is_named
 
 def _held_labelled_title(launch) -> str:
     """Reserve a labelled title on this machine, as a --once launch that then died leaves it."""
-    return named(launch, "review", naming=main._NamingRequest(with_name=True))
+    return named(launch, "review", naming=launch_identity._NamingRequest(with_name=True))
 
 
 def test_given_a_labelled_title_held_here_with_no_session_when_resumed_by_name_then_that_title_relaunches(
@@ -539,7 +541,7 @@ def test_given_a_rejected_name_when_launching_then_it_is_never_picked_nor_taken_
 
     assert named(launch) == f"{STEM}-milo"
     with pytest.raises(SystemExit) as caught:
-        launch(naming=main._NamingRequest(custom="lee"))
+        launch(naming=launch_identity._NamingRequest(custom="lee"))
 
     assert caught.value.code == 2
     assert "lee is rejected" in capsys.readouterr().err
@@ -608,7 +610,7 @@ def test_given_the_retired_index_names_option_when_a_session_is_launched_then_it
     """The option is gone: like any unknown word it is read as the session name and refused."""
     from conftest import run_cli
 
-    with patch("ai_cli.main._resolve_session_identity", side_effect=_tripwire):
+    with patch("ai_cli.session_launch.identity._resolve_session_identity", side_effect=_tripwire):
         code, _out, err = run_cli(["ai", "c", option, "-D"])
 
     assert code == 1

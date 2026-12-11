@@ -9,6 +9,8 @@ from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_migrate_naming_validation import registered_repo as registered_repo
 
 from ai_cli import config, internal_dispatch, main, session, session_naming
+from ai_cli.session_launch import engine_command as launch_engine_command
+from ai_cli.session_launch import identity as launch_identity
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -81,7 +83,7 @@ def test_given_wrong_name_when_creating_worktree_then_refused_before_git(registe
 def test_given_disagreeing_identity_when_generating_script_then_refused(registered_repo, title, tmux):
     repo, _ = registered_repo
     with pytest.raises(session_naming.HostAliasError, match="rule"):
-        main._engine_script_from_meta(
+        launch_engine_command._engine_script_from_meta(
             {
                 "engine": "c",
                 "ai_name": title,
@@ -124,7 +126,7 @@ def test_given_wrong_metadata_when_rewriting_launcher_then_existing_script_is_pr
 
 def test_given_registered_repo_root_when_rewriting_no_worktree_launcher_then_root_cwd_is_supported(registered_repo):
     repo, _ = registered_repo
-    script = main._engine_script_from_meta(
+    script = launch_engine_command._engine_script_from_meta(
         {
             "engine": "c",
             "ai_name": "myrepo-tst-1",
@@ -253,7 +255,9 @@ def test_given_wrong_remote_request_when_allocating_then_refused_before_reservat
 ):
     repo, settings = registered_repo
     monkeypatch.setattr(config, "_find_project_dir", lambda value: repo)
-    monkeypatch.setattr(main, "_resolve_session_identity", lambda *args, **kwargs: ("c-r-wrong-tst-1", "wrong-tst-1"))
+    monkeypatch.setattr(
+        launch_identity, "_resolve_session_identity", lambda *args, **kwargs: ("c-r-wrong-tst-1", "wrong-tst-1")
+    )
     with pytest.raises(SystemExit) as caught:
         internal_dispatch.handle_internal(["allocate-session-name", "c", prefix, name, "--project", "myrepo"])
     assert caught.value.code == 1

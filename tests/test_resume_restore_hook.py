@@ -31,8 +31,11 @@ from launch_naming import NAMED, human_names  # noqa: F401
 from process_ownership import bounded_supervisor
 from test_bare_worktree import _launch_kwargs, _write_transcript, real_repo  # noqa: F401
 
-from ai_cli import main, session_run_state
-from ai_cli.main import _bare_engine_command, _cc_project_dir, _do_session_launch
+from ai_cli import session_run_state, session_script
+from ai_cli.session_launch import engine_command as launch_engine_command
+from ai_cli.session_launch.claude_resume import _cc_project_dir
+from ai_cli.session_launch.engine_command import _bare_engine_command
+from ai_cli.session_launch.launch import _do_session_launch
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry", "human_names")
 
@@ -376,8 +379,8 @@ sys.exit(130)
         },
         host="host-a",
     )
-    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: posix_shell.bash())
-    source = main._engine_script_from_meta(
+    monkeypatch.setattr(session_script, "resolve_session_shell", lambda: posix_shell.bash())
+    source = launch_engine_command._engine_script_from_meta(
         {
             "engine": "c",
             "ai_name": TITLE,
@@ -463,7 +466,7 @@ def test_given_a_failing_restore_command_when_the_supervisor_resumes_then_claude
     _write_config(hook["resume_restore"])
 
     _status, launches, output = wrapper["run"](
-        **({main._LAUNCH_REASON_VAR: "host_reboot"} if start == "restart" else {})
+        **({launch_engine_command._LAUNCH_REASON_VAR: "host_reboot"} if start == "restart" else {})
     )
 
     assert launches == [], output

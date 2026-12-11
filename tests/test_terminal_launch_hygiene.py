@@ -17,6 +17,9 @@ from conftest import make_iterm2_config
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import iterm2, main, notifications, session_restart, session_script, transport
+from ai_cli.session_launch import engine_command as launch_engine_command
+from ai_cli.session_launch import launch as session_launch
+from ai_cli.session_launch import terminal as launch_terminal
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -73,12 +76,14 @@ def test_given_terminal_environment_when_detecting_iterm2_then_rejects_non_iterm
 
 def test_given_leaked_lc_terminal_when_building_tmux_env_flags_then_overrides_it_empty_for_non_iterm2() -> None:
     """New tmux sessions override leaked LC_TERMINAL=iTerm2, keep non-iTerm2 values, and preserve nested clears."""
-    vscode_flags = main.build_tmux_env_flags({"LC_TERMINAL": "iTerm2", "TERM_PROGRAM": "vscode"})
-    vscode_other_flags = main.build_tmux_env_flags({"LC_TERMINAL": "WezTerm", "TERM_PROGRAM": "vscode"})
-    wt_leaked_flags = main.build_tmux_env_flags({"LC_TERMINAL": "iTerm2", "WT_SESSION": "wt-guid"})
-    wt_clean_flags = main.build_tmux_env_flags({"WT_SESSION": "wt-guid"})
-    nested_cleared_flags = main.build_tmux_env_flags({"TERM_PROGRAM": "tmux", "LC_TERMINAL": ""})
-    iterm_flags = main.build_tmux_env_flags({"LC_TERMINAL": "iTerm2", "TERM_PROGRAM": "iTerm.app"})
+    vscode_flags = launch_engine_command.build_tmux_env_flags({"LC_TERMINAL": "iTerm2", "TERM_PROGRAM": "vscode"})
+    vscode_other_flags = launch_engine_command.build_tmux_env_flags(
+        {"LC_TERMINAL": "WezTerm", "TERM_PROGRAM": "vscode"}
+    )
+    wt_leaked_flags = launch_engine_command.build_tmux_env_flags({"LC_TERMINAL": "iTerm2", "WT_SESSION": "wt-guid"})
+    wt_clean_flags = launch_engine_command.build_tmux_env_flags({"WT_SESSION": "wt-guid"})
+    nested_cleared_flags = launch_engine_command.build_tmux_env_flags({"TERM_PROGRAM": "tmux", "LC_TERMINAL": ""})
+    iterm_flags = launch_engine_command.build_tmux_env_flags({"LC_TERMINAL": "iTerm2", "TERM_PROGRAM": "iTerm.app"})
 
     assert "LC_TERMINAL=iTerm2" not in vscode_flags
     assert "LC_TERMINAL=" in vscode_flags
@@ -369,8 +374,8 @@ def test_given_bare_launch_when_interactive_handoff_runs_then_restores_and_flush
 
     monkeypatch.setattr(main._transport, "restore_terminal", _record_restore)
     monkeypatch.setattr(main._transport, "flush_terminal_input", _record_flush)
-    monkeypatch.setattr(main, "_exec_with_direnv", _record_exec)
-    monkeypatch.setattr(main, "_refresh_claude_plugins", lambda: None)
+    monkeypatch.setattr(launch_terminal, "_exec_with_direnv", _record_exec)
+    monkeypatch.setattr(launch_terminal, "_refresh_claude_plugins", lambda: None)
 
     with (
         patch("ai_cli.config.load_config", return_value={}),
@@ -379,13 +384,13 @@ def test_given_bare_launch_when_interactive_handoff_runs_then_restores_and_flush
         patch("ai_cli.session.get_project_prefix", return_value="mp"),
         patch("ai_cli.session.cleanup_stale_sessions"),
         patch("ai_cli.session.create_worktree", return_value=(tmp_path, None)),
-        patch("ai_cli.main._resolve_session_identity", return_value=("c-mp-1", "mp-1")),
+        patch("ai_cli.session_launch.identity._resolve_session_identity", return_value=("c-mp-1", "mp-1")),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
         patch("ai_cli.session_launch_state.register_launch"),
-        patch("ai_cli.main._bare_engine_command", return_value=["claude", "--name", "mp-1"]),
+        patch("ai_cli.session_launch.engine_command._bare_engine_command", return_value=["claude", "--name", "mp-1"]),
     ):
         with pytest.raises(SystemExit) as exc:
-            main._do_session_launch(
+            session_launch._do_session_launch(
                 engine="c",
                 name="1",
                 resume=False,

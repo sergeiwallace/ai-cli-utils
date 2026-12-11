@@ -150,7 +150,7 @@ def test_given_native_presence_lock_is_held_when_adopting_then_it_refuses_even_w
 def test_given_adopted_slot_when_launch_is_previewed_then_it_prints_the_supervisor_pane_command(adoption, monkeypatch):
     code, out, err = run_cli([*adoption.args, "-u", CONV_1, "-y"])
     assert code == 0, out + err
-    monkeypatch.setattr("ai_cli.main._resolve_session_identity", lambda *_, **__: (TARGET, TITLE))
+    monkeypatch.setattr("ai_cli.session_launch.identity._resolve_session_identity", lambda *_, **__: (TARGET, TITLE))
     monkeypatch.setattr(session, "_resolve_is_remote", lambda *_, **__: True)
     monkeypatch.setattr(session, "_tmux_session_names", list)
     monkeypatch.setattr(session, "get_project_prefix", lambda: "myrepo")

@@ -63,7 +63,7 @@ before the registry, so the name tools could not say how to reach one.
 
 ### What a resume reaches
 
-`_resolve_resume_target` in `src/ai_cli/main.py` decides the target once, above the
+`_resolve_resume_target` in `src/ai_cli/session_launch/identity.py` decides the target once, above the
 dry-run exit and above every write the launch makes. In order:
 
 1. A running tmux session, local (`c-<title>`) or remote-launched (`c-r-<title>`): the

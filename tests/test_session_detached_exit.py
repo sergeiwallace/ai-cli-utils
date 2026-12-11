@@ -47,17 +47,17 @@ with ExitStack() as stack:
         "ai_cli.iterm2._load_iterm2_config": {},
         "ai_cli.iterm2._assign_iterm2_color_slot": None,
         "ai_cli.self_update._auto_update_if_stale": False,
-        "ai_cli.main._resolve_session_identity": ("c-myproject-tst-1", "myproject-tst-1"),
-        "ai_cli.main._bare_engine_command": ["missing-example-engine"] if mode == "missing" else [sys.executable, "-c", "raise SystemExit(0)"],
+        "ai_cli.session_launch.identity._resolve_session_identity": ("c-myproject-tst-1", "myproject-tst-1"),
+        "ai_cli.session_launch.engine_command._bare_engine_command": ["missing-example-engine"] if mode == "missing" else [sys.executable, "-c", "raise SystemExit(0)"],
     }.items():
         stack.enter_context(patch(target, return_value=value))
     for target in (
         "ai_cli.main._ensure_dolt_server",
         "ai_cli.main._ensure_wake_sidecar",
         "ai_cli.main.trigger_background_update",
-        "ai_cli.main._finish_recorded_migrations",
-        "ai_cli.main._start_session_wake_watcher",
-        "ai_cli.main._track_launch",
+        "ai_cli.session_launch.migration._finish_recorded_migrations",
+        "ai_cli.session_launch.terminal._start_session_wake_watcher",
+        "ai_cli.session_launch.launch._track_launch",
         "ai_cli.process_manager._start_stale_session_reaper_for_launch",
         "ai_cli.tunnel._ensure_nats_tunnel",
         "ai_cli.session.cleanup_stale_sessions",

@@ -398,7 +398,7 @@ def _assign_iterm2_color_slot(ai_name: str, engine: str, project_name: str = "")
             # different sessions get different colors instead of all piling on slot 0.
             import hashlib as _hashlib
 
-            _fallback_idx = int(_hashlib.md5(ai_name.encode()).hexdigest(), 16) % len(palette)
+            _fallback_idx = int(_hashlib.sha256(ai_name.encode()).hexdigest(), 16) % len(palette)
 
             use_avoidance = cfg.get("iterm2", {}).get("color", {}).get("collision_avoidance", True)
             # A human-named session (a letters tail) prefers the slot its name maps to, so the

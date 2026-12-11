@@ -21,7 +21,8 @@ import pytest
 from conftest import remote_allocation_reply, tmux_runnable  # noqa: F401  (tmux_runnable: parity with sibling modules)
 
 from ai_cli import transport as _transport
-from ai_cli.main import _REMOTE_SHELL_PROBE_CMD, _run_transport_loop, cli
+from ai_cli.main import _run_transport_loop, cli
+from ai_cli.session_launch.remote import _REMOTE_SHELL_PROBE_CMD
 
 
 @pytest.fixture(autouse=True)

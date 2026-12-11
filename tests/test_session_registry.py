@@ -20,7 +20,9 @@ from process_ownership import reap, spawn_owned
 
 from ai_cli import session_registry
 from ai_cli.iterm2 import _PERSISTENCE_DEFAULTS
-from ai_cli.main import _REMOTE_SHELL_PROBE_CMD, _do_session_launch, cli
+from ai_cli.main import cli
+from ai_cli.session_launch.launch import _do_session_launch
+from ai_cli.session_launch.remote import _REMOTE_SHELL_PROBE_CMD
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
