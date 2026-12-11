@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import os
 import sys
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -48,6 +50,36 @@ def _run(coro):
     return asyncio.run(coro)
 
 
+def _state_file(state_dir, *, started_at, parent_pid=None, session="c-r-session-2"):
+    """A transport state file as a launcher writes it, for a launcher started at *started_at*."""
+    path = state_dir / f"transport-{session}.json"
+    path.write_text(
+        json.dumps(
+            {
+                "parent_pid": os.getpid() if parent_pid is None else parent_pid,
+                "child_pid": 12345,
+                "transport": "mosh",
+                "session": session,
+                "started_at": started_at.isoformat(),
+            }
+        )
+    )
+    return path
+
+
+def _live_state_file(state_dir):
+    return _state_file(state_dir, started_at=datetime.now(UTC))
+
+
+def _state_file_from_before_a_reboot(state_dir):
+    """Written by a launcher that was killed before this process started, so the pid it
+    names now belongs to a different process, as after a reboot reuses pids."""
+    import psutil
+
+    started = datetime.fromtimestamp(psutil.Process(os.getpid()).create_time() - 3600, UTC)
+    return _state_file(state_dir, started_at=started)
+
+
 # ---------------------------------------------------------------------------
 # _write_transport_state
 # ---------------------------------------------------------------------------
@@ -88,8 +120,7 @@ class TestEnsureVpnWatcher:
 
     def test_when_transport_files_exist_then_skips_circus(self, tmp_path):
         # Another session already running — watcher already started
-        existing = tmp_path / "transport-c-r-session-2.json"
-        existing.write_text('{"parent_pid": 999}')
+        _live_state_file(tmp_path)
         mock_client = MagicMock()
         with (
             patch("ai_cli.transport.get_xdg_state_home", return_value=tmp_path),
@@ -99,6 +130,53 @@ class TestEnsureVpnWatcher:
             _ensure_vpn_watcher(CONFIG)
 
         mock_client.send_message.assert_not_called()
+
+    @pytest.mark.parametrize("left_by", ["a_reused_pid", "a_gone_pid"])
+    def test_given_a_state_file_left_by_a_killed_launcher_when_a_new_launch_starts_then_the_watcher_starts_and_the_file_is_removed(
+        self, tmp_path, left_by
+    ):
+        """A launcher killed by SIGKILL never reaches the unlink that follows its transport child,
+        so its state file stays behind. The next launch read any such file as a live session that
+        had already started the watcher, and ran with no VPN switching at all."""
+        import psutil
+
+        stale = _state_file_from_before_a_reboot(tmp_path)
+        mock_client = MagicMock()
+        mock_client.send_message = MagicMock(return_value={"statuses": {}})
+        gone = patch("ai_cli.transport.psutil.Process", side_effect=psutil.NoSuchProcess(os.getpid()))
+        with (
+            patch("ai_cli.transport.get_xdg_state_home", return_value=tmp_path),
+            patch("ai_cli.process_manager._ensure_circusd", return_value="ipc:///tmp/circus.endpoint"),
+            patch("ai_cli.transport.shutil.which", return_value="/usr/local/bin/ai"),
+            patch("circus.client.CircusClient", return_value=mock_client),
+        ):
+            if left_by == "a_gone_pid":
+                with gone:
+                    _ensure_vpn_watcher(CONFIG)
+            else:
+                _ensure_vpn_watcher(CONFIG)
+
+        add_calls = [c for c in mock_client.send_message.call_args_list if c[0][0] == "add"]
+        assert len(add_calls) == 1, "a dead launcher's state file stopped the VPN watcher from starting"
+        assert not stale.exists()
+
+    def test_given_an_unreadable_state_file_when_a_new_launch_starts_then_it_is_kept_and_counted_as_live(
+        self, tmp_path
+    ):
+        """Only a proved-dead launcher's file is removed: a half-written one may belong to a
+        launcher that is writing it right now."""
+        partial = tmp_path / "transport-c-r-session-2.json"
+        partial.write_text('{"parent_pid": ')
+        mock_client = MagicMock()
+        with (
+            patch("ai_cli.transport.get_xdg_state_home", return_value=tmp_path),
+            patch("ai_cli.process_manager._ensure_circusd", return_value="ipc:///tmp/circus.endpoint"),
+            patch("circus.client.CircusClient", return_value=mock_client),
+        ):
+            _ensure_vpn_watcher(CONFIG)
+
+        mock_client.send_message.assert_not_called()
+        assert partial.exists()
 
     def test_when_watcher_already_in_circus_then_skips_add(self, tmp_path):
         mock_client = MagicMock()
@@ -138,8 +216,7 @@ class TestMaybeStopVpnWatcher:
         mock_client.send_message.assert_called_once_with("rm", name="watch-vpn")
 
     def test_when_sessions_remain_then_does_not_stop(self, tmp_path):
-        existing = tmp_path / "transport-c-r-session-2.json"
-        existing.write_text('{"parent_pid": 999}')
+        _live_state_file(tmp_path)
         mock_client = MagicMock()
         with (
             patch("ai_cli.transport.get_xdg_state_home", return_value=tmp_path),
@@ -155,6 +232,19 @@ class TestMaybeStopVpnWatcher:
             patch("circus.client.CircusClient", side_effect=Exception("circus down")),
         ):
             _maybe_stop_vpn_watcher()  # Should not raise
+
+    def test_given_only_a_killed_launchers_state_file_when_the_last_session_ends_then_it_stops_the_watcher(
+        self, tmp_path
+    ):
+        _state_file_from_before_a_reboot(tmp_path)
+        mock_client = MagicMock()
+        with (
+            patch("ai_cli.transport.get_xdg_state_home", return_value=tmp_path),
+            patch("circus.client.CircusClient", return_value=mock_client),
+        ):
+            _maybe_stop_vpn_watcher()
+
+        mock_client.send_message.assert_called_once_with("rm", name="watch-vpn")
 
 
 # ---------------------------------------------------------------------------
