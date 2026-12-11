@@ -2510,7 +2510,7 @@ def run_with_pr_remote(tmp_path, monkeypatch):
         if args[0] == "push" and args[-1] == f"HEAD:{_PR_REF}":
             assert not run.branch_exists
             if run.error == "branch":
-                return subprocess.CompletedProcess(cmd, 1, "", "branch push rejected")
+                return subprocess.CompletedProcess(cmd, 1, "", run.branch_rejection)
             run.branch_exists = True
         if args == ("rev-parse", "origin/main"):
             return subprocess.CompletedProcess(cmd, 0, "base\n", "")
@@ -2521,6 +2521,7 @@ def run_with_pr_remote(tmp_path, monkeypatch):
     run.branch_exists = False
     run.pr_open = False
     run.error = None
+    run.branch_rejection = "branch push rejected"
     run.archive_status = set()
     run.main_refusals = {project.name: _PR_REFUSAL}
     run.origin_urls = {}
@@ -2558,6 +2559,45 @@ def test_given_an_archived_consumer_when_running_copier_update_then_skips_it_bef
     assert [args for repo, args in calls if repo == project.name] == [("remote", "get-url", "origin"), ("repo", "view")]
     anchor.assert_not_called()
     issue.assert_not_called()
+
+
+@pytest.mark.parametrize("route", ["main", "pr"])
+@pytest.mark.parametrize(
+    ("refusal", "skipped"),
+    [
+        ("remote: This repository was archived so it is read-only.\nHTTP 403 Forbidden", True),
+        ("remote: Write access to repository not granted.\nHTTP 403 Forbidden", False),
+    ],
+    ids=["archived", "permission-denied"],
+)
+def test_given_archive_lookup_fails_when_publishing_then_only_archive_refusals_are_skipped(
+    run_with_pr_remote, route, refusal, skipped
+):
+    project, active, remote, calls, anchor, issue = run_with_pr_remote
+    remote.archive_status = None
+    if route == "main":
+        remote.main_refusals[project.name] = refusal
+    else:
+        remote.error = "branch"
+        remote.branch_rejection = refusal
+
+    with patch("shutil.which", return_value="test-copier"):
+        code, output, err = run_cli(["ai", "copier-update"])
+
+    assert code == (0 if skipped else EX_PARTIAL_MUTATION), output + err
+    assert (active.name, ("push", "origin", "HEAD:main")) in calls
+    assert (project.name, ("repo", "view")) in calls
+    if skipped:
+        assert f"{project.name}... skipped: archived" in output
+        assert "1 updated, 1 skipped" in output
+        assert "backup anchor" not in output
+        anchor.assert_not_called()
+        issue.assert_not_called()
+    else:
+        assert "1 project(s) had errors or conflicts" in output
+        assert "skipped: archived" not in output
+        anchor.assert_called_once()
+        issue.assert_called_once()
 
 
 @pytest.mark.parametrize("archive_status", [set(), None], ids=["unarchived", "lookup-failed"])
