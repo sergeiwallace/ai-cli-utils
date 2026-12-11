@@ -84,6 +84,9 @@ deadline's stacks will tell these apart the next time it happens.
   thread with SIGINT (`signal.pthread_kill` where it exists, `signal.raise_signal` on Windows). pytest stops the usual
   way: xdist tears down its workers, the summary is printed and `junit.xml` is written. If the run has not ended
   `grace_seconds` later, the controller dumps again and exits with status 2.
+- Each process writes to the descriptor behind `sys.stderr`, not fd 2. On Windows, execnet points a worker's fd 2 at
+  `NUL` and keeps the inherited stderr only as a copy behind `sys.stderr`; the first Windows run of the test showed the
+  controller's stacks and none of the workers'.
 - A `pytest_handlecrashitem` hook writes `[gwN] crashed while running <test id>` the moment xdist reports the crash.
 
 Owning module: the new plugin, since no existing plugin bounds a session; it extends the xdist and pytest hooks the
