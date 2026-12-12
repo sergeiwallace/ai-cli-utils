@@ -118,18 +118,16 @@ def test_given_no_managed_platform_when_setup_runs_from_a_subdirectory_and_again
     assert _assume_unchanged(repo)
 
 
-def test_given_no_repo_or_a_missing_config_file_when_setup_runs_then_it_fails_naming_why_and_changes_nothing(
+def test_given_a_clone_missing_a_config_file_when_setup_runs_then_it_fails_naming_why_and_changes_nothing(
     tmp_path, capsys
 ):
     home = _make_home_without_managed_platform(tmp_path)
     no_full = _make_repo(tmp_path / "no-full")
     (no_full / "CLAUDE-full.md").unlink()
+    (no_full / "src" / "ai_cli").mkdir(parents=True)
     no_lean = _make_repo(tmp_path / "no-lean")
     (no_lean / "CLAUDE.md").unlink()
-    outside = tmp_path / "outside"
-    outside.mkdir()
     rows = [
-        (outside, ["not inside a git repository"]),
         (no_full, ["CLAUDE-full.md not found", "restore"]),
         (no_lean, ["CLAUDE.md not found"]),
     ]
@@ -143,6 +141,33 @@ def test_given_no_repo_or_a_missing_config_file_when_setup_runs_then_it_fails_na
     assert wrong == []
     assert (no_full / "CLAUDE.md").read_text() == "# lean config"
     assert not (no_lean / "CLAUDE.md").exists()
+
+
+def test_given_no_repo_or_another_repo_when_setup_runs_then_it_checks_the_native_tools_and_skips_the_claude_md_step(
+    tmp_path, capsys
+):
+    home = _make_home_with_managed_platform(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    subprocess.run(["git", "init"], cwd=other, capture_output=True, check=True)
+    (other / "CLAUDE.md").write_text("# another project's config")
+    wrong = []
+    with (
+        patch("ai_cli.setup.Path.home", return_value=home),
+        patch("ai_cli.direnv_setup.ensure_direnv") as direnv,
+        patch("ai_cli.tmux_setup.ensure_tmux") as tmux,
+        patch("ai_cli.zsh_setup.ensure_zsh") as zsh,
+    ):
+        for cwd in (outside, other):
+            result = run_setup(cwd=cwd)
+            out = capsys.readouterr().out
+            if result != 0 or "CLAUDE.md step skipped" not in out or "managed platform" in out:
+                wrong.append((cwd.name, result, out))
+    assert wrong == []
+    assert (direnv.call_count, tmux.call_count, zsh.call_count) == (2, 2, 2)
+    assert (other / "CLAUDE.md").read_text() == "# another project's config"
 
 
 # ---------------------------------------------------------------------------
