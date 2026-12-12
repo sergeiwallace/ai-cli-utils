@@ -539,8 +539,8 @@ request from the queue and checks the candidates behind it again without it.
 
 - A new push takes the pull request out of the queue; it is admitted again once its own checks are
   green on the new head.
-- `do-not-merge` keeps a pull request out of the queue. It is the only opt-out; a draft also stays
-  out until it is marked ready.
+- A draft stays out of the queue until it is marked ready. It is the only opt-out: a pull request
+  that waits on something is a draft whose description opens with what it waits for.
 - `merge-priority` moves a pull request to the front, for a fix to a red `main`.
 - A red candidate drops its pull request from the queue and the rest carry on. Fix it and push.
 - A pull request from a fork is never admitted, because its code would run with this repository's
@@ -570,7 +570,7 @@ waits for a fix whatever the state of the queue.
 3. Unpause the queue with `mergify queue unpause -r <owner>/<repo>`. It carries on with the pull
    requests still queued, testing each on top of the new `main`.
 
-Pause the queue rather than labelling every queued pull request `do-not-merge`: a pause keeps the
+Pause the queue rather than turning every queued pull request back into a draft: a pause keeps the
 queue's order, and lifting it cannot re-admit a pull request someone held on purpose.
 
 ## `test-windows` survives an MSYS2 download outage

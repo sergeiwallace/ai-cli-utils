@@ -15,7 +15,6 @@ REPO = Path(__file__).resolve().parent.parent
 MERGIFY = REPO / ".mergify.yml"
 WORKFLOWS = REPO / ".github" / "workflows"
 REQUIRED_CHECKS = {"lint", "test", "test-macos", "test-windows"}
-HOLD_LABEL = "-label = do-not-merge"
 
 
 def _config() -> dict:
@@ -55,8 +54,8 @@ def test_given_the_queue_and_its_admission_rule_when_read_then_both_admit_withou
     )
 
     for conditions in (queue, admission["conditions"]):
-        assert not [condition for condition in conditions if condition.startswith("label")]
-        assert {HOLD_LABEL, "base = main", "-draft", "-conflict", "-from-fork"} <= set(conditions)
+        assert not [condition for condition in conditions if "label" in condition]
+        assert {"base = main", "-draft", "-conflict", "-from-fork"} <= set(conditions)
         assert {f"check-success = {check}" for check in REQUIRED_CHECKS} <= set(conditions)
     assert "disabled" not in admission
 
