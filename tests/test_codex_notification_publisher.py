@@ -698,7 +698,7 @@ def test_given_a_lease_when_enrollment_succeeds_then_refresh_occurs_without_an_e
     _write_config(
         world, _publisher_settings(world, {"begin": [_accepted_begin(world)]}, refresh_seconds=10, lease_seconds=6)
     )
-    launch = _launch(world, tui_seconds=3.5)
+    launch = _launch(world, scenario="one-refresh")
     assert launch.returncode == 0, launch.stderr
     assert launch.phases[:4] == ["begin", "running", "enroll", "refresh"]
 
