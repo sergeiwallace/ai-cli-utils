@@ -1,0 +1,1 @@
+- `ai setup`, `ai update`, `ai upgrade` and `ai deploy` now say what each does and which install it serves, and the README Quick Start runs `ai doctor` after the version check.
