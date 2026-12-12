@@ -1,3 +1,10 @@
+"""Optional NATS messaging: publish session heartbeats and events, and subscribe to subjects.
+
+The client connects to a local NATS server and, on a host listed in ``[messaging] tunnel_hosts``,
+opens an SSH tunnel to a remote one when the local port is unreachable.
+A publish returns ``False`` when no NATS server can be reached.
+"""
+
 import asyncio
 import contextlib
 import json
