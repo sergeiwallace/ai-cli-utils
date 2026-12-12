@@ -181,6 +181,9 @@ ai --version
 # Verify install
 ai --version
 
+# Check the native tools sessions need (tmux, zsh, the agent CLIs) and install what it can
+ai doctor
+
 # Launch Claude Code session 1
 ai c 1
 
@@ -254,7 +257,7 @@ after changing a command's help, never edit it by hand.
 | [`ai copier-update`](docs/reference/cli.md#ai-copier-update) | Propagate project-template changes to downstream projects |
 | [`ai cx`](docs/reference/cli.md#ai-cx) | Launch a Codex session. |
 | [`ai delete-session`](docs/reference/cli.md#ai-delete-session) | Delete every artifact of a session and free its name: stop it, retire its worktree, delete its merged branches, archive then remove its transcript, and release its name. |
-| [`ai deploy`](docs/reference/cli.md#ai-deploy) | Alias for update (historical) |
+| [`ai deploy`](docs/reference/cli.md#ai-deploy) | Alias for ai update (historical) |
 | [`ai doctor`](docs/reference/cli.md#ai-doctor) | Check the native binaries ai-cli-utils needs, installing what it can |
 | [`ai exit-session`](docs/reference/cli.md#ai-exit-session) | Persist a final exit and stop the exact recorded session processes. |
 | [`ai explain-restart`](docs/reference/cli.md#ai-explain-restart) | Show current restart settings, facts and recent decisions without writing state. |
@@ -333,7 +336,7 @@ after changing a command's help, never edit it by hand.
 | [`ai set-name-status`](docs/reference/cli.md#ai-set-name-status) | Session names: set the general status of one or more names in one commit; only approved names are picked, unreviewed is every name nobody has ruled on, rejected is never picked or taken by hand |
 | [`ai set-name-verdict`](docs/reference/cli.md#ai-set-name-verdict) | Session names: approve or reject names for one repository, host or session only; a scoped rejection keeps the name out of picks there, a session approval lets that session take it by hand |
 | [`ai set-restart`](docs/reference/cli.md#ai-set-restart) | Set or clear a session's restart overrides. |
-| [`ai setup`](docs/reference/cli.md#ai-setup) | Run interactive setup wizard |
+| [`ai setup`](docs/reference/cli.md#ai-setup) | Install direnv, tmux and zsh for sessions; pick this clone's CLAUDE.md |
 | [`ai show-name-config`](docs/reference/cli.md#ai-show-name-config) | Session names: print each naming setting, its value and the layer that set it |
 | [`ai ssh`](docs/reference/cli.md#ai-ssh) | Open an interactive SSH shell on ALIAS, or the configured default when omitted |
 | [`ai sync`](docs/reference/cli.md#ai-sync) | Sync CC session data (JSONL + memory files) across machines |
@@ -351,8 +354,8 @@ after changing a command's help, never edit it by hand.
 | [`ai tunnel start`](docs/reference/cli.md#ai-tunnel-start) | Start an SSH tunnel |
 | [`ai tunnel status`](docs/reference/cli.md#ai-tunnel-status) | Show running SSH tunnels |
 | [`ai tunnel stop`](docs/reference/cli.md#ai-tunnel-stop) | Stop an SSH tunnel |
-| [`ai update`](docs/reference/cli.md#ai-update) | Update ai-cli-utils from the source tree (git pull + uv tool install) |
-| [`ai upgrade`](docs/reference/cli.md#ai-upgrade) | Upgrade ai-cli-utils via uv tool upgrade |
+| [`ai update`](docs/reference/cli.md#ai-update) | Update a local-clone install (git pull + uv tool install); PyPI: ai upgrade |
+| [`ai upgrade`](docs/reference/cli.md#ai-upgrade) | Upgrade a PyPI install (uv tool upgrade); local clone: ai update |
 | [`ai watch-vpn`](docs/reference/cli.md#ai-watch-vpn) | Run the VPN watch daemon |
 | [`ai ws`](docs/reference/cli.md#ai-ws) | Workspace-wide operations across all repos |
 | [`ai ws pull`](docs/reference/cli.md#ai-ws-pull) | Pull/rebase all repos and worktrees in a VS Code workspace file |
@@ -1801,7 +1804,7 @@ This repo ships two Claude Code session config files:
 - **`CLAUDE.md`** — lean config for users with a shared `~/projects/CLAUDE.md` (managed platform setup), where global AI orchestration rules are inherited from there.
 - **`CLAUDE-full.md`** — standalone config with all rules included, for everyone else.
 
-After installing, run `ai setup` once to automatically detect your environment and configure the right file:
+In a clone of this repository, run `ai setup` once. It installs the native tools sessions use (direnv, tmux and zsh), then detects your environment and configures the right file:
 
 ```bash
 ai setup

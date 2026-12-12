@@ -102,7 +102,7 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai copier-update`](../reference/cli.md#ai-copier-update) | Propagate project-template changes to downstream projects |
 | [`ai cx`](../reference/cli.md#ai-cx) | Launch a Codex session. |
 | [`ai delete-session`](../reference/cli.md#ai-delete-session) | Delete every artifact of a session and free its name: stop it, retire its worktree, delete its merged branches, archive then remove its transcript, and release its name. |
-| [`ai deploy`](../reference/cli.md#ai-deploy) | Alias for update (historical) |
+| [`ai deploy`](../reference/cli.md#ai-deploy) | Alias for ai update (historical) |
 | [`ai doctor`](../reference/cli.md#ai-doctor) | Check the native binaries ai-cli-utils needs, installing what it can |
 | [`ai exit-session`](../reference/cli.md#ai-exit-session) | Persist a final exit and stop the exact recorded session processes. |
 | [`ai explain-restart`](../reference/cli.md#ai-explain-restart) | Show current restart settings, facts and recent decisions without writing state. |
@@ -181,7 +181,7 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai set-name-status`](../reference/cli.md#ai-set-name-status) | Session names: set the general status of one or more names in one commit; only approved names are picked, unreviewed is every name nobody has ruled on, rejected is never picked or taken by hand |
 | [`ai set-name-verdict`](../reference/cli.md#ai-set-name-verdict) | Session names: approve or reject names for one repository, host or session only; a scoped rejection keeps the name out of picks there, a session approval lets that session take it by hand |
 | [`ai set-restart`](../reference/cli.md#ai-set-restart) | Set or clear a session's restart overrides. |
-| [`ai setup`](../reference/cli.md#ai-setup) | Run interactive setup wizard |
+| [`ai setup`](../reference/cli.md#ai-setup) | Install direnv, tmux and zsh for sessions; pick this clone's CLAUDE.md |
 | [`ai show-name-config`](../reference/cli.md#ai-show-name-config) | Session names: print each naming setting, its value and the layer that set it |
 | [`ai ssh`](../reference/cli.md#ai-ssh) | Open an interactive SSH shell on ALIAS, or the configured default when omitted |
 | [`ai sync`](../reference/cli.md#ai-sync) | Sync CC session data (JSONL + memory files) across machines |
@@ -199,8 +199,8 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai tunnel start`](../reference/cli.md#ai-tunnel-start) | Start an SSH tunnel |
 | [`ai tunnel status`](../reference/cli.md#ai-tunnel-status) | Show running SSH tunnels |
 | [`ai tunnel stop`](../reference/cli.md#ai-tunnel-stop) | Stop an SSH tunnel |
-| [`ai update`](../reference/cli.md#ai-update) | Update ai-cli-utils from the source tree (git pull + uv tool install) |
-| [`ai upgrade`](../reference/cli.md#ai-upgrade) | Upgrade ai-cli-utils via uv tool upgrade |
+| [`ai update`](../reference/cli.md#ai-update) | Update a local-clone install (git pull + uv tool install); PyPI: ai upgrade |
+| [`ai upgrade`](../reference/cli.md#ai-upgrade) | Upgrade a PyPI install (uv tool upgrade); local clone: ai update |
 | [`ai watch-vpn`](../reference/cli.md#ai-watch-vpn) | Run the VPN watch daemon |
 | [`ai ws`](../reference/cli.md#ai-ws) | Workspace-wide operations across all repos |
 | [`ai ws pull`](../reference/cli.md#ai-ws-pull) | Pull/rebase all repos and worktrees in a VS Code workspace file |
