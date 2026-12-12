@@ -10,6 +10,7 @@ nothing written; the dead arm anchors, removes and records.
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
 import subprocess
@@ -332,6 +333,29 @@ def test_given_a_binary_file_main_never_carried_when_retiring_then_it_is_refused
     _git("commit", "-qm", "add logo", cwd=squashed["wt"])
     err = _refused(squashed, "-y")
     assert "logo.bin adds `(binary content)`" in err
+
+
+def test_given_no_yes_flag_and_a_closed_stdin_when_retiring_then_it_exits_non_zero_and_keeps_the_slot(slot):
+    with patch("sys.stdin", io.StringIO("")):
+        code, out, err = _retire(slot["repo"])
+    assert code == 1, out + err
+    assert "no answer (stdin is closed), so no" in err
+    assert slot["wt"].exists()
+    assert not (slot["state"] / "session-retirements.jsonl").exists()
+
+
+def test_given_a_landed_text_file_with_a_byte_no_codec_decodes_when_retired_then_it_is_removed(slot):
+    content = b"plain line\n\x81 legacy byte\n"
+    for checkout in (slot["wt"], slot["repo"]):
+        (checkout / "legacy.txt").write_bytes(content)
+        _git("add", "-A", cwd=checkout)
+        _git("commit", "-qm", "add legacy text", cwd=checkout)
+    _git("push", "-q", "origin", "main", cwd=slot["repo"])
+    _git("fetch", "-q", "origin", cwd=slot["repo"])
+
+    code, out, err = _retire(slot["repo"], "-y")
+    assert code == 0, out + err
+    assert not slot["wt"].exists()
 
 
 def test_given_a_retired_name_reissued_with_a_new_tip_when_retired_again_then_both_tips_are_anchored(slot):

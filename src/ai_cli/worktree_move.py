@@ -36,7 +36,15 @@ _BYTECODE_SUFFIXES = (".pyc", ".pyo")
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, env=_git_env(), check=False)
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_git_env(),
+        check=False,
+    )
 
 
 def _locked(repo: Path, worktree: Path) -> bool:
