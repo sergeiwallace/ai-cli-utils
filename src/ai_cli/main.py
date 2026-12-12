@@ -1051,7 +1051,7 @@ def cmd_cx(ctx, **options):
     _session_cli._dispatch_session("cx", ctx, options)
 
 
-@_cli_group.command("upgrade", help="Upgrade ai-cli-utils via uv tool upgrade")
+@_cli_group.command("upgrade", help="Upgrade a PyPI install (uv tool upgrade); local clone: ai update")
 def cmd_upgrade():
     _out.emit(Tag.UPDATE, "update", "Upgrading ai-cli-utils...", err=True)
     uv_bin = shutil.which("uv")
@@ -1098,7 +1098,7 @@ def cmd_register(project, prefix, project_type):
     _out.emit(Tag.REGISTER, "register", f"Registered {root} with prefix {prefix}")
 
 
-@_cli_group.command("setup", help="Run interactive setup wizard")
+@_cli_group.command("setup", help="Install direnv, tmux and zsh for sessions; pick this clone's CLAUDE.md")
 def cmd_setup():
     from .setup import run_setup
 
@@ -3133,7 +3133,7 @@ def cmd_ssh(alias):
     _terminal._exec_handoff("ssh", ssh_args)
 
 
-@_cli_group.command("update", help="Update ai-cli-utils from the source tree (git pull + uv tool install)")
+@_cli_group.command("update", help="Update a local-clone install (git pull + uv tool install); PyPI: ai upgrade")
 @click.option(
     "-f",
     "--force",
@@ -3155,7 +3155,7 @@ def cmd_update(force, quiet, verbose, package_only):
     )
 
 
-@_cli_group.command("deploy", help="Alias for update (historical)")
+@_cli_group.command("deploy", help="Alias for ai update (historical)")
 @click.option(
     "-f",
     "--force",
