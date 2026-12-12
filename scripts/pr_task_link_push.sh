@@ -20,12 +20,10 @@ case "$rc" in
     ;;
 esac
 
-common="$(git rev-parse --path-format=absolute --git-common-dir)"
-task_gate="$(dirname "$(dirname "$common")")/ai-harness/scripts/pr_task_link.py"
-if [ ! -x "$task_gate" ]; then
-    echo "pre-push: refused: new branch $branch needs the task check, and $task_gate is missing or not executable" >&2
+task_gate="$(command -v pr-task-link)" || {
+    echo "pre-push: refused: new branch $branch needs the task check, and pr-task-link is not on PATH" >&2
     exit 1
-fi
+}
 
 local_ref="${PRE_COMMIT_LOCAL_BRANCH:-$remote_ref}"
 local_sha="${PRE_COMMIT_TO_REF:-$(git rev-parse --verify "$local_ref^{commit}")}"
