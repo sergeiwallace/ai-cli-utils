@@ -1381,7 +1381,13 @@ def _find_project_worktrees(project_path: Path) -> list[Path]:
 def _git_is_clean(path: Path) -> bool:
     """Return whether a repository working tree has no uncommitted changes."""
     result = subprocess.run(
-        ["git", "-C", str(path), "status", "--porcelain"], capture_output=True, text=True, env=_git_env(), check=False
+        ["git", "-C", str(path), "status", "--porcelain"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_git_env(),
+        check=False,
     )
     return result.returncode == 0 and not result.stdout.strip()
 
@@ -1389,7 +1395,13 @@ def _git_is_clean(path: Path) -> bool:
 def _git_pull_rebase(path: Path) -> tuple[bool, str]:
     """Run git pull --rebase at path. Retained for direct library callers only."""
     result = subprocess.run(
-        ["git", "-C", str(path), "pull", "--rebase"], capture_output=True, text=True, env=_git_env(), check=False
+        ["git", "-C", str(path), "pull", "--rebase"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_git_env(),
+        check=False,
     )
     return result.returncode == 0, (result.stdout + result.stderr).strip()
 
@@ -1408,11 +1420,23 @@ def _git_stash_pull_pop(path: Path) -> tuple[bool, str]:
     if stash.returncode != 0:
         return False, "\n".join(output)
     pull = subprocess.run(
-        ["git", "-C", str(path), "pull", "--rebase"], capture_output=True, text=True, env=_git_env(), check=False
+        ["git", "-C", str(path), "pull", "--rebase"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_git_env(),
+        check=False,
     )
     output.append(pull.stdout.strip())
     pop = subprocess.run(
-        ["git", "-C", str(path), "stash", "pop"], capture_output=True, text=True, env=_git_env(), check=False
+        ["git", "-C", str(path), "stash", "pop"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_git_env(),
+        check=False,
     )
     output.append(pop.stdout.strip())
     return pull.returncode == 0 and pop.returncode == 0, "\n".join(part for part in output if part)
