@@ -50,7 +50,7 @@
   "src/ai_cli/copier_mirror_lock.py": 4,
   "src/ai_cli/copier_pr.py": 2,
   "src/ai_cli/copier_recovery.py": 6,
-  "src/ai_cli/copier_update.py": 67,
+  "src/ai_cli/copier_update.py": 66,
   "src/ai_cli/data/output.toml": 12,
   "src/ai_cli/data/statusline-command.sh": 229,
   "src/ai_cli/direnv_setup.py": 22,
