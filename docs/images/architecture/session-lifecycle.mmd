@@ -1,0 +1,13 @@
+stateDiagram-v2
+    [*] --> Launching: ai c NAME
+    Launching --> Running: supervisor starts the agent
+    Running --> StopWindow: agent exits
+    StopWindow --> Running: window elapses
+    StopWindow --> Exited: Ctrl+C, or auto_restart off
+    Running --> Detached: terminal closed
+    Detached --> Running: ai c NAME or ai attach
+    Running --> Exited: ai exit-session or stop
+    Running --> Exited: wind-down or reboot
+    Exited --> Launching: ai c NAME -r, ai sessions relaunch, boot relaunch
+    Exited --> Retired: retire or delete
+    Retired --> [*]
