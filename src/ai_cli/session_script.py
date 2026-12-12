@@ -2389,15 +2389,21 @@ with open(path, 'w') as f:
         unset AI_CLI_AGY_SIGN_IN_VERIFIED
         if [[ -n "$_agy_signin_token" ]]; then
           tmux set-environment -t "=$tmux_session" -u AI_CLI_AGY_SIGN_IN_VERIFIED 2>/dev/null || true
-          if [[ $# -gt 0 || -n {shlex.quote(agy_extra_tokens)} ]]; then
-            run_agent env "AI_CLI_AGY_SIGN_IN_VERIFIED=$_agy_signin_token" {agy_pane} "${{_agy_recovery_args[@]}}" -- {agy_extra_tokens}{" " if agy_extra_tokens else ""}"$@"
-          else
-            run_agent env "AI_CLI_AGY_SIGN_IN_VERIFIED=$_agy_signin_token" {agy_pane} "${{_agy_recovery_args[@]}}"
+        fi
+        if [[ -n "$_agy_signin_token" || ${{#_agy_recovery_args[@]}} -gt 0 ]]; then
+          local _agy_launch=()
+          if [[ -n "$_agy_signin_token" ]]; then
+            _agy_launch+=(env "AI_CLI_AGY_SIGN_IN_VERIFIED=$_agy_signin_token")
           fi
+          _agy_launch+=({agy_pane} "${{_agy_recovery_args[@]}}")
+          if [[ $# -gt 0 || -n {shlex.quote(agy_extra_tokens)} ]]; then
+            _agy_launch+=(-- {agy_extra_tokens}{" " if agy_extra_tokens else ""}"$@")
+          fi
+          run_agent "${{_agy_launch[@]}}"
         elif [[ $# -gt 0 || -n {shlex.quote(agy_extra_tokens)} ]]; then
-          run_agent {agy_pane} "${{_agy_recovery_args[@]}}" -- {agy_extra_tokens}{" " if agy_extra_tokens else ""}"$@"
+          run_agent {agy_pane} -- {agy_extra_tokens}{" " if agy_extra_tokens else ""}"$@"
         else
-          run_agent {agy_pane} "${{_agy_recovery_args[@]}}"
+          run_agent {agy_pane}
         fi
         {agy_post_run}
       }}
