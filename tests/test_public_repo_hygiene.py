@@ -105,7 +105,7 @@ _PRIVATE_PLATFORM_NAMES = ("aido", "ai-core")  # public-hygiene: allow
 # this class arrives -- nobody pastes a hostname on purpose. The measurement is
 # worth keeping; the name is not, and "an EC2 Linux host" carries the same
 # information to a reader who does not have the machine.
-_PRIVATE_MACHINE_NAMES = ("sem-kg", "bms")  # public-hygiene: allow
+_PRIVATE_MACHINE_NAMES = ("sem-kg", "bms", "acn", "fw-lnx", "nc-lnx", "cpp-ec2", "dg-ec2")  # public-hygiene: allow
 
 # The personal session prefix. Session, pane and worktree names are built from a
 # two-letter prefix -- ``<prefix>-1``, ``c-<prefix>-1``, ``.worktrees/<prefix>-3``
