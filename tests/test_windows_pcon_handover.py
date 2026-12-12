@@ -12,10 +12,10 @@ start with it too.
 from __future__ import annotations
 
 import itertools
-import shutil
 import subprocess
 import sys
 
+import posix_shell
 import pytest
 
 from ai_cli import session_restart, session_script
@@ -71,7 +71,6 @@ def test_given_posix_script_when_rendered_then_it_sets_no_msys_options(monkeypat
     assert "MSYS" not in script.replace("MSYS2", "")
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="runs the rendered block under bash")
 @pytest.mark.parametrize(
     ("inherited", "expected"),
     [
@@ -88,7 +87,7 @@ def test_given_rendered_windows_block_when_bash_runs_it_then_a_child_sees_merged
     env = {"PATH": "/usr/bin:/bin"} if inherited is None else {"PATH": "/usr/bin:/bin", "MSYS": inherited}
 
     child = subprocess.run(
-        ["bash", "-c", block + '\nbash -c \'printf "%s" "$MSYS"\''],
+        [posix_shell.require_bash(), "-c", block + '\n"$BASH" -c \'printf "%s" "$MSYS"\''],
         env=env,
         capture_output=True,
         text=True,
