@@ -728,3 +728,126 @@ def test_given_real_tmux_marked_g_session_without_metadata_when_attaching_then_l
     assert other_res.exit_code == 0, other_res.output
     assert "[agy]" not in other_res.output
     assert "[legacy gemini]" not in other_res.output
+
+
+@pytest.mark.parametrize(
+    ("recovery", "expected_conversation"),
+    [
+        ([], None),
+        (["--start-fresh"], None),
+        (["--adopt-conversation", CONV_OLD], CONV_OLD),
+        (["-f"], None),
+        (["-J", CONV_OLD], CONV_OLD),
+    ],
+    ids=["refused", "fresh", "adopt", "fresh-short", "adopt-short"],
+)
+def test_given_stopped_slot_without_identity_when_ai_g_launches_then_it_requires_explicit_recovery(
+    tmp_path, tmux_socket, monkeypatch, recovery, expected_conversation
+):
+    import os
+    import subprocess
+    import time
+
+    home = tmp_path / "home"
+    repo = tmp_path / "myproject"
+    workspace = repo / ".worktrees" / "myproject-1"
+    workspace.mkdir(parents=True)
+    monkeypatch.setattr(main._session, "detect_repo_root", lambda: str(repo))
+    monkeypatch.setattr(main._session, "_get_projects_dir", lambda: tmp_path)
+    monkeypatch.setattr(config, "_get_projects_dir", lambda: tmp_path)
+    _seed_store(home, workspace, [(CONV_OLD, "previous conversation")])
+
+    observed = tmp_path / "observed.json"
+    agent = tmp_path / "agy"
+    agent.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys, time\nfrom pathlib import Path\n"
+        "if sys.argv[1:] == ['--version']:\n print('1.5.14'); sys.exit(0)\n"
+        f"Path({str(observed)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    agent.chmod(0o700)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("AI_HOST", "test-host")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("AI_CLI_SKIP_AUTO_UPDATE", "1")
+    monkeypatch.setenv("PATH", os.pathsep.join((str(Path(sys.executable).parent), os.environ["PATH"])))
+    monkeypatch.chdir(workspace)
+    config_path = config._config_path()
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(
+        f"[project]\nprojects_dir = {json.dumps(str(tmp_path))}\n"
+        f"[agy]\ncommand = {json.dumps(str(agent))}\n"
+        f"[projects.myproject]\npath = {json.dumps(str(repo))}\nprefix = 'myproject'\n"
+        f"[project_registry.{json.dumps(str(repo))}]\nprefix = 'myproject'\n",
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    command = ["g", "myproject-1", "-r", "-W", "-D", "-A"]
+    result = runner.invoke(main._cli_group, command, catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+    assert "running detached" in result.output
+    tmux = main.tmux_binary.argv()
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        pane = subprocess.run(
+            [*tmux, "display-message", "-p", "-t", f"={SLOT}:", "#{pane_dead}:#{pane_dead_status}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if pane.stdout.strip() == "1:76":
+            break
+        time.sleep(0.05)
+    assert not observed.exists()
+    assert pane.stdout.strip() == "1:76", "startup refusal did not preserve the pane with status 76"
+    history = subprocess.check_output([*tmux, "capture-pane", "-p", "-J", "-S", "-", "-t", f"={SLOT}:"], text=True)
+    assert "Antigravity slot has no client-confirmed conversation" in history
+    assert "rerun ai g NAME with --start-fresh" in history
+    assert "Launch log" in history
+    assert str(config.get_xdg_state_home() / "launch-logs") in history
+    if not recovery:
+        outer = ["tmux", "-S", tmux_socket]
+        subprocess.run(
+            [
+                *outer,
+                "new-session",
+                "-d",
+                "timeout",
+                "10",
+                "env",
+                "-u",
+                "TMUX",
+                *tmux,
+                "attach-session",
+                "-t",
+                f"={SLOT}",
+            ],
+            check=True,
+        )
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            clients = subprocess.check_output([*tmux, "list-clients", "-t", f"={SLOT}"], text=True)
+            if clients:
+                break
+            time.sleep(0.05)
+        assert clients
+        time.sleep(1.2)
+        assert subprocess.check_output([*tmux, "list-clients", "-t", f"={SLOT}"], text=True) == clients
+        return
+
+    result = runner.invoke(main._cli_group, [*command, *recovery], catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+    assert "running detached" in result.output
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline and not (observed.exists() and observed.stat().st_size):
+        time.sleep(0.05)
+    assert observed.exists(), "approved launch never started the agent"
+    args = json.loads(observed.read_text(encoding="utf-8"))
+    if expected_conversation:
+        assert args[args.index("--conversation") + 1] == expected_conversation
+    else:
+        assert "--conversation" not in args

@@ -651,7 +651,7 @@ Launch an Antigravity (agy) session.
 
 Interactive sessions run `agy` directly by default so they inherit the full host environment. Pass -K/--confined (or set `[agy] confined = true` in config.toml) to wrap Linux interactive launches through `agy-run interactive` and the one-shot `/agy-bridge` socket instead.
 
-Requires Google account sign-in (`~/.gemini/antigravity-cli/antigravity-oauth-token`) and refuses API-billed `modelProvider` settings so launches never fall back to API billing. Confirmed sessions bind to their native conversation ID and resume with `--conversation`. For a stopped legacy or manual slot with no identity record, owner-approved recovery is available through `python -m ai_cli.agy_session prepare RECORD CWD SESSION AI_NAME false local-tmux --start-fresh SESSION` (short form: -F SESSION) or `--adopt-conversation UUID SESSION` (short form: -A UUID SESSION).
+Requires Google account sign-in (`~/.gemini/antigravity-cli/antigravity-oauth-token`) and refuses API-billed `modelProvider` settings so launches never fall back to API billing. Confirmed sessions bind to their native conversation ID and resume with `--conversation`. Recover a stopped slot with no confirmed identity using --start-fresh or --adopt-conversation UUID on the host that owns the slot.
 
 Arguments:
 
@@ -693,6 +693,8 @@ Arguments:
 | `-C` | `--remote-control` | `[on\|off]` | Override agy --remote-control for this launch (default: from machine profile, else off) |
 | `-E` | `--effort` | `[low\|medium\|high\|xhigh\|max\|default]` | Override agy --effort for this launch (default clears any configured effort) |
 | `-L` | `--model` | `TEXT` | Override agy --model for this launch ('default' clears any configured model) |
+| `-f` | `--start-fresh` |  | Start a new conversation for this stopped slot |
+| `-J` | `--adopt-conversation` | `UUID` | Bind this stopped slot to a verified conversation |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai import-names

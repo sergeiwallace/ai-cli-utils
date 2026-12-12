@@ -954,10 +954,8 @@ def cmd_c(ctx, **options):
         "Requires Google account sign-in (`~/.gemini/antigravity-cli/antigravity-oauth-token`) and refuses "
         "API-billed `modelProvider` settings so launches never fall back to API billing. "
         "Confirmed sessions bind to their native conversation ID and resume with `--conversation`. "
-        "For a stopped legacy or manual slot with no identity record, owner-approved recovery is available "
-        "through `python -m ai_cli.agy_session prepare RECORD CWD SESSION AI_NAME false local-tmux "
-        "--start-fresh SESSION` (short form: -F SESSION) or `--adopt-conversation UUID SESSION` (short form: "
-        "-A UUID SESSION)."
+        "Recover a stopped slot with no confirmed identity using --start-fresh or --adopt-conversation UUID "
+        "on the host that owns the slot."
     ),
 )
 @_session_cli._session_options
@@ -1006,6 +1004,8 @@ def cmd_c(ctx, **options):
     default=None,
     help="Override agy --model for this launch ('default' clears any configured model)",
 )
+@click.option("-f", "--start-fresh", is_flag=True, help="Start a new conversation for this stopped slot")
+@click.option("-J", "--adopt-conversation", metavar="UUID", help="Bind this stopped slot to a verified conversation")
 def cmd_g(ctx, **options):
     # Pure delegation: every option is forwarded by name. Spelling the
     # parameter list out four times meant a new option had to be threaded

@@ -67,6 +67,7 @@ def _session_command(engine: str):
         split=False,
         confined=False,
         agy_overrides=None,
+        agy_recovery=(),
         take_over=False,
         firstmate=False,
     ):
@@ -190,6 +191,7 @@ def _session_command(engine: str):
                 split=split,
                 confined=confined,
                 agy_overrides=agy_overrides,
+                agy_recovery=agy_recovery,
                 take_over=take_over,
                 firstmate=firstmate,
             )
@@ -430,6 +432,19 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
     agy_remote_control = options.pop("agy_remote_control", None)
     agy_effort = options.pop("agy_effort", None)
     agy_model = options.pop("agy_model", None)
+    start_fresh = options.pop("start_fresh", False)
+    adopt_conversation = options.pop("adopt_conversation", None)
+    if start_fresh and adopt_conversation is not None:
+        raise click.UsageError("cannot combine --start-fresh and --adopt-conversation")
+    agy_recovery = ()
+    if start_fresh:
+        agy_recovery = ("--start-fresh",)
+    elif adopt_conversation is not None:
+        agy_recovery = ("--adopt-conversation", adopt_conversation)
+    if agy_recovery and (not name or options.get("probe")):
+        raise click.UsageError("Antigravity recovery requires the name of a stopped slot")
+    if agy_recovery and options.get("remote"):
+        raise click.UsageError("Run Antigravity recovery directly on the host that owns the stopped slot")
     try:
         agy_overrides = (
             _launch_permissions.AgyLaunchOverrides.from_cli(
@@ -497,6 +512,7 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
             naming=naming,
             confined=confined,
             agy_overrides=agy_overrides,
+            agy_recovery=agy_recovery,
             take_over=take_over,
             firstmate=chief,
         )

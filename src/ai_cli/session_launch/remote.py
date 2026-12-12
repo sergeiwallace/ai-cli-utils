@@ -10,8 +10,10 @@ import sys
 from .. import config as _config
 from .. import launch_reporter as _launch_reporter
 from .. import output as _out
+from .. import remote_machines as _remote_machines
 from .. import retry as _retry
 from ..launch_logging import AGENT_DIAGNOSTIC_ENV, REMOTE_DIAGNOSTIC_ENV
+from ..launch_reporter import LaunchReporter
 from ..output import Tag
 from . import engine_command as _engine_command
 
@@ -21,6 +23,59 @@ from . import engine_command as _engine_command
 # preferred, bash fallback); /bin/sh is a last-resort so a remote host with
 # neither still gets a working shell instead of a bare execvp crash.
 _REMOTE_SHELL_PROBE_CMD = "command -v zsh || command -v bash || echo /bin/sh"
+
+
+def _launch_hosts_text(
+    remote_cfg: dict | None,
+    remote_alias: str,
+    *,
+    is_remote: bool = False,
+    remote_machine: _remote_machines.RemoteMachine | None = None,
+    requested_alias: str = "",
+) -> str:
+    """Name the machine this launcher runs on and the one the session will run on."""
+    local = _config.detect_machine_profile()["host_id"]
+    return _remote_machines.format_launch_host_summary(
+        remote_machine,
+        remote_cfg,
+        remote_alias,
+        requested_alias=requested_alias,
+        local_host=local,
+        is_remote=is_remote,
+    )
+
+
+def _resolve_remote_host(*, config: dict, is_remote: bool, remote: bool, remote_machine: str, reporter: LaunchReporter):
+    """Resolve the machine a remote launch targets, and report the launch's host line."""
+    resolved_machine: _remote_machines.RemoteMachine | None = None
+    remote_cfg: dict | None = None
+    remote_alias = ""
+    typed_remote_alias = ""
+    if remote:
+        try:
+            resolved_machine, remote_cfg, remote_alias, typed_remote_alias = (
+                _remote_machines.resolve_or_pick_remote_machine(
+                    config,
+                    remote_machine,
+                    interactive=_config._can_prompt(),
+                )
+            )
+        except _remote_machines.RemoteMachineCancelledError as exc:
+            reporter.error("request", str(exc))
+            sys.exit(130)
+        except _config.RemoteMachineError as exc:
+            reporter.error("request", str(exc))
+            sys.exit(1)
+    reporter.phase("host").outcome(
+        _launch_hosts_text(
+            remote_cfg,
+            remote_alias,
+            is_remote=is_remote,
+            remote_machine=resolved_machine,
+            requested_alias=typed_remote_alias,
+        )
+    )
+    return remote_cfg, remote_alias
 
 
 def _missing_ssh_message(program: str) -> str:

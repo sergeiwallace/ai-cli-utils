@@ -1017,8 +1017,8 @@ def prepare(
                 elif not fresh and start_fresh is None:
                     raise IdentityError(
                         "Antigravity slot has an unconfirmed abandoned launch; refusing silent fresh start on resume. "
-                        "With owner approval, repeat prepare with --start-fresh SESSION or "
-                        "--adopt-conversation UUID SESSION naming this exact slot."
+                        "With owner approval, rerun ai g NAME with --start-fresh or "
+                        "--adopt-conversation UUID."
                     )
                 else:
                     decision = "abandoned-unconfirmed; start-fresh"
@@ -1052,13 +1052,13 @@ def prepare(
                 if start_fresh is None and legacy_gemini:
                     raise IdentityError(
                         "Legacy Gemini CLI records exist in this worktree; refusing wrong-client reuse. "
-                        "With owner approval, repeat prepare with --start-fresh SESSION naming this exact slot."
+                        "With owner approval, rerun ai g NAME with --start-fresh."
                     )
                 if start_fresh is None and (not fresh or existing_agy):
                     raise IdentityError(
                         "Antigravity slot has no client-confirmed conversation; refusing directory-based adoption. "
-                        "With owner approval, repeat prepare with --start-fresh SESSION or "
-                        "--adopt-conversation UUID SESSION naming this exact slot."
+                        "With owner approval, rerun ai g NAME with --start-fresh or "
+                        "--adopt-conversation UUID."
                     )
                 doc = {
                     "schema_version": SCHEMA_VERSION,
@@ -1324,6 +1324,7 @@ def launch_command(
     sandbox: bool = False,
     confined: bool = False,
     extra_args: Sequence[str] | None = None,
+    recovery_args: Sequence[str] = (),
 ) -> list[str]:
     """Build the shared trampoline argv for a managed Antigravity launch."""
     argv = [
@@ -1344,6 +1345,7 @@ def launch_command(
         argv.append("--sandbox")
     if confined:
         argv.append("--confined")
+    argv.extend(recovery_args)
     if extra_args:
         argv.append("--")
         argv.extend(extra_args)

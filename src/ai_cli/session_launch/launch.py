@@ -26,7 +26,6 @@ from .. import launch_reporter as _launch_reporter
 from .. import output as _out
 from .. import pi_session as _pi_session
 from .. import process_manager as _process_manager
-from .. import remote_machines as _remote_machines
 from .. import session as _session
 from .. import session_launch_state as _session_launch_state
 from .. import session_model as _session_model
@@ -343,26 +342,6 @@ def _infer_remote_project_from_name(name: str, *, resume: bool) -> str | None:
     return None
 
 
-def _launch_hosts_text(
-    remote_cfg: dict | None,
-    remote_alias: str,
-    *,
-    is_remote: bool = False,
-    remote_machine: _remote_machines.RemoteMachine | None = None,
-    requested_alias: str = "",
-) -> str:
-    """Name the machine this launcher runs on and the one the session will run on."""
-    local = _config.detect_machine_profile()["host_id"]
-    return _remote_machines.format_launch_host_summary(
-        remote_machine,
-        remote_cfg,
-        remote_alias,
-        requested_alias=requested_alias,
-        local_host=local,
-        is_remote=is_remote,
-    )
-
-
 def _report_detached_launch(
     session_name: str, reporter: LaunchReporter, split: bool = False, *, socket: str | None = None
 ) -> None:
@@ -439,39 +418,6 @@ def _preflight_direnv(
     # about a check that took milliseconds and changed nothing.
     if _direnv_result.installed:
         reporter.detail("direnv", _direnv_result.detail or "ready")
-
-
-def _resolve_remote_host(*, config: dict, is_remote: bool, remote: bool, remote_machine: str, reporter: LaunchReporter):
-    """Resolve the machine a remote launch targets, and report the launch's host line."""
-    resolved_machine: _remote_machines.RemoteMachine | None = None
-    remote_cfg: dict | None = None
-    remote_alias = ""
-    typed_remote_alias = ""
-    if remote:
-        try:
-            resolved_machine, remote_cfg, remote_alias, typed_remote_alias = (
-                _remote_machines.resolve_or_pick_remote_machine(
-                    config,
-                    remote_machine,
-                    interactive=_config._can_prompt(),
-                )
-            )
-        except _remote_machines.RemoteMachineCancelledError as exc:
-            reporter.error("request", str(exc))
-            sys.exit(130)
-        except _config.RemoteMachineError as exc:
-            reporter.error("request", str(exc))
-            sys.exit(1)
-    reporter.phase("host").outcome(
-        _launch_hosts_text(
-            remote_cfg,
-            remote_alias,
-            is_remote=is_remote,
-            remote_machine=resolved_machine,
-            requested_alias=typed_remote_alias,
-        )
-    )
-    return remote_cfg, remote_alias
 
 
 def _resolve_project_prefix(
@@ -1893,6 +1839,7 @@ def _launch_bare(
     agent_diagnostic_path: str,
     auth: str,
     agy_cmd: str,
+    agy_recovery_args: tuple[str, ...],
     agy_sign_in_token: str | None,
     ai_name: str,
     bare: bool,
@@ -1946,6 +1893,7 @@ def _launch_bare(
             agy_cmd=agy_cmd,
             sandbox=use_sandbox,
             confined=confined,
+            agy_recovery_args=agy_recovery_args,
         )
     except _transcript_restore.TranscriptRestoreError as exc:
         reporter.error("resume", str(exc))
@@ -2031,6 +1979,7 @@ def _launch_once(
     tmux_env_flags: list[str],
     tmux_socket: str | None,
     agy_cmd: str,
+    agy_recovery_args: tuple[str, ...],
     ai_name: str,
     attach: bool,
     config: dict,
@@ -2124,6 +2073,7 @@ def _launch_once(
             sandbox=use_sandbox,
             confined=confined,
             extra_args=effective_agy_args,
+            recovery_args=agy_recovery_args,
         )
     else:
         command = _engine_command._bare_engine_command(
@@ -2428,6 +2378,7 @@ def _reattach_tmux_session(
 def _create_tmux_session(
     *,
     script_path: str,
+    agy_recovery_args: tuple[str, ...],
     tmux_cmd: tuple[str, ...] | None,
     tmux_env_flags: list[str],
     tmux_socket: str | None,
@@ -2597,9 +2548,11 @@ def _create_tmux_session(
         )
     if engine == "g":
         _respawned = (
-            _tmux_ownership.respawn_owned_tmux_pane(identity, (_session_shell, script_path), tmux_command=tmux_cmd)
+            _tmux_ownership.respawn_owned_tmux_pane(
+                identity, (_session_shell, script_path, *agy_recovery_args), tmux_command=tmux_cmd
+            )
             if tmux_cmd
-            else _tmux_ownership.respawn_owned_tmux_pane(identity, (_session_shell, script_path))
+            else _tmux_ownership.respawn_owned_tmux_pane(identity, (_session_shell, script_path, *agy_recovery_args))
         )
         if not _respawned:
             _engine_command._discard_script_of_killed_session(Path(script_path), identity, tmux_cmd)
@@ -2671,6 +2624,7 @@ def _do_session_launch(
     confined: bool = False,
     unlocked: bool = False,
     agy_overrides: "_launch_permissions.AgyLaunchOverrides | None" = None,
+    agy_recovery: tuple[str, ...] = (),
     take_over: bool = False,
     firstmate: bool = False,
     full_exit_boot: str = "",
@@ -2751,7 +2705,7 @@ def _do_session_launch(
     if replay_recipe is None:
         is_remote = _session._resolve_is_remote(is_remote)
 
-    remote_cfg, remote_alias = _resolve_remote_host(
+    remote_cfg, remote_alias = _remote_launch._resolve_remote_host(
         config=config, is_remote=is_remote, remote=remote, remote_machine=remote_machine, reporter=reporter
     )
 
@@ -3100,6 +3054,21 @@ def _do_session_launch(
         reporter.phase("resume").outcome(
             f"no tmux session runs {resume_target.title}; relaunching it from its worktree and conversation"
         )
+    recovery_session = ""
+    if agy_recovery and resume_target is not None and resume_target.session:
+        recovery_session = resume_target.session
+        panes = subprocess.run(
+            tmux_binary.argv_for_socket(
+                _tmux_socket, "list-panes", "-s", "-t", f"={recovery_session}:", "-F", "#{pane_dead}"
+            ),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if panes.returncode != 0 or set(panes.stdout.split()) != {"1"}:
+            reporter.error("session", "Antigravity recovery requires a stopped slot on this tmux server.")
+            sys.exit(1)
+        resume_target = _session_identity._ResumeTarget(title=_session._session_slot_name(engine, recovery_session))
     if resume_target is not None and resume_target.session:
         _reattach_resumed_session(
             attach=attach,
@@ -3126,7 +3095,7 @@ def _do_session_launch(
             ai_name = session_id.removeprefix(f"{engine}-").removeprefix("r-")
         elif resume_target is not None:
             session_id, ai_name = (
-                _session_identity._session_id(engine, resume_target.title, is_remote),
+                recovery_session or _session_identity._session_id(engine, resume_target.title, is_remote),
                 resume_target.title,
             )
         else:
@@ -3164,6 +3133,7 @@ def _do_session_launch(
         engine in ("g", "cx")
         and not bare
         and not sandbox
+        and not agy_recovery
         and not probe
         and replay_recipe is None
         and not _terminal._tmux_session_has_live_pane(session_id)
@@ -3312,6 +3282,7 @@ def _do_session_launch(
             reporter.error("session", f"cannot persist session launch state: {type(exc).__name__}; launch refused")
             sys.exit(1)
 
+    agy_recovery_args = (*agy_recovery, session_id) if agy_recovery else ()
     if bare:
         session_id, bare = _launch_bare(
             register_run_state=_register_run_state,
@@ -3324,6 +3295,7 @@ def _do_session_launch(
             compact_transport=compact_transport,
             confined=confined,
             effective_agy_args=effective_agy_args,
+            agy_recovery_args=agy_recovery_args,
             engine=engine,
             extra_args=extra_args,
             launch_log_path=launch_log_path,
@@ -3359,6 +3331,7 @@ def _do_session_launch(
             tmux_env_flags=_tmux_env_flags,
             tmux_socket=_tmux_socket,
             agy_cmd=agy_cmd,
+            agy_recovery_args=agy_recovery_args,
             ai_name=ai_name,
             attach=attach,
             config=config,
@@ -3457,10 +3430,13 @@ def _do_session_launch(
         detached=detached,
         engine=engine,
         reporter=reporter,
-        sandbox=sandbox,
+        sandbox=sandbox and not agy_recovery,
         session_id=session_id,
         worktree_path=worktree_path,
     )
+    if agy_recovery and existing.returncode == 0:
+        reporter.error("session", "Antigravity recovery requires a stopped slot. Stop the running session first.")
+        sys.exit(1)
     # Stable script path: refreshed on every launch/re-attach so the session script's
     # mtime check detects updates (e.g. after `ai update`) and hot-reloads. Written
     # only when the template actually changed — otherwise a plain re-attach would bump
@@ -3487,6 +3463,7 @@ def _do_session_launch(
     else:
         _create_tmux_session(
             script_path=_script_path,
+            agy_recovery_args=agy_recovery_args,
             tmux_cmd=_tmux_cmd,
             tmux_env_flags=_tmux_env_flags,
             tmux_socket=_tmux_socket,
