@@ -7,6 +7,13 @@
 # refresh_plugins = []
 allow_elevated = false
 
+[claude]
+## A file appended to Claude Code's system prompt on every launch, passed as
+## `--append-system-prompt-file <path>`. Read on every launch. A path that does not exist
+## is skipped (with one warning when this key is set here). "" or false turns it off; an
+## --append-system-prompt-file or --append-system-prompt given on the command line wins.
+# append_system_prompt_file = "~/.claude/system-prompt-append.md"
+
 [extensions]
 ## Commands run once by every `ai c` launch, before the session starts, on the machine
 ## that hosts the session. Read on every launch. Nothing listed: nothing runs.

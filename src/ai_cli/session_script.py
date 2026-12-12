@@ -542,7 +542,11 @@ def get_engine_script(
             if policy is not None
             else []
         )
-        claude_extra_flags = [*claude_policy_flags, *resolved_claude_args]
+        claude_extra_flags = [
+            *claude_policy_flags,
+            *_session_model.claude_append_system_prompt_flags(resolved_claude_args),
+            *resolved_claude_args,
+        ]
     else:
         claude_extra_flags = []
     claude_flag_tokens = (" " + " ".join(shlex.quote(arg) for arg in claude_extra_flags)) if claude_extra_flags else ""
