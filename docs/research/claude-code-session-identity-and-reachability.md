@@ -419,7 +419,7 @@ there. [NO SOURCE]
 [^5]: Anthropic. (2026). [Manage sessions](https://code.claude.com/docs/en/sessions). Claude Code documentation. Verified accessible 2026-10-17.
 [^6]: GitHub user report. (2026). [Mobile delivery failure while Remote Control shows connected](https://github.com/anthropics/claude-code/issues/85187). anthropics/claude-code issue tracker. Firsthand report; reproduction on 2.1.302 not established. Verified accessible 2026-10-17.
 [^7]: GitHub user report. (2026). [Same-name Remote Control registrations accumulate](https://github.com/anthropics/claude-code/issues/81299). anthropics/claude-code issue tracker. Reported on 2.1.219. Verified accessible 2026-10-17.
-[^8]: ai-cli-utils contributors. (2026). [ai-cli-utils source at bd49eb4d](https://github.com/user/ai-cli-utils/tree/bd49eb4df6c373ae45ebb204802b922e8be60859). Read locally 2026-10-17; the file named beside each claim is the evidence.
+[^8]: ai-cli-utils contributors. (2026). ai-cli-utils source at bd49eb4d: the repository at commit `bd49eb4d`. Read locally 2026-10-17; the file named beside each claim is the evidence.
 [^9]: Anthropic. (2026). [Claude Code setup](https://code.claude.com/docs/en/setup). Claude Code documentation, verified accessible 2026-10-17. The field values cited with this note were observed on the test host running Claude Code 2.1.302 on 2026-10-17 (registry files, transcripts, bundle strings, `claude agents --json`, a headless `ListAgents` run); no online source located for those values, so the page links the product and install layout they come from.
 
 <!-- /doc:region name="body" -->
