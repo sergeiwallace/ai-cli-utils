@@ -49,18 +49,16 @@ _CREDENTIAL_NAME = re.compile(
 )
 
 
-_GIT_ENVIRONMENT_CONFIG_NAME = re.compile(r"^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$")
-
-
 def _credential_environment_names(environ) -> list[str]:
     """Name the variables whose value is a credential, so none reaches a test process.
 
     Git reads ``GIT_CONFIG_COUNT`` with its numbered ``GIT_CONFIG_KEY_<n>`` and ``GIT_CONFIG_VALUE_<n>``
     as one set and refuses every command when a numbered entry is missing, so naming any member names them all.
     """
+    git_environment_config = re.compile(r"^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$")
     names = {name for name in environ if _CREDENTIAL_NAME.search(name)}
-    if any(_GIT_ENVIRONMENT_CONFIG_NAME.match(name) for name in names):
-        names.update(name for name in environ if _GIT_ENVIRONMENT_CONFIG_NAME.match(name))
+    if any(git_environment_config.match(name) for name in names):
+        names.update(name for name in environ if git_environment_config.match(name))
     return sorted(names)
 
 
