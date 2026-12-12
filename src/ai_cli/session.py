@@ -605,7 +605,13 @@ def detect_repo_root():
     # inside a git worktree (--show-toplevel would return the worktree path instead,
     # causing create_worktree to nest worktrees and create circular .direnv symlinks).
     res = subprocess.run(
-        ["git", "rev-parse", "--git-common-dir"], capture_output=True, text=True, env=_git_env(), check=False
+        ["git", "rev-parse", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_git_env(),
+        check=False,
     )
     if res.returncode != 0 or not res.stdout.strip():
         return None
