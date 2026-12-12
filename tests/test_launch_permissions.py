@@ -162,10 +162,16 @@ def test_given_codex_permission_flags_when_unlocked_sandboxed_or_user_overridden
     assert codex_permission_flags(sandbox=True, extra_args=["--dangerously-bypass-approvals-and-sandbox"]) == []
 
 
+@pytest.fixture
+def restore_process_environment():
+    with patch.dict(os.environ):
+        yield
+
+
+@pytest.mark.usefixtures("restore_process_environment")
 def test_given_bare_engine_command_when_unlocked_vs_sandboxed_then_sets_claude_and_codex_flags(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
     monkeypatch.setattr(launch_engine_command, "_is_root", lambda: False)
-    monkeypatch.setattr(codex_session.os, "environ", dict(os.environ))
     monkeypatch.setattr(codex_session, "exclusive_process_flags", lambda: ["--no-daemon"])
     monkeypatch.setattr(codex_session, "find_thread", lambda _name: None)
 
@@ -190,6 +196,7 @@ def test_given_bare_engine_command_when_unlocked_vs_sandboxed_then_sets_claude_a
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Codex exec identity launch is POSIX-only")
+@pytest.mark.usefixtures("restore_process_environment")
 def test_given_codex_session_launch_when_unlocked_vs_sandboxed_then_passes_mode_on_fresh_and_resume(
     tmp_path, monkeypatch
 ):
@@ -199,7 +206,6 @@ def test_given_codex_session_launch_when_unlocked_vs_sandboxed_then_passes_mode_
         captured.append(list(args))
         raise SystemExit(0)
 
-    monkeypatch.setattr(codex_session.os, "environ", dict(os.environ))
     monkeypatch.setattr(codex_session, "exclusive_process_flags", lambda: ["--no-daemon"])
     monkeypatch.setattr(
         codex_session.subprocess,
