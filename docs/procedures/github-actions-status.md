@@ -115,7 +115,9 @@ beside the queue.
   `[[conftest_guards]]` row in `config/test-selection.toml` names the conftest units (the hook or
   autouse fixture, the classes and bindings it uses; both names of a renamed unit) and the tests
   that drive them. A change whose global reach runs only through declared units selects those
-  tests (`bounded-guard`, D-17). An undeclared hook, autouse fixture or import-time statement in
+  tests (`bounded-guard`, D-17). So does an edit to a declared conftest helper that the
+  conftest's import-time code calls, when every changed name reaching that code is declared in
+  the same row (D-20). An undeclared hook, autouse fixture or import-time statement in
   the same reach still fails closed, and a row naming a unit the conftest defines on neither side
   of the diff fails the plan.
 - The summary names the conftest unit and line that made the path global, or the construct the

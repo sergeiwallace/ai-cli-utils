@@ -84,6 +84,7 @@ No requirement in the ask is narrowed by this plan.
   - [D-17: A declared root-conftest guard, bounded to its own tests](#d-17)
   - [D-18: A test-runner lock change, planned on a declared smoke set](#d-18)
   - [D-19: A deleted root-conftest import whose modules stay loaded](#d-19)
+  - [D-20: A declared helper the root conftest calls at import time](#d-20)
 - [Open Questions](#open-questions)
 - [Task Breakdown](#task-breakdown)
 - [Verification](#verification)
@@ -231,6 +232,7 @@ unmapped paths are covered by the fixture rule in D-2; the rest are seeded as de
 | D-17 declared conftest guards | (a) a `[[conftest_guards]]` row bounds named conftest units to the tests that drive them | | | A suite-wide guard fixture could never be edited |
 | D-18 test-runner lock changes | (a) `[lock] runner_tests` selects a declared smoke set; the full suite on every push to `main` and nightly is the backstop | | | A version bump of pytest or a plugin could never merge |
 | D-19 deleted root-conftest imports | (a) a deleted import whose modules stay in the conftest's import-time closure is planned as removed names | | | No pull request could ever drop an import from the root conftest |
+| D-20 import-time reach through declared helpers | (a) a `[[conftest_guards]]` row also bounds import-time reach when every changed name reaching it is one of its units | | | A guard the conftest's bootstrap calls could never be edited |
 
 <a id="d-1"></a>
 
@@ -1647,6 +1649,8 @@ conftest or a root plugin imports).
 
 #### D-17: A declared root-conftest guard, bounded to its own tests: ✅ Resolved by Opus engineer
 
+> **Amended by [D-20](#d-20) (2026-12-12):** import-time reach through a changed root-conftest helper that a row declares is bounded to that row's tests; a changed import-time statement stays global.
+
 **Context.** Under D-12 and D-13 an edit to an autouse fixture in `tests/conftest.py`, or to a
 name one reaches, fails the plan closed as global impact, and D-12 forbids the full suite on a
 pull request or a merge-queue candidate. Together they mean a suite-wide guard fixture can never
@@ -1858,6 +1862,68 @@ door: removing the rule restores the global refusal. The entry-point tests in
 `tests/test_select_tests_conftest_edits.py` cover a deleted import whose module stays loaded, one
 whose module drops out, an added import and a deleted import of a module outside the repository.
 Confidence: high.
+
+<!-- format-decision:end -->
+
+---
+
+<a id="d-20"></a>
+
+#### D-20: A declared helper the root conftest calls at import time: ✅ Resolved by Opus engineer
+<!-- format-decision:begin id="D-20" task="none" -->
+
+**Context.** D-17 bounds a hook or autouse fixture that a `[[conftest_guards]]` row declares, but
+it leaves import-time code global with no route. A suite-wide guard that has to run before any
+test module imports, such as the credential scrub in `tests/conftest.py`, is a plain helper that
+the conftest's import-time bootstrap calls. Any edit to that helper reaches import-time code, so
+its plan fails closed, and D-12 accepts no full-suite run as proof. Measured on a pull request
+that made the scrub treat Git's numbered environment config as one set: the plan failed with
+`tests/conftest.py import-time code reaches _credential_environment_names, changed`. Moving the
+scrub into a fixture is no way out: the move itself changes import-time statements, and the
+scrub has to run before the first `ai_cli` import.
+
+##### (a) A declared row also bounds import-time reach through its own helpers
+
+When a change to the root conftest reaches import-time code, the reach is bounded by a
+`[[conftest_guards]]` row when the changed name it runs through is one of the row's units and no
+other changed name outside those units reaches import-time code. The change then selects the
+row's tests with the rule `bounded-guard`, as under D-17. A changed import-time statement (a call,
+an `if`, an import) stays global, as does a change to a module the conftest loads.
+
+**Pros:**
+
+- A suite-wide guard that must run at import time can be edited by a pull request.
+- The import-time statements themselves are never judged by the planner, so the bootstrap stays fail-closed.
+
+**Cons:**
+
+- The row's tests must drive the helper's effect from a real session start, or the bound proves less than it claims.
+- A widely called helper declared in a row would hide its reach, as a declared autouse fixture can under D-17.
+
+##### (b) Keep import-time reach global (D-17 as built)
+
+**Pros:**
+
+- Nothing that runs before collection is bounded.
+
+**Cons:**
+
+- No pull request can ever change a helper the conftest's bootstrap calls, so the credential scrub cannot be fixed.
+
+##### Recommendation
+
+> **Decision:** ✅ Resolved by Opus engineer (2026-12-12): (a) an edit to root-conftest helpers that import-time code calls is bounded to a `[[conftest_guards]]` row's tests when every changed name reaching import-time code is a unit of that row; a changed import-time statement stays global
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=high; ai-profile=engineer -->
+<!-- decision-lineage: decision-id=D-20; decision-topic=import-time-reach-declared-guard; governs=plan:ai-cli-bzehj-selective-testing; normalized-proposition=an edit to root conftest helpers reached by import-time code selects a conftest_guards row tests when every changed name reaching import-time code is a unit of that row while a changed import-time statement stays global; applicability=scope:ci; outcome-id=declared-import-time-helpers; relation=amends; related-decision-id=D-17; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
+
+(a) keeps D-12's contract: nothing on a pull request runs the full suite, and nothing passes
+without a selected run. It applies D-17's trust to the one kind of unit D-17 left out, under a
+stricter condition: the changed name itself must be declared, not just a unit on the way. The
+first Con is the same review duty every D-17 row carries. It is a two-way door: removing the rule
+restores the global refusal. The entry-point tests in
+`tests/test_select_tests_import_time_guards.py` cover a declared helper edit, the same edit with
+no row, an edited import-time call, an undeclared helper, and a declared and an undeclared helper
+changed together. Confidence: high.
 
 <!-- format-decision:end -->
 

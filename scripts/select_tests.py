@@ -30,7 +30,9 @@ a module-level statement in a module the conftest loads. A statement counts as c
 these conftest rules only when its syntax tree differs once docstrings are dropped, so a
 docstring, comment or blank-line edit is never global. A hook or autouse fixture that a
 ``[[conftest_guards]]`` row declares is bounded instead: the change selects that row's tests
-(``bounded-guard``, D-17), and every undeclared one still fails closed. A path no rule maps and no
+(``bounded-guard``, D-17), and every undeclared one still fails closed. An edit to root-conftest
+helpers the import-time code calls is bounded the same way when every changed name that code
+reaches is a unit of one row (D-20); a changed import-time statement stays global. A path no rule maps and no
 ``[[no_test]]`` row declares makes the plan ``failed`` too: unknown impact is never run as
 everything and never skipped. Only a push, schedule or dispatch event plans ``full``.
 
@@ -2222,7 +2224,8 @@ class Planner:
         """A global-impact reason when an undeclared hook, autouse fixture or import-time code is in the reach.
 
         A hook or autouse fixture a ``[[conftest_guards]]`` row declares is bounded instead: its
-        row is added to ``guarded`` with the unit it bounds (D-17).
+        row is added to ``guarded`` with the unit it bounds (D-17). So is import-time code reaching
+        only helpers of one row in an edit to the root conftest (D-20).
         """
         conftest = self.config.conftest
         for unit, (line, origin, _via) in sorted(found.items(), key=lambda item: item[1][0]):
@@ -2230,7 +2233,10 @@ class Planner:
             if kind in ("hook", "autouse", "module"):
                 what = "import-time code" if kind == "module" else f"{unit}, {UNIT_KINDS[kind]},"
                 detail = f"{conftest} {what} reaches {origin}, changed ({names[origin]})"
-                row = self.declared_guard(unit) if kind != "module" else None
+                if kind == "module":
+                    row = self.import_time_guard(path, graph, origin, names)
+                else:
+                    row = self.declared_guard(unit)
                 if row is not None:
                     guarded.setdefault(row.name, (row, detail))
                     continue
@@ -2239,6 +2245,22 @@ class Planner:
 
     def declared_guard(self, unit: str) -> GuardRow | None:
         return next((row for row in self.config.conftest_guards if unit in row.units), None)
+
+    def import_time_guard(self, path: str, graph: ConftestGraph, origin: str, names: dict[str, str]) -> GuardRow | None:
+        """D-20: the row bounding an edit to root-conftest helpers its import-time code calls, or None.
+
+        The edit is to the root conftest itself, the name import-time code reaches is a unit of the
+        row, and no other changed name outside that row's units reaches import-time code.
+        """
+        if path != self.config.conftest:
+            return None
+        row = self.declared_guard(origin)
+        if row is None:
+            return None
+        for name in names:
+            if name not in row.units and graph.module.name in graph.reach(set(), seeds={name: name}):
+                return None
+        return row
 
     def guard_reasons(self, path: str, guarded: dict[str, tuple[GuardRow, str]]) -> list[Reason]:
         """D-17: the tests of each ``[[conftest_guards]]`` row bounding a hook or autouse fixture the change reaches."""
