@@ -1,0 +1,1 @@
+- On Windows, `ai c` sessions no longer print `pcon_hand_over_proc: Acquiring pcon_ho_mutex failed` over the agent's TUI: the session pane and the session script now run Git Bash with `disable_pcon` merged into `MSYS`. Relaunch each running session once after updating.
