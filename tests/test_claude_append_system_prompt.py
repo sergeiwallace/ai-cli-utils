@@ -102,6 +102,14 @@ def test_given_a_configured_file_that_is_missing_when_launching_claude_then_no_f
     assert str(missing) in err_lines[0]
 
 
+def test_given_no_claude_key_and_no_default_file_when_launching_claude_then_no_flag_and_no_warning(home, capsys):
+    _write_config(config.DEFAULT_CONFIG)
+
+    assert FLAG not in _bare_claude()
+    assert FLAG not in _claude_script()
+    assert capsys.readouterr().err == ""
+
+
 @pytest.mark.parametrize(
     "user_args",
     [
