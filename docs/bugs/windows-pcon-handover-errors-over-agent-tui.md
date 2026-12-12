@@ -2,13 +2,13 @@
 title: "On Windows, pcon_hand_over_proc errors print over the agent TUI"
 category: bugs
 tags: [bug, session, windows, git-bash, msys]
-status: fix-in-review
+status: blocked
 severity: P0
 ---
 
 # On Windows, pcon_hand_over_proc errors print over the agent TUI
 
-**Status:** fix-in-review
+**Status:** blocked: the candidate fix breaks the agent's console input
 
 **Severity:** P0
 
@@ -49,15 +49,27 @@ session script had no `MSYS` line, and `build_tmux_env_flags` passed none.
 
 ## Root Cause Analysis
 
-The MSYS runtime reads its `MSYS` options when a process starts. Pseudo-console handover
-is on unless the option list holds `disable_pcon`. The session pane's Git Bash (the
-supervisor) is started by tmux with the environment `build_tmux_env_flags` hands
-`new-session`, and that never included `MSYS`. The supervisor shares the console with the
-agent and forks children all session long: the heartbeat ticker's
-`ai internal publish-heartbeat`, `_ai_emit`, `date`, `python3 -c` and the lifecycle loop.
-Each of them inherits handover-enabled options and can print the handover failure to the
-console on exit. Setting `MSYS` in Claude Code's settings only reaches processes Claude Code
-starts, never the supervisor that started Claude Code.
+The line is printed by the MSYS2 runtime itself
+([console.cc `pcon_hand_over_proc`](https://github.com/msys2/msys2-runtime/blob/HEAD/winsup/cygwin/fhandler/console.cc)).
+An MSYS process on a Windows console registers that exit handler when it finds an MSYS
+pty whose pseudo console is active and whose owner shares its console. On exit it waits on
+that pty's mutex, and when the wait fails it prints the line onto the console.
+
+A pty's pseudo console is activated when an MSYS process whose standard handles are that
+pty starts a native Windows program, unless that process has `disable_pcon` in its `MSYS`
+options
+([pty.cc `setup_for_non_cygwin_app`](https://github.com/msys2/msys2-runtime/blob/HEAD/winsup/cygwin/fhandler/pty.cc)).
+That is the only place the runtime reads `disable_pcon`. The runtime parses `MSYS` when
+a process starts, and a forked child keeps its parent's parsed options.
+
+The session supervisor is the Git Bash that starts the agent and the native `ai` and
+`python3` helpers, all session long. It was started with the environment
+`build_tmux_env_flags` hands `new-session`, which never included `MSYS`, and the session
+script never set it either. Every native program it started could therefore activate a
+pseudo console, and each MSYS process inside it, including the agent's own tool shells,
+could print the handover failure on exit. Setting `MSYS` in the agent's settings changes
+only the processes the agent starts. It does nothing for the supervisor, which activated
+the pseudo console in the first place.
 
 ## Rejected Hypotheses
 
@@ -65,8 +77,8 @@ starts, never the supervisor that started Claude Code.
   `MSYS=disable_pcon`; the lines continued.
 - **Exporting `MSYS` inside the script alone.** A running shell's options were parsed at
   its start, and a forked child copies them, so an export reaches only processes that
-  start a fresh MSYS runtime (the ticker's re-run of the script, `date`), not the
-  supervisor's own forks. The pane has to start with it.
+  start a fresh MSYS runtime (the ticker's and child body's re-runs of the script), not
+  the pane shell's own forks. The pane has to start with it.
 - **Re-executing the script once `MSYS` is set.** It would change the supervisor's
   Windows pid, which the exit path compares against tmux's `pane_pid`.
 
@@ -89,10 +101,42 @@ starts, never the supervisor that started Claude Code.
 A running supervisor keeps its old environment, so each local session must be relaunched
 once after the update for its pane to start with the new options.
 
+## Candidate fix fails the real psmux tests
+
+The candidate below was built and run in CI. It must not ship. With `disable_pcon`
+exported by the session script, two real-psmux tests in
+`tests/test_windows_psmux_interrupt.py` fail on Windows, on both attempts of the same
+run. Main is green on the same workflow. In both, the stand-in agent puts its console in
+raw mode and never reads a Ctrl+C key: `agent: ['start NNNN']` with no `key ctrl-c` line.
+
+- `test_given_running_agent_when_ctrl_c_is_pressed_once_then_agent_reads_it_and_keeps_running`
+- `test_given_running_agent_when_ctrl_c_is_pressed_repeatedly_then_agent_and_restart_loop_end`
+
+In that test the pane shell starts without `MSYS`. The script's export reaches only the
+fresh shell that runs the child body, and that shell starts the agent. So with
+`disable_pcon` on the agent's start chain, the agent no longer gets console input. For
+Claude Code that means a broken TUI. Starting the pane with the option, as the
+`build_tmux_env_flags` half does, puts it on that chain as well.
+
+The heartbeat ticker is also no lever here. It runs only when reaper evidence is
+enabled, and on native Windows it is disabled ("native Windows programs have no POSIX
+process groups"), so no ticker runs on Windows.
+
+What has to be measured on a Windows host before the next attempt:
+
+1. The parent chain of the printing process. `0 [main] bash NNNN!` gives its MSYS pid,
+   so `ps -ef` in Git Bash shows whether it is a Claude Code tool shell, the supervisor
+   or one of the supervisor's forks.
+2. Whether the session pane is a Windows console (psmux) or an MSYS pty, since only the
+   pty path reads `disable_pcon`.
+3. Whether a Claude Code session whose starting shell has `disable_pcon` still accepts
+   keyboard input.
+
 ## Verification
 
-`tests/test_windows_pcon_handover.py`: 10 of 12 failed before the fix (the two POSIX
-negative constraints passed) and all 12 pass after it. The rendered block is run under a
+`tests/test_windows_pcon_handover.py`: 10 of 12 failed before the candidate (the two
+POSIX negative constraints passed) and all 12 pass after it. They pin the rendered
+contract only. The real psmux tests above reject the candidate. The rendered block is run under a
 real bash and a child shell is shown seeing the merged value, including an inherited
 option list and a look-alike option.
 
