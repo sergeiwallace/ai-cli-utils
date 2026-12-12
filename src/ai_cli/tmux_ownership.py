@@ -297,14 +297,17 @@ def _return_client_command(session_id: str) -> str | None:
     return f"{interpreter} -m ai_cli.main internal return-tmux-client '{session_id}'"
 
 
+KEEP_FAILED_PANE_OPTION = "@ai_cli_keep_failed_pane"
+
+
 def configure_session_end(
     session_id: str, pane_id: str | None, *, tmux_command: Sequence[str] | None = None
 ) -> list[str]:
     """Make tmux end session ``session_id`` for whoever is looking at it once pane ``pane_id`` is dead.
 
     ``pane_id`` is the session's own supervisor pane, captured at creation. The supervisor
-    ends its tmux session on every ending it reaches; these settings end it when the
-    supervisor cannot (it exited before it owned the session, or it was killed). Every one
+    ends its tmux session on ordinary exits. These settings end it when the supervisor
+    cannot, and preserve the pane when Antigravity reports a startup failure. Every one
     is scoped to that pane, so a pane the user splits off closes on its own, as tmux panes
     do, and never takes the session with it:
 
@@ -334,6 +337,7 @@ def configure_session_end(
     returning = _return_client_command(session_id)
     on_death = f'run-shell \\"{returning}\\" ; {end}' if returning else end
     supervisor_dead = f"if-shell -F -t '{pane_id}'"
+    should_end = f"#{{&&:#{{pane_dead}},#{{!=:#{{{KEEP_FAILED_PANE_OPTION}}},1}}}}"
     settings = (
         ("detach-on-destroy", ("set-option", "-t", session_id, "detach-on-destroy", "on")),
         (
@@ -343,7 +347,7 @@ def configure_session_end(
                 "-t",
                 session_id,
                 "pane-died",
-                f"{supervisor_dead} '#{{&&:#{{session_attached}},#{{pane_dead}}}}' \"{on_death}\"",
+                f"{supervisor_dead} '#{{&&:#{{session_attached}},{should_end}}}' \"{on_death}\"",
             ),
         ),
         (
@@ -353,7 +357,7 @@ def configure_session_end(
                 "-t",
                 session_id,
                 "client-attached",
-                f'{supervisor_dead} \'#{{pane_dead}}\' "run-shell -d 1 -C \\"{end}\\""',
+                f'{supervisor_dead} \'{should_end}\' "run-shell -d 1 -C \\"{end}\\""',
             ),
         ),
     )

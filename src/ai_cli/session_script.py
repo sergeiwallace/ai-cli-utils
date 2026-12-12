@@ -18,6 +18,7 @@ from .launch_logging import AGENT_DIAGNOSTIC_ENV, LAUNCH_LOG_ENV, MIN_AGENT_COLU
 from .launch_permissions import CLAUDE_UNLOCKED_SETTINGS
 from .session_lifecycle_script import lifecycle_command, session_state_functions
 from .session_run_state import FULL_EXIT_START_ENV
+from .tmux_ownership import KEEP_FAILED_PANE_OPTION
 
 # Interpreters that can run the generated session template, most preferred first.
 # zsh stays first because that is what every host has used to date; the ordering,
@@ -688,12 +689,14 @@ def get_engine_script(
     _codex_publisher_start, _codex_publisher_end = (
         (_CODEX_PUBLISHER_START, _CODEX_PUBLISHER_END) if engine == "cx" and _codex_publisher_configured() else ("", "")
     )
+    _child_recovery = ' "$@"' if engine == "g" else ""
+    _clear_recovery = "        set --\n" if engine == "g" else ""
     _posix_child_run = f"""        # With job control disabled, Bash backgrounds a command with SIGINT and
         # SIGQUIT ignored and redirects stdin unless it is explicit. Reset the
         # dispositions in a short exec wrapper before the child shell starts,
         # retain stdin explicitly, and then wait interruptibly in this shell.
         python3 -c '{CHILD_BODY_SHIM}' \
-          {shlex.quote(_session_shell)} "$_supervisor_script" --ai-cli-child-body <&0 &
+          {shlex.quote(_session_shell)} "$_supervisor_script" --ai-cli-child-body{_child_recovery} <&0 &
         _child_pid=$!
         _supervisor_promote_child
         _promotion_status=$?
@@ -754,7 +757,7 @@ def get_engine_script(
         # is no process group to promote, and a foreground command keeps its SIGINT
         # disposition, so the child's own double Ctrl+C handling still applies.
         _child_pid=""
-        {shlex.quote(_session_shell)} "$_supervisor_script" --ai-cli-child-body
+        {shlex.quote(_session_shell)} "$_supervisor_script" --ai-cli-child-body{_child_recovery}
         _child_status=$?
         _supervisor_foreground=0"""
     _child_run = _windows_child_run if windows else _posix_child_run
@@ -840,6 +843,7 @@ def get_engine_script(
     if [[ "${{1:-}}" == "--ai-cli-child-body" ]]; then
       _ai_cli_child_mode=true
       shift
+      _agy_recovery_args=("$@")
     fi
     _ai_launch_log={shell["launch_log_path"]}
     # Every message this script prints is one record from the `ai` renderer:
@@ -1061,7 +1065,8 @@ def get_engine_script(
         # A maintenance driver proves the pane is safe to remove after this supervisor exits.
         if ${{_full_exit_held:-false}}; then return; fi
     # END RUN STATE
-{_scope_stop}    # BEGIN RUN STATE return-client
+{_scope_stop}        if ${{_keep_agy_failure:-false}}; then return; fi
+    # BEGIN RUN STATE return-client
         # A client `ai c` switched in from another tmux session goes back there before this
         # session ends, rather than leaving tmux with it (tmux_ownership.return_switched_client).
         if $_supervisor_tmux_ownership_established; then
@@ -1336,7 +1341,7 @@ def get_engine_script(
         _supervisor_spawn_int_count=$_supervisor_int_count
     # END RUN STATE
 {agy_supervisor_before_child}{_child_run}
-{agy_supervisor_after_child}        rm -f "$_supervisor_child_ready_path"
+{agy_supervisor_after_child}{_clear_recovery}        rm -f "$_supervisor_child_ready_path"
     # BEGIN RUN STATE maintenance-restart-gate
         _check_full_exit
         if $_full_exit_held; then break; fi
@@ -1357,6 +1362,19 @@ def get_engine_script(
         fi
     # BEGIN RUN STATE startup-failure
         if (( _child_status == 76 )); then
+          if [[ {shell["engine"]} == g ]]; then
+            _ai_emit error exit "Antigravity startup failed (status 76)."
+            if [[ -n "$_ai_launch_log" ]]; then
+              _ai_emit info exit "Launch log: $_ai_launch_log"
+            fi
+            if [[ ! -f "$_ai_state_dir/session-final-exit-$tmux_session" ]]; then
+              _ai_persist_exit unknown '{{"reason":"Antigravity startup failed","status":76}}'
+            fi
+            if tmux set-option -p -t "$TMUX_PANE" {KEEP_FAILED_PANE_OPTION} 1 2>/dev/null; then
+              _keep_agy_failure=true
+            fi
+            exit 76
+          fi
           if [[ ! -f "$_ai_state_dir/session-final-exit-$tmux_session" ]]; then
             _ai_emit error exit "Session startup persistence failed."
             _ai_persist_exit unknown '{{"reason":"startup persistence failed"}}'
@@ -2372,14 +2390,14 @@ with open(path, 'w') as f:
         if [[ -n "$_agy_signin_token" ]]; then
           tmux set-environment -t "=$tmux_session" -u AI_CLI_AGY_SIGN_IN_VERIFIED 2>/dev/null || true
           if [[ $# -gt 0 || -n {shlex.quote(agy_extra_tokens)} ]]; then
-            run_agent env "AI_CLI_AGY_SIGN_IN_VERIFIED=$_agy_signin_token" {agy_pane} -- {agy_extra_tokens}{" " if agy_extra_tokens else ""}"$@"
+            run_agent env "AI_CLI_AGY_SIGN_IN_VERIFIED=$_agy_signin_token" {agy_pane} "${{_agy_recovery_args[@]}}" -- {agy_extra_tokens}{" " if agy_extra_tokens else ""}"$@"
           else
-            run_agent env "AI_CLI_AGY_SIGN_IN_VERIFIED=$_agy_signin_token" {agy_pane}
+            run_agent env "AI_CLI_AGY_SIGN_IN_VERIFIED=$_agy_signin_token" {agy_pane} "${{_agy_recovery_args[@]}}"
           fi
         elif [[ $# -gt 0 || -n {shlex.quote(agy_extra_tokens)} ]]; then
-          run_agent {agy_pane} -- {agy_extra_tokens}{" " if agy_extra_tokens else ""}"$@"
+          run_agent {agy_pane} "${{_agy_recovery_args[@]}}" -- {agy_extra_tokens}{" " if agy_extra_tokens else ""}"$@"
         else
-          run_agent {agy_pane}
+          run_agent {agy_pane} "${{_agy_recovery_args[@]}}"
         fi
         {agy_post_run}
       }}

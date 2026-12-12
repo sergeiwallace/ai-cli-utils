@@ -39,6 +39,7 @@ def _bare_engine_command(
     agy_cmd: str | None = None,
     sandbox: bool | None = None,
     confined: bool = False,
+    agy_recovery_args: tuple[str, ...] = (),
 ) -> list[str]:
     """Build the argv for a bare (no-tmux) engine launch.
 
@@ -137,6 +138,7 @@ def _bare_engine_command(
         sandbox=effective_sandbox,
         confined=confined,
         extra_args=extra_args,
+        recovery_args=agy_recovery_args,
     )
 
 

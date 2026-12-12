@@ -1893,6 +1893,7 @@ def _launch_bare(
     agent_diagnostic_path: str,
     auth: str,
     agy_cmd: str,
+    agy_recovery_args: tuple[str, ...],
     agy_sign_in_token: str | None,
     ai_name: str,
     bare: bool,
@@ -1946,6 +1947,7 @@ def _launch_bare(
             agy_cmd=agy_cmd,
             sandbox=use_sandbox,
             confined=confined,
+            agy_recovery_args=agy_recovery_args,
         )
     except _transcript_restore.TranscriptRestoreError as exc:
         reporter.error("resume", str(exc))
@@ -2031,6 +2033,7 @@ def _launch_once(
     tmux_env_flags: list[str],
     tmux_socket: str | None,
     agy_cmd: str,
+    agy_recovery_args: tuple[str, ...],
     ai_name: str,
     attach: bool,
     config: dict,
@@ -2124,6 +2127,7 @@ def _launch_once(
             sandbox=use_sandbox,
             confined=confined,
             extra_args=effective_agy_args,
+            recovery_args=agy_recovery_args,
         )
     else:
         command = _engine_command._bare_engine_command(
@@ -2428,6 +2432,7 @@ def _reattach_tmux_session(
 def _create_tmux_session(
     *,
     script_path: str,
+    agy_recovery_args: tuple[str, ...],
     tmux_cmd: tuple[str, ...] | None,
     tmux_env_flags: list[str],
     tmux_socket: str | None,
@@ -2597,9 +2602,11 @@ def _create_tmux_session(
         )
     if engine == "g":
         _respawned = (
-            _tmux_ownership.respawn_owned_tmux_pane(identity, (_session_shell, script_path), tmux_command=tmux_cmd)
+            _tmux_ownership.respawn_owned_tmux_pane(
+                identity, (_session_shell, script_path, *agy_recovery_args), tmux_command=tmux_cmd
+            )
             if tmux_cmd
-            else _tmux_ownership.respawn_owned_tmux_pane(identity, (_session_shell, script_path))
+            else _tmux_ownership.respawn_owned_tmux_pane(identity, (_session_shell, script_path, *agy_recovery_args))
         )
         if not _respawned:
             _engine_command._discard_script_of_killed_session(Path(script_path), identity, tmux_cmd)
@@ -2671,6 +2678,7 @@ def _do_session_launch(
     confined: bool = False,
     unlocked: bool = False,
     agy_overrides: "_launch_permissions.AgyLaunchOverrides | None" = None,
+    agy_recovery: tuple[str, ...] = (),
     take_over: bool = False,
     firstmate: bool = False,
     full_exit_boot: str = "",
@@ -3100,6 +3108,21 @@ def _do_session_launch(
         reporter.phase("resume").outcome(
             f"no tmux session runs {resume_target.title}; relaunching it from its worktree and conversation"
         )
+    recovery_session = ""
+    if agy_recovery and resume_target is not None and resume_target.session:
+        recovery_session = resume_target.session
+        panes = subprocess.run(
+            tmux_binary.argv_for_socket(
+                _tmux_socket, "list-panes", "-s", "-t", f"={recovery_session}:", "-F", "#{pane_dead}"
+            ),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if panes.returncode != 0 or set(panes.stdout.split()) != {"1"}:
+            reporter.error("session", "Antigravity recovery requires a stopped slot on this tmux server.")
+            sys.exit(1)
+        resume_target = _session_identity._ResumeTarget(title=_session._session_slot_name(engine, recovery_session))
     if resume_target is not None and resume_target.session:
         _reattach_resumed_session(
             attach=attach,
@@ -3126,7 +3149,7 @@ def _do_session_launch(
             ai_name = session_id.removeprefix(f"{engine}-").removeprefix("r-")
         elif resume_target is not None:
             session_id, ai_name = (
-                _session_identity._session_id(engine, resume_target.title, is_remote),
+                recovery_session or _session_identity._session_id(engine, resume_target.title, is_remote),
                 resume_target.title,
             )
         else:
@@ -3164,6 +3187,7 @@ def _do_session_launch(
         engine in ("g", "cx")
         and not bare
         and not sandbox
+        and not agy_recovery
         and not probe
         and replay_recipe is None
         and not _terminal._tmux_session_has_live_pane(session_id)
@@ -3312,6 +3336,7 @@ def _do_session_launch(
             reporter.error("session", f"cannot persist session launch state: {type(exc).__name__}; launch refused")
             sys.exit(1)
 
+    agy_recovery_args = (*agy_recovery, session_id) if agy_recovery else ()
     if bare:
         session_id, bare = _launch_bare(
             register_run_state=_register_run_state,
@@ -3324,6 +3349,7 @@ def _do_session_launch(
             compact_transport=compact_transport,
             confined=confined,
             effective_agy_args=effective_agy_args,
+            agy_recovery_args=agy_recovery_args,
             engine=engine,
             extra_args=extra_args,
             launch_log_path=launch_log_path,
@@ -3359,6 +3385,7 @@ def _do_session_launch(
             tmux_env_flags=_tmux_env_flags,
             tmux_socket=_tmux_socket,
             agy_cmd=agy_cmd,
+            agy_recovery_args=agy_recovery_args,
             ai_name=ai_name,
             attach=attach,
             config=config,
@@ -3457,10 +3484,13 @@ def _do_session_launch(
         detached=detached,
         engine=engine,
         reporter=reporter,
-        sandbox=sandbox,
+        sandbox=sandbox and not agy_recovery,
         session_id=session_id,
         worktree_path=worktree_path,
     )
+    if agy_recovery and existing.returncode == 0:
+        reporter.error("session", "Antigravity recovery requires a stopped slot. Stop the running session first.")
+        sys.exit(1)
     # Stable script path: refreshed on every launch/re-attach so the session script's
     # mtime check detects updates (e.g. after `ai update`) and hot-reloads. Written
     # only when the template actually changed — otherwise a plain re-attach would bump
@@ -3487,6 +3517,7 @@ def _do_session_launch(
     else:
         _create_tmux_session(
             script_path=_script_path,
+            agy_recovery_args=agy_recovery_args,
             tmux_cmd=_tmux_cmd,
             tmux_env_flags=_tmux_env_flags,
             tmux_socket=_tmux_socket,
