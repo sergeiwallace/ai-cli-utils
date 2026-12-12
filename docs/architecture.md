@@ -10,7 +10,7 @@ source: repository
 
 `ai-cli-utils` installs one command, `ai`. Its main job is to start an AI coding agent (Claude Code, Antigravity `agy`, Pi or Codex) inside a tmux session, in a git worktree of its own, and to resume or restart that session later, on this machine or on a remote one. Everything else in the package supports that job: session names, a registry of live sessions, cross-machine sync, notifications, quota tracking and installation.
 
-This page describes how the code is laid out and how the parts connect. For what each command does and every option it takes, read the [README](../README.md) and the generated [CLI reference](reference/cli.md). The diagrams below are Mermaid, which GitHub renders in place; rendered copies are in [images/architecture](images/architecture/).
+This page describes how the code is laid out and how the parts connect. The design record, [designs/architecture.md](designs/architecture.md), has a one-row description of every module, the key data types and the design decisions. For what each command does and every option it takes, read the [README](../README.md) and the generated [CLI reference](reference/cli.md). The diagrams below are Mermaid, which GitHub renders in place; rendered copies are in [images/architecture](images/architecture/).
 
 ## Overview
 
@@ -302,5 +302,6 @@ What it is for: one tool on macOS, Linux and Windows. Platform-specific code is 
 
 - [README](../README.md): installation, quick start and the command index.
 - [reference/cli.md](reference/cli.md): every command and option, generated from the code.
+- [designs/architecture.md](designs/architecture.md): the module map, data types, external integrations and design decisions.
 - [session-restart.md](session-restart.md) and [iterm2-persistence.md](iterm2-persistence.md): restart settings and iTerm2 restore.
 - [guides/](guides/): launch extensions, NATS setup and resume restore.
