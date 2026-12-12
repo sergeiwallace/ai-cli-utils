@@ -497,7 +497,7 @@ def test_given_long_tracker_stderr_when_recovery_filing_fails_then_output_keeps_
 ):
     project, _, current = recovery_project
     (project / ".beads").mkdir()
-    reason = "error: bd-new: refusing to file a P1 with no owner: no [stores.ACN] routing table"
+    reason = "error: bd-new: refusing to file a P1 with no owner: no [stores.EXAMPLE] routing table"
     hint = "/handoff <the display_id= value that filing prints>"
     stderr = f"{reason}. " + "middle " * 200 + hint
 
