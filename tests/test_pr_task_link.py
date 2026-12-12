@@ -218,7 +218,7 @@ def test_given_the_repo_config_when_read_then_the_task_gate_and_pre_push_hook_ar
     hooks = [hook for repo in precommit["repos"] for hook in repo.get("hooks", []) if hook["id"] == "pr-task-link"]
     assert len(hooks) == 1
     assert hooks[0]["stages"] == ["pre-push"]
-    assert hooks[0]["entry"] == "python3 scripts/pr_task_link.py check-push"
+    assert hooks[0]["entry"] == "scripts/pr_task_link_push.sh"
     assert hooks[0]["always_run"] is True
     assert hooks[0]["pass_filenames"] is False
 
