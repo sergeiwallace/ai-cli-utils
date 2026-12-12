@@ -26,7 +26,6 @@ from .. import launch_reporter as _launch_reporter
 from .. import output as _out
 from .. import pi_session as _pi_session
 from .. import process_manager as _process_manager
-from .. import remote_machines as _remote_machines
 from .. import session as _session
 from .. import session_launch_state as _session_launch_state
 from .. import session_model as _session_model
@@ -343,26 +342,6 @@ def _infer_remote_project_from_name(name: str, *, resume: bool) -> str | None:
     return None
 
 
-def _launch_hosts_text(
-    remote_cfg: dict | None,
-    remote_alias: str,
-    *,
-    is_remote: bool = False,
-    remote_machine: _remote_machines.RemoteMachine | None = None,
-    requested_alias: str = "",
-) -> str:
-    """Name the machine this launcher runs on and the one the session will run on."""
-    local = _config.detect_machine_profile()["host_id"]
-    return _remote_machines.format_launch_host_summary(
-        remote_machine,
-        remote_cfg,
-        remote_alias,
-        requested_alias=requested_alias,
-        local_host=local,
-        is_remote=is_remote,
-    )
-
-
 def _report_detached_launch(
     session_name: str, reporter: LaunchReporter, split: bool = False, *, socket: str | None = None
 ) -> None:
@@ -439,39 +418,6 @@ def _preflight_direnv(
     # about a check that took milliseconds and changed nothing.
     if _direnv_result.installed:
         reporter.detail("direnv", _direnv_result.detail or "ready")
-
-
-def _resolve_remote_host(*, config: dict, is_remote: bool, remote: bool, remote_machine: str, reporter: LaunchReporter):
-    """Resolve the machine a remote launch targets, and report the launch's host line."""
-    resolved_machine: _remote_machines.RemoteMachine | None = None
-    remote_cfg: dict | None = None
-    remote_alias = ""
-    typed_remote_alias = ""
-    if remote:
-        try:
-            resolved_machine, remote_cfg, remote_alias, typed_remote_alias = (
-                _remote_machines.resolve_or_pick_remote_machine(
-                    config,
-                    remote_machine,
-                    interactive=_config._can_prompt(),
-                )
-            )
-        except _remote_machines.RemoteMachineCancelledError as exc:
-            reporter.error("request", str(exc))
-            sys.exit(130)
-        except _config.RemoteMachineError as exc:
-            reporter.error("request", str(exc))
-            sys.exit(1)
-    reporter.phase("host").outcome(
-        _launch_hosts_text(
-            remote_cfg,
-            remote_alias,
-            is_remote=is_remote,
-            remote_machine=resolved_machine,
-            requested_alias=typed_remote_alias,
-        )
-    )
-    return remote_cfg, remote_alias
 
 
 def _resolve_project_prefix(
@@ -2759,7 +2705,7 @@ def _do_session_launch(
     if replay_recipe is None:
         is_remote = _session._resolve_is_remote(is_remote)
 
-    remote_cfg, remote_alias = _resolve_remote_host(
+    remote_cfg, remote_alias = _remote_launch._resolve_remote_host(
         config=config, is_remote=is_remote, remote=remote, remote_machine=remote_machine, reporter=reporter
     )
 
