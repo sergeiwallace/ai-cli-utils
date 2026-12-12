@@ -1170,7 +1170,7 @@ Note: the Gemini CLI was deprecated; `ai g` now launches the Antigravity CLI (ag
 - `ai copier-update` now updates projects whose stored template source is a GitHub SSH URL on a
   host with no SSH access. The reachability of the SSH source is probed once per run and, when it
   fails, the same repository is read over HTTPS for that run only; the stored answer is untouched.
-  Before, every such project failed on framework-fedora with \"could not inspect template diff\".
+  Before, every such project failed on a Fedora laptop with \"could not inspect template diff\".
 - `ai copier-update` no longer reports a conflict for a changed file that merely mentions the
   conflict marker inside a line (a comment quoting `<<<<<<<`). Only a line that starts with the
   marker counts, the shape Git and Copier write.

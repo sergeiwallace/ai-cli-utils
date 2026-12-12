@@ -312,7 +312,7 @@ During the audit of bare subprocess calls, a THIRD, PRE-EXISTING gap was found:
 
 **Paper trail:**
 - This bug doc serves as the canonical record of the fix
-- ai-cli-utils is installed editable; changes are live immediately, no commit required per corporate-machine git discipline (automation framework `CLAUDE.md`: "on the ACN Windows machine follow enterprise constraints (no autonomous push)")
+- ai-cli-utils is installed editable; changes are live immediately, no commit required per corporate-machine git discipline (automation framework `CLAUDE.md`: "on the corporate Windows machine follow enterprise constraints (no autonomous push)")
 - Real beads issue ID will be backfilled once the Windows/Dolt blocker is resolved or a workaround is found
 
 <!-- /doc:region name="appendix" -->

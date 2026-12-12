@@ -24,7 +24,7 @@ template_version: "bug-1.0.0"
 
 ## Summary
 
-On this machine (`framework-fedora`), the `ai-cli-utils` bd store (embedded Dolt database
+On this machine (a Fedora laptop), the `ai-cli-utils` bd store (embedded Dolt database
 `AI_CLI`) was empty in both the main tree and a fresh worktree — `bd list` returned "No issues
 found" and `bd config get issue_prefix` returned "(not set)" — even though the git-tracked
 `.beads/issues.jsonl` held 230 real, well-formed issues matching commit history. The physical
@@ -37,7 +37,7 @@ but total (0 live issues) rather than partial.
 
 Related, not identical: this repo's `.beads/config.yaml` `sync.remote` was pinned to an SSH
 GitHub URL (`git+ssh://git@github.com/...`), which fails outright on this machine — per this
-repo's own fleet convention, `framework-fedora` git remotes are HTTPS + `gh auth`, not SSH. The
+repo's own fleet convention, that laptop's git remotes are HTTPS + `gh auth`, not SSH. The
 live `origin` Dolt remote also turned out to have **no** pushed Dolt history at all
 (`refs/dolt/data` absent), so recovery could not adopt remote history and had to rebuild purely
 from the tracked JSONL.
@@ -48,7 +48,7 @@ from the tracked JSONL.
 
 ## Reproduction
 
-1. On `framework-fedora`, in `~/projects/ai-cli-utils` (or any worktree under it), run `bd list`.
+1. On that laptop, in `~/projects/ai-cli-utils` (or any worktree under it), run `bd list`.
 2. Observe `No issues found`, despite `.beads/issues.jsonl` containing 230 lines of real issues.
 3. `bd config get issue_prefix` returns `(not set)`.
 4. `bd bootstrap` fails: `Error 1007: can't create database AI_CLI; database exists`.
