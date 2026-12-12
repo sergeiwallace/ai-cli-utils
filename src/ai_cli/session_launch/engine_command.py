@@ -310,6 +310,11 @@ def build_tmux_env_flags(env: "Mapping[str, str]", *, launch_reason: str = "") -
     The other variables are forwarded only when non-empty, since none of them has
     a meaningful empty value and an empty ``PATH`` would be actively harmful.
 
+    On native Windows ``MSYS`` always carries ``disable_pcon``, merged into any inherited
+    options, because the MSYS runtime reads it only at process start: the pane's Git Bash
+    must start with it or each child it forks can print its pseudo-console handover error
+    over the agent's TUI.
+
     ``AI_CLI_LAUNCH_REASON`` is ``launch_reason``, the reason the relaunch that started
     this launch gave it, and never a value read from ``env``: a shell or agent inside a
     session relaunched after a reboot still carries that session's reason, and a new
@@ -335,5 +340,7 @@ def build_tmux_env_flags(env: "Mapping[str, str]", *, launch_reason: str = "") -
             continue
         if value:
             flags += ["-e", f"{var}={value}"]
+    if sys.platform == "win32":
+        flags += ["-e", f"MSYS={_session_script.msys_with_pcon_disabled(env.get('MSYS'))}"]
     flags += ["-e", f"{_LAUNCH_REASON_VAR}={launch_reason}"]
     return flags

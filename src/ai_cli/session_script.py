@@ -305,6 +305,38 @@ def _native_windows_launcher() -> bool:
     return sys.platform == "win32"
 
 
+MSYS_DISABLE_PCON = "disable_pcon"
+
+
+def msys_with_pcon_disabled(value: str | None) -> str:
+    """``value`` (an ``MSYS`` option list) with :data:`MSYS_DISABLE_PCON` added once.
+
+    The option keeps a Git Bash process from creating and handing over a pseudo console.
+    Without it every MSYS child that exits while it owns the console's pseudo console can
+    print ``pcon_hand_over_proc: Acquiring pcon_ho_mutex failed`` onto the shared console,
+    over the agent's TUI. The runtime reads ``MSYS`` only when a process starts, so it must
+    be in the environment each shell starts with.
+    """
+    options = (value or "").split()
+    return " ".join(options if MSYS_DISABLE_PCON in options else [*options, MSYS_DISABLE_PCON])
+
+
+def _msys_options_block(windows: bool) -> str:
+    """The script's first lines: export ``MSYS`` with pseudo-console handover disabled.
+
+    Rendered for Git Bash only, ahead of anything the script forks, so the heartbeat
+    ticker and every re-run of the script start with it even when the pane did not.
+    """
+    if not windows:
+        return ""
+    return (
+        "    # BEGIN MSYS OPTIONS\n"
+        f'    case " ${{MSYS:-}} " in *" {MSYS_DISABLE_PCON} "*) ;; *) MSYS="${{MSYS:+$MSYS }}{MSYS_DISABLE_PCON}" ;; esac\n'
+        "    export MSYS\n"
+        "    # END MSYS OPTIONS\n"
+    )
+
+
 def _native_pid_function(windows: bool) -> str:
     """``_ai_native_pid <shell-pid>``: that pid as the Python this script calls sees it.
 
@@ -808,7 +840,7 @@ def get_engine_script(
         _suspend_watchdog_start = ""
     # The script's bare `tmux` calls run the configured `[tmux] binary` (empty when unset,
     # so PATH decides as before); baked in at generation like the session shell above.
-    return f"""{shell_prelude()}{_windows_prelude}
+    return f"""{_msys_options_block(windows)}{shell_prelude()}{_windows_prelude}
     # The pane leader is deliberately stable.  Replaceable session bodies run as
     # children so a hot reload can never transfer the generation lease to a new
     # pane PID.
