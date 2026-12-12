@@ -1608,6 +1608,19 @@ def _prepare_dependencies(wt_dir: Path) -> str | None:
     return _run_js_e2e_installs(e2e_installs)
 
 
+def fast_forward_main_tree(root: Path) -> bool:
+    """Fast-forward the shared main working tree to its upstream, never rewriting its commits."""
+    fetched = subprocess.run(
+        ["git", "-C", str(root), "fetch", "origin"], capture_output=True, env=_git_env(), check=False
+    )
+    if fetched.returncode != 0:
+        return False
+    merged = subprocess.run(
+        ["git", "-C", str(root), "merge", "--ff-only", "@{upstream}"], capture_output=True, env=_git_env(), check=False
+    )
+    return merged.returncode == 0
+
+
 def _do_update_in_worktree(
     wt_dir: Path,
     root: Path,
@@ -1749,10 +1762,7 @@ def _do_update_in_worktree(
             check=False,
         )
         if pushed.returncode == 0:
-            # Keep the repo's main working tree in sync with what we just shipped.
-            subprocess.run(
-                ["git", "-C", str(root), "pull", "--rebase"], capture_output=True, env=_git_env(), check=False
-            )
+            fast_forward_main_tree(root)
             repair_bare_worktree_config(root)
             return "ok", delivered_update if inspect else ""
         # Hooks may report on stdout while Git's closing failure line is on stderr.

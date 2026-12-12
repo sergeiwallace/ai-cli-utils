@@ -906,7 +906,7 @@ def test_do_update_conflict(tmp_path):
 
 
 def test_do_update_ok_push(tmp_path):
-    """Clean changes + push → ok; pushes HEAD:main and rebases the main tree."""
+    """Clean changes + push → ok; pushes HEAD:main and fast-forwards the main tree."""
     (tmp_path / "wt").mkdir()
     runner = _wt_runner(porcelain=" M file\n")
     with patch("ai_cli.copier_update.subprocess.run", side_effect=runner):
@@ -918,7 +918,8 @@ def test_do_update_ok_push(tmp_path):
                 status, _ = _do_update_in_worktree(tmp_path / "wt", tmp_path / "root", "/usr/bin/copier", True)
     assert status == "ok"
     assert any("push" in c and "HEAD:main" in c for c in runner.calls)
-    assert any("pull" in c and "--rebase" in c for c in runner.calls)
+    assert any("merge" in c and "--ff-only" in c for c in runner.calls)
+    assert not any("pull" in c or "--rebase" in c for c in runner.calls)
 
 
 def test_do_update_ok_no_push(tmp_path):
@@ -2632,9 +2633,9 @@ def test_given_main_push_refused_when_running_twice_then_opens_and_reuses_one_pr
     assert f"updated, PR pending #12 {_PR_URL}" in output
     assert "updated + pushed" in output
     assert "1 updated, 1 PR pending" in output
-    assert [args[0] for repo, args in calls if repo == direct.name and args[0] in ("push", "pull", "pr")] == [
+    assert [args[0] for repo, args in calls if repo == direct.name and args[0] in ("push", "pull", "merge", "pr")] == [
         "push",
-        "pull",
+        "merge",
     ]
     project_calls = [args for repo, args in calls if repo == project.name]
     assert [args[-1] for args in project_calls if args[0] == "push"] == ["HEAD:main", f"HEAD:{_PR_REF}"]
