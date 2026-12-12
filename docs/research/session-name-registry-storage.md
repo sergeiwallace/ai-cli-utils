@@ -603,8 +603,8 @@ request, hybrid H2 adds that without changing the store. [INFERENCE]
 [^12]: DoltHub. (2026, October 8). [How Dolt remotes work](https://www.dolthub.com/blog/2026-10-08-how-dolt-remotes-work/). DoltHub Blog. Verified accessible (HTTP 200) 2026-11-11; quote re-checked by the author.
 [^13]: DoltHub. (2026). [Conflicts](https://www.dolthub.com/docs/concepts/dolt/git/conflicts). Dolt documentation. Verified accessible (HTTP 200) 2026-11-10.
 [^14]: DoltHub. (2026, February 17). [Dolt's extra layers of concurrency](https://www.dolthub.com/blog/2026-02-17-dolt-concurrency/). DoltHub Blog. Verified accessible (HTTP 200) 2026-11-10.
-[^15]: Beads contributors. (2026). [Guarded delete has no single winner under concurrent races (#7243)](https://github.com/steveyegge/beads/issues/7243). GitHub Issues. Verified accessible (HTTP 200) 2026-11-10.
-[^16]: Beads contributors. (2026). [A retried create overwrites a concurrent writer's row (#7289)](https://github.com/steveyegge/beads/issues/7289). GitHub Issues. Verified accessible (HTTP 200) 2026-11-10.
+[^15]: Beads contributors. (2026). [Guarded delete has no single winner under concurrent races (#7243)](https://github.com/gastownhall/beads/issues/7243). GitHub Issues. Verified accessible (HTTP 200) 2026-11-10.
+[^16]: Beads contributors. (2026). [A retried create overwrites a concurrent writer's row (#7289)](https://github.com/gastownhall/beads/issues/7289). GitHub Issues. Verified accessible (HTTP 200) 2026-11-10.
 [^17]: Dolt contributors. (2026). [Document the noms LOCK contract (#11262)](https://github.com/dolthub/dolt/issues/11262). GitHub Issues. Verified accessible (HTTP 200) 2026-11-10.
 [^18]: Dolt contributors. (2026). [Checksum error during concurrent DOLT_COMMIT (#10331)](https://github.com/dolthub/dolt/issues/10331). GitHub Issues. Verified accessible (HTTP 200) 2026-11-10.
 [^19]: Dolt contributors. (2026). [Git remote push performance: ~45-80s per push for tiny databases (#10537)](https://github.com/dolthub/dolt/issues/10537). GitHub Issues. Verified accessible (HTTP 200) 2026-11-10.
@@ -618,7 +618,7 @@ request, hybrid H2 adds that without changing the store. [INFERENCE]
 [^27]: Astral. (2026). [Python versions](https://docs.astral.sh/uv/concepts/python-versions/). uv documentation. Verified accessible (HTTP 200) 2026-11-10.
 [^28]: DoltHub. (2026). [Versioning](https://www.dolthub.com/docs/other/versioning). Dolt documentation. Verified accessible (HTTP 200) 2026-11-10.
 [^29]: DoltHub. (2026, November 4). [Release v2.7.0](https://github.com/dolthub/dolt/releases/tag/v2.7.0). GitHub. Verified accessible (HTTP 200) 2026-11-11; quote re-checked by the author.
-[^30]: Beads contributors. (2026). [A migration makes a store unmergeable with any clone that has unpulled commits (#6727)](https://github.com/steveyegge/beads/issues/6727). GitHub Issues. Verified accessible (HTTP 200) 2026-11-10.
+[^30]: Beads contributors. (2026). [A migration makes a store unmergeable with any clone that has unpulled commits (#6727)](https://github.com/gastownhall/beads/issues/6727). GitHub Issues. Verified accessible (HTTP 200) 2026-11-10.
 [^31]: SQLite. (n.d.). [JSON functions and operators](https://www.sqlite.org/json1.html). Verified accessible 2026-11-11.
 [^32]: Koordinates. (n.d.). [Table datasets V3](https://docs.kartproject.org/en/latest/pages/development/table_v3.html). Kart documentation. Verified accessible 2026-11-11.
 [^33]: The Cargo Book. (n.d.). [Index format](https://doc.rust-lang.org/cargo/reference/registry-index.html). Verified accessible 2026-11-11.
@@ -775,8 +775,8 @@ marked "read at the pinned tag" were read from Dolt's source through the GitHub 
 | Push needs remote commit as ancestor | https://www.dolthub.com/blog/2026-10-08-how-dolt-remotes-work/ | "For a normal push, the current commit on the remote branch must be an ancestor of our local commit" | SUPPORTED, re-checked | 200, 2026-11-11 |
 | Cell-level conflict rule | https://www.dolthub.com/docs/concepts/dolt/git/conflicts | "If two operations modify the same row, column pair to be different values, a conflict is detected." | SUPPORTED | 200, 2026-11-10 |
 | Lost update | https://www.dolthub.com/blog/2026-02-17-dolt-concurrency/ | "Dolt is susceptible to the lost update problem" | SUPPORTED | 200, 2026-11-10 |
-| Identical concurrent deletes all succeed | https://github.com/steveyegge/beads/issues/7243 | "Dolt's commit-time merge treats two concurrent transactions that each delete the same row as identical" | SUPPORTED | 200, 2026-11-10 |
-| Upsert retry overwrites a concurrent row | https://github.com/steveyegge/beads/issues/7289 | "`INSERT … ON DUPLICATE KEY UPDATE`" | SUPPORTED | 200, 2026-11-10 |
+| Identical concurrent deletes all succeed | https://github.com/gastownhall/beads/issues/7243 | "Dolt's commit-time merge treats two concurrent transactions that each delete the same row as identical" | SUPPORTED | 200, 2026-11-10 |
+| Upsert retry overwrites a concurrent row | https://github.com/gastownhall/beads/issues/7289 | "`INSERT … ON DUPLICATE KEY UPDATE`" | SUPPORTED | 200, 2026-11-10 |
 | 100 ms lock, silent read-only fallback | https://github.com/dolthub/dolt/issues/11262 | "either errors with `ErrDatabaseLocked` or silently falls back to read-only" | SUPPORTED; the issue is closed by a documentation change, see the #12023 row | 200, 2026-11-10 |
 | Concurrent-writer journal corruption | https://github.com/dolthub/dolt/issues/10331 | "writeCommitParentClosure: ReadManyValues: checksum error" | SUPPORTED | 200, 2026-11-10 |
 | Hosted git-remote push latency | https://github.com/dolthub/dolt/issues/10537 | "1.82.4 does show substantial speed up, down to around ~15s per push." | SUPPORTED | 200, 2026-11-10 |
@@ -790,7 +790,7 @@ marked "read at the pinned tag" were read from Dolt's source through the GitHub 
 | uv installs python-build-standalone | https://docs.astral.sh/uv/concepts/python-versions/ | "uv instead uses pre-built distributions from the Astral `python-build-standalone` project" | SUPPORTED | 200, 2026-11-10 |
 | Feature version locks out older clients | https://www.dolthub.com/docs/other/versioning | "older clients with a lower feature version will no longer be able to read or write that database" | SUPPORTED | 200, 2026-11-10 |
 | 2.7.0 artifacts unreadable by older Dolt | https://github.com/dolthub/dolt/releases/tag/v2.7.0 | "When conflicts arise in merging schema changes, the artifacts persisted to disk will be unreadable by older versions of Dolt." | SUPPORTED, re-checked | 200, 2026-11-11 |
-| Migration made a store unmergeable | https://github.com/steveyegge/beads/issues/6727 | "cannot merge a table deletion with data modification" | SUPPORTED | 200, 2026-11-10 |
+| Migration made a store unmergeable | https://github.com/gastownhall/beads/issues/6727 | "cannot merge a table deletion with data modification" | SUPPORTED | 200, 2026-11-10 |
 | SQLite JSON built in | https://www.sqlite.org/json1.html | "built into SQLite by default, as of SQLite version 3.38.0 (2022-02-22)" | SUPPORTED | 2xx, 2026-11-11 |
 | Kart one file per row, legends | https://docs.kartproject.org/en/latest/pages/development/table_v3.html | "Every database table row is stored in its own file." | SUPPORTED | 2xx, 2026-11-11 |
 | Cargo index name rules | https://doc.rust-lang.org/cargo/reference/registry-index.html | "Case-insensitive collision detection" | SUPPORTED | 2xx, 2026-11-11 |
