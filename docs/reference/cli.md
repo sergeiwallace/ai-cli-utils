@@ -30,7 +30,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai copier-update`](#ai-copier-update) | Propagate project-template changes to downstream projects |
 | [`ai cx`](#ai-cx) | Launch a Codex session. |
 | [`ai delete-session`](#ai-delete-session) | Delete every artifact of a session and free its name: stop it, retire its worktree, delete its merged branches, archive then remove its transcript, and release its name. |
-| [`ai deploy`](#ai-deploy) | Alias for update (historical) |
+| [`ai deploy`](#ai-deploy) | Alias for ai update (historical) |
 | [`ai doctor`](#ai-doctor) | Check the native binaries ai-cli-utils needs, installing what it can |
 | [`ai exit-session`](#ai-exit-session) | Persist a final exit and stop the exact recorded session processes. |
 | [`ai explain-restart`](#ai-explain-restart) | Show current restart settings, facts and recent decisions without writing state. |
@@ -121,7 +121,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai set-name-status`](#ai-set-name-status) | Session names: set the general status of one or more names in one commit; only approved names are picked, unreviewed is every name nobody has ruled on, rejected is never picked or taken by hand |
 | [`ai set-name-verdict`](#ai-set-name-verdict) | Session names: approve or reject names for one repository, host or session only; a scoped rejection keeps the name out of picks there, a session approval lets that session take it by hand |
 | [`ai set-restart`](#ai-set-restart) | Set or clear a session's restart overrides. |
-| [`ai setup`](#ai-setup) | Run interactive setup wizard |
+| [`ai setup`](#ai-setup) | Install direnv, tmux and zsh for sessions; pick this clone's CLAUDE.md |
 | [`ai show-name-config`](#ai-show-name-config) | Session names: print each naming setting, its value and the layer that set it |
 | [`ai ssh`](#ai-ssh) | Open an interactive SSH shell on ALIAS, or the configured default when omitted |
 | [`ai sync`](#ai-sync) | Sync CC session data (JSONL + memory files) across machines |
@@ -139,8 +139,8 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai tunnel start`](#ai-tunnel-start) | Start an SSH tunnel |
 | [`ai tunnel status`](#ai-tunnel-status) | Show running SSH tunnels |
 | [`ai tunnel stop`](#ai-tunnel-stop) | Stop an SSH tunnel |
-| [`ai update`](#ai-update) | Update ai-cli-utils from the source tree (git pull + uv tool install) |
-| [`ai upgrade`](#ai-upgrade) | Upgrade ai-cli-utils via uv tool upgrade |
+| [`ai update`](#ai-update) | Update a local-clone install (git pull + uv tool install); PyPI: ai upgrade |
+| [`ai upgrade`](#ai-upgrade) | Upgrade a PyPI install (uv tool upgrade); local clone: ai update |
 | [`ai watch-vpn`](#ai-watch-vpn) | Run the VPN watch daemon |
 | [`ai ws`](#ai-ws) | Workspace-wide operations across all repos |
 | [`ai ws pull`](#ai-ws-pull) | Pull/rebase all repos and worktrees in a VS Code workspace file |
@@ -562,7 +562,7 @@ Arguments:
 ai deploy [OPTIONS]
 ```
 
-Alias for update (historical)
+Alias for ai update (historical)
 
 | Short | Long | Value | Description |
 |---|---|---|---|
@@ -2044,7 +2044,7 @@ Arguments:
 ai setup [OPTIONS]
 ```
 
-Run interactive setup wizard
+Install direnv, tmux and zsh for sessions; pick this clone's CLAUDE.md
 
 | Short | Long | Value | Description |
 |---|---|---|---|
@@ -2297,7 +2297,7 @@ Arguments:
 ai update [OPTIONS]
 ```
 
-Update ai-cli-utils from the source tree (git pull + uv tool install)
+Update a local-clone install (git pull + uv tool install); PyPI: ai upgrade
 
 | Short | Long | Value | Description |
 |---|---|---|---|
@@ -2313,7 +2313,7 @@ Update ai-cli-utils from the source tree (git pull + uv tool install)
 ai upgrade [OPTIONS]
 ```
 
-Upgrade ai-cli-utils via uv tool upgrade
+Upgrade a PyPI install (uv tool upgrade); local clone: ai update
 
 | Short | Long | Value | Description |
 |---|---|---|---|
