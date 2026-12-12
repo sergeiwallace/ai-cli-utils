@@ -37,7 +37,7 @@ template_version: "design-1.0.0"
 
 `ai-cli-utils` is a session manager and automation toolkit for Claude Code, Antigravity CLI (`agy`), Pi, and Codex. It wraps those tools in tmux sessions with numbered sessions, git worktree isolation, mosh/SSH remote access, cross-machine memory sync, and session lifecycle management.
 
-The tool installs as a single `ai` command. There is no server component — all state is local SQLite, local files, and optionally NATS for cross-machine events.
+The tool installs as a single `ai` command. There is no server component — all state is local SQLite, local files, an optional local clone of the Dolt session-name registry (reached through the `dolt` program, never `dolt sql-server`), and optionally NATS for cross-machine events.
 
 ---
 
@@ -247,8 +247,8 @@ The tool installs as a single `ai` command. There is no server component — all
 
 ### Maintenance / Setup
 - `ai update` / `ai deploy` — reinstall package in all configured venvs + deploy statusline script
-- `ai upgrade` — pull latest from git and redeploy
-- `ai setup` — configure CLAUDE.md variant for the current environment
+- `ai upgrade` — upgrade a PyPI install with `uv tool upgrade` (a local clone uses `ai update`)
+- `ai setup` — check direnv, tmux and zsh wherever it runs; in a clone of this repository, also pick the CLAUDE.md variant for the current environment
 - `ai doctor [-d]` — check required native binaries and install supported missing tools
 - `ai register PROJECT [-p PREFIX] [-t TYPE]` — register a repository root and task prefix
 - `ai copier-update [--project NAME]` — propagate project-template changes to all downstream projects
