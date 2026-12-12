@@ -32,22 +32,37 @@ def test_given_credential_names_when_classified_then_only_credentials_are_named(
     assert names == sorted(PLANTED_CREDENTIALS)
 
 
+GIT_ENVIRONMENT_CONFIG = {
+    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_KEY_0": "core.longpaths",
+    "GIT_CONFIG_VALUE_0": "true",
+}
+
+
 @pytest.mark.skipif(os.environ.get("AI_CLI_SCRUB_INNER") != "1", reason="reports from the inner session only")
 def test_inner_session_reports_surviving_names():
     print("SURVIVORS=" + json.dumps(_credential_environment_names(os.environ)))
     print("KEPT=" + json.dumps(sorted(name for name in PLANTED_BENIGN if name in os.environ)))
 
 
-def test_given_credentials_in_the_launching_environment_when_a_session_starts_then_none_reaches_it(monkeypatch):
-    monkeypatch.setenv("PYTEST_ADDOPTS", "-vv")
-    environment = {**os.environ, **PLANTED_CREDENTIALS, **PLANTED_BENIGN, "AI_CLI_SCRUB_INNER": "1"}
-    environment.pop("PYTEST_ADDOPTS", None)
-    completed = subprocess.run(
+@pytest.mark.skipif(os.environ.get("AI_CLI_SCRUB_INNER") != "1", reason="reports from the inner session only")
+def test_inner_session_reports_git_usable(tmp_path):
+    initialised = subprocess.run(
+        ["git", "init", "--bare", "--initial-branch=main", str(tmp_path / "probe.git")],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    print("GIT=" + json.dumps({"returncode": initialised.returncode, "stderr": initialised.stderr.strip()}))
+
+
+def _run_inner_session(test_name: str, environment: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
         [
             sys.executable,
             "-m",
             "pytest",
-            "tests/test_credential_environment_scrub.py::test_inner_session_reports_surviving_names",
+            f"tests/test_credential_environment_scrub.py::{test_name}",
             "-s",
             "-q",
             "-n",
@@ -62,6 +77,25 @@ def test_given_credentials_in_the_launching_environment_when_a_session_starts_th
         text=True,
         timeout=300,
     )
+
+
+def test_given_git_environment_config_in_the_launching_environment_when_a_session_starts_then_git_still_runs(
+    monkeypatch,
+):
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-vv")
+    environment = {**os.environ, **GIT_ENVIRONMENT_CONFIG, "AI_CLI_SCRUB_INNER": "1"}
+    environment.pop("PYTEST_ADDOPTS", None)
+    completed = _run_inner_session("test_inner_session_reports_git_usable", environment)
+    reported = [line for line in completed.stdout.splitlines() if line.startswith("GIT=")]
+    assert len(reported) == 1, completed.stdout[-2000:]
+    assert json.loads(reported[0].removeprefix("GIT=")) == {"returncode": 0, "stderr": ""}
+
+
+def test_given_credentials_in_the_launching_environment_when_a_session_starts_then_none_reaches_it(monkeypatch):
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-vv")
+    environment = {**os.environ, **PLANTED_CREDENTIALS, **PLANTED_BENIGN, "AI_CLI_SCRUB_INNER": "1"}
+    environment.pop("PYTEST_ADDOPTS", None)
+    completed = _run_inner_session("test_inner_session_reports_surviving_names", environment)
     reported = [line for line in completed.stdout.splitlines() if line.startswith("SURVIVORS=")]
     assert len(reported) == 1, completed.stdout[-2000:]
     kept = [line for line in completed.stdout.splitlines() if line.startswith("KEPT=")]
