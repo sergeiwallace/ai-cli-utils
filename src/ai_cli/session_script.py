@@ -690,7 +690,27 @@ def get_engine_script(
         (_CODEX_PUBLISHER_START, _CODEX_PUBLISHER_END) if engine == "cx" and _codex_publisher_configured() else ("", "")
     )
     _child_recovery = ' "$@"' if engine == "g" else ""
+    _save_recovery = '      _agy_recovery_args=("$@")\n' if engine == "g" else ""
     _clear_recovery = "        set --\n" if engine == "g" else ""
+    _keep_agy_failure = "        if ${_keep_agy_failure:-false}; then return; fi\n" if engine == "g" else ""
+    _agy_startup_failure = (
+        f"""          if [[ {shell["engine"]} == g ]]; then
+            _ai_emit error exit "Antigravity startup failed (status 76)."
+            if [[ -n "$_ai_launch_log" ]]; then
+              _ai_emit info exit "Launch log: $_ai_launch_log"
+            fi
+            if [[ ! -f "$_ai_state_dir/session-final-exit-$tmux_session" ]]; then
+              _ai_persist_exit unknown '{{"reason":"Antigravity startup failed","status":76}}'
+            fi
+            if tmux set-option -p -t "$TMUX_PANE" {KEEP_FAILED_PANE_OPTION} 1 2>/dev/null; then
+              _keep_agy_failure=true
+            fi
+            exit 76
+          fi
+"""
+        if engine == "g"
+        else ""
+    )
     _posix_child_run = f"""        # With job control disabled, Bash backgrounds a command with SIGINT and
         # SIGQUIT ignored and redirects stdin unless it is explicit. Reset the
         # dispositions in a short exec wrapper before the child shell starts,
@@ -843,8 +863,7 @@ def get_engine_script(
     if [[ "${{1:-}}" == "--ai-cli-child-body" ]]; then
       _ai_cli_child_mode=true
       shift
-      _agy_recovery_args=("$@")
-    fi
+{_save_recovery}    fi
     _ai_launch_log={shell["launch_log_path"]}
     # Every message this script prints is one record from the `ai` renderer:
     # `_ai_emit <info|warning|error> <operation> <text>`. The script prints the
@@ -1065,8 +1084,7 @@ def get_engine_script(
         # A maintenance driver proves the pane is safe to remove after this supervisor exits.
         if ${{_full_exit_held:-false}}; then return; fi
     # END RUN STATE
-{_scope_stop}        if ${{_keep_agy_failure:-false}}; then return; fi
-    # BEGIN RUN STATE return-client
+{_scope_stop}{_keep_agy_failure}    # BEGIN RUN STATE return-client
         # A client `ai c` switched in from another tmux session goes back there before this
         # session ends, rather than leaving tmux with it (tmux_ownership.return_switched_client).
         if $_supervisor_tmux_ownership_established; then
@@ -1362,20 +1380,7 @@ def get_engine_script(
         fi
     # BEGIN RUN STATE startup-failure
         if (( _child_status == 76 )); then
-          if [[ {shell["engine"]} == g ]]; then
-            _ai_emit error exit "Antigravity startup failed (status 76)."
-            if [[ -n "$_ai_launch_log" ]]; then
-              _ai_emit info exit "Launch log: $_ai_launch_log"
-            fi
-            if [[ ! -f "$_ai_state_dir/session-final-exit-$tmux_session" ]]; then
-              _ai_persist_exit unknown '{{"reason":"Antigravity startup failed","status":76}}'
-            fi
-            if tmux set-option -p -t "$TMUX_PANE" {KEEP_FAILED_PANE_OPTION} 1 2>/dev/null; then
-              _keep_agy_failure=true
-            fi
-            exit 76
-          fi
-          if [[ ! -f "$_ai_state_dir/session-final-exit-$tmux_session" ]]; then
+{_agy_startup_failure}          if [[ ! -f "$_ai_state_dir/session-final-exit-$tmux_session" ]]; then
             _ai_emit error exit "Session startup persistence failed."
             _ai_persist_exit unknown '{{"reason":"startup persistence failed"}}'
           fi
