@@ -63,6 +63,7 @@ def _bare_engine_command(
                 ),
                 existing_args=extra_args,
             )
+        command += _session_model.claude_append_system_prompt_flags(extra_args)
 
         def pick() -> "Path | None":
             # Resume this session's own prior conversation by its exact transcript UUID.

@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import config as _config
+from . import output as _out
+from .output import Tag
 
 POLICY_RELPATH = Path("ai-fleet") / "session-model.json"
 SUPPORTED_SCHEMA_VERSION = 1
@@ -208,6 +210,41 @@ def claude_launch_flags(
     if effort and not _has_claude_effort(opts):
         flags.extend(["--effort", effort])
     return flags
+
+
+APPEND_SYSTEM_PROMPT_FILE_FLAG = "--append-system-prompt-file"
+_APPEND_SYSTEM_PROMPT_FLAGS = (APPEND_SYSTEM_PROMPT_FILE_FLAG, "--append-system-prompt")
+
+
+def _has_append_system_prompt(args: Sequence[str]) -> bool:
+    return any(arg == flag or arg.startswith(f"{flag}=") for arg in args for flag in _APPEND_SYSTEM_PROMPT_FLAGS)
+
+
+def claude_append_system_prompt_flags(existing_args: Sequence[str] = ()) -> list[str]:
+    if _has_append_system_prompt(_iter_option_args(existing_args)):
+        return []
+    try:
+        raw = tomllib.loads(Path(_config.config_file_text()).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+        raw = {}
+    try:
+        settings = _config.read_claude_config(raw)
+    except ValueError as exc:
+        _out.warning(Tag.LAUNCH, "config", f"{exc}; launching without an appended system prompt")
+        return []
+    configured = settings["append_system_prompt_file"]
+    if not configured:
+        return []
+    path = Path(configured).expanduser().absolute()
+    if not path.is_file():
+        if settings["explicit"]:
+            _out.warning(
+                Tag.LAUNCH,
+                "config",
+                f"claude.append_system_prompt_file {path} does not exist; launching without it",
+            )
+        return []
+    return [APPEND_SYSTEM_PROMPT_FILE_FLAG, str(path)]
 
 
 def _codex_cache_path(environ: Mapping[str, str] | None = None) -> Path:

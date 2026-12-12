@@ -2111,6 +2111,7 @@ def _launch_once(
                     ai_name, chief_session_name=_session_model.read_firstmate_session_name()
                 ),
             )
+        command += _session_model.claude_append_system_prompt_flags()
         command += ["--name", ai_name]
     elif engine == "g":
         command = _agy_session.launch_command(
