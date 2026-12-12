@@ -169,6 +169,16 @@ tests = [
 reason = "the root conftest reports the installed ai as current so no migration test probes or updates the real tool; it changes no test body that does not migrate, and these tests put the real probe back and drive the installed-build check and the migrations that run it"
 
 [[conftest_guards]]
+name = "credential-environment-scrub"
+units = ["_credential_environment_names", "_scrub_credential_environment", "_CREDENTIAL_NAME"]
+tests = [
+    "tests/test_credential_environment_scrub.py",
+    "tests/test_launch_environment_isolation.py",
+    "tests/test_git_long_paths.py",
+]
+reason = "the root conftest removes credential-named variables from the test process environment before any test runs; it changes no test body, and these tests start a session with planted credentials and Git environment config and check what survives and that git still runs"
+
+[[conftest_guards]]
 name = "canonical-registry-guard"
 units = ["_guard_real_canonical_worktree_registry"]
 tests = ["tests/test_canonical_registry_isolation.py"]
