@@ -1193,6 +1193,29 @@ def _is_post_confirmation_pre_invocation(record: Path, token: str, event: object
     return launch.get("expected_conversation_id") is None and doc["phase"] == "confirmed"
 
 
+def _is_current_confirmed_turn(record: Path, token: str, event: object) -> bool:
+    """Allow registration refresh only for the confirmed launch and conversation."""
+    try:
+        if not isinstance(event, dict):
+            return False
+        doc = _read(record.resolve())
+        conversation = event.get("conversationId")
+        cwd = event.get("cwd")
+        return (
+            doc["phase"] == "confirmed"
+            and doc["in_flight"]["token"] == token
+            and doc["in_flight"].get("confirmed") is True
+            and isinstance(conversation, str)
+            and _is_uuid(conversation)
+            and conversation.lower() == doc["conversation_id"].lower()
+            and isinstance(cwd, str)
+            and bool(cwd)
+            and Path(cwd).resolve() == Path(doc["cwd"]).resolve()
+        )
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
 def confirm_from_environment(args: list[str]) -> int:
     """Handle ``ai internal agy-session-confirm`` invoked by the ``SessionStart`` or ``PreInvocation`` hook."""
     record = os.environ.get(SLOT_RECORD_ENV)
@@ -1206,6 +1229,10 @@ def confirm_from_environment(args: list[str]) -> int:
             raise IdentityError("missing Antigravity launch environment")
         event = json.load(sys.stdin)
         if _is_post_confirmation_pre_invocation(Path(record), token, event):
+            if _is_current_confirmed_turn(Path(record), token, event):
+                from .session_register import register
+
+                register("agy")
             output.raw(Untagged.INTERNAL_REPLY, "{}")
             return 0
         confirm(Path(record), token, event)

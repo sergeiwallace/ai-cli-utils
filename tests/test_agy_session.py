@@ -4030,7 +4030,7 @@ def test_given_fresh_unconfined_session_when_session_start_and_pre_invocation_ev
         out = capsys.readouterr()
         assert out.out.strip() == "{}"
         assert out.err == ""
-    assert registered == ["agy"]
+    assert registered == ["agy"] * 4
 
 
 def test_given_resumed_unconfined_session_when_pre_invocation_events_fire_then_turn_zero_confirms_and_later_turns_succeed_cleanly(
@@ -4094,13 +4094,13 @@ def test_given_resumed_unconfined_session_when_pre_invocation_events_fire_then_t
         out = capsys.readouterr()
         assert out.out.strip() == "{}"
         assert out.err == ""
-    assert registered == ["agy"]
+    assert registered == ["agy"] * 4
 
     monkeypatch.setenv(agy_session.LAUNCH_TOKEN_ENV, "stale-token")
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(turn_zero)))
     assert agy_session.confirm_from_environment([]) == 0
     assert capsys.readouterr().out.strip() == "{}"
-    assert registered == ["agy"]
+    assert registered == ["agy"] * 4
 
     for confined_mode in (False, True):
         _mark_writer_dead(record)
