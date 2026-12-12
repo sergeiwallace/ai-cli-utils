@@ -17,7 +17,7 @@
 name = "Home"
 source = "README.md"
 preamble = true
-sections = ["What it does", "Features", "Contributing", "License"]
+sections = ["What it does", "How it works", "Features", "Contributing", "License"]
 
 [[page]]
 name = "Installation"
@@ -50,6 +50,10 @@ source = "docs/tools/ai-cli-usage.md"
 [[page]]
 name = "iTerm2 Persistence"
 source = "docs/iterm2-persistence.md"
+
+[[page]]
+name = "How It Works"
+source = "docs/architecture.md"
 
 [[page]]
 name = "Architecture"

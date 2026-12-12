@@ -1,0 +1,1 @@
+- `docs/architecture.md` describes how the package is built, sub-system by sub-system, with Mermaid diagrams of the system, the `ai c` launch and the session lifecycle, and the README opens with an updated overview, feature list and a "How it works" section.

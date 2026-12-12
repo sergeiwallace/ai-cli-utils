@@ -1,0 +1,32 @@
+sequenceDiagram
+    actor U as User
+    participant C as ai c (session_cli)
+    participant L as Session launch
+    participant N as Names and registry
+    participant W as Worktree (git)
+    participant T as tmux
+    participant S as Supervisor script
+    participant A as Agent CLI
+    U->>C: ai c NAME
+    C->>C: install check, re-exec if the package changed
+    C->>C: reaper, launch extensions
+    C->>L: launch(engine, name, options)
+    L->>L: preflight direnv and tmux (bare mode if no tmux)
+    alt remote launch (-R)
+        L->>L: ssh or mosh to the host, which runs ai c --is-remote there
+        Note over L: the local launch ends here
+    end
+    L->>N: resolve the session name and resume target
+    L->>T: has-session NAME?
+    alt session already running
+        L->>T: attach
+    else new or stopped session
+        L->>W: create or sync .worktrees/NAME
+        L->>N: record the launch and run state
+        L->>L: write the session script
+        L->>T: new-session running the script, then attach
+        T->>S: run the script in the pane
+        S->>A: start the agent, resuming its conversation
+        A-->>S: agent exits
+        S->>S: restart after the stop window, or end on Ctrl+C
+    end
