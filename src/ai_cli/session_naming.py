@@ -71,7 +71,7 @@ ALIAS_REGISTRY_MARKER = Path("config") / ALIAS_FILENAME
 DEFAULT_MAX_LENGTH = 5
 PREFERRED_LENGTH = 3
 
-# Lowercase letters and digits, starting with a letter (``acn``, ``ec2``). Every name
+# Lowercase letters and digits, starting with a letter (``abc``, ``ec2``). Every name
 # parser splits the index off the LAST hyphen, so a digit inside the alias segment is
 # never read as an index; a leading letter keeps an alias from being all digits.
 _ALIAS_RE = re.compile(r"[a-z][a-z0-9]*")

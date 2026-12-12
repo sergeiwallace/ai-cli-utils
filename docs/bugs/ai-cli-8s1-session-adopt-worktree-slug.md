@@ -25,13 +25,13 @@ template_version: "bug-1.0.0"
 ## Summary
 
 `ai adopt-session <name>` finds CC transcripts by computing the Claude Code project-slug
-directory for the repo root (e.g. `C--Users-…-acn-automation`) and searching there for a JSONL
+directory for the repo root (e.g. `C--Users-…-myproject`) and searching there for a JSONL
 file whose `customTitle` field matches `<name>`. When the CC session ran inside a
-**worktree** (e.g. `.worktrees/acn-1`), CC stored its transcript under the slug for
-**that worktree path** (e.g. `C--Users-…-acn-automation--worktrees-acn-1`), not the repo root.
+**worktree** (e.g. `.worktrees/myproject-1`), CC stored its transcript under the slug for
+**that worktree path** (e.g. `C--Users-…-myproject--worktrees-myproject-1`), not the repo root.
 The search fails with "no transcript titled '…'" even though the transcript exists.
 
-Passing `-s/--source .worktrees/acn-1` should re-direct the search to the worktree slug, but
+Passing `-s/--source .worktrees/myproject-1` should re-direct the search to the worktree slug, but
 the NAME positional argument is still required and no auto-detection of the worktree name is
 attempted. If the transcript `customTitle` doesn't match the name passed, the error is the same.
 
@@ -44,26 +44,26 @@ inspection of the CC project directory and exact title matching.
 
 ## Reproduction
 
-Environment: `AI_HOST=acn-windows`, repo `acn-automation`, session `acn-1` that ran in
-`.worktrees/acn-1`.
+Environment: `AI_HOST=windows-host`, repo `myproject`, session `myproject-1` that ran in
+`.worktrees/myproject-1`.
 
 ```
-$ ai adopt-session acn-1
-Error: no transcript titled 'acn-1' in C:\Users\user\.claude\projects\
-C--Users-user-Projects-acn-automation — nothing to adopt
+$ ai adopt-session myproject-1
+Error: no transcript titled 'myproject-1' in C:\Users\user\.claude\projects\
+C--Users-user-Projects-myproject — nothing to adopt
 (check the title with `ai migrate-transcript --dry-run`, or pass -s/--source)
 
-$ ai adopt-session -s .worktrees/acn-1
+$ ai adopt-session -s .worktrees/myproject-1
 Error: NAME is required (or use -a/--all)
 
-$ ai adopt-session acn-1 -s .worktrees/acn-1
-Error: no transcript titled 'acn-1' in C:\Users\user\.claude\projects\
-C--Users-user-Projects-acn-automation--worktrees-acn-1 — nothing to adopt
+$ ai adopt-session myproject-1 -s .worktrees/myproject-1
+Error: no transcript titled 'myproject-1' in C:\Users\user\.claude\projects\
+C--Users-user-Projects-myproject--worktrees-myproject-1 — nothing to adopt
 (check the title with `ai migrate-transcript --dry-run`, or pass -s/--source)
 ```
 
 The third command shows the search is now in the right directory
-(`--worktrees-acn-1` suffix present) but the transcript title doesn't match `acn-1`.
+(`--worktrees-myproject-1` suffix present) but the transcript title doesn't match `myproject-1`.
 
 <!-- /doc:region name="reproduction" -->
 
@@ -80,23 +80,23 @@ Two compounding issues:
    the worktree path.
 
 2. **Transcript title mismatch.** Even with the correct source path, the CC transcript's
-   `customTitle` may not equal the bare session name (`acn-1`). CC sets the title to the
+   `customTitle` may not equal the bare session name (`myproject-1`). CC sets the title to the
    value passed via `--name`; if the session was started differently (e.g. without `--name`,
    or with a longer name), the JSONL `customTitle` will differ. The fix should use
    `ai migrate-transcript --dry-run` output to discover the actual title, or fall back to `--all`.
 
 **Causal chain:**
 ```
-ai adopt-session acn-1
-  → adopt_session(repo_root, "acn-1", source_root=repo_root)
+ai adopt-session myproject-1
+  → adopt_session(repo_root, "myproject-1", source_root=repo_root)
   → cc_project_dir(repo_root, home)   # computes slug for repo root
-  → find_transcript(source_dir, title="acn-1")
-  → searches C--…-acn-automation/  (WRONG — session was in worktree)
+  → find_transcript(source_dir, title="myproject-1")
+  → searches C--…-myproject/  (WRONG — session was in worktree)
   → returns None → AdoptionError
 ```
 
-With `-s .worktrees/acn-1`, source_root is the worktree dir, slug is correct, but
-`find_transcript` still fails if `customTitle != "acn-1"`.
+With `-s .worktrees/myproject-1`, source_root is the worktree dir, slug is correct, but
+`find_transcript` still fails if `customTitle != "myproject-1"`.
 
 **Fix direction:** `adopt_session` should:
 1. Auto-detect worktree slug candidates when the repo-root search returns None (try known
@@ -114,7 +114,7 @@ Investigation deferred to /bug-fix post-compaction.
 
 | Date | Commit | Notes |
 |------|--------|-------|
-| 2026-08-12 | — | Reproduction confirmed on acn-windows. Root cause identified (two issues: wrong default slug + title mismatch). No fix attempted yet — routed to post-compaction /bug-fix. |
+| 2026-08-12 | — | Reproduction confirmed on a Windows host. Root cause identified (two issues: wrong default slug + title mismatch). No fix attempted yet — routed to post-compaction /bug-fix. |
 
 <!-- /doc:region name="fix_log" -->
 
@@ -122,25 +122,25 @@ Investigation deferred to /bug-fix post-compaction.
 
 ## Appendix: Evidence
 
-Three sequential reproduction attempts, captured 2026-08-12 on `acn-windows`:
+Three sequential reproduction attempts, captured 2026-08-12 on a Windows host:
 
 ```
-$ ai adopt-session acn-1
-Error: no transcript titled 'acn-1' in C:\Users\user\.claude\projects\
-C--Users-user-Projects-acn-automation — nothing to adopt
+$ ai adopt-session myproject-1
+Error: no transcript titled 'myproject-1' in C:\Users\user\.claude\projects\
+C--Users-user-Projects-myproject — nothing to adopt
 (check the title with `ai migrate-transcript --dry-run`, or pass -s/--source)
 
-$ ai adopt-session -s .worktrees/acn-1
+$ ai adopt-session -s .worktrees/myproject-1
 Error: NAME is required (or use -a/--all)
 
-$ ai adopt-session acn-1 -s .worktrees/acn-1
-Error: no transcript titled 'acn-1' in C:\Users\user\.claude\projects\
-C--Users-user-Projects-acn-automation--worktrees-acn-1 — nothing to adopt
+$ ai adopt-session myproject-1 -s .worktrees/myproject-1
+Error: no transcript titled 'myproject-1' in C:\Users\user\.claude\projects\
+C--Users-user-Projects-myproject--worktrees-myproject-1 — nothing to adopt
 (check the title with `ai migrate-transcript --dry-run`, or pass -s/--source)
 ```
 
 Note: third attempt confirms the `-s` flag is being applied (slug now ends in
-`--worktrees-acn-1`), so the source path redirection works; the failure is the title
+`--worktrees-myproject-1`), so the source path redirection works; the failure is the title
 mismatch, not the path lookup.
 
 <!-- /doc:region name="appendix_evidence" -->
