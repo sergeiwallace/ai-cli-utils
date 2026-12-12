@@ -774,32 +774,22 @@ min_anchor_interval_hours = 12     # don't accept anchors more frequently
 - hw-scheduling jobs: `claude_quota_scrape` (Hetzner, 10 min), `claude_quota_sync` (Mac fallback, 10 min)
 - Renamed `quota_sync` → `gemini_cost_sync` in hw-scheduling to eliminate naming ambiguity
 
-### Phase 3: Alerting + Pacing *(partially shipped — gaps remain, tracked as a follow-up task)*
+### Phase 3: Alerting + Pacing *(closed: the alerting half was removed on 2026-11-15)*
 
-**What's shipped:**
-- `compute_burn_rate()` in `quota_db.py` — actual vs expected %/day, multiplier, displayed in `ai quota status`
-- `quota_watch()` daemon — polls every 300s, fires threshold alerts (50/75/90%) via `_notify_threshold()`
-- Notification dispatch via Discord webhook + ntfy + OS native (`Notifier` class)
-- `ai quota history` — weekly summaries (peak %, snapshot count, week start)
-- NATS publish on threshold cross (`quota.threshold.{N}` subject)
+**What remains:**
+- `compute_burn_rate()` in `quota_db.py`: actual against expected %/day and the multiplier, shown in `ai quota status`. A multiplier of 1.5x or more adds a line to that command's alerts.
+- `ai quota status` threshold lines at 50, 75 and 90%.
+- `ai quota history`: weekly summaries (peak %, snapshot count, week start).
+- The `Notifier` class (Discord webhook, ntfy, OS native) in `notifications.py`.
 
-**Why the doc said "pending":** Original design specified Slack webhook. The notification system was implemented with Discord + ntfy instead (Slack was never set up). The doc was never updated when Phase 3 shipped incrementally.
+**What was removed:** the `ai quota watch` daemon, its `_notify_threshold()` push alerts and the
+`quota.threshold.{N}` publish went with the `/usage` scrape (see [Integration](#integration)), because
+the daemon's loop ran the scrape.
 
-**Remaining gaps (not yet implemented):**
-- Burn rate-triggered alerts — `compute_burn_rate()` calculates the 1.5x multiplier but `quota_watch()` never checks it; only percentage thresholds fire notifications
-- Session imbalance detection — per-session data exists in `get_current_status()` but no alert when one session exceeds 40% of total usage
-- Weekly trend analysis — `quota_history()` shows per-week peak/count but no week-over-week comparison, per-day breakdowns, or trend direction
-- 5-hour rolling sub-limit alerting — `extra_pct` is scraped and stored but not monitored by `quota_watch()`
-
-> **Feedback:** Phase 3 gap review — should the remaining gaps be implemented?
->
-> - Burn rate alert (1.5× multiplier): still relevant, or is % threshold sufficient?
-> - Session imbalance (>40% one session): useful or too noisy with 6–10 parallel sessions?
-> - Weekly trends: worth adding to `ai quota history`, or current weekly summary is enough?
-> - 5-hour rolling sub-limit: you mentioned never hitting it — skip alerting?
-> - Notification channel: Discord + ntfy are wired; Slack is not and not needed?
->
-> - <enter feedback here>
+**Gaps retired with it:** burn-rate push alerts, session imbalance alerts and 5-hour sub-limit
+alerts all extended that daemon, so none has anything left to extend. A week-over-week trend in
+`ai quota history` was the fourth gap; it is not planned. A push alert would need a new design
+built on `ai quota publish`, the reading the statusline now supplies.
 
 ### Phase 4: Statusline Improvements
 
