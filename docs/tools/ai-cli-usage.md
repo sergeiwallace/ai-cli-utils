@@ -380,6 +380,22 @@ Each command has a 10-second timeout. A failed command or timeout logs one warni
 and launch continues with the available installation. Missing `claude` skips the
 refresh silently. This also applies to bare and one-shot launches.
 
+**An appended system prompt for Claude Code.** Every Claude Code launch, tmux, bare and
+one-shot alike, adds `--append-system-prompt-file <path>` when the configured file exists:
+
+```toml
+[claude]
+append_system_prompt_file = "~/.claude/system-prompt-append.md"
+```
+
+That path is the default, so the key only needs setting to change it. `~` is expanded and
+the absolute path is passed. The launcher reads the key on every launch and whenever it
+regenerates a session's script. When the file does not exist the launch goes ahead without the flag;
+if you set the key yourself, it also prints one warning naming the missing path. `""` or
+`false` turns it off. An `--append-system-prompt-file` or `--append-system-prompt` you pass
+on the command line is kept and no second one is added. Codex, Antigravity and pi launches
+are unaffected.
+
 On Windows, a launch from an elevated (Administrator) terminal is refused. Files created
 from an elevated terminal are owned by `BUILTIN\Administrators`, and git then refuses those
 repositories from a normal terminal ("detected dubious ownership"), so later launches cannot

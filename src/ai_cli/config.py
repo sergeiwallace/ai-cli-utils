@@ -642,6 +642,19 @@ def read_launch_config(config: dict) -> dict:
     return {"refresh_plugins": plugins}
 
 
+CLAUDE_DEFAULTS = {"append_system_prompt_file": "~/.claude/system-prompt-append.md"}
+
+
+def read_claude_config(config: dict) -> dict:
+    section = config.get("claude", {})
+    if not isinstance(section, dict):
+        raise ValueError("claude must be a table")
+    value = (CLAUDE_DEFAULTS | section)["append_system_prompt_file"]
+    if value is not False and not isinstance(value, str):
+        raise ValueError('invalid claude.append_system_prompt_file: use a file path, or "" to turn it off')
+    return {"append_system_prompt_file": (value or "").strip(), "explicit": "append_system_prompt_file" in section}
+
+
 RESTART_SESSION_DEFAULTS = {
     "context_threshold_pct": 20,
     "compaction_fresh_turns": 1,
@@ -1036,6 +1049,13 @@ DEFAULT_CONFIG = """## ai-cli-utils configuration
 ## Example: ["example-plugin@example-marketplace"]. Empty refreshes nothing.
 # refresh_plugins = []
 allow_elevated = false
+
+[claude]
+## A file appended to Claude Code's system prompt on every launch, passed as
+## `--append-system-prompt-file <path>`. Read on every launch. A path that does not exist
+## is skipped (with one warning when this key is set here). "" or false turns it off; an
+## --append-system-prompt-file or --append-system-prompt given on the command line wins.
+# append_system_prompt_file = "~/.claude/system-prompt-append.md"
 
 [extensions]
 ## Commands run once by every `ai c` launch, before the session starts, on the machine
