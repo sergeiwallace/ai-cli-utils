@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from collections.abc import Callable
@@ -12,7 +13,7 @@ from urllib.parse import urlsplit
 
 from . import config as _config
 from .copier_recovery import _template_tip
-from .git_repair import _git_env
+from .git_repair import _GIT_TARGETING_VARS, _git_env
 
 _OUTPUT_TAIL_LINES = 20
 _STEP_TIMEOUT = 120
@@ -20,6 +21,19 @@ _STEP_TIMEOUT = 120
 
 class EnvironmentSyncError(RuntimeError):
     """The temp worktree's locked environment could not be synced before the push."""
+
+
+def push_env() -> dict[str, str]:
+    """The environment for a push into the project, whose pre-push hooks run the project's own tests.
+
+    ``_git_env()`` also injects ``core.longpaths`` as ``GIT_CONFIG_COUNT`` with numbered
+    ``GIT_CONFIG_KEY_<n>`` entries. A push checks nothing out, so it needs none, and a hook that
+    drops key-named variables from its environment would leave git a count with no key and fail
+    every git command it runs.
+    """
+    env = {name: value for name, value in os.environ.items() if name not in _GIT_TARGETING_VARS}
+    env.setdefault("GIT_TERMINAL_PROMPT", "0")
+    return env
 
 
 def _redact(text: str) -> str:
@@ -157,11 +171,16 @@ def _open_update_pr(wt_dir: Path, project_name: str, source: str) -> PendingUpda
     env = {**_git_env(), "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"}
 
     def run(
-        args: list[str], operation: str, *, acceptable: tuple[int, ...] = (0,), timeout: float = _STEP_TIMEOUT
+        args: list[str],
+        operation: str,
+        *,
+        acceptable: tuple[int, ...] = (0,),
+        timeout: float = _STEP_TIMEOUT,
+        run_env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess:
         try:
             result = subprocess.run(
-                args, cwd=wt_dir, capture_output=True, text=True, env=env, timeout=timeout, check=False
+                args, cwd=wt_dir, capture_output=True, text=True, env=run_env or env, timeout=timeout, check=False
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise RuntimeError(
@@ -210,6 +229,7 @@ def _open_update_pr(wt_dir: Path, project_name: str, source: str) -> PendingUpda
             [*git, "push", f"--force-with-lease={ref}:", "origin", f"HEAD:{ref}"],
             "PR branch push",
             timeout=_config.get_copier_pr_push_timeout(),
+            run_env={**push_env(), "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"},
         )
     _record_published_tip(run, git, ref)
 

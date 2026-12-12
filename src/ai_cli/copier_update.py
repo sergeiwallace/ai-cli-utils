@@ -70,6 +70,7 @@ from .copier_pr import (
     PendingUpdatePR,
     _github_repo_is_archived,
     _open_update_pr,
+    push_env,
     sync_locked_environment,
 )
 from .copier_recovery import (
@@ -1744,7 +1745,7 @@ def _do_update_in_worktree(
             ["git", "-C", str(wt_dir), "push", "origin", "HEAD:main"],
             capture_output=True,
             text=True,
-            env=_git_env(),
+            env=push_env(),
             check=False,
         )
         if pushed.returncode == 0:
