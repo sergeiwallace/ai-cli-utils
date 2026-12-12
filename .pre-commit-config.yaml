@@ -285,7 +285,7 @@ repos:
 
       - id: pr-task-link
         name: new wt/* branch names one real open Beads task
-        entry: python3 scripts/pr_task_link.py check-push
+        entry: scripts/pr_task_link_push.sh
         language: system
         stages: [pre-push]
         pass_filenames: false

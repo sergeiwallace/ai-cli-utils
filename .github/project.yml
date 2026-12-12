@@ -54,7 +54,6 @@ labels:
   - {name: agent-ready, color: "1D76DB", description: "An AI agent may take this issue"}
   - {name: blocked, color: "B60205", description: "Has an open blocking dependency. The Blocked view filters on it"}
   - {name: decision-needed, color: "D93F0B", description: "Waiting on the team lead's decision. The Waiting on you view filters on it"}
-  - {name: do-not-merge, color: "B60205", description: "Must not be merged as it stands; the pull request description says why"}
   - {name: task, color: "C5DEF5", description: "A technical change with no user-story sentence"}
 
 fields:
