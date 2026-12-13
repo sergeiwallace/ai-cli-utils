@@ -232,8 +232,11 @@ reporting anything it left to CI. A machine that serialises test runs sets
 `SELECT_TESTS_WRAPPER` to the command prefix that does it. Before each pytest run the hook checks
 host load: on Linux it reads pressure stall information against the `[local.load]` limits
 (`io_full_avg60 = 10` and `memory_full_avg60 = 5` by default), on by default and turned off with
-`check = false`. A machine with its own load check can also set `SELECT_TESTS_ADMIT` to that command;
-a non-zero exit is a hold. On a hold `[local] on_hold` decides: `serial` (the default) runs that batch
+`check = false`. A machine with its own load check names it as `[local.load] admit_command`, a list of
+arguments, usually in the per-user file `~/.config/ai-cli-utils/test-selection.toml` (under
+`XDG_CONFIG_HOME` when set, `%APPDATA%` on Windows), which the hook reads on every run and which overrides
+the `[local]` and `[local.load]` keys it sets; `SELECT_TESTS_ADMIT` overrides the command. A non-zero exit
+is a hold. On a hold `[local] on_hold` decides: `serial` (the default) runs that batch
 at `-n 0`, `defer` refuses the push.
 
 ## Hosted first, with a self-hosted fallback

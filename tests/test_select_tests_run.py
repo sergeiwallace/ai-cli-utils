@@ -102,6 +102,7 @@ def run_hook(repo: Path, *args: str, env: dict[str, str] | None = None) -> subpr
         k: v for k, v in os.environ.items() if k not in {"PYTEST_ADDOPTS", "SELECT_TESTS_WRAPPER", "SELECT_TESTS_ADMIT"}
     }
     environment.pop("PRE_COMMIT_TO_REF", None)
+    environment["XDG_CONFIG_HOME"] = str(repo.parent / "user-config")
     environment["PYTHONPATH"] = os.pathsep.join(filter(None, [str(REPOSITORY_ROOT), environment.get("PYTHONPATH")]))
     environment.update(env or {})
     return subprocess.run(
@@ -282,7 +283,7 @@ def test_given_a_load_check_that_holds_when_the_hook_runs_then_each_run_drops_to
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert _worker_counts(record) == ["0", "0"]
-    assert "the host load check exited 2, so this run uses -n 0" in result.stdout
+    assert "(the admit command exited 2), so this run uses -n 0" in result.stdout
 
 
 def test_given_a_hold_with_on_hold_defer_when_the_hook_runs_then_nothing_runs_and_the_push_is_refused(
@@ -391,3 +392,65 @@ def test_given_a_malformed_load_limit_when_the_hook_runs_then_it_exits_2_naming_
 
     assert result.returncode == 2
     assert "[local.load] io_avg60 is not <resource>_<some|full>_<avg10|avg60|avg300>" in result.stderr
+
+
+def _check_script(tmp_path: Path, exit_code: int) -> Path:
+    script = tmp_path / f"admit_{exit_code}.py"
+    script.write_text(f"import sys\nsys.exit({exit_code})\n", encoding="utf-8")
+    return script
+
+
+def _toml_command(script: Path) -> str:
+    return json.dumps([sys.executable, str(script)])
+
+
+def test_given_an_admit_command_in_the_user_file_that_holds_when_the_hook_runs_then_each_run_drops_to_one_process(
+    repo: Path, recorder, tmp_path: Path
+):
+    commit(repo, {"tests/test_other.py": "def test_other():\n    assert 1\n"})
+    user_file = repo.parent / "user-config" / "ai-cli-utils" / "test-selection.toml"
+    user_file.parent.mkdir(parents=True)
+    user_file.write_text(
+        f"[local.load]\nadmit_command = {_toml_command(_check_script(tmp_path, 2))}\n", encoding="utf-8"
+    )
+    env, record = recorder
+
+    result = run_hook(repo, "-n", "2", env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _worker_counts(record) == ["0"]
+    assert "(the admit command exited 2), so this run uses -n 0" in result.stdout
+
+
+def test_given_a_repo_admit_command_that_holds_when_the_environment_names_one_that_admits_then_the_environment_wins(
+    repo: Path, recorder, tmp_path: Path
+):
+    config = CONFIG.replace(
+        'pressure_dir = "pressure"\n',
+        f'pressure_dir = "pressure"\nadmit_command = {_toml_command(_check_script(tmp_path, 2))}\n',
+    )
+    commit(repo, {"config/test-selection.toml": config, "tests/test_other.py": "def test_other():\n    assert 1\n"})
+    env, record = recorder
+
+    held = run_hook(repo, "-n", "2", env=env)
+    admitted = run_hook(repo, "-n", "2", env={**env, "SELECT_TESTS_ADMIT": _python_command(_check_script(tmp_path, 0))})
+
+    assert held.returncode == 0, held.stdout + held.stderr
+    assert admitted.returncode == 0, admitted.stdout + admitted.stderr
+    assert _worker_counts(record) == ["0", "2"]
+
+
+def test_given_a_user_file_that_turns_the_check_off_when_pressure_is_high_then_pytest_gets_the_configured_workers(
+    repo: Path, recorder
+):
+    commit(repo, {"tests/test_other.py": "def test_other():\n    assert 1\n"})
+    _pressure(repo, "io", 90.0)
+    user_file = repo.parent / "user-config" / "ai-cli-utils" / "test-selection.toml"
+    user_file.parent.mkdir(parents=True)
+    user_file.write_text("[local.load]\ncheck = false\n", encoding="utf-8")
+    env, record = recorder
+
+    result = run_hook(repo, "-n", "2", env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _worker_counts(record) == ["2"]

@@ -71,7 +71,10 @@ what ran and what was left to CI. A failing test refuses the push. ``SELECT_TEST
 when set, is a command prefix pytest starts under, for a machine that serialises test runs.
 Before each pytest run the hook checks host load: on Linux it reads pressure stall information
 under ``[local.load] pressure_dir`` against that table's ``<resource>_<some|full>_<avg10|avg60|avg300>``
-limits, and ``SELECT_TESTS_ADMIT``, when set, is an extra check command whose non-zero exit is a hold.
+limits, and ``[local.load] admit_command``, when set, is an extra check command whose non-zero exit
+is a hold; ``SELECT_TESTS_ADMIT`` overrides that command. A per-user file,
+``<XDG_CONFIG_HOME or ~/.config, or %APPDATA% on Windows>/ai-cli-utils/test-selection.toml``, read on
+every run, overrides the ``[local]`` and ``[local.load]`` keys it sets.
 ``[local.load] check = false`` turns the built-in check off. A hold is met by ``[local] on_hold``:
 ``serial`` runs that batch at ``-n 0``, ``defer`` runs nothing more and refuses the push.
 The pushed commit defaults to pre-commit's ``PRE_COMMIT_TO_REF``, then ``HEAD``.
@@ -211,6 +214,7 @@ class Config:
     local_batch: int = 10
     local_on_hold: str = "serial"
     load_check: bool = True
+    admit_command: tuple[str, ...] = ()
     pressure_dir: str = "/proc/pressure"
     load_limits: tuple[tuple[str, str, str, float], ...] = (
         ("io", "full", "avg60", 10.0),
@@ -391,13 +395,18 @@ def _load_settings(table: dict) -> dict:
         if not isinstance(table["check"], bool):
             raise PlanError("[local.load] check must be true or false")
         settings["load_check"] = table["check"]
+    if "admit_command" in table:
+        command = table["admit_command"]
+        if not isinstance(command, list) or not all(isinstance(part, str) and part for part in command):
+            raise PlanError("[local.load] admit_command must be a list of non-empty strings")
+        settings["admit_command"] = tuple(command)
     if "pressure_dir" in table:
         if not isinstance(table["pressure_dir"], str) or not table["pressure_dir"]:
             raise PlanError("[local.load] pressure_dir must be a directory path")
         settings["pressure_dir"] = table["pressure_dir"]
     limits = []
     for key, value in table.items():
-        if key in {"check", "pressure_dir"}:
+        if key in {"check", "pressure_dir", "admit_command"}:
             continue
         parts = key.rsplit("_", 2)
         if len(parts) != 3 or parts[1] not in PRESSURE_KINDS or parts[2] not in PRESSURE_WINDOWS:
@@ -410,11 +419,31 @@ def _load_settings(table: dict) -> dict:
     return settings
 
 
+def user_config_path() -> Path:
+    """The per-user override file for the ``[local]`` settings."""
+    base = os.environ.get("XDG_CONFIG_HOME") or (os.environ.get("APPDATA") if os.name == "nt" else "")
+    return Path(base or Path.home() / ".config") / "ai-cli-utils" / "test-selection.toml"
+
+
+def _with_user_local(data: dict) -> dict:
+    path = user_config_path()
+    try:
+        override = tomllib.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return data
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise PlanError(f"cannot read the user selection config {path}: {exc}") from exc
+    local = {**data.get("local", {}), **{k: v for k, v in override.get("local", {}).items() if k != "load"}}
+    local["load"] = {**data.get("local", {}).get("load", {}), **override.get("local", {}).get("load", {})}
+    return {**data, "local": local}
+
+
 def load_config(path: Path, display: str, repo: Path) -> Config:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise PlanError(f"cannot read the selection config {display}: {exc}") from exc
+    data = _with_user_local(data)
     tree = data.get("tree", {})
     modes = data.get("modes", {})
     lint_only = {}
@@ -3483,14 +3512,14 @@ def load_hold(repo: Path, config: Config) -> str:
         reason = pressure_over_limit(repo, config)
         if reason:
             return reason
-    check = _command_env(ADMIT_ENV)
+    check = _command_env(ADMIT_ENV) or list(config.admit_command)
     if not check:
         return ""
     try:
         code = subprocess.run(check, cwd=repo, stdout=subprocess.DEVNULL, check=False).returncode
     except OSError as exc:
-        return f"the {ADMIT_ENV} check could not run ({exc})"
-    return "" if code == 0 else f"the {ADMIT_ENV} check exited {code}"
+        return f"the admit command could not run ({exc})"
+    return "" if code == 0 else f"the admit command exited {code}"
 
 
 def admitted_workers(repo: Path, workers: int, config: Config) -> int | None:
