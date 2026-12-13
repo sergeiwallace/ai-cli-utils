@@ -69,6 +69,9 @@ the changed test files and the tests of changed helpers, always runs. Tier 2, th
 selection, runs in batches while the ``[local]`` wall-clock budget lasts, and the report names
 what ran and what was left to CI. A failing test refuses the push. ``SELECT_TESTS_WRAPPER``,
 when set, is a command prefix pytest starts under, for a machine that serialises test runs.
+``SELECT_TESTS_ADMIT``, when set, is a host load check run before each pytest run: exit 0 admits
+the configured workers, and any other exit is a hold, met by ``[local] on_hold``: ``serial``
+runs that batch at ``-n 0``, ``defer`` runs nothing more and refuses the push.
 The pushed commit defaults to pre-commit's ``PRE_COMMIT_TO_REF``, then ``HEAD``.
 
 Exit status: 0 for a ``selected`` or ``full`` plan, 1 for a ``failed`` plan, 2 for a usage,
@@ -204,6 +207,7 @@ class Config:
     local_budget: float = 600.0
     local_workers: int = 2
     local_batch: int = 10
+    local_on_hold: str = "serial"
     fetch_timeout: float = 120.0
     lock_path: str = ""
     runner: tuple[str, ...] = ()
@@ -408,6 +412,7 @@ def load_config(path: Path, display: str, repo: Path) -> Config:
         local_budget=data.get("local", {}).get("budget_seconds", 600.0),
         local_workers=data.get("local", {}).get("workers", 2),
         local_batch=data.get("local", {}).get("batch_files", 10),
+        local_on_hold=data.get("local", {}).get("on_hold", "serial"),
         fetch_timeout=data.get("merge_queue", {}).get("fetch_timeout_seconds", 120.0),
         lock_path=data.get("lock", {}).get("path", ""),
         runner=_strings(data.get("lock", {}), "runner", "[lock]"),
@@ -427,6 +432,8 @@ def load_config(path: Path, display: str, repo: Path) -> Config:
         raise PlanError("[local] workers must be an integer, 0 or more")
     if not isinstance(config.local_batch, int) or config.local_batch < 1:
         raise PlanError("[local] batch_files must be a positive integer")
+    if config.local_on_hold not in ON_HOLD_CHOICES:
+        raise PlanError(f"[local] on_hold must be one of {', '.join(sorted(ON_HOLD_CHOICES))}")
     if not isinstance(config.fetch_timeout, int | float) or config.fetch_timeout <= 0:
         raise PlanError("[merge_queue] fetch_timeout_seconds must be a positive number of seconds")
     if not isinstance(config.caller_depth, int) or config.caller_depth < 1:
@@ -3384,6 +3391,8 @@ def run_verdict(args: argparse.Namespace) -> int:
 
 TIER_ONE_RULES = {"changed-test", "test-helper"}
 WRAPPER_ENV = "SELECT_TESTS_WRAPPER"
+ADMIT_ENV = "SELECT_TESTS_ADMIT"
+ON_HOLD_CHOICES = frozenset({"serial", "defer"})
 
 
 def stop_group(proc: subprocess.Popen) -> None:
@@ -3403,10 +3412,34 @@ def stop_group(proc: subprocess.Popen) -> None:
     proc.wait()
 
 
+def _command_env(name: str) -> list[str]:
+    parts = shlex.split(os.environ.get(name, ""), posix=os.name != "nt")
+    return [part[1:-1] if len(part) > 1 and part[0] == part[-1] == '"' else part for part in parts]
+
+
+def admitted_workers(repo: Path, workers: int, on_hold: str) -> int | None:
+    """The workers the host load check admits for the next run; None when a hold defers it."""
+    check = _command_env(ADMIT_ENV)
+    if not check:
+        return workers
+    try:
+        code = subprocess.run(check, cwd=repo, stdout=subprocess.DEVNULL, check=False).returncode
+    except OSError as exc:
+        code, reason = None, f"could not run ({exc})"
+    else:
+        reason = f"exited {code}"
+    if code == 0:
+        return workers
+    if on_hold == "defer":
+        print(f"selected-tests: the host load check {reason}, so the run is deferred.", file=sys.stderr)
+        return None
+    print(f"selected-tests: the host load check {reason}, so this run uses -n 0.")
+    return 0
+
+
 def run_pytest(repo: Path, plan_path: Path, files: list[str], workers: int, timeout: float | None) -> int | None:
     """Run pytest over ``files`` with the plan plugin; None when the timeout stopped it."""
-    wrapper = shlex.split(os.environ.get(WRAPPER_ENV, ""), posix=os.name != "nt")
-    wrapper = [part[1:-1] if len(part) > 1 and part[0] == part[-1] == '"' else part for part in wrapper]
+    wrapper = _command_env(WRAPPER_ENV)
     command = [
         *wrapper,
         sys.executable,
@@ -3462,21 +3495,32 @@ def run_local(args: argparse.Namespace) -> int:
     ran: list[str] = []
     left: list[str] = []
     failed = False
+    deferred = False
     with tempfile.TemporaryDirectory(prefix="select-tests-") as scratch:
         plan_path = Path(scratch) / "plan.json"
         local_plan = {**plan, "mode": "selected"} if plan["global_impact"] else plan
         plan_path.write_text(json.dumps(local_plan), encoding="utf-8")
         if tier_one:
-            failed = run_pytest(repo, plan_path, tier_one, workers, None) != 0
-            ran += tier_one
+            admitted = admitted_workers(repo, workers, config.local_on_hold)
+            if admitted is None:
+                deferred = True
+                left += tier_one
+            else:
+                failed = run_pytest(repo, plan_path, tier_one, admitted, None) != 0
+                ran += tier_one
         started = time.monotonic()
         for start in range(0, len(tier_two), config.local_batch):
             batch = tier_two[start : start + config.local_batch]
             remaining = budget - (time.monotonic() - started)
-            if failed or remaining <= 0:
+            if failed or deferred or remaining <= 0:
                 left += batch
                 continue
-            code = run_pytest(repo, plan_path, batch, workers, remaining)
+            admitted = admitted_workers(repo, workers, config.local_on_hold)
+            if admitted is None:
+                deferred = True
+                left += batch
+                continue
+            code = run_pytest(repo, plan_path, batch, admitted, remaining)
             if code is None:
                 left += batch
                 continue
@@ -3494,6 +3538,12 @@ def run_local(args: argparse.Namespace) -> int:
         )
     if failed:
         print("selected-tests: a selected test failed, so the push is refused.", file=sys.stderr)
+        return 1
+    if deferred:
+        print(
+            "selected-tests: the host load check held the run, so the push is refused; push again once it admits.",
+            file=sys.stderr,
+        )
         return 1
     return 0
 
