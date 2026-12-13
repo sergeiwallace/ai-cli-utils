@@ -247,8 +247,22 @@ def _recover(registry: reg.Registry) -> list[str]:
 @click.option("-t", "--title", default=None, help="Consider only the row for this title")
 @click.option("-d", "--dry-run", is_flag=True, help="Report what would be released; write nothing")
 @click.option("-j", "--json", "as_json", is_flag=True, help="Print the summary as JSON")
-def reconcile_names_command(title: str | None, dry_run: bool, as_json: bool) -> None:
+@click.option(
+    "-q",
+    "--quarantine",
+    "inventories",
+    multiple=True,
+    type=click.Path(dir_okay=False, path_type=Path),
+    help=(
+        "Instead, reconcile the cutover-quarantined spares these host inventories (JSON) account for, "
+        "once each host runs the new release; every other quarantine stays held. Repeat once per host"
+    ),
+)
+def reconcile_names_command(title: str | None, dry_run: bool, as_json: bool, inventories: tuple[Path, ...]) -> None:
     registry = _registry_only()
+    if inventories:
+        _reconcile_quarantines(registry, inventories, as_json)
+        return
     try:
         report = reg.reconcile(
             registry,
@@ -287,6 +301,33 @@ def reconcile_names_command(title: str | None, dry_run: bool, as_json: bool) -> 
     lines += [f"published: {name}" for name in report.published]
     lines += [f"recovered: {item}" for item in report.recovered]
     lines += [f"held: {token}: {why}" for token, why in sorted(report.held.items())]
+    _out.emit(Tag.NAMES, "reconcile", "\n".join(lines))
+
+
+def _reconcile_quarantines(registry: reg.Registry, inventories: tuple[Path, ...], as_json: bool) -> None:
+    from . import name_cutover
+
+    try:
+        read = [name_cutover.read_inventory(path) for path in inventories]
+        database = _fleet_database(registry, create=False)
+        if database is None:
+            raise reg.WriteRefusedError("the fleet has no registry database yet, so nothing is quarantined")
+        reports = [name_cutover.reconcile_quarantine(database, inventory) for inventory in read]
+    except reg.RegistryError as exc:
+        _fail(exc)
+        return
+    spares = sorted(token for report in reports for token in report.spares)
+    activated = sorted(token for report in reports for token in report.activated)
+    unresolved = reports[-1].unresolved
+    if as_json:
+        summary = {"spares": spares, "activated": activated, "unresolved": unresolved}
+        _out.raw(Untagged.JSON, json.dumps(summary, sort_keys=True))
+        return
+    lines = [
+        f"reconciled as spares: {', '.join(spares) or 'none'}",
+        f"reconciled as activations: {', '.join(activated) or 'none'}",
+        f"still quarantined: {', '.join(unresolved) or 'none'}",
+    ]
     _out.emit(Tag.NAMES, "reconcile", "\n".join(lines))
 
 
@@ -610,32 +651,42 @@ def freeze_names_command(pre_freeze_tip: str, from_ref: str | None) -> None:
 )
 @click.option("-f", "--from-ref", "from_ref", default=None, help="The old registry ref (default: registry_ref)")
 @click.option("-d", "--dry-run", is_flag=True, help="Count what would be imported and write nothing")
-def import_names_command(from_ref: str | None, dry_run: bool) -> None:
-    from . import name_import
+@click.option(
+    "-q",
+    "--quarantine",
+    "inventories",
+    multiple=True,
+    type=click.Path(dir_okay=False, path_type=Path),
+    help=(
+        "A host's cutover inventory (JSON); every cached spare the old tree does not hold is held as "
+        "cutover-quarantined in the same commit. Repeat once per host"
+    ),
+)
+def import_names_command(from_ref: str | None, dry_run: bool, inventories: tuple[Path, ...]) -> None:
+    from . import name_cutover, name_import
 
     registry = open_registry(read_only=True)
     try:
-        if not isinstance(registry, reg.FleetRegistry):
-            raise reg.WriteRefusedError("import-names needs the fleet registry; an install with no fleet has none")
-        policy = reg.read_policy_file(registry.policy_file)
-        ref = from_ref or policy.get("registry_ref")
-        if not isinstance(ref, str) or not ref:
-            raise reg.WriteRefusedError("the policy names no registry_ref; pass the old ref with -f/--from-ref")
-        source = reg.GitRegistry(
-            registry.repo,
-            ref=ref,
-            remote=registry.remote,
-            policy_file=registry.policy_file,
-            timeout_s=registry.timeout_s,
-            attempts=registry.attempts,
-        )
+        read = [name_cutover.read_inventory(path) for path in inventories] if inventories else None
+        if read is not None:
+            name_cutover.cached_union(read)
+        source = _old_store(registry, from_ref, "import-names")
         tree = source.snapshot()
         target = _fleet_database(registry, create=not dry_run)
+        frozen = name_cutover.frozen_record(target.snapshot()) if target is not None else None
+        if frozen is not None and frozen[0] == source.ref and tree.tip != frozen[1]:
+            raise reg.WriteRefusedError(
+                f"{source.ref} is at {tree.tip}, not its frozen tip {frozen[1]}: the old branch changed after "
+                "the freeze; nothing was imported"
+            )
         if target is None:
             report = name_import.tree_counts(tree)
+            if read is not None:
+                plan = name_cutover.quarantine_plan(tree.rows, read)
+                report.quarantined, report.already_held = plan.quarantined, plan.already_held
             report.written = True
         else:
-            report = name_import.import_tree(target, tree, dry_run=dry_run)
+            report = name_import.import_tree(target, tree, dry_run=dry_run, inventories=read)
     except reg.RegistryError as exc:
         _fail(exc)
         return
@@ -776,6 +827,8 @@ def find_names_command(
 ) -> None:
     registry = open_registry(read_only=True)
     try:
+        if isinstance(registry, reg.GitRegistry):
+            registry = _fleet_database(registry, create=False) or registry
         if history_of:
             rows = registry.history(history_of.lower())
             if as_json:

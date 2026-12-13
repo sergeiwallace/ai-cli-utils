@@ -86,6 +86,207 @@ def old_fleet(tmp_path, monkeypatch):
     return fleet
 
 
+def test_given_a_stale_cache_spare_the_frozen_tip_holds_as_a_session_when_imported_then_the_session_row_stays_alone(
+    old_fleet,
+):
+    _spare(old_fleet, "dora")
+    stale = _inventory(old_fleet)
+    reg.reserve_hand_chosen(old_fleet.registry, "dora", _slot(), add=False, via="x", added_by="t", words=frozenset())
+    frozen = _blob(old_fleet, "dora")
+    assert json.loads(frozen)["kind"] == "session"
+    _freeze(old_fleet)
+
+    result = cli("import-names", "-q", str(stale))
+
+    assert result.exit_code == 0, result.output
+    assert "cache-only spares quarantined: 0" in result.output
+    after = _database(old_fleet).snapshot()
+    assert reg.encode_json(after.rows["dora"]) == frozen
+    assert [token for token, row in after.rows.items() if row["state"] == reg.QUARANTINED] == []
+    found = json.loads(cli("find-names", "-t", reg.QUARANTINED, "-j").stdout)
+    assert found == []
+    verdict, reason = reg.check_hand_chosen(after, "dora", _slot(OTHER_HOST), frozenset(), spool={})
+    assert verdict == "held" and "dora" in reason
+
+
+def test_given_a_frozen_spare_and_a_different_cache_only_spare_when_imported_then_only_the_cache_only_one_is_quarantined(
+    old_fleet,
+):
+    _spare(old_fleet, "dora")
+    cache_only = reg.spare_row(name="milo", host_alias="box", machine=HOST)
+    inventory = _inventory(old_fleet, extra=[cache_only])
+    frozen = _blob(old_fleet, "dora")
+    _freeze(old_fleet)
+
+    result = cli("import-names", "-q", str(inventory))
+
+    assert result.exit_code == 0, result.output
+    assert "cache-only spares quarantined: 1 (milo)" in result.output
+    after = _database(old_fleet).snapshot()
+    assert reg.encode_json(after.rows["dora"]) == frozen
+    assert after.rows["milo"] == {**cache_only, "state": reg.QUARANTINED}
+    found = json.loads(cli("find-names", "-t", reg.QUARANTINED, "-j").stdout)
+    assert [entry["name"] for entry in found] == ["milo"]
+
+
+def test_given_cached_tokens_held_in_every_state_when_imported_twice_then_every_row_is_kept_exactly_and_nothing_is_written(
+    old_fleet,
+):
+    registry = old_fleet.registry
+    _spare(old_fleet, "dora")
+    reg.reserve_hand_chosen(registry, "cleo", _slot(), add=False, via="x", added_by="t", words=frozenset())
+    reg.reserve_label(registry, _slot(), "review-hugo")
+    reg.reserve_for_migration(registry, _slot(), f"{REPO}-7", name="iris", max_length=None, words=frozenset())
+    reg.reserve_for_migration(registry, _slot(), f"{REPO}-8", name="jude", max_length=None, words=frozenset())
+    reg.mark_migration_incomplete(registry, f"{REPO}-8", HOST, [{"kind": "worktree", "identifier": "x"}])
+    held = ["dora", "cleo", "hugo", "iris", "jude"]
+    stale = [reg.spare_row(name=token, host_alias="box", machine=OTHER_HOST) for token in held]
+    stale.append(reg.spare_row(name="nora", host_alias="box", machine=OTHER_HOST))
+    inventory = _inventory(old_fleet, OTHER_HOST, extra=stale)
+    frozen = {token: _blob(old_fleet, token) for token in held}
+    _freeze(old_fleet)
+
+    first = cli("import-names", "-q", str(inventory))
+    quarantined = _database(old_fleet).snapshot().rows["nora"]
+    tip = git(old_fleet.remote, "rev-parse", DOLT_REF)
+    second = cli("import-names", "-q", str(inventory))
+
+    assert first.exit_code == 0, first.output
+    assert second.exit_code == 0 and "nothing to import" in second.output, second.output
+    assert "cached spares already held, kept unchanged: 6" in second.output
+    assert git(old_fleet.remote, "rev-parse", DOLT_REF) == tip
+    after = _database(old_fleet, "after").snapshot()
+    assert {token: reg.encode_json(after.rows[token]) for token in held} == frozen
+    assert after.rows["nora"] == quarantined and quarantined["state"] == reg.QUARANTINED
+
+
+def test_given_an_import_with_quarantines_when_it_completes_then_no_ordinary_dolt_allocation_is_accepted(old_fleet):
+    inventory = _inventory(old_fleet, extra=[reg.spare_row(name="milo", host_alias="box", machine=HOST)])
+    assert cli("import-names", "-q", str(inventory)).exit_code == 0
+    database = _database(old_fleet, "launcher")
+    tip = git(old_fleet.remote, "rev-parse", DOLT_REF)
+
+    with pytest.raises(reg.WriteRefusedError, match="writes turned off"):
+        reg.reserve_hand_chosen(database, "nora", _slot(), add=False, via="x", added_by="t", words=frozenset())
+
+    assert git(old_fleet.remote, "rev-parse", DOLT_REF) == tip
+
+
+def test_given_two_inventories_caching_one_token_for_different_machines_when_imported_then_nothing_is_written(
+    old_fleet,
+):
+    one = _inventory(old_fleet, HOST, extra=[reg.spare_row(name="milo", host_alias="box", machine=HOST)])
+    two = _inventory(old_fleet, OTHER_HOST, extra=[reg.spare_row(name="milo", host_alias="box", machine=OTHER_HOST)])
+
+    result = cli("import-names", "-q", str(one), "-q", str(two))
+
+    assert result.exit_code == 2
+    assert "cache milo as different spare rows" in result.output
+    assert git(old_fleet.remote, "for-each-ref", DOLT_REF) == ""
+
+
+@pytest.fixture
+def quarantined(old_fleet, monkeypatch):
+    """A fleet whose Dolt database holds ``milo`` quarantined for this host, with writes turned on."""
+    inventory = _inventory(old_fleet, extra=[reg.spare_row(name="milo", host_alias="box", machine=HOST)])
+    _freeze(old_fleet)
+    assert cli("import-names", "-q", str(inventory)).exit_code == 0
+    _set_writes(old_fleet, "1")
+    monkeypatch.setattr("ai_cli.name_commands._known_hosts", lambda: frozenset({HOST, OTHER_HOST}))
+    old_fleet.inventory = inventory
+    old_fleet.database = _database(old_fleet, "host")
+    return old_fleet
+
+
+@pytest.mark.parametrize("command", ["release-name", "reassign-name"])
+def test_given_a_quarantined_spare_when_released_or_reassigned_then_it_refuses_as_quarantined_with_exit_2(
+    quarantined, command, monkeypatch
+):
+    monkeypatch.setattr(reg, "discover", lambda: reg.Discovery(quarantined.database))
+    tip = git(quarantined.remote, "rev-parse", DOLT_REF)
+    extra = ["-t", OTHER_HOST, "-r", "moved"] if command == "reassign-name" else []
+
+    result = cli(command, "milo", *extra)
+
+    assert result.exit_code == 2, result.output
+    assert reg.QUARANTINED in result.output
+    assert git(quarantined.remote, "rev-parse", DOLT_REF) == tip
+    assert _database(quarantined, "check").snapshot().rows["milo"]["state"] == reg.QUARANTINED
+
+
+@pytest.mark.parametrize("event", ["activate-spare", "migrate-to-own-spare"])
+def test_given_a_quarantined_spare_of_this_host_when_taken_by_hand_then_it_refuses_as_quarantined(quarantined, event):
+    tip = git(quarantined.remote, "rev-parse", DOLT_REF)
+
+    def take() -> None:
+        if event == "activate-spare":
+            reg.reserve_hand_chosen(
+                quarantined.database, "milo", _slot(), add=False, via="x", added_by="t", words=frozenset()
+            )
+        else:
+            reg.reserve_for_migration(
+                quarantined.database, _slot(), f"{REPO}-7", name="milo", max_length=None, words=frozenset()
+            )
+
+    with pytest.raises(reg.HandChosenRefusedError, match=reg.QUARANTINED):
+        take()
+
+    assert git(quarantined.remote, "rev-parse", DOLT_REF) == tip
+
+
+def test_given_a_quarantined_spare_when_this_host_is_offline_then_no_offline_launch_takes_it(quarantined):
+    database = quarantined.database
+    reg.set_name_status(database, ["milo"], "approved", actor="owner", recorded_by="t")
+    database.snapshot()
+    quarantined.offline()
+
+    with pytest.raises(reg.SparesExhaustedError):
+        reg.take_spare(database, _slot(), reserved_names=frozenset())
+
+    assert reg.read_spool() == {}
+
+
+def test_given_the_inventory_of_an_upgraded_host_when_quarantines_are_reconciled_then_each_becomes_what_it_proves(
+    old_fleet,
+):
+    spares = [reg.spare_row(name=token, host_alias="box", machine=HOST) for token in ("milo", "nora")]
+    other = reg.spare_row(name="kurt", host_alias="box", machine=OTHER_HOST)
+    captured = _inventory(old_fleet, extra=spares)
+    assert (
+        cli("import-names", "-q", str(captured), "-q", str(_inventory(old_fleet, OTHER_HOST, extra=[other]))).exit_code
+        == 0
+    )
+    title = _slot().title_for("nora")
+    activation = reg.activate_spare(
+        spares[1], title=title, repo=REPO, repo_alias=REPO, label=None, client="claude-code", worktree=None
+    )
+    upgraded = _inventory(old_fleet, extra=spares, pending=[{**activation, "op": "activate"}])
+
+    result = cli("reconcile-names", "-q", str(upgraded))
+
+    assert result.exit_code == 0, result.output
+    assert "reconciled as spares: milo" in result.output
+    assert "reconciled as activations: nora" in result.output
+    assert "still quarantined: kurt" in result.output
+    after = _database(old_fleet).snapshot()
+    assert after.rows["milo"] == spares[0]
+    assert after.rows["nora"] == activation
+    assert after.rows["kurt"]["state"] == reg.QUARANTINED
+    assert after.meta["writes_enabled"] == "0"
+
+
+def test_given_an_inventory_listing_pending_activations_by_file_name_when_reconciled_then_nothing_is_written(old_fleet):
+    spare = reg.spare_row(name="milo", host_alias="box", machine=HOST)
+    assert cli("import-names", "-q", str(_inventory(old_fleet, extra=[spare]))).exit_code == 0
+    tip = git(old_fleet.remote, "rev-parse", DOLT_REF)
+
+    result = cli("reconcile-names", "-q", str(_inventory(old_fleet, extra=[spare], pending=["milo.json"])))
+
+    assert result.exit_code == 2
+    assert "by name only" in result.output
+    assert git(old_fleet.remote, "rev-parse", DOLT_REF) == tip
+
+
 def test_given_drained_spools_when_frozen_then_one_fast_forward_sets_schema_2_and_the_database_records_its_tip(
     old_fleet,
 ):
@@ -145,6 +346,17 @@ def test_given_a_freeze_already_published_when_frozen_again_then_it_publishes_no
     assert again.exit_code == 0, again.output
     assert "already frozen" in again.output
     assert git(old_fleet.remote, "rev-parse", REF) == frozen
+
+
+def test_given_the_old_branch_changed_after_the_freeze_when_imported_then_the_import_refuses(old_fleet):
+    _freeze(old_fleet)
+    old_fleet.registry.transact(lambda s: reg.Change({"README.md": b"a late commit\n"}, "late"))
+
+    result = cli("import-names")
+
+    assert result.exit_code == 2
+    assert "changed after the freeze" in result.output
+    assert _database(old_fleet).snapshot().rows == {}
 
 
 def test_given_a_frozen_tip_with_a_schema_2_policy_when_imported_then_it_is_read_while_git_allocation_still_refuses(

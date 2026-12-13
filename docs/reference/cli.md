@@ -724,6 +724,7 @@ Session names: copy the old git-tree registry (pool, manual names, held rows, re
 |---|---|---|---|
 | `-f` | `--from-ref` | `TEXT` | The old registry ref (default: registry_ref) |
 | `-d` | `--dry-run` |  | Count what would be imported and write nothing |
+| `-q` | `--quarantine` | `FILE` | A host's cutover inventory (JSON); every cached spare the old tree does not hold is held as cutover-quarantined in the same commit. Repeat once per host |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai iterm2
@@ -1349,6 +1350,7 @@ Session names: publish offline activations, release names whose worktree and tra
 | `-t` | `--title` | `TEXT` | Consider only the row for this title |
 | `-d` | `--dry-run` |  | Report what would be released; write nothing |
 | `-j` | `--json` |  | Print the summary as JSON |
+| `-q` | `--quarantine` | `FILE` | Instead, reconcile the cutover-quarantined spares these host inventories (JSON) account for, once each host runs the new release; every other quarantine stays held. Repeat once per host |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai reconnect

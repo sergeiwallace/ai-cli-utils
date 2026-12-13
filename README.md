@@ -1030,7 +1030,7 @@ activation.
 | `ai add-name NAME [-r/--reason TEXT]` | Add a name to the database without a prompt. |
 | `ai remove-name NAME` | Remove a name that was added by hand, unless it is held. |
 | `ai sync-names [-d/--dry-run]` | Regenerate the list when this checkout's naming policy is newer than the published one. |
-| `ai reconcile-names [-t/--title T] [-d/--dry-run] [-j/--json]` | Publish offline activations, release names whose worktree and transcript are both gone, and top up spares. |
+| `ai reconcile-names [-t/--title T] [-d/--dry-run] [-j/--json] [-q/--quarantine INVENTORY]...` | Publish offline activations, release names whose worktree and transcript are both gone, and top up spares. During the Dolt cutover, `-q/--quarantine` instead turns each cutover-quarantined spare a host inventory accounts for back into the spare, or the activation, it proves. |
 | `ai release-name NAME` | Release one name by hand, after the same two absence tests; nothing bypasses them. An unactivated spare has no worktree or transcript to test, so it is released when no offline launch has taken it and only by the host that holds it. |
 | `ai reassign-name NAME -t/--to HOST -r/--reason TEXT` | Move a name's reconciliation to another host id; the name stays held. |
 | `ai check-names [-j/--json]` | Report every held name outside the length limits, grouped by host with the command to run there; exit 1 when one is too long. |
@@ -1039,7 +1039,7 @@ activation.
 | `ai set-name-verdict -s/--scope repo\|host\|session -v/--value V -a/--actor WHO [-r/--reason TEXT] [-d/--delete] VERDICT NAME...` | Approve or reject names for one repository, host or session only, or remove that verdict. |
 | `ai find-names [-s/--status S] [-k/--scope KIND] [-v/--value V] [-m/--machine M] [-t/--state STATE] [-H/--history NAME] [-j/--json]` | Names matching every filter, with their verdicts and holder; `-H/--history` lists every past value of one name (fleet Dolt registry only). |
 | `ai list-migrations [-j/--json]` | Every recorded rename and its state. |
-| `ai import-names [-f/--from-ref REF] [-d/--dry-run]` | Copy the git-ref registry into the fleet's Dolt database in one commit, printing what it holds; a second run finds nothing to import. |
+| `ai import-names [-f/--from-ref REF] [-d/--dry-run] [-q/--quarantine INVENTORY]...` | Copy the git-ref registry into the fleet's Dolt database in one commit, printing what it holds; a second run finds nothing to import. Each `-q/--quarantine` host inventory holds every cached spare the tree does not hold as `cutover-quarantined` in that commit. After a freeze it refuses a ref that moved from its frozen tip. |
 | `ai seed-name-verdicts -f/--file PATH` | Apply the owner's approvals from a seed file, each at the scope it was given, once the file matches the owner-approved oracle the fleet repository pins. |
 | `ai freeze-names -p/--pre-freeze-tip SHA [-f/--from-ref REF]` | Publish the schema-2 policy snapshot on the git-ref registry, so no client allocates there, and record the frozen tip in the fleet's Dolt database; refuses if the ref moved since `SHA`. |
 | `ai list-name-candidates [-r/--repo ALIAS] [-L/--max-length N]` | Free names per length and the letter tiers the picker would use. |
