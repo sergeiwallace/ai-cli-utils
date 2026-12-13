@@ -562,8 +562,8 @@ def set_name_writes_command(state: str) -> None:
 @click.command(
     "rollback-names",
     help=(
-        "Session names: copy every hold the fleet's Dolt database has and the frozen old tree lacks back onto the "
-        "old tree in one commit, with Dolt writes off; refuses, writing nothing, if a hold cannot be held there"
+        "Session names: copy every hold and rename the fleet's Dolt database has and the frozen old tree lacks back "
+        "onto the old tree in one commit, with Dolt writes off; refuses, writing nothing, if one cannot be kept there"
     ),
 )
 @click.option(
@@ -587,10 +587,15 @@ def rollback_names_command(output: Path | None, dry_run: bool) -> None:
         _fail(exc)
         return
     if output is not None:
-        output.write_text(json.dumps(report.exported, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        exported = {"holds": report.exported, "migrations": report.migrations}
+        output.write_text(json.dumps(exported, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    if not report.exported and not report.migrations:
+        _out.emit(Tag.NAMES, "apply", "nothing to recreate")
+        return
+    verb = "would recreate" if dry_run else "recreated"
     tokens = ", ".join(row["token"] for row in report.exported) or "none"
-    verb = "would recreate" if dry_run else "recreated" if report.recreated else "nothing to recreate"
-    _out.emit(Tag.NAMES, "apply", f"{verb}: {tokens}" if report.exported else "nothing to recreate")
+    renames = ", ".join(record["old_title"] for record in report.migrations) or "none"
+    _out.emit(Tag.NAMES, "apply", f"{verb}: {tokens}\n{verb} renames: {renames}")
 
 
 @click.command(

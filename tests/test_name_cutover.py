@@ -617,7 +617,7 @@ def test_given_post_flip_holds_when_rolled_back_then_only_the_old_store_allocate
     result = cli("rollback-names", "-o", str(exported))
 
     assert result.exit_code == 0 and "recreated: nora" in result.output, result.output
-    assert [row["token"] for row in json.loads(exported.read_text())] == ["nora"]
+    assert [row["token"] for row in json.loads(exported.read_text())["holds"]] == ["nora"]
     assert flipped.registry.snapshot().rows["nora"] == flipped.after_flip.row
     _assert_both_refuse(flipped)
 
@@ -711,3 +711,39 @@ def test_given_each_cutover_checkpoint_when_every_allocation_path_is_tried_then_
     after = _database(old_fleet, "after").snapshot()
     assert after.rows["dora"] == cached.row and after.rows["cleo"]["machine"] == HOST
     assert reg.read_spool() == {}
+
+
+def test_given_a_rename_recorded_after_the_flip_when_rolled_back_then_the_old_store_lists_it(flipped):
+    old_title = f"{REPO}-7"
+    renamed = reg.reserve_for_migration(
+        flipped.database, _slot(), old_title, name="iris", max_length=None, words=frozenset()
+    )
+    assert reg.complete_migration(flipped.database, old_title, HOST)
+    assert cli("set-name-writes", "off").exit_code == 0
+
+    result = cli("rollback-names")
+
+    assert result.exit_code == 0, result.output
+    assert f"recreated renames: {old_title}" in result.output
+    _flip_policy(flipped, "git")
+    _restore_schema_1(flipped)
+    listed = json.loads(cli("list-migrations", "-j").stdout)
+    [record] = [record for record in listed if record["old_title"] == old_title]
+    assert record["new_title"] == renamed.title and record["status"] == "complete"
+    assert flipped.registry.snapshot().rows["iris"]["title"] == renamed.title
+
+
+def test_given_a_post_flip_rename_the_old_store_cannot_keep_when_rolled_back_then_both_paths_stay_disabled(flipped):
+    record = {**reg.migration_record(f"{REPO}-7", "/abs/myrepo-box-iris", HOST, "claude-code"), "status": "intent"}
+    flipped.database.transact(
+        lambda s: reg.Change({reg.migration_path(f"{REPO}-7"): reg.encode_json(record)}, "a malformed rename")
+    )
+    assert cli("set-name-writes", "off").exit_code == 0
+    frozen = git(flipped.remote, "rev-parse", REF)
+
+    result = cli("rollback-names")
+
+    assert result.exit_code == 2
+    assert f"the rename of {REPO}-7" in result.output and "not a relative name" in result.output
+    assert git(flipped.remote, "rev-parse", REF) == frozen
+    _assert_both_refuse(flipped)

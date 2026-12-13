@@ -408,19 +408,40 @@ def cutover_check(database: reg.FleetRegistry) -> CutoverCheck:
     return check
 
 
+_MIGRATION_FIELDS = frozenset(reg.migration_record("a", "a", "a", "a"))
+
+
+def migration_problem(record: dict) -> str | None:
+    """Why the old store cannot keep the rename ``record``, or None when it can."""
+    if set(record) != _MIGRATION_FIELDS:
+        return f"fields {sorted(set(record) ^ _MIGRATION_FIELDS)} are missing or unknown"
+    if record["schema"] != 1:
+        return f"schema {record['schema']!r} is not 1"
+    if record["status"] not in ("intent", "complete"):
+        return f"status {record['status']!r} is not intent or complete"
+    if (record["status"] == "complete") != bool(record["completed_at"]):
+        return "completed_at is set exactly while the rename is complete"
+    for key in ("old_title", "new_title", "machine"):
+        if not isinstance(record[key], str) or not record[key] or reg._is_absolute(record[key]):
+            return f"{key} {record[key]!r} is not a relative name"
+    return None
+
+
 @dataclass
 class RollbackReport:
     exported: list[dict] = field(default_factory=list)
+    migrations: list[dict] = field(default_factory=list)
     recreated: bool = False
 
 
 def rollback(database: reg.FleetRegistry, *, dry_run: bool = False) -> RollbackReport:
-    """Recreate on the frozen old store every database hold the old store does not hold as it is.
+    """Recreate on the frozen old store every database hold and rename record it does not hold as it is.
 
     Refuses, writing nothing to either store, while database writes are on, when the old
-    ref moved from its frozen tip, or when a hold cannot be held on the old store (a
-    quarantine, or a row the old store's validator refuses). Both stores then keep
-    refusing ordinary allocation, until the policy switches back to the old store.
+    ref moved from its frozen tip, or when a hold or rename cannot be kept on the old store
+    (a quarantine, a row the old store's validator refuses, or a malformed rename). Both
+    stores then keep refusing ordinary allocation, until the policy switches back to the old
+    store.
     """
     snapshot = database.snapshot()
     if snapshot.meta.get("writes_enabled") != "0":
@@ -435,19 +456,26 @@ def rollback(database: reg.FleetRegistry, *, dry_run: bool = False) -> RollbackR
     require_unmoved(source, frozen_tip)
     tree = source.snapshot()
     report = RollbackReport(
-        exported=[row for token, row in sorted(snapshot.rows.items()) if tree.rows.get(token) != row]
+        exported=[row for token, row in sorted(snapshot.rows.items()) if tree.rows.get(token) != row],
+        migrations=[
+            record for title, record in sorted(snapshot.migrations.items()) if tree.migrations.get(title) != record
+        ],
     )
     unrepresentable = []
     for row in report.exported:
         problem = "it is cutover-quarantined" if row.get("state") == reg.QUARANTINED else reg.row_problem(row)
         if problem:
             unrepresentable.append(f"{row['token']} ({problem})")
+    for record in report.migrations:
+        problem = migration_problem(record)
+        if problem:
+            unrepresentable.append(f"the rename of {record.get('old_title')} ({problem})")
     if unrepresentable:
         raise reg.WriteRefusedError(
             f"the old store cannot hold {', '.join(unrepresentable)}; nothing was recreated and both stores still "
             "refuse allocation"
         )
-    if dry_run or not report.exported:
+    if dry_run or not (report.exported or report.migrations):
         return report
 
     def build(tip: reg.Snapshot) -> reg.Change:
@@ -457,7 +485,13 @@ def rollback(database: reg.FleetRegistry, *, dry_run: bool = False) -> RollbackR
                 "nothing was recreated"
             )
         writes: dict[str, bytes | None] = {reg.row_path(row["token"]): reg.checked_row(row) for row in report.exported}
-        return reg.Change(writes, f"session-names: recreate {len(writes)} holds from the Dolt registry (rollback)")
+        for record in report.migrations:
+            writes[reg.migration_path(record["old_title"])] = reg.encode_json(record)
+        return reg.Change(
+            writes,
+            f"session-names: recreate {len(report.exported)} holds and {len(report.migrations)} renames "
+            "from the Dolt registry (rollback)",
+        )
 
     report.recreated = source.transact(build, exempt=True) is not None
     return report
