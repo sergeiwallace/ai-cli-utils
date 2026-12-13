@@ -83,7 +83,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai resolve-name`](#ai-resolve-name) | Session names: print the current title of a session title, following every recorded rename |
 | [`ai retire-identity`](#ai-retire-identity) | Retire a registered Claude Code, Codex, or Antigravity session by its title. |
 | [`ai retire-session`](#ai-retire-session) | Retire a dead session's worktree (its home slot `.worktrees/NAME`, or a probe's): anchor its branch tips, then remove the checkout and its registry entry. |
-| [`ai rollback-names`](#ai-rollback-names) | Session names: copy every hold and rename the fleet's Dolt database has and the frozen old tree lacks back onto the old tree in one commit, with Dolt writes off; refuses, writing nothing, if one cannot be kept there |
+| [`ai rollback-names`](#ai-rollback-names) | Session names: copy every hold and rename the fleet's Dolt database has and the frozen old tree lacks back onto the old tree in one commit, with Dolt writes off, restoring its schema-1 policy once the policy file names the git tree again; refuses, writing nothing, if one cannot be kept there |
 | [`ai seed-name-verdicts`](#ai-seed-name-verdicts) | Session names: apply the owner's approvals from a seed file, after checking it part by part against the owner-approved oracle the cutover record pins |
 | [`ai session-reaper`](#ai-session-reaper) | Independently managed stale-session reaper |
 | [`ai session-reaper run`](#ai-session-reaper-run) |  |
@@ -1351,7 +1351,7 @@ Session names: publish offline activations, release names whose worktree and tra
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-t` | `--title` | `TEXT` | Consider only the row for this title |
-| `-d` | `--dry-run` |  | Report what would be released; write nothing |
+| `-d` | `--dry-run` |  | Report what would be released or reconciled; write nothing |
 | `-j` | `--json` |  | Print the summary as JSON |
 | `-q` | `--quarantine` | `FILE` | Instead, reconcile the cutover-quarantined spares these host inventories (JSON) account for, once each host runs the new release; every other quarantine stays held. Repeat once per host |
 | `-h` | `--help` |  | Show this message and exit. |
@@ -1479,7 +1479,7 @@ Arguments:
 ai rollback-names [OPTIONS]
 ```
 
-Session names: copy every hold and rename the fleet's Dolt database has and the frozen old tree lacks back onto the old tree in one commit, with Dolt writes off; refuses, writing nothing, if one cannot be kept there
+Session names: copy every hold and rename the fleet's Dolt database has and the frozen old tree lacks back onto the old tree in one commit, with Dolt writes off, restoring its schema-1 policy once the policy file names the git tree again; refuses, writing nothing, if one cannot be kept there
 
 | Short | Long | Value | Description |
 |---|---|---|---|

@@ -245,7 +245,7 @@ def _recover(registry: reg.Registry) -> list[str]:
     help="Session names: publish offline activations, release names whose worktree and transcript are gone",
 )
 @click.option("-t", "--title", default=None, help="Consider only the row for this title")
-@click.option("-d", "--dry-run", is_flag=True, help="Report what would be released; write nothing")
+@click.option("-d", "--dry-run", is_flag=True, help="Report what would be released or reconciled; write nothing")
 @click.option("-j", "--json", "as_json", is_flag=True, help="Print the summary as JSON")
 @click.option(
     "-q",
@@ -261,7 +261,7 @@ def _recover(registry: reg.Registry) -> list[str]:
 def reconcile_names_command(title: str | None, dry_run: bool, as_json: bool, inventories: tuple[Path, ...]) -> None:
     registry = _registry_only()
     if inventories:
-        _reconcile_quarantines(registry, inventories, as_json)
+        _reconcile_quarantines(registry, inventories, as_json, dry_run)
         return
     try:
         report = reg.reconcile(
@@ -304,7 +304,7 @@ def reconcile_names_command(title: str | None, dry_run: bool, as_json: bool, inv
     _out.emit(Tag.NAMES, "reconcile", "\n".join(lines))
 
 
-def _reconcile_quarantines(registry: reg.Registry, inventories: tuple[Path, ...], as_json: bool) -> None:
+def _reconcile_quarantines(registry: reg.Registry, inventories: tuple[Path, ...], as_json: bool, dry_run: bool) -> None:
     from . import name_cutover
 
     try:
@@ -312,20 +312,21 @@ def _reconcile_quarantines(registry: reg.Registry, inventories: tuple[Path, ...]
         database = _fleet_database(registry, create=False)
         if database is None:
             raise reg.WriteRefusedError("the fleet has no registry database yet, so nothing is quarantined")
-        reports = [name_cutover.reconcile_quarantine(database, inventory) for inventory in read]
+        reports = [name_cutover.reconcile_quarantine(database, inventory, dry_run=dry_run) for inventory in read]
     except reg.RegistryError as exc:
         _fail(exc)
         return
     spares = sorted(token for report in reports for token in report.spares)
     activated = sorted(token for report in reports for token in report.activated)
-    unresolved = reports[-1].unresolved
+    unresolved = sorted(set.intersection(*(set(report.unresolved) for report in reports)))
     if as_json:
-        summary = {"spares": spares, "activated": activated, "unresolved": unresolved}
+        summary = {"dry_run": dry_run, "spares": spares, "activated": activated, "unresolved": unresolved}
         _out.raw(Untagged.JSON, json.dumps(summary, sort_keys=True))
         return
+    verb = "would reconcile" if dry_run else "reconciled"
     lines = [
-        f"reconciled as spares: {', '.join(spares) or 'none'}",
-        f"reconciled as activations: {', '.join(activated) or 'none'}",
+        f"{verb} as spares: {', '.join(spares) or 'none'}",
+        f"{verb} as activations: {', '.join(activated) or 'none'}",
         f"still quarantined: {', '.join(unresolved) or 'none'}",
     ]
     _out.emit(Tag.NAMES, "reconcile", "\n".join(lines))
@@ -563,7 +564,8 @@ def set_name_writes_command(state: str) -> None:
     "rollback-names",
     help=(
         "Session names: copy every hold and rename the fleet's Dolt database has and the frozen old tree lacks back "
-        "onto the old tree in one commit, with Dolt writes off; refuses, writing nothing, if one cannot be kept there"
+        "onto the old tree in one commit, with Dolt writes off, restoring its schema-1 policy once the policy file "
+        "names the git tree again; refuses, writing nothing, if one cannot be kept there"
     ),
 )
 @click.option(
@@ -587,15 +589,28 @@ def rollback_names_command(output: Path | None, dry_run: bool) -> None:
         _fail(exc)
         return
     if output is not None:
-        exported = {"holds": report.exported, "migrations": report.migrations}
+        exported = {
+            "holds": report.exported,
+            "migrations": report.migrations,
+            "restored_policy": report.restored_policy,
+        }
         output.write_text(json.dumps(exported, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     if not report.exported and not report.migrations:
-        _out.emit(Tag.NAMES, "apply", "nothing to recreate")
-        return
-    verb = "would recreate" if dry_run else "recreated"
-    tokens = ", ".join(row["token"] for row in report.exported) or "none"
-    renames = ", ".join(record["old_title"] for record in report.migrations) or "none"
-    _out.emit(Tag.NAMES, "apply", f"{verb}: {tokens}\n{verb} renames: {renames}")
+        lines = ["nothing to recreate"]
+    else:
+        verb = "would recreate" if dry_run else "recreated"
+        tokens = ", ".join(row["token"] for row in report.exported) or "none"
+        renames = ", ".join(record["old_title"] for record in report.migrations) or "none"
+        lines = [f"{verb}: {tokens}", f"{verb} renames: {renames}"]
+    if report.restored_policy:
+        verb = "would restore" if dry_run else "restored"
+        lines.append(f"{verb} policy schema {reg.POLICY_SCHEMA} on the old store, so it allocates again")
+    elif report.kept_frozen:
+        lines.append(
+            f"the old store stays frozen: {reg.POLICY_MARKER.as_posix()} still names the Dolt database; "
+            "switch it back to the git tree, then run `ai rollback-names` again"
+        )
+    _out.emit(Tag.NAMES, "apply", "\n".join(lines))
 
 
 @click.command(
