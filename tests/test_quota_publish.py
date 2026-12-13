@@ -64,7 +64,7 @@ class _FakeNats:
             self.kv[key] = json.loads(value)
 
         async def _key_value(bucket):
-            assert bucket == "hw_state"
+            assert bucket == "core_state"
             return kv
 
         kv.put = _put

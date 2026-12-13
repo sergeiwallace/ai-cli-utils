@@ -324,7 +324,7 @@ machine's `host_id`. A `host_id` must match the publication ID, including any
 | `hw.events.usage.claude.snapshot` | `quota.py` | Claude quota snapshot (core-cli ingest) |
 | `memory.dream.started/completed` | `memory.py` | Memory consolidation lifecycle |
 
-**NATS KV bucket `hw_state`:**
+**NATS KV bucket `core_state`:**
 - `quota.claude.current` — latest `QuotaSnapshot` JSON; written by `quota.py`, read by statusline and `ai quota status`
 
 ### REST API (optional)
