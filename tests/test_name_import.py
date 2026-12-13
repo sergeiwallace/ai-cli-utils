@@ -270,6 +270,20 @@ def test_given_a_held_denylisted_name_when_seeded_then_the_hold_stays_with_a_ses
     assert after.verdicts[("fay", "session", taken.title)]["verdict"] == "approved"
 
 
+def test_given_a_denylisted_name_outside_the_pool_when_seeded_then_it_seeds_and_reports_the_name(seed_fleet):
+    policy = seed_fleet.repo / reg.POLICY_MARKER
+    policy.write_text(policy.read_text().replace('denylist = ["fay"]', 'denylist = ["fay", "zed"]'))
+    _pin_oracle(seed_fleet)
+
+    result = _seed(seed_fleet, _manifest())
+
+    assert result.exit_code == 0, result.output
+    assert "denylisted, not in the pool, no status written: zed" in result.output
+    after = seed_fleet.snapshot()
+    assert after.statuses["fay"]["status"] == "rejected"
+    assert "zed" not in after.statuses and "zed" not in after.available
+
+
 @pytest.mark.parametrize(
     ("edit", "message"),
     [
