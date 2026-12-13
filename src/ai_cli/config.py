@@ -1822,8 +1822,6 @@ def _project_root(path: Path) -> Path:
         return owning_root
     for candidate in (resolved, *resolved.parents):
         if _has_valid_git_marker(candidate):
-            if (candidate / ".git").is_file():
-                return _linked_worktree_owner(candidate) or candidate
             return candidate
     return resolved
 
@@ -2188,6 +2186,8 @@ def resolve_project_prefix(path: Path | None = None) -> str:
     project.
     """
     root = _project_root(path or Path.cwd())
+    if (root / ".git").is_file():
+        root = _linked_worktree_owner(root) or root
     name = root.name
 
     fleet_prefix = _fleet_registry_prefix(name)
