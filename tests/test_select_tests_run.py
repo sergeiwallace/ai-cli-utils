@@ -33,6 +33,9 @@ budget_seconds = 600
 workers = 0
 batch_files = 1
 
+[local.load]
+pressure_dir = "pressure"
+
 [modes]
 full = ["push"]
 selected = ["pull_request"]
@@ -285,7 +288,7 @@ def test_given_a_load_check_that_holds_when_the_hook_runs_then_each_run_drops_to
 def test_given_a_hold_with_on_hold_defer_when_the_hook_runs_then_nothing_runs_and_the_push_is_refused(
     repo: Path, load_check
 ):
-    config = CONFIG.replace("batch_files = 1\n", 'batch_files = 1\non_hold = "defer"\n')
+    config = CONFIG.replace("workers = 0\n", 'workers = 0\non_hold = "defer"\n')
     commit(repo, {"config/test-selection.toml": config, "tests/test_other.py": "def test_other():\n    assert 1\n"})
     env, record = load_check(2)
 
@@ -298,10 +301,93 @@ def test_given_a_hold_with_on_hold_defer_when_the_hook_runs_then_nothing_runs_an
 
 
 def test_given_an_unknown_on_hold_value_when_the_hook_runs_then_it_exits_2_naming_the_choices(repo: Path):
-    config = CONFIG.replace("batch_files = 1\n", 'batch_files = 1\non_hold = "wait"\n')
+    config = CONFIG.replace("workers = 0\n", 'workers = 0\non_hold = "wait"\n')
     commit(repo, {"config/test-selection.toml": config})
 
     result = run_hook(repo)
 
     assert result.returncode == 2
     assert "[local] on_hold must be one of defer, serial" in result.stderr
+
+
+def _pressure(repo: Path, resource: str, full_avg60: float) -> None:
+    folder = repo / "pressure"
+    folder.mkdir(exist_ok=True)
+    (folder / resource).write_text(
+        f"some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60={full_avg60} avg300=0.00 total=0\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.fixture
+def recorder(tmp_path: Path):
+    record = tmp_path / "runs.jsonl"
+    script = tmp_path / "recorder.py"
+    script.write_text(
+        f"import json, sys\nopen({str(record)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n", encoding="utf-8"
+    )
+    return {"SELECT_TESTS_WRAPPER": _python_command(script)}, record
+
+
+def test_given_io_pressure_over_its_limit_when_the_hook_runs_then_each_run_drops_to_one_process(repo: Path, recorder):
+    commit(repo, {"tests/test_other.py": "def test_other():\n    assert 1\n"})
+    _pressure(repo, "io", 25.5)
+    env, record = recorder
+
+    result = run_hook(repo, "-n", "2", env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _worker_counts(record) == ["0"]
+    assert "io full avg60 25.5 is at or over its limit 10" in result.stdout
+
+
+def test_given_pressure_under_every_limit_when_the_hook_runs_then_pytest_gets_the_configured_workers(
+    repo: Path, recorder
+):
+    commit(repo, {"tests/test_other.py": "def test_other():\n    assert 1\n"})
+    _pressure(repo, "io", 2.0)
+    _pressure(repo, "memory", 1.0)
+    env, record = recorder
+
+    result = run_hook(repo, "-n", "2", env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _worker_counts(record) == ["2"]
+
+
+def test_given_the_load_check_turned_off_when_pressure_is_high_then_pytest_gets_the_configured_workers(
+    repo: Path, recorder
+):
+    config = CONFIG.replace('pressure_dir = "pressure"\n', 'pressure_dir = "pressure"\ncheck = false\n')
+    commit(repo, {"config/test-selection.toml": config, "tests/test_other.py": "def test_other():\n    assert 1\n"})
+    _pressure(repo, "io", 90.0)
+    env, record = recorder
+
+    result = run_hook(repo, "-n", "2", env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _worker_counts(record) == ["2"]
+
+
+def test_given_a_configured_limit_when_memory_pressure_reaches_it_then_the_run_is_held(repo: Path, recorder):
+    config = CONFIG.replace('pressure_dir = "pressure"\n', 'pressure_dir = "pressure"\nmemory_some_avg10 = 3\n')
+    commit(repo, {"config/test-selection.toml": config, "tests/test_other.py": "def test_other():\n    assert 1\n"})
+    (repo / "pressure").mkdir()
+    (repo / "pressure" / "memory").write_text("some avg10=3.00 avg60=0.10 avg300=0.10 total=0\n", encoding="utf-8")
+    env, record = recorder
+
+    result = run_hook(repo, "-n", "2", env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _worker_counts(record) == ["0"]
+    assert "memory some avg10 3 is at or over its limit 3" in result.stdout
+
+
+def test_given_a_malformed_load_limit_when_the_hook_runs_then_it_exits_2_naming_the_key(repo: Path):
+    config = CONFIG.replace('pressure_dir = "pressure"\n', 'pressure_dir = "pressure"\nio_avg60 = 10\n')
+    commit(repo, {"config/test-selection.toml": config})
+
+    result = run_hook(repo)
+
+    assert result.returncode == 2
+    assert "[local.load] io_avg60 is not <resource>_<some|full>_<avg10|avg60|avg300>" in result.stderr
