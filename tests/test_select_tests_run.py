@@ -297,8 +297,8 @@ def test_given_a_hold_with_on_hold_defer_when_the_hook_runs_then_nothing_runs_an
 
     assert result.returncode == 1
     assert _worker_counts(record) == []
-    assert "the run is deferred" in result.stderr
-    assert "push again once it admits" in result.stderr
+    assert "so it is deferred" in result.stderr
+    assert "push again once it eases" in result.stderr
 
 
 def test_given_an_unknown_on_hold_value_when_the_hook_runs_then_it_exits_2_naming_the_choices(repo: Path):
