@@ -215,6 +215,29 @@ def test_given_a_stopped_first_name_session_when_resumed_by_its_name_then_it_rel
     assert _new_rows(env, before) == {}
 
 
+def test_given_a_stopped_codex_session_when_resumed_by_title_then_it_relaunches_that_title(env):
+    title = f"{STEM}-2"
+    env.worktree(title)
+
+    code, _out, err = run_cli(["ai", "cx", "--project-prefix", REPO, "-D", title, "-r"])
+
+    assert code == WORKTREE_STOP, err
+    assert env.created == [title]
+
+
+@pytest.mark.parametrize("flag", ["-E", "--event-completion"])
+def test_given_a_stopped_codex_session_when_resumed_with_event_completion_then_launch_is_refused(env, flag):
+    title = f"{STEM}-2"
+    env.worktree(title)
+
+    code, out, err = run_cli(["ai", "cx", "--project-prefix", REPO, "-D", title, "-r", flag, "-d"])
+
+    assert code == 1, out + err
+    assert "--event-completion requires --restart-session" in err
+    assert "engine args" not in out
+    assert env.created == []
+
+
 def test_given_a_stopped_legacy_session_when_the_remote_side_resumes_its_full_name_then_it_relaunches_it(env):
     env.worktree(f"{STEM}-review-1")
 
