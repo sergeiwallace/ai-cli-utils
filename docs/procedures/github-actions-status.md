@@ -235,8 +235,9 @@ host load: on Linux it reads pressure stall information against the `[local.load
 `check = false`. A machine with its own load check names it as `[local.load] admit_command`, a list of
 arguments, usually in the per-user file `~/.config/ai-cli-utils/test-selection.toml` (under
 `XDG_CONFIG_HOME` when set, `%APPDATA%` on Windows), which the hook reads on every run and which overrides
-the `[local]` and `[local.load]` keys it sets; `SELECT_TESTS_ADMIT` overrides the command. A non-zero exit
-is a hold. On a hold `[local] on_hold` decides: `serial` (the default) runs that batch
+the `[local]` and `[local.load]` keys it sets; `SELECT_TESTS_ADMIT` overrides the command. An exit in
+`hold_exit_codes` (`[2]` by default) is a hold; any other failure, or a run past `admit_timeout_seconds`
+(30 by default), prints a warning and leaves the pressure check to decide. On a hold `[local] on_hold` decides: `serial` (the default) runs that batch
 at `-n 0`, `defer` refuses the push.
 
 ## Hosted first, with a self-hosted fallback

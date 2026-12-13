@@ -71,8 +71,10 @@ what ran and what was left to CI. A failing test refuses the push. ``SELECT_TEST
 when set, is a command prefix pytest starts under, for a machine that serialises test runs.
 Before each pytest run the hook checks host load: on Linux it reads pressure stall information
 under ``[local.load] pressure_dir`` against that table's ``<resource>_<some|full>_<avg10|avg60|avg300>``
-limits, and ``[local.load] admit_command``, when set, is an extra check command whose non-zero exit
-is a hold; ``SELECT_TESTS_ADMIT`` overrides that command. A per-user file,
+limits, and ``[local.load] admit_command``, when set, is an extra check command: an exit listed in
+``hold_exit_codes`` (``[2]`` by default) is a hold, any other failure or a run past
+``admit_timeout_seconds`` is a warning that leaves the pressure check to decide.
+``SELECT_TESTS_ADMIT`` overrides that command. A per-user file,
 ``<XDG_CONFIG_HOME or ~/.config, or %APPDATA% on Windows>/ai-cli-utils/test-selection.toml``, read on
 every run, overrides the ``[local]`` and ``[local.load]`` keys it sets.
 ``[local.load] check = false`` turns the built-in check off. A hold is met by ``[local] on_hold``:
@@ -215,6 +217,8 @@ class Config:
     local_on_hold: str = "serial"
     load_check: bool = True
     admit_command: tuple[str, ...] = ()
+    hold_exit_codes: tuple[int, ...] = (2,)
+    admit_timeout: float = 30.0
     pressure_dir: str = "/proc/pressure"
     load_limits: tuple[tuple[str, str, str, float], ...] = (
         ("io", "full", "avg60", 10.0),
@@ -400,13 +404,25 @@ def _load_settings(table: dict) -> dict:
         if not isinstance(command, list) or not all(isinstance(part, str) and part for part in command):
             raise PlanError("[local.load] admit_command must be a list of non-empty strings")
         settings["admit_command"] = tuple(command)
+    if "hold_exit_codes" in table:
+        codes = table["hold_exit_codes"]
+        if not isinstance(codes, list) or not all(
+            isinstance(c, int) and not isinstance(c, bool) and c != 0 for c in codes
+        ):
+            raise PlanError("[local.load] hold_exit_codes must be a list of non-zero integers")
+        settings["hold_exit_codes"] = tuple(codes)
+    if "admit_timeout_seconds" in table:
+        timeout = table["admit_timeout_seconds"]
+        if not isinstance(timeout, int | float) or isinstance(timeout, bool) or timeout <= 0:
+            raise PlanError("[local.load] admit_timeout_seconds must be a positive number of seconds")
+        settings["admit_timeout"] = float(timeout)
     if "pressure_dir" in table:
         if not isinstance(table["pressure_dir"], str) or not table["pressure_dir"]:
             raise PlanError("[local.load] pressure_dir must be a directory path")
         settings["pressure_dir"] = table["pressure_dir"]
     limits = []
     for key, value in table.items():
-        if key in {"check", "pressure_dir", "admit_command"}:
+        if key in {"check", "pressure_dir", "admit_command", "hold_exit_codes", "admit_timeout_seconds"}:
             continue
         parts = key.rsplit("_", 2)
         if len(parts) != 3 or parts[1] not in PRESSURE_KINDS or parts[2] not in PRESSURE_WINDOWS:
@@ -3516,10 +3532,21 @@ def load_hold(repo: Path, config: Config) -> str:
     if not check:
         return ""
     try:
-        code = subprocess.run(check, cwd=repo, stdout=subprocess.DEVNULL, check=False).returncode
+        code = subprocess.run(
+            check, cwd=repo, stdout=subprocess.DEVNULL, check=False, timeout=config.admit_timeout
+        ).returncode
+    except subprocess.TimeoutExpired:
+        failure = f"ran past {config.admit_timeout:g} s"
     except OSError as exc:
-        return f"the admit command could not run ({exc})"
-    return "" if code == 0 else f"the admit command exited {code}"
+        failure = f"could not run ({exc})"
+    else:
+        if code == 0:
+            return ""
+        if code in config.hold_exit_codes:
+            return f"the admit command exited {code}"
+        failure = f"exited {code}, which is not a hold exit code"
+    print(f"selected-tests: warning: the admit command {failure}; the pressure check alone decides.", file=sys.stderr)
+    return ""
 
 
 def admitted_workers(repo: Path, workers: int, config: Config) -> int | None:
