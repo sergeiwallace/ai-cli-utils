@@ -454,3 +454,23 @@ def test_given_a_user_file_that_turns_the_check_off_when_pressure_is_high_then_p
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert _worker_counts(record) == ["2"]
+
+
+def test_given_an_admit_command_that_fails_with_a_non_hold_code_when_the_hook_runs_then_it_warns_and_pressure_decides(
+    repo: Path, recorder, tmp_path: Path
+):
+    config = CONFIG.replace(
+        'pressure_dir = "pressure"\n',
+        f'pressure_dir = "pressure"\nadmit_command = {_toml_command(_check_script(tmp_path, 127))}\n',
+    )
+    commit(repo, {"config/test-selection.toml": config, "tests/test_other.py": "def test_other():\n    assert 1\n"})
+    env, record = recorder
+
+    admitted = run_hook(repo, "-n", "2", env=env)
+    _pressure(repo, "io", 30.0)
+    held = run_hook(repo, "-n", "2", env=env)
+
+    assert admitted.returncode == 0, admitted.stdout + admitted.stderr
+    assert "warning: the admit command exited 127, which is not a hold exit code" in admitted.stderr
+    assert held.returncode == 0, held.stdout + held.stderr
+    assert _worker_counts(record) == ["2", "0"]
