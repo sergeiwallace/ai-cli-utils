@@ -35,6 +35,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai exit-session`](#ai-exit-session) | Persist a final exit and stop the exact recorded session processes. |
 | [`ai explain-restart`](#ai-explain-restart) | Show current restart settings, facts and recent decisions without writing state. |
 | [`ai find-names`](#ai-find-names) | Session names: find pool names by status, verdict scope, holder and hold state, or show a name's history |
+| [`ai freeze-names`](#ai-freeze-names) | Session names: publish the schema-2 policy snapshot on the old git-tree registry, so no client allocates there, and record the frozen tip in the fleet's Dolt database; refuses if the old ref moved |
 | [`ai g`](#ai-g) | Launch an Antigravity (agy) session. |
 | [`ai import-names`](#ai-import-names) | Session names: copy the old git-tree registry (pool, manual names, held rows, renames) into the fleet's Dolt database in one commit; a second run finds nothing to import |
 | [`ai iterm2`](#ai-iterm2) | iTerm2 session tracking |
@@ -639,6 +640,20 @@ Session names: find pool names by status, verdict scope, holder and hold state, 
 | `-t` | `--state` | `[reserved\|active\|migration-incomplete\|cutover-quarantined]` | Hold state |
 | `-H` | `--history` | `NAME` | Every past value of NAME (Dolt only) |
 | `-j` | `--json` |  | Print JSON |
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai freeze-names
+
+```text
+ai freeze-names [OPTIONS]
+```
+
+Session names: publish the schema-2 policy snapshot on the old git-tree registry, so no client allocates there, and record the frozen tip in the fleet's Dolt database; refuses if the old ref moved
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-p` | `--pre-freeze-tip` | `TEXT` | The old ref's tip recorded once spools drained  [required] |
+| `-f` | `--from-ref` | `TEXT` | The old registry ref (default: registry_ref) |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai g

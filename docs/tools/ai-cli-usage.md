@@ -107,6 +107,7 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai exit-session`](../reference/cli.md#ai-exit-session) | Persist a final exit and stop the exact recorded session processes. |
 | [`ai explain-restart`](../reference/cli.md#ai-explain-restart) | Show current restart settings, facts and recent decisions without writing state. |
 | [`ai find-names`](../reference/cli.md#ai-find-names) | Session names: find pool names by status, verdict scope, holder and hold state, or show a name's history |
+| [`ai freeze-names`](../reference/cli.md#ai-freeze-names) | Session names: publish the schema-2 policy snapshot on the old git-tree registry, so no client allocates there, and record the frozen tip in the fleet's Dolt database; refuses if the old ref moved |
 | [`ai g`](../reference/cli.md#ai-g) | Launch an Antigravity (agy) session. |
 | [`ai import-names`](../reference/cli.md#ai-import-names) | Session names: copy the old git-tree registry (pool, manual names, held rows, renames) into the fleet's Dolt database in one commit; a second run finds nothing to import |
 | [`ai iterm2`](../reference/cli.md#ai-iterm2) | iTerm2 session tracking |

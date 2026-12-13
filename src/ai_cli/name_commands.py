@@ -556,6 +556,51 @@ def _fleet_database(registry: reg.Registry, *, create: bool = True) -> reg.Regis
     return database
 
 
+def _old_store(registry: reg.Registry, from_ref: str | None, command: str) -> reg.GitRegistry:
+    """The old git-tree registry on ``from_ref``, or on the policy's ``registry_ref``."""
+    if not isinstance(registry, reg.FleetRegistry):
+        raise reg.WriteRefusedError(f"{command} needs the fleet registry; an install with no fleet has none")
+    policy = reg.read_policy_file(registry.policy_file)
+    ref = from_ref or policy.get("registry_ref")
+    if not isinstance(ref, str) or not ref:
+        raise reg.WriteRefusedError("the policy names no registry_ref; pass the old ref with -f/--from-ref")
+    return reg.GitRegistry(
+        registry.repo,
+        ref=ref,
+        remote=registry.remote,
+        policy_file=registry.policy_file,
+        timeout_s=registry.timeout_s,
+        attempts=registry.attempts,
+    )
+
+
+@click.command(
+    "freeze-names",
+    help=(
+        "Session names: publish the schema-2 policy snapshot on the old git-tree registry, so no client allocates "
+        "there, and record the frozen tip in the fleet's Dolt database; refuses if the old ref moved"
+    ),
+)
+@click.option(
+    "-p", "--pre-freeze-tip", "pre_freeze_tip", required=True, help="The old ref's tip recorded once spools drained"
+)
+@click.option("-f", "--from-ref", "from_ref", default=None, help="The old registry ref (default: registry_ref)")
+def freeze_names_command(pre_freeze_tip: str, from_ref: str | None) -> None:
+    from . import name_cutover
+
+    registry = open_registry(read_only=True)
+    try:
+        source = _old_store(registry, from_ref, "freeze-names")
+        database = _fleet_database(registry)
+        assert database is not None
+        report = name_cutover.freeze(source, database, pre_freeze_tip)
+    except reg.RegistryError as exc:
+        _fail(exc)
+        return
+    head = "frozen" if report.published else "already frozen"
+    _out.emit(Tag.NAMES, "apply", f"{head}: {source.ref} at {report.frozen_tip}, recorded in the registry database")
+
+
 @click.command(
     "import-names",
     help=(
@@ -1061,6 +1106,7 @@ COMMANDS = (
     show_name_config_command,
     set_name_status_command,
     set_name_verdict_command,
+    freeze_names_command,
     import_names_command,
     seed_name_verdicts_command,
     list_migrations_command,

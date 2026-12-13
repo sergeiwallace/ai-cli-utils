@@ -1,0 +1,1 @@
+- `ai freeze-names -p/--pre-freeze-tip SHA` starts the session-name registry's cutover from the git tree to Dolt: it publishes the schema-2 policy snapshot on the git tree, so no client allocates there, and records the frozen tip in the Dolt database. It refuses when the git ref moved since `SHA`.
