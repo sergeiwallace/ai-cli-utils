@@ -478,9 +478,9 @@ def read_agy_quota_kv() -> dict[str, Any] | None:
             return
 
         async def _read_kv() -> dict[str, Any] | None:
-            loaded = await bus.kv_get("hw_state", kv_key)
+            loaded = await bus.kv_get("core_state", kv_key)
             if loaded is None and machine:
-                loaded = await bus.kv_get("hw_state", "quota.agy.current")
+                loaded = await bus.kv_get("core_state", "quota.agy.current")
             return loaded
 
         async def _do() -> None:
@@ -624,8 +624,8 @@ def publish_agy_quota(
                 }
                 await bus.publish("hw.events.usage.agy.snapshot", hw_payload)
                 if machine:
-                    await bus.kv_put("hw_state", f"quota.agy.current.{machine}", snapshot_payload)
-                await bus.kv_put("hw_state", "quota.agy.current", snapshot_payload)
+                    await bus.kv_put("core_state", f"quota.agy.current.{machine}", snapshot_payload)
+                await bus.kv_put("core_state", "quota.agy.current", snapshot_payload)
                 sent = True
         finally:
             with contextlib.suppress(Exception):
