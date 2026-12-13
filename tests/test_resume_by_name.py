@@ -24,6 +24,7 @@ from test_cli import tmux_available  # noqa: F401
 
 from ai_cli import name_registry as reg
 from ai_cli import session_naming
+from ai_cli.codex_session import EVENT_COMPLETION_OPTIONS
 from ai_cli.transport import REMOTE_LAUNCH_REFUSED_EXIT
 
 HOST = "test-host"
@@ -225,7 +226,7 @@ def test_given_a_stopped_codex_session_when_resumed_by_title_then_it_relaunches_
     assert env.created == [title]
 
 
-@pytest.mark.parametrize("flag", ["-E", "--event-completion"])
+@pytest.mark.parametrize("flag", EVENT_COMPLETION_OPTIONS)
 def test_given_a_stopped_codex_session_when_resumed_with_event_completion_then_launch_is_refused(env, flag):
     title = f"{STEM}-2"
     env.worktree(title)
