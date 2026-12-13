@@ -61,6 +61,7 @@ The tool installs as a single `ai` command. There is no server component — all
 | `name_schema.py` | The registry's six tables written once and rendered as Dolt and SQLite DDL; compiles a change into guarded statements, one per record, and checks the read-back |
 | `name_dolt.py` | The fleet registry as a Dolt database on its own ref of the fleet repository, run through the `dolt` CLI under the claim protocol |
 | `name_sqlite.py` | The registry of an install with no fleet: a local SQLite file with the same schema, seeded with the shipped names |
+| `name_cutover.py` | The fleet cutover from the git-tree registry to Dolt: the freeze, cache-only spare quarantine and its reconciliation, the writes gate, the cutover check and the rollback |
 | `name_import.py` | The one-shot import from the git-tree registry and the verdict seed checked against the owner-approved oracle |
 | `iterm2.py` | iTerm2 color-slot leases, profile emit escape sequences, tmux `allow-passthrough` config |
 | `transport.py` | VPN-aware mosh/SSH loop for `ai c -R`; auto-starts Tailscale on Mac when host unreachable |
