@@ -359,5 +359,6 @@
  "tests/test_worktree_upstream.py": 23.7,
  "tests/test_xdg_base_resolution.py": 2.7,
  "tests/test_xdg_isolation_on_windows.py": 0.1,
- "tests/test_zsh_setup.py": 1.3
+ "tests/test_zsh_setup.py": 1.3,
+ "tests/test_name_cutover.py": 3091.2
 }
