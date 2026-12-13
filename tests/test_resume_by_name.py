@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 from contextlib import ExitStack
 from unittest.mock import patch
@@ -24,6 +25,7 @@ from test_cli import tmux_available  # noqa: F401
 
 from ai_cli import name_registry as reg
 from ai_cli import session_naming
+from ai_cli.codex_session import EVENT_COMPLETION_OPTIONS
 from ai_cli.transport import REMOTE_LAUNCH_REFUSED_EXIT
 
 HOST = "test-host"
@@ -213,6 +215,30 @@ def test_given_a_stopped_first_name_session_when_resumed_by_its_name_then_it_rel
     assert code == WORKTREE_STOP, err
     assert env.created == [f"{STEM}-review-ada"]
     assert _new_rows(env, before) == {}
+
+
+def test_given_a_stopped_codex_session_when_resumed_by_title_then_it_relaunches_that_title(env, monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: f"/usr/bin/{name}")
+    title = f"{STEM}-2"
+    env.worktree(title)
+
+    code, _out, err = run_cli(["ai", "cx", "--project-prefix", REPO, "-D", title, "-r"])
+
+    assert code == WORKTREE_STOP, err
+    assert env.created == [title]
+
+
+@pytest.mark.parametrize("flag", EVENT_COMPLETION_OPTIONS)
+def test_given_a_stopped_codex_session_when_resumed_with_event_completion_then_launch_is_refused(env, flag):
+    title = f"{STEM}-2"
+    env.worktree(title)
+
+    code, out, err = run_cli(["ai", "cx", "--project-prefix", REPO, "-D", title, "-r", flag, "-d"])
+
+    assert code == 1, out + err
+    assert "--event-completion requires --restart-session" in err
+    assert "engine args" not in out
+    assert env.created == []
 
 
 def test_given_a_stopped_legacy_session_when_the_remote_side_resumes_its_full_name_then_it_relaunches_it(env):

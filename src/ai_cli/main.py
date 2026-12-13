@@ -51,6 +51,7 @@ from .cc_migrate import (
     transcript_title as _cc_transcript_current_title,
 )
 from .cli_help import HelpGroup, RootHelpGroup
+from .codex_session import EVENT_COMPLETION_OPTIONS
 
 # Backwards-compat re-exports so historical ``patch("ai_cli.main.<name>")``
 # call sites in the test suite keep working.
@@ -669,8 +670,7 @@ def _restart_options(func):
     ):
         func = click.option(short, long, is_flag=False, flag_value="", default=None, help=help_text)(func)
     func = click.option(
-        "-E",
-        "--event-completion",
+        *EVENT_COMPLETION_OPTIONS,
         is_flag=True,
         help="Return a JSON launch receipt without waiting for replacement registration (requires -X)",
     )(func)
