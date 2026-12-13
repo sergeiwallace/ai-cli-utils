@@ -20,6 +20,12 @@ workers = 2
 batch_files = 10
 on_hold = "serial"
 
+[local.load]
+check = true
+pressure_dir = "/proc/pressure"
+io_full_avg60 = 10
+memory_full_avg60 = 5
+
 [modes]
 full = ["push", "schedule", "workflow_dispatch"]
 selected = ["pull_request"]

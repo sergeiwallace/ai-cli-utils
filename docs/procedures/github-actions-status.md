@@ -229,9 +229,12 @@ pull request's plan will fail closed, so the change has to be split or bounded.
 When that commit is `HEAD` and the tree is clean, it runs the
 changed test files every time and the rest of the selection within a 600-second budget,
 reporting anything it left to CI. A machine that serialises test runs sets
-`SELECT_TESTS_WRAPPER` to the command prefix that does it. A machine with a load check sets
-`SELECT_TESTS_ADMIT` to it: the hook runs it before each pytest run, and on any non-zero exit
-`[local] on_hold` decides, `serial` (the default) running that batch at `-n 0`, `defer` refusing the push.
+`SELECT_TESTS_WRAPPER` to the command prefix that does it. Before each pytest run the hook checks
+host load: on Linux it reads pressure stall information against the `[local.load]` limits
+(`io_full_avg60 = 10` and `memory_full_avg60 = 5` by default), on by default and turned off with
+`check = false`. A machine with its own load check can also set `SELECT_TESTS_ADMIT` to that command;
+a non-zero exit is a hold. On a hold `[local] on_hold` decides: `serial` (the default) runs that batch
+at `-n 0`, `defer` refuses the push.
 
 ## Hosted first, with a self-hosted fallback
 

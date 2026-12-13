@@ -69,9 +69,11 @@ the changed test files and the tests of changed helpers, always runs. Tier 2, th
 selection, runs in batches while the ``[local]`` wall-clock budget lasts, and the report names
 what ran and what was left to CI. A failing test refuses the push. ``SELECT_TESTS_WRAPPER``,
 when set, is a command prefix pytest starts under, for a machine that serialises test runs.
-``SELECT_TESTS_ADMIT``, when set, is a host load check run before each pytest run: exit 0 admits
-the configured workers, and any other exit is a hold, met by ``[local] on_hold``: ``serial``
-runs that batch at ``-n 0``, ``defer`` runs nothing more and refuses the push.
+Before each pytest run the hook checks host load: on Linux it reads pressure stall information
+under ``[local.load] pressure_dir`` against that table's ``<resource>_<some|full>_<avg10|avg60|avg300>``
+limits, and ``SELECT_TESTS_ADMIT``, when set, is an extra check command whose non-zero exit is a hold.
+``[local.load] check = false`` turns the built-in check off. A hold is met by ``[local] on_hold``:
+``serial`` runs that batch at ``-n 0``, ``defer`` runs nothing more and refuses the push.
 The pushed commit defaults to pre-commit's ``PRE_COMMIT_TO_REF``, then ``HEAD``.
 
 Exit status: 0 for a ``selected`` or ``full`` plan, 1 for a ``failed`` plan, 2 for a usage,
@@ -208,6 +210,12 @@ class Config:
     local_workers: int = 2
     local_batch: int = 10
     local_on_hold: str = "serial"
+    load_check: bool = True
+    pressure_dir: str = "/proc/pressure"
+    load_limits: tuple[tuple[str, str, str, float], ...] = (
+        ("io", "full", "avg60", 10.0),
+        ("memory", "full", "avg60", 5.0),
+    )
     fetch_timeout: float = 120.0
     lock_path: str = ""
     runner: tuple[str, ...] = ()
@@ -372,6 +380,36 @@ def _shard_layout(os_name: str, raw: dict, repo: Path) -> ShardLayout:
     )
 
 
+PRESSURE_KINDS = frozenset({"some", "full"})
+PRESSURE_WINDOWS = frozenset({"avg10", "avg60", "avg300"})
+
+
+def _load_settings(table: dict) -> dict:
+    """The ``[local.load]`` settings as Config fields; a table with no limit keys keeps the default limits."""
+    settings: dict = {}
+    if "check" in table:
+        if not isinstance(table["check"], bool):
+            raise PlanError("[local.load] check must be true or false")
+        settings["load_check"] = table["check"]
+    if "pressure_dir" in table:
+        if not isinstance(table["pressure_dir"], str) or not table["pressure_dir"]:
+            raise PlanError("[local.load] pressure_dir must be a directory path")
+        settings["pressure_dir"] = table["pressure_dir"]
+    limits = []
+    for key, value in table.items():
+        if key in {"check", "pressure_dir"}:
+            continue
+        parts = key.rsplit("_", 2)
+        if len(parts) != 3 or parts[1] not in PRESSURE_KINDS or parts[2] not in PRESSURE_WINDOWS:
+            raise PlanError(f"[local.load] {key} is not <resource>_<some|full>_<avg10|avg60|avg300>")
+        if not isinstance(value, int | float) or isinstance(value, bool) or value < 0:
+            raise PlanError(f"[local.load] {key} must be a percentage, 0 or more")
+        limits.append((parts[0], parts[1], parts[2], float(value)))
+    if limits:
+        settings["load_limits"] = tuple(limits)
+    return settings
+
+
 def load_config(path: Path, display: str, repo: Path) -> Config:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -413,6 +451,7 @@ def load_config(path: Path, display: str, repo: Path) -> Config:
         local_workers=data.get("local", {}).get("workers", 2),
         local_batch=data.get("local", {}).get("batch_files", 10),
         local_on_hold=data.get("local", {}).get("on_hold", "serial"),
+        **_load_settings(data.get("local", {}).get("load", {})),
         fetch_timeout=data.get("merge_queue", {}).get("fetch_timeout_seconds", 120.0),
         lock_path=data.get("lock", {}).get("path", ""),
         runner=_strings(data.get("lock", {}), "runner", "[lock]"),
@@ -3417,23 +3456,52 @@ def _command_env(name: str) -> list[str]:
     return [part[1:-1] if len(part) > 1 and part[0] == part[-1] == '"' else part for part in parts]
 
 
-def admitted_workers(repo: Path, workers: int, on_hold: str) -> int | None:
-    """The workers the host load check admits for the next run; None when a hold defers it."""
+def pressure_over_limit(repo: Path, config: Config) -> str:
+    """The first pressure reading at or over its ``[local.load]`` limit, or "" when none is or none can be read."""
+    for resource, kind, window, limit in config.load_limits:
+        try:
+            text = (repo / config.pressure_dir / resource).read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            fields = line.split()
+            if not fields or fields[0] != kind:
+                continue
+            values = dict(field.split("=", 1) for field in fields[1:] if "=" in field)
+            try:
+                reading = float(values[window])
+            except (KeyError, ValueError):
+                continue
+            if reading >= limit:
+                return f"{resource} {kind} {window} {reading:g} is at or over its limit {limit:g}"
+    return ""
+
+
+def load_hold(repo: Path, config: Config) -> str:
+    """Why host load holds the next pytest run, or "" when it is admitted."""
+    if config.load_check:
+        reason = pressure_over_limit(repo, config)
+        if reason:
+            return reason
     check = _command_env(ADMIT_ENV)
     if not check:
-        return workers
+        return ""
     try:
         code = subprocess.run(check, cwd=repo, stdout=subprocess.DEVNULL, check=False).returncode
     except OSError as exc:
-        code, reason = None, f"could not run ({exc})"
-    else:
-        reason = f"exited {code}"
-    if code == 0:
+        return f"the {ADMIT_ENV} check could not run ({exc})"
+    return "" if code == 0 else f"the {ADMIT_ENV} check exited {code}"
+
+
+def admitted_workers(repo: Path, workers: int, config: Config) -> int | None:
+    """The workers host load admits for the next run; None when a hold defers it."""
+    reason = load_hold(repo, config)
+    if not reason:
         return workers
-    if on_hold == "defer":
-        print(f"selected-tests: the host load check {reason}, so the run is deferred.", file=sys.stderr)
+    if config.local_on_hold == "defer":
+        print(f"selected-tests: host load holds the run ({reason}), so it is deferred.", file=sys.stderr)
         return None
-    print(f"selected-tests: the host load check {reason}, so this run uses -n 0.")
+    print(f"selected-tests: host load holds the run ({reason}), so this run uses -n 0.")
     return 0
 
 
@@ -3501,7 +3569,7 @@ def run_local(args: argparse.Namespace) -> int:
         local_plan = {**plan, "mode": "selected"} if plan["global_impact"] else plan
         plan_path.write_text(json.dumps(local_plan), encoding="utf-8")
         if tier_one:
-            admitted = admitted_workers(repo, workers, config.local_on_hold)
+            admitted = admitted_workers(repo, workers, config)
             if admitted is None:
                 deferred = True
                 left += tier_one
@@ -3515,7 +3583,7 @@ def run_local(args: argparse.Namespace) -> int:
             if failed or deferred or remaining <= 0:
                 left += batch
                 continue
-            admitted = admitted_workers(repo, workers, config.local_on_hold)
+            admitted = admitted_workers(repo, workers, config)
             if admitted is None:
                 deferred = True
                 left += batch
@@ -3541,7 +3609,7 @@ def run_local(args: argparse.Namespace) -> int:
         return 1
     if deferred:
         print(
-            "selected-tests: the host load check held the run, so the push is refused; push again once it admits.",
+            "selected-tests: host load held the run, so the push is refused; push again once it eases.",
             file=sys.stderr,
         )
         return 1
