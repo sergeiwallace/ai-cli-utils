@@ -641,3 +641,73 @@ def _restore_schema_1(fleet) -> None:
     fleet.registry.transact(
         lambda s: reg.Change({reg.GENERATION_JSON: reg.encode_json(generation)}, "session-names: restore schema 1")
     )
+
+
+def _outcome(attempt) -> str:
+    """``accepted``, or the refusal an allocation path gave."""
+    try:
+        attempt()
+    except reg.RegistryError as exc:
+        return str(exc)
+    return "accepted"
+
+
+def test_given_each_cutover_checkpoint_when_every_allocation_path_is_tried_then_none_accepts_until_dolt_is_enabled(
+    old_fleet,
+):
+    _spare(old_fleet, "dora", machine=OTHER_HOST)
+    old_host = old_fleet.other_machine("old-host")
+    old_host.snapshot()
+    cached = reg.take_spare(old_host, _slot(OTHER_HOST), reserved_names=frozenset())
+    assert cached.offline and cached.name == "dora"
+    old_host_db = _database(old_fleet, "old-host-db")
+    new_host_db = _database(old_fleet, "new-host-db")
+
+    def attempts() -> dict[str, str]:
+        return {
+            "old online write": _outcome(
+                lambda: reg.reserve_hand_chosen(
+                    old_fleet.registry, "cleo", _slot(), add=False, via="x", added_by="t", words=frozenset()
+                )
+            ),
+            "old cached activation, old store": _outcome(lambda: reg.publish_spool(old_host, OTHER_HOST)),
+            "old cached activation, Dolt": _outcome(lambda: reg.publish_spool(old_host_db, OTHER_HOST)),
+            "new Dolt write": _outcome(
+                lambda: reg.reserve_hand_chosen(
+                    new_host_db, "cleo", _slot(), add=False, via="x", added_by="t", words=frozenset()
+                )
+            ),
+        }
+
+    def assert_none_accepts(checkpoint: str) -> None:
+        tips = (git(old_fleet.remote, "rev-parse", REF), git(old_fleet.remote, "rev-parse", DOLT_REF))
+        outcomes = attempts()
+        assert "update ai-cli-utils" in outcomes.pop("old online write"), checkpoint
+        assert "update ai-cli-utils" in outcomes.pop("old cached activation, old store"), checkpoint
+        assert all("writes turned off" in why for why in outcomes.values()), (checkpoint, outcomes)
+        assert (git(old_fleet.remote, "rev-parse", REF), git(old_fleet.remote, "rev-parse", DOLT_REF)) == tips
+        assert "dora" in reg.read_spool(), checkpoint
+
+    frozen = _freeze(old_fleet)
+    assert_none_accepts("frozen")
+    inventory = _inventory(
+        old_fleet, OTHER_HOST, extra=[reg.spare_row(name="milo", host_alias="box", machine=OTHER_HOST)]
+    )
+    assert cli("import-names", "-q", str(inventory)).exit_code == 0
+    assert_none_accepts("imported with quarantines")
+    assert cli("reconcile-names", "-q", str(inventory)).exit_code == 0
+    assert_none_accepts("quarantines reconciled")
+    _flip_policy(old_fleet)
+    assert_none_accepts("policy switched, writes still off")
+
+    assert cli("set-name-writes", "on").exit_code == 0
+    outcomes = attempts()
+
+    assert "update ai-cli-utils" in outcomes["old online write"]
+    assert "update ai-cli-utils" in outcomes["old cached activation, old store"]
+    assert outcomes["old cached activation, Dolt"] == "accepted"
+    assert outcomes["new Dolt write"] == "accepted"
+    assert git(old_fleet.remote, "rev-parse", REF) == frozen
+    after = _database(old_fleet, "after").snapshot()
+    assert after.rows["dora"] == cached.row and after.rows["cleo"]["machine"] == HOST
+    assert reg.read_spool() == {}
