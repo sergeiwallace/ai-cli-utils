@@ -289,6 +289,27 @@ def test_given_an_inventory_listing_pending_activations_by_file_name_when_reconc
     assert git(old_fleet.remote, "rev-parse", DOLT_REF) == tip
 
 
+def test_given_a_quarantine_when_reconciled_as_a_dry_run_then_nothing_is_written_until_it_is_reconciled(old_fleet):
+    spare = reg.spare_row(name="milo", host_alias="box", machine=HOST)
+    inventory = _inventory(old_fleet, extra=[spare])
+    assert cli("import-names", "-q", str(inventory)).exit_code == 0
+    tip = git(old_fleet.remote, "rev-parse", DOLT_REF)
+
+    dry = cli("reconcile-names", "-q", str(inventory), "-d")
+
+    assert dry.exit_code == 0, dry.output
+    assert "would reconcile as spares: milo" in dry.output
+    assert git(old_fleet.remote, "rev-parse", DOLT_REF) == tip
+    found = json.loads(cli("find-names", "-t", reg.QUARANTINED, "-j").stdout)
+    assert [entry["name"] for entry in found] == ["milo"]
+
+    real = cli("reconcile-names", "-q", str(inventory))
+
+    assert real.exit_code == 0 and "reconciled as spares: milo" in real.output, real.output
+    assert "would" not in real.output
+    assert _database(old_fleet, "after").snapshot().rows["milo"] == spare
+
+
 def test_given_drained_spools_when_frozen_then_one_fast_forward_sets_schema_2_and_the_database_records_its_tip(
     old_fleet,
 ):
@@ -610,21 +631,22 @@ def _assert_both_refuse(fleet) -> None:
         reg.reserve_hand_chosen(fleet.registry, "iris", _slot(), add=False, via="x", added_by="t", words=frozenset())
 
 
-def test_given_post_flip_holds_when_rolled_back_then_only_the_old_store_allocates_after_the_switch_with_each_hold(
+def test_given_post_flip_holds_and_the_policy_switched_back_when_rolled_back_then_the_old_store_allocates_with_each_hold(
     flipped,
 ):
     assert cli("set-name-writes", "off").exit_code == 0
+    pre_freeze = _database(flipped, "meta").snapshot().meta["pre_freeze_tip"]
+    _flip_policy(flipped, "git")
     exported = flipped.tmp / "exported.json"
 
     result = cli("rollback-names", "-o", str(exported))
 
     assert result.exit_code == 0 and "recreated: nora" in result.output, result.output
-    assert [row["token"] for row in json.loads(exported.read_text())["holds"]] == ["nora"]
+    assert "restored policy schema 1" in result.output
+    written = json.loads(exported.read_text())
+    assert [row["token"] for row in written["holds"]] == ["nora"] and written["restored_policy"] is True
     assert flipped.registry.snapshot().rows["nora"] == flipped.after_flip.row
-    _assert_both_refuse(flipped)
-
-    _flip_policy(flipped, "git")
-    _restore_schema_1(flipped)
+    assert flipped.file(reg.GENERATION_JSON) == flipped.file(reg.GENERATION_JSON, at=pre_freeze)
     taken = reg.reserve_hand_chosen(
         flipped.registry, "iris", _slot(), add=False, via="x", added_by="t", words=frozenset()
     )
@@ -636,13 +658,52 @@ def test_given_post_flip_holds_when_rolled_back_then_only_the_old_store_allocate
     assert {"nora", "iris"} <= {row["token"] for row in listed}
 
 
-def _restore_schema_1(fleet) -> None:
-    """Publish the old store's supported schema-1 snapshot over the frozen one, as `ai sync-names` would."""
-    generation = json.loads(json.dumps(fleet.registry.snapshot().generation))
-    generation["policy"]["schema"] = 1
-    fleet.registry.transact(
-        lambda s: reg.Change({reg.GENERATION_JSON: reg.encode_json(generation)}, "session-names: restore schema 1")
+def test_given_the_policy_still_on_dolt_when_rolled_back_then_both_stores_refuse_until_a_rerun_after_the_switch(
+    flipped,
+):
+    assert cli("set-name-writes", "off").exit_code == 0
+
+    first = cli("rollback-names")
+
+    assert first.exit_code == 0 and "recreated: nora" in first.output, first.output
+    assert "the old store stays frozen" in first.output and "restored policy" not in first.output
+    assert json.loads(flipped.file(reg.GENERATION_JSON))["policy"]["schema"] == 2
+    _assert_both_refuse(flipped)
+    recreated = git(flipped.remote, "rev-parse", REF)
+
+    _flip_policy(flipped, "git")
+    rerun = cli("rollback-names")
+
+    assert rerun.exit_code == 0, rerun.output
+    assert "nothing to recreate" in rerun.output and "restored policy schema 1" in rerun.output
+    assert git(flipped.remote, "rev-parse", f"{REF}^") == recreated
+    assert flipped.changed() == {reg.GENERATION_JSON}
+    taken = reg.reserve_hand_chosen(
+        flipped.registry, "iris", _slot(), add=False, via="x", added_by="t", words=frozenset()
     )
+    assert taken.name == "iris"
+    moved = git(flipped.remote, "rev-parse", REF)
+
+    again = cli("rollback-names")
+
+    assert again.exit_code == 2 and "not its frozen tip" in again.output
+    assert git(flipped.remote, "rev-parse", REF) == moved
+
+
+def test_given_the_policy_switched_back_when_rolled_back_as_a_dry_run_then_neither_store_is_written(flipped):
+    assert cli("set-name-writes", "off").exit_code == 0
+    _flip_policy(flipped, "git")
+    tips = (git(flipped.remote, "rev-parse", REF), git(flipped.remote, "rev-parse", DOLT_REF))
+    exported = flipped.tmp / "exported.json"
+
+    result = cli("rollback-names", "-d", "-o", str(exported))
+
+    assert result.exit_code == 0, result.output
+    assert "would recreate: nora" in result.output and "would restore policy schema 1" in result.output
+    assert json.loads(exported.read_text())["restored_policy"] is True
+    assert (git(flipped.remote, "rev-parse", REF), git(flipped.remote, "rev-parse", DOLT_REF)) == tips
+    assert json.loads(flipped.file(reg.GENERATION_JSON))["policy"]["schema"] == 2
+    assert "nora" not in flipped.registry.snapshot().rows
 
 
 def _outcome(attempt) -> str:
@@ -722,17 +783,20 @@ def test_given_a_rename_recorded_after_the_flip_when_rolled_back_then_the_old_st
     )
     assert reg.complete_migration(flipped.database, old_title, HOST)
     assert cli("set-name-writes", "off").exit_code == 0
+    _flip_policy(flipped, "git")
 
     result = cli("rollback-names")
 
     assert result.exit_code == 0, result.output
     assert f"recreated renames: {old_title}" in result.output
-    _flip_policy(flipped, "git")
-    _restore_schema_1(flipped)
     listed = json.loads(cli("list-migrations", "-j").stdout)
     [record] = [record for record in listed if record["old_title"] == old_title]
     assert record["new_title"] == renamed.title and record["status"] == "complete"
     assert flipped.registry.snapshot().rows["iris"]["title"] == renamed.title
+    taken = reg.reserve_hand_chosen(
+        flipped.registry, "jude", _slot(), add=False, via="x", added_by="t", words=frozenset()
+    )
+    assert taken.name == "jude"
 
 
 def test_given_a_post_flip_rename_the_old_store_cannot_keep_when_rolled_back_then_both_paths_stay_disabled(flipped):

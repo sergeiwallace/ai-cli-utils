@@ -127,13 +127,14 @@ class ReconcileReport:
     written: bool = False
 
 
-def reconcile_quarantine(registry: reg.Registry, inventory: Inventory) -> ReconcileReport:
+def reconcile_quarantine(registry: reg.Registry, inventory: Inventory, *, dry_run: bool = False) -> ReconcileReport:
     """Turn each quarantine ``inventory`` accounts for into the spare or activation it proves (T35).
 
     A quarantined row is this inventory's when it equals one of the inventory's cached
     spares apart from its state. With a pending activation for the token it becomes that
     session; otherwise it becomes the unactivated spare again. Every other quarantine
-    stays held. Runs while ordinary writes are off, as the cutover does.
+    stays held. Runs while ordinary writes are off, as the cutover does. A dry run
+    computes the same report from one snapshot and writes nothing.
     """
     report = ReconcileReport()
 
@@ -164,6 +165,9 @@ def reconcile_quarantine(registry: reg.Registry, inventory: Inventory) -> Reconc
             return None
         return reg.Change(writes, f"session-names: reconcile cutover quarantines from {inventory.host}")
 
+    if dry_run:
+        build(registry.snapshot())
+        return report
     report.written = registry.transact(build, exempt=True) is not None
     return report
 
@@ -432,16 +436,45 @@ class RollbackReport:
     exported: list[dict] = field(default_factory=list)
     migrations: list[dict] = field(default_factory=list)
     recreated: bool = False
+    restored_policy: bool = False
+    kept_frozen: bool = False
+
+
+ROLLBACK_SUBJECT = "session-names: recreate"
+
+
+def _policy_names_old_store(database: reg.FleetRegistry) -> bool:
+    """Whether the local policy file names the git-tree store at its supported schema."""
+    policy = reg.read_policy_file(database.policy_file)
+    return policy.get("registry_backend") in (None, "git") and policy.get("schema") == reg.POLICY_SCHEMA
+
+
+def _only_rollbacks_since(source: reg.GitRegistry, frozen_tip: str, tip: str) -> bool:
+    """Whether ``tip`` descends from ``frozen_tip`` through commits rollback made and no others."""
+    if source._git("merge-base", "--is-ancestor", frozen_tip, tip, check=False).returncode != 0:
+        return False
+    listed = source._git("log", "--format=%s", f"{frozen_tip}..{tip}", check=False)
+    subjects = listed.stdout.decode().splitlines()
+    return listed.returncode == 0 and bool(subjects) and all(line.startswith(ROLLBACK_SUBJECT) for line in subjects)
+
+
+def _restored_generation(tree: reg.Snapshot) -> bytes:
+    generation = json.loads(json.dumps(tree.generation))
+    generation["policy"]["schema"] = reg.POLICY_SCHEMA
+    return name_list.render_record(generation).encode("utf-8")
 
 
 def rollback(database: reg.FleetRegistry, *, dry_run: bool = False) -> RollbackReport:
     """Recreate on the frozen old store every database hold and rename record it does not hold as it is.
 
-    Refuses, writing nothing to either store, while database writes are on, when the old
-    ref moved from its frozen tip, or when a hold or rename cannot be kept on the old store
-    (a quarantine, a row the old store's validator refuses, or a malformed rename). Both
-    stores then keep refusing ordinary allocation, until the policy switches back to the old
-    store.
+    When the local policy file names the old store at schema 1 again, the same commit sets
+    the old store's policy back to schema 1, so it allocates again. While the file still
+    names Dolt the old store stays frozen, and a rerun after the switch only restores the
+    policy. Refuses, writing nothing to either store, while database writes are on, when
+    the old ref moved from its frozen tip other than by rollback's own commits, or when a
+    hold or rename cannot be kept on the old store (a quarantine, a row the old store's
+    validator refuses, or a malformed rename). Both stores then keep refusing ordinary
+    allocation.
     """
     snapshot = database.snapshot()
     if snapshot.meta.get("writes_enabled") != "0":
@@ -453,8 +486,12 @@ def rollback(database: reg.FleetRegistry, *, dry_run: bool = False) -> RollbackR
         raise reg.WriteRefusedError("the registry database records no frozen tip of the old ref; nothing was recreated")
     ref, frozen_tip = frozen
     source = old_store_of(database, ref)
-    require_unmoved(source, frozen_tip)
     tree = source.snapshot()
+    tip = remote_tip(source)
+    if tip != tree.tip or (tip != frozen_tip and not _only_rollbacks_since(source, frozen_tip, tip or "")):
+        raise reg.WriteRefusedError(
+            f"{ref} is at {tip}, not its frozen tip {frozen_tip}: the old branch changed after the freeze"
+        )
     report = RollbackReport(
         exported=[row for token, row in sorted(snapshot.rows.items()) if tree.rows.get(token) != row],
         migrations=[
@@ -475,23 +512,33 @@ def rollback(database: reg.FleetRegistry, *, dry_run: bool = False) -> RollbackR
             f"the old store cannot hold {', '.join(unrepresentable)}; nothing was recreated and both stores still "
             "refuse allocation"
         )
-    if dry_run or not (report.exported or report.migrations):
+    frozen_policy = _schema_of(tree) != reg.POLICY_SCHEMA
+    restore = frozen_policy and _policy_names_old_store(database)
+    report.kept_frozen = frozen_policy and not restore
+    if dry_run or not (report.exported or report.migrations or restore):
+        report.restored_policy = dry_run and restore
         return report
+    checked_tip = tree.tip
 
-    def build(tip: reg.Snapshot) -> reg.Change:
-        if tip.tip != frozen_tip:
+    def build(current: reg.Snapshot) -> reg.Change:
+        if current.tip != checked_tip:
             raise reg.WriteRefusedError(
-                f"{ref} is at {tip.tip}, not its frozen tip {frozen_tip}: the old branch changed after the freeze; "
+                f"{ref} is at {current.tip}, not {checked_tip}: the old branch changed after the freeze; "
                 "nothing was recreated"
             )
         writes: dict[str, bytes | None] = {reg.row_path(row["token"]): reg.checked_row(row) for row in report.exported}
         for record in report.migrations:
             writes[reg.migration_path(record["old_title"])] = reg.encode_json(record)
+        restoring = ""
+        if restore:
+            writes[reg.GENERATION_JSON] = _restored_generation(current)
+            restoring = f" and restore policy schema {reg.POLICY_SCHEMA}"
         return reg.Change(
             writes,
-            f"session-names: recreate {len(report.exported)} holds and {len(report.migrations)} renames "
-            "from the Dolt registry (rollback)",
+            f"{ROLLBACK_SUBJECT} {len(report.exported)} holds and {len(report.migrations)} renames "
+            f"from the Dolt registry{restoring} (rollback)",
         )
 
     report.recreated = source.transact(build, exempt=True) is not None
+    report.restored_policy = report.recreated and restore
     return report
