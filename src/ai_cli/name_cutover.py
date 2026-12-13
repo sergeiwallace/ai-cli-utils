@@ -244,7 +244,7 @@ def freeze(source: reg.GitRegistry, database: reg.Registry, pre_freeze_tip: str)
                 f"the registry database already records the frozen tip {recorded[FROZEN_TIP]}, not {tip}; "
                 "nothing was recorded"
             )
-        writes = {schema.meta_path(key): value.encode() for key, value in record.items()}
+        writes: dict[str, bytes | None] = {schema.meta_path(key): value.encode() for key, value in record.items()}
         return reg.Change(writes, f"session-names: record the frozen tip {tip} of {source.ref}")
 
     database.transact(note, exempt=True)
@@ -357,10 +357,10 @@ def cutover_check(database: reg.FleetRegistry) -> CutoverCheck:
         check.problems.append(f"{frozen[0]} is at {tree.tip}, not its frozen tip {frozen[1]}")
         return check
     for token, row in sorted(tree.rows.items()):
-        held = snapshot.rows.get(token)
-        if held is None:
+        found = snapshot.rows.get(token)
+        if found is None:
             check.problems.append(f"{token} is held at the frozen tip but not in the database")
-        elif held != row:
+        elif found != row:
             check.problems.append(f"{token} differs from its row at the frozen tip")
     extra = sorted(set(snapshot.rows) - set(tree.rows))
     quarantined = [token for token in extra if snapshot.rows[token].get("state") == reg.QUARANTINED]
