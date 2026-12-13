@@ -337,6 +337,7 @@ after changing a command's help, never edit it by hand.
 | [`ai resolve-name`](docs/reference/cli.md#ai-resolve-name) | Session names: print the current title of a session title, following every recorded rename |
 | [`ai retire-identity`](docs/reference/cli.md#ai-retire-identity) | Retire a registered Claude Code, Codex, or Antigravity session by its title. |
 | [`ai retire-session`](docs/reference/cli.md#ai-retire-session) | Retire a dead session's worktree (its home slot `.worktrees/NAME`, or a probe's): anchor its branch tips, then remove the checkout and its registry entry. |
+| [`ai rollback-names`](docs/reference/cli.md#ai-rollback-names) | Session names: copy every hold the fleet's Dolt database has and the frozen old tree lacks back onto the old tree in one commit, with Dolt writes off; refuses, writing nothing, if a hold cannot be held there |
 | [`ai seed-name-verdicts`](docs/reference/cli.md#ai-seed-name-verdicts) | Session names: apply the owner's approvals from a seed file, after checking it part by part against the owner-approved oracle the cutover record pins |
 | [`ai session-reaper`](docs/reference/cli.md#ai-session-reaper) | Independently managed stale-session reaper |
 | [`ai session-reaper start`](docs/reference/cli.md#ai-session-reaper-start) | Register the stale-session reaper with Circus |
@@ -1044,6 +1045,7 @@ activation.
 | `ai seed-name-verdicts -f/--file PATH` | Apply the owner's approvals from a seed file, each at the scope it was given, once the file matches the owner-approved oracle the fleet repository pins. |
 | `ai freeze-names -p/--pre-freeze-tip SHA [-f/--from-ref REF]` | Publish the schema-2 policy snapshot on the git-ref registry, so no client allocates there, and record the frozen tip in the fleet's Dolt database; refuses if the ref moved since `SHA`. |
 | `ai set-name-writes on\|off` | Turn ordinary writes to the fleet's Dolt database on or off in one Dolt commit; `on` refuses, naming each failed check, unless the policy is schema 2 on Dolt and the git ref still equals its frozen tip. |
+| `ai rollback-names [-o/--output FILE] [-d/--dry-run]` | With Dolt writes off, copy every hold the Dolt database has and the frozen git ref lacks back onto that ref in one commit; refuses, writing nothing, if the ref moved or a hold cannot be held there. |
 | `ai list-name-candidates [-r/--repo ALIAS] [-L/--max-length N]` | Free names per length and the letter tiers the picker would use. |
 | `ai locate-session NAME [-j/--json]` | Which host holds a session, whether it is active, its worktree, and the messaging rung that reaches it. |
 | `ai probe-transcripts [-j/--json]` | Prove each installed client's transcript probe answers `present` for its newest record, `absent` for a fresh directory and `unknown` for a missing store root; a store with no record yet skips `present`; exit 1 when a case fails. |

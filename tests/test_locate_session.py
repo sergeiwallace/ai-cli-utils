@@ -41,6 +41,7 @@ ADDED = [
     "import-names",
     "seed-name-verdicts",
     "set-name-writes",
+    "rollback-names",
     "list-migrations",
     "find-names",
 ]
@@ -60,6 +61,7 @@ VERBS = {
     "freeze",
     "import",
     "seed",
+    "rollback",
     "find",
 }
 

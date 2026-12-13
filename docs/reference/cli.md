@@ -83,6 +83,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai resolve-name`](#ai-resolve-name) | Session names: print the current title of a session title, following every recorded rename |
 | [`ai retire-identity`](#ai-retire-identity) | Retire a registered Claude Code, Codex, or Antigravity session by its title. |
 | [`ai retire-session`](#ai-retire-session) | Retire a dead session's worktree (its home slot `.worktrees/NAME`, or a probe's): anchor its branch tips, then remove the checkout and its registry entry. |
+| [`ai rollback-names`](#ai-rollback-names) | Session names: copy every hold the fleet's Dolt database has and the frozen old tree lacks back onto the old tree in one commit, with Dolt writes off; refuses, writing nothing, if a hold cannot be held there |
 | [`ai seed-name-verdicts`](#ai-seed-name-verdicts) | Session names: apply the owner's approvals from a seed file, after checking it part by part against the owner-approved oracle the cutover record pins |
 | [`ai session-reaper`](#ai-session-reaper) | Independently managed stale-session reaper |
 | [`ai session-reaper run`](#ai-session-reaper-run) |  |
@@ -1470,6 +1471,20 @@ Arguments:
 | `-r` | `--repo` | `DIRECTORY` | Repo root that owns .worktrees/ (default: detected from the current directory) |
 | `-n` | `--dry-run` |  | Print what would be removed and preserved without writing |
 | `-y` | `--yes` |  | Skip the confirmation prompt |
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai rollback-names
+
+```text
+ai rollback-names [OPTIONS]
+```
+
+Session names: copy every hold the fleet's Dolt database has and the frozen old tree lacks back onto the old tree in one commit, with Dolt writes off; refuses, writing nothing, if a hold cannot be held there
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-o` | `--output` | `FILE` | Write the exported holds here (JSON) |
+| `-d` | `--dry-run` |  | Export and check the holds; recreate nothing |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai seed-name-verdicts

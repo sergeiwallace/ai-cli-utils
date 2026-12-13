@@ -406,3 +406,58 @@ def cutover_check(database: reg.FleetRegistry) -> CutoverCheck:
         "seed_revision": snapshot.meta.get("seed_revision"),
     }
     return check
+
+
+@dataclass
+class RollbackReport:
+    exported: list[dict] = field(default_factory=list)
+    recreated: bool = False
+
+
+def rollback(database: reg.FleetRegistry, *, dry_run: bool = False) -> RollbackReport:
+    """Recreate on the frozen old store every database hold the old store does not hold as it is.
+
+    Refuses, writing nothing to either store, while database writes are on, when the old
+    ref moved from its frozen tip, or when a hold cannot be held on the old store (a
+    quarantine, or a row the old store's validator refuses). Both stores then keep
+    refusing ordinary allocation, until the policy switches back to the old store.
+    """
+    snapshot = database.snapshot()
+    if snapshot.meta.get("writes_enabled") != "0":
+        raise reg.WriteRefusedError(
+            "the registry database still accepts writes; run `ai set-name-writes off` first; nothing was recreated"
+        )
+    frozen = frozen_record(snapshot)
+    if frozen is None:
+        raise reg.WriteRefusedError("the registry database records no frozen tip of the old ref; nothing was recreated")
+    ref, frozen_tip = frozen
+    source = old_store_of(database, ref)
+    require_unmoved(source, frozen_tip)
+    tree = source.snapshot()
+    report = RollbackReport(
+        exported=[row for token, row in sorted(snapshot.rows.items()) if tree.rows.get(token) != row]
+    )
+    unrepresentable = []
+    for row in report.exported:
+        problem = "it is cutover-quarantined" if row.get("state") == reg.QUARANTINED else reg.row_problem(row)
+        if problem:
+            unrepresentable.append(f"{row['token']} ({problem})")
+    if unrepresentable:
+        raise reg.WriteRefusedError(
+            f"the old store cannot hold {', '.join(unrepresentable)}; nothing was recreated and both stores still "
+            "refuse allocation"
+        )
+    if dry_run or not report.exported:
+        return report
+
+    def build(tip: reg.Snapshot) -> reg.Change:
+        if tip.tip != frozen_tip:
+            raise reg.WriteRefusedError(
+                f"{ref} is at {tip.tip}, not its frozen tip {frozen_tip}: the old branch changed after the freeze; "
+                "nothing was recreated"
+            )
+        writes: dict[str, bytes | None] = {reg.row_path(row["token"]): reg.checked_row(row) for row in report.exported}
+        return reg.Change(writes, f"session-names: recreate {len(writes)} holds from the Dolt registry (rollback)")
+
+    report.recreated = source.transact(build, exempt=True) is not None
+    return report

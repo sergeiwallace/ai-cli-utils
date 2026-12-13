@@ -549,3 +549,95 @@ def test_given_a_database_that_differs_from_the_frozen_tree_or_seed_when_checked
 
     assert result.exit_code == 1
     assert "the cutover check failed" in result.output and expected in result.output
+
+
+@pytest.fixture
+def flipped(imported):
+    """A fleet past the enabling commit, with one new session written to Dolt after it."""
+    _flip_policy(imported)
+    assert cli("set-name-writes", "on").exit_code == 0
+    database = _database(imported, "host")
+    imported.after_flip = reg.reserve_hand_chosen(
+        database, "nora", _slot(), add=False, via="x", added_by="t", words=frozenset()
+    )
+    imported.database = database
+    return imported
+
+
+def test_given_dolt_writes_still_on_when_rolled_back_then_it_refuses_and_recreates_nothing(flipped):
+    frozen = git(flipped.remote, "rev-parse", REF)
+
+    result = cli("rollback-names")
+
+    assert result.exit_code == 2
+    assert "set-name-writes off" in result.output
+    assert git(flipped.remote, "rev-parse", REF) == frozen
+
+
+def test_given_the_old_ref_moved_from_its_frozen_tip_when_rolled_back_then_both_paths_stay_disabled(flipped):
+    assert cli("set-name-writes", "off").exit_code == 0
+    flipped.registry.transact(lambda s: reg.Change({"README.md": b"a late commit\n"}, "late"))
+    moved = git(flipped.remote, "rev-parse", REF)
+
+    result = cli("rollback-names")
+
+    assert result.exit_code == 2 and "not its frozen tip" in result.output
+    assert git(flipped.remote, "rev-parse", REF) == moved
+    assert "nora" not in flipped.registry.snapshot().rows
+    _assert_both_refuse(flipped)
+
+
+def test_given_a_hold_the_old_store_cannot_hold_when_rolled_back_then_it_stops_with_both_paths_disabled(flipped):
+    spare = {**reg.spare_row(name="milo", host_alias="box", machine=HOST), "state": reg.QUARANTINED}
+    flipped.database.transact(lambda s: reg.Change({reg.row_path("milo"): reg.checked_row(spare)}, "quarantine"))
+    assert cli("set-name-writes", "off").exit_code == 0
+    frozen = git(flipped.remote, "rev-parse", REF)
+
+    result = cli("rollback-names")
+
+    assert result.exit_code == 2
+    assert "cannot hold milo (it is cutover-quarantined)" in result.output
+    assert git(flipped.remote, "rev-parse", REF) == frozen
+    _assert_both_refuse(flipped)
+
+
+def _assert_both_refuse(fleet) -> None:
+    with pytest.raises(reg.WriteRefusedError, match="writes turned off"):
+        reg.reserve_hand_chosen(fleet.database, "iris", _slot(), add=False, via="x", added_by="t", words=frozenset())
+    with pytest.raises(reg.PolicyUnknownError, match="update ai-cli-utils"):
+        reg.reserve_hand_chosen(fleet.registry, "iris", _slot(), add=False, via="x", added_by="t", words=frozenset())
+
+
+def test_given_post_flip_holds_when_rolled_back_then_only_the_old_store_allocates_after_the_switch_with_each_hold(
+    flipped,
+):
+    assert cli("set-name-writes", "off").exit_code == 0
+    exported = flipped.tmp / "exported.json"
+
+    result = cli("rollback-names", "-o", str(exported))
+
+    assert result.exit_code == 0 and "recreated: nora" in result.output, result.output
+    assert [row["token"] for row in json.loads(exported.read_text())] == ["nora"]
+    assert flipped.registry.snapshot().rows["nora"] == flipped.after_flip.row
+    _assert_both_refuse(flipped)
+
+    _flip_policy(flipped, "git")
+    _restore_schema_1(flipped)
+    taken = reg.reserve_hand_chosen(
+        flipped.registry, "iris", _slot(), add=False, via="x", added_by="t", words=frozenset()
+    )
+
+    assert taken.name == "iris"
+    with pytest.raises(reg.WriteRefusedError, match="writes turned off"):
+        reg.reserve_hand_chosen(flipped.database, "jude", _slot(), add=False, via="x", added_by="t", words=frozenset())
+    listed = json.loads(cli("list-names", "-j").stdout)
+    assert {"nora", "iris"} <= {row["token"] for row in listed}
+
+
+def _restore_schema_1(fleet) -> None:
+    """Publish the old store's supported schema-1 snapshot over the frozen one, as `ai sync-names` would."""
+    generation = json.loads(json.dumps(fleet.registry.snapshot().generation))
+    generation["policy"]["schema"] = 1
+    fleet.registry.transact(
+        lambda s: reg.Change({reg.GENERATION_JSON: reg.encode_json(generation)}, "session-names: restore schema 1")
+    )

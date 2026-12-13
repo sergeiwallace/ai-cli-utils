@@ -560,6 +560,40 @@ def set_name_writes_command(state: str) -> None:
 
 
 @click.command(
+    "rollback-names",
+    help=(
+        "Session names: copy every hold the fleet's Dolt database has and the frozen old tree lacks back onto the "
+        "old tree in one commit, with Dolt writes off; refuses, writing nothing, if a hold cannot be held there"
+    ),
+)
+@click.option(
+    "-o",
+    "--output",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Write the exported holds here (JSON)",
+)
+@click.option("-d", "--dry-run", is_flag=True, help="Export and check the holds; recreate nothing")
+def rollback_names_command(output: Path | None, dry_run: bool) -> None:
+    from . import name_cutover
+
+    registry = _registry_only()
+    try:
+        database = _fleet_database(registry, create=False)
+        if database is None:
+            raise reg.WriteRefusedError("the fleet has no registry database, so there is nothing to roll back")
+        report = name_cutover.rollback(database, dry_run=dry_run)  # type: ignore[arg-type]
+    except reg.RegistryError as exc:
+        _fail(exc)
+        return
+    if output is not None:
+        output.write_text(json.dumps(report.exported, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    tokens = ", ".join(row["token"] for row in report.exported) or "none"
+    verb = "would recreate" if dry_run else "recreated" if report.recreated else "nothing to recreate"
+    _out.emit(Tag.NAMES, "apply", f"{verb}: {tokens}" if report.exported else "nothing to recreate")
+
+
+@click.command(
     "set-name-status",
     help=(
         "Session names: set the general status of one or more names in one commit; only approved names are "
@@ -1238,6 +1272,7 @@ COMMANDS = (
     release_name_command,
     reassign_name_command,
     check_names_command,
+    rollback_names_command,
     list_names_command,
     list_name_candidates_command,
     locate_session_command,
