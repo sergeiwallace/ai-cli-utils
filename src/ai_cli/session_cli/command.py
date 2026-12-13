@@ -392,6 +392,7 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
     consumed here; without ``-F`` they are a usage error rather than a silent no-op.
     """
     from ..background_attach import drop_parent_agent_identity
+    from ..codex_session import codex_passthrough_args
 
     drop_parent_agent_identity(os.environ)
     project = str(options.get("project") or "")
@@ -418,6 +419,8 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
         )
     if options.get("sandbox") and options.get("unlocked"):
         raise click.UsageError("cannot combine -s/--sandbox and -U/--unlocked")
+    if engine == "cx" and codex_passthrough_args(ctx.args) != ctx.args:
+        raise click.UsageError("--event-completion requires --restart-session, which only supports Claude Code")
     take_over = options.pop("take_over", False)
     if take_over and not (options.get("remote") or options.get("is_remote")):
         raise click.UsageError(

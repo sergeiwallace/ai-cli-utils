@@ -51,7 +51,7 @@ from .cc_migrate import (
     transcript_title as _cc_transcript_current_title,
 )
 from .cli_help import HelpGroup, RootHelpGroup
-from .codex_session import EVENT_COMPLETION_OPTIONS, codex_passthrough_args
+from .codex_session import EVENT_COMPLETION_OPTIONS
 
 # Backwards-compat re-exports so historical ``patch("ai_cli.main.<name>")``
 # call sites in the test suite keep working.
@@ -1044,8 +1044,6 @@ def cmd_p(ctx, **options):
 )
 @_session_cli._session_options
 def cmd_cx(ctx, **options):
-    if codex_passthrough_args(ctx.args) != ctx.args:
-        raise click.UsageError("--event-completion requires --restart-session, which only supports Claude Code")
     # Pure delegation: every option is forwarded by name. Spelling the
     # parameter list out four times meant a new option had to be threaded
     # through eight places, and missing one is silent -- click accepts the

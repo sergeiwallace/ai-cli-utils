@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 from contextlib import ExitStack
 from unittest.mock import patch
@@ -216,7 +217,8 @@ def test_given_a_stopped_first_name_session_when_resumed_by_its_name_then_it_rel
     assert _new_rows(env, before) == {}
 
 
-def test_given_a_stopped_codex_session_when_resumed_by_title_then_it_relaunches_that_title(env):
+def test_given_a_stopped_codex_session_when_resumed_by_title_then_it_relaunches_that_title(env, monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: f"/usr/bin/{name}")
     title = f"{STEM}-2"
     env.worktree(title)
 
