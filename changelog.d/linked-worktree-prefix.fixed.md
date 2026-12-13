@@ -1,0 +1,1 @@
+- A session whose worktree sits outside its repository, such as a probe worktree under the state directory, now resolves to that repository's task prefix through git's own worktree pointers, so `ai -X` and `-Y` can relaunch it.
