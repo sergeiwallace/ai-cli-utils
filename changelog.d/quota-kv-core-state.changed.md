@@ -1,0 +1,1 @@
+- Quota snapshots are now published to and read from the `core_state` key-value bucket instead of `hw_state`. There is no fallback read of the old bucket, so every host must run this version together.
