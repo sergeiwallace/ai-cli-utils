@@ -1309,3 +1309,24 @@ class TestIsCurrentProjectResolved:
             patch("ai_cli.session.Path.cwd", return_value=outside),
         ):
             assert is_current_project_resolved() is False
+
+    def test_given_repo_outside_projects_dir_when_registered_via_ai_register_then_resolved_is_true(
+        self, monkeypatch, tmp_path
+    ):
+        from ai_cli.config import register_project
+
+        monkeypatch.delenv("AI_TMUX_SESSION", raising=False)
+        proj = tmp_path / "projects"
+        proj.mkdir()
+        repo = tmp_path / "standalone-repo"
+        (repo / ".git").mkdir(parents=True)
+        (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+        register_project(repo, "myproj")
+        with (
+            patch("ai_cli.session.get_current_project_name", return_value="standalone-repo"),
+            patch("ai_cli.session.load_project_registry", return_value=[]),
+            patch("ai_cli.session._get_projects_dir", return_value=proj),
+            patch("ai_cli.session.Path.cwd", return_value=repo),
+        ):
+            assert is_current_project_resolved() is True

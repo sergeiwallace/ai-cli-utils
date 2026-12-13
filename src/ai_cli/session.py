@@ -22,6 +22,10 @@ from . import launch_reporter, tmux_binary
 from .config import (
     WORKTREE_DIR,
     _get_projects_dir,
+    _linked_worktree_owner,
+    _project_root,
+    _read_local_project_metadata,
+    _xdg_registry_prefix,
     get_current_project_name,
     get_worktree_upstream_branches,
     get_worktree_venv_mode,
@@ -78,7 +82,13 @@ def is_current_project_resolved() -> bool:
     if any(p.get("name") == name for p in load_project_registry()):
         return True
     try:
-        return Path.cwd().resolve().is_relative_to(_get_projects_dir().resolve())
+        cwd = Path.cwd()
+        root = _project_root(cwd)
+        if (root / ".git").is_file():
+            root = _linked_worktree_owner(root) or root
+        if _xdg_registry_prefix(root) or _read_local_project_metadata(root):
+            return True
+        return cwd.resolve().is_relative_to(_get_projects_dir().resolve())
     except Exception:
         return False
 
