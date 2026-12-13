@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import name_cutover
 from . import name_registry as reg
 from . import name_schema as schema
 from .git_repair import _git_env
@@ -69,16 +70,27 @@ class ImportReport:
     held: dict[str, int] = field(default_factory=dict)
     migrations: dict[str, int] = field(default_factory=dict)
     written: bool = False
+    quarantined: list[str] | None = None
+    already_held: list[str] = field(default_factory=list)
 
     def lines(self) -> list[str]:
         held = ", ".join(f"{kind} {count}" for kind, count in sorted(self.held.items())) or "none"
         renames = ", ".join(f"{state} {count}" for state, count in sorted(self.migrations.items())) or "none"
-        return [
+        lines = [
             f"names: {self.names}",
             f"manual names: {self.manual}",
             f"held rows: {held}",
             f"migrations: {renames}",
         ]
+        if self.quarantined is not None:
+            lines.append(
+                f"cache-only spares quarantined: {len(self.quarantined)} ({', '.join(self.quarantined) or 'none'})"
+            )
+            lines.append(
+                f"cached spares already held, kept unchanged: {len(self.already_held)} "
+                f"({', '.join(self.already_held) or 'none'})"
+            )
+        return lines
 
 
 def tree_counts(tree: reg.Snapshot) -> ImportReport:
@@ -111,8 +123,19 @@ def _import_writes(tree: reg.Snapshot, current: reg.Snapshot) -> dict[str, bytes
     return writes
 
 
-def import_tree(target: reg.Registry, tree: reg.Snapshot, *, dry_run: bool = False) -> ImportReport:
-    """Copy ``tree`` into ``target`` in one commit; refuses the whole import on any invalid held row."""
+def import_tree(
+    target: reg.Registry,
+    tree: reg.Snapshot,
+    *,
+    dry_run: bool = False,
+    inventories: list[name_cutover.Inventory] | None = None,
+) -> ImportReport:
+    """Copy ``tree`` into ``target`` in one commit; refuses the whole import on any invalid held row.
+
+    With ``inventories``, every cached spare token that neither ``tree`` nor ``target``
+    holds is held in that same commit as a ``cutover-quarantined`` spare; a token either
+    already holds keeps its row unchanged.
+    """
     for token, row in sorted(tree.rows.items()):
         problem = reg.row_problem(row)
         if problem:
@@ -120,12 +143,21 @@ def import_tree(target: reg.Registry, tree: reg.Snapshot, *, dry_run: bool = Fal
                 f"the held row for {token!r} fails the row validator ({problem}); nothing was imported"
             )
     report = tree_counts(tree)
+
+    def writes_for(snapshot: reg.Snapshot) -> dict[str, bytes | None]:
+        writes = _import_writes(tree, snapshot)
+        if inventories is not None:
+            plan = name_cutover.quarantine_plan({**snapshot.rows, **tree.rows}, inventories)
+            report.quarantined, report.already_held = plan.quarantined, plan.already_held
+            writes.update(plan.writes)
+        return writes
+
     if dry_run:
-        report.written = bool(_import_writes(tree, target.snapshot()))
+        report.written = bool(writes_for(target.snapshot()))
         return report
 
     def build(snapshot: reg.Snapshot) -> reg.Change | None:
-        writes = _import_writes(tree, snapshot)
+        writes = writes_for(snapshot)
         if not writes:
             return None
         return reg.Change(writes, f"session-names: import {tree.tip or 'a registry tree'}")

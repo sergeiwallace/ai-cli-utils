@@ -37,8 +37,11 @@ ADDED = [
     "probe-transcripts",
     "set-name-status",
     "set-name-verdict",
+    "freeze-names",
     "import-names",
     "seed-name-verdicts",
+    "set-name-writes",
+    "rollback-names",
     "list-migrations",
     "find-names",
 ]
@@ -55,8 +58,10 @@ VERBS = {
     "reassign",
     "probe",
     "set",
+    "freeze",
     "import",
     "seed",
+    "rollback",
     "find",
 }
 

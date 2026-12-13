@@ -35,6 +35,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai exit-session`](#ai-exit-session) | Persist a final exit and stop the exact recorded session processes. |
 | [`ai explain-restart`](#ai-explain-restart) | Show current restart settings, facts and recent decisions without writing state. |
 | [`ai find-names`](#ai-find-names) | Session names: find pool names by status, verdict scope, holder and hold state, or show a name's history |
+| [`ai freeze-names`](#ai-freeze-names) | Session names: publish the schema-2 policy snapshot on the old git-tree registry, so no client allocates there, and record the frozen tip in the fleet's Dolt database; refuses if the old ref moved |
 | [`ai g`](#ai-g) | Launch an Antigravity (agy) session. |
 | [`ai import-names`](#ai-import-names) | Session names: copy the old git-tree registry (pool, manual names, held rows, renames) into the fleet's Dolt database in one commit; a second run finds nothing to import |
 | [`ai iterm2`](#ai-iterm2) | iTerm2 session tracking |
@@ -82,6 +83,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai resolve-name`](#ai-resolve-name) | Session names: print the current title of a session title, following every recorded rename |
 | [`ai retire-identity`](#ai-retire-identity) | Retire a registered Claude Code, Codex, or Antigravity session by its title. |
 | [`ai retire-session`](#ai-retire-session) | Retire a dead session's worktree (its home slot `.worktrees/NAME`, or a probe's): anchor its branch tips, then remove the checkout and its registry entry. |
+| [`ai rollback-names`](#ai-rollback-names) | Session names: copy every hold and rename the fleet's Dolt database has and the frozen old tree lacks back onto the old tree in one commit, with Dolt writes off; refuses, writing nothing, if one cannot be kept there |
 | [`ai seed-name-verdicts`](#ai-seed-name-verdicts) | Session names: apply the owner's approvals from a seed file, after checking it part by part against the owner-approved oracle the cutover record pins |
 | [`ai session-reaper`](#ai-session-reaper) | Independently managed stale-session reaper |
 | [`ai session-reaper run`](#ai-session-reaper-run) |  |
@@ -120,6 +122,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai sessions wind-down`](#ai-sessions-wind-down) | Stop a running session for a maintenance window. |
 | [`ai set-name-status`](#ai-set-name-status) | Session names: set the general status of one or more names in one commit; only approved names are picked, unreviewed is every name nobody has ruled on, rejected is never picked or taken by hand |
 | [`ai set-name-verdict`](#ai-set-name-verdict) | Session names: approve or reject names for one repository, host or session only; a scoped rejection keeps the name out of picks there, a session approval lets that session take it by hand |
+| [`ai set-name-writes`](#ai-set-name-writes) | Session names: turn ordinary writes to the fleet's Dolt database on or off in one Dolt commit; turning them on refuses unless the policy is schema 2 on Dolt and the old ref still equals its frozen tip |
 | [`ai set-restart`](#ai-set-restart) | Set or clear a session's restart overrides. |
 | [`ai setup`](#ai-setup) | Install direnv, tmux and zsh for sessions; pick this clone's CLAUDE.md |
 | [`ai show-name-config`](#ai-show-name-config) | Session names: print each naming setting, its value and the layer that set it |
@@ -435,6 +438,7 @@ Session names: report every held name outside the length limits; exit 1 when one
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-j` | `--json` |  | Print the report as JSON |
+| `-c` | `--cutover` |  | Instead, check the fleet's Dolt database holds exactly the frozen old tree, the attested seed and the cache-only quarantines; exit 1 naming each difference |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai clear-restart-request
@@ -641,6 +645,20 @@ Session names: find pool names by status, verdict scope, holder and hold state, 
 | `-j` | `--json` |  | Print JSON |
 | `-h` | `--help` |  | Show this message and exit. |
 
+## ai freeze-names
+
+```text
+ai freeze-names [OPTIONS]
+```
+
+Session names: publish the schema-2 policy snapshot on the old git-tree registry, so no client allocates there, and record the frozen tip in the fleet's Dolt database; refuses if the old ref moved
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-p` | `--pre-freeze-tip` | `TEXT` | The old ref's tip recorded once spools drained  [required] |
+| `-f` | `--from-ref` | `TEXT` | The old registry ref (default: registry_ref) |
+| `-h` | `--help` |  | Show this message and exit. |
+
 ## ai g
 
 ```text
@@ -709,6 +727,7 @@ Session names: copy the old git-tree registry (pool, manual names, held rows, re
 |---|---|---|---|
 | `-f` | `--from-ref` | `TEXT` | The old registry ref (default: registry_ref) |
 | `-d` | `--dry-run` |  | Count what would be imported and write nothing |
+| `-q` | `--quarantine` | `FILE` | A host's cutover inventory (JSON); every cached spare the old tree does not hold is held as cutover-quarantined in the same commit. Repeat once per host |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai iterm2
@@ -1334,6 +1353,7 @@ Session names: publish offline activations, release names whose worktree and tra
 | `-t` | `--title` | `TEXT` | Consider only the row for this title |
 | `-d` | `--dry-run` |  | Report what would be released; write nothing |
 | `-j` | `--json` |  | Print the summary as JSON |
+| `-q` | `--quarantine` | `FILE` | Instead, reconcile the cutover-quarantined spares these host inventories (JSON) account for, once each host runs the new release; every other quarantine stays held. Repeat once per host |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai reconnect
@@ -1451,6 +1471,20 @@ Arguments:
 | `-r` | `--repo` | `DIRECTORY` | Repo root that owns .worktrees/ (default: detected from the current directory) |
 | `-n` | `--dry-run` |  | Print what would be removed and preserved without writing |
 | `-y` | `--yes` |  | Skip the confirmation prompt |
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai rollback-names
+
+```text
+ai rollback-names [OPTIONS]
+```
+
+Session names: copy every hold and rename the fleet's Dolt database has and the frozen old tree lacks back onto the old tree in one commit, with Dolt writes off; refuses, writing nothing, if one cannot be kept there
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-o` | `--output` | `FILE` | Write the exported holds here (JSON) |
+| `-d` | `--dry-run` |  | Export and check the holds; recreate nothing |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai seed-name-verdicts
@@ -2019,6 +2053,22 @@ Arguments:
 | `-a` | `--actor` | `TEXT` | Who decided  [required] |
 | `-r` | `--reason` | `TEXT` | Why, recorded with each verdict |
 | `-d` | `--delete` |  | Remove the verdict instead of setting it |
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai set-name-writes
+
+```text
+ai set-name-writes [OPTIONS] {on|off}
+```
+
+Session names: turn ordinary writes to the fleet's Dolt database on or off in one Dolt commit; turning them on refuses unless the policy is schema 2 on Dolt and the old ref still equals its frozen tip
+
+Arguments:
+
+- `{on|off}`
+
+| Short | Long | Value | Description |
+|---|---|---|---|
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai set-restart
