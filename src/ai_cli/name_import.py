@@ -320,6 +320,7 @@ class SeedReport:
     rejected: list[str] = field(default_factory=list)
     added: list[str] = field(default_factory=list)
     holder_approvals: list[tuple[str, str]] = field(default_factory=list)
+    denylisted_outside_pool: list[str] = field(default_factory=list)
     written: bool = False
 
 
@@ -366,7 +367,9 @@ def seed_verdicts(
         general = sorted({*candidate["preapproved"], *candidate["addition"]})  # type: ignore[misc]
         corrected = candidate["corrected_table"]
         answers = {row["name"]: row for row in candidate["answers"]}  # type: ignore[union-attr]
-        rejections = sorted({*candidate["exclusions"], *denylist})  # type: ignore[misc]
+        report.denylisted_outside_pool = sorted(name for name in denylist if name not in snapshot.available)
+        pooled_denylist = denylist - set(report.denylisted_outside_pool)
+        rejections = sorted({*candidate["exclusions"], *pooled_denylist})  # type: ignore[misc]
         named_only = {row["name"] for row in candidate["verdicts"]} | set(rejections)  # type: ignore[union-attr]
         outside = sorted(name for name in named_only if name not in snapshot.available)
         if outside:
@@ -433,6 +436,8 @@ def describe(report: SeedReport) -> list[str]:
         lines.append(f"added to the pool: {', '.join(report.added)}")
     if report.holder_approvals:
         lines.append("kept for their holders: " + ", ".join(f"{n} ({t})" for n, t in report.holder_approvals))
+    if report.denylisted_outside_pool:
+        lines.append("denylisted, not in the pool, no status written: " + ", ".join(report.denylisted_outside_pool))
     return lines
 
 
@@ -444,6 +449,7 @@ def to_json(report: SeedReport) -> str:
             "rejected": report.rejected,
             "added": report.added,
             "holder_approvals": [list(item) for item in report.holder_approvals],
+            "denylisted_outside_pool": report.denylisted_outside_pool,
             "written": report.written,
         },
         sort_keys=True,
