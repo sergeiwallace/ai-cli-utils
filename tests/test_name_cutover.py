@@ -791,6 +791,10 @@ def test_given_a_rename_recorded_after_the_flip_when_rolled_back_then_the_old_st
     [record] = [record for record in listed if record["old_title"] == old_title]
     assert record["new_title"] == renamed.title and record["status"] == "complete"
     assert flipped.registry.snapshot().rows["iris"]["title"] == renamed.title
+    taken = reg.reserve_hand_chosen(
+        flipped.registry, "jude", _slot(), add=False, via="x", added_by="t", words=frozenset()
+    )
+    assert taken.name == "jude"
 
 
 def test_given_a_post_flip_rename_the_old_store_cannot_keep_when_rolled_back_then_both_paths_stay_disabled(flipped):
