@@ -1,0 +1,1 @@
+- `ai seed-name-verdicts` no longer refuses a fleet whose policy denylists a name the pool does not hold. Such a name gets no status, because the pool cannot offer it, and the seed report lists it.
