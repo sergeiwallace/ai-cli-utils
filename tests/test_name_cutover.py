@@ -12,7 +12,7 @@ import shutil
 
 import pytest
 from click.testing import CliRunner
-from name_fleet import DOLT_REF, HOST, REF, REGISTRY_TEST_TIMEOUT_S, REPO, build_fleet, git
+from name_fleet import DOLT_REF, HOST, OTHER_HOST, REF, REGISTRY_TEST_TIMEOUT_S, REPO, build_fleet, git
 
 from ai_cli import name_registry as reg
 from ai_cli.main import _cli_group
@@ -145,3 +145,39 @@ def test_given_a_freeze_already_published_when_frozen_again_then_it_publishes_no
     assert again.exit_code == 0, again.output
     assert "already frozen" in again.output
     assert git(old_fleet.remote, "rev-parse", REF) == frozen
+
+
+def test_given_a_frozen_tip_with_a_schema_2_policy_when_imported_then_it_is_read_while_git_allocation_still_refuses(
+    old_fleet,
+):
+    reg.reserve_hand_chosen(old_fleet.registry, "cleo", _slot(), add=False, via="x", added_by="t", words=frozenset())
+    frozen = _freeze(old_fleet)
+    tree = old_fleet.registry.snapshot()
+
+    dry = cli("import-names", "--from-ref", REF, "--dry-run")
+    real = cli("import-names", "--from-ref", REF)
+
+    assert dry.exit_code == 0 and "dry run: would import" in dry.output, dry.output
+    assert real.exit_code == 0 and "imported" in real.output, real.output
+    after = _database(old_fleet).snapshot()
+    assert after.rows == tree.rows
+    assert after.generation == tree.generation and after.policy["schema"] == 2
+    with pytest.raises(reg.PolicyUnknownError, match="update ai-cli-utils"):
+        reg.reserve_picked(old_fleet.registry, _slot(), words=frozenset())
+    assert git(old_fleet.remote, "rev-parse", REF) == frozen
+
+
+def test_given_an_offline_activation_cached_before_the_freeze_when_published_then_the_frozen_store_refuses_it(
+    old_fleet,
+):
+    _spare(old_fleet, "dora", machine=OTHER_HOST)
+    old_host = old_fleet.other_machine("old-host")
+    old_host.snapshot()
+    reg.take_spare(old_host, _slot(OTHER_HOST), reserved_names=frozenset())
+    frozen = _freeze(old_fleet)
+
+    with pytest.raises(reg.WriteRefusedError, match="update ai-cli-utils"):
+        reg.publish_spool(old_host, OTHER_HOST)
+
+    assert git(old_fleet.remote, "rev-parse", REF) == frozen
+    assert "dora" in reg.read_spool()

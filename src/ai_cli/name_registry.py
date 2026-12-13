@@ -1920,6 +1920,11 @@ def publish_spool(registry: Registry, machine: str) -> list[str]:
             row = snapshot.rows.get(token)
             if row == activation:
                 return None
+            if snapshot.generation is not None:
+                try:
+                    require_known_policy(snapshot.generation.get("policy") or {}, snapshot.policy_schemas)
+                except PolicyUnknownError as exc:
+                    raise WriteRefusedError(f"cannot publish the offline activation of {token}: {exc}") from exc
             if row is None or row["kind"] != "spare" or not here.holds(row):
                 raise WriteRefusedError(
                     f"the spool activates {token}, but the registry's row for it is no longer this machine's spare"
