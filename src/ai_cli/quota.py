@@ -450,7 +450,7 @@ def _publish_quota_snapshot(snapshot: QuotaSnapshot) -> None:
                 # read current quota without SSHing to the local DB. Key is
                 # machine-suffixed (AI_HOST) for multi-machine disambiguation.
                 kv_key = f"quota.claude.current.{machine}" if machine else "quota.claude.current"
-                await bus.kv_put("hw_state", kv_key, payload)
+                await bus.kv_put("core_state", kv_key, payload)
         finally:
             await bus.close()
 
@@ -588,7 +588,7 @@ def _try_read_kv_snapshot() -> dict | None:
         async def _do() -> None:
             try:
                 with contextlib.suppress(Exception):
-                    result[0] = await asyncio.wait_for(bus.kv_get("hw_state", kv_key), timeout=0.45)
+                    result[0] = await asyncio.wait_for(bus.kv_get("core_state", kv_key), timeout=0.45)
             finally:
                 with contextlib.suppress(Exception):
                     await bus.close()

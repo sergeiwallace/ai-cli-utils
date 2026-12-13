@@ -449,7 +449,7 @@ def test_given_fresh_agy_state_when_publish_agy_quota_runs_then_nats_subjects_an
 
     class FakeJS:
         async def key_value(self, bucket: str) -> FakeKV:
-            assert bucket == "hw_state"
+            assert bucket == "core_state"
             return FakeKV()
 
     class FakeNATSClient:
