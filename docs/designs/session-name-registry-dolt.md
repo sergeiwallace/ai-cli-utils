@@ -761,7 +761,7 @@ asserting both the pick result and the hand-choice result.
 | 4 | Phase 1 | Public installs, D-5 | - [ ] | |
 | 5 | Phase 2 | Status model, D-3, D-9 | - [ ] | |
 | 6 | Phase 3 | Import, seed and queries, D-10 | - [ ] | |
-| 7 | Phase 4 | Cutover, D-2, D-7, D-8 | - [ ] | |
+| 7 | Phase 4 | Cutover, D-2, D-7, D-8 | - [ ] | Client halves built 2026-12-13 (I-14 to I-21) with integration tests in `tests/test_name_cutover.py`; the fleet run itself is not verified |
 
 **Audit completed:**
 
@@ -788,8 +788,22 @@ two that come closest (I-4 and I-12) say why.
 | I-13 | Suites that drive one store's internals | A test marked `registry_backends(...)` is collected only for the stores it names. Examples: a patched git push, a row the database's own checks make impossible, a publish race on SQLite, which has no publish step. | A test that cannot apply is left out by name, not reported as skipped. |
 
 AC-SM-HOLD T33 to T36 (quarantining cache-only spares during the cutover import, and refusing
-lifecycle commands on a quarantined row) are not built in Phases 1 to 3: they belong to the
-T-4.2 import and are carried with Phase 4.
+lifecycle commands on a quarantined row) were not built in Phases 1 to 3: they belong to the
+T-4.2 import and were built with the Phase 4 client halves.
+
+The Phase 4 client halves (2026-12-13) settled these points, each decided by Claude under the
+decision framework; none narrows a founding-ask requirement.
+
+| # | Point | Decision | Why |
+|---|---|---|---|
+| I-14 | Which commands the cutover adds | Three new commands: `ai freeze-names -p/--pre-freeze-tip SHA` (T-4.1), `ai set-name-writes on\|off` (T-4.3, T-4.4) and `ai rollback-names` (T-4.4). The rest are options on existing commands: `import-names -q/--quarantine INVENTORY` (T-4.2, T33, T34), `reconcile-names -q/--quarantine INVENTORY` (T35) and `check-names -c/--cutover` (T-4.2 validation). `find-names` reads the fleet database while the policy still names the git tree. | Each new command is a distinct cutover step with its own refusal; the rest extend a command that already does that kind of work. |
+| I-15 | Where the frozen tip is recorded | In the Dolt database's `meta`, as `frozen_ref`, `frozen_tip` and `pre_freeze_tip`, written by `freeze-names` (which creates the database with writes off when the remote has none). `import-names`, `set-name-writes on`, `check-names --cutover` and `rollback-names` compare the old ref on the remote with it. | The record must be shared by every host and read by the commands that guard on it; the database is the one shared store the cutover already writes while writes are off. |
+| I-16 | The host inventory format | The runbook's JSON, `{"host", "pending", "cached_spares"}`, with `cached_spares` the host's spare rows and each `pending` entry the spool entry itself (a row plus `"op"`). Quarantine reads `cached_spares` only; reconciliation refuses an inventory that lists pending activations by file name. | Reconciling a quarantine into an activation needs the activation row, which a file name does not carry. |
+| I-17 | Two inventories that cache one token as different rows | Refused, naming both hosts; nothing is written. | Which machine may activate a quarantined spare is what reconciliation needs, so neither row is guessed. |
+| I-18 | A quarantined hold | Kind `spare`, state `cutover-quarantined`, every other field the cached row's. The row validator accepts that state for a spare only. `release-name`, `reassign-name`, a hand-chosen take of the spare (`--name`, `migrate-session --to-name`) and an offline spool publish refuse it as quarantined with exit 2. It does not count toward `offline_spares`, and no offline launch takes it. | T36, and an offline launch must never activate a token the cutover holds for an old client. |
+| I-19 | What rollback exports | Every Dolt hold whose row is absent from, or differs from, the frozen tree. A quarantined hold, or a row the old store's validator refuses, cannot be represented, and the whole rollback refuses. A hold Dolt released after the flip stays held on the old store, for its own reconcile to release. Rename records are not exported. | T-4.4 names holds; keeping a frozen hold is the safe side of a token that Dolt freed. |
+| I-20 | Importing a schema-2 frozen tip | The import already read it: it copies the tree without applying the tree's policy, and the copied snapshot is schema 2, which Dolt applies. An offline activation's publish now applies the published policy, so a client's spool cannot land on the frozen old store either. | I-5 keeps ordinary git-store allocation refusing; the spool publish was the one allocation path that did not read the policy. |
+| I-21 | What the enabling commit checks | `set-name-writes on` refuses unless the policy file is schema 2 with `registry_backend = "dolt"`, the database records a frozen tip, and the old ref on the remote still equals it, naming each check that failed. That every host runs the new release and that every cached spare is held stay runbook checks. | Those are the T-4.3 preconditions one host can prove; the others need every host. |
 
 ## Risks and Mitigations
 
