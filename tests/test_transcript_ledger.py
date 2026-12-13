@@ -49,7 +49,7 @@ def completion(task_id):
 
 
 def write(path, rows, mode="w"):
-    with path.open(mode, encoding="utf-8") as output:
+    with path.open(mode, encoding="utf-8", newline="\n") as output:
         for row in rows:
             output.write(json.dumps(row) + "\n")
 
