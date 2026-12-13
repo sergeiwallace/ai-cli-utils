@@ -40,6 +40,7 @@ ADDED = [
     "freeze-names",
     "import-names",
     "seed-name-verdicts",
+    "set-name-writes",
     "list-migrations",
     "find-names",
 ]

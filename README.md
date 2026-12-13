@@ -364,6 +364,7 @@ after changing a command's help, never edit it by hand.
 | [`ai sessions wind-down`](docs/reference/cli.md#ai-sessions-wind-down) | Stop a running session for a maintenance window. |
 | [`ai set-name-status`](docs/reference/cli.md#ai-set-name-status) | Session names: set the general status of one or more names in one commit; only approved names are picked, unreviewed is every name nobody has ruled on, rejected is never picked or taken by hand |
 | [`ai set-name-verdict`](docs/reference/cli.md#ai-set-name-verdict) | Session names: approve or reject names for one repository, host or session only; a scoped rejection keeps the name out of picks there, a session approval lets that session take it by hand |
+| [`ai set-name-writes`](docs/reference/cli.md#ai-set-name-writes) | Session names: turn ordinary writes to the fleet's Dolt database on or off in one Dolt commit; turning them on refuses unless the policy is schema 2 on Dolt and the old ref still equals its frozen tip |
 | [`ai set-restart`](docs/reference/cli.md#ai-set-restart) | Set or clear a session's restart overrides. |
 | [`ai setup`](docs/reference/cli.md#ai-setup) | Install direnv, tmux and zsh for sessions; pick this clone's CLAUDE.md |
 | [`ai show-name-config`](docs/reference/cli.md#ai-show-name-config) | Session names: print each naming setting, its value and the layer that set it |
@@ -1042,6 +1043,7 @@ activation.
 | `ai import-names [-f/--from-ref REF] [-d/--dry-run] [-q/--quarantine INVENTORY]...` | Copy the git-ref registry into the fleet's Dolt database in one commit, printing what it holds; a second run finds nothing to import. Each `-q/--quarantine` host inventory holds every cached spare the tree does not hold as `cutover-quarantined` in that commit. After a freeze it refuses a ref that moved from its frozen tip. |
 | `ai seed-name-verdicts -f/--file PATH` | Apply the owner's approvals from a seed file, each at the scope it was given, once the file matches the owner-approved oracle the fleet repository pins. |
 | `ai freeze-names -p/--pre-freeze-tip SHA [-f/--from-ref REF]` | Publish the schema-2 policy snapshot on the git-ref registry, so no client allocates there, and record the frozen tip in the fleet's Dolt database; refuses if the ref moved since `SHA`. |
+| `ai set-name-writes on\|off` | Turn ordinary writes to the fleet's Dolt database on or off in one Dolt commit; `on` refuses, naming each failed check, unless the policy is schema 2 on Dolt and the git ref still equals its frozen tip. |
 | `ai list-name-candidates [-r/--repo ALIAS] [-L/--max-length N]` | Free names per length and the letter tiers the picker would use. |
 | `ai locate-session NAME [-j/--json]` | Which host holds a session, whether it is active, its worktree, and the messaging rung that reaches it. |
 | `ai probe-transcripts [-j/--json]` | Prove each installed client's transcript probe answers `present` for its newest record, `absent` for a fresh directory and `unknown` for a missing store root; a store with no record yet skips `present`; exit 1 when a case fails. |

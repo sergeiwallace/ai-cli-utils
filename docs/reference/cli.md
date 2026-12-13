@@ -121,6 +121,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai sessions wind-down`](#ai-sessions-wind-down) | Stop a running session for a maintenance window. |
 | [`ai set-name-status`](#ai-set-name-status) | Session names: set the general status of one or more names in one commit; only approved names are picked, unreviewed is every name nobody has ruled on, rejected is never picked or taken by hand |
 | [`ai set-name-verdict`](#ai-set-name-verdict) | Session names: approve or reject names for one repository, host or session only; a scoped rejection keeps the name out of picks there, a session approval lets that session take it by hand |
+| [`ai set-name-writes`](#ai-set-name-writes) | Session names: turn ordinary writes to the fleet's Dolt database on or off in one Dolt commit; turning them on refuses unless the policy is schema 2 on Dolt and the old ref still equals its frozen tip |
 | [`ai set-restart`](#ai-set-restart) | Set or clear a session's restart overrides. |
 | [`ai setup`](#ai-setup) | Install direnv, tmux and zsh for sessions; pick this clone's CLAUDE.md |
 | [`ai show-name-config`](#ai-show-name-config) | Session names: print each naming setting, its value and the layer that set it |
@@ -2036,6 +2037,22 @@ Arguments:
 | `-a` | `--actor` | `TEXT` | Who decided  [required] |
 | `-r` | `--reason` | `TEXT` | Why, recorded with each verdict |
 | `-d` | `--delete` |  | Remove the verdict instead of setting it |
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai set-name-writes
+
+```text
+ai set-name-writes [OPTIONS] {on|off}
+```
+
+Session names: turn ordinary writes to the fleet's Dolt database on or off in one Dolt commit; turning them on refuses unless the policy is schema 2 on Dolt and the old ref still equals its frozen tip
+
+Arguments:
+
+- `{on|off}`
+
+| Short | Long | Value | Description |
+|---|---|---|---|
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai set-restart

@@ -393,3 +393,69 @@ def test_given_an_offline_activation_cached_before_the_freeze_when_published_the
 
     assert git(old_fleet.remote, "rev-parse", REF) == frozen
     assert "dora" in reg.read_spool()
+
+
+def _flip_policy(fleet, to: str = "dolt") -> None:
+    """Point the environment checkout's policy at the Dolt database, or back at the git tree."""
+    from name_fleet import POLICY_TOML, dolt_policy
+
+    (fleet.repo / reg.POLICY_MARKER).write_text(dolt_policy(POLICY_TOML) if to == "dolt" else POLICY_TOML)
+
+
+@pytest.fixture
+def imported(old_fleet):
+    _freeze(old_fleet)
+    assert cli("import-names").exit_code == 0
+    return old_fleet
+
+
+def test_given_a_schema_1_git_policy_when_writes_are_enabled_then_it_refuses_naming_the_policy(imported):
+    tip = git(imported.remote, "rev-parse", DOLT_REF)
+
+    result = cli("set-name-writes", "on")
+
+    assert result.exit_code == 2
+    assert "is not schema = 2 with registry_backend" in result.output
+    assert "frozen tip" not in result.output
+    assert git(imported.remote, "rev-parse", DOLT_REF) == tip
+    assert _database(imported).snapshot().meta["writes_enabled"] == "0"
+
+
+def test_given_the_old_ref_moved_from_its_frozen_tip_when_writes_are_enabled_then_it_refuses_naming_the_tip(imported):
+    imported.registry.transact(lambda s: reg.Change({"README.md": b"a late commit\n"}, "late"))
+    _flip_policy(imported)
+    tip = git(imported.remote, "rev-parse", DOLT_REF)
+
+    result = cli("set-name-writes", "on")
+
+    assert result.exit_code == 2
+    assert "not its frozen tip" in result.output and "schema = 2" not in result.output
+    assert git(imported.remote, "rev-parse", DOLT_REF) == tip
+
+
+def test_given_no_recorded_freeze_when_writes_are_enabled_then_it_refuses(old_fleet):
+    assert cli("import-names").exit_code == 0
+    _flip_policy(old_fleet)
+
+    result = cli("set-name-writes", "on")
+
+    assert result.exit_code == 2
+    assert "records no frozen tip" in result.output
+    assert _database(old_fleet).snapshot().meta["writes_enabled"] == "0"
+
+
+def test_given_every_precondition_when_writes_are_turned_on_then_off_then_each_is_one_dolt_commit(imported):
+    _flip_policy(imported)
+    reader = _database(imported, "log")
+
+    on = cli("set-name-writes", "on")
+    again = cli("set-name-writes", "on")
+    off = cli("set-name-writes", "off")
+
+    assert on.exit_code == 0 and "Dolt writes on" in on.output, on.output
+    assert again.exit_code == 0 and "already on" in again.output
+    assert off.exit_code == 0 and "Dolt writes off" in off.output
+    reader.snapshot()
+    log = [row["message"] for row in reader.sql_rows("select message from dolt_log;\n")[0]]
+    assert log[:2] == ["session-names: disable Dolt writes", "session-names: enable Dolt writes"]
+    assert reader.snapshot().meta["writes_enabled"] == "0"

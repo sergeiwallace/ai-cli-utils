@@ -264,3 +264,55 @@ def require_unmoved(source: reg.GitRegistry, frozen_tip: str) -> None:
         raise reg.WriteRefusedError(
             f"{source.ref} is at {tip}, not its frozen tip {frozen_tip}: the old branch changed after the freeze"
         )
+
+
+def old_store_of(database: reg.FleetRegistry, ref: str) -> reg.GitRegistry:
+    """The old git-tree registry on ``ref`` of the database's own fleet repository and remote."""
+    return reg.GitRegistry(
+        database.repo,
+        ref=ref,
+        remote=database.remote,
+        policy_file=database.policy_file,
+        timeout_s=database.timeout_s,
+        attempts=database.attempts,
+    )
+
+
+def enable_problems(database: reg.FleetRegistry, snapshot: reg.Snapshot) -> list[str]:
+    """Every T-4.3 precondition of the enabling commit this host can check that does not hold."""
+    problems = []
+    policy = reg.read_policy_file(database.policy_file)
+    if policy.get("schema") != reg.DOLT_POLICY_SCHEMA or policy.get("registry_backend") != "dolt":
+        problems.append(
+            f'{database.policy_file} is not schema = {reg.DOLT_POLICY_SCHEMA} with registry_backend = "dolt" '
+            f"(it has schema {policy.get('schema')!r}, registry_backend {policy.get('registry_backend')!r})"
+        )
+    frozen = frozen_record(snapshot)
+    if frozen is None:
+        problems.append("the registry database records no frozen tip of the old ref; run `ai freeze-names` first")
+    else:
+        try:
+            require_unmoved(old_store_of(database, frozen[0]), frozen[1])
+        except reg.WriteRefusedError as exc:
+            problems.append(str(exc))
+    return problems
+
+
+def set_writes(database: reg.FleetRegistry, enabled: bool) -> bool:
+    """Set ``meta.writes_enabled`` in one Dolt commit; whether it changed. Enabling checks T-4.3 first."""
+    value = "1" if enabled else "0"
+    if enabled:
+        problems = enable_problems(database, database.snapshot())
+        if problems:
+            raise reg.WriteRefusedError("the enabling commit refuses: " + "; ".join(problems) + "; writes stay off")
+    seen = frozen_record(database.snapshot()) if enabled else None
+
+    def build(snapshot: reg.Snapshot) -> reg.Change | None:
+        if enabled and frozen_record(snapshot) != seen:
+            raise reg.WriteRefusedError("the recorded frozen tip changed while it was checked; writes stay off")
+        if snapshot.meta.get("writes_enabled") == value:
+            return None
+        verb = "enable" if enabled else "disable"
+        return reg.Change({schema.meta_path("writes_enabled"): value.encode()}, f"session-names: {verb} Dolt writes")
+
+    return database.transact(build, exempt=True) is not None

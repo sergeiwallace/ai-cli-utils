@@ -492,6 +492,29 @@ def check_names_command(as_json: bool) -> None:
 
 
 @click.command(
+    "set-name-writes",
+    help=(
+        "Session names: turn ordinary writes to the fleet's Dolt database on or off in one Dolt commit; turning "
+        "them on refuses unless the policy is schema 2 on Dolt and the old ref still equals its frozen tip"
+    ),
+)
+@click.argument("state", type=click.Choice(("on", "off")))
+def set_name_writes_command(state: str) -> None:
+    from . import name_cutover
+
+    registry = _registry_only()
+    try:
+        database = _fleet_database(registry, create=False)
+        if database is None:
+            raise reg.WriteRefusedError("the fleet has no registry database yet")
+        changed = name_cutover.set_writes(database, state == "on")  # type: ignore[arg-type]
+    except reg.RegistryError as exc:
+        _fail(exc)
+        return
+    _out.emit(Tag.NAMES, "set", f"Dolt writes {state}" if changed else f"Dolt writes were already {state}")
+
+
+@click.command(
     "set-name-status",
     help=(
         "Session names: set the general status of one or more names in one commit; only approved names are "
@@ -1159,6 +1182,7 @@ COMMANDS = (
     show_name_config_command,
     set_name_status_command,
     set_name_verdict_command,
+    set_name_writes_command,
     freeze_names_command,
     import_names_command,
     seed_name_verdicts_command,
