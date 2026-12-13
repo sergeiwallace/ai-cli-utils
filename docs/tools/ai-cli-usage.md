@@ -107,6 +107,7 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai exit-session`](../reference/cli.md#ai-exit-session) | Persist a final exit and stop the exact recorded session processes. |
 | [`ai explain-restart`](../reference/cli.md#ai-explain-restart) | Show current restart settings, facts and recent decisions without writing state. |
 | [`ai find-names`](../reference/cli.md#ai-find-names) | Session names: find pool names by status, verdict scope, holder and hold state, or show a name's history |
+| [`ai freeze-names`](../reference/cli.md#ai-freeze-names) | Session names: publish the schema-2 policy snapshot on the old git-tree registry, so no client allocates there, and record the frozen tip in the fleet's Dolt database; refuses if the old ref moved |
 | [`ai g`](../reference/cli.md#ai-g) | Launch an Antigravity (agy) session. |
 | [`ai import-names`](../reference/cli.md#ai-import-names) | Session names: copy the old git-tree registry (pool, manual names, held rows, renames) into the fleet's Dolt database in one commit; a second run finds nothing to import |
 | [`ai iterm2`](../reference/cli.md#ai-iterm2) | iTerm2 session tracking |
@@ -153,6 +154,7 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai resolve-name`](../reference/cli.md#ai-resolve-name) | Session names: print the current title of a session title, following every recorded rename |
 | [`ai retire-identity`](../reference/cli.md#ai-retire-identity) | Retire a registered Claude Code, Codex, or Antigravity session by its title. |
 | [`ai retire-session`](../reference/cli.md#ai-retire-session) | Retire a dead session's worktree (its home slot `.worktrees/NAME`, or a probe's): anchor its branch tips, then remove the checkout and its registry entry. |
+| [`ai rollback-names`](../reference/cli.md#ai-rollback-names) | Session names: copy every hold and rename the fleet's Dolt database has and the frozen old tree lacks back onto the old tree in one commit, with Dolt writes off; refuses, writing nothing, if one cannot be kept there |
 | [`ai seed-name-verdicts`](../reference/cli.md#ai-seed-name-verdicts) | Session names: apply the owner's approvals from a seed file, after checking it part by part against the owner-approved oracle the cutover record pins |
 | [`ai session-reaper`](../reference/cli.md#ai-session-reaper) | Independently managed stale-session reaper |
 | [`ai session-reaper start`](../reference/cli.md#ai-session-reaper-start) | Register the stale-session reaper with Circus |
@@ -180,6 +182,7 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai sessions wind-down`](../reference/cli.md#ai-sessions-wind-down) | Stop a running session for a maintenance window. |
 | [`ai set-name-status`](../reference/cli.md#ai-set-name-status) | Session names: set the general status of one or more names in one commit; only approved names are picked, unreviewed is every name nobody has ruled on, rejected is never picked or taken by hand |
 | [`ai set-name-verdict`](../reference/cli.md#ai-set-name-verdict) | Session names: approve or reject names for one repository, host or session only; a scoped rejection keeps the name out of picks there, a session approval lets that session take it by hand |
+| [`ai set-name-writes`](../reference/cli.md#ai-set-name-writes) | Session names: turn ordinary writes to the fleet's Dolt database on or off in one Dolt commit; turning them on refuses unless the policy is schema 2 on Dolt and the old ref still equals its frozen tip |
 | [`ai set-restart`](../reference/cli.md#ai-set-restart) | Set or clear a session's restart overrides. |
 | [`ai setup`](../reference/cli.md#ai-setup) | Install direnv, tmux and zsh for sessions; pick this clone's CLAUDE.md |
 | [`ai show-name-config`](../reference/cli.md#ai-show-name-config) | Session names: print each naming setting, its value and the layer that set it |

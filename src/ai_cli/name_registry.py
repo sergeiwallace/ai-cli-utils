@@ -373,7 +373,10 @@ def row_problem(row: dict) -> str | None:
         return f"name {row['name']!r} differs from token {token!r}"
     if kind == "spare" and row["source"] != "spare":
         return "a spare row's source is spare"
-    if row["state"] not in ("active", "migration-incomplete"):
+    if row["state"] == QUARANTINED:
+        if kind != "spare":
+            return f"only a spare can be {QUARANTINED}"
+    elif row["state"] not in ("active", "migration-incomplete"):
         return f"state {row['state']!r} is not active or migration-incomplete"
     if (row["state"] == "migration-incomplete") != (row["recovery"] is not None):
         return "recovery is set exactly while the state is migration-incomplete"
@@ -383,6 +386,14 @@ def row_problem(row: dict) -> str | None:
         if isinstance(value, str) and _is_absolute(value):
             return f"{key} holds an absolute path; the registry never stores one"
     return None
+
+
+def quarantined_refusal(token: str) -> WriteRefusedError:
+    """The refusal every ordinary lifecycle command gives a cutover-quarantined spare (T36)."""
+    return WriteRefusedError(
+        f"{token} is {QUARANTINED}: the cutover holds it for an old offline client until it is reconciled; "
+        "nothing was written"
+    )
 
 
 def checked_row(row: dict) -> bytes:
@@ -1245,7 +1256,11 @@ def _spare_writes(
         held for (held, kind, value), row in (snapshot.verdicts or {}).items()
         if kind == "host" and here.matches(value) and row.get("verdict") == "rejected"
     )  # fmt: skip
-    usable_spares = [row for row in snapshot.rows_of(slot.machine, "spare") if row["token"] not in resolved_reserved]
+    usable_spares = [
+        row
+        for row in snapshot.rows_of(slot.machine, "spare")
+        if row["token"] not in resolved_reserved and row.get("state") != QUARANTINED
+    ]
     shortfall = int(policy.get("offline_spares", 3)) - len(usable_spares)
     writes: dict[str, bytes | None] = {}
     added: list[str] = []
@@ -1362,6 +1377,8 @@ def check_hand_chosen(
     policy = snapshot.policy
     holder = snapshot.holder(name)
     if holder:
+        if snapshot.rows[name].get("state") == QUARANTINED:
+            return "held", str(quarantined_refusal(name))
         if _is_own_spare(snapshot, name, slot, read_spool() if spool is None else spool):
             return "spare", f"{name} is this machine's spare"
         if not _held_by_session(snapshot, name, slot, session):
@@ -1875,6 +1892,7 @@ def take_spare(
                 row
                 for row in snapshot.rows_of(slot.machine, "spare")
                 if row["token"] not in spool
+                and row.get("state") != QUARANTINED
                 and row["token"] not in resolved_reserved
                 and (approved is None or row["token"] in approved)
                 and not rejecting_scope(snapshot, row["token"], slot)
@@ -1920,6 +1938,13 @@ def publish_spool(registry: Registry, machine: str) -> list[str]:
             row = snapshot.rows.get(token)
             if row == activation:
                 return None
+            if snapshot.generation is not None:
+                try:
+                    require_known_policy(snapshot.generation.get("policy") or {}, snapshot.policy_schemas)
+                except PolicyUnknownError as exc:
+                    raise WriteRefusedError(f"cannot publish the offline activation of {token}: {exc}") from exc
+            if row is not None and row.get("state") == QUARANTINED:
+                raise quarantined_refusal(token)
             if row is None or row["kind"] != "spare" or not here.holds(row):
                 raise WriteRefusedError(
                     f"the spool activates {token}, but the registry's row for it is no longer this machine's spare"
@@ -2400,6 +2425,8 @@ def _release_spare(registry: Registry, name: str, machine: str) -> None:
 
         def build(tip: Snapshot) -> Change:
             current = tip.rows.get(name)
+            if current is not None and current.get("state") == QUARANTINED:
+                raise quarantined_refusal(name)
             if (
                 current is None
                 or current.get("kind") != "spare"
@@ -2420,6 +2447,8 @@ def release_name(
     row = snapshot.rows.get(name)
     if row is None:
         raise WriteRefusedError(f"no session holds {name}")
+    if row.get("state") == QUARANTINED:
+        raise quarantined_refusal(name)
     if row.get("source") in RETIREMENT_SOURCES:
         raise WriteRefusedError(f"{name} is {row['source']} and stays reserved")
     if not session_naming.machine_identity(machine).holds(row):
@@ -2459,6 +2488,8 @@ def reassign_name(registry: Registry, name: str, to: str, reason: str, *, known_
 
     def build(tip: Snapshot) -> Change:
         row = tip.rows.get(name)
+        if row is not None and row.get("state") == QUARANTINED:
+            raise quarantined_refusal(name)
         if row is None or tip.blobs.get(name) != blob or row.get("machine") != owner:
             raise WriteRefusedError(f"the row for {name} changed since it was read; nothing was reassigned")
         return Change(
