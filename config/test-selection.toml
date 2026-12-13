@@ -18,6 +18,7 @@ session_end = ["pytest_sessionfinish", "pytest_unconfigure", "pytest_terminal_su
 budget_seconds = 600
 workers = 2
 batch_files = 10
+on_hold = "serial"
 
 [modes]
 full = ["push", "schedule", "workflow_dispatch"]
