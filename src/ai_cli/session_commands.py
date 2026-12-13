@@ -552,6 +552,7 @@ def list_sessions(as_json=False, show_all=None, scope=None, group_by=None, sort_
     session_reconcile.age_out()
     doc = registry.load_registry()
     boot = registry.current_boot_id()
+    runtime_records = [record for record in doc["sessions"] if not record.get("probe")]
     records = [
         {
             "name": r["name"],
@@ -561,15 +562,16 @@ def list_sessions(as_json=False, show_all=None, scope=None, group_by=None, sort_
             "relaunch": r.get("relaunch", "auto"),
             "earlier_boot_gone": _earlier_boot_gone(r, boot),
         }
-        for r in doc["sessions"]
-        if not r.get("probe")
+        for r in runtime_records
     ]
     if as_json:
         output.raw(Untagged.JSON, json.dumps(records))
         return
     local = _local_host(doc, cfg)
-    rows = [
-        session_list_view.Row(
+    rows = []
+    connections = []
+    for record, r in zip(runtime_records, records, strict=True):
+        row = session_list_view.Row(
             host=local,
             name=r["name"],
             status=session_list_view.STALE if r["earlier_boot_gone"] else r["run_state"],
@@ -577,8 +579,7 @@ def list_sessions(as_json=False, show_all=None, scope=None, group_by=None, sort_
             changed=r["changed_at"],
             relaunch=r["relaunch"],
         )
-        for r in records
-    ]
+        (connections if record.get("kind") == "remote" else rows).append(row)
     notes = [narrowed] if narrowed else []
     here = session_naming.machine_identity(local)
     wanted: dict[str, bool] | None = {}
@@ -620,6 +621,7 @@ def list_sessions(as_json=False, show_all=None, scope=None, group_by=None, sort_
                 notes.append(_snapshot_note(host, published.get("published_at"), now))
     group = group_by or view["group_by"]
     everything = view["show_all"] if show_all is None else show_all
+    rows += connections
     if everything:
         rows += _canonical_rows(here, wanted)
     by_name: dict[str, session_list_view.Row] = {}
