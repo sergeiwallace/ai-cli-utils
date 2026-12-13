@@ -3585,6 +3585,7 @@ def registry_backend(request, monkeypatch):
 # each Dolt call costs seconds: these cases took 100-250 s there, and three were killed
 # at 300 s with the worker (CI run 43786033751), so they get their own, wider bound.
 DOLT_TEST_TIMEOUT_S = 900
+DOLT_TEST_MODULES = frozenset({"test_name_dolt.py", "test_name_cutover.py", "test_name_import.py"})
 
 
 def pytest_collection_modifyitems(config, items):
@@ -3595,7 +3596,7 @@ def pytest_collection_modifyitems(config, items):
         marker = item.get_closest_marker("registry_backends")
         backend = getattr(getattr(item, "callspec", None), "params", {}).get("registry_backend")
         (dropped if marker and backend and backend not in marker.args else kept).append(item)
-        runs_dolt = backend == "dolt" or item.path.name == "test_name_dolt.py"
+        runs_dolt = backend == "dolt" or item.path.name in DOLT_TEST_MODULES
         if runs_dolt and item.get_closest_marker("timeout") is None:
             item.add_marker(pytest.mark.timeout(DOLT_TEST_TIMEOUT_S))
     if dropped:
