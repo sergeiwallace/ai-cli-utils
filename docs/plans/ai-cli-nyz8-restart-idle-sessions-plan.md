@@ -507,7 +507,10 @@ background work.
   started with. Claude Code writes that field only when it is non-zero: of 103 main-chain turn-end
   records in one session, 82 carried no field, 21 carried 1 or 2, and none carried 0. A missing
   turn-end record, not a missing field, is the unknown that refuses. A transcript is read from
-  its end in bounded chunks; they reach hundreds of megabytes.
+  its end in bounded chunks; they reach hundreds of megabytes. A row that does not parse is
+  skipped and counted (`skipped_rows` in the check report) unless its bytes name a background
+  launch or completion, which refuses. The scan ledger is saved up to that row either way, so a
+  later pass resumes after it instead of rescanning the transcript.
 
 **Pros:**
 

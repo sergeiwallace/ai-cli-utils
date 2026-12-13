@@ -294,3 +294,82 @@ def test_given_a_full_scan_when_the_ledger_is_not_requested_then_no_state_is_wri
     restart.transcript_tail(transcript)
 
     assert not (state_home / "restart-session" / "transcript-ledger").exists()
+
+
+@pytest.fixture
+def bytes_read(monkeypatch, transcript):
+    counted = []
+    real = type(transcript).open
+
+    class Counting:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def read(self, size=-1):
+            data = self.handle.read(size)
+            counted.append(len(data))
+            return data
+
+        def __getattr__(self, name):
+            return getattr(self.handle, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self.handle.__exit__(*exc)
+
+    def opening(self, *args, **kwargs):
+        handle = real(self, *args, **kwargs)
+        return Counting(handle) if self == transcript and "b" in (args[0] if args else "") else handle
+
+    monkeypatch.setattr(type(transcript), "open", opening)
+    return counted
+
+
+def write_malformed(path, rows_before, bad, rows_after):
+    write(path, rows_before)
+    with path.open("ab") as output:
+        output.write(bad + b"\n")
+    write(path, rows_after, mode="a")
+
+
+def test_given_a_malformed_row_when_checked_three_times_then_later_passes_read_no_new_bytes_and_stay_healthy(
+    state_home, bytes_read, transcript
+):
+    write_malformed(transcript, [turn(i) for i in range(20)], b'{"type": "assistant", "message": {"id"', [turn(20)])
+    assert not state_home.exists()
+
+    first = restart.transcript_tail(transcript, incremental=True)
+    assert first.skipped == 1
+    assert restart._ledger_path(transcript).is_file()
+
+    write(transcript, [turn(21)], mode="a")
+    bytes_read.clear()
+    second = restart.transcript_tail(transcript, incremental=True)
+    appended = len(json.dumps(turn(21))) + 1
+    assert sum(bytes_read) == 2 * appended
+
+    bytes_read.clear()
+    third = restart.transcript_tail(transcript, incremental=True)
+
+    assert sum(bytes_read) == appended
+    assert third.skipped == second.skipped == 1
+    assert [row["uuid"] for row in third][-2:] == ["u20", "u21"]
+
+
+def test_given_a_malformed_row_naming_a_background_task_when_checked_again_then_it_refuses_without_a_rescan(
+    state_home, bytes_read, transcript
+):
+    bad = b'{"type": "user", "toolUseResult": {"backgroundTaskId": "t1"'
+    write_malformed(transcript, [turn(i) for i in range(20)], bad, [turn(20)])
+    with pytest.raises(restart.Refusal) as refused:
+        restart.transcript_tail(transcript, incremental=True)
+    assert refused.value.reason == "background-work"
+
+    bytes_read.clear()
+    with pytest.raises(restart.Refusal):
+        restart.transcript_tail(transcript, incremental=True)
+
+    whole = transcript.stat().st_size
+    assert sum(bytes_read) < whole - 19 * (len(json.dumps(turn(0))) + 1)
