@@ -18,6 +18,8 @@ from ai_cli import name_registry as reg
 from ai_cli.main import _cli_group
 from ai_cli.name_dolt import DoltRegistry
 
+pytestmark = pytest.mark.timeout(900)
+
 
 @pytest.fixture(autouse=True)
 def _dolt_installed():
