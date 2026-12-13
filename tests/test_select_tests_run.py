@@ -95,7 +95,9 @@ def repo(tmp_path: Path) -> Path:
 
 
 def run_hook(repo: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    environment = {k: v for k, v in os.environ.items() if k not in {"PYTEST_ADDOPTS", "SELECT_TESTS_WRAPPER"}}
+    environment = {
+        k: v for k, v in os.environ.items() if k not in {"PYTEST_ADDOPTS", "SELECT_TESTS_WRAPPER", "SELECT_TESTS_ADMIT"}
+    }
     environment.pop("PRE_COMMIT_TO_REF", None)
     environment["PYTHONPATH"] = os.pathsep.join(filter(None, [str(REPOSITORY_ROOT), environment.get("PYTHONPATH")]))
     environment.update(env or {})
@@ -224,3 +226,82 @@ def test_given_the_shipped_hook_config_when_read_then_selected_tests_is_the_pre_
     assert "scripts/select_tests.py run" in hooks[0]["entry"]
     gates = [hook for repo in config["repos"] for hook in repo["hooks"] if hook["id"] == "test-gate"]
     assert [gate["stages"] for gate in gates] == [["manual"]]
+
+
+def _python_command(script: Path) -> str:
+    return (
+        subprocess.list2cmdline([sys.executable, str(script)]) if os.name == "nt" else f"'{sys.executable}' '{script}'"
+    )
+
+
+@pytest.fixture
+def load_check(tmp_path: Path):
+    record = tmp_path / "runs.jsonl"
+    recorder = tmp_path / "recorder.py"
+    recorder.write_text(
+        f"import json, sys\nopen({str(record)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n", encoding="utf-8"
+    )
+
+    def configure(exit_code: int) -> tuple[dict[str, str], Path]:
+        check = tmp_path / f"check_{exit_code}.py"
+        check.write_text(f"import sys\nsys.exit({exit_code})\n", encoding="utf-8")
+        env = {"SELECT_TESTS_ADMIT": _python_command(check), "SELECT_TESTS_WRAPPER": _python_command(recorder)}
+        return env, record
+
+    return configure
+
+
+def _worker_counts(record: Path) -> list[str]:
+    if not record.exists():
+        return []
+    runs = [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()]
+    return [argv[argv.index("-n") + 1] for argv in runs]
+
+
+def test_given_a_load_check_that_admits_when_the_hook_runs_then_pytest_gets_the_configured_workers(
+    repo: Path, load_check
+):
+    commit(repo, {"tests/test_other.py": "def test_other():\n    assert 1\n"})
+    env, record = load_check(0)
+
+    result = run_hook(repo, "-n", "2", env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _worker_counts(record) == ["2"]
+    assert "-n 0" not in result.stdout
+
+
+def test_given_a_load_check_that_holds_when_the_hook_runs_then_each_run_drops_to_one_process(repo: Path, load_check):
+    commit(repo, {"src/myapp/core.py": "def greet():\n    return 'hi'\n"})
+    env, record = load_check(2)
+
+    result = run_hook(repo, "-n", "2", env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _worker_counts(record) == ["0", "0"]
+    assert "the host load check exited 2, so this run uses -n 0" in result.stdout
+
+
+def test_given_a_hold_with_on_hold_defer_when_the_hook_runs_then_nothing_runs_and_the_push_is_refused(
+    repo: Path, load_check
+):
+    config = CONFIG.replace("batch_files = 1\n", 'batch_files = 1\non_hold = "defer"\n')
+    commit(repo, {"config/test-selection.toml": config, "tests/test_other.py": "def test_other():\n    assert 1\n"})
+    env, record = load_check(2)
+
+    result = run_hook(repo, "-n", "2", env=env)
+
+    assert result.returncode == 1
+    assert _worker_counts(record) == []
+    assert "the run is deferred" in result.stderr
+    assert "push again once it admits" in result.stderr
+
+
+def test_given_an_unknown_on_hold_value_when_the_hook_runs_then_it_exits_2_naming_the_choices(repo: Path):
+    config = CONFIG.replace("batch_files = 1\n", 'batch_files = 1\non_hold = "wait"\n')
+    commit(repo, {"config/test-selection.toml": config})
+
+    result = run_hook(repo)
+
+    assert result.returncode == 2
+    assert "[local] on_hold must be one of defer, serial" in result.stderr
