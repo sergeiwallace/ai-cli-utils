@@ -459,3 +459,93 @@ def test_given_every_precondition_when_writes_are_turned_on_then_off_then_each_i
     log = [row["message"] for row in reader.sql_rows("select message from dolt_log;\n")[0]]
     assert log[:2] == ["session-names: disable Dolt writes", "session-names: enable Dolt writes"]
     assert reader.snapshot().meta["writes_enabled"] == "0"
+
+
+CUTOVER_ORACLE = """\
+preapproved = ["ada", "bob"]
+addition = ["zora"]
+original_table = [{session = "myrepo-1", name = "kurt"}]
+corrected_table = [{session = "myrepo-1", name = "nora"}]
+superseded = "kurt"
+replacement = "nora"
+exclusions = []
+answers = []
+verdicts = []
+"""
+
+
+def _seed_cutover(fleet) -> None:
+    from ai_cli import name_import
+
+    (fleet.repo / name_import.ORACLE_PATH).write_text(CUTOVER_ORACLE)
+    git(fleet.repo, "add", name_import.ORACLE_PATH)
+    git(fleet.repo, "commit", "-q", "-m", "the owner-approved oracle")
+    pinned = git(fleet.repo, "rev-parse", "HEAD")
+    digest = name_import.oracle_digest_of(CUTOVER_ORACLE)
+    (fleet.repo / name_import.CUTOVER_RECORD).write_text(f'oracle_commit = "{pinned}"\noracle_sha256 = "{digest}"\n')
+    manifest = fleet.tmp / "seed.toml"
+    manifest.write_text('revision = "seed-1"\nactor = "owner"\nreason = "approvals"\n' + CUTOVER_ORACLE)
+    result = cli("seed-name-verdicts", "-f", str(manifest))
+    assert result.exit_code == 0, result.output
+
+
+@pytest.fixture
+def validated(old_fleet):
+    """A frozen tree with a session and a spare, imported with one cache-only quarantine, then seeded."""
+    reg.reserve_hand_chosen(old_fleet.registry, "cleo", _slot(), add=False, via="x", added_by="t", words=frozenset())
+    _spare(old_fleet, "dora")
+    _freeze(old_fleet)
+    inventory = _inventory(old_fleet, extra=[reg.spare_row(name="milo", host_alias="box", machine=HOST)])
+    assert cli("import-names", "-q", str(inventory)).exit_code == 0
+    _seed_cutover(old_fleet)
+    old_fleet.inventory = inventory
+    return old_fleet
+
+
+def test_given_the_frozen_tree_the_attested_seed_and_the_quarantines_when_checked_in_cutover_mode_then_it_exits_0(
+    validated,
+):
+    result = cli("check-names", "-c", "-j")
+
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    assert report["problems"] == []
+    counts = report["counts"]
+    assert counts["frozen_held"] == {"session": 1, "spare": 1}
+    assert counts["quarantined"] == ["milo"]
+    assert counts["held"] == 3
+    assert counts["seed_added"] == ["zora"] and counts["names"] == 14
+    assert counts["approved"] == 3 and counts["scoped_verdicts"] == 1
+
+
+@pytest.mark.parametrize("defect", ["extra-hold", "changed-row", "no-seed", "other-oracle"])
+def test_given_a_database_that_differs_from_the_frozen_tree_or_seed_when_checked_in_cutover_mode_then_it_exits_1(
+    old_fleet, defect
+):
+    reg.reserve_hand_chosen(old_fleet.registry, "cleo", _slot(), add=False, via="x", added_by="t", words=frozenset())
+    _freeze(old_fleet)
+    assert cli("import-names").exit_code == 0
+    if defect != "no-seed":
+        _seed_cutover(old_fleet)
+    database = _database(old_fleet, "editor")
+    if defect == "extra-hold":
+        spare = reg.spare_row(name="nora", host_alias="box", machine=HOST)
+        database.transact(lambda s: reg.Change({reg.row_path("nora"): reg.checked_row(spare)}, "extra"), exempt=True)
+    elif defect == "changed-row":
+        row = {**database.snapshot().rows["cleo"], "client": "codex"}
+        database.transact(lambda s: reg.Change({reg.row_path("cleo"): reg.checked_row(row)}, "edit"), exempt=True)
+    elif defect == "other-oracle":
+        from ai_cli import name_import
+
+        (old_fleet.repo / name_import.CUTOVER_RECORD).write_text('oracle_commit = "x"\noracle_sha256 = "y"\n')
+    expected = {
+        "extra-hold": "nora is held in the database, not at the frozen tip, and is not quarantined",
+        "changed-row": "cleo differs from its row at the frozen tip",
+        "no-seed": "no seed is recorded",
+        "other-oracle": "not the pinned x y",
+    }[defect]
+
+    result = cli("check-names", "--cutover")
+
+    assert result.exit_code == 1
+    assert "the cutover check failed" in result.output and expected in result.output

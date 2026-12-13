@@ -433,8 +433,20 @@ def reassign_name_command(name: str, to: str, reason: str) -> None:
     help="Session names: report every held name outside the length limits; exit 1 when one is too long",
 )
 @click.option("-j", "--json", "as_json", is_flag=True, help="Print the report as JSON")
-def check_names_command(as_json: bool) -> None:
+@click.option(
+    "-c",
+    "--cutover",
+    is_flag=True,
+    help=(
+        "Instead, check the fleet's Dolt database holds exactly the frozen old tree, the attested seed and the "
+        "cache-only quarantines; exit 1 naming each difference"
+    ),
+)
+def check_names_command(as_json: bool, cutover: bool) -> None:
     registry = _registry_only()
+    if cutover:
+        _check_cutover(registry, as_json)
+        return
     try:
         snapshot = registry.snapshot()
         report = reg.check_names(snapshot)
@@ -489,6 +501,39 @@ def check_names_command(as_json: bool) -> None:
         _out.error(Tag.NAMES, "check", "\n".join(["names over max_name_length:", *lines]))
         sys.exit(1)
     _out.emit(Tag.NAMES, "check", "\n".join(lines))
+
+
+def _check_cutover(registry: reg.Registry, as_json: bool) -> None:
+    from . import name_cutover
+
+    try:
+        database = _fleet_database(registry, create=False)
+        if database is None:
+            raise reg.WriteRefusedError("the fleet has no registry database yet")
+        check = name_cutover.cutover_check(database)  # type: ignore[arg-type]
+    except reg.RegistryError as exc:
+        _out.error(Tag.NAMES, "check", f"could not read the registries, so the cutover check did not run: {exc}")
+        sys.exit(EXIT_UNREADABLE)
+    if as_json:
+        _out.raw(Untagged.JSON, json.dumps({"problems": check.problems, "counts": check.counts}, sort_keys=True))
+        sys.exit(1 if check.problems else 0)
+    counts = check.counts
+    lines = []
+    if counts:
+        held = ", ".join(f"{kind} {n}" for kind, n in sorted(counts["frozen_held"].items())) or "none"  # type: ignore[attr-defined]
+        quarantined = counts["quarantined"]
+        lines = [
+            f"frozen tip {counts['frozen_tip']}: held rows {held}",
+            f"cache-only quarantines: {len(quarantined)} ({', '.join(quarantined) or 'none'})",  # type: ignore[arg-type]
+            f"held in the database: {counts['held']}",
+            f"names: {counts['names']}, of which the seed added {len(counts['seed_added'])}",  # type: ignore[arg-type]
+            f"seed {counts['seed_revision']}: approved {counts['approved']}, rejected {counts['rejected']}, "
+            f"scoped verdicts {counts['scoped_verdicts']}",
+        ]
+    if check.problems:
+        _out.error(Tag.NAMES, "check", "\n".join(["the cutover check failed:", *check.problems, *lines]))
+        sys.exit(1)
+    _out.emit(Tag.NAMES, "check", "\n".join(["the cutover check passed", *lines]))
 
 
 @click.command(

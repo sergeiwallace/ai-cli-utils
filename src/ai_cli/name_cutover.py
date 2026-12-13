@@ -316,3 +316,93 @@ def set_writes(database: reg.FleetRegistry, enabled: bool) -> bool:
         return reg.Change({schema.meta_path("writes_enabled"): value.encode()}, f"session-names: {verb} Dolt writes")
 
     return database.transact(build, exempt=True) is not None
+
+
+@dataclass
+class CutoverCheck:
+    problems: list[str] = field(default_factory=list)
+    counts: dict[str, object] = field(default_factory=dict)
+
+
+def _seed_attestation(repo: Path, snapshot: reg.Snapshot) -> str | None:
+    """Why the database's seed is not the one the cutover record pins, or None when it is."""
+    import tomllib
+
+    from .name_import import CUTOVER_RECORD
+
+    applied = {key: snapshot.meta.get(key) for key in ("seed_revision", "seed_sha256", "seed_oracle")}
+    if not all(applied.values()):
+        return "no seed is recorded in the registry database; run `ai seed-name-verdicts`"
+    try:
+        record = tomllib.loads((repo / CUTOVER_RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return f"cannot read the cutover record {CUTOVER_RECORD.as_posix()}: {exc}"
+    pinned = f"{record.get('oracle_commit')} {record.get('oracle_sha256')}"
+    if applied["seed_oracle"] != pinned:
+        return f"the seed was checked against the oracle {applied['seed_oracle']}, not the pinned {pinned}"
+    return None
+
+
+def cutover_check(database: reg.FleetRegistry) -> CutoverCheck:
+    """Whether the database holds exactly the frozen tree, the attested seed and the cache-only quarantines."""
+    check = CutoverCheck()
+    snapshot = database.snapshot()
+    frozen = frozen_record(snapshot)
+    if frozen is None:
+        check.problems.append("the registry database records no frozen tip of the old ref")
+        return check
+    source = old_store_of(database, frozen[0])
+    tree = source.snapshot()
+    if tree.tip != frozen[1]:
+        check.problems.append(f"{frozen[0]} is at {tree.tip}, not its frozen tip {frozen[1]}")
+        return check
+    for token, row in sorted(tree.rows.items()):
+        held = snapshot.rows.get(token)
+        if held is None:
+            check.problems.append(f"{token} is held at the frozen tip but not in the database")
+        elif held != row:
+            check.problems.append(f"{token} differs from its row at the frozen tip")
+    extra = sorted(set(snapshot.rows) - set(tree.rows))
+    quarantined = [token for token in extra if snapshot.rows[token].get("state") == reg.QUARANTINED]
+    check.problems += [
+        f"{token} is held in the database, not at the frozen tip, and is not quarantined"
+        for token in extra
+        if token not in quarantined
+    ]
+    if snapshot.migrations != tree.migrations:
+        differing = sorted(set(snapshot.migrations) ^ set(tree.migrations)) or sorted(
+            title for title in tree.migrations if snapshot.migrations.get(title) != tree.migrations[title]
+        )
+        check.problems.append(f"the renames differ from the frozen tip's: {', '.join(differing)}")
+    seeded = {name for name, record in snapshot.manual.items() if record.get("via") == "seed"}
+    for name, record in sorted(tree.manual.items()):
+        if snapshot.manual.get(name) != record:
+            check.problems.append(f"the manual name {name} differs from the frozen tip's")
+    unexplained = sorted(snapshot.available - tree.available - seeded)
+    missing = sorted(tree.available - snapshot.available)
+    if unexplained:
+        check.problems.append(
+            f"the pool holds names neither the frozen tip nor the seed added: {', '.join(unexplained)}"
+        )
+    if missing:
+        check.problems.append(f"the pool lacks names the frozen tip holds: {', '.join(missing)}")
+    seed = _seed_attestation(database.repo, snapshot)
+    if seed:
+        check.problems.append(seed)
+    held: dict[str, int] = {}
+    for row in tree.rows.values():
+        held[row["kind"]] = held.get(row["kind"], 0) + 1
+    statuses = [entry["status"] for entry in (snapshot.statuses or {}).values()]
+    check.counts = {
+        "frozen_tip": frozen[1],
+        "frozen_held": held,
+        "quarantined": quarantined,
+        "held": len(snapshot.rows),
+        "names": len(snapshot.available),
+        "seed_added": sorted(seeded),
+        "approved": statuses.count("approved"),
+        "rejected": statuses.count("rejected"),
+        "scoped_verdicts": len(snapshot.verdicts or {}),
+        "seed_revision": snapshot.meta.get("seed_revision"),
+    }
+    return check

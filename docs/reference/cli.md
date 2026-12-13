@@ -437,6 +437,7 @@ Session names: report every held name outside the length limits; exit 1 when one
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-j` | `--json` |  | Print the report as JSON |
+| `-c` | `--cutover` |  | Instead, check the fleet's Dolt database holds exactly the frozen old tree, the attested seed and the cache-only quarantines; exit 1 naming each difference |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai clear-restart-request
