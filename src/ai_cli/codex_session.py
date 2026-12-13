@@ -59,6 +59,19 @@ PUBLISHER_ENV = "AI_CLI_CODEX_PUBLISHER"
 UPDATE_CHECK_OFF = ["-c", "check_for_update_on_startup=false"]
 """Keeps a supervised Codex from stopping at its interactive update prompt, which nothing in a detached pane can answer."""
 ATTACHED_ENV = "AI_CLI_CODEX_ATTACHED"
+EVENT_COMPLETION_OPTIONS = ("-E", "--event-completion")
+
+
+def codex_passthrough_args(args: Sequence[str]) -> list[str]:
+    """Keep launcher event options out of Codex argv, including in older launch recipes."""
+    native = []
+    for index, arg in enumerate(args):
+        if arg == "--":
+            native.extend(args[index:])
+            break
+        if arg not in EVENT_COMPLETION_OPTIONS:
+            native.append(arg)
+    return native
 
 
 def hook_contract() -> dict:
@@ -854,7 +867,7 @@ def main(argv: list[str] | None = None) -> int:
             extra_args: list[str] = []
             if "--" in raw:
                 sep = raw.index("--")
-                extra_args = raw[sep + 1 :]
+                extra_args = codex_passthrough_args(raw[sep + 1 :])
                 raw = raw[:sep]
             start_fresh = None
             sandbox = False

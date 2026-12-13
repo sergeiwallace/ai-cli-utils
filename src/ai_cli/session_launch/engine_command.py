@@ -103,6 +103,7 @@ def _bare_engine_command(
     if engine == "cx":
         # Codex has no launch-time name option: resume the thread this session's name
         # already carries, by id (Codex's own by-name lookup skips a thread with no turn).
+        extra_args = _codex_session.codex_passthrough_args(extra_args)
         own = _codex_session.exclusive_process_flags()
         perm_flags = _launch_permissions.codex_permission_flags(sandbox=effective_sandbox, extra_args=extra_args)
         policy = _session_model.load_policy()

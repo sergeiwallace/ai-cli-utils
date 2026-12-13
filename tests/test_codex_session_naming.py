@@ -419,9 +419,14 @@ def slot_launch(tmp_path, monkeypatch, codex_home):
     execs: list[list[str]] = []
     monkeypatch.setattr(launch_terminal, "_exec_handoff", lambda _file, argv: execs.append(argv))
 
-    def launch(*, fresh: bool = True, route: str = "local-tmux") -> tuple[int, list[str]]:
+    def launch(
+        *, fresh: bool = True, route: str = "local-tmux", extra_args: tuple[str, ...] = ()
+    ) -> tuple[int, list[str]]:
         record = tmp_path / "state" / f"cx-{NAME}.codex.json"
-        code = codex_session.main(["launch", str(record), str(worktree), f"cx-{NAME}", str(fresh).lower(), route])
+        argv = ["launch", str(record), str(worktree), f"cx-{NAME}", str(fresh).lower(), route]
+        if extra_args:
+            argv.extend(["--", *extra_args])
+        code = codex_session.main(argv)
         return code, execs[-1] if execs else []
 
     return worktree, launch
@@ -450,6 +455,18 @@ def test_given_session_named_by_hand_in_codex_before_slots_when_relaunching_with
         "--no-daemon",
         THREAD,
     ]
+
+
+@posix_only
+def test_given_legacy_codex_launch_args_when_resuming_then_only_native_args_reach_codex(slot_launch, codex_home):
+    worktree, launch = slot_launch
+    _index(codex_home, (THREAD, NAME))
+    _owned_rollout(codex_home, THREAD, worktree)
+
+    code, argv = launch(extra_args=("-E", "--event-completion", "--model", "example-model"))
+
+    assert code == 0
+    assert argv[argv.index("resume") :] == ["resume", "--no-daemon", THREAD, "--model", "example-model"]
 
 
 @posix_only
