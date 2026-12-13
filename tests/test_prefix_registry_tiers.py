@@ -18,6 +18,7 @@ resolution actually broke.
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
@@ -730,3 +731,22 @@ def test_given_an_uppercase_prefix_in_a_per_machine_tier_when_resolving_then_it_
     )
 
     assert resolve_project_prefix(repo) == "LEGACY_PREFIX"
+
+
+def test_given_a_linked_worktree_outside_the_repo_when_resolving_then_the_owning_repo_prefix_is_returned(
+    fleet, tmp_path
+):
+    """A probe worktree lives under the state directory, outside the repository, so
+    resolution must follow git's own pointers back to the repository that owns it."""
+
+    projects_dir, registry = fleet
+    _write_projects_registry(registry, {"myproject": "myproj"})
+    repo = projects_dir / "myproject"
+    git = ["git", "-c", "user.name=user", "-c", "user.email=user@example.com"]
+    subprocess.run([*git, "init", "-q", str(repo)], check=True)
+    subprocess.run([*git, "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    probe = tmp_path / "state" / "probe-worktrees" / "myproject-0a1b2c3d" / "session-1"
+    subprocess.run([*git, "-C", str(repo), "worktree", "add", "-q", "-b", "probe-session-1", str(probe)], check=True)
+
+    with patch("ai_cli.config._can_prompt", return_value=False):
+        assert resolve_project_prefix(probe) == "myproj"

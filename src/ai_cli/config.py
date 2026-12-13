@@ -1796,6 +1796,24 @@ def _has_valid_git_marker(path: Path) -> bool:
         return False
 
 
+def _linked_worktree_owner(checkout: Path) -> Path | None:
+    """Return the main checkout a linked worktree belongs to, read from its ``gitdir`` and ``commondir``.
+
+    A worktree made outside the repository, such as a probe worktree under the XDG
+    state directory, has no ``.worktrees`` segment to strip, so only git's own
+    pointers name its repository.
+    """
+    try:
+        pointer = (checkout / ".git").read_text(encoding="utf-8").strip()
+        gitdir = checkout / pointer.split(":", 1)[1].strip()
+        common = (gitdir / (gitdir / "commondir").read_text(encoding="utf-8").strip()).resolve()
+    except (OSError, UnicodeError, IndexError):
+        return None
+    if common.name == ".git" and _has_valid_git_marker(common.parent):
+        return common.parent
+    return None
+
+
 def _project_root(path: Path) -> Path:
     """Return the main repository root for ``path`` without importing session.py."""
     resolved = path.expanduser().resolve()
@@ -2168,6 +2186,8 @@ def resolve_project_prefix(path: Path | None = None) -> str:
     project.
     """
     root = _project_root(path or Path.cwd())
+    if (root / ".git").is_file():
+        root = _linked_worktree_owner(root) or root
     name = root.name
 
     fleet_prefix = _fleet_registry_prefix(name)
