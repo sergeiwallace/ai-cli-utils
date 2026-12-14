@@ -109,10 +109,14 @@ def _load_registry(path: Path) -> dict:
     return payload
 
 
+def session_entries() -> list[dict]:
+    """Read session metadata, including entries whose worktrees are currently unavailable."""
+    return _load_registry(get_canonical_worktree_registry_path())["worktrees"]
+
+
 def registered_session_names() -> set[str]:
     """Read canonical session names, including entries whose worktree is currently unavailable."""
-    payload = _load_registry(get_canonical_worktree_registry_path())
-    return {name for entry in payload["worktrees"] if isinstance(name := entry.get("session_name"), str) and name}
+    return {name for entry in session_entries() if isinstance(name := entry.get("session_name"), str) and name}
 
 
 def prune_missing_worktrees(payload: dict) -> int:
@@ -273,7 +277,7 @@ def move_canonical_worktree(old_path: Path, new_path: Path, old_name: str, new_n
         raise CanonicalWorktreeRegistryError(f"cannot lock canonical worktree registry {registry_path}: {exc}") from exc
 
 
-def unregister_canonical_worktree(path: Path, *, dry_run: bool) -> int:
+def unregister_canonical_worktree(path: Path, *, dry_run: bool, expected: dict | None = None) -> int:
     """Drop every entry for ``path``, returning how many matched; an absent registry has none.
 
     For a session home retired by ``ai retire-session``, after its checkout is removed.
@@ -289,6 +293,10 @@ def unregister_canonical_worktree(path: Path, *, dry_run: bool) -> int:
     try:
         with portalocker.Lock(str(lock_path), mode="a", timeout=10):
             payload = _load_registry(registry_path)
+            if expected is not None:
+                matched = [entry for entry in payload["worktrees"] if entry["path"] == target]
+                if matched != [expected]:
+                    raise CanonicalWorktreeRegistryError("the canonical worktree record changed; retry pruning")
             kept = [entry for entry in payload["worktrees"] if entry["path"] != target]
             removed = len(payload["worktrees"]) - len(kept)
             if removed:
