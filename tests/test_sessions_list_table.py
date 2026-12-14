@@ -178,7 +178,7 @@ def test_given_exited_sessions_when_bare_ai_sessions_runs_then_every_row_prints(
 
 def test_given_a_sort_flag_when_listed_then_it_overrides_the_config_order(host):
     cfg, _ = host
-    cfg["sessions_list"] = {"sort_by": ["name"], "show_all": True}
+    cfg["sessions_list"] = {"sort_by": ["name"]}
     by_config = _sessions(_run("sessions", "list"))
     by_flag = _sessions(_run("sessions", "list", "-s", "changed"))
 
@@ -188,13 +188,13 @@ def test_given_a_sort_flag_when_listed_then_it_overrides_the_config_order(host):
 
 def test_given_group_by_status_in_config_when_a_flag_says_none_then_the_flag_wins(host):
     cfg, _ = host
-    cfg["sessions_list"] = {"group_by": "status", "show_all": True}
+    cfg["sessions_list"] = {"group_by": "status"}
     header, body = _table(_run("sessions", "list"))
-    assert header.split()[0] == "STATUS"
+    assert header.split()[:4] == ["HOST", "CLIENT", "SESSION", "STATUS"]
     assert [row["STATUS"] for row in body if row["STATUS"]] == ["running", "unknown", "exited"]
 
-    header, _ = _table(_run("sessions", "list", "--group-by", "none"))
-    assert header.split()[0] == "HOST"
+    _, body = _table(_run("sessions", "list", "--group-by", "none"))
+    assert all(row["STATUS"] for row in body)
 
 
 @pytest.mark.parametrize(
@@ -202,7 +202,6 @@ def test_given_group_by_status_in_config_when_a_flag_says_none_then_the_flag_win
     [
         ({"group_by": "colour"}, [], "group_by"),
         ({"sort_by": ["size"]}, [], "sort_by"),
-        ({"show_all": "yes"}, [], "show_all"),
         ({"order": "name"}, [], "order"),
         ({"pair_host": "host-b"}, [], "pair_host was renamed to group_host"),
         ({"scope": "pair"}, [], "scope must be one of"),
@@ -221,7 +220,7 @@ def test_given_an_invalid_view_setting_when_listed_then_it_is_refused_naming_the
 
 def test_given_a_fixed_registry_when_listed_as_json_then_records_keep_their_shape_and_order(host):
     cfg, _ = host
-    cfg["sessions_list"] = {"show_all": False, "scope": "fleet", "sort_by": ["name"]}
+    cfg["sessions_list"] = {"scope": "fleet", "sort_by": ["name"]}
     doc = json.loads(_run("sessions", "list", "-j"))
 
     assert doc == [
@@ -496,13 +495,14 @@ def test_given_no_group_configured_when_bare_ai_sessions_runs_then_this_host_sho
     assert "Set [machine] session_group_members on each group host" in out
 
 
-def test_given_no_running_sessions_when_listed_then_it_says_so_and_points_at_all(host):
+def test_given_no_running_sessions_when_listed_with_an_active_filter_then_it_says_so_and_points_at_all(host):
     cfg, write = host
-    cfg["sessions_list"] = {"show_all": False}
+    cfg["sessions_list"] = {"filter": "status = 'active'"}
     write(_record("c-myproject-eve", "exited"))
     out = _run("sessions", "list", "-S", "host")
 
-    assert "no running sessions recorded; -a/--all shows every row" in out
+    assert "no sessions match the filters; -a/--all drops the [sessions_list] filter" in out
+    assert "c-myproject-eve" in _run("sessions", "list", "-S", "host", "-a")
 
 
 @pytest.fixture

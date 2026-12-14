@@ -4,6 +4,9 @@ columns and sort order from config or options, and splits a too-wide table into 
 Acceptance criteria: docs/designs/sessions-list-filters-and-columns.md.
 """
 
+import re
+from itertools import pairwise
+
 import pytest
 from click.testing import CliRunner
 from test_session_registry import state_home as state_home
@@ -11,6 +14,7 @@ from test_sessions_list_table import LOCAL, _record, _run
 from test_sessions_list_table import host as host
 from test_sessions_list_table import published as published
 
+from ai_cli.canonical_worktrees import register_canonical_worktree
 from ai_cli.main import _cli_group
 from ai_cli.session_commands import list_sessions
 
@@ -18,6 +22,7 @@ CLAUDE_RUNNING, CLAUDE_EXITED = "c-myproject-ada", "c-myproject-eve"
 CODEX_RUNNING, CODEX_EXITED = "cx-myproject-cyd", "cx-myproject-col"
 AGY_RUNNING, PI_UNKNOWN = "g-myproject-gus", "p-myproject-pat"
 EVERY = {CLAUDE_RUNNING, CLAUDE_EXITED, CODEX_RUNNING, CODEX_EXITED, AGY_RUNNING, PI_UNKNOWN}
+TITLE = re.compile(r"^(HOST|CLIENT|STATUS|RELAUNCH): ")
 
 
 @pytest.fixture
@@ -48,9 +53,19 @@ def _table(text):
     for line in lines[at + 2 :]:
         if line.startswith("["):
             break
-        if line.strip():
+        if line.strip() and not TITLE.match(line):
             body.append({name: line[a:b].strip() for name, (a, b) in zip(names, bounds, strict=True)})
     return header, body
+
+
+def _titles(text):
+    return [line.strip() for line in text.splitlines() if TITLE.match(line)]
+
+
+def _headers(text):
+    """Each block's header line: the line above a rule."""
+    lines = text.splitlines()
+    return [line for line, below in pairwise(lines) if below.startswith("─")]
 
 
 def _names(*args):
@@ -74,8 +89,32 @@ def test_given_active_and_inactive_rows_on_two_hosts_when_listed_without_options
     assert rows["c-webapp-lou"]["STATUS"] == "exited"
 
 
-def test_given_show_all_false_in_config_when_listed_then_active_rows_print_until_all_is_given(mixed):
-    mixed["sessions_list"]["show_all"] = False
+def test_given_a_canonical_session_with_no_runtime_row_when_listed_without_options_then_it_shows_as_stopped(
+    mixed, tmp_path
+):
+    register_canonical_worktree(tmp_path / "worktree", engine="c", session_name="c-myproject-zed")
+
+    rows = {row["SESSION"]: row for row in _table(_run("sessions", "list"))[1]}
+
+    assert rows["c-myproject-zed"]["STATUS"] == "stopped"
+    assert rows["c-myproject-zed"]["CLIENT"] == "Claude Code"
+    assert set(rows) >= EVERY
+
+
+@pytest.mark.parametrize("value", [False, True])
+def test_given_the_retired_show_all_key_in_config_when_listed_then_every_row_prints_with_one_warning(mixed, value):
+    mixed["sessions_list"]["show_all"] = value
+
+    result = CliRunner().invoke(_cli_group, ["sessions", "list"], terminal_width=200)
+
+    assert result.exit_code == 0, result.output
+    assert {row["SESSION"] for row in _table(result.stdout)[1]} == EVERY
+    assert result.stderr.count("show_all is retired and ignored") == 1
+    assert "filter = \"status = 'active'\"" in result.stderr
+
+
+def test_given_the_replacement_filter_for_show_all_when_listed_then_active_rows_print_until_all_is_given(mixed):
+    mixed["sessions_list"]["filter"] = "status = active"
 
     assert _names() == {CLAUDE_RUNNING, CODEX_RUNNING, AGY_RUNNING}
     assert _names("-a") == EVERY
@@ -147,6 +186,16 @@ def test_given_named_sessions_when_a_name_filter_is_given_then_only_matching_nam
         ("name LIKE 'cx-%'", {CODEX_RUNNING, CODEX_EXITED}),
         ("session not like '%-myproject-___'", set()),
         ("name LIKE 'P-MYPROJECT-PA_'", {PI_UNKNOWN}),
+        ("status LIKE 'active'", {CLAUDE_RUNNING, CODEX_RUNNING, AGY_RUNNING}),
+        ("status NOT LIKE 'active'", {CLAUDE_EXITED, CODEX_EXITED, PI_UNKNOWN}),
+        ("status LIKE 'inact%'", {CLAUDE_EXITED, CODEX_EXITED, PI_UNKNOWN}),
+        ("client LIKE 'cx'", {CODEX_RUNNING, CODEX_EXITED}),
+        ("client LIKE 'agy'", {AGY_RUNNING}),
+        ("client LIKE 'co%'", {CODEX_RUNNING, CODEX_EXITED}),
+        ("client LIKE 'claude%'", {CLAUDE_RUNNING, CLAUDE_EXITED}),
+        ("name LIKE 'cx!_%' ESCAPE '!'", set()),
+        ("name LIKE 'p-myproject-pa!t' escape '!'", {PI_UNKNOWN}),
+        ("name LIKE 'g-%-gu!%' ESCAPE '!' OR name LIKE 'g-%'", {AGY_RUNNING}),
         ("changed >= '2026-01-04'", {CLAUDE_EXITED, AGY_RUNNING, PI_UNKNOWN}),
         ("changed < 2026-01-02", {CODEX_EXITED}),
         ("client = 'pi' OR status = 'exited' AND client = 'codex'", {PI_UNKNOWN, CODEX_EXITED}),
@@ -188,6 +237,10 @@ def test_given_filters_on_different_fields_when_combined_then_a_row_must_match_e
         (["-F", "(client = 'codex'"], "expected ')'"),
         (["-F", "client = 'codex' extra"], "unexpected 'extra' at position 18"),
         (["-F", "client ; drop"], "unexpected character ';' at position 8"),
+        (["-F", "status LIKE 'sleeping'"], "unknown status 'sleeping'"),
+        (["-F", "client LIKE 'emacs'"], "unknown client 'emacs'"),
+        (["-F", "name LIKE 'x!' ESCAPE '!'"], "ends with its ESCAPE character"),
+        (["-F", "name LIKE 'x' ESCAPE 'ab'"], "ESCAPE takes one character"),
         (["-t", "sleeping"], "-t/--status: unknown status 'sleeping'"),
         (["-c", "emacs"], "-c/--client: unknown client 'emacs'"),
     ],
@@ -214,7 +267,7 @@ def test_given_a_filter_that_matches_nothing_when_listed_then_it_says_so(mixed):
 
     out = _run("sessions", "list")
 
-    assert "no sessions match the filters; -a/--all drops the [sessions_list] defaults" in out
+    assert "no sessions match the filters; -a/--all drops the [sessions_list] filter" in out
     assert "no sessions match the filters" in _run("sessions", "list", "-a", "-H", "host-z")
 
 
@@ -237,7 +290,28 @@ def test_given_columns_in_config_when_listed_then_they_print_in_that_order_until
     header, body = _table(_run("sessions", "list", "-C", "session,client,changed"))
     assert header.split() == ["SESSION", "CLIENT", "CHANGED"]
     assert {row["SESSION"] for row in body} == EVERY
-    assert _table(_run("sessions", "list", "--columns", "name", "-g", "client"))[0].split() == ["CLIENT", "SESSION"]
+
+
+def test_given_columns_that_reorder_the_grouping_column_when_listed_then_the_set_and_order_are_exact(mixed):
+    out = _run("sessions", "list", "-C", "name,status,host")
+    header, body = _table(out)
+
+    assert header.split() == ["SESSION", "STATUS", "HOST"]
+    assert [row["HOST"] for row in body] == [LOCAL, "", "", "", "", ""]
+    assert not _titles(out)
+
+
+def test_given_columns_without_the_grouping_column_when_listed_then_no_column_is_added_and_groups_get_titles(mixed):
+    out = _run("sessions", "list", "-C", "name,status")
+    header, body = _table(out)
+
+    assert header.split() == ["SESSION", "STATUS"]
+    assert _titles(out) == [f"HOST: {LOCAL}"]
+    assert {row["SESSION"] for row in body} == EVERY
+
+    out = _run("sessions", "list", "--columns", "name", "-g", "client")
+    assert _table(out)[0].split() == ["SESSION"]
+    assert _titles(out) == ["CLIENT: Antigravity", "CLIENT: Claude Code", "CLIENT: Codex", "CLIENT: Pi"]
 
 
 @pytest.mark.parametrize(
@@ -288,8 +362,9 @@ def test_given_sort_directions_when_listed_then_each_key_sorts_its_way_and_the_o
 def test_given_group_by_client_when_listed_then_each_client_is_one_group_named_once(mixed):
     header, body = _table(_run("sessions", "list", "-g", "client"))
 
-    assert header.split()[0] == "CLIENT"
+    assert header.split()[:3] == ["HOST", "CLIENT", "SESSION"]
     assert [row["CLIENT"] for row in body if row["CLIENT"]] == ["Antigravity", "Claude Code", "Codex", "Pi"]
+    assert all(row["HOST"] == LOCAL for row in body)
 
 
 @pytest.fixture
@@ -322,6 +397,41 @@ def test_given_a_terminal_narrower_than_the_table_when_listed_then_columns_wrap_
     for block_start in (out.index(header) for header in headers):
         block = out[block_start:].split("\n\n")[0]
         assert all(name in block for name in EVERY)
+
+
+def _blocks(text):
+    """Each column block's text, from its header line to the line before the next block's header."""
+    lines = text.splitlines()
+    starts = [i for i, (_, below) in enumerate(pairwise(lines)) if below.startswith("─")]
+    return ["\n".join(lines[a:b]) for a, b in zip(starts, [*starts[1:], len(lines)], strict=True)]
+
+
+def test_given_session_last_in_the_columns_when_the_terminal_is_30_wide_then_every_block_starts_with_session(
+    mixed, terminal
+):
+    terminal(30)
+    out = _run("sessions", "list", "-g", "none", "-C", "host,client,status,cause,changed,relaunch,session")
+    headers = _headers(out)
+
+    assert len(headers) >= 3
+    assert all(header.split()[0] == "SESSION" for header in headers)
+    assert all(len(line) <= 30 for line in out.splitlines())
+    assert all(header.endswith(" \\") for header in headers[:-1])
+    shown = " ".join(headers)
+    for column in ("HOST", "CLIENT", "STATUS", "CAUSE", "CHANGED", "RELAUNCH"):
+        assert shown.split().count(column) == 1
+    for block in _blocks(out):
+        assert all(name in block for name in EVERY)
+
+
+def test_given_no_session_column_when_the_terminal_is_narrow_then_the_first_column_starts_every_block(mixed, terminal):
+    terminal(30)
+    out = _run("sessions", "list", "-g", "none", "-C", "host,client,status,cause,changed,relaunch")
+    headers = _headers(out)
+
+    assert len(headers) >= 3
+    assert all(header.split()[0] == "HOST" for header in headers)
+    assert all(len(line) <= 30 for line in out.splitlines())
 
 
 def test_given_a_terminal_wide_enough_when_listed_then_the_table_is_one_block(mixed, terminal):
