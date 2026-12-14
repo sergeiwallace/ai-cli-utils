@@ -269,6 +269,59 @@ def squashed(slot):
     return slot
 
 
+@pytest.fixture
+def reverted(slot):
+    """A branch with unique commits that restore the original README."""
+    wt = slot["wt"]
+    _commit(wt, {"README.md": "hi\nsecond line\n"}, "edit readme")
+    _commit(wt, {"README.md": "hi\n"}, "restore readme")
+    return slot
+
+
+def test_given_no_net_added_lines_and_matching_touched_paths_when_retiring_then_preview_succeeds(reverted):
+    repo, wt = reverted["repo"], reverted["wt"]
+    _land_on_main(repo, {"other.md": "main only\n"}, "unrelated change")
+    before = _everything(reverted)
+
+    code, out, err = _retire(repo, "-n")
+
+    assert code == 0, out + err
+    assert f"{NAME}: would retire {wt}" in out
+    assert f"anchor: {ANCHORS}/{BRANCH} -> {_ref(wt, 'HEAD')} (write)" in out
+    assert _everything(reverted) == before
+
+
+def test_given_no_net_added_lines_and_a_different_touched_blob_when_retiring_then_it_is_refused(reverted):
+    _land_on_main(reverted["repo"], {"README.md": "different on main\n"}, "change readme")
+
+    err = _refused(reverted, "-n")
+
+    assert "it adds no line, so no content proves it landed on refs/remotes/origin/main" in err
+
+
+def test_given_only_line_deletions_landed_on_main_when_retiring_then_preview_succeeds(slot):
+    repo, wt = slot["repo"], slot["wt"]
+    _commit(wt, {"README.md": ""}, "clear readme")
+    _land_on_main(repo, {"README.md": ""}, "land readme deletion")
+
+    code, out, err = _retire(repo, "-n")
+
+    assert code == 0, out + err
+    assert f"{NAME}: would retire {wt}" in out
+
+
+def test_given_matching_touched_paths_and_local_changes_when_retiring_then_each_local_file_blocks(reverted):
+    wt = reverted["wt"]
+    (wt / "README.md").write_text("uncommitted edit\n")
+    (wt / "notes.txt").write_text("untracked notes\n")
+
+    err = _refused(reverted, "-n")
+
+    assert "uncommitted: README.md" in err
+    assert "untracked: notes.txt" in err
+    assert "it adds no line" not in err
+
+
 def test_given_a_squash_merged_branch_when_retired_then_it_is_removed_and_its_original_tip_anchored(squashed):
     repo, wt = squashed["repo"], squashed["wt"]
     tip = _ref(repo, f"refs/heads/{BRANCH}")

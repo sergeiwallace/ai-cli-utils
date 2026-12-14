@@ -32,8 +32,8 @@ alone refuses every squash-merged slot. The content proof covers that case, line
 line against the target's current tree: every line the branch adds since its
 merge-base must be on the target at the same path, have been there at some commit
 since the merge-base (it landed and was rewritten later), or have replaced a base line
-the target also rewrote (the target moved on past it). A branch that adds no line at all
-proves nothing and still refuses.
+the target also rewrote (the target moved on past it). When a branch adds no line,
+every path touched by its unique commits must match at the branch and target tips.
 
 A locked checkout takes the dead-checkout proof instead of the content checks. A launch
 killed while ``git worktree add`` was still populating the checkout leaves it locked as
@@ -205,7 +205,8 @@ def _unlanded_lines(repo: Path, head: str, target: str) -> dict[str, list[str]] 
     its lines, since git cannot say which of its additions is an insertion.
 
     A binary path has landed only when the target's blob is the branch's. A branch that
-    adds nothing is reported under ``""``: no content was compared, so nothing is proved.
+    adds nothing is reported under ``""`` unless its unique commits touched paths and every
+    one matches at both tips. The path list includes merge diffs and reverted changes.
     """
     base = _git(repo, "merge-base", head, target).stdout.strip()
     if not base:
@@ -244,9 +245,34 @@ def _unlanded_lines(repo: Path, head: str, target: str) -> dict[str, list[str]] 
             return None
         if absent:
             unlanded[path] = absent
-    if not compared:
-        unlanded[""] = []
-    return unlanded
+    if compared:
+        return unlanded
+
+    target_tip = _resolve(repo, target)
+    if target_tip is None:
+        return None
+    touched = _git(
+        repo,
+        "log",
+        "--format=",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--diff-merges=separate",
+        "--ignore-submodules=none",
+        "--root",
+        f"{target_tip}..{head}",
+        "--",
+    )
+    differing = _git(
+        repo, "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", head, target_tip, "--"
+    )
+    if touched.returncode != 0 or differing.returncode != 0:
+        return None
+    touched_paths = set(filter(None, touched.stdout.split("\0")))
+    if touched_paths and touched_paths.isdisjoint(differing.stdout.split("\0")):
+        return {}
+    return {"": []}
 
 
 def _never_on_target(repo: Path, base: str, target: str, path: str, lines: list[str]) -> list[str] | None:
