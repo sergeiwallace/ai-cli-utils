@@ -1,19 +1,19 @@
 $ ai sessions list -g client -s name:desc
-HOST     CLIENT        SESSION            STATUS    CAUSE         CHANGED                RELAUNCH
-─────────────────────────────────────────────────────────────────────────────────────────────────
-host-b   Antigravity   g-webapp-lou       exited    manual_exit   2026-01-04T00:00:00Z   auto
-host-a                 g-myproject-gus    running                 2026-12-13T22:00:00Z   auto
+HOST     CLIENT        SESSION          STATUS    CAUSE         CHANGED                RELAUNCH
+───────────────────────────────────────────────────────────────────────────────────────────────
+host-b   Antigravity   g-webapp-1       exited    manual_exit   2026-01-04T00:00:00Z   auto
+host-a                 g-myproject-1    running                 2026-12-13T22:00:00Z   auto
 
-host-b   Claude Code   c-webapp-max       running                 2026-01-04T00:00:00Z   auto
-host-a                 c-myproject-zed    stopped
-host-a                 c-myproject-eve    exited    manual_exit   2026-12-13T23:00:00Z   auto
-host-a                 c-myproject-ada    running                 2026-12-13T20:00:00Z   auto
+host-b   Claude Code   c-webapp-1       running                 2026-01-04T00:00:00Z   auto
+host-a                 c-myproject-5    stopped
+host-a                 c-myproject-4    exited    manual_exit   2026-12-13T23:00:00Z   auto
+host-a                 c-myproject-1    running                 2026-12-13T20:00:00Z   auto
 
-host-b   Codex         cx-webapp-kim      running                 2026-01-04T00:00:00Z   auto
-host-a                 cx-myproject-cyd   running                 2026-12-13T21:00:00Z   auto
-host-a                 cx-myproject-col   exited    crash         2026-12-13T19:00:00Z   auto
+host-b   Codex         cx-webapp-1      running                 2026-01-04T00:00:00Z   auto
+host-a                 cx-myproject-2   running                 2026-12-13T21:00:00Z   auto
+host-a                 cx-myproject-1   exited    crash         2026-12-13T19:00:00Z   auto
 
-host-b   Pi            p-webapp-ned       exited    crash         2026-01-04T00:00:00Z   auto
-host-a                 p-myproject-pat    exited    manual_exit   2026-12-14T00:00:00Z   auto
-2026-12-13 20:00:05 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
+host-b   Pi            p-webapp-1       exited    crash         2026-01-04T00:00:00Z   auto
+host-a                 p-myproject-1    exited    manual_exit   2026-12-14T00:00:00Z   auto
+2026-12-13 20:08:10 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
 $

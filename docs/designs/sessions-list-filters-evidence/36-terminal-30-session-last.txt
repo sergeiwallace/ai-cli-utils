@@ -1,119 +1,100 @@
 $ ai sessions list -g none -C
 host,client,status,cause,chang
 ed,relaunch,session
-SESSION            HOST   \
+SESSION          HOST   \
+───────────────────────
+c-myproject-1    host-a
+c-webapp-1       host-b
+cx-myproject-2   host-a
+cx-webapp-1      host-b
+g-myproject-1    host-a
+c-myproject-4    host-a
+c-myproject-5    host-a
+cx-myproject-1   host-a
+g-webapp-1       host-b
+p-myproject-1    host-a
+p-webapp-1       host-b
+
+SESSION          CLIENT      \
+────────────────────────────
+c-myproject-1    Claude Code
+c-webapp-1       Claude Code
+cx-myproject-2   Codex
+cx-webapp-1      Codex
+g-myproject-1    Antigravity
+c-myproject-4    Claude Code
+c-myproject-5    Claude Code
+cx-myproject-1   Codex
+g-webapp-1       Antigravity
+p-myproject-1    Pi
+p-webapp-1       Pi
+
+SESSION          STATUS  \
+────────────────────────
+c-myproject-1    running
+c-webapp-1       running
+cx-myproject-2   running
+cx-webapp-1      running
+g-myproject-1    running
+c-myproject-4    exited
+c-myproject-5    stopped
+cx-myproject-1   exited
+g-webapp-1       exited
+p-myproject-1    exited
+p-webapp-1       exited
+
+SESSION          CAUSE       \
+────────────────────────────
+c-myproject-1
+c-webapp-1
+cx-myproject-2
+cx-webapp-1
+g-myproject-1
+c-myproject-4    manual_exit
+c-myproject-5
+cx-myproject-1   crash
+g-webapp-1       manual_exit
+p-myproject-1    manual_exit
+p-webapp-1       crash
+
+SESSION          CHANGED     \
+────────────────────────────
+c-myproject-1    2026-12-13T
+                 20:00:00Z
+c-webapp-1       2026-01-04T
+                 00:00:00Z
+cx-myproject-2   2026-12-13T
+                 21:00:00Z
+cx-webapp-1      2026-01-04T
+                 00:00:00Z
+g-myproject-1    2026-12-13T
+                 22:00:00Z
+c-myproject-4    2026-12-13T
+                 23:00:00Z
+c-myproject-5
+cx-myproject-1   2026-12-13T
+                 19:00:00Z
+g-webapp-1       2026-01-04T
+                 00:00:00Z
+p-myproject-1    2026-12-14T
+                 00:00:00Z
+p-webapp-1       2026-01-04T
+                 00:00:00Z
+
+SESSION          RELAUNCH
 ─────────────────────────
-c-myproject-ada    host-a
-c-webapp-max       host-b
-cx-myproject-cyd   host-a
-cx-webapp-kim      host-b
-g-myproject-gus    host-a
-c-myproject-eve    host-a
-c-myproject-zed    host-a
-cx-myproject-col   host-a
-g-webapp-lou       host-b
-p-myproject-pat    host-a
-p-webapp-ned       host-b
-
-SESSION            CLIENT    \
-────────────────────────────
-c-myproject-ada    Claude
-                   Code
-c-webapp-max       Claude
-                   Code
-cx-myproject-cyd   Codex
-cx-webapp-kim      Codex
-g-myproject-gus    Antigravi
-                   ty
-c-myproject-eve    Claude
-                   Code
-c-myproject-zed    Claude
-                   Code
-cx-myproject-col   Codex
-g-webapp-lou       Antigravi
-                   ty
-p-myproject-pat    Pi
-p-webapp-ned       Pi
-
-SESSION            STATUS  \
-──────────────────────────
-c-myproject-ada    running
-c-webapp-max       running
-cx-myproject-cyd   running
-cx-webapp-kim      running
-g-myproject-gus    running
-c-myproject-eve    exited
-c-myproject-zed    stopped
-cx-myproject-col   exited
-g-webapp-lou       exited
-p-myproject-pat    exited
-p-webapp-ned       exited
-
-SESSION            CAUSE     \
-────────────────────────────
-c-myproject-ada
-c-webapp-max
-cx-myproject-cyd
-cx-webapp-kim
-g-myproject-gus
-c-myproject-eve    manual_ex
-                   it
-c-myproject-zed
-cx-myproject-col   crash
-g-webapp-lou       manual_ex
-                   it
-p-myproject-pat    manual_ex
-                   it
-p-webapp-ned       crash
-
-SESSION            CHANGED   \
-────────────────────────────
-c-myproject-ada    2026-12-1
-                   3T20:00:0
-                   0Z
-c-webapp-max       2026-01-0
-                   4T00:00:0
-                   0Z
-cx-myproject-cyd   2026-12-1
-                   3T21:00:0
-                   0Z
-cx-webapp-kim      2026-01-0
-                   4T00:00:0
-                   0Z
-g-myproject-gus    2026-12-1
-                   3T22:00:0
-                   0Z
-c-myproject-eve    2026-12-1
-                   3T23:00:0
-                   0Z
-c-myproject-zed
-cx-myproject-col   2026-12-1
-                   3T19:00:0
-                   0Z
-g-webapp-lou       2026-01-0
-                   4T00:00:0
-                   0Z
-p-myproject-pat    2026-12-1
-                   4T00:00:0
-                   0Z
-p-webapp-ned       2026-01-0
-                   4T00:00:0
-                   0Z
-
-SESSION            RELAUNCH
-───────────────────────────
-c-myproject-ada    auto
-c-webapp-max       auto
-cx-myproject-cyd   auto
-cx-webapp-kim      auto
-g-myproject-gus    auto
-c-myproject-eve    auto
-c-myproject-zed
-cx-myproject-col   auto
-g-webapp-lou       auto
-p-myproject-pat    auto
-p-webapp-ned       auto
-2026-12-13 20:00:13 EST [sessi
+c-myproject-1    auto
+c-webapp-1       auto
+cx-myproject-2   auto
+cx-webapp-1      auto
+g-myproject-1    auto
+c-myproject-4    auto
+c-myproject-5
+cx-myproject-1   auto
+g-webapp-1       auto
+p-myproject-1    auto
+p-webapp-1       auto
+2026-12-13 20:08:21 EST [sessi
 ons] list: host-b: published s
 napshot from 2026-01-04T00:00:
 00Z (344 days old; stale)

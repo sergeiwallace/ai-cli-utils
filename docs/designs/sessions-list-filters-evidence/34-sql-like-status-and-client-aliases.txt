@@ -1,8 +1,8 @@
 $ ai sessions list -F "status LIKE 'active' AND client LIKE 'cx'"
-HOST     CLIENT   SESSION            STATUS    CAUSE   CHANGED                RELAUNCH
-──────────────────────────────────────────────────────────────────────────────────────
-host-a   Codex    cx-myproject-cyd   running           2026-12-13T21:00:00Z   auto
+HOST     CLIENT   SESSION          STATUS    CAUSE   CHANGED                RELAUNCH
+────────────────────────────────────────────────────────────────────────────────────
+host-a   Codex    cx-myproject-2   running           2026-12-13T21:00:00Z   auto
 
-host-b   Codex    cx-webapp-kim      running           2026-01-04T00:00:00Z   auto
-2026-12-13 20:00:11 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
+host-b   Codex    cx-webapp-1      running           2026-01-04T00:00:00Z   auto
+2026-12-13 20:08:19 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
 $

@@ -24,12 +24,12 @@ The command ran against throwaway states with generic names only, never a real h
 - This host's registry: one running and one exited session per client, and an exited Pi session.
   The running ones are held by real tmux sessions on a private tmux server (`TMUX_TMPDIR`), so the
   command's own liveness check keeps them running. The canonical worktree registry holds one more
-  session, `c-myproject-zed`, with no runtime row, so it lists as stopped.
+  session, `c-myproject-5`, with no runtime row, so it lists as stopped.
 - A bare Git publication remote holding a published snapshot for `host-b`, written with the same
   publisher `ai sessions publish` uses, so the group scope reads it as it would another host's.
 - For `35` only, a second state that adds exited rows whose names hold a literal `_`
-  (`c-my_app-ada`) or `%` (`c-50%off-cyd`), beside names one wildcard away (`c-myxapp-bob`,
-  `c-50xoff-dan`, `c-50off-eve`).
+  (`c-my_app-1`) or `%` (`c-50%off-1`), beside names one wildcard away (`c-myxapp-1`,
+  `c-50xoff-1`, `c-50off-1`).
 
 Each pane ran on its own tmux server on a private socket, sized with `new-session -d -x W -y H`,
 with the status line off, a clean `bash --noprofile --norc` and a `$ ` prompt. Each command was

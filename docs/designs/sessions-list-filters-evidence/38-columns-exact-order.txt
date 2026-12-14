@@ -1,17 +1,17 @@
 $ ai sessions list -C name,status,host
-SESSION            STATUS    HOST
-───────────────────────────────────
-c-myproject-ada    running   host-a
-cx-myproject-cyd   running
-g-myproject-gus    running
-c-myproject-eve    exited
-c-myproject-zed    stopped
-cx-myproject-col   exited
-p-myproject-pat    exited
+SESSION          STATUS    HOST
+─────────────────────────────────
+c-myproject-1    running   host-a
+cx-myproject-2   running
+g-myproject-1    running
+c-myproject-4    exited
+c-myproject-5    stopped
+cx-myproject-1   exited
+p-myproject-1    exited
 
-c-webapp-max       running   host-b
-cx-webapp-kim      running
-g-webapp-lou       exited
-p-webapp-ned       exited
-2026-12-13 20:00:14 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
+c-webapp-1       running   host-b
+cx-webapp-1      running
+g-webapp-1       exited
+p-webapp-1       exited
+2026-12-13 20:08:22 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
 $
