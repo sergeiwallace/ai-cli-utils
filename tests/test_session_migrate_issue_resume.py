@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import subprocess
+from unittest.mock import patch
 
 import pytest
 import test_session_migrate
-from test_session_migrate import NEW, OLD, _assignees, _migrate
+from test_session_migrate import NEW, OLD, _assignees, _migrate, run_cli
 
 from ai_cli import session_migrate as migration
 
@@ -47,3 +48,37 @@ def test_given_an_issue_updated_before_comment_completion_when_retried_then_exac
     assert _migrate(stores["repo"], "-y")[0] == 0
     assert stores["db"].read_text() == before
     assert _assignees(stores)["TST-5"] == "other-1"
+
+
+def _rewrite_notes(stores, created_at: str) -> None:
+    """Every re-key note rewritten into placeholder names, as a store-text scrub leaves it."""
+    data = json.loads(stores["db"].read_text())
+    for issues in data["stores"].values():
+        for issue in issues:
+            if issue.get("comments"):
+                issue["comments"] = [
+                    {"text": "Re-keyed from session-1 to session-2 by `ai migrate-session`.", "created_at": created_at}
+                ]
+    stores["db"].write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize(
+    ("created_at", "state"),
+    [("2999-01-01T00:00:00Z", "complete"), ("2000-01-01T00:00:00Z", "partial")],
+)
+def test_given_a_finished_migration_whose_notes_were_rewritten_when_status_all_replans_then_only_a_note_from_after_the_migration_counts(
+    stores, created_at, state
+):
+    code, out, err = _migrate(stores["repo"], "-y")
+    assert code == 0, out + err
+    _rewrite_notes(stores, created_at)
+
+    with (
+        patch("ai_cli.session._tmux_session_names", return_value=[]),
+        patch("ai_cli.config._get_projects_dir", return_value=stores["repo"].parent),
+    ):
+        code, out, err = run_cli(["ai", "migrate-session", "--status", "--all"])
+
+    row = next(line.partition("migrate: ")[2] for line in out.splitlines() if f"{OLD} | {NEW} | " in line)
+    assert row.split(" | ")[3] == state, out + err
+    assert ("beads issue" in row) is (state == "partial"), row
