@@ -26,6 +26,7 @@ _DEFAULT_LIMIT_MB = 2048
 _RESERVATION_MARGIN_MB = 1024
 _CHILD_RESERVATION_BYTES = (_DEFAULT_LIMIT_MB + _RESERVATION_MARGIN_MB) * _MIB
 _CHILD_PYTEST_HANG_SECONDS = 900
+_RUNAWAY_HOLD_SECONDS = 60
 _HAS_PSUTIL = importlib.util.find_spec("psutil") is not None
 _HAS_RANDOMLY = importlib.util.find_spec("pytest_randomly") is not None
 _KEEP_TEST_ORDER = ["--randomly-dont-reorganize"] if _HAS_RANDOMLY else []
@@ -251,8 +252,10 @@ import time
 
 def test_synthetic_runaway_allocation():
     chunks = [bytearray(8 * 1024 * 1024) for _ in range({_ALLOCATION_CHUNKS})]
+    deadline = time.monotonic() + {_RUNAWAY_HOLD_SECONDS}
+    while time.monotonic() < deadline:
+        time.sleep(0.05)
     print(f"allocation completed: {{len(chunks)}} chunks")
-    time.sleep(1)
 """,
         encoding="utf-8",
     )
@@ -615,8 +618,10 @@ import time
 
 def test_synthetic_runaway_allocation():
     chunks = [bytearray(8 * 1024 * 1024) for _ in range({_ALLOCATION_CHUNKS})]
+    deadline = time.monotonic() + {_RUNAWAY_HOLD_SECONDS}
+    while time.monotonic() < deadline:
+        time.sleep(0.05)
     print(f"allocation completed: {{len(chunks)}} chunks")
-    time.sleep(1)
 """,
         encoding="utf-8",
     )
@@ -887,8 +892,10 @@ import time
 
 def test_the_ballooning_test():
     chunks = [bytearray(8 * 1024 * 1024) for _ in range({_ALLOCATION_CHUNKS})]
+    deadline = time.monotonic() + {_RUNAWAY_HOLD_SECONDS}
+    while time.monotonic() < deadline:
+        time.sleep(0.05)
     print(f"allocation completed: {{len(chunks)}} chunks")
-    time.sleep(1)
 """,
         encoding="utf-8",
     )
