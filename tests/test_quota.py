@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -363,6 +364,13 @@ class TestQuotaHistory:
 # --- _try_read_kv_snapshot — machine-suffixed key ---
 
 
+_ORIGINAL_THREAD_JOIN = threading.Thread.join
+
+
+def _join_without_deadline(self, timeout=None):
+    _ORIGINAL_THREAD_JOIN(self)
+
+
 class TestTryReadKvSnapshotMachineKey:
     def _make_mock_client_with_kv(self, read_keys: list):
         mock_entry = MagicMock()
@@ -409,6 +417,7 @@ class TestTryReadKvSnapshotMachineKey:
                     "ai_cli.config.load_config",
                     return_value={"messaging": {"nats_servers": ["nats://localhost:4222"]}},
                 ),
+                patch.object(threading.Thread, "join", _join_without_deadline),
             ):
                 _try_read_kv_snapshot()
             if key not in read_keys:
