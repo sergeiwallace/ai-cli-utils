@@ -47,8 +47,8 @@ START_RESUME_ATTACH = (
     ("ai c -F -r", "Resume this machine's firstmate session"),
     (
         "ai sessions",
-        "List running sessions within the machine profile's visibility limit. "
-        "Use `ai sessions list -a` to include other session states",
+        "List every session, active and inactive, within the machine profile's visibility limit. "
+        "Filter with `ai sessions list -t active -c codex` or `-F \"client = 'agy'\"`",
     ),
 )
 
