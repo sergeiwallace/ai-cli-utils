@@ -539,10 +539,10 @@ def test_given_unregistered_configured_host_when_listed_then_its_id_and_one_warn
 
 def test_given_own_snapshot_when_listed_then_each_session_keeps_its_local_state(configured_fleet):
     out = _run("sessions", "list", "-S", "fleet")
-    bob = [line for line in out.splitlines() if "c-myproject-3" in line]
+    listed = [line for line in out.splitlines() if "c-myproject-3" in line]
 
-    assert len(bob) == 1
-    assert "2026-01-01T00:00:00Z" in bob[0]
+    assert len(listed) == 1
+    assert "2026-01-01T00:00:00Z" in listed[0]
     assert "host-a: published snapshot from" not in out
 
 
@@ -571,7 +571,7 @@ def test_given_canonical_sessions_without_runtime_rows_when_listed_then_both_hos
         }
     )
     entries = {}
-    for token, machine in (("session-1", "host-a"), ("session-2", "host-c"), ("bob", "host-a")):
+    for token, machine in (("session-1", "host-a"), ("session-2", "host-c"), ("3", "host-a")):
         row = {
             "kind": "session",
             "title": f"myproject-{token}",
@@ -582,7 +582,7 @@ def test_given_canonical_sessions_without_runtime_rows_when_listed_then_both_hos
     tree = publisher.tree(entries)
     commit = publisher.git("commit-tree", tree, "-m", "Register test sessions")
     publisher.git("update-ref", ref, commit)
-    register_canonical_worktree(tmp_path / "worktree", engine="c", session_name="c-myproject-3")
+    register_canonical_worktree(tmp_path / "worktree", engine="c", session_name="c-myproject-6")
 
     default = _run("sessions", "list", "-S", "fleet")
     assert "c-myproject-session-1" in default and "c-myproject-session-2" in default
@@ -591,7 +591,7 @@ def test_given_canonical_sessions_without_runtime_rows_when_listed_then_both_hos
 
     assert rows["c-myproject-session-1"]["STATUS"] == "stopped"
     assert rows["c-myproject-session-2"]["STATUS"] == "remote"
-    assert rows["c-myproject-3"]["STATUS"] == "stopped"
+    assert rows["c-myproject-6"]["STATUS"] == "stopped"
     assert out.count("c-myproject-3") == 1
     assert rows["c-myproject-3"]["STATUS"] == "running"
 

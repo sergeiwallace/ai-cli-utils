@@ -73,7 +73,12 @@ def _headers(text):
 
 
 def _names(*args):
-    return {row["SESSION"] for row in _table(_run("sessions", "list", *args))[1]}
+    """The listed session names; an empty result is the no-match line alone, with no header."""
+    out = _run("sessions", "list", *args)
+    if not _headers(out):
+        assert "no sessions match the filters" in out, out
+        return set()
+    return {row["SESSION"] for row in _table(out)[1]}
 
 
 def _refused(*args):
