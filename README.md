@@ -272,6 +272,13 @@ For an older conversation whose title does not identify the slot, use
 `ai g NAME -J UUID` to bind a known ID to a missing or unconfirmed slot.
 `agy conversations list` lists saved conversations on the host.
 
+### Default model and effort
+
+`ai c`, `ai cx` and `ai g` take a default model and reasoning effort from an optional per-host
+policy file, `${XDG_CONFIG_HOME:-~/.config}/ai-fleet/session-model.json`. A flag on the command
+line always wins, and a missing or invalid file changes nothing. Fields and precedence:
+[session model policy](docs/reference/session-model-policy.md).
+
 ### Command index
 
 Every `ai` command and what it does. Each links to its section of the generated
