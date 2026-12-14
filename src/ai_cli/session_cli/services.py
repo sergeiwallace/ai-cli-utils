@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import TypeGuard
 
 from .. import config as _config
 from .. import output as _out
@@ -93,7 +94,7 @@ def _sidecar_unit_manager_available() -> bool:
 _ENSURE_ACTIONS = frozenset({"skipped", "none", "started", "failed"})
 
 
-def _is_ensure_shape(result: object) -> bool:
+def _is_ensure_shape(result: object) -> TypeGuard[dict[str, str]]:
     """Whether ``result`` is the frozen ``agent-wake service ensure --json`` object."""
     return (
         isinstance(result, dict)
