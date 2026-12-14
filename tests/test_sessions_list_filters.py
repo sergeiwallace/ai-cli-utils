@@ -29,16 +29,20 @@ TITLE = re.compile(r"^(HOST|CLIENT|STATUS|RELAUNCH): ")
 def mixed(host):
     """This host runs one session of each client, with exited and unknown rows beside them."""
     cfg, write = host
-    write(
+    write(*_mixed_records())
+    cfg["sessions_list"] = {"scope": "host"}
+    return cfg
+
+
+def _mixed_records():
+    return [
         _record(CLAUDE_RUNNING, "running", changed="2026-01-02T00:00:00Z"),
         _record(CLAUDE_EXITED, "exited", changed="2026-01-05T00:00:00Z"),
         _record(CODEX_RUNNING, "running", changed="2026-01-03T00:00:00Z"),
         _record(CODEX_EXITED, "exited", changed="2026-01-01T00:00:00Z"),
         _record(AGY_RUNNING, "running", changed="2026-01-04T00:00:00Z"),
         _record(PI_UNKNOWN, "unknown", changed="2026-01-06T00:00:00Z"),
-    )
-    cfg["sessions_list"] = {"scope": "host"}
-    return cfg
+    ]
 
 
 def _table(text):
@@ -193,9 +197,7 @@ def test_given_named_sessions_when_a_name_filter_is_given_then_only_matching_nam
         ("client LIKE 'agy'", {AGY_RUNNING}),
         ("client LIKE 'co%'", {CODEX_RUNNING, CODEX_EXITED}),
         ("client LIKE 'claude%'", {CLAUDE_RUNNING, CLAUDE_EXITED}),
-        ("name LIKE 'cx!_%' ESCAPE '!'", set()),
         ("name LIKE 'p-myproject-pa!t' escape '!'", {PI_UNKNOWN}),
-        ("name LIKE 'g-%-gu!%' ESCAPE '!' OR name LIKE 'g-%'", {AGY_RUNNING}),
         ("changed >= '2026-01-04'", {CLAUDE_EXITED, AGY_RUNNING, PI_UNKNOWN}),
         ("changed < 2026-01-02", {CODEX_EXITED}),
         ("client = 'pi' OR status = 'exited' AND client = 'codex'", {PI_UNKNOWN, CODEX_EXITED}),
@@ -210,6 +212,47 @@ def test_given_named_sessions_when_a_name_filter_is_given_then_only_matching_nam
 def test_given_mixed_rows_when_an_sql_filter_is_given_then_only_matching_rows_print(mixed, expression, expected):
     assert _names("-F", expression) == expected
     assert _names("--sql-filter", expression) == expected
+
+
+UNDERSCORE, UNDERSCORE_MISS = "c-my_app-ada", "c-myxapp-bob"
+PERCENT, PERCENT_MISS, PERCENT_EMPTY = "c-50%off-cyd", "c-50xoff-dan", "c-50off-eve"
+
+
+@pytest.fixture
+def wildcards(host):
+    """Beside the mixed rows, names holding a literal ``_`` or ``%`` and names one wildcard away from them."""
+    cfg, write = host
+    rows = [UNDERSCORE, UNDERSCORE_MISS, PERCENT, PERCENT_MISS, PERCENT_EMPTY]
+    write(*_mixed_records(), *(_record(name, "running") for name in rows))
+    cfg["sessions_list"] = {"scope": "host"}
+    return cfg
+
+
+@pytest.mark.parametrize(
+    ("escaped", "unescaped", "exact", "wider"),
+    [
+        ("name LIKE '%#_%' ESCAPE '#'", "name LIKE 'c-my_app-%'", {UNDERSCORE}, {UNDERSCORE, UNDERSCORE_MISS}),
+        ("name LIKE 'c-my!_app-%' escape '!'", "name LIKE 'c-my_app-%'", {UNDERSCORE}, {UNDERSCORE, UNDERSCORE_MISS}),
+        (
+            "name LIKE '%#%%' ESCAPE '#'",
+            "name LIKE 'c-50%off-%'",
+            {PERCENT},
+            {PERCENT, PERCENT_MISS, PERCENT_EMPTY},
+        ),
+        (
+            "name LIKE 'c-50!%off-___' ESCAPE '!'",
+            "name LIKE 'c-50%off-___'",
+            {PERCENT},
+            {PERCENT, PERCENT_MISS, PERCENT_EMPTY},
+        ),
+    ],
+)
+def test_given_names_with_literal_wildcards_when_like_escapes_them_then_only_those_names_match(
+    wildcards, escaped, unescaped, exact, wider
+):
+    assert _names("-F", escaped) == exact
+    assert _names("-F", unescaped) == wider
+    assert wider > exact
 
 
 @pytest.mark.parametrize(
