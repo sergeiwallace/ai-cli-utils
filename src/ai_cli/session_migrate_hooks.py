@@ -5,6 +5,7 @@ migration by dropping a TOML file into ``<config dir>/migrate-session.d/``::
 
     name = "notes"
     argv = ["python3", "~/bin/notes_rekey.py"]
+    timeout_s = 120   # optional; seconds one run may take
 
 ``migrate-session`` runs every hook, sorted by filename, as
 ``argv + ["--old", OLD, "--new", NEW]``: with ``--dry-run`` while it plans (a
@@ -41,6 +42,8 @@ BEADS_PUBLISH_FILE = "beads.toml"
 STORE_PLACEHOLDER = "{store}"
 #: Seconds one publish may run when its file names no ``timeout_s``.
 DEFAULT_PUBLISH_TIMEOUT_S = 600.0
+DEFAULT_HOOK_TIMEOUT_S = 120.0
+TIMED_OUT_EXIT = 124
 
 
 class HookConfigError(ValueError):
@@ -57,6 +60,7 @@ class Hook:
     argv: tuple[str, ...]
     path: Path
     status: str = "pending"
+    timeout_s: float = DEFAULT_HOOK_TIMEOUT_S
 
 
 @dataclass(frozen=True)
@@ -108,8 +112,15 @@ def load_hooks(directory: Path | None = None) -> list[Hook]:
         argv = data.get("argv")
         if not isinstance(argv, list) or not argv or not all(isinstance(arg, str) for arg in argv) or not argv[0]:
             raise HookConfigError(f"hook file {path}: field 'argv' must be a non-empty list of strings")
-        hooks.append(Hook(name=name.strip(), argv=tuple(argv), path=path))
+        timeout = data.get("timeout_s", DEFAULT_HOOK_TIMEOUT_S)
+        if not _positive_seconds(timeout):
+            raise HookConfigError(f"hook file {path}: field 'timeout_s' must be a positive number of seconds")
+        hooks.append(Hook(name=name.strip(), argv=tuple(argv), path=path, timeout_s=float(timeout)))
     return hooks
+
+
+def _positive_seconds(value: object) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int | float) and value > 0
 
 
 def _program(argv: tuple[str, ...]) -> list[str]:
@@ -150,7 +161,7 @@ def load_beads_publish(directory: Path | None = None) -> BeadsPublish | None:
     if not any(STORE_PLACEHOLDER in arg for arg in argv):
         raise HookConfigError(f"publish file {path}: field 'argv' must name the {STORE_PLACEHOLDER} placeholder")
     timeout = data.get("timeout_s", DEFAULT_PUBLISH_TIMEOUT_S)
-    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0:
+    if not _positive_seconds(timeout):
         raise HookConfigError(f"publish file {path}: field 'timeout_s' must be a positive number of seconds")
     return BeadsPublish(tuple(argv), float(timeout))
 
@@ -161,7 +172,7 @@ def publish_command(argv: tuple[str, ...], store: Path) -> list[str]:
 
 
 def run_hook(hook: Hook, old: str, new: str, *, dry_run: bool, cwd: Path | None = None) -> HookRun:
-    """Run ``hook`` once; a program that cannot be started is a failed run, never an exception."""
+    """Run ``hook`` once; a program that cannot be started or runs past its ``timeout_s`` is a failed run."""
     try:
         proc = subprocess.run(
             _command(hook, old, new, dry_run),
@@ -169,7 +180,14 @@ def run_hook(hook: Hook, old: str, new: str, *, dry_run: bool, cwd: Path | None 
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            timeout=hook.timeout_s,
             check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return HookRun(
+            hook=hook,
+            returncode=TIMED_OUT_EXIT,
+            stderr=f"timed out after {hook.timeout_s:g} s and was stopped; raise timeout_s in {hook.path} if it needs longer",
         )
     except OSError as exc:
         return HookRun(hook=hook, returncode=127, stderr=f"could not start {hook.argv[0]}: {exc}")
