@@ -377,8 +377,10 @@ def test_unconstrained_allocation():
 
 def test_guarded_allocation():
     chunks = [bytearray(8 * 1024 * 1024) for _ in range({_ALLOCATION_CHUNKS})]
+    deadline = time.monotonic() + {_RUNAWAY_HOLD_SECONDS}
+    while time.monotonic() < deadline:
+        time.sleep(0.05)
     print(f"guarded allocation completed: {{len(chunks)}} chunks")
-    time.sleep(1)
 """,
         encoding="utf-8",
     )
@@ -443,7 +445,9 @@ def test_unconstrained_allocation():
 
 def test_guarded_allocation():
     chunks = [bytearray(8 * 1024 * 1024) for _ in range({_ALLOCATION_CHUNKS})]
-    time.sleep(1)
+    deadline = time.monotonic() + {_RUNAWAY_HOLD_SECONDS}
+    while time.monotonic() < deadline:
+        time.sleep(0.05)
     print(f"guarded allocation completed: {{len(chunks)}} chunks")
 """,
         encoding="utf-8",
