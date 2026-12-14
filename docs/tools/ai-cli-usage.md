@@ -72,7 +72,7 @@ started.
 | `ai c -t NAME` | Start a throwaway probe session: it holds no first name, its worktree lives outside the repo, it is never a session home and it is never relaunched at boot |
 | `ai c NAME -P` | Start NAME even though a recorded migration to it is partial (-P/--allow-partial-migration); the parts left go into the launch log. To finish the migration instead, run the `ai migrate-session OLD NEW --finish` command the refusal prints |
 | `ai c -F -r` | Resume this machine's firstmate session |
-| `ai sessions` | List running sessions within the machine profile's visibility limit. Use `ai sessions list -a` to include other session states |
+| `ai sessions` | List every session, active and inactive, within the machine profile's visibility limit. Filter with `ai sessions list -t active -c codex` or `-F "client = 'agy'"` |
 <!-- start-resume-attach:end -->
 
 ## Command index
@@ -167,7 +167,7 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai sessions boot-unit uninstall`](../reference/cli.md#ai-sessions-boot-unit-uninstall) | Disable and remove the boot relaunch service |
 | [`ai sessions census`](../reference/cli.md#ai-sessions-census) | Print the live interactive Codex sessions this launcher manages as a JSON array of {thread_id, registry_record_id} rows. |
 | [`ai sessions enrol`](../reference/cli.md#ai-sessions-enrol) | Give an existing live session a validated restart recipe. |
-| [`ai sessions list`](../reference/cli.md#ai-sessions-list) | List sessions as a table grouped by host, active sessions first. |
+| [`ai sessions list`](../reference/cli.md#ai-sessions-list) | List sessions as a table grouped by host, active sessions first: every session in scope, active and inactive, unless a filter narrows it. |
 | [`ai sessions mark`](../reference/cli.md#ai-sessions-mark) | Record a session's run state in the registry: running, or exited with a cause (-c) and optional JSON evidence (-e) |
 | [`ai sessions policy`](../reference/cli.md#ai-sessions-policy) | Set a local session's boot relaunch policy as its owner's choice and queue publication. |
 | [`ai sessions publish`](../reference/cli.md#ai-sessions-publish) | Publish a session snapshot to the configured repo. |
@@ -345,7 +345,7 @@ remaining identity has no host alias, `[naming] legacy_convention` controls whet
 a refusal names the host id it tried and, when replaced, the inherited id.
 
 The user config file (`$XDG_CONFIG_HOME/ai-cli-utils/config.toml`, defaulting to
-`~/.config/ai-cli-utils/config.toml`; `%APPDATA%/ai-cli-utils/config.toml` on Windows)
+`~/.config/ai-cli-utils/config.toml`; `%APPDATA%/ai-cli-utils/config.toml` on Windows) <!-- gitignored-path-ok: names the user's config file location, not evidence -->
 is read on every launch; no restart is needed.
 Choose the conventions per machine in its `[naming]` table:
 
@@ -638,18 +638,48 @@ Use `ai set-restart` to set a session's restart overrides and `ai explain-restar
 effective settings and decision history. See the [session restart guide](../session-restart.md).
 
 ```bash
-ai sessions [list] [-a] [-S host|group|fleet] [-g host|status|relaunch|none] [-s KEYS] [-j]
+ai sessions [list] [-a] [-t STATUSES] [-c CLIENTS] [-H GLOBS] [-n GLOBS] [-F EXPR]
+            [-S host|group|fleet] [-C KEYS] [-g host|status|relaunch|client|none] [-s KEYS] [-j]
 ```
 
 Bare `ai sessions` runs `ai sessions list` with the `[sessions_list]` defaults. It prints one table
-with the columns `HOST`, `SESSION`, `STATUS`, `CAUSE`, `CHANGED` and `RELAUNCH`, grouped by host
-with this host first, and sorted by status (`running`, `relaunched`, `stale`, `unknown`, `exited`)
-and then by name. A record from an earlier boot of this host that still says `running`, but whose
-tmux session and processes are both gone, shows as `stale` with cause `host_reboot`; the record
-itself is not rewritten, so the boot relaunch keeps its evidence. The proof is the one the
-migration preflight uses, and a row whose liveness cannot be proved still shows `running`. Only running sessions are listed unless `-a/--all` is given. `CHANGED` is the time of the
-session's last run-state change; a policy change does not move it. `RELAUNCH` is the boot relaunch
-policy (`auto`, `always` or `never`).
+with the columns `HOST`, `CLIENT`, `SESSION`, `STATUS`, `CAUSE`, `CHANGED` and `RELAUNCH`, grouped by
+host with this host first, and sorted by status (`running`, `relaunched`, `stale`, `unknown`,
+`exited`) and then by name. Every session in scope is listed, active and inactive, including the
+canonical registry's stopped sessions, unless a filter narrows it. A record from an earlier boot
+of this host that still says `running`, but whose tmux session and processes are both gone, shows
+as `stale` with cause `host_reboot`; the record itself is not rewritten, so the boot relaunch keeps
+its evidence. The proof is the one the migration preflight uses, and a row whose liveness cannot
+be proved still shows `running`. `CLIENT` is `Claude Code`, `Codex`, `Antigravity` or `Pi`, from
+the session name's prefix. `CHANGED` is the time of the session's last run-state change; a policy
+change does not move it. `RELAUNCH` is the boot relaunch policy (`auto`, `always` or `never`).
+
+Filters keep the rows that match every filter given. Each flag repeats or takes comma-separated
+values, which are ORed:
+
+- `-t/--status` takes `running`, `relaunched`, `stale`, `unknown`, `exited`, `stopped`, `remote`,
+  or the groups `active` (running or relaunched) and `inactive` (everything else).
+- `-c/--client` takes `claude-code` (`claude`, `cc`), `codex` (`cx`), `antigravity` (`agy`) or
+  `pi`, or the column text.
+- `-H/--host` and `-n/--name` take an ID or name, or a glob such as `c-myproject-*`.
+- `-F/--sql-filter` takes the body of an SQL `WHERE` clause over `host`, `client`, `name` (or
+  `session`), `status`, `cause`, `changed` and `relaunch`, with `=`, `!=`, `<>`, `<`, `<=`, `>`,
+  `>=`, `IN (...)`, `LIKE` (`%` and `_`), `NOT`, `AND`, `OR` and parentheses. Comparison is
+  case-insensitive; `active`, `inactive` and the client aliases work as in the flags; `status`
+  and `client` take no ordering comparison. A malformed expression is refused naming its
+  position. The [design](../designs/sessions-list-filters-and-columns.md) has the grammar.
+
+```bash
+ai sessions list -t active -c codex,agy
+ai sessions list -F "client IN ('codex', 'agy') AND status = 'inactive'"
+ai sessions list -F "changed >= '2026-01-01' AND name LIKE 'c-myproject-%'"
+```
+
+- `-C/--columns` sets the displayed columns and their order, from `host`, `client`, `name`,
+  `status`, `cause`, `changed` and `relaunch`. The grouping column is always printed first.
+- On a terminal narrower than the table, the columns split into blocks printed one under another,
+  the way pandas prints a wide DataFrame: `SESSION` starts each later block, and every header but
+  the last ends in ` \`. On a pipe the table stays one block, so each row stays one line.
 
 - `-S/--scope` requests `host`, `group`, or `fleet`, within the profile's visibility limit.
   Local rows come from the live registry. Other hosts' rows come from snapshots, timestamped
@@ -658,24 +688,32 @@ policy (`auto`, `always` or `never`).
   the next call or timer tick, regardless of the dirty state and debounce window. The reader
   fetches with a 15-second bound and prints each
   snapshot's time under the table. A missing group snapshot produces a hint to publish it.
-- `-g/--group-by` and `-s/--sort-by` choose the grouping column and a comma-separated list of sort
-  keys (`status`, `name`, `changed` newest first, `host` this host first, `relaunch`).
+- `-g/--group-by` and `-s/--sort-by` choose the grouping column (`client` included) and a
+  comma-separated list of sort keys (`status`, `name`, `changed` newest first, `host` this host
+  first, `relaunch`, `client`, `cause`), each optionally `KEY:asc` or `KEY:desc`.
+- `-a/--all` drops the `[sessions_list]` filter and `show_all = false` for one call; the filter
+  flags on the same command line still apply.
 - `-j/--json` prints this host's registry records, each with `earlier_boot_gone` (`true` for a
-  row the table shows as `stale`, whose `run_state` stays `running`); it ignores the other options
-  and refuses `-S group` and `-S fleet`. `relaunch_set_by` and `relaunch_changed_at` are in the
-  registry file itself ([fields](../iterm2-persistence.md)).
+  row the table shows as `stale`, whose `run_state` stays `running`); it ignores `-a`, `-g` and
+  `-s`, and refuses `-S group`, `-S fleet`, the filter flags and `-C`. `relaunch_set_by` and
+  `relaunch_changed_at` are in the registry file itself ([fields](../iterm2-persistence.md)).
 
 The defaults live in `[sessions_list]` in `config.toml`. A flag overrides the corresponding
-default within the machine profile's limit.
+default within the machine profile's limit; `-F` replaces `filter`.
 
 ```toml
 [sessions_list]
 group_by = "host"
 sort_by = ["status", "name"]
-show_all = false
+show_all = true   # false lists running sessions only
 scope = "group"
 group_host = ""  # fallback member ID or alias, otherwise the default remote machine
+columns = ["host", "client", "name", "status", "cause", "changed", "relaunch"]
+filter = ""       # an SQL WHERE body, such as "status = 'active'"
 ```
+
+A `config.toml` written before this change says `show_all = false`, which keeps the old
+running-only default; delete the line or set it to `true` to list every session.
 
 Set `[machine] profile_class = "personal"` and set `session_group_members = ["host-a", "host-b"]`
 on both hosts to list the group in both directions. These are publication host IDs. If a group

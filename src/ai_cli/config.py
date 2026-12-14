@@ -1419,18 +1419,25 @@ host = ""
 ## How `ai sessions` and `ai sessions list` choose, group and order their rows. Read on
 ## every call; a flag on the command overrides each one. Reference:
 ## docs/reference/sessions-list-defaults.toml.
-## Column the table groups rows by: "host", "status", "relaunch" or "none".
+## Column the table groups rows by: "host", "status", "relaunch", "client" or "none".
 group_by = "host"
 ## Sort keys, first key first: "status" (running, relaunched, unknown, exited), "name",
-## "changed" (newest first), "host" (this host first) and "relaunch".
+## "changed" (newest first), "host" (this host first), "relaunch", "client" and "cause".
+## Add ":asc" or ":desc" to a key to set its direction (-s/--sort-by).
 sort_by = ["status", "name"]
-## false lists running sessions only; true adds exited and unknown ones (-a/--all).
-show_all = false
+## true lists every session, active and inactive; false lists running ones only (-a/--all).
+show_all = true
 ## Request "host", "group" or "fleet". The [machine] profile limits the effective scope.
 scope = "group"
 ## Fallback member ID or SSH alias when [machine] session_group_members is unset.
 ## Empty uses the default remote machine, when configured.
 group_host = ""
+## Displayed columns, in order (-C/--columns): "host", "client", "name", "status",
+## "cause", "changed" and "relaunch". The grouping column is always printed first.
+columns = ["host", "client", "name", "status", "cause", "changed", "relaunch"]
+## An SQL WHERE body that rows must match, such as "status = 'active'"; empty keeps
+## every row. -F/--sql-filter replaces it and -a/--all drops it.
+filter = ""
 
 [stale_session_reaper]
 ## The independently supervised reaper evaluates candidates in observe mode by

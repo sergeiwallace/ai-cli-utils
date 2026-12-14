@@ -258,7 +258,7 @@ session is already running, `ai c NAME` attaches to it, so `ai attach` is not ne
 | `ai c -t NAME` | Start a throwaway probe session: it holds no first name, its worktree lives outside the repo, it is never a session home and it is never relaunched at boot |
 | `ai c NAME -P` | Start NAME even though a recorded migration to it is partial (-P/--allow-partial-migration); the parts left go into the launch log. To finish the migration instead, run the `ai migrate-session OLD NEW --finish` command the refusal prints |
 | `ai c -F -r` | Resume this machine's firstmate session |
-| `ai sessions` | List running sessions within the machine profile's visibility limit. Use `ai sessions list -a` to include other session states |
+| `ai sessions` | List every session, active and inactive, within the machine profile's visibility limit. Filter with `ai sessions list -t active -c codex` or `-F "client = 'agy'"` |
 <!-- start-resume-attach:end -->
 
 ### Command index
@@ -355,7 +355,7 @@ after changing a command's help, never edit it by hand.
 | [`ai sessions boot-unit uninstall`](docs/reference/cli.md#ai-sessions-boot-unit-uninstall) | Disable and remove the boot relaunch service |
 | [`ai sessions census`](docs/reference/cli.md#ai-sessions-census) | Print the live interactive Codex sessions this launcher manages as a JSON array of {thread_id, registry_record_id} rows. |
 | [`ai sessions enrol`](docs/reference/cli.md#ai-sessions-enrol) | Give an existing live session a validated restart recipe. |
-| [`ai sessions list`](docs/reference/cli.md#ai-sessions-list) | List sessions as a table grouped by host, active sessions first. |
+| [`ai sessions list`](docs/reference/cli.md#ai-sessions-list) | List sessions as a table grouped by host, active sessions first: every session in scope, active and inactive, unless a filter narrows it. |
 | [`ai sessions mark`](docs/reference/cli.md#ai-sessions-mark) | Record a session's run state in the registry: running, or exited with a cause (-c) and optional JSON evidence (-e) |
 | [`ai sessions policy`](docs/reference/cli.md#ai-sessions-policy) | Set a local session's boot relaunch policy as its owner's choice and queue publication. |
 | [`ai sessions publish`](docs/reference/cli.md#ai-sessions-publish) | Publish a session snapshot to the configured repo. |
@@ -1304,15 +1304,22 @@ unrelated project-registry discovery prompts.
 ### Listing sessions
 
 ```bash
-ai sessions                       # Running sessions allowed by the machine profile
-ai sessions list -a/--all         # Add exited, stale and unknown sessions
+ai sessions                       # Every session, active and inactive, allowed by the machine profile
+ai sessions list -t/--status active -c/--client codex,agy  # Active Codex and Antigravity sessions
+ai sessions list -H/--host 'host-*' -n/--name 'c-myproject-*'
+ai sessions list -F/--sql-filter "client IN ('codex', 'agy') AND status = 'inactive'"
 ai sessions list -S/--scope fleet # All publishing hosts when the machine profile permits it
-ai sessions list -g/--group-by status -s/--sort-by changed,name
-ai sessions list -j/--json        # This host's records with earlier_boot_gone, unchanged by the options above
+ai sessions list -C/--columns name,client,status -g/--group-by client -s/--sort-by changed:asc,name
+ai sessions list -a/--all         # Drop the [sessions_list] filter and show_all = false
+ai sessions list -j/--json        # This host's records with earlier_boot_gone, unfiltered
 ```
 
 The table groups rows by host (this host first) and puts running sessions at the top of each
-group. Other hosts' rows come from timestamped copies of their session records that each host
+group. The `CLIENT` column names each session's client: `Claude Code`, `Codex`, `Antigravity` or
+`Pi`. Filter flags of different kinds are ANDed with each other and with the SQL-style filter;
+the values of one flag are ORed. On a terminal narrower than the table, the columns split into
+blocks printed one under another with `SESSION` first in each, the way pandas prints a wide
+table. Other hosts' rows come from timestamped copies of their session records that each host
 writes to Git with `ai sessions publish` (see [Session boot relaunch](#session-boot-relaunch)).
 Personal profiles include their configured machine host group by default. Work, client, and
 unclassified profiles show local records only. For group listing in both directions, configure
