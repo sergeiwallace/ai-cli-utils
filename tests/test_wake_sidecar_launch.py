@@ -53,6 +53,8 @@ def test_given_stopped_sidecar_when_two_local_launches_then_starts_exactly_once(
 
 def _ensure_notice(shape: str) -> str | None:
     answer = fake_agent_wake.shape(shape)
+    if answer["reason"] == "unit-not-installed":
+        return "wake service mode unavailable; launch continues"
     if answer["action"] == "started":
         return "wake sidecar started"
     if answer["action"] == "failed":
@@ -102,6 +104,22 @@ def test_given_missing_machine_unit_when_launching_then_warns_only_if_mode_needs
 
     assert code == 0
     assert ("wake machine service is not installed" in stderr) is warns
+    local_launch.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "show", [SimpleNamespace(returncode=1, stdout="{}"), SimpleNamespace(returncode=0, stdout="{}")]
+)
+def test_given_unreadable_wake_mode_when_unit_missing_then_warns_and_launches(local_launch, show):
+    with (
+        patch("ai_cli.session_launch.terminal._agent_wake", return_value=AGENT_WAKE),
+        patch("ai_cli.session_cli.services._sidecar_unit_manager_available", return_value=True),
+        patch("ai_cli.main.subprocess.run", side_effect=[_answer("ensure-unit-not-installed"), show]),
+    ):
+        code, _stdout, stderr = run_cli(["ai", "c", "session-1"])
+
+    assert code == 0
+    assert "wake service mode unavailable; launch continues" in stderr
     local_launch.assert_called_once()
 
 

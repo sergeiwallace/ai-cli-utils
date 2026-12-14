@@ -130,11 +130,13 @@ def _ensure_wake_sidecar(config: dict) -> None:
             shown = _terminal._run_wake_sidecar(agent_wake, "show")
             effective = json.loads(shown.stdout)
             if (
-                shown.returncode == 0
-                and isinstance(effective, dict)
-                and effective.get("enabled") is True
-                and effective.get("mode") in {"machine", "both"}
+                shown.returncode != 0
+                or not isinstance(effective, dict)
+                or not isinstance(effective.get("enabled"), bool)
+                or effective.get("mode") not in {"machine", "session", "both"}
             ):
+                raise ValueError("invalid wake service mode")
+            if effective["enabled"] and effective.get("mode") in {"machine", "both"}:
                 _out.warning(Tag.DAEMON, "ensure", "wake machine service is not installed; launch continues")
         except (OSError, _retry.RetryExhaustedError, ValueError, TypeError):
             _out.warning(Tag.DAEMON, "ensure", "wake service mode unavailable; launch continues")
