@@ -18,9 +18,9 @@ from ai_cli.canonical_worktrees import register_canonical_worktree
 from ai_cli.main import _cli_group
 from ai_cli.session_commands import list_sessions
 
-CLAUDE_RUNNING, CLAUDE_EXITED = "c-myproject-ada", "c-myproject-eve"
-CODEX_RUNNING, CODEX_EXITED = "cx-myproject-cyd", "cx-myproject-col"
-AGY_RUNNING, PI_UNKNOWN = "g-myproject-gus", "p-myproject-pat"
+CLAUDE_RUNNING, CLAUDE_EXITED = "c-myproject-1", "c-myproject-4"
+CODEX_RUNNING, CODEX_EXITED = "cx-myproject-2", "cx-myproject-1"
+AGY_RUNNING, PI_UNKNOWN = "g-myproject-1", "p-myproject-1"
 EVERY = {CLAUDE_RUNNING, CLAUDE_EXITED, CODEX_RUNNING, CODEX_EXITED, AGY_RUNNING, PI_UNKNOWN}
 TITLE = re.compile(r"^(HOST|CLIENT|STATUS|RELAUNCH): ")
 
@@ -88,20 +88,20 @@ def test_given_active_and_inactive_rows_on_two_hosts_when_listed_without_options
     out = _run("sessions", "list")
     rows = {row["SESSION"]: row for row in _table(out)[1]}
 
-    assert {"c-myproject-ada", "c-myproject-bob", "c-myproject-amy", "c-myproject-eve"} <= set(rows)
-    assert rows["c-webapp-kim"]["STATUS"] == "running"
-    assert rows["c-webapp-lou"]["STATUS"] == "exited"
+    assert {"c-myproject-1", "c-myproject-3", "c-myproject-2", "c-myproject-4"} <= set(rows)
+    assert rows["c-webapp-1"]["STATUS"] == "running"
+    assert rows["c-webapp-2"]["STATUS"] == "exited"
 
 
 def test_given_a_canonical_session_with_no_runtime_row_when_listed_without_options_then_it_shows_as_stopped(
     mixed, tmp_path
 ):
-    register_canonical_worktree(tmp_path / "worktree", engine="c", session_name="c-myproject-zed")
+    register_canonical_worktree(tmp_path / "worktree", engine="c", session_name="c-myproject-5")
 
     rows = {row["SESSION"]: row for row in _table(_run("sessions", "list"))[1]}
 
-    assert rows["c-myproject-zed"]["STATUS"] == "stopped"
-    assert rows["c-myproject-zed"]["CLIENT"] == "Claude Code"
+    assert rows["c-myproject-5"]["STATUS"] == "stopped"
+    assert rows["c-myproject-5"]["CLIENT"] == "Claude Code"
     assert set(rows) >= EVERY
 
 
@@ -159,9 +159,9 @@ def test_given_sessions_of_each_client_when_a_client_filter_is_given_then_only_t
 def test_given_two_hosts_when_a_host_filter_is_given_then_only_matching_hosts_print(published):
     published["sessions_list"] = {"group_host": "host-b"}
 
-    assert _names("-H", "host-b") == {"c-webapp-kim", "c-webapp-lou"}
-    assert _names("--host", "HOST-B") == {"c-webapp-kim", "c-webapp-lou"}
-    assert _names("-H", "host-*") >= {"c-webapp-kim", "c-myproject-ada"}
+    assert _names("-H", "host-b") == {"c-webapp-1", "c-webapp-2"}
+    assert _names("--host", "HOST-B") == {"c-webapp-1", "c-webapp-2"}
+    assert _names("-H", "host-*") >= {"c-webapp-1", "c-myproject-1"}
     assert _names("-H", "host-z") == set()
 
 
@@ -170,7 +170,7 @@ def test_given_two_hosts_when_a_host_filter_is_given_then_only_matching_hosts_pr
     [
         (["-n", "cx-*"], {CODEX_RUNNING, CODEX_EXITED}),
         (["--name", CLAUDE_RUNNING], {CLAUDE_RUNNING}),
-        (["-n", "*-g*", "-n", "*-pat"], {AGY_RUNNING, PI_UNKNOWN}),
+        (["-n", "g-*", "-n", "p-*"], {AGY_RUNNING, PI_UNKNOWN}),
     ],
 )
 def test_given_named_sessions_when_a_name_filter_is_given_then_only_matching_names_print(mixed, args, expected):
@@ -188,8 +188,8 @@ def test_given_named_sessions_when_a_name_filter_is_given_then_only_matching_nam
         ("client IN ('codex', 'agy')", {CODEX_RUNNING, CODEX_EXITED, AGY_RUNNING}),
         ("client NOT IN (codex, agy, pi)", {CLAUDE_RUNNING, CLAUDE_EXITED}),
         ("name LIKE 'cx-%'", {CODEX_RUNNING, CODEX_EXITED}),
-        ("session not like '%-myproject-___'", set()),
-        ("name LIKE 'P-MYPROJECT-PA_'", {PI_UNKNOWN}),
+        ("session not like '%-myproject-_'", set()),
+        ("name LIKE 'P-MYPROJECT-_'", {PI_UNKNOWN}),
         ("status LIKE 'active'", {CLAUDE_RUNNING, CODEX_RUNNING, AGY_RUNNING}),
         ("status NOT LIKE 'active'", {CLAUDE_EXITED, CODEX_EXITED, PI_UNKNOWN}),
         ("status LIKE 'inact%'", {CLAUDE_EXITED, CODEX_EXITED, PI_UNKNOWN}),
@@ -197,7 +197,7 @@ def test_given_named_sessions_when_a_name_filter_is_given_then_only_matching_nam
         ("client LIKE 'agy'", {AGY_RUNNING}),
         ("client LIKE 'co%'", {CODEX_RUNNING, CODEX_EXITED}),
         ("client LIKE 'claude%'", {CLAUDE_RUNNING, CLAUDE_EXITED}),
-        ("name LIKE 'p-myproject-pa!t' escape '!'", {PI_UNKNOWN}),
+        ("name LIKE 'p-myproject-!1' escape '!'", {PI_UNKNOWN}),
         ("changed >= '2026-01-04'", {CLAUDE_EXITED, AGY_RUNNING, PI_UNKNOWN}),
         ("changed < 2026-01-02", {CODEX_EXITED}),
         ("client = 'pi' OR status = 'exited' AND client = 'codex'", {PI_UNKNOWN, CODEX_EXITED}),
@@ -214,8 +214,8 @@ def test_given_mixed_rows_when_an_sql_filter_is_given_then_only_matching_rows_pr
     assert _names("--sql-filter", expression) == expected
 
 
-UNDERSCORE, UNDERSCORE_MISS = "c-my_app-ada", "c-myxapp-bob"
-PERCENT, PERCENT_MISS, PERCENT_EMPTY = "c-50%off-cyd", "c-50xoff-dan", "c-50off-eve"
+UNDERSCORE, UNDERSCORE_MISS = "c-my_app-1", "c-myxapp-1"
+PERCENT, PERCENT_MISS, PERCENT_EMPTY = "c-50%off-1", "c-50xoff-1", "c-50off-1"
 
 
 @pytest.fixture
@@ -240,8 +240,8 @@ def wildcards(host):
             {PERCENT, PERCENT_MISS, PERCENT_EMPTY},
         ),
         (
-            "name LIKE 'c-50!%off-___' ESCAPE '!'",
-            "name LIKE 'c-50%off-___'",
+            "name LIKE 'c-50!%off-_' ESCAPE '!'",
+            "name LIKE 'c-50%off-_'",
             {PERCENT},
             {PERCENT, PERCENT_MISS, PERCENT_EMPTY},
         ),
@@ -259,7 +259,7 @@ def test_given_names_with_literal_wildcards_when_like_escapes_them_then_only_tho
     ("args", "expected"),
     [
         (["-t", "active", "-c", "codex,agy"], {CODEX_RUNNING, AGY_RUNNING}),
-        (["-c", "claude", "-n", "*-eve"], {CLAUDE_EXITED}),
+        (["-c", "claude", "-n", "*-4"], {CLAUDE_EXITED}),
         (["-F", "client = 'codex'", "-t", "inactive"], {CODEX_EXITED}),
         (["-F", "status = 'active'", "-c", "pi"], set()),
     ],
