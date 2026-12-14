@@ -164,6 +164,7 @@ The tool installs as a single `ai` command. There is no server component — all
 | `session_launch_state.py` | Owning-host launch registration and lifecycle handoff adapters |
 | `session_lifecycle.py` | Bound lifecycle CLI subprocesses and retain final-exit veto state |
 | `session_lifecycle_script.py` | Shell helpers shared by the persistent supervisor and replaceable child body |
+| `session_list_filter.py` | Filter flags and the SQL-style `--sql-filter` expression parser for `ai sessions list` |
 | `session_list_view.py` | Row selection, ordering, grouping, and defaults for `ai sessions list` |
 | `session_locate.py` | Locate a session by name: owning host, liveness, and reachability |
 | `session_migrate.py` | Migrate a registered `ai` session to a new name (`ai migrate-session OLD NEW`) |
