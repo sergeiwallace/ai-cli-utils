@@ -190,6 +190,14 @@ def _warn_if_contradictory(site: str, current: RetryPolicy) -> None:
             f"({current.max_total_seconds:g}), so no retry can run; raise max_total_seconds or lower "
             "timeout_seconds",
         )
+    elif current.attempts == 1 and current.timeout_for(1) > current.max_total_seconds:
+        _out.warning(
+            Tag.CONFIG,
+            "load",
+            f"retry.{site}: max_total_seconds ({current.max_total_seconds:g}) is below the one attempt's timeout "
+            f"({current.timeout_for(1):g} s), so the total has no effect and the attempt still gets "
+            f"{current.timeout_for(1):g} s. Raise max_total_seconds to at least that, or lower timeout_seconds",
+        )
     elif current.worst_case_seconds() > current.max_total_seconds:
         _out.warning(
             Tag.CONFIG,

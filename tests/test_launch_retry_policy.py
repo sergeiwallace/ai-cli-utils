@@ -556,6 +556,28 @@ def test_given_a_helper_that_refuses_without_the_marker_when_fetching_then_it_is
     assert "authentication refused" in _fetch_outcome(err)
 
 
+_NO_USERNAME = "fatal: could not read Username for 'https://example.com': terminal prompts disabled"
+
+
+@pytest.mark.parametrize(
+    ("stderr", "refused", "transient"),
+    [
+        pytest.param(f"example-helper: transient: timed out\n{_NO_USERNAME}", False, True, id="helper-marker"),
+        pytest.param(f"remote: transient: server busy\n{_NO_USERNAME}", True, False, id="server-sideband-line"),
+        pytest.param(_NO_USERNAME, True, False, id="no-marker"),
+    ],
+)
+def test_given_a_failed_fetch_when_its_stderr_is_classified_then_only_a_helper_line_marks_it_transient(
+    stderr, refused, transient
+):
+    from ai_cli import name_registry as reg
+
+    error = reg.fetch_failure("could not fetch the registry", stderr)
+
+    assert isinstance(error, reg.RegistryAuthError) is refused
+    assert error.transient is transient
+
+
 def test_given_a_helper_that_answers_when_fetching_over_http_then_the_fetch_completes(helper_remote, monkeypatch):
     """The control: the HTTP remote and its helper serve a real fetch, so the cases above measure the marker."""
     _write_config(helper_remote.tmp, monkeypatch, _PATIENT_FETCH)
