@@ -95,6 +95,7 @@ from .iterm2 import (  # noqa: F401
 )
 from .launch_log_commands import COMMANDS as _LAUNCH_LOG_COMMANDS
 from .launch_reporter import LaunchReporter
+from .migrate_session_help import MIGRATE_SESSION_HELP as _MIGRATE_SESSION_HELP
 from .name_commands import COMMANDS as _NAME_COMMANDS
 from .output import Tag, Untagged
 from .process_manager import (  # noqa: F401
@@ -788,18 +789,9 @@ def _restart_launch_target(target, check, options, *, json_output=False, event_c
     return session
 
 
-class _AiRootGroup(RootHelpGroup):
-    """The ``ai`` root group, which also carries the launch-log commands."""
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        for command in _LAUNCH_LOG_COMMANDS:
-            self.add_command(command)
-
-
 @click.group(
     name="ai",
-    cls=_AiRootGroup,
+    cls=RootHelpGroup,
     invoke_without_command=True,
     context_settings={"help_option_names": ["-h", "--help"], "max_content_width": 100},
 )
@@ -1232,7 +1224,7 @@ def cmd_doctor(dry_run):
 
 
 _cli_group.add_command(_sessions_group)
-for _name_command in _NAME_COMMANDS:
+for _name_command in (*_NAME_COMMANDS, *_LAUNCH_LOG_COMMANDS):
     _cli_group.add_command(_name_command)
 
 
@@ -2135,71 +2127,7 @@ def cmd_adopt_session(
 
 @_cli_group.command(
     "migrate-session",
-    help=(
-        "Rename a managed session or adopt an unmanaged session into a named slot.\n\n"
-        "For clients with an unmanaged-session adapter, use `ai migrate-session SELECTOR -e CLIENT "
-        "-r REPO -t FIRST_NAME -n` from any directory. Remove -n to apply the plan.\n\n"
-        "For a stopped Claude Code session from any directory, use `ai migrate-session NAME_OR_UUID "
-        "-e claude -r REPO -t FIRST_NAME -n`. Remove -n to apply, then run `ai c FIRST_NAME -r` "
-        "in the target repo. Use -C to narrow the search to its original workspace.\n\n"
-        "For Codex CLI, desktop or app-server sessions, quit Codex and use -e cx with the "
-        "exact thread ID or a unique name. Resume in the target repo with `ai cx FIRST_NAME -r`.\n\n"
-        "For Pi (-e pi), exit the session and pass its ID, exact title or JSONL path as SELECTOR. "
-        "Resume with `ai p FIRST_NAME -r` from the target repo.\n\n"
-        "Afterwards it cleans up the old name in every other repo: a clean, landed "
-        "`.worktrees/OLD` slot is retired (tips anchored, checkout removed) and an empty "
-        "`OLD-agents` container removed; anything kept is named with its reason and the "
-        "command exits 1. On a repo whose OLD slot is such a leftover, it does only that "
-        "cleanup, even while NEW is live elsewhere.\n\n"
-        "Every Beads issue assigned to exactly OLD and not closed, in each store under the "
-        "projects dir, is re-keyed to NEW with `bd --actor OLD update --if-assignee OLD` and a "
-        "comment; a store bd cannot read is named and the command exits 1, and each changed "
-        "store is named as needing its publish step. With --finish it re-keys only when this "
-        "host records that OLD was migrated to NEW; --beads-only does just that re-key, and "
-        "runs while NEW is live.\n\n"
-        "--finish given one name (OLD, NEW or NEW's first name, positionally or with -t) finds the "
-        "pair and its repo in this host's migration record, from any directory; a name matching no "
-        "pair, or several, is refused with exit 2 and what it matched.\n\n"
-        "Every symlink inside the slot and the moved agent worktrees that names the old slot or an "
-        "OLD-agents container, `.venv` included, is repointed at the same path under NEW, a relative "
-        "link staying relative. A link outside those worktrees is never changed: one a link inside "
-        "resolves through that names an old-name path is listed as NOT fixed, and the run exits 1.\n\n"
-        "Every writing run ends with a read-only re-plan of the pair. Only a re-plan that finds "
-        "nothing left records the migration finished (verified); otherwise the run names each part "
-        "left as NOT finished and exits 1. A hook is done only when its --dry-run prints "
-        "`migrate-status: done`.\n\n"
-        "A run that finishes then looks for references to OLD left behind. It runs the "
-        "`[migrate_session] references_command` from config.toml, if one is set, with `--old OLD --new NEW`, "
-        "and scans the repo's tracked files for OLD and its tmux session names as whole words. Each "
-        "reference left is listed as file:line and the run reports `finished with leftovers` and exits 1; "
-        "a path matching `references_allow` is not a leftover. Nothing in the scan is rewritten.\n\n"
-        "-s/--status [NAME] lists, read-only, each migration this host records that is not verified "
-        "finished or has an accepted kept hold (-a/--all: every one), re-planned as complete or partial with the parts left and "
-        "the --finish command; NAME narrows it to one pair. It runs while NEW is live, writes nothing, "
-        "and exits 1 if any pair is partial, 2 on a usage error. -R/--remote runs it on the default "
-        "remote machine.\n\n"
-        "A launch of NEW that a partial migration refuses names first the way back into the session, "
-        "`ai c NEW -P` (-P/--allow-partial-migration; `ai sessions relaunch NAME -P` for a relaunch, "
-        "`ai c NEW -R -P` for a remote launch), which starts it anyway and writes the parts left into "
-        "its launch log, then the --finish command.\n\n"
-        "-f/--finish -a/--all re-plans every recorded migration on this host, verified or not, and "
-        "finishes each partial one whose sessions are stopped, so a migration recorded before a fix "
-        "(or stuck on a refusal since fixed) needs no hand run. A live pair, or one it cannot plan, "
-        "is skipped and named. It checks the installed `ai` once, lists what it would finish and asks "
-        "unless -y is given, and with -n/--dry-run writes nothing. It prints one row per pair and "
-        "exits 1 if any pair is left partial or skipped.\n\n"
-        "A NEW that only changes OLD's label and keeps its first name (`myrepo-box-chief-ada` to "
-        "`myrepo-box-fm-ada`) is retitled in the name registry like -t/--to-name.\n\n"
-        "With -t/--to-name [NAME], reserve a first name (NAME, or the shortest free one) and migrate "
-        "OLD to it; with -a/--all -T/--to-names, list every index-named session of the repo on this "
-        "host, and with -y migrate each stopped one. -L/--max-length N picks names of at most N "
-        "letters, within the configured limits; -O/--over-limit selects this host's sessions whose "
-        "name is longer than max_name_length.\n\n"
-        "From any directory, migrate a stopped Antigravity conversation with "
-        "`ai migrate-session UUID -e agy -r REPO -t FIRST_NAME -n`. Remove -n and approve the plan, "
-        "then resume with `ai g FIRST_NAME -r`.\n\n"
-        "\b\nFor legacy Claude Code and Antigravity adoption, see `ai adopt-session`."
-    ),
+    help=_MIGRATE_SESSION_HELP,
 )
 @click.argument("old", required=False, default="")
 @click.argument("new", required=False, default="")
