@@ -312,7 +312,10 @@ def ensure_machine_profile_registered(config_path: Path, config: dict) -> bool:
     Returns True if the file was modified (caller should reload config).
     Prints a one-time status message when a new profile is written, naming the tier the
     host_id came from.  This is the only write of it: the keys are skipped once present, so the
-    recorded host_id is the machine's identity from then on.  An unidentified machine is
+    recorded host_id is the machine's identity from then on.  Present means set in the file as it
+    reads at write time, not only in ``config``: a key another writer recorded after ``config`` was
+    loaded is never written twice, an empty value is replaced in place, and an edit that would not
+    parse is not written.  An unidentified machine is
     therefore never recorded: the file is left untouched and the reason reported, so the next
     run that can identify the machine records it.
     """
@@ -334,24 +337,46 @@ def ensure_machine_profile_registered(config_path: Path, config: dict) -> bool:
         )
         return False
 
-    text = config_path.read_text(encoding="utf-8")
+    try:
+        text = config_path.read_text(encoding="utf-8")
+        on_disk = tomllib.loads(text).get("machine", {})
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        _out.warning(Tag.CONFIG, "register", f"Machine profile not recorded: {config_path} could not be read ({error})")
+        return False
+    missing = [k for k in missing if not on_disk.get(k)]
+    if not missing:
+        return False
     lines = text.splitlines(keepends=True)
 
-    insert_after: int | None = None
-    for i, line in enumerate(lines):
-        if line.strip() == "[machine]":
-            insert_after = i
-            break
-
-    additions = [f'{k} = "{profile[k]}"\n' for k in missing]
-
-    if insert_after is not None:
-        lines = lines[: insert_after + 1] + additions + lines[insert_after + 1 :]
-    else:
+    header = next((i for i, line in enumerate(lines) if _MACHINE_HEADER_RE.match(line)), None)
+    if header is None:
         lines.append("\n[machine]\n")
-        lines.extend(additions)
+        lines.extend(f'{k} = "{profile[k]}"\n' for k in missing)
+    else:
+        end = next((i for i in range(header + 1, len(lines)) if _TABLE_HEADER_RE.match(lines[i])), len(lines))
+        for key in missing:
+            entry = f'{key} = "{profile[key]}"\n'
+            assigned = re.compile(rf"^\s*{key}\s*=")
+            at = next((i for i in range(header + 1, end) if assigned.match(lines[i])), None)
+            if at is None:
+                lines.insert(header + 1, entry)
+                end += 1
+            else:
+                lines[at] = entry
 
-    _write_secure_config(config_path, "".join(lines))
+    updated = "".join(lines)
+    try:
+        written = tomllib.loads(updated).get("machine", {})
+    except tomllib.TOMLDecodeError as error:
+        _out.warning(
+            Tag.CONFIG, "register", f"Machine profile not recorded: the edit would break {config_path} ({error})"
+        )
+        return False
+    if any(written.get(k) != profile[k] for k in missing):
+        _out.warning(Tag.CONFIG, "register", f"Machine profile not recorded: the edit did not set it in {config_path}")
+        return False
+
+    _write_secure_config(config_path, updated)
     _out.emit(
         Tag.CONFIG,
         "register",
@@ -375,6 +400,7 @@ _NEW_LENGTH_COMMENT = (
 )
 _TABLE_HEADER_RE = re.compile(r"^\s*\[")
 _SESSION_NAMES_HEADER_RE = re.compile(r"^\s*\[\s*session_names\s*\]\s*(#.*)?$")
+_MACHINE_HEADER_RE = re.compile(r"^\s*\[\s*machine\s*\]\s*(#.*)?$")
 
 
 def _is_old_seeded_value(line: str) -> bool:
