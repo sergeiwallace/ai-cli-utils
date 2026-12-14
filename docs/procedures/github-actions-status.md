@@ -14,7 +14,7 @@ run on every `push` to `main`; `ci-macos.yml` does not (see
 
 | Workflow | Jobs |
 |---|---|
-| `ci.yml` | `lint`, `plan`, `test (shard 1/1)`, `test` |
+| `ci.yml` | `lint`, `plan`, `test (shard 1/2)` and `(shard 2/2)`, `test` |
 | `ci-windows.yml` | `plan`, `test-windows (shard 1/12)` to `(shard 12/12)`, `test-windows` |
 | `ci-macos.yml` | `plan`, `test-macos (shard 1/2)` and `(shard 2/2)`, `test-macos` |
 
@@ -41,14 +41,16 @@ in [the selective-testing plan](../plans/ai-cli-bzehj-selective-testing.md).
 The plan has one of three modes:
 
 - `selected`: the shards run only the selected files, through the `pytest_select_plan` plugin.
-  The shard count follows the number of selected files, capped at the full layout. Windows also
-  weighs each selected file by its measured seconds in `config/test-durations-windows.json` and
+  The shard count follows the number of selected files, capped at the full layout. Each operating system
+  also weighs each selected file by its measured seconds in `config/test-durations-<os>.json` and
   plans enough shards for `seconds_per_shard` each, so a selection of slow files gets more shards
   than its file count gives. A file missing from the table weighs the table's mean. Refresh the
   table from a green full run's `junit-windows-*` artifacts with
   `python3 scripts/select_tests.py record-durations -o windows -x <junit.xml files>`, which also
   rewrites `config/test-durations-windows-tests.json`, the per-test seconds the shards balance by
-  (macOS: `-o macos` and the `junit-macos-*` artifacts).
+  (macOS: `-o macos` and the `junit-macos-*` artifacts; Linux: `-o linux` and the
+  `junit-linux-*` artifacts, into `config/test-durations-linux.json` and
+  `config/test-durations-linux-tests.json`).
 - `full`: the event is a push to `main`, the schedule or a dispatch. Every shard runs the whole
   suite. A pull request plan is never `full`.
 - `failed`: a changed path maps to no test and no table declares it, or a changed path reaches

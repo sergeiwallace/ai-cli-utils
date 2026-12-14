@@ -19,7 +19,7 @@ from scripts import select_tests
 REPO = Path(__file__).resolve().parents[1]
 WORKFLOWS = REPO / ".github" / "workflows"
 REQUIRED = [
-    ("ci.yml", "test", "test-linux-shard", "linux", 1),
+    ("ci.yml", "test", "test-linux-shard", "linux", 2),
     ("ci-windows.yml", "test-windows", "test-windows-shard", "windows", 20),
     ("ci-macos.yml", "test-macos", "test-macos-shard", "macos", 5),
 ]
