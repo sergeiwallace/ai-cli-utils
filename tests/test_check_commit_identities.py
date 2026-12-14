@@ -163,6 +163,23 @@ def test_given_new_branch_without_from_ref_when_checked_then_reads_commits_not_o
     assert _run(repo, env={"PRE_COMMIT_TO_REF": second}) == 0
 
 
+def test_given_a_pushed_range_that_merged_the_base_when_checked_then_the_base_history_is_not_read(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+):
+    base = _git(repo, "rev-parse", "HEAD")
+    branch_tip = _commit(repo, "feature.txt")
+    _git(repo, "update-ref", "refs/remotes/origin/feature", branch_tip)
+    _git(repo, "checkout", "-q", "-b", "trunk", base)
+    on_base = _commit(repo, "trunk.txt", author="t@t.com")
+    _git(repo, "update-ref", "refs/remotes/origin/main", on_base)
+    _git(repo, "checkout", "-q", "-b", "merged", branch_tip)
+    _git(repo, "merge", "-q", "--no-edit", "trunk")
+    merged = _git(repo, "rev-parse", "HEAD")
+
+    assert _run(repo, env={"PRE_COMMIT_FROM_REF": branch_tip, "PRE_COMMIT_TO_REF": merged}) == 0
+    assert on_base[:12] not in capsys.readouterr().err
+
+
 def test_given_a_branch_deletion_push_when_checked_then_passes(repo: Path):
     _commit(repo, "a.txt", author=INTERNAL)
 
