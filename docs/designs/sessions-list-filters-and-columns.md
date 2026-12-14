@@ -158,9 +158,9 @@ known prefix shows an empty cell. `-g/--group-by client` groups by it and `clien
 
 ### Columns and sort order
 
-The column keys are `host`, `name`, `client`, `status`, `cause`, `changed` and `relaunch`, headed
-`HOST`, `SESSION`, `CLIENT`, `STATUS`, `CAUSE`, `CHANGED` and `RELAUNCH`. The default order is that
-order. `-C/--columns host,name,status` or `[sessions_list] columns = [...]` sets which columns show
+The column keys are `host`, `client`, `name`, `status`, `cause`, `changed` and `relaunch`, headed
+`HOST`, `CLIENT`, `SESSION`, `STATUS`, `CAUSE`, `CHANGED` and `RELAUNCH`. The default order is that
+order, so the session name stays next to the state it describes. `-C/--columns host,name,status` or `[sessions_list] columns = [...]` sets which columns show
 and in what order; omitting a key hides it. The grouping column is always printed first, and is
 added when the list leaves it out, so every group stays labelled.
 
@@ -188,7 +188,7 @@ sort_by = ["status", "name"]
 show_all = true
 scope = "group"
 group_host = ""
-columns = ["host", "name", "client", "status", "cause", "changed", "relaunch"]
+columns = ["host", "client", "name", "status", "cause", "changed", "relaunch"]
 filter = ""
 ```
 
