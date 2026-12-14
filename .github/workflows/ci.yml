@@ -244,7 +244,7 @@ jobs:
       - name: Install tmux
         if: runner.environment == 'github-hosted'
         run: |
-          sudo apt-get update
+          sudo apt-get update || echo "::warning::apt-get update failed for a source; installing tmux from the indexes that did update"
           sudo apt-get install -y tmux
           tmux -V
       # A self-hosted runner has no privilege to install packages, so the host
