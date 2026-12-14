@@ -126,7 +126,7 @@ def test_given_sidecar_timeout_when_local_launch_then_launch_succeeds(local_laun
 
 def test_given_remote_launch_when_dispatched_then_does_not_call_sidecar(local_launch):
     with (
-        patch("ai_cli.main._sync_launch_client", return_value=None),
+        patch("ai_cli.session_cli.install._sync_launch_client", return_value=None),
         patch("ai_cli.session_cli.services._ensure_wake_sidecar") as ensure,
     ):
         code, _stdout, _stderr = run_cli(["ai", "cx", "session-1", "-R"])

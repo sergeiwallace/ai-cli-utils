@@ -38,7 +38,7 @@ def _environment_roots() -> list[Path]:
     return [_find_project_dir(repo), Path.cwd()] if repo else [Path.cwd()]
 
 
-AGENT_WAKE_RELEASE = "v0.1.2"
+AGENT_WAKE_RELEASE = "99cd7d399c12376b033273621007129c9a31f40f"
 
 
 def agent_wake_install_command() -> str:

@@ -1929,7 +1929,7 @@ runs for remote launches, and never blocks a session after a sidecar failure. Wi
 command and continues:
 
 ```sh
-uv tool install 'agent-wake @ git+https://github.com/sergeiwallace/agent-wake@v0.1.2'  # public-hygiene: allow
+uv tool install 'agent-wake @ git+https://github.com/sergeiwallace/agent-wake@99cd7d399c12376b033273621007129c9a31f40f'  # public-hygiene: allow
 ```
 
 With `mode = "session"`, each new local tmux session gets a detached `wake-watch`
