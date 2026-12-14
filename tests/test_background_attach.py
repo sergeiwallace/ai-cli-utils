@@ -1165,6 +1165,88 @@ def test_given_the_copy_is_blocked_waiting_on_the_user_when_delivering_then_the_
     assert [call for call, _ in fake_tools.tmux] == ["load-buffer", "paste-buffer", "send-keys"]
 
 
+RULE = "\x1b[38;5;244m" + "─" * 40 + "\x1b[39m"
+
+
+def _box(*rows: str) -> str:
+    return "some output\n" + RULE + "\n" + "\n".join(rows) + "\n" + RULE + "\n  ? for shortcuts\n"
+
+
+@pytest.mark.parametrize(
+    "pane",
+    [
+        _box("\x1b[38;5;246m❯\u00a0\x1b[7m\x1b[39m \x1b[0m"),
+        _box('❯ \x1b[2mTry "fix the failing test"\x1b[0m'),
+        _box("❯ \x1b[7mP\x1b[27m\x1b[2mress up to edit queued messages\x1b[22m"),
+    ],
+    ids=["cursor-only", "ghost-suggestion", "queued-messages-hint"],
+)
+def test_given_the_input_box_shows_no_typed_text_when_delivering_then_the_prompt_is_pasted(fake_tools, tmp_path, pane):
+    """The cursor is drawn in reverse video and suggestions and hints dim; none of them is a draft."""
+    from ai_cli import background_attach
+
+    fake_tools([_live(tmp_path)])
+    fake_tools.set_pane(pane)
+    prompt = tmp_path / "prompt"
+    prompt.write_text("go", encoding="utf-8")
+
+    failure = background_attach.deliver_resume_prompt("c-myproject-1", LIVE_ID, prompt, sleep=lambda _s: None)
+
+    assert failure is None
+    assert [call for call, _ in fake_tools.tmux] == ["load-buffer", "paste-buffer", "send-keys"]
+
+
+@pytest.mark.parametrize(
+    "pane",
+    [
+        _box("❯ half a sentence\x1b[7m \x1b[0m"),
+        _box("❯ \x1b[38;5;2mgreen text\x1b[39m"),
+        _box("❯ \x1b[38;2;2;2;2mrgb text\x1b[39m"),
+        _box("❯ first line", "  second line\x1b[7m \x1b[0m"),
+        _box("❯ ", "  text on the second row"),
+    ],
+    ids=["typed", "palette-colour", "rgb-colour", "wrapped", "second-row-only"],
+)
+def test_given_the_input_box_holds_a_draft_when_delivering_then_nothing_is_typed_and_the_prompt_is_kept(
+    fake_tools, tmp_path, pane
+):
+    """Pasting onto a person's draft would submit the draft with the resume prompt appended."""
+    from ai_cli import background_attach
+
+    fake_tools([_live(tmp_path)])
+    fake_tools.set_pane(pane)
+    prompt = tmp_path / "prompt"
+    prompt.write_text("go", encoding="utf-8")
+
+    failure = background_attach.deliver_resume_prompt(
+        "c-myproject-1", LIVE_ID, prompt, wait_seconds=0, sleep=lambda _s: None
+    )
+
+    assert failure is not None and "holds a draft" in failure
+    assert fake_tools.tmux == []
+    assert prompt.with_name("prompt.undelivered").read_text(encoding="utf-8") == "go"
+
+
+def test_given_a_draft_is_cleared_while_waiting_when_delivering_then_the_prompt_is_pasted(fake_tools, tmp_path):
+    from ai_cli import background_attach
+
+    fake_tools([_live(tmp_path)])
+    fake_tools.set_pane(_box("❯ half a sentence"))
+    prompt = tmp_path / "prompt"
+    prompt.write_text("go", encoding="utf-8")
+    waits: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 2:
+            fake_tools.set_pane(_box("❯ "))
+
+    failure = background_attach.deliver_resume_prompt("c-myproject-1", LIVE_ID, prompt, sleep=sleep)
+
+    assert failure is None
+    assert [call for call, _ in fake_tools.tmux] == ["load-buffer", "paste-buffer", "send-keys"]
+
+
 def test_given_a_numbered_dialog_is_drawn_when_delivering_then_nothing_is_typed(fake_tools, tmp_path):
     """A blocked copy can be showing a choice; its selected option starts with the same marker."""
     from ai_cli import background_attach
