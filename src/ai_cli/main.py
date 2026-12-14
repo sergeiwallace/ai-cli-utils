@@ -96,7 +96,7 @@ from .iterm2 import (  # noqa: F401
 from .launch_log_commands import COMMANDS as _LAUNCH_LOG_COMMANDS
 from .launch_reporter import LaunchReporter
 from .migrate_session_help import MIGRATE_SESSION_HELP as _MIGRATE_SESSION_HELP
-from .name_commands import COMMANDS as _NAME_COMMANDS
+from .name_commands import COMMANDS as _RENAME_COMMANDS
 from .output import Tag, Untagged
 from .process_manager import (  # noqa: F401
     _ensure_circusd,
@@ -1223,8 +1223,9 @@ def cmd_doctor(dry_run):
 # --- memory group ---
 
 
+_NAME_COMMANDS = (*_RENAME_COMMANDS, *_LAUNCH_LOG_COMMANDS)
 _cli_group.add_command(_sessions_group)
-for _name_command in (*_NAME_COMMANDS, *_LAUNCH_LOG_COMMANDS):
+for _name_command in _NAME_COMMANDS:
     _cli_group.add_command(_name_command)
 
 

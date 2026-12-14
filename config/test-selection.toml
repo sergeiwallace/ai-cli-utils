@@ -610,5 +610,5 @@ reason = "the interrupt-shell tests launch agy through the engine script with st
 name = "main-root-group-imports"
 paths = ["src/ai_cli/main.py"]
 tests = ["tests/test_help_pager.py", "tests/test_launch_log_coverage.py"]
-symbols = ["_LAUNCH_LOG_COMMANDS", "_MIGRATE_SESSION_HELP", "_cli_group"]
+symbols = ["_LAUNCH_LOG_COMMANDS", "_MIGRATE_SESSION_HELP", "_NAME_COMMANDS", "_RENAME_COMMANDS", "_cli_group"]
 reason = "main.py registers the launch-log commands and the migrate-session help on the root group: test_help_pager walks every command under main._cli_group and checks each pages its help, and test_launch_log_coverage runs ai show-launch-logs through the root group"
