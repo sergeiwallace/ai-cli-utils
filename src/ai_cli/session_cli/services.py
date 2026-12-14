@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import TypeGuard
 
 from .. import config as _config
 from .. import output as _out
@@ -90,6 +91,21 @@ def _sidecar_unit_manager_available() -> bool:
     return False
 
 
+_ENSURE_ACTIONS = frozenset({"skipped", "none", "started", "failed"})
+
+
+def _is_ensure_shape(result: object) -> TypeGuard[dict[str, str]]:
+    """Whether ``result`` is the frozen ``agent-wake service ensure --json`` object."""
+    return (
+        isinstance(result, dict)
+        and result.keys() == {"action", "reason", "unit"}
+        and isinstance(result["action"], str)
+        and result["action"] in _ENSURE_ACTIONS
+        and isinstance(result["reason"], str)
+        and isinstance(result["unit"], str)
+    )
+
+
 def _ensure_wake_sidecar(config: dict) -> None:
     """Ask agent-wake to idempotently ensure its installed machine unit."""
     if not _sidecar_unit_manager_available():
@@ -115,11 +131,13 @@ def _ensure_wake_sidecar(config: dict) -> None:
 
     try:
         result = json.loads(completed.stdout)
-        action = result["action"]
-        reason = result["reason"]
-    except (json.JSONDecodeError, KeyError, TypeError):
+    except json.JSONDecodeError:
+        result = None
+    if not _is_ensure_shape(result):
         _out.error(Tag.DAEMON, "ensure", "wake sidecar failed: invalid ensure response; launch continues")
         return
+    action = result["action"]
+    reason = result["reason"]
 
     if completed.returncode != 0 or action == "failed":
         _out.error(Tag.DAEMON, "ensure", f"wake sidecar failed: {reason}; launch continues")

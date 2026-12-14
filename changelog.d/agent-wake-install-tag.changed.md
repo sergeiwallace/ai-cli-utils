@@ -1,0 +1,1 @@
+- The agent-wake install hint now pins the `v0.1.6` release tag instead of a bare commit.
