@@ -68,7 +68,7 @@ def _git(cwd, *args):
 
 
 @pytest.fixture
-def published(host, tmp_path):
+def published(host, tmp_path, request):
     """A bare publication remote preloaded with snapshots, plus a fresh reader checkout."""
     cfg, _ = host
     remote, repo = tmp_path / "remote.git", tmp_path / "repo"
@@ -79,12 +79,17 @@ def published(host, tmp_path):
     _git(remote, "config", "user.name", "Example User")
     _git(remote, "config", "user.email", "user@example.com")
     _git(repo, "remote", "add", "origin", str(remote))
-    for other, sessions in {
-        LOCAL: {"c-myproject-bob": "running"},
-        "host-b": {"c-webapp-kim": "running", "c-webapp-lou": "exited"},
-        "host-c": {"c-myapp-max": "running"},
-        "host-d": {},
-    }.items():
+    snapshots = getattr(
+        request,
+        "param",
+        {
+            LOCAL: {"c-myproject-bob": "running"},
+            "host-b": {"c-webapp-kim": "running", "c-webapp-lou": "exited"},
+            "host-c": {"c-myapp-max": "running"},
+            "host-d": {},
+        },
+    )
+    for other, sessions in snapshots.items():
         lines = [f'host = "{other}"', 'boot_id = ""', 'published_at = "2026-01-04T00:00:00Z"']
         for name, run_state in sessions.items():
             lines += ["", f'[sessions."{name}"]', f'run_state = "{run_state}"', 'cause = ""']
@@ -266,6 +271,40 @@ def test_given_group_settings_when_listed_then_the_members_rows_follow_this_host
     assert "c-webapp-kim" in out and "c-webapp-lou" in out and "c-myapp-max" not in out
     assert "host-b: published snapshot from 2026-01-04T00:00:00Z" in out
     assert _run("sessions", "list") == out
+
+
+@pytest.mark.parametrize(
+    "published",
+    [
+        {
+            "host-b": {"c-session-1": "running", "cx-session-2": "running", "g-session-3": "running"},
+            "host-c": {"p-session-4": "running", "c-session-5": "exited"},
+        }
+    ],
+    indirect=True,
+)
+def test_given_remote_launch_records_when_listed_then_all_running_peer_sessions_appear_under_their_hosts(
+    published, host
+):
+    published["machine"]["session_group_members"] = [LOCAL, "host-b", "host-c"]
+    _, write = host
+    write(
+        _record("c-session-0", "running"),
+        _record("c-session-1", "exited") | {"kind": "remote", "remote": {"alias": "host-b", "session": "c-session-1"}},
+        _record("cx-session-2", "unknown")
+        | {"kind": "remote", "remote": {"alias": "host-b", "session": "cx-session-2"}},
+        _record("p-session-4", "exited") | {"kind": "remote", "remote": {"alias": "host-c", "session": "p-session-4"}},
+    )
+
+    _, body = _table(_run("sessions", "list"))
+
+    assert [(row["HOST"], row["SESSION"], row["STATUS"]) for row in body] == [
+        (LOCAL, "c-session-0", "running"),
+        ("host-b", "c-session-1", "running"),
+        ("", "cx-session-2", "running"),
+        ("", "g-session-3", "running"),
+        ("host-c", "p-session-4", "running"),
+    ]
 
 
 def test_given_a_legacy_remote_alias_equal_to_the_host_id_when_listed_then_its_rows_appear(published):
