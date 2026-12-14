@@ -254,7 +254,7 @@ def pairs_for(repos: Iterable[Path], slot_repo: Path, old: str, new: str) -> lis
         if slots.is_dir():
             for child in sorted(slots.iterdir()):
                 if child.name.endswith(f"--{old}-agents"):
-                    found.append((child, child.with_name(child.name[: -len(f"{old}-agents")] + f"{new}-agents")))
+                    found.append((child, slots / f"{new}-agents"))
                 elif child.name.endswith(f"--{new}-agents"):
                     old_name = child.name[: -len(f"{new}-agents")] + f"{old}-agents"
                     found.append((child.with_name(old_name), child))
