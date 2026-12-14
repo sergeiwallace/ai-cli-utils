@@ -435,7 +435,7 @@ def shipped_repo(root: Path) -> Path:
             f"config/test-durations-{os_name}.json": (REPO / "config" / f"test-durations-{os_name}.json").read_text(
                 encoding="utf-8"
             )
-            for os_name in ("macos", "windows")
+            for os_name in ("linux", "macos", "windows")
         },
         "pytest_select_plan.py": FILES["pytest_select_plan.py"],
         "pytest_memory_guard.py": FILES["pytest_memory_guard.py"],
