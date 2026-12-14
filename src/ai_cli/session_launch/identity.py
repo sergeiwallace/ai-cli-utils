@@ -256,8 +256,8 @@ def _resolve_session_identity(
         reserved_names = session_title.resolve_reserved_names()
     except session_title.TitleError as exc:
         _naming_exit(reporter, str(exc), 2)
+    clean = _session._slot_name(name, naming_prefix)
     if not settings["enabled"].value and not naming.custom:
-        clean = _session._slot_name(name, naming_prefix)
         existing = (is_remote and name.startswith(f"{engine}-")) or (
             _session._is_explicit_slot(clean) and (is_remote or slot_held(clean))
         )
@@ -279,14 +279,27 @@ def _resolve_session_identity(
             "to pick from: update that repository's checkout, then retry.",
             1,
         )
-    if not dry_run:
-        name_commands.publish_pending(registry)
-
-    clean = _session._slot_name(name, naming_prefix)
     with reporter.phase("session", "reading the name registry") as read_phase:
         name_set = _names.known_names(registry)
         read_phase.outcome(f"name registry read, {len(name_set)} names")
     positional = session_title.classify_positional(clean, name_set)
+    if positional.kind == "title" and not naming.custom:
+        return _reattach_title(
+            engine,
+            naming_prefix,
+            positional,
+            registry,
+            host,
+            repo_alias=repo_alias,
+            is_remote=is_remote,
+            use_tmux=use_tmux,
+            reporter=reporter,
+            firstmate=firstmate,
+            dry_run=dry_run,
+        )
+
+    if not dry_run:
+        name_commands.publish_pending(registry)
     if positional.kind == "slot" and not naming.custom:
         if not is_remote and not slot_held(clean):
             _naming_exit(
@@ -296,19 +309,6 @@ def _resolve_session_identity(
                 2,
             )
         return index_names()
-    if positional.kind == "title" and not naming.custom:
-        return _reattach_title(
-            engine,
-            naming_prefix,
-            positional,
-            registry,
-            host,
-            is_remote=is_remote,
-            use_tmux=use_tmux,
-            reporter=reporter,
-            firstmate=firstmate,
-        )
-
     label = positional.value or None
     policy = "drop" if flag == "no" else "keep" if flag == "with" else str(settings["name_with_label"].value)
     try:
@@ -726,6 +726,34 @@ def _fetch_name_registry(registry, reporter: LaunchReporter | None):
     return _registry_step(reporter, "fetching the name registry", "name registry fetched", registry.snapshot)
 
 
+def _check_reserved_client(
+    snapshot, name: str, engine: str, repo_alias: str, here: _session_naming.MachineIdentity, reporter: LaunchReporter
+) -> None:
+    from .. import session_title
+
+    row = snapshot.rows.get(name)
+    if not row or not (owner := row.get("client")):
+        return
+    client = session_title.CLIENTS.get(engine, engine)
+
+    def held_here(candidate: dict) -> bool:
+        return here.holds(candidate) and candidate.get("repo_alias") == repo_alias
+
+    if owner == client or not held_here(row):
+        return
+    alternatives = sorted(
+        candidate["name"]
+        for candidate in snapshot.rows.values()
+        if candidate.get("name") and candidate.get("client") == client and held_here(candidate)
+    )
+    available = (
+        f"Names reserved for {client}: {', '.join(alternatives)}."
+        if alternatives
+        else f"No names are reserved for {client} in this repository on this host."
+    )
+    _naming_exit(reporter, f"{name} is reserved for {owner}. {available}", 2)
+
+
 def _reattach_title(
     engine: str,
     naming_prefix: str,
@@ -733,10 +761,12 @@ def _reattach_title(
     registry,
     host: str,
     *,
+    repo_alias: str = "",
     is_remote: bool,
     use_tmux: bool,
     reporter: LaunchReporter,
     firstmate: bool = False,
+    dry_run: bool = False,
 ) -> tuple[str, str]:
     """Reattach to a human-named title this repository holds on this machine, or refuse.
 
@@ -744,7 +774,21 @@ def _reattach_title(
     name reaches only a session that already exists: a live tmux session, or a row this
     machine holds for this title, whose worktree and conversation a relaunch resumes.
     """
+
+    from .. import name_commands
     from .. import name_registry as _names
+
+    here = _session_naming.machine_identity(host)
+    snapshot = None
+    if registry is not None:
+        try:
+            snapshot = _fetch_name_registry(registry, reporter)
+        except _names.RegistryUnreachableError:
+            snapshot = registry.snapshot(fetch=False)
+        _check_reserved_client(snapshot, positional.name, engine, repo_alias.lower(), here, reporter)
+        if not dry_run and _names.read_spool():
+            name_commands.publish_pending(registry)
+            snapshot = registry.snapshot(fetch=False)
 
     def existing_slot(slot: str) -> tuple[str, str] | None:
         if use_tmux:
@@ -756,12 +800,9 @@ def _reattach_title(
     for slot in slots:
         if existing := existing_slot(slot):
             return existing
-    try:
-        snapshot = _fetch_name_registry(registry, reporter)
-    except _names.RegistryUnreachableError:
-        snapshot = registry.snapshot(fetch=False)
+    if snapshot is None:
+        _naming_exit(reporter, f"no session on {host} is named {positional.value}", 2)
     row = snapshot.rows.get(positional.name)
-    here = _session_naming.machine_identity(host)
     held_title = _title_held_here(snapshot, naming_prefix, positional, host, chief_slots=chief_slots)
     if held_title:
         if use_tmux:
