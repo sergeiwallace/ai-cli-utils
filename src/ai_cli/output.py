@@ -1014,9 +1014,12 @@ def table(
     Written untagged and without colour. On a pipe the table is as wide as its longest row, so
     each row stays one line for ``grep``. On a terminal narrower than the table, the columns
     split into blocks printed one under another, the way pandas prints a wide DataFrame: the
-    ``repeat`` column starts every later block, and each header but the last ends in `` \\``.
+    ``repeat`` column starts every later block, and each header but the last ends in `` \\``
+    at the block's right edge.
     """
     import shutil
+
+    from rich.cells import cell_len
 
     stream = _stream(False, file)
     width = shutil.get_terminal_size().columns if _is_tty(stream) else _UNBOUNDED_TABLE_WIDTH
@@ -1025,7 +1028,7 @@ def table(
     for number, columns in enumerate(blocks, start=1):
         lines = _render_table(headers, groups, columns, width if len(blocks) == 1 else width - len(_CONTINUED))
         if number < len(blocks) and lines:
-            lines[0] += _CONTINUED
+            lines[0] = lines[0] + " " * (max(cell_len(line) for line in lines) - cell_len(lines[0])) + _CONTINUED
         rendered.append("\n".join(lines))
     raw(Untagged.TABLE, "\n\n".join(rendered), file=stream)
 

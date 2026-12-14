@@ -16,19 +16,18 @@ from .session_list_view import ACTIVE, CLIENTS, FIELD_ALIASES, FIELDS, STATUSES,
 Predicate = Callable[[Row], bool]
 
 STATUS_GROUPS = ("active", "inactive")
+CLIENT_KEYS = {
+    "claude-code": ("claude", "cc", "c"),
+    "codex": ("cx",),
+    "antigravity": ("agy", "g"),
+    "pi": ("p",),
+}
 CLIENT_ALIASES = {
-    "claude-code": "claude",
-    "claude": "claude",
-    "cc": "claude",
-    "c": "claude",
-    "codex": "codex",
-    "cx": "codex",
-    "antigravity": "antigravity",
-    "agy": "antigravity",
-    "g": "antigravity",
-    "pi": "pi",
-    "p": "pi",
+    alias: "claude" if key == "claude-code" else key
+    for key, aliases in CLIENT_KEYS.items()
+    for alias in (key, *aliases)
 } | {display.casefold(): family for family, display in CLIENTS.items()}
+_CLIENT_CHOICES = "; ".join(f"{key} ({', '.join(aliases)})" for key, aliases in CLIENT_KEYS.items())
 KEYWORDS = frozenset({"and", "or", "not", "in", "like"})
 _UNORDERED = frozenset({"status", "client"})
 
@@ -53,7 +52,9 @@ def _status_matcher(value: str, source: str) -> Predicate:
 def _client_matcher(value: str, source: str) -> Predicate:
     family = CLIENT_ALIASES.get(value.strip().casefold())
     if family is None:
-        raise FilterError(f"{source}: unknown client {value.strip()!r}; clients: {', '.join(CLIENT_ALIASES)}")
+        raise FilterError(
+            f"{source}: unknown client {value.strip()!r}; clients: {_CLIENT_CHOICES}, or the CLIENT column text"
+        )
     display = CLIENTS[family]
     return lambda row: row.client == display
 
