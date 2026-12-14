@@ -891,16 +891,6 @@ def _legacy_gemini_records(cwd: Path, home: Path | None = None) -> list:
         return []
 
 
-def _existing_agy_records(cwd: Path, home: Path | None = None) -> list:
-    client = Antigravity(home)
-    if client._root_problem() is not None:
-        return []
-    try:
-        return client.records_for(cwd)
-    except OSError:
-        return []
-
-
 def _probe_slot_conversation(client: Antigravity, cwd: Path, conversation_id: str, adopted_from: Path | None) -> Probe:
     proof = client.probe_conversation(cwd, conversation_id)
     if proof.state != PRESENT and adopted_from is not None and adopted_from != cwd:
@@ -931,6 +921,7 @@ def prepare(
     adopt_conversation: tuple[str, str] | None = None,
     adopted_from: Path | None = None,
     home: Path | None = None,
+    ai_name: str = "",
 ) -> tuple[str, str, str]:
     """Reserve this process's launch while preserving confirmed native identity.
 
@@ -969,110 +960,101 @@ def prepare(
             if doc.get("slot") != slot or Path(doc["cwd"]).resolve() != resolved_cwd:
                 raise IdentityError("Antigravity slot identity does not match this launch")
             _check_writer(doc["in_flight"], slot=slot)
-            if doc["phase"] == "confirmed":
-                if start_fresh is not None or adopt_conversation is not None:
-                    raise IdentityError(
-                        "recovery approval requires a missing or unconfirmed slot record; existing identity is preserved"
-                    )
-                recorded_source = Path(doc["adopted_from"]) if "adopted_from" in doc else None
-                probe = _probe_slot_conversation(agy_client, resolved_cwd, doc["conversation_id"], recorded_source)
-                if probe.state == PRESENT:
-                    if doc["result"] == "live-only":
-                        doc["result"] = "confirmed"
-                        doc["resumable"] = {
-                            "conversation_id": doc["conversation_id"],
-                            "transcript_path": doc["transcript_path"],
-                        }
-                    target = doc["conversation_id"]
-                elif doc["result"] == "confirmed":
-                    raise IdentityError(probe.reason)
-                elif doc["resumable"] is not None:
-                    saved = doc["resumable"]
-                    proof = agy_client.probe_conversation(resolved_cwd, saved["conversation_id"])
-                    if proof.state != PRESENT:
-                        raise IdentityError(proof.reason)
-                    target = saved["conversation_id"]
-                else:
-                    raise IdentityError(probe.reason)
-                _ensure_conversation_unowned(path, target)
-                decision = "resume-confirmed"
+        if (
+            doc is not None
+            and doc["phase"] == "confirmed"
+            and (start_fresh is not None or adopt_conversation is not None)
+        ):
+            raise IdentityError(
+                "recovery approval requires a missing or unconfirmed slot record; existing identity is preserved"
+            )
+        owned_cids = _owned_conversations(path)
+        adopt_id = None
+        if adopt_conversation is not None:
+            adopt_id = adopt_conversation[0]
+            _ensure_conversation_unowned(path, adopt_id)
+            proof = agy_client.probe_conversation(source or resolved_cwd, adopt_id)
+            if proof.state != PRESENT:
+                raise IdentityError(proof.reason)
+            if doc is not None:
+                decision = "adopt-confirmed"
+        elif start_fresh is None and (doc is None or "adopted_from" not in doc):
+            names = {slot, ai_name} if ai_name else {slot}
+            adopt_id = agy_client.newest_named_conversation(
+                resolved_cwd, names, owned=owned_cids, current=doc["conversation_id"] if doc is not None else None
+            )
+        if adopt_id is not None:
+            target = adopt_id
+            doc = {
+                "schema_version": SCHEMA_VERSION,
+                "slot": slot,
+                "cwd": str(resolved_cwd),
+                "phase": "confirmed",
+                "conversation_id": target,
+                "transcript_path": None,
+                "result": "confirmed",
+                "resumable": {"conversation_id": target, "transcript_path": None},
+                "client_version": client_version,
+                "execution_mode": "interactive",
+                "route": route,
+            }
+        elif doc is not None and doc["phase"] == "confirmed":
+            recorded_source = Path(doc["adopted_from"]) if "adopted_from" in doc else None
+            probe = _probe_slot_conversation(agy_client, resolved_cwd, doc["conversation_id"], recorded_source)
+            if probe.state == PRESENT:
+                if doc["result"] == "live-only":
+                    doc["result"] = "confirmed"
+                    doc["resumable"] = {
+                        "conversation_id": doc["conversation_id"],
+                        "transcript_path": doc["transcript_path"],
+                    }
+                target = doc["conversation_id"]
+            elif doc["result"] == "confirmed" or doc["resumable"] is None:
+                raise IdentityError(probe.reason)
             else:
-                if adopt_conversation is not None:
-                    adopt_id = adopt_conversation[0]
-                    _ensure_conversation_unowned(path, adopt_id)
-                    proof = agy_client.probe_conversation(source or resolved_cwd, adopt_id)
-                    if proof.state != PRESENT:
-                        raise IdentityError(proof.reason)
-                    doc.update(
-                        phase="confirmed",
-                        conversation_id=adopt_id,
-                        transcript_path=None,
-                        result="confirmed",
-                        resumable={"conversation_id": adopt_id, "transcript_path": None},
-                        client_version=client_version,
-                        route=route,
-                    )
-                    target = adopt_id
-                    decision = "adopt-confirmed"
-                elif not fresh and start_fresh is None:
-                    raise IdentityError(
-                        "Antigravity slot has an unconfirmed abandoned launch; refusing silent fresh start on resume. "
-                        "With owner approval, rerun ai g NAME with --start-fresh or "
-                        "--adopt-conversation UUID."
-                    )
-                else:
-                    decision = "abandoned-unconfirmed; start-fresh"
-        else:
-            if adopt_conversation is not None:
-                adopt_id = adopt_conversation[0]
-                _ensure_conversation_unowned(path, adopt_id)
-                proof = agy_client.probe_conversation(source or resolved_cwd, adopt_id)
+                saved = doc["resumable"]
+                proof = agy_client.probe_conversation(resolved_cwd, saved["conversation_id"])
                 if proof.state != PRESENT:
                     raise IdentityError(proof.reason)
-                doc = {
-                    "schema_version": SCHEMA_VERSION,
-                    "slot": slot,
-                    "cwd": str(resolved_cwd),
-                    "phase": "confirmed",
-                    "conversation_id": adopt_id,
-                    "transcript_path": None,
-                    "result": "confirmed",
-                    "resumable": {"conversation_id": adopt_id, "transcript_path": None},
-                    "client_version": client_version,
-                    "execution_mode": "interactive",
-                    "route": route,
-                }
-                target = adopt_id
-            else:
-                legacy_gemini = _legacy_gemini_records(resolved_cwd, home)
-                owned_cids = _owned_conversations(path)
-                existing_agy = [
-                    rec for rec in _existing_agy_records(resolved_cwd, home) if rec.session_id.lower() not in owned_cids
-                ]
-                if start_fresh is None and legacy_gemini:
-                    raise IdentityError(
-                        "Legacy Gemini CLI records exist in this worktree; refusing wrong-client reuse. "
-                        "With owner approval, rerun ai g NAME with --start-fresh."
-                    )
-                if start_fresh is None and (not fresh or existing_agy):
-                    raise IdentityError(
-                        "Antigravity slot has no client-confirmed conversation; refusing directory-based adoption. "
-                        "With owner approval, rerun ai g NAME with --start-fresh or "
-                        "--adopt-conversation UUID."
-                    )
-                doc = {
-                    "schema_version": SCHEMA_VERSION,
-                    "slot": slot,
-                    "cwd": str(resolved_cwd),
-                    "phase": "unconfirmed",
-                    "conversation_id": None,
-                    "transcript_path": None,
-                    "result": "unconfirmed",
-                    "resumable": None,
-                    "client_version": client_version,
-                    "execution_mode": "interactive",
-                    "route": route,
-                }
+                target = saved["conversation_id"]
+            _ensure_conversation_unowned(path, target)
+            decision = "resume-confirmed"
+        elif doc is not None:
+            if not fresh and start_fresh is None:
+                raise IdentityError(
+                    "Antigravity slot has an unconfirmed abandoned launch; refusing silent fresh start on resume. "
+                    "With owner approval, rerun ai g NAME with --start-fresh or "
+                    "--adopt-conversation UUID."
+                )
+            decision = "abandoned-unconfirmed; start-fresh"
+        else:
+            if start_fresh is None and _legacy_gemini_records(resolved_cwd, home):
+                raise IdentityError(
+                    "Legacy Gemini CLI records exist in this worktree; refusing wrong-client reuse. "
+                    "With owner approval, rerun ai g NAME with --start-fresh."
+                )
+            if start_fresh is None and any(
+                rec.session_id and rec.session_id.lower() not in owned_cids
+                for rec in agy_client.records_for(resolved_cwd)
+            ):
+                raise IdentityError(
+                    "Antigravity slot has no client-confirmed conversation; refusing directory-based adoption. "
+                    "With owner approval, rerun ai g NAME with --start-fresh or "
+                    "--adopt-conversation UUID."
+                )
+            doc = {
+                "schema_version": SCHEMA_VERSION,
+                "slot": slot,
+                "cwd": str(resolved_cwd),
+                "phase": "unconfirmed",
+                "conversation_id": None,
+                "transcript_path": None,
+                "result": "unconfirmed",
+                "resumable": None,
+                "client_version": client_version,
+                "execution_mode": "interactive",
+                "route": route,
+            }
         if source is not None and source != resolved_cwd:
             doc["adopted_from"] = str(source)
         doc["in_flight"] = {
@@ -1506,6 +1488,7 @@ def main(argv: list[str] | None = None) -> int:
                 client_version=client_version,
                 start_fresh=start_fresh,
                 adopt_conversation=adopt_conversation,
+                ai_name=ai_name,
             )
             if action == "launch":
                 ensure_confirm_plugin()
@@ -1523,6 +1506,7 @@ def main(argv: list[str] | None = None) -> int:
                 if sandbox and "--sandbox" not in exec_argv and "--sandbox" not in extra_args:
                     exec_argv.append("--sandbox")
                 if target != "new":
+                    output.emit(output.Tag.SESSION, "session", f"Resuming Antigravity conversation {target}", err=True)
                     exec_argv.extend(["--conversation", target])
                 if not print_launch:
                     default_agy_flags = session_model.agy_launch_flags(
