@@ -91,17 +91,21 @@ def _sidecar_unit_manager_available() -> bool:
 
 
 def _ensure_wake_sidecar(config: dict) -> None:
-    """Ask the optional sidecar CLI to idempotently ensure its machine unit."""
+    """Ask agent-wake to idempotently ensure its installed machine unit."""
     if not _sidecar_unit_manager_available():
         return
-    script = _terminal._wake_sidecar_script()
-    if script is None:
+    agent_wake = _terminal._agent_wake()
+    if agent_wake is None:
         if _config.get_sidecar_config(config)["enabled"]:
-            _out.warning(Tag.DAEMON, "ensure", "no wake sidecar implementation was found; launch continues")
+            _out.warning(
+                Tag.DAEMON,
+                "ensure",
+                f"wake sidecar unavailable: agent-wake is not on PATH; install it with {_terminal.agent_wake_install_command()}; launch continues",
+            )
         return
 
     try:
-        completed = _terminal._run_wake_sidecar(script, "ensure")
+        completed = _terminal._run_wake_sidecar(agent_wake, "ensure")
     except _retry.RetryExhaustedError as exc:
         _out.error(Tag.DAEMON, "ensure", f"wake sidecar failed: {exc}; launch continues")
         return
@@ -121,3 +125,18 @@ def _ensure_wake_sidecar(config: dict) -> None:
         _out.error(Tag.DAEMON, "ensure", f"wake sidecar failed: {reason}; launch continues")
     elif action == "started":
         _out.emit(Tag.DAEMON, "ensure", "wake sidecar started", err=True)
+    elif action == "skipped" and reason == "unit-not-installed":
+        try:
+            shown = _terminal._run_wake_sidecar(agent_wake, "show")
+            effective = json.loads(shown.stdout)
+            if (
+                shown.returncode != 0
+                or not isinstance(effective, dict)
+                or not isinstance(effective.get("enabled"), bool)
+                or effective.get("mode") not in {"machine", "session", "both"}
+            ):
+                raise ValueError("invalid wake service mode")
+            if effective["enabled"] and effective.get("mode") in {"machine", "both"}:
+                _out.warning(Tag.DAEMON, "ensure", "wake machine service is not installed; launch continues")
+        except (OSError, _retry.RetryExhaustedError, ValueError, TypeError):
+            _out.warning(Tag.DAEMON, "ensure", "wake service mode unavailable; launch continues")

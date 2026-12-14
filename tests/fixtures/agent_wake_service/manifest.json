@@ -1,0 +1,545 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "ensure-disabled-wake-sidecar",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-disabled-wake-sidecar.json",
+      "exit": 0,
+      "setup": {
+        "platform": "linux",
+        "service": {
+          "enabled": false
+        }
+      }
+    },
+    {
+      "id": "ensure-disabled-unknown-key",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-disabled-unknown-key.json",
+      "exit": 0,
+      "setup": {
+        "platform": "linux",
+        "service": {
+          "enabled": true,
+          "extra": true
+        }
+      }
+    },
+    {
+      "id": "ensure-disabled-malformed-enabled",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-disabled-malformed-enabled.json",
+      "exit": 0,
+      "setup": {
+        "platform": "linux",
+        "service": {
+          "enabled": "yes"
+        }
+      }
+    },
+    {
+      "id": "ensure-disabled-malformed-boot",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-disabled-malformed-boot.json",
+      "exit": 0,
+      "setup": {
+        "platform": "linux",
+        "service": {
+          "enabled": true,
+          "boot": 1
+        }
+      }
+    },
+    {
+      "id": "ensure-disabled-malformed-mode",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-disabled-malformed-mode.json",
+      "exit": 0,
+      "setup": {
+        "platform": "linux",
+        "service": {
+          "enabled": true,
+          "mode": "fleet"
+        }
+      }
+    },
+    {
+      "id": "ensure-disabled-malformed-actions",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-disabled-malformed-actions.json",
+      "exit": 0,
+      "setup": {
+        "platform": "linux",
+        "service": {
+          "enabled": true,
+          "actions": [
+            "wake",
+            "wake"
+          ]
+        }
+      }
+    },
+    {
+      "id": "ensure-disabled-malformed-table",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-disabled-malformed-table.json",
+      "exit": 0,
+      "setup": {
+        "platform": "linux",
+        "service": "on"
+      }
+    },
+    {
+      "id": "ensure-unsupported-platform",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-unsupported-platform.json",
+      "exit": 0,
+      "setup": {
+        "platform": "win32",
+        "service": null
+      }
+    },
+    {
+      "id": "ensure-unit-not-installed",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-unit-not-installed.json",
+      "exit": 0,
+      "setup": {
+        "platform": "linux",
+        "service": null,
+        "unit_state": "not-installed"
+      }
+    },
+    {
+      "id": "ensure-unit-not-installed-launchd",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-unit-not-installed-launchd.json",
+      "exit": 0,
+      "setup": {
+        "platform": "darwin",
+        "service": null,
+        "unit_state": "not-installed"
+      }
+    },
+    {
+      "id": "ensure-already-active",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-already-active.json",
+      "exit": 0,
+      "setup": {
+        "platform": "linux",
+        "service": null,
+        "unit_state": "active"
+      }
+    },
+    {
+      "id": "ensure-already-active-launchd",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-already-active-launchd.json",
+      "exit": 0,
+      "setup": {
+        "platform": "darwin",
+        "service": null,
+        "unit_state": "active"
+      }
+    },
+    {
+      "id": "ensure-unit-started",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-unit-started.json",
+      "exit": 0,
+      "setup": {
+        "platform": "linux",
+        "service": null,
+        "unit_state": "inactive"
+      }
+    },
+    {
+      "id": "ensure-unit-started-launchd-kickstart",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-unit-started-launchd-kickstart.json",
+      "exit": 0,
+      "setup": {
+        "platform": "darwin",
+        "service": null,
+        "unit_state": "inactive"
+      }
+    },
+    {
+      "id": "ensure-unit-started-launchd-bootstrap",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-unit-started-launchd-bootstrap.json",
+      "exit": 0,
+      "setup": {
+        "platform": "darwin",
+        "service": null,
+        "unit_state": "unloaded"
+      }
+    },
+    {
+      "id": "ensure-unit-manager-refused",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-unit-manager-refused.json",
+      "exit": 1,
+      "setup": {
+        "platform": "linux",
+        "service": null,
+        "unit_state": "inactive",
+        "start": "refused"
+      }
+    },
+    {
+      "id": "ensure-unit-manager-refused-launchd-enable",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-unit-manager-refused-launchd-enable.json",
+      "exit": 1,
+      "setup": {
+        "platform": "darwin",
+        "service": null,
+        "unit_state": "inactive",
+        "enable": "refused"
+      }
+    },
+    {
+      "id": "ensure-unit-manager-refused-launchd-start",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-unit-manager-refused-launchd-start.json",
+      "exit": 1,
+      "setup": {
+        "platform": "darwin",
+        "service": null,
+        "unit_state": "inactive",
+        "start": "refused"
+      }
+    },
+    {
+      "id": "ensure-custom-systemd-unit",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-custom-systemd-unit.json",
+      "exit": 0,
+      "setup": {
+        "platform": "linux",
+        "service": {
+          "enabled": true,
+          "systemd_unit": "custom-wake.service"
+        },
+        "unit_state": "inactive"
+      }
+    },
+    {
+      "id": "ensure-custom-launchd-label",
+      "argv": [
+        "service",
+        "ensure",
+        "--json"
+      ],
+      "stdout": "ensure-custom-launchd-label.json",
+      "exit": 0,
+      "setup": {
+        "platform": "darwin",
+        "service": {
+          "enabled": true,
+          "launchd_label": "org.example.custom-wake"
+        },
+        "unit_state": "inactive"
+      }
+    },
+    {
+      "id": "show-machine",
+      "argv": [
+        "service",
+        "show",
+        "--json",
+        "--host",
+        "golden-host"
+      ],
+      "stdout": "show-machine.json",
+      "exit": 0,
+      "setup": {
+        "platform": "linux",
+        "service": {
+          "enabled": true,
+          "mode": "machine",
+          "boot": true,
+          "actions": [
+            "wake",
+            "launch",
+            "restart"
+          ]
+        },
+        "unit_state": "active",
+        "boot_managed": true
+      }
+    },
+    {
+      "id": "show-session",
+      "argv": [
+        "service",
+        "show",
+        "--json",
+        "--host",
+        "golden-host"
+      ],
+      "stdout": "show-session.json",
+      "exit": 0,
+      "setup": {
+        "platform": "linux",
+        "service": {
+          "enabled": true,
+          "mode": "session",
+          "actions": [
+            "wake",
+            "launch"
+          ]
+        },
+        "unit_state": "inactive"
+      }
+    },
+    {
+      "id": "show-both",
+      "argv": [
+        "service",
+        "show",
+        "--json",
+        "--host",
+        "golden-host"
+      ],
+      "stdout": "show-both.json",
+      "exit": 0,
+      "setup": {
+        "platform": "linux",
+        "service": {
+          "enabled": true,
+          "mode": "both"
+        },
+        "unit_state": "active"
+      }
+    },
+    {
+      "id": "show-disabled-wake-sidecar",
+      "argv": [
+        "service",
+        "show",
+        "--json",
+        "--host",
+        "golden-host"
+      ],
+      "stdout": "show-disabled-wake-sidecar.json",
+      "exit": 0,
+      "setup": {
+        "platform": "linux",
+        "service": {
+          "enabled": false
+        },
+        "unit_state": "active"
+      }
+    },
+    {
+      "id": "show-disabled-unknown-key",
+      "argv": [
+        "service",
+        "show",
+        "--json",
+        "--host",
+        "golden-host"
+      ],
+      "stdout": "show-disabled-unknown-key.json",
+      "exit": 0,
+      "setup": {
+        "platform": "linux",
+        "service": {
+          "enabled": true,
+          "extra": true
+        }
+      }
+    },
+    {
+      "id": "show-absent-table",
+      "argv": [
+        "service",
+        "show",
+        "--json",
+        "--host",
+        "golden-host"
+      ],
+      "stdout": "show-absent-table.json",
+      "exit": 0,
+      "setup": {
+        "platform": "linux",
+        "service": null,
+        "unit_state": "not-installed"
+      }
+    },
+    {
+      "id": "show-unsupported-platform",
+      "argv": [
+        "service",
+        "show",
+        "--json",
+        "--host",
+        "golden-host"
+      ],
+      "stdout": "show-unsupported-platform.json",
+      "exit": 0,
+      "setup": {
+        "platform": "win32",
+        "service": null
+      }
+    },
+    {
+      "id": "show-launchd",
+      "argv": [
+        "service",
+        "show",
+        "--json",
+        "--host",
+        "golden-host"
+      ],
+      "stdout": "show-launchd.json",
+      "exit": 0,
+      "setup": {
+        "platform": "darwin",
+        "service": {
+          "enabled": true
+        },
+        "unit_state": "active"
+      }
+    },
+    {
+      "id": "show-launchd-not-installed",
+      "argv": [
+        "service",
+        "show",
+        "--json",
+        "--host",
+        "golden-host"
+      ],
+      "stdout": "show-launchd-not-installed.json",
+      "exit": 0,
+      "setup": {
+        "platform": "darwin",
+        "service": {
+          "enabled": true
+        },
+        "unit_state": "not-installed"
+      }
+    },
+    {
+      "id": "show-custom-systemd-unit",
+      "argv": [
+        "service",
+        "show",
+        "--json",
+        "--host",
+        "golden-host"
+      ],
+      "stdout": "show-custom-systemd-unit.json",
+      "exit": 0,
+      "setup": {
+        "platform": "linux",
+        "service": {
+          "enabled": true,
+          "systemd_unit": "custom-wake.service"
+        },
+        "unit_state": "active"
+      }
+    },
+    {
+      "id": "show-custom-launchd-label",
+      "argv": [
+        "service",
+        "show",
+        "--json",
+        "--host",
+        "golden-host"
+      ],
+      "stdout": "show-custom-launchd-label.json",
+      "exit": 0,
+      "setup": {
+        "platform": "darwin",
+        "service": {
+          "enabled": true,
+          "launchd_label": "org.example.custom-wake"
+        },
+        "unit_state": "active"
+      }
+    }
+  ]
+}
