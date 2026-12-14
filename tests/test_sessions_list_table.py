@@ -142,7 +142,7 @@ def test_given_sessions_when_listed_then_one_aligned_table_has_headers_and_no_lo
     header, body = _table(out)
     lines = [line for line in out.splitlines() if "c-myproject" in line]
 
-    assert header.split() == ["HOST", "SESSION", "STATUS", "CAUSE", "CHANGED", "RELAUNCH"]
+    assert header.split() == ["HOST", "CLIENT", "SESSION", "STATUS", "CAUSE", "CHANGED", "RELAUNCH"]
     assert not any("[sessions]" in line for line in lines)
     assert len(body) == 4
     assert {line.index("c-myproject") for line in lines} == {header.index("SESSION")}
@@ -162,14 +162,13 @@ def test_given_mixed_states_when_listed_with_all_then_active_rows_come_first_and
     assert [row["HOST"] for row in body] == [LOCAL, "", "", ""]
 
 
-def test_given_exited_sessions_when_bare_ai_sessions_runs_then_only_running_rows_print(host):
+def test_given_exited_sessions_when_bare_ai_sessions_runs_then_every_row_prints(host):
     bare = _run("sessions")
     listed = _run("sessions", "list")
 
     assert bare == listed
     assert "c-myproject-ada" in bare and "c-myproject-bob" in bare
-    assert "c-myproject-eve" not in bare and "c-myproject-amy" not in bare
-    assert "c-myproject-eve" in _run("sessions", "list", "--all")
+    assert "c-myproject-eve" in bare and "c-myproject-amy" in bare
 
 
 def test_given_a_sort_flag_when_listed_then_it_overrides_the_config_order(host):
@@ -258,13 +257,13 @@ def test_given_a_fixed_registry_when_listed_as_json_then_records_keep_their_shap
     assert refused.exit_code == 2
 
 
-def test_given_group_settings_when_listed_then_the_members_running_rows_follow_this_hosts(published):
+def test_given_group_settings_when_listed_then_the_members_rows_follow_this_hosts(published):
     published["sessions_list"] = {"scope": "group", "group_host": "host-b"}
     out = _run("sessions", "list", "-S", "group")
     _, body = _table(out)
 
     assert [row["HOST"] for row in body if row["HOST"]] == [LOCAL, "host-b"]
-    assert "c-webapp-kim" in out and "c-webapp-lou" not in out and "c-myapp-max" not in out
+    assert "c-webapp-kim" in out and "c-webapp-lou" in out and "c-myapp-max" not in out
     assert "host-b: published snapshot from 2026-01-04T00:00:00Z" in out
     assert _run("sessions", "list") == out
 
@@ -458,7 +457,8 @@ def test_given_no_group_configured_when_bare_ai_sessions_runs_then_this_host_sho
 
 
 def test_given_no_running_sessions_when_listed_then_it_says_so_and_points_at_all(host):
-    _, write = host
+    cfg, write = host
+    cfg["sessions_list"] = {"show_all": False}
     write(_record("c-myproject-eve", "exited"))
     out = _run("sessions", "list", "-S", "host")
 
@@ -514,9 +514,7 @@ def test_given_an_old_peer_snapshot_when_listed_then_the_footer_reports_its_age_
     assert "c-webapp-kim" in out
 
 
-def test_given_canonical_sessions_without_runtime_rows_when_all_is_requested_then_both_hosts_appear(
-    configured_fleet, tmp_path
-):
+def test_given_canonical_sessions_without_runtime_rows_when_listed_then_both_hosts_appear(configured_fleet, tmp_path):
     repo = configured_fleet
     policy = repo / name_registry.POLICY_MARKER
     policy.parent.mkdir()
@@ -547,7 +545,7 @@ def test_given_canonical_sessions_without_runtime_rows_when_all_is_requested_the
     register_canonical_worktree(tmp_path / "worktree", engine="c", session_name="c-myproject-3")
 
     default = _run("sessions", "list", "-S", "fleet")
-    assert "c-myproject-session-1" not in default and "c-myproject-session-2" not in default
+    assert "c-myproject-session-1" in default and "c-myproject-session-2" in default
     out = _run("sessions", "list", "-S", "fleet", "--all")
     rows = {row["SESSION"]: row for row in _table(out)[1]}
 
