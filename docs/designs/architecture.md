@@ -188,6 +188,7 @@ The tool installs as a single `ai` command. There is no server component — all
 | `session_registry.py` | Machine-local registry of live `ai` sessions and associated terminal panes |
 | `session_restart.py` | Restart an idle, supervised Claude Code process without replacing its pane |
 | `session_restart_policy.py` | Resolve restart settings and record decisions without dispatching recovery |
+| `session_prune.py` | Classify local session registry rows from tmux, checkout, transcript, heartbeat and identity evidence; preview or archive probe/test and gone rows (`ai sessions prune`) |
 | `session_retire.py` | Retire a defunct `ai` session's worktree (`ai retire-session`) |
 | `session_run_state.py` | Durable supervisor run state independent of terminal tracking and hook evidence |
 | `session_state_publish.py` | Publish durable registry snapshots with Git plumbing and no checkout changes |

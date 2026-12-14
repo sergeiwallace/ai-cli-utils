@@ -57,13 +57,15 @@ class Row:
     cause: str
     changed: str
     relaunch: str
+    client_id: str = ""
 
     @property
     def client(self) -> str:
-        """The agent client the session name's engine prefix names, or an empty string."""
+        """Display the recorded client, falling back to the engine prefix."""
         from . import session_run_state
 
-        return CLIENTS.get(session_run_state.family_for(self.name) or "", "")
+        family = self.client_id if self.client_id != "claude-code" else "claude"
+        return CLIENTS.get(family) or CLIENTS.get(session_run_state.family_for(self.name) or "", "")
 
 
 class ViewError(ValueError):

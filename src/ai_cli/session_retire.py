@@ -142,10 +142,14 @@ def _resolve(repo: Path, ref: str) -> str | None:
     return res.stdout.strip() if res.returncode == 0 and res.stdout.strip() else None
 
 
-def _session_heartbeats(name: str, state: Path) -> Iterator[tuple[Path, dict | str]]:
-    variants = set(_session_variants(name))
+def _session_heartbeats(
+    name: str, state: Path, *, paths: list[Path] | None = None
+) -> Iterator[tuple[Path, dict | str]]:
+    variants = {name, *_session_variants(name)}
     prefixes = tuple(f"{encode_ledger_component(v)}-" for v in variants)
-    for path in sorted((state / "session-heartbeats").glob("*.json")):
+    for path in paths if paths is not None else sorted((state / "session-heartbeats").glob("*.json")):
+        if paths is not None and not path.name.startswith(prefixes):
+            continue
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -160,6 +164,12 @@ def _session_heartbeats(name: str, state: Path) -> Iterator[tuple[Path, dict | s
 
 
 def _fresh_heartbeats(name: str, state: Path, threshold: int, boot: str | None, now: float) -> list[str]:
+    return _heartbeat_evidence(name, state, threshold, boot, now)[1]
+
+
+def _heartbeat_evidence(
+    name: str, state: Path, threshold: int, boot: str | None, now: float, *, paths: list[Path] | None = None
+) -> tuple[bool, list[str]]:
     """Every heartbeat of a tmux session hosting ``name`` that does not prove it dead.
 
     The reaper's freshness rule: a record is fresh when it was written in this boot
@@ -167,8 +177,10 @@ def _fresh_heartbeats(name: str, state: Path, threshold: int, boot: str | None, 
     record, an unknown boot or a stamp in the future cannot prove the session dead,
     so each counts as fresh.
     """
+    seen = False
     found: list[str] = []
-    for path, record in _session_heartbeats(name, state):
+    for path, record in _session_heartbeats(name, state, paths=paths):
+        seen = True
         if isinstance(record, str):
             found.append(record)
             continue
@@ -181,7 +193,7 @@ def _fresh_heartbeats(name: str, state: Path, threshold: int, boot: str | None, 
             found.append(f"{path} ({record['session_name']}) has an invalid stamp")
         elif now - stamp <= threshold:
             found.append(f"{path} ({record['session_name']}) beat {int(now - stamp)}s ago (fresh within {threshold}s)")
-    return found
+    return seen, found
 
 
 def _u0_hunks(diff: str) -> list[tuple[list[str], list[str]]]:
@@ -582,9 +594,10 @@ def _content_blockers(wt: Path, head: str, branch: str | None) -> list[str]:
     return blockers
 
 
-def _plan_anchors(repo: Path, name: str, branch: str | None) -> list[Anchor]:
+def _plan_anchors(repo: Path, name: str, branch: str | None, *, probe: bool = False) -> list[Anchor]:
     anchors: list[Anchor] = []
-    for candidate in dict.fromkeys(b for b in (branch, f"wt-{name}") if b):
+    candidates = (branch, f"wt-{name}", f"probe-{name}" if probe else None)
+    for candidate in dict.fromkeys(b for b in candidates if b):
         tip = _resolve(repo, f"refs/heads/{candidate}")
         if tip is None:
             continue
@@ -605,9 +618,29 @@ def _plan_anchors(repo: Path, name: str, branch: str | None) -> list[Anchor]:
     return anchors
 
 
-def _drop_session_rows(name: str, *, dry_run: bool, expected: list[dict] | None = None) -> int:
+def _write_anchors(repo: Path, anchors: list[Anchor]) -> None:
+    for anchor in [a for a in anchors if not a.exists]:
+        # The empty old value makes the write fail if the ref appeared meanwhile.
+        written = _git(repo, "update-ref", "-m", f"retire-session: anchor {anchor.branch}", anchor.ref, anchor.tip, "")
+        if written.returncode != 0:
+            raise RetireError(
+                f"could not write anchor {anchor.ref}: {(written.stderr or '').strip()} -- nothing was removed"
+            )
+
+
+def _record_retirement(state: Path, row: dict) -> None:
+    state.mkdir(parents=True, exist_ok=True)
+    with (state / LEDGER_FILENAME).open("a", encoding="utf-8") as ledger:
+        ledger.write(json.dumps(row, sort_keys=True) + "\n")
+        ledger.flush()
+        os.fsync(ledger.fileno())
+
+
+def _drop_session_rows(
+    name: str, *, dry_run: bool, expected: list[dict] | None = None, exact: bool = False, archive: bool = False
+) -> int:
     """Drop this machine's run-state rows for ``name`` (every engine and remote variant)."""
-    names = set(_session_variants(name))
+    names = {name} if exact else set(_session_variants(name))
     if not _session_registry.registry_path().exists():
         return 0
     if dry_run:
@@ -624,6 +657,8 @@ def _drop_session_rows(name: str, *, dry_run: bool, expected: list[dict] | None 
                 kept.append(record)
         if expected is not None and dropped != expected:
             raise RetireError(f"the run-state records for {name} changed; retry identity retirement")
+        if archive and dropped:
+            doc.setdefault("retired_sessions", []).extend(dropped)
         doc["sessions"] = kept
         return bool(dropped)
 
@@ -906,15 +941,7 @@ def retire_session(
     if dry_run:
         return result
 
-    for anchor in [a for a in anchors if not a.exists]:
-        # The empty old value makes the write fail if the ref appeared meanwhile.
-        written = _git(
-            repo_root, "update-ref", "-m", f"retire-session: anchor {anchor.branch}", anchor.ref, anchor.tip, ""
-        )
-        if written.returncode != 0:
-            raise RetireError(
-                f"could not write anchor {anchor.ref}: {(written.stderr or '').strip()} -- nothing was removed"
-            )
+    _write_anchors(repo_root, anchors)
     force = ("--force", "--force") if dead_checkout else ()
     removed = _git(repo_root, "worktree", "remove", *force, str(wt))
     if removed.returncode != 0:
@@ -931,7 +958,6 @@ def retire_session(
         except (_session_registry.RegistryError, OSError) as exc:
             result.warnings.append(f"the checkout is removed but its session registry rows stay: {exc}")
 
-    state.mkdir(parents=True, exist_ok=True)
     row = {
         "time": datetime.now(UTC).isoformat(),
         "name": name,
@@ -942,6 +968,5 @@ def retire_session(
         "anchors": {a.ref: a.tip for a in anchors},
         "branch_tips": {a.branch: a.tip for a in anchors},
     }
-    with (state / LEDGER_FILENAME).open("a", encoding="utf-8") as ledger:
-        ledger.write(json.dumps(row, sort_keys=True) + "\n")
+    _record_retirement(state, row)
     return result
