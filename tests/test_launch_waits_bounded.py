@@ -287,6 +287,23 @@ def test_given_a_total_that_cannot_admit_the_attempts_when_a_site_reads_its_poli
     assert all(key in err for key in keys), err
 
 
+def test_given_one_attempt_with_a_timeout_above_the_total_when_its_policy_is_read_then_the_warning_names_its_real_budget(
+    tmp_path, monkeypatch, capsys
+):
+    _write_config(
+        tmp_path,
+        monkeypatch,
+        "[retry.wake_sidecar]\nattempts = 1\ntimeout_seconds = 30\nmax_timeout_seconds = 30\nmax_total_seconds = 10\n",
+    )
+
+    retry.policy("wake_sidecar")
+
+    err = capsys.readouterr().err
+    assert "retry.wake_sidecar" in err
+    assert "still gets 30 s" in err
+    assert "later attempts" not in err
+
+
 def test_given_a_delay_that_overshoots_the_total_when_retrying_then_it_stops_before_calling_with_no_time_left(
     tmp_path, monkeypatch
 ):
