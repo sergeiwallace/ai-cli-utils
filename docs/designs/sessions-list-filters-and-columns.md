@@ -224,7 +224,9 @@ file, as before.
   `LIKE`, `NOT LIKE`, `LIKE ... ESCAPE`, `AND`, `OR`, `NOT` and parentheses, case-insensitively,
   with `active`, `inactive` and client aliases understood by `=`, `IN` and `LIKE` alike.
 - **AC-8.** Flag filters of different fields and the expression are ANDed; values of one flag
-  are ORed.
+  are ORed. When no row matches, the command prints one line, `no sessions match the filters`,
+  with no table header, and adds `-a/--all drops the [sessions_list] filter` when a configured
+  filter applied; it exits 0.
 - **AC-9.** A malformed expression, an unknown field, an unknown status or client value, or an
   ordering comparison on `status` or `client` is refused as a usage error with a message naming
   it (Click's usage-error status 2 under the test runner; the `ai` entry point exits 1).
