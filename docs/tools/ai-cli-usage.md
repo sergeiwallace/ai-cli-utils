@@ -261,7 +261,10 @@ Launch (or resume) a Claude Code session in a tmux worktree. The primary command
 - `LABEL` — an optional label the title carries: `ai c review` is `myrepo-box-review-ada` with human
   names on, `myrepo-box-review-1` without.
 - `NAME` — a human name this repo already holds on this host reattaches to that session
-  (`ai c ada`); a positional name never creates one.
+  (`ai c ada`). If another client owns the name, the launch exits before creating a session
+  or worktree. The error shows the owner and lists the names reserved for the requested
+  client in that repository on that host, or says there are none. With `-R`, the remote
+  host checks its own registry before the launcher opens the session.
 - `-r`/`--resume`: resume the existing session NAME or TITLE names, or refuse. TITLE is
   the full title with either suffix style: a first name (`myrepo-box-ada`) or a legacy
   index from before human names (`myrepo-box-2`, `myrepo-box-chief-1`). A running tmux
