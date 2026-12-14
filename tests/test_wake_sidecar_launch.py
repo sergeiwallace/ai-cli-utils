@@ -87,6 +87,24 @@ def test_given_each_frozen_ensure_answer_when_local_launch_then_launch_continues
     local_launch.assert_called_once()
 
 
+@pytest.mark.parametrize(("mode", "warns"), [("machine", True), ("both", True), ("session", False)])
+def test_given_missing_machine_unit_when_launching_then_warns_only_if_mode_needs_it(local_launch, mode, warns):
+    answers = [
+        _answer("ensure-unit-not-installed"),
+        SimpleNamespace(returncode=0, stdout=f'{{"enabled": true, "mode": "{mode}"}}', stderr=""),
+    ]
+    with (
+        patch("ai_cli.session_launch.terminal._agent_wake", return_value=AGENT_WAKE),
+        patch("ai_cli.session_cli.services._sidecar_unit_manager_available", return_value=True),
+        patch("ai_cli.main.subprocess.run", side_effect=answers),
+    ):
+        code, _stdout, stderr = run_cli(["ai", "c", "session-1"])
+
+    assert code == 0
+    assert ("wake machine service is not installed" in stderr) is warns
+    local_launch.assert_called_once()
+
+
 @pytest.mark.parametrize("stdout", ["not json", '{"action": "started"}', "[]", ""])
 def test_given_ensure_output_outside_the_frozen_shapes_when_local_launch_then_logs_invalid_and_continues(
     local_launch, stdout

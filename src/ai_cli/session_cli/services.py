@@ -97,7 +97,11 @@ def _ensure_wake_sidecar(config: dict) -> None:
     agent_wake = _terminal._agent_wake()
     if agent_wake is None:
         if _config.get_sidecar_config(config)["enabled"]:
-            _out.warning(Tag.DAEMON, "ensure", f"wake sidecar unavailable: agent-wake is not on PATH; install it with {_terminal.agent_wake_install_command()}; launch continues")
+            _out.warning(
+                Tag.DAEMON,
+                "ensure",
+                f"wake sidecar unavailable: agent-wake is not on PATH; install it with {_terminal.agent_wake_install_command()}; launch continues",
+            )
         return
 
     try:
@@ -121,3 +125,16 @@ def _ensure_wake_sidecar(config: dict) -> None:
         _out.error(Tag.DAEMON, "ensure", f"wake sidecar failed: {reason}; launch continues")
     elif action == "started":
         _out.emit(Tag.DAEMON, "ensure", "wake sidecar started", err=True)
+    elif action == "skipped" and reason == "unit-not-installed":
+        try:
+            shown = _terminal._run_wake_sidecar(agent_wake, "show")
+            effective = json.loads(shown.stdout)
+            if (
+                shown.returncode == 0
+                and isinstance(effective, dict)
+                and effective.get("enabled") is True
+                and effective.get("mode") in {"machine", "both"}
+            ):
+                _out.warning(Tag.DAEMON, "ensure", "wake machine service is not installed; launch continues")
+        except (OSError, _retry.RetryExhaustedError, ValueError, TypeError):
+            _out.warning(Tag.DAEMON, "ensure", "wake service mode unavailable; launch continues")
