@@ -47,7 +47,7 @@ from . import (
 )
 from .atomic_file import replace_file, write_private
 from .output import Untagged
-from .process_probe import normalize_proc_start, probe_for
+from .process_probe import StartTimeMatch, normalize_proc_start, probe_for
 from .session_clients import PRESENT, Antigravity, Gemini, Probe
 
 SCHEMA_VERSION = 1
@@ -781,6 +781,16 @@ def _check_writer(launch: dict, *, slot: str = "") -> None:
     )
 
 
+def _writer_proved_live(launch: dict) -> bool:
+    """Return True only when the recorded writer pid is live and its start time matches."""
+    _, pid, _ = _recorded_writer(launch)
+    probe = probe_for()
+    return (
+        probe.is_present(pid)
+        and probe.start_time_match(pid, launch["writer"].get("start_time")) is StartTimeMatch.MATCH
+    )
+
+
 def _read(path: Path) -> dict:
     doc = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(doc, dict) or doc.get("schema_version") != SCHEMA_VERSION:
@@ -1104,7 +1114,9 @@ def confirm(path: Path, token: str, event: object, *, confined: bool = False) ->
         if resumed:
             valid_event = event.get("hookEventName") == "SessionStart" or is_first_pre_invocation
         else:
-            valid_event = event.get("hookEventName") == "SessionStart"
+            valid_event = event.get("hookEventName") == "SessionStart" or (
+                is_first_pre_invocation and _writer_proved_live(doc["in_flight"])
+            )
         if not valid_event:
             raise IdentityError("unsupported Antigravity confirmation event")
         conversation_id = event.get("conversationId")
