@@ -12,8 +12,10 @@ import importlib.util
 import json
 import os
 import py_compile
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -59,9 +61,20 @@ def _branch_at_main(repo: Path, branch: str) -> str:
 
 
 @pytest.fixture
-def fleet(tmp_path):
-    """Keep the synthetic agent project slugs within Claude Code's length cap."""
-    projects = tmp_path / "p"
+def fleet():
+    """Keep the synthetic agent project slugs within Claude Code's length cap.
+
+    The fleet sits in a short private directory, not under ``tmp_path``, so a long pytest
+    temp root cannot push a slug past the cap and turn an expected move into a kept dir.
+    """
+    short = Path(tempfile.mkdtemp(prefix="m", dir="/tmp" if os.name == "posix" and Path("/tmp").is_dir() else None))
+    try:
+        yield _build_fleet(short / "p")
+    finally:
+        shutil.rmtree(short, ignore_errors=True)
+
+
+def _build_fleet(projects: Path) -> dict:
     repo = _init(projects / "myrepo")
     slot = repo / ".worktrees" / OLD
     _git("worktree", "add", "-q", str(slot), "-b", f"wt-{OLD}", cwd=repo)
@@ -701,6 +714,19 @@ def test_given_a_reaped_agents_project_dir_when_migrated_then_it_moves_to_the_ne
     assert not project.exists()
     record = json.loads((dest / "abc123.jsonl").read_text(encoding="utf-8"))
     assert record["cwd"] == str(new_gone)
+
+
+def test_given_a_reaped_agents_project_dir_past_the_slug_cap_when_migrated_then_it_stays(fleet):
+    container = fleet["other"] / ".worktrees" / f"{OLD}-agents"
+    gone = container / ("gone-" + "x" * (215 - len(_slug(container))))
+    project = _project_dir(gone)
+    assert len(project.name) > 200
+
+    code, out, err = _migrate(fleet, "-y")
+
+    assert code == 0, out + err
+    assert project.is_dir()
+    assert f"agent project dir: {project}" not in out
 
 
 def test_given_a_reaped_agents_project_dir_when_finished_then_it_moves_to_the_new_slug(fleet):
