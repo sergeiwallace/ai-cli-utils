@@ -300,10 +300,10 @@ def test_given_agy_policy_and_overrides_when_building_flags_then_respects_user_o
 
 
 def test_given_role_env_or_chief_name_when_checking_firstmate_then_identifies_chief_sessions():
-    assert session_model.is_firstmate_session("myproject-ada", environ={firstmate.ROLE_ENV: firstmate.ROLE}) is True
+    assert session_model.is_firstmate_session("myproject-agent", environ={firstmate.ROLE_ENV: firstmate.ROLE}) is True
     assert session_model.is_firstmate_session("myproject-chief-1", environ={}, chief_session_name="chief") is True
     assert session_model.is_firstmate_session("chief", environ={}, chief_session_name="chief") is True
-    assert session_model.is_firstmate_session("myproject-ada", environ={}, chief_session_name="chief") is False
+    assert session_model.is_firstmate_session("myproject-agent", environ={}, chief_session_name="chief") is False
 
 
 def _write_firstmate_config(cfg_base: Path, session_name: str = "chief") -> Path:
@@ -329,7 +329,7 @@ def test_given_personal_policy_when_building_bare_claude_command_then_injects_de
     monkeypatch.setattr(launch_engine_command, "_is_root", lambda: False)
     monkeypatch.setattr(launch_claude_resume, "_pick_with_archive_restore", lambda *_a, **_kw: (None, None))
 
-    ordinary = launch_engine_command._bare_engine_command("c", "myproject-ada", tmp_path, None, "", [])
+    ordinary = launch_engine_command._bare_engine_command("c", "myproject-agent", tmp_path, None, "", [])
     assert ordinary == [
         "claude",
         "--dangerously-skip-permissions",
@@ -340,11 +340,11 @@ def test_given_personal_policy_when_building_bare_claude_command_then_injects_de
         "--effort",
         "medium",
         "--name",
-        "myproject-ada",
+        "myproject-agent",
     ]
 
     override = launch_engine_command._bare_engine_command(
-        "c", "myproject-ada", tmp_path, None, "", ["--model", "haiku"]
+        "c", "myproject-agent", tmp_path, None, "", ["--model", "haiku"]
     )
     assert override == [
         "claude",
@@ -354,7 +354,7 @@ def test_given_personal_policy_when_building_bare_claude_command_then_injects_de
         "--effort",
         "medium",
         "--name",
-        "myproject-ada",
+        "myproject-agent",
         "--model",
         "haiku",
     ]
@@ -383,7 +383,7 @@ def test_given_api_policy_when_building_bare_claude_command_then_uses_opus(tmp_p
     monkeypatch.setattr(launch_engine_command, "_is_root", lambda: False)
     monkeypatch.setattr(launch_claude_resume, "_pick_with_archive_restore", lambda *_a, **_kw: (None, None))
 
-    cmd = launch_engine_command._bare_engine_command("c", "myproject-ada", tmp_path, None, "", [])
+    cmd = launch_engine_command._bare_engine_command("c", "myproject-agent", tmp_path, None, "", [])
     assert cmd == [
         "claude",
         "--dangerously-skip-permissions",
@@ -394,7 +394,7 @@ def test_given_api_policy_when_building_bare_claude_command_then_uses_opus(tmp_p
         "--effort",
         "medium",
         "--name",
-        "myproject-ada",
+        "myproject-agent",
     ]
 
 
@@ -407,7 +407,9 @@ def test_given_personal_policy_when_generating_claude_session_script_then_adds_m
     _set_config_home(monkeypatch, cfg)
     monkeypatch.delenv(firstmate.ROLE_ENV, raising=False)
 
-    ordinary = session_script.get_engine_script("c", "myproject-ada", "c-myproject-ada", "c-myproject-", "myproject")
+    ordinary = session_script.get_engine_script(
+        "c", "myproject-agent", "c-myproject-agent", "c-myproject-", "myproject"
+    )
     assert (
         "run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings --model 'sonnet[1m]' --effort medium "
         '--resume "$session_id" --name "$ai_name"'
@@ -428,8 +430,8 @@ def test_given_personal_policy_when_generating_claude_session_script_then_adds_m
 
     overridden = session_script.get_engine_script(
         "c",
-        "myproject-ada",
-        "c-myproject-ada",
+        "myproject-agent",
+        "c-myproject-agent",
         "c-myproject-",
         "myproject",
         claude_args=["--model", "haiku"],
@@ -444,7 +446,7 @@ def test_given_personal_policy_when_generating_claude_session_script_then_adds_m
 def test_given_missing_policy_when_generating_claude_session_script_then_lines_are_unchanged(tmp_path, monkeypatch):
     _set_config_home(monkeypatch, tmp_path / "empty")
     monkeypatch.delenv(firstmate.ROLE_ENV, raising=False)
-    script = session_script.get_engine_script("c", "myproject-ada", "c-myproject-ada", "c-myproject-", "myproject")
+    script = session_script.get_engine_script("c", "myproject-agent", "c-myproject-agent", "c-myproject-", "myproject")
     assert (
         'run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings --resume "$session_id" --name "$ai_name"'
         in script
@@ -469,7 +471,7 @@ def test_given_personal_policy_when_building_bare_codex_command_then_injects_res
     _write_firstmate_config(cfg)
 
     monkeypatch.setattr(codex_session, "find_thread", lambda _name: None)
-    fresh = launch_engine_command._bare_engine_command("cx", "myproject-ada", tmp_path, None, "", [])
+    fresh = launch_engine_command._bare_engine_command("cx", "myproject-agent", tmp_path, None, "", [])
     assert fresh == [
         "codex",
         "--dangerously-bypass-approvals-and-sandbox",
@@ -481,7 +483,7 @@ def test_given_personal_policy_when_building_bare_codex_command_then_injects_res
     ]
 
     monkeypatch.setattr(codex_session, "find_thread", lambda _name: "11111111-1111-1111-1111-111111111111")
-    resumed = launch_engine_command._bare_engine_command("cx", "myproject-ada", tmp_path, None, "", [])
+    resumed = launch_engine_command._bare_engine_command("cx", "myproject-agent", tmp_path, None, "", [])
     assert resumed == [
         "codex",
         "--dangerously-bypass-approvals-and-sandbox",
@@ -535,7 +537,7 @@ def test_given_personal_policy_when_codex_trampoline_launches_then_passes_resolv
     _write_codex_cache(codex_home)
     _set_config_home(monkeypatch, cfg)
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
-    monkeypatch.setenv(codex_session.SESSION_NAME_ENV, "myproject-ada")
+    monkeypatch.setenv(codex_session.SESSION_NAME_ENV, "myproject-agent")
     monkeypatch.delenv(firstmate.ROLE_ENV, raising=False)
     _write_firstmate_config(cfg)
     monkeypatch.setattr(codex_session, "exclusive_process_flags", lambda: ["--no-daemon"])
@@ -557,7 +559,7 @@ def test_given_personal_policy_when_codex_trampoline_launches_then_passes_resolv
     ):
         assert (
             codex_session.main(
-                ["launch", str(tmp_path / "slot.json"), str(tmp_path), "cx-myproject-ada", "true", "local-tmux"]
+                ["launch", str(tmp_path / "slot.json"), str(tmp_path), "cx-myproject-agent", "true", "local-tmux"]
             )
             == 0
         )
@@ -709,8 +711,8 @@ def test_given_personal_policy_when_unconfined_agy_main_launches_then_passes_mod
                     "launch",
                     str(tmp_path / "slot.agy.json"),
                     str(tmp_path),
-                    "g-myproject-ada",
-                    "myproject-ada",
+                    "g-myproject-agent",
+                    "myproject-agent",
                     "true",
                     "bare",
                 ]
@@ -723,8 +725,8 @@ def test_given_personal_policy_when_unconfined_agy_main_launches_then_passes_mod
                     "launch",
                     str(tmp_path / "slot.agy.json"),
                     str(tmp_path),
-                    "g-myproject-ada",
-                    "myproject-ada",
+                    "g-myproject-agent",
+                    "myproject-agent",
                     "true",
                     "bare",
                     "--",
