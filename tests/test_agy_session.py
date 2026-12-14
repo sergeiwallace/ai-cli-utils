@@ -4003,17 +4003,6 @@ def test_given_fresh_unconfined_session_when_session_start_and_pre_invocation_ev
         "cwd": str(worktree),
     }
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(pre_before)))
-    assert agy_session.confirm_from_environment([]) == 1
-    assert registered == []
-    capsys.readouterr()
-
-    session_start = {
-        "hookEventName": "SessionStart",
-        "conversationId": CONV_1,
-        "cwd": str(worktree),
-        "transcriptPath": str(tmp_path / "t.jsonl"),
-    }
-    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(session_start)))
     assert agy_session.confirm_from_environment([]) == 0
     assert capsys.readouterr().out.strip() == "{}"
     assert registered == ["agy"]
@@ -4031,6 +4020,82 @@ def test_given_fresh_unconfined_session_when_session_start_and_pre_invocation_ev
         assert out.out.strip() == "{}"
         assert out.err == ""
     assert registered == ["agy"]
+
+
+def _fresh_slot_env(tmp_path, monkeypatch):
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    home = tmp_path / "home"
+    _seed_agy_home(home)
+    record = tmp_path / "state" / f"{SLOT}.agy.json"
+    _, _, token = agy_session.prepare(
+        record, worktree, SLOT, fresh=True, route="local-tmux", client_version="1.5.30", home=home
+    )
+    monkeypatch.setenv(agy_session.SLOT_RECORD_ENV, str(record))
+    monkeypatch.setenv(agy_session.LAUNCH_TOKEN_ENV, token)
+    monkeypatch.setattr("ai_cli.session_register.register", lambda client: None)
+    event = {"hookEventName": "PreInvocation", "invocationNum": 0, "conversationId": CONV_1, "cwd": str(worktree)}
+    return record, token, event
+
+
+def _confirm_status(monkeypatch, event):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(event)))
+    return agy_session.confirm_from_environment([])
+
+
+def test_given_new_slot_whose_session_start_was_missed_when_first_pre_invocation_arrives_then_confirms(
+    tmp_path, monkeypatch, capsys
+):
+    record, _, event = _fresh_slot_env(tmp_path, monkeypatch)
+    assert json.loads(record.read_text(encoding="utf-8"))["phase"] == "unconfirmed"
+    assert _confirm_status(monkeypatch, event) == 0
+    doc = json.loads(record.read_text(encoding="utf-8"))
+    assert doc["phase"] == "confirmed"
+    assert doc["conversation_id"] == CONV_1
+
+
+def test_given_new_slot_when_pre_invocation_carries_wrong_env_token_then_does_not_confirm(
+    tmp_path, monkeypatch, capsys
+):
+    record, _, event = _fresh_slot_env(tmp_path, monkeypatch)
+    monkeypatch.setenv(agy_session.LAUNCH_TOKEN_ENV, "not-the-launch-token")
+    _confirm_status(monkeypatch, event)
+    assert json.loads(record.read_text(encoding="utf-8"))["phase"] == "unconfirmed"
+
+
+def test_given_new_slot_when_token_is_only_in_the_payload_then_refuses(tmp_path, monkeypatch, capsys):
+    record, token, event = _fresh_slot_env(tmp_path, monkeypatch)
+    monkeypatch.delenv(agy_session.LAUNCH_TOKEN_ENV)
+    assert _confirm_status(monkeypatch, {**event, "token": token, "launchToken": token}) == 1
+    assert json.loads(record.read_text(encoding="utf-8"))["phase"] == "unconfirmed"
+
+
+@pytest.mark.parametrize("mutation", ["dead_pid", "reused_pid"])
+def test_given_new_slot_when_writer_is_dead_or_reused_then_pre_invocation_refuses(
+    tmp_path, monkeypatch, capsys, mutation
+):
+    record, _, event = _fresh_slot_env(tmp_path, monkeypatch)
+    doc = json.loads(record.read_text(encoding="utf-8"))
+    if mutation == "dead_pid":
+        doc["in_flight"]["writer"]["pid"] = 0x7FFFFFFE
+    else:
+        doc["in_flight"]["writer"]["start_time"] = doc["in_flight"]["writer"]["start_time"] + 12345
+    record.write_text(json.dumps(doc), encoding="utf-8")
+    assert _confirm_status(monkeypatch, event) == 1
+    assert json.loads(record.read_text(encoding="utf-8"))["phase"] == "unconfirmed"
+
+
+def test_given_conversation_owned_by_another_slot_when_new_slot_gets_pre_invocation_then_refuses(
+    tmp_path, monkeypatch, capsys
+):
+    record, _, event = _fresh_slot_env(tmp_path, monkeypatch)
+    other = record.parent / "other-slot.agy.json"
+    other_doc = json.loads(record.read_text(encoding="utf-8"))
+    other_doc.update(slot="other-slot", phase="confirmed", conversation_id=CONV_1, result="confirmed")
+    other_doc["resumable"] = {"conversation_id": CONV_1, "transcript_path": None}
+    other.write_text(json.dumps(other_doc), encoding="utf-8")
+    assert _confirm_status(monkeypatch, event) == 1
+    assert json.loads(record.read_text(encoding="utf-8"))["phase"] == "unconfirmed"
 
 
 def test_given_resumed_unconfined_session_when_pre_invocation_events_fire_then_turn_zero_confirms_and_later_turns_succeed_cleanly(
