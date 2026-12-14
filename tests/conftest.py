@@ -1888,7 +1888,9 @@ def _dead_run_owner(root: Path) -> str | None:
     return run_id
 
 
-AGY_SCRATCH_PREFIX = ".agy-test-"
+def agy_scratch_prefix() -> str:
+    """The name prefix of the scratch directory an agy bridge test makes."""
+    return ".agy-test-"
 
 
 def agy_scratch_base() -> Path | None:
@@ -1943,7 +1945,7 @@ def pytest_sessionstart(session):
     removed = sweep_dead_run_roots(_SESSION_STATE_ROOT.parent, keep=_session_circusd_roots(session.config))
     scratch_base = agy_scratch_base()
     if scratch_base is not None:
-        removed += sweep_dead_run_roots(scratch_base, pattern=f"{AGY_SCRATCH_PREFIX}*")
+        removed += sweep_dead_run_roots(scratch_base, pattern=f"{agy_scratch_prefix()}*")
     reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     if removed and reporter is not None:
         reporter.write_line(f"removed {len(removed)} state root(s) left by earlier runs that were killed")

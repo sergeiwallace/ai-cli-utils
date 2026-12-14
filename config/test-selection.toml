@@ -219,7 +219,7 @@ units = [
     "_RUN_OWNER_RECORD",
     "record_run_owner",
     "agy_scratch_base",
-    "AGY_SCRATCH_PREFIX",
+    "agy_scratch_prefix",
 ]
 tests = [
     "tests/test_killed_run_state_roots.py",

@@ -71,7 +71,7 @@ def bridge_tmp_path():
     base = suite_conftest.agy_scratch_base()
     if base is None:
         pytest.skip("The bridge test requires a directory outside volatile runtime paths")
-    with tempfile.TemporaryDirectory(prefix=suite_conftest.AGY_SCRATCH_PREFIX, dir=base) as scratch:
+    with tempfile.TemporaryDirectory(prefix=suite_conftest.agy_scratch_prefix(), dir=base) as scratch:
         suite_conftest.record_run_owner(Path(scratch))
         yield Path(scratch)
 

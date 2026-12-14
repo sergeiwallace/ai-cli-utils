@@ -166,7 +166,7 @@ def test_given_agy_bridge_scratch_left_in_a_checkout_when_the_next_run_starts_th
     tmp_path, monkeypatch, owner, swept
 ):
     checkout = tmp_path / "checkout"
-    scratch = checkout / f"{suite_conftest.AGY_SCRATCH_PREFIX}left"
+    scratch = checkout / f"{suite_conftest.agy_scratch_prefix()}left"
     (scratch / "home").mkdir(parents=True)
     if owner is not None:
         (scratch / suite_conftest._RUN_OWNER_RECORD).write_text(json.dumps(owner) + "\n", encoding="utf-8")
@@ -182,4 +182,4 @@ def test_given_an_agy_bridge_test_when_it_runs_then_its_scratch_names_this_proce
     record = json.loads((bridge_tmp_path / suite_conftest._RUN_OWNER_RECORD).read_text("utf-8"))
 
     assert record["pid"] == os.getpid()
-    assert bridge_tmp_path.name.startswith(suite_conftest.AGY_SCRATCH_PREFIX)
+    assert bridge_tmp_path.name.startswith(suite_conftest.agy_scratch_prefix())
