@@ -139,6 +139,32 @@ def test_given_ensure_output_outside_the_frozen_shapes_when_local_launch_then_lo
     local_launch.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        '{"action": "started", "reason": "unit-started"}',
+        '{"action": "restarted", "reason": "unit-started", "unit": "agent-wake.service"}',
+        '{"action": "started", "reason": 7, "unit": "agent-wake.service"}',
+        '{"action": "started", "reason": "unit-started", "unit": null}',
+        '{"action": "started", "extra": 1, "reason": "unit-started", "unit": "agent-wake.service"}',
+    ],
+)
+def test_given_json_ensure_answer_with_a_wrong_key_or_value_when_local_launch_then_logs_invalid_and_continues(
+    local_launch, stdout
+):
+    with (
+        patch("ai_cli.session_launch.terminal._agent_wake", return_value=AGENT_WAKE),
+        patch("ai_cli.session_cli.services._sidecar_unit_manager_available", return_value=True),
+        patch("ai_cli.main.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=stdout, stderr="")),
+    ):
+        code, _stdout, stderr = run_cli(["ai", "c", "session-1"])
+
+    assert code == 0
+    assert "wake sidecar failed: invalid ensure response; launch continues" in stderr
+    assert "wake sidecar started" not in stderr
+    local_launch.assert_called_once()
+
+
 def test_given_sidecar_timeout_when_local_launch_then_launch_succeeds(local_launch, tmp_path, monkeypatch):
     config = tmp_path / "user-config" / "ai-cli-utils" / "config.toml"
     config.parent.mkdir(parents=True)
