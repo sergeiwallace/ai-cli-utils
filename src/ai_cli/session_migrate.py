@@ -2819,7 +2819,9 @@ def finish_session(
     moves = result.moves
     from .session_migrate_resume import apply_home, plan_home
 
-    home_plan = plan_home(repo_root, old_wt, new_wt, old, new, home, state, link_pairs=agent_plan.link_pairs)
+    with timed(progress, "resume", "planning resume logs, hand-offs and transcripts") as step:
+        home_plan = plan_home(repo_root, old_wt, new_wt, old, new, home, state, link_pairs=agent_plan.link_pairs)
+        step.outcome = "planned"
     moves += home_plan.moves
     markers = _session_home_markers(repo_root, old_wt.resolve(strict=False))
     home_renames = {f"wt-{old}": f"wt-{new}"} if any(move.kind == "branch" for move in home_plan.moves) else {}
@@ -2837,10 +2839,14 @@ def finish_session(
         old, new, old_wt.resolve(strict=False), new_wt, agent_plan, _agents._repos(projects, repo_root)
     )
     records_by_path = {}
-    for project in reversed(home_plan.projects):
-        for record in _plan_subagent_records(project, moved) + _plan_job_records(project, old_pd, new_pd, moved, home):
-            path = new_pd / record.path.relative_to(old_pd) if old_pd in record.path.parents else record.path
-            records_by_path[path] = record
+    with timed(progress, "transcript records", "scanning sub-agent and job records for old paths") as step:
+        for project in reversed(home_plan.projects):
+            for record in _plan_subagent_records(project, moved) + _plan_job_records(
+                project, old_pd, new_pd, moved, home
+            ):
+                path = new_pd / record.path.relative_to(old_pd) if old_pd in record.path.parents else record.path
+                records_by_path[path] = record
+        step.outcome = f"planned, {len(records_by_path)} to rewrite"
     records = list(records_by_path.values())
     moves += [record.planned() for record in records]
     memory_project = next((p for p in home_plan.projects if (p / "memory").is_dir()), home_plan.projects[0])
