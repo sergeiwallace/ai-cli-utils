@@ -587,7 +587,7 @@ def test_given_the_live_new_session_works_in_the_old_slot_when_migrated_there_th
 # an agent whose worktree was reaped before the migration.
 
 HOST_CONTAINER = f"myhost--{OLD}-agents"
-NEW_HOST_CONTAINER = f"myhost--{NEW}-agents"
+NEW_HOST_CONTAINER = f"{NEW}-agents"
 
 
 def _slug(path: Path) -> str:
@@ -647,6 +647,21 @@ def test_given_a_host_prefixed_worktree_whose_branch_was_already_renamed_when_fi
     assert not stranded.exists()
 
 
+def test_given_host_prefixed_and_plain_containers_share_a_leaf_name_when_dry_run_then_the_second_move_is_a_conflict(
+    host_fleet,
+):
+    other = host_fleet["other"]
+    plain = other / ".worktrees" / f"{OLD}-agents" / "leaf-h"
+    _git("worktree", "add", "-q", str(plain), "-b", f"wt/{OLD}/leaf-p", cwd=other)
+
+    _code, out, err = _migrate(host_fleet, "-n")
+
+    target = other / ".worktrees" / NEW_HOST_CONTAINER / "leaf-h"
+    assert f"agent worktree: {host_fleet['leaf_h']} -> {target}\n" in out + err, out + err
+    assert f"agent worktree: {plain} -> {target} SKIPPED (target exists)" in out + err, out + err
+    assert plain.is_dir() and host_fleet["leaf_h"].is_dir()
+
+
 def test_given_a_host_prefixed_container_holding_another_sessions_worktree_when_migrated_then_it_is_left(fleet):
     other = fleet["other"]
     foreign = other / ".worktrees" / HOST_CONTAINER / "leaf-f"
@@ -668,7 +683,7 @@ def test_given_a_reaped_agents_project_dir_when_dry_run_then_its_move_is_listed_
     code, out, err = _migrate(fleet, "-n")
 
     assert code == 0, out + err
-    dest = project.parent / _slug(gone.parent.with_name(container.replace(OLD, NEW)) / "gone-leaf")
+    dest = project.parent / _slug(gone.parent.with_name(f"{NEW}-agents") / "gone-leaf")
     assert f"agent project dir: {project} -> {dest}" in out
     assert snapshot_tree(project.parent) == before
 
@@ -681,7 +696,7 @@ def test_given_a_reaped_agents_project_dir_when_migrated_then_it_moves_to_the_ne
     code, out, err = _migrate(fleet, "-y")
 
     assert code == 0, out + err
-    new_gone = gone.parent.with_name(container.replace(OLD, NEW)) / "gone-leaf"
+    new_gone = gone.parent.with_name(f"{NEW}-agents") / "gone-leaf"
     dest = project.parent / _slug(new_gone)
     assert not project.exists()
     record = json.loads((dest / "abc123.jsonl").read_text(encoding="utf-8"))
