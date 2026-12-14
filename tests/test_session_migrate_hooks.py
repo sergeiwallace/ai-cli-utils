@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -116,6 +117,66 @@ def test_given_a_hook_that_fails_live_when_migrated_then_the_rest_run_and_it_exi
     assert (slot["repo"] / ".worktrees" / NEW).is_dir()
 
 
+HANGING_HOOK = """
+import sys, time
+if {phase!r} == ("plan" if "--dry-run" in sys.argv else "live"):
+    time.sleep(60)
+"""
+
+
+def _hanging_hook(hooks, tmp_path, phase: str) -> Path:
+    script = tmp_path / "hang.py"
+    script.write_text(HANGING_HOOK.format(phase=phase), encoding="utf-8")
+    toml = hooks.directory / "10-hang.toml"
+    toml.write_text(f'name = "hang"\nargv = [{json.dumps(str(script))}]\ntimeout_s = 1\n', encoding="utf-8")
+    return toml
+
+
+def test_given_a_hook_that_hangs_live_when_migrated_then_it_is_stopped_at_its_timeout_and_the_rest_run(
+    slot, hooks, tmp_path
+):
+    toml = _hanging_hook(hooks, tmp_path, "live")
+    hooks("20-board", "board")
+    started = time.monotonic()
+    code, out, err = _migrate(slot["repo"], "-y")
+    assert time.monotonic() - started < 45
+    assert code == 1, out + err
+    assert "hook hang" in err and "timed out after 1 s" in err and str(toml) in err
+    assert f"hook board: moved notes/{OLD}" in out
+    assert (slot["repo"] / ".worktrees" / NEW).is_dir()
+
+
+def test_given_a_hook_that_hangs_while_planning_when_migrating_then_it_is_refused_at_its_timeout(slot, hooks, tmp_path):
+    _hanging_hook(hooks, tmp_path, "plan")
+    before = _everything(slot)
+    code, _out, err = _migrate(slot["repo"], "-y")
+    assert code == 2
+    assert "hook hang" in err and "timed out after 1 s" in err
+    assert _everything(slot) == before
+
+
+def test_given_a_partial_migration_and_a_hook_hanging_its_plan_when_finished_then_the_finish_ends_and_it_is_pending(
+    slot, stores, hooks, tmp_path
+):
+    data = json.loads(stores["db"].read_text(encoding="utf-8"))
+    data["fail"][str(stores["workspace"])] = "error"
+    stores["db"].write_text(json.dumps(data), encoding="utf-8")
+    assert _migrate(slot["repo"], "-y")[0] == 1
+    data = json.loads(stores["db"].read_text(encoding="utf-8"))
+    data["fail"] = {}
+    stores["db"].write_text(json.dumps(data), encoding="utf-8")
+    _hanging_hook(hooks, tmp_path, "plan")
+    started = time.monotonic()
+
+    code, out, err = _finish(slot["repo"], "-y")
+
+    assert time.monotonic() - started < 45
+    assert code == 1, out + err
+    assert _assignees(stores)["WS-1"] == NEW
+    hang = next(line.partition("hook hang | ")[2] for line in out.splitlines() if "hook hang | " in line)
+    assert "pending" in hang and "timed out after 1 s" in hang, hang
+
+
 def _ledger_finished(slot) -> list[dict]:
     path = slot["state"] / "session-migrations.jsonl"
     rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
@@ -176,6 +237,8 @@ def test_given_a_hook_refusing_its_plan_with_exit_four_when_migrating_fresh_then
         ('name = "notes"\nargv = "prog --flag"\n', "'argv'"),
         ('name = "notes"\nargv = ["prog", 3]\n', "'argv'"),
         ('name = "notes"\nargv = [\n', "TOML"),
+        ('name = "notes"\nargv = ["prog"]\ntimeout_s = 0\n', "'timeout_s'"),
+        ('name = "notes"\nargv = ["prog"]\ntimeout_s = true\n', "'timeout_s'"),
     ],
 )
 def test_given_a_malformed_hook_file_when_migrating_then_it_is_refused_naming_file_and_field(slot, hooks, body, field):
