@@ -32,7 +32,6 @@
   "scripts/publication_hygiene.py": 3,
   "scripts/run_local_ci.py": 2,
   "scripts/wiki_build.py": 3,
-  "src/ai_cli/__init__.py": 1,
   "src/ai_cli/agy_control.py": 5,
   "src/ai_cli/agy_quota.py": 2,
   "src/ai_cli/agy_session.py": 15,
