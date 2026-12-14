@@ -1,5 +1,5 @@
-$ COLUMNS=200 ai sessions list -F "colour = 'red'"    # output to a pipe
-2026-12-13 19:23:39 EST [cli] usage: Usage: ai sessions list [OPTIONS]
-2026-12-13 19:23:39 EST [cli] usage: Try 'ai sessions list -h' for help.
-2026-12-13 19:23:39 EST [cli] usage: Error: -F/--sql-filter: unknown field 'colour' at position 1; fields: host, client, name, status, cause, changed, relaunch, session
+$ ai sessions list -F "colour = 'red'"    # on a 200-column terminal (pty); colour codes stripped
+2026-12-13 19:46:12 EST [cli] usage: Usage: ai sessions list [OPTIONS]
+2026-12-13 19:46:12 EST [cli] usage: Try 'ai sessions list -h' for help.
+2026-12-13 19:46:12 EST [cli] usage: Error: -F/--sql-filter: unknown field 'colour' at position 1; fields: host, client, name, status, cause, changed, relaunch, session
 [exit status 1]

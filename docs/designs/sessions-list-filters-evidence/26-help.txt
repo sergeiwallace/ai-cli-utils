@@ -1,4 +1,4 @@
-$ COLUMNS=100 ai sessions list -h    # output to a pipe
+$ ai sessions list -h    # on a 100-column terminal (pty); colour codes stripped
 # `-h` prints the whole command tree; only the `ai sessions list` section is kept here.
   ai sessions list
     Usage: ai sessions list [OPTIONS]
@@ -10,18 +10,18 @@ $ COLUMNS=100 ai sessions list -h    # output to a pipe
       comma-separated values, which are ORed, and different filters are ANDed. -F/--sql-filter
       takes an SQL WHERE body over host, client, name, status, cause, changed and relaunch, for
       example "client IN ('codex', 'agy') AND status = 'active'", and replaces the [sessions_list]
-      filter. -a/--all drops the [sessions_list] filter and show_all = false. Peer snapshots older
-      than seven days are marked stale. -S/--scope requests host, group or fleet within the
-      machine profile's limit. -C/--columns, -g/--group-by and -s/--sort-by override the
-      [sessions_list] defaults in config.toml. A table wider than the terminal splits into column
-      blocks, SESSION first in each. A running record from an earlier boot of this host that tmux
-      and the process table prove gone shows as stale with cause host_reboot. -j/--json prints
-      this host's records, each with earlier_boot_gone
+      filter. -a/--all drops the [sessions_list] filter. Peer snapshots older than seven days are
+      marked stale. -S/--scope requests host, group or fleet within the machine profile's limit.
+      -C/--columns sets the exact columns and their order; -C, -g/--group-by and -s/--sort-by
+      override the [sessions_list] defaults in config.toml. A table wider than the terminal splits
+      into column blocks, each holding SESSION. A running record from an earlier boot of this host
+      that tmux and the process table prove gone shows as stale with cause host_reboot. -j/--json
+      prints this host's records, each with earlier_boot_gone
 
     Options:
       -j, --json                      Print this host's registry records as JSON
       -a, --all                       List every session in scope, dropping the [sessions_list]
-                                      filter and show_all = false
+                                      filter
       -t, --status STATUSES           Keep these statuses: running, relaunched, stale, unknown,
                                       exited, stopped, remote, active, inactive
       -c, --client CLIENTS            Keep these clients: claude-code (cc), codex (cx),

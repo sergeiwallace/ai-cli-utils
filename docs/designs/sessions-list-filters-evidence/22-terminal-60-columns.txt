@@ -1,10 +1,11 @@
-$ COLUMNS=60 ai sessions list    # on a terminal (pty); colour codes stripped
+$ ai sessions list    # on a 60-column terminal (pty); colour codes stripped
 HOST     CLIENT        SESSION            STATUS  \
 ─────────────────────────────────────────────────
 host-a   Claude Code   c-myproject-ada    running
          Codex         cx-myproject-cyd   running
          Antigravity   g-myproject-gus    running
          Claude Code   c-myproject-eve    exited
+         Claude Code   c-myproject-zed    stopped
          Codex         cx-myproject-col   exited
          Pi            p-myproject-pat    exited
 
@@ -19,6 +20,7 @@ c-myproject-ada                  2026-12-13T20:00:00Z
 cx-myproject-cyd                 2026-12-13T21:00:00Z
 g-myproject-gus                  2026-12-13T22:00:00Z
 c-myproject-eve    manual_exit   2026-12-13T23:00:00Z
+c-myproject-zed
 cx-myproject-col   crash         2026-12-13T19:00:00Z
 p-myproject-pat    manual_exit   2026-12-14T00:00:00Z
 
@@ -33,6 +35,7 @@ c-myproject-ada    auto
 cx-myproject-cyd   auto
 g-myproject-gus    auto
 c-myproject-eve    auto
+c-myproject-zed
 cx-myproject-col   auto
 p-myproject-pat    auto
 
@@ -40,5 +43,5 @@ c-webapp-max       auto
 cx-webapp-kim      auto
 g-webapp-lou       auto
 p-webapp-ned       auto
-2026-12-13 19:23:45 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
+2026-12-13 19:46:18 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
 [exit status 0]

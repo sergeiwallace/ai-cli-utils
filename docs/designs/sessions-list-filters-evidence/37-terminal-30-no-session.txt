@@ -1,0 +1,82 @@
+$ ai sessions list -g none -C host,client,status,cause,changed,relaunch    # on a 30-column terminal (pty); colour codes stripped
+HOST     CLIENT      \
+────────────────────
+host-a   Claude Code
+host-b   Claude Code
+host-a   Codex
+host-b   Codex
+host-a   Antigravity
+host-a   Claude Code
+host-a   Claude Code
+host-a   Codex
+host-b   Antigravity
+host-a   Pi
+host-b   Pi
+
+HOST     STATUS  \
+────────────────
+host-a   running
+host-b   running
+host-a   running
+host-b   running
+host-a   running
+host-a   exited
+host-a   stopped
+host-a   exited
+host-b   exited
+host-a   exited
+host-b   exited
+
+HOST     CAUSE       \
+────────────────────
+host-a
+host-b
+host-a
+host-b
+host-a
+host-a   manual_exit
+host-a
+host-a   crash
+host-b   manual_exit
+host-a   manual_exit
+host-b   crash
+
+HOST     CHANGED             \
+────────────────────────────
+host-a   2026-12-13T20:00:00
+         Z
+host-b   2026-01-04T00:00:00
+         Z
+host-a   2026-12-13T21:00:00
+         Z
+host-b   2026-01-04T00:00:00
+         Z
+host-a   2026-12-13T22:00:00
+         Z
+host-a   2026-12-13T23:00:00
+         Z
+host-a
+host-a   2026-12-13T19:00:00
+         Z
+host-b   2026-01-04T00:00:00
+         Z
+host-a   2026-12-14T00:00:00
+         Z
+host-b   2026-01-04T00:00:00
+         Z
+
+HOST     RELAUNCH
+─────────────────
+host-a   auto
+host-b   auto
+host-a   auto
+host-b   auto
+host-a   auto
+host-a   auto
+host-a
+host-a   auto
+host-b   auto
+host-a   auto
+host-b   auto
+2026-12-13 19:46:28 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
+[exit status 0]

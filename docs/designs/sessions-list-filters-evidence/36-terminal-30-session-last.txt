@@ -1,0 +1,115 @@
+$ ai sessions list -g none -C host,client,status,cause,changed,relaunch,session    # on a 30-column terminal (pty); colour codes stripped
+SESSION            HOST   \
+─────────────────────────
+c-myproject-ada    host-a
+c-webapp-max       host-b
+cx-myproject-cyd   host-a
+cx-webapp-kim      host-b
+g-myproject-gus    host-a
+c-myproject-eve    host-a
+c-myproject-zed    host-a
+cx-myproject-col   host-a
+g-webapp-lou       host-b
+p-myproject-pat    host-a
+p-webapp-ned       host-b
+
+SESSION            CLIENT    \
+────────────────────────────
+c-myproject-ada    Claude
+                   Code
+c-webapp-max       Claude
+                   Code
+cx-myproject-cyd   Codex
+cx-webapp-kim      Codex
+g-myproject-gus    Antigravi
+                   ty
+c-myproject-eve    Claude
+                   Code
+c-myproject-zed    Claude
+                   Code
+cx-myproject-col   Codex
+g-webapp-lou       Antigravi
+                   ty
+p-myproject-pat    Pi
+p-webapp-ned       Pi
+
+SESSION            STATUS  \
+──────────────────────────
+c-myproject-ada    running
+c-webapp-max       running
+cx-myproject-cyd   running
+cx-webapp-kim      running
+g-myproject-gus    running
+c-myproject-eve    exited
+c-myproject-zed    stopped
+cx-myproject-col   exited
+g-webapp-lou       exited
+p-myproject-pat    exited
+p-webapp-ned       exited
+
+SESSION            CAUSE     \
+────────────────────────────
+c-myproject-ada
+c-webapp-max
+cx-myproject-cyd
+cx-webapp-kim
+g-myproject-gus
+c-myproject-eve    manual_ex
+                   it
+c-myproject-zed
+cx-myproject-col   crash
+g-webapp-lou       manual_ex
+                   it
+p-myproject-pat    manual_ex
+                   it
+p-webapp-ned       crash
+
+SESSION            CHANGED   \
+────────────────────────────
+c-myproject-ada    2026-12-1
+                   3T20:00:0
+                   0Z
+c-webapp-max       2026-01-0
+                   4T00:00:0
+                   0Z
+cx-myproject-cyd   2026-12-1
+                   3T21:00:0
+                   0Z
+cx-webapp-kim      2026-01-0
+                   4T00:00:0
+                   0Z
+g-myproject-gus    2026-12-1
+                   3T22:00:0
+                   0Z
+c-myproject-eve    2026-12-1
+                   3T23:00:0
+                   0Z
+c-myproject-zed
+cx-myproject-col   2026-12-1
+                   3T19:00:0
+                   0Z
+g-webapp-lou       2026-01-0
+                   4T00:00:0
+                   0Z
+p-myproject-pat    2026-12-1
+                   4T00:00:0
+                   0Z
+p-webapp-ned       2026-01-0
+                   4T00:00:0
+                   0Z
+
+SESSION            RELAUNCH
+───────────────────────────
+c-myproject-ada    auto
+c-webapp-max       auto
+cx-myproject-cyd   auto
+cx-webapp-kim      auto
+g-myproject-gus    auto
+c-myproject-eve    auto
+c-myproject-zed
+cx-myproject-col   auto
+g-webapp-lou       auto
+p-myproject-pat    auto
+p-webapp-ned       auto
+2026-12-13 19:46:27 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
+[exit status 0]

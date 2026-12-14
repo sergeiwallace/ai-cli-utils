@@ -2,8 +2,8 @@
 [sessions_list]
 columns = ["name", "colour"]
 
-$ COLUMNS=200 ai sessions list    # output to a pipe
-2026-12-13 19:23:54 EST [cli] usage: Usage: ai sessions list [OPTIONS]
-2026-12-13 19:23:54 EST [cli] usage: Try 'ai sessions list -h' for help.
-2026-12-13 19:23:54 EST [cli] usage: Error: [sessions_list] in /tmp/example/config/ai-cli-utils/config.toml: columns: columns must be one or more distinct keys of host, client, name, status, cause, changed, relaunch, session; got ['name', 'colour']
+$ ai sessions list    # on a 200-column terminal (pty); colour codes stripped
+2026-12-13 19:46:36 EST [cli] usage: Usage: ai sessions list [OPTIONS]
+2026-12-13 19:46:36 EST [cli] usage: Try 'ai sessions list -h' for help.
+2026-12-13 19:46:36 EST [cli] usage: Error: [sessions_list] in /tmp/example/config/ai-cli-utils/config.toml: columns: columns must be one or more distinct keys of host, client, name, status, cause, changed, relaunch, session; got ['name', 'colour']
 [exit status 1]
