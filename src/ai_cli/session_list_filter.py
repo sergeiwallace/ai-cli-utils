@@ -28,7 +28,7 @@ CLIENT_ALIASES = {
     for alias in (key, *aliases)
 } | {display.casefold(): family for family, display in CLIENTS.items()}
 _CLIENT_CHOICES = "; ".join(f"{key} ({', '.join(aliases)})" for key, aliases in CLIENT_KEYS.items())
-KEYWORDS = frozenset({"and", "or", "not", "in", "like"})
+KEYWORDS = frozenset({"and", "or", "not", "in", "like", "escape"})
 _UNORDERED = frozenset({"status", "client"})
 
 
@@ -132,10 +132,38 @@ def _tokens(text: str, source: str) -> list[_Token]:
     return tokens
 
 
-def _like(field: str, pattern: str) -> Predicate:
-    parts = ["." if char == "_" else ".*" if char == "%" else re.escape(char) for char in pattern]
+def _names(field: str, row: Row) -> list[str]:
+    """Every name ``row`` answers to in ``field``: the shown text, plus the status group or the client aliases."""
+    if field == "status":
+        return [row.status, "active" if row.status in ACTIVE else "inactive"]
+    if field == "client":
+        return [name for name, family in CLIENT_ALIASES.items() if CLIENTS[family] == row.client] or [row.client]
+    return [str(getattr(row, field))]
+
+
+def _like(field: str, pattern: str, escape: str | None, source: str) -> Predicate:
+    """SQL ``LIKE``: a pattern without wildcards matches as ``=`` does; one with them matches any of the row's names."""
+    parts: list[str] = []
+    literal: list[str] = []
+    wild = False
+    chars = iter(pattern)
+    for char in chars:
+        if escape is not None and char == escape:
+            following = next(chars, None)
+            if following is None:
+                raise FilterError(f"{source}: LIKE pattern {pattern!r} ends with its ESCAPE character")
+            parts.append(re.escape(following))
+            literal.append(following)
+        elif char in "%_":
+            wild = True
+            parts.append(".*" if char == "%" else ".")
+        else:
+            parts.append(re.escape(char))
+            literal.append(char)
+    if not wild:
+        return _equals(field, "".join(literal), source)
     regex = re.compile("".join(parts), re.IGNORECASE | re.DOTALL)
-    return lambda row: regex.fullmatch(str(getattr(row, field))) is not None
+    return lambda row: any(regex.fullmatch(name) is not None for name in _names(field, row))
 
 
 def _ordering(field: str, op: str, value: str) -> Predicate:
@@ -242,7 +270,16 @@ class _Parser:
             self._expect(")")
             predicate = _any([_equals(field, value, self.source) for value in values])
         elif self._keyword("like"):
-            predicate = _like(field, self._value())
+            pattern = self._value()
+            escape = None
+            if self._keyword("escape"):
+                token = self._peek()
+                escape = self._value()
+                if len(escape) != 1:
+                    raise FilterError(
+                        f"{self.source}: ESCAPE takes one character at position {token.position}, got {escape!r}"
+                    )
+            predicate = _like(field, pattern, escape, self.source)
         elif negate:
             raise self._fail("IN or LIKE after NOT")
         else:

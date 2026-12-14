@@ -382,18 +382,17 @@ group_by = "host"
 ## "changed" (newest first), "host" (this host first), "relaunch", "client" and "cause".
 ## Add ":asc" or ":desc" to a key to set its direction (-s/--sort-by).
 sort_by = ["status", "name"]
-## true lists every session, active and inactive; false lists running ones only (-a/--all).
-show_all = true
 ## Request "host", "group" or "fleet". The [machine] profile limits the effective scope.
 scope = "group"
 ## Fallback member ID or SSH alias when [machine] session_group_members is unset.
 ## Empty uses the default remote machine, when configured.
 group_host = ""
-## Displayed columns, in order (-C/--columns): "host", "client", "name", "status",
-## "cause", "changed" and "relaunch". The grouping column is always printed first.
+## Displayed columns, exactly these in this order (-C/--columns): "host", "client",
+## "name", "status", "cause", "changed" and "relaunch".
 columns = ["host", "client", "name", "status", "cause", "changed", "relaunch"]
-## An SQL WHERE body that rows must match, such as "status = 'active'"; empty keeps
-## every row. -F/--sql-filter replaces it and -a/--all drops it.
+## An SQL WHERE body that rows must match; empty keeps every row, active and inactive.
+## "status = 'active'" lists running sessions only (it replaces the retired show_all).
+## -F/--sql-filter replaces it and -a/--all drops it.
 filter = ""
 
 [stale_session_reaper]

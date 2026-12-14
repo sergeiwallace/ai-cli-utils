@@ -20,19 +20,18 @@ group_by = "host"
 ## (active first), "name", "changed" (newest first), "host" (this host first),
 ## "relaunch", "client" and "cause".
 sort_by = ["status", "name"]
-## true lists every session, active and inactive; false lists running ones only.
-show_all = true
 ## Request "host", "group" or "fleet". The [machine] profile limits the effective scope.
 scope = "group"
 ## Fallback member ID or SSH alias when [machine] session_group_members is unset.
 ## Empty uses the default remote machine, when configured.
 group_host = ""
-## Displayed columns, in order: "host", "client", "name", "status", "cause", "changed"
-## and "relaunch". The grouping column is always printed first.
+## Displayed columns, exactly these in this order: "host", "client", "name", "status",
+## "cause", "changed" and "relaunch". A grouping column left out titles each group instead.
 columns = ["host", "client", "name", "status", "cause", "changed", "relaunch"]
 ## An SQL WHERE body rows must match, such as "client IN ('codex', 'agy')"; empty keeps
-## every row. -F/--sql-filter replaces it; -a/--all drops it and show_all = false.
-## Grammar: docs/designs/sessions-list-filters-and-columns.md.
+## every row. "status = 'active'" lists running ones only (the retired show_all = false).
+## -F/--sql-filter replaces it and -a/--all drops it. Grammar and the retired show_all:
+## docs/designs/sessions-list-filters-and-columns.md.
 filter = ""
 
 ## Machine profile settings live in [machine] in the same config.toml.

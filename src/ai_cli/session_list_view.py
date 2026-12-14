@@ -13,7 +13,6 @@ from . import config
 DEFAULTS = {
     "group_by": "host",
     "sort_by": ["status", "name"],
-    "show_all": True,
     "scope": "group",
     "group_host": "",
     "columns": ["host", "client", "name", "status", "cause", "changed", "relaunch"],
@@ -37,6 +36,9 @@ CLIENTS = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravit
 SCOPES = ("host", "group", "fleet")
 #: Retired ``[sessions_list]`` keys and the key that replaced each; refused, never read as an alias.
 RENAMED = {"pair_host": "group_host"}
+RETIRED = {
+    "show_all": "Delete the line, or set filter = \"status = 'active'\" to list running sessions only.",
+}
 #: The status and cause a row shows for a running record from an earlier boot of this host that
 #: tmux and the process table both prove gone; the record itself still says running.
 STALE = "stale"
@@ -142,6 +144,17 @@ def settings(cfg: dict) -> dict:
         raise ViewError(
             f"{where}: {old_key} was renamed to {new_key}; rename the line to {new_key} = {json.dumps(table[old_key])}"
         )
+    table = dict(table)
+    for key, replacement in RETIRED.items():
+        if key in table:
+            del table[key]
+            from . import output
+
+            output.warning(
+                output.Tag.SESSIONS,
+                "list",
+                f"{where}: {key} is retired and ignored; every session is listed by default. {replacement}",
+            )
     unknown = sorted(set(table) - set(DEFAULTS))
     if unknown:
         raise ViewError(f"{where}: unknown key {', '.join(unknown)}; known keys: {', '.join(DEFAULTS)}")
@@ -150,8 +163,6 @@ def settings(cfg: dict) -> dict:
     for key, allowed in choices.items():
         if result[key] not in allowed:
             raise ViewError(f"{where}: {key} must be one of {', '.join(allowed)}; got {result[key]!r}")
-    if not isinstance(result["show_all"], bool):
-        raise ViewError(f"{where}: show_all must be true or false")
     if not isinstance(result["group_host"], str):
         raise ViewError(f"{where}: group_host must be a string")
     if not isinstance(result["filter"], str):
@@ -204,11 +215,10 @@ def arrange(
     local_host: str,
     group_by: str,
     sort_by: Sequence[tuple[str, bool]],
-    show_all: bool,
     keep: Callable[[Row], bool] | None = None,
 ) -> list[list[Row]]:
-    """The rows to print, filtered by ``show_all`` and ``keep``, sorted and split into groups in display order."""
-    kept = [row for row in rows if (show_all or row.status in ACTIVE) and (keep is None or keep(row))]
+    """The rows to print, filtered by ``keep``, sorted and split into groups in display order."""
+    kept = [row for row in rows if keep is None or keep(row)]
     ordered = _ordered(kept, sort_by, local_host)
     if group_by == "none":
         return [ordered] if ordered else []
@@ -218,24 +228,35 @@ def arrange(
     return [groups[value] for value in sorted(groups, key=lambda v: _group_order(group_by, v, local_host))]
 
 
-def table(
-    groups: list[list[Row]], group_by: str, columns: Sequence[str] = FIELDS
-) -> tuple[list[str], list[list[list[str]]], int | None]:
-    """Headers, cell text and the ``SESSION`` column's index for ``output.table``.
+@dataclass(frozen=True)
+class Table:
+    """What ``output.table`` prints: headers, each group's cells, the identity column and group titles."""
 
-    The grouping column comes first, added when ``columns`` leaves it out, and is named once per group.
+    headers: list[str]
+    cells: list[list[list[str]]]
+    identity: int | None
+    titles: list[str] | None
+
+
+def table(groups: list[list[Row]], group_by: str, columns: Sequence[str] = FIELDS) -> Table:
+    """The table for ``groups``, with exactly ``columns`` in their order.
+
+    A shown grouping column names its group on the group's first row only. When ``columns``
+    leaves the grouping column out, each group gets a ``HEADER: value`` title line instead.
     """
     shown = list(columns)
-    if group_by != "none":
-        shown = [group_by, *(column for column in shown if column != group_by)]
+    grouped = group_by in shown
     cells = []
     for group in groups:
         lines = []
         for index, row in enumerate(group):
             line = [getattr(row, field) for field in shown]
-            if group_by != "none" and index:
-                line[0] = ""
+            if grouped and index:
+                line[shown.index(group_by)] = ""
             lines.append(line)
         cells.append(lines)
+    titles = None
+    if group_by != "none" and not grouped:
+        titles = [f"{HEADERS[group_by]}: {getattr(group[0], group_by) or '-'}" for group in groups]
     identity = shown.index("name") if "name" in shown else None
-    return [HEADERS[column] for column in shown], cells, identity
+    return Table([HEADERS[column] for column in shown], cells, identity, titles)

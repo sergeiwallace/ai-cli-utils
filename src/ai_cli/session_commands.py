@@ -516,11 +516,11 @@ def _canonical_rows(
     "comma-separated values, which are ORed, and different filters are ANDed. -F/--sql-filter takes an "
     "SQL WHERE body over host, client, name, status, cause, changed and relaunch, for example "
     "\"client IN ('codex', 'agy') AND status = 'active'\", and replaces the [sessions_list] filter. "
-    "-a/--all drops the [sessions_list] filter and show_all = false. Peer snapshots older than seven days "
+    "-a/--all drops the [sessions_list] filter. Peer snapshots older than seven days "
     "are marked stale. -S/--scope requests host, group or fleet within the machine "
-    "profile's limit. -C/--columns, -g/--group-by and -s/--sort-by override the [sessions_list] "
-    "defaults in config.toml. A table wider than the terminal splits into column blocks, SESSION first "
-    "in each. A running record from an earlier boot of this host that tmux and the process "
+    "profile's limit. -C/--columns sets the exact columns and their order; -C, -g/--group-by and "
+    "-s/--sort-by override the [sessions_list] defaults in config.toml. A table wider than the terminal "
+    "splits into column blocks, each holding SESSION. A running record from an earlier boot of this host that tmux and the process "
     "table prove gone shows as stale with cause host_reboot. -j/--json prints this host's records, each with "
     "earlier_boot_gone",
 )
@@ -531,7 +531,7 @@ def _canonical_rows(
     "show_all",
     is_flag=True,
     default=None,
-    help="List every session in scope, dropping the [sessions_list] filter and show_all = false",
+    help="List every session in scope, dropping the [sessions_list] filter",
 )
 @click.option(
     "-t",
@@ -690,31 +690,22 @@ def list_sessions(
                 rows += _snapshot_rows(host, published)
                 notes.append(_snapshot_note(host, published.get("published_at"), now))
     group = group_by or view["group_by"]
-    everything = view["show_all"] if show_all is None else show_all
     rows += connections
-    if everything:
-        rows += _canonical_rows(here, wanted)
+    rows += _canonical_rows(here, wanted)
     by_name: dict[str, session_list_view.Row] = {}
     for row in rows:
         by_name.setdefault(row.name, row)
     groups = session_list_view.arrange(
-        by_name.values(),
-        local_host=local,
-        group_by=group,
-        sort_by=view["sort_by"],
-        show_all=everything,
-        keep=keep,
+        by_name.values(), local_host=local, group_by=group, sort_by=view["sort_by"], keep=keep
     )
     if groups:
-        headers, cells, identity = session_list_view.table(groups, group, view["columns"])
-        output.table(headers, cells, repeat=identity)
+        shown = session_list_view.table(groups, group, view["columns"])
+        output.table(shown.headers, shown.cells, repeat=shown.identity, titles=shown.titles)
     elif keep is not None:
-        hint = "; -a/--all drops the [sessions_list] defaults" if configured_filter or not everything else ""
+        hint = "; -a/--all drops the [sessions_list] filter" if configured_filter else ""
         output.emit(output.Tag.SESSIONS, "list", f"no sessions match the filters{hint}")
     else:
-        shown = "sessions" if everything else "running sessions"
-        hint = "" if everything else "; -a/--all shows every row"
-        output.emit(output.Tag.SESSIONS, "list", f"no {shown} recorded{hint}")
+        output.emit(output.Tag.SESSIONS, "list", "no sessions recorded")
     for note in notes:
         output.emit(output.Tag.SESSIONS, "list", note)
 

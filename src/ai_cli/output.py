@@ -954,8 +954,14 @@ _CONTINUED = " \\"
 
 
 def _render_table(
-    headers: Sequence[str], groups: Sequence[Sequence[Sequence[str]]], columns: Sequence[int], width: int
+    headers: Sequence[str],
+    groups: Sequence[Sequence[Sequence[str]]],
+    columns: Sequence[int],
+    width: int,
+    titles: Sequence[str] | None,
+    keep: int | None = None,
 ) -> list[str]:
+    """The lines of ``columns`` as one table; the ``keep`` column holds its full width while others fold."""
     from rich import box
     from rich.console import Console
     from rich.table import Table
@@ -964,8 +970,10 @@ def _render_table(
     console = Console(width=width, color_system=None, markup=False, highlight=False, emoji=False, legacy_windows=False)
     grid = Table(box=box.SIMPLE_HEAD, show_edge=False, pad_edge=False)
     for column in columns:
-        grid.add_column(Text(headers[column]), overflow="fold")
-    for group in groups:
+        grid.add_column(Text(headers[column]), overflow="fold", no_wrap=column == keep)
+    for number, group in enumerate(groups):
+        if titles is not None:
+            grid.add_row(Text(titles[number]), *(Text("") for _ in columns[1:]))
         for index, row in enumerate(group):
             grid.add_row(*(Text(row[column]) for column in columns), end_section=index == len(group) - 1)
     with console.capture() as captured:
@@ -977,14 +985,25 @@ def _render_table(
 
 
 def _column_blocks(
-    headers: Sequence[str], groups: Sequence[Sequence[Sequence[str]]], width: int, repeat: int | None
+    headers: Sequence[str],
+    groups: Sequence[Sequence[Sequence[str]]],
+    width: int,
+    repeat: int,
+    titles: Sequence[str] | None,
 ) -> list[list[int]]:
-    """Columns packed, in order, into blocks no wider than ``width``; ``repeat`` starts every later block."""
+    """Columns packed, in order, into blocks no wider than ``width``, every block holding ``repeat``.
+
+    The first block keeps ``repeat`` where the order puts it when it lands there, and starts with it
+    otherwise; every later block starts with it.
+    """
     from rich.cells import cell_len
 
     def natural(columns: Sequence[int]) -> int:
-        lines = _render_table(headers, groups, columns, _UNBOUNDED_TABLE_WIDTH)
+        lines = _render_table(headers, groups, columns, _UNBOUNDED_TABLE_WIDTH, titles)
         return max((cell_len(line) for line in lines), default=0)
+
+    def led(columns: list[int]) -> list[int]:
+        return columns if repeat in columns else [repeat, *columns]
 
     every = list(range(len(headers)))
     if natural(every) <= width:
@@ -993,12 +1012,14 @@ def _column_blocks(
     blocks: list[list[int]] = []
     current: list[int] = []
     for column in every:
-        if current and any(c != repeat for c in current) and natural([*current, column]) > budget:
-            blocks.append(current)
-            placed = repeat is not None and column != repeat and any(repeat in block for block in blocks)
-            current = [repeat] if placed and repeat is not None else []
-        current.append(column)
-    blocks.append(current)
+        if column == repeat and blocks:
+            continue
+        if any(c != repeat for c in current) and natural(led([*current, column])) > budget:
+            blocks.append(led(current))
+            current = [repeat]
+        if column not in current:
+            current.append(column)
+    blocks.append(led(current))
     return blocks
 
 
@@ -1007,15 +1028,17 @@ def table(
     groups: Sequence[Sequence[Sequence[str]]],
     *,
     repeat: int | None = None,
+    titles: Sequence[str] | None = None,
     file: TextIO | None = None,
 ) -> None:
     """Print ``groups`` of rows as a ``rich.table`` with a header row and a rule between groups.
 
-    Written untagged and without colour. On a pipe the table is as wide as its longest row, so
-    each row stays one line for ``grep``. On a terminal narrower than the table, the columns
-    split into blocks printed one under another, the way pandas prints a wide DataFrame: the
-    ``repeat`` column starts every later block, and each header but the last ends in `` \\``
-    at the block's right edge.
+    Written untagged and without colour. ``titles``, one per group, each print on a row of their
+    own above the group. On a pipe the table is as wide as its longest row, so each row stays one
+    line for ``grep``. On a terminal narrower than the table, the columns split into blocks printed
+    one under another, the way pandas prints a wide DataFrame: every block holds the ``repeat``
+    column (the first column when None), each later block starts with it, and each header but the
+    last ends in `` \\`` at the block's right edge.
     """
     import shutil
 
@@ -1023,10 +1046,12 @@ def table(
 
     stream = _stream(False, file)
     width = shutil.get_terminal_size().columns if _is_tty(stream) else _UNBOUNDED_TABLE_WIDTH
-    blocks = _column_blocks(headers, groups, width, repeat)
+    identity = 0 if repeat is None else repeat
+    blocks = _column_blocks(headers, groups, width, identity, titles)
     rendered = []
     for number, columns in enumerate(blocks, start=1):
-        lines = _render_table(headers, groups, columns, width if len(blocks) == 1 else width - len(_CONTINUED))
+        block_width = width if len(blocks) == 1 else width - len(_CONTINUED)
+        lines = _render_table(headers, groups, columns, block_width, titles, identity if len(blocks) > 1 else None)
         if number < len(blocks) and lines:
             lines[0] = lines[0] + " " * (max(cell_len(line) for line in lines) - cell_len(lines[0])) + _CONTINUED
         rendered.append("\n".join(lines))
