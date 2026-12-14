@@ -49,6 +49,19 @@ before.
 `bounded_run.run` is the shared helper for any other `subprocess.run(timeout=...)` call
 whose program starts children of its own.
 
+### Follow-up: a SIGKILL left git's ref locks behind
+
+Killing the tree with SIGKILL gave git no chance to clean up. A fetch killed while it was
+updating refs left `refs/remotes/<remote>/<branch>.lock` in place, and every later fetch on
+that checkout then failed with `cannot lock ref`. It was seen on a slow macOS host, where a
+`sync-names` policy fetch routinely ran past its 60 s bound. Off Windows, `kill_tree` now sends
+SIGTERM to the tree first. Git answers SIGTERM by deleting the lock files it holds. Anything
+still running two seconds later is killed. On Windows a terminate is already a hard kill, so
+nothing changes there.
+
+`tests/test_bounded_run.py` holds a real ref lock in `git update-ref --stdin` past the bound
+and checks that no `*.lock` is left. It fails at the base commit and passes with the fix.
+
 ## Regression tests
 
 - `tests/test_name_registry.py::test_given_a_hung_upload_pack_when_the_fetch_times_out_then_no_process_git_started_outlives_the_call`
