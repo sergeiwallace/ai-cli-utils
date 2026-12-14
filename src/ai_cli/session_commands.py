@@ -28,6 +28,7 @@ from . import (
     name_registry,
     output,
     session_boot_unit,
+    session_list_filter,
     session_list_view,
     session_naming,
     session_publish_timer,
@@ -508,34 +509,90 @@ def _canonical_rows(
 
 @sessions.command(
     "list",
-    help="List sessions as a table grouped by host, active sessions first. Personal profiles include their "
+    help="List sessions as a table grouped by host, active sessions first: every session in scope, active "
+    "and inactive, unless a filter narrows it. Personal profiles include their "
     "machine host group by default. Work, client and unclassified profiles show this host only. "
-    "-a/--all adds inactive and canonical registry sessions in scope. Peer snapshots older than seven days "
+    "-t/--status, -c/--client, -H/--host and -n/--name keep matching rows; each repeats or takes "
+    "comma-separated values, which are ORed, and different filters are ANDed. -F/--sql-filter takes an "
+    "SQL WHERE body over host, client, name, status, cause, changed and relaunch, for example "
+    "\"client IN ('codex', 'agy') AND status = 'active'\", and replaces the [sessions_list] filter. "
+    "-a/--all drops the [sessions_list] filter. Peer snapshots older than seven days "
     "are marked stale. -S/--scope requests host, group or fleet within the machine "
-    "profile's limit. -g/--group-by and -s/--sort-by override the [sessions_list] "
-    "defaults in config.toml. A running record from an earlier boot of this host that tmux and the process "
-    "table prove gone shows as stale with cause host_reboot. -j/--json prints this host's records, each with earlier_boot_gone",
+    "profile's limit. -C/--columns sets the exact columns and their order; -C, -g/--group-by and "
+    "-s/--sort-by override the [sessions_list] defaults in config.toml. A table wider than the terminal "
+    "splits into column blocks, each holding SESSION. A running record from an earlier boot of this host that tmux and the process "
+    "table prove gone shows as stale with cause host_reboot. -j/--json prints this host's records, each with "
+    "earlier_boot_gone",
 )
 @click.option("-j", "--json", "as_json", is_flag=True, help="Print this host's registry records as JSON")
 @click.option(
-    "-a", "--all", "show_all", is_flag=True, default=None, help="Include inactive and canonical registry sessions"
+    "-a",
+    "--all",
+    "show_all",
+    is_flag=True,
+    default=None,
+    help="List every session in scope, dropping the [sessions_list] filter",
 )
+@click.option(
+    "-t",
+    "--status",
+    "statuses",
+    multiple=True,
+    metavar="STATUSES",
+    help=f"Keep these statuses: {', '.join((*session_list_view.STATUSES, *session_list_filter.STATUS_GROUPS))}",
+)
+@click.option(
+    "-c",
+    "--client",
+    "clients",
+    multiple=True,
+    metavar="CLIENTS",
+    help="Keep these clients: claude-code (cc), codex (cx), antigravity (agy) or pi",
+)
+@click.option("-H", "--host", "hosts", multiple=True, metavar="GLOBS", help="Keep hosts matching these IDs or globs")
+@click.option(
+    "-n", "--name", "names", multiple=True, metavar="GLOBS", help="Keep session names matching these names or globs"
+)
+@click.option("-F", "--sql-filter", metavar="EXPR", help="Keep rows matching an SQL WHERE body; empty for none")
 @click.option(
     "-S",
     "--scope",
     type=click.Choice(session_list_view.SCOPES),
     help="Request this host, its machine host group, or the fleet within the profile's limit",
 )
+@click.option(
+    "-C",
+    "--columns",
+    metavar="KEYS",
+    help=f"Comma-separated columns in display order: {', '.join(session_list_view.FIELDS)}",
+)
 @click.option("-g", "--group-by", type=click.Choice(session_list_view.GROUP_KEYS), help="Column to group rows by")
 @click.option(
     "-s",
     "--sort-by",
     metavar="KEYS",
-    help=f"Comma-separated sort keys, first key first: {', '.join(session_list_view.SORT_KEYS)}",
+    help=f"Comma-separated sort keys, first key first, each KEY or KEY:asc or KEY:desc: "
+    f"{', '.join(session_list_view.SORT_KEYS)}",
 )
-def list_sessions(as_json=False, show_all=None, scope=None, group_by=None, sort_by=None):
+def list_sessions(
+    as_json=False,
+    show_all=None,
+    statuses=(),
+    clients=(),
+    hosts=(),
+    names=(),
+    sql_filter=None,
+    scope=None,
+    columns=None,
+    group_by=None,
+    sort_by=None,
+):
     if as_json and scope in ("group", "fleet"):
         raise click.UsageError("-j/--json prints this host's registry only; drop -S/--scope or -j")
+    if as_json and (statuses or clients or hosts or names or sql_filter is not None or columns is not None):
+        raise click.UsageError(
+            "-j/--json prints this host's registry records unfiltered; drop -t, -c, -H, -n, -F and -C, or -j"
+        )
     try:
         cfg = config.load_config(read_only=True)
         view = session_list_view.settings(cfg)
@@ -546,7 +603,20 @@ def list_sessions(as_json=False, show_all=None, scope=None, group_by=None, sort_
             narrowed = narrowed if configured else ""
         if sort_by is not None:
             view["sort_by"] = session_list_view.parse_sort(sort_by, "-s/--sort-by")
-    except session_list_view.ViewError as exc:
+        if columns is not None:
+            view["columns"] = session_list_view.parse_columns(columns, "-C/--columns")
+        configured_filter = sql_filter is None and not show_all and bool(view["filter"].strip())
+        keep = session_list_filter.build(
+            {
+                "status": ("-t/--status", statuses),
+                "client": ("-c/--client", clients),
+                "host": ("-H/--host", hosts),
+                "name": ("-n/--name", names),
+            },
+            view["filter"] if configured_filter else sql_filter or "",
+            f"[sessions_list] filter in {config.config_file_text()}" if configured_filter else "-F/--sql-filter",
+        )
+    except (session_list_view.ViewError, session_list_filter.FilterError) as exc:
         raise click.UsageError(str(exc)) from exc
     session_reconcile.reconcile()
     session_reconcile.age_out()
@@ -620,23 +690,22 @@ def list_sessions(as_json=False, show_all=None, scope=None, group_by=None, sort_
                 rows += _snapshot_rows(host, published)
                 notes.append(_snapshot_note(host, published.get("published_at"), now))
     group = group_by or view["group_by"]
-    everything = view["show_all"] if show_all is None else show_all
     rows += connections
-    if everything:
-        rows += _canonical_rows(here, wanted)
+    rows += _canonical_rows(here, wanted)
     by_name: dict[str, session_list_view.Row] = {}
     for row in rows:
         by_name.setdefault(row.name, row)
     groups = session_list_view.arrange(
-        by_name.values(), local_host=local, group_by=group, sort_by=view["sort_by"], show_all=everything
+        by_name.values(), local_host=local, group_by=group, sort_by=view["sort_by"], keep=keep
     )
     if groups:
-        headers, cells = session_list_view.table(groups, group)
-        output.table(headers, cells)
+        shown = session_list_view.table(groups, group, view["columns"])
+        output.table(shown.headers, shown.cells, repeat=shown.identity, titles=shown.titles)
+    elif keep is not None:
+        hint = "; -a/--all drops the [sessions_list] filter" if configured_filter else ""
+        output.emit(output.Tag.SESSIONS, "list", f"no sessions match the filters{hint}")
     else:
-        shown = "sessions" if everything else "running sessions"
-        hint = "" if everything else "; -a/--all shows every row"
-        output.emit(output.Tag.SESSIONS, "list", f"no {shown} recorded{hint}")
+        output.emit(output.Tag.SESSIONS, "list", "no sessions recorded")
     for note in notes:
         output.emit(output.Tag.SESSIONS, "list", note)
 
