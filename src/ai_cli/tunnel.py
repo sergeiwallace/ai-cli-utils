@@ -198,7 +198,7 @@ def _cmd_tunnel_start(
         "ExitOnForwardFailure=yes",
         "-N",
         direction,
-        f"{remote_port}:localhost:{local_port}",
+        f"{remote_port}:127.0.0.1:{local_port}",
         f"{user}@{host}",
     ]
     proc = subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

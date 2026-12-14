@@ -2777,7 +2777,7 @@ class TestTunnel:
         args = mock_popen.call_args[0][0]
         assert "-L" in args
         assert "-R" not in args
-        assert "9222:localhost:9222" in args
+        assert "9222:127.0.0.1:9222" in args
         assert json.loads((tmp_path / "tunnel-9222.pid").read_text()) == {"pid": 12345, "port": 9222}
         kwargs = mock_popen.call_args[1]
         assert kwargs.get("stdout") == subprocess.DEVNULL
@@ -2795,6 +2795,7 @@ class TestTunnel:
         args = mock_popen.call_args[0][0]
         assert "-R" in args
         assert "-L" not in args
+        assert "8080:127.0.0.1:8080" in args
 
     def test_cmd_tunnel_start_when_already_running_then_skips(self, tmp_path):
         (tmp_path / "tunnel-9222.pid").write_text("5555")
