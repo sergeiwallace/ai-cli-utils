@@ -52,7 +52,8 @@ from .process_probe import ProcessIdentity, StartTimeMatch, normalize_proc_start
 
 TAIL_LIMIT = 8 * 1024 * 1024
 CHUNK_SIZE = 64 * 1024
-LEDGER_SCHEMA = 1
+LEDGER_SCHEMA = 2
+BACKGROUND_MARKERS = (b"backgroundTaskId", b"async_launched", b"task-notification")
 _LEDGER_TASK_STATES = frozenset({(0, 0), (0, 1), (1, 0), (1, 1)})
 POLL_SECONDS = 0.2
 RESTART_PIN_PROTOCOL = "restart-pin-v1"
@@ -314,6 +315,8 @@ def _background_events(row: dict) -> Iterator[tuple[str, bool]]:
 class _TranscriptTail(list[dict]):
     """Rows whose full history has already passed background verification."""
 
+    skipped: int = 0
+
 
 class _UnreadableTranscript(Refusal):
     """Transcript evidence is unavailable, rather than positive background work."""
@@ -345,6 +348,7 @@ def _ledger_resume(path: Path, source, status: os.stat_result, since: float | No
             )
             or type(length) is not int
             or not 0 < length <= size
+            or type(state["skipped"]) is not int
             or not isinstance(state["tasks"], dict)
             or not all(tuple(value) in _LEDGER_TASK_STATES for value in state["tasks"].values())
             or not isinstance(state["tail"], list)
@@ -371,6 +375,7 @@ def _ledger_save(
     tail: deque[tuple[dict, int]],
     retention_days: int,
     since: float | None,
+    skipped: int,
 ) -> None:
     target = _ledger_path(path)
     state = {
@@ -388,6 +393,7 @@ def _ledger_save(
             for task_id, launched, completed in tasks.execute("SELECT id, launched, completed FROM tasks")
         },
         "tail": [[row, length] for row, length in tail],
+        "skipped": skipped,
     }
     with contextlib.suppress(OSError, ValueError, TypeError):
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -449,6 +455,7 @@ def transcript_tail(
     seen = False
     resumed: dict | None = None
     last_line: bytes | None = None
+    skipped = 0
     try:
         # An on-disk ledger bounds memory even when the history contains many tasks,
         # including notifications recorded before their corresponding launch rows.
@@ -468,10 +475,12 @@ def transcript_tail(
                         )
                         tail.extend((row, length) for row, length in resumed["tail"])
                         tail_size = sum(length for _, length in tail)
+                        skipped = resumed["skipped"]
                         seen = True
                     source.seek(start)
                     remaining = before.st_size - start
                     pending = b""
+                    offset = start
                     while remaining:
                         chunk = source.read(min(CHUNK_SIZE, remaining))
                         if not chunk:
@@ -484,16 +493,27 @@ def transcript_tail(
                         for line in lines:
                             if len(line) > TAIL_LIMIT:
                                 raise ValueError("record exceeds evidence buffer")
+                            try:
+                                row = json.loads(line) if line.strip() else None
+                                if row is not None and (
+                                    not isinstance(row, dict)
+                                    or not isinstance(row.get("message", {}), dict)
+                                    or not isinstance(row.get("compactMetadata", {}), dict)
+                                ):
+                                    raise ValueError("invalid transcript evidence shape")
+                            except ValueError:
+                                if any(marker in line for marker in BACKGROUND_MARKERS):
+                                    if incremental and last_line is not None and seen:
+                                        _ledger_save(
+                                            path, before, offset, last_line, tasks, tail, retention_days, since, skipped
+                                        )
+                                    raise
+                                row = None
+                                skipped += 1
+                            offset += len(line) + 1
                             last_line = line
-                            if not line.strip():
+                            if row is None:
                                 continue
-                            row = json.loads(line)
-                            if (
-                                not isinstance(row, dict)
-                                or not isinstance(row.get("message", {}), dict)
-                                or not isinstance(row.get("compactMetadata", {}), dict)
-                            ):
-                                raise ValueError("invalid transcript evidence shape")
                             seen = True
                             # Sidechains cannot establish a main turn boundary, but
                             # their task launches still count as background evidence.
@@ -521,7 +541,15 @@ def transcript_tail(
                         and after.st_size >= before.st_size
                     ):
                         _ledger_save(
-                            path, before, before.st_size - len(pending), last_line, tasks, tail, retention_days, since
+                            path,
+                            before,
+                            before.st_size - len(pending),
+                            last_line,
+                            tasks,
+                            tail,
+                            retention_days,
+                            since,
+                            skipped,
                         )
                     if (
                         pending
@@ -531,7 +559,9 @@ def transcript_tail(
                         raise ValueError("incomplete or changing transcript")
                 if tasks.execute("SELECT 1 FROM tasks WHERE launched = 1 AND completed = 0 LIMIT 1").fetchone():
                     raise _UnfinishedBackgroundLaunch("background-work", "unfinished background launch")
-        return _TranscriptTail(row for row, _ in tail)
+        result = _TranscriptTail(row for row, _ in tail)
+        result.skipped = skipped
+        return result
     except (OSError, ValueError, sqlite3.Error) as exc:
         raise _UnreadableTranscript("background-work", "transcript evidence unreadable") from exc
 
@@ -2553,7 +2583,12 @@ def _check(record: dict, settings: dict, commands: dict) -> dict:
         else "no-mechanism"
     )
     passed = all(value == "PASS" for value in gates.values())
-    return _report("ready" if passed else "refused", gates=gates, triggers=trigger_verdicts(record, commands))
+    return _report(
+        "ready" if passed else "refused",
+        gates=gates,
+        triggers=trigger_verdicts(record, commands),
+        skipped_rows=getattr(rows, "skipped", 0),
+    )
 
 
 def _fresh(record_path: Path, original: dict) -> dict:

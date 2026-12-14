@@ -65,9 +65,9 @@ def test_given_ac_g3_unreadable_chunk_when_scanned_then_refuses(tmp_path, monkey
     if failure == "incomplete":
         raw += b'{"type":"system"}'
     elif failure == "invalid":
-        raw += b"\xff\n"
+        raw += b'\xff{"toolUseResult": {"backgroundTaskId": "t1"}}\n'
     elif failure == "shape":
-        raw += b'{"message": []}\n'
+        raw += b'{"message": [], "toolUseResult": {"backgroundTaskId": "t1"}}\n'
     path.write_bytes(raw)
     monkeypatch.setattr(restart, "CHUNK_SIZE", 7)
     original = Path.open
@@ -154,3 +154,14 @@ def test_given_ac_g1_many_completed_tasks_when_streamed_then_memory_stays_bounde
     finally:
         tracemalloc.stop()
     assert peak < 2 * 1024 * 1024
+
+
+@pytest.mark.parametrize("bad", [b"\xff\n", b'{"message": []}\n', b'{"type": "assistant", "message": {\n'])
+def test_given_an_unparseable_row_with_no_background_marker_when_scanned_then_it_is_skipped_and_counted(tmp_path, bad):
+    path = tmp_path / "session.jsonl"
+    path.write_bytes(b'{"type":"progress"}\n' * 3 + bad + b'{"type":"progress"}\n')
+
+    rows = restart.transcript_tail(path)
+
+    assert rows.skipped == 1
+    assert len(rows) == 4
