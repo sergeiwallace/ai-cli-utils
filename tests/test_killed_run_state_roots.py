@@ -14,6 +14,7 @@ from unittest.mock import MagicMock
 import psutil
 import pytest
 from process_ownership import exited_pid, reap, spawn_owned
+from test_agy_control import bridge_tmp_path as bridge_tmp_path
 
 from tests import conftest as suite_conftest
 
@@ -133,6 +134,7 @@ def test_given_controller_session_when_it_starts_then_it_sweeps_beside_its_own_r
     monkeypatch.setattr(
         suite_conftest, "sweep_dead_run_roots", lambda parent, *, keep: calls.append((parent, keep)) or [Path("x")]
     )
+    monkeypatch.setattr(suite_conftest, "agy_scratch_base", lambda: None)
     reporter = MagicMock()
     pluginmanager = MagicMock()
     pluginmanager.get_plugin.return_value = reporter
@@ -149,3 +151,35 @@ def test_given_xdist_worker_session_when_it_starts_then_it_sweeps_nothing(monkey
     session = SimpleNamespace(config=SimpleNamespace(workerinput={}, pluginmanager=MagicMock()))
 
     suite_conftest.pytest_sessionstart(session)
+
+
+@pytest.mark.parametrize(
+    ("owner", "swept"),
+    [
+        pytest.param({"pid": exited_pid(), "create_time": 1.0, "run_id": "aipt-killed"}, True, id="killed-run"),
+        pytest.param({"pid": os.getpid(), "create_time": psutil.Process().create_time(), "run_id": "aipt-live"}, False,
+                     id="live-run"),
+        pytest.param(None, False, id="no-record"),
+    ],
+)  # fmt: skip
+def test_given_agy_bridge_scratch_left_in_a_checkout_when_the_next_run_starts_then_only_a_killed_runs_is_removed(
+    tmp_path, monkeypatch, owner, swept
+):
+    checkout = tmp_path / "checkout"
+    scratch = checkout / f"{suite_conftest.agy_scratch_prefix()}left"
+    (scratch / "home").mkdir(parents=True)
+    if owner is not None:
+        (scratch / suite_conftest._RUN_OWNER_RECORD).write_text(json.dumps(owner) + "\n", encoding="utf-8")
+    monkeypatch.setattr(suite_conftest, "agy_scratch_base", lambda: checkout)
+    session = SimpleNamespace(config=SimpleNamespace(pluginmanager=MagicMock()))
+
+    suite_conftest.pytest_sessionstart(session)
+
+    assert scratch.exists() is not swept
+
+
+def test_given_an_agy_bridge_test_when_it_runs_then_its_scratch_names_this_process_as_owner(bridge_tmp_path):
+    record = json.loads((bridge_tmp_path / suite_conftest._RUN_OWNER_RECORD).read_text("utf-8"))
+
+    assert record["pid"] == os.getpid()
+    assert bridge_tmp_path.name.startswith(suite_conftest.agy_scratch_prefix())
