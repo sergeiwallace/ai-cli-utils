@@ -1,0 +1,1 @@
+- A registry git call that runs past its timeout no longer leaves a ref lock behind that makes every later `ai sync-names` fail with `cannot lock ref`. The timeout now asks the command's process tree to stop with SIGTERM before it kills it, so git removes its own locks. Windows is unchanged.
