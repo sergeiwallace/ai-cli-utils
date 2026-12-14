@@ -523,7 +523,7 @@ def test_given_two_clients_when_they_run_first_turns_then_only_the_tui_confirms_
 
     hooks = [(entry["hook"], entry["status"], entry["unchanged"]) for entry in launch.codex if "hook" in entry]
     other, tui = (OTHER_THREAD, 1, True), (TUI_THREAD, 0, False)
-    assert hooks == ([other, tui] if order == "before" else [tui, other])
+    assert hooks == ([other, tui] if order == "before" else [tui, other]), launch.stderr
     assert _slot_binding(world) == ("confirmed", TUI_THREAD, TUI_THREAD)
     assert launch.engines()[0]["attached"] is True
     assert launch.tuis()[0]["attached"] is False
