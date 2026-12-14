@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from pathlib import Path
 from time import monotonic, sleep
 
 import psutil
@@ -263,3 +264,52 @@ def test_given_owned_process_gone_with_bare_lookup_error_when_ending_owned_then_
 
     monkeypatch.setattr(process_ownership, "_session_members", lambda sessions, born_after: set())
     process_ownership._end_owned({_GoneProcess()}, set(), 0.0, "owned process survived cleanup")
+
+
+def test_given_an_entry_appears_while_the_directory_is_removed_when_removing_then_it_is_removed_anyway(
+    tmp_path, monkeypatch
+):
+    """A tmux server still exiting can add a socket between rmtree's listing and its final rmdir."""
+    import shutil
+
+    import process_ownership
+
+    directory = tmp_path / "aitmx"
+    directory.mkdir()
+    (directory / "default").write_text("")
+    real_rmdir = os.rmdir
+    raced: list[str] = []
+
+    def rmdir(path, *args, **kwargs):
+        if not raced and Path(path).name == directory.name:
+            raced.append(str(path))
+            (directory / "late").write_text("")
+        return real_rmdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil.os, "rmdir", rmdir)
+
+    process_ownership.remove_private_directory(directory)
+
+    assert raced
+    assert not directory.exists()
+
+
+def test_given_the_directory_cannot_be_emptied_when_removing_then_the_error_is_raised(tmp_path, monkeypatch):
+    import errno
+    import shutil
+
+    import process_ownership
+
+    directory = tmp_path / "aitmx"
+    directory.mkdir()
+    calls: list[Path] = []
+
+    def rmtree(path, *args, **kwargs):
+        calls.append(path)
+        raise OSError(errno.ENOTEMPTY, "Directory not empty", str(path))
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+
+    with pytest.raises(OSError, match="Directory not empty"):
+        process_ownership.remove_private_directory(directory, attempts=3)
+    assert len(calls) == 3
