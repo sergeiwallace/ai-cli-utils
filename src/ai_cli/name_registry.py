@@ -595,6 +595,12 @@ class Registry:
     def snapshot(self, *, fetch: bool = True) -> Snapshot:
         raise NotImplementedError
 
+    def inspect(self) -> Snapshot:
+        return self.snapshot(fetch=False)
+
+    def prior_hold_source(self, token: str, hold: dict, tip: str | None) -> str | None:
+        return None
+
     def transact(self, build: Build, *, exempt: bool = False) -> Change | None:
         """Run ``build`` against the current tip and publish its change, retrying on a lost race.
 
@@ -789,6 +795,21 @@ class GitRegistry(FleetRegistry):
         tip = self._fetch() if fetch else self._last_fetched()
         files, blobs = self._read(tip)
         return parse_tree(files, blobs, tip, fetched=fetch)
+
+    def prior_hold_source(self, token: str, hold: dict, tip: str | None) -> str | None:
+        path = row_path(token)
+        claim = ("kind", "title", "reserved_at", "activated_at")
+        commits = self._git("log", "--first-parent", "--format=%H", str(tip), "--", path).stdout.splitlines()
+        for commit in commits:
+            result = self._git("show", f"{commit.decode()}:{path}", check=False)
+            if result.returncode:
+                break
+            row = json.loads(result.stdout)
+            if any(row.get(field) != hold.get(field) for field in claim):
+                break
+            if row["source"] not in RETIREMENT_SOURCES:
+                return row["source"]
+        return None
 
     def _identity(self) -> dict[str, str]:
         configured = self._git("config", "--get", "user.email", check=False).stdout.strip()
@@ -2270,6 +2291,13 @@ def mark_identity_retirement(registry: Registry, token: str, seen: dict, source:
 
     registry.transact(build)
     return updated
+
+
+def restore_identity_hold(registry: Registry, snapshot: Snapshot, token: str, hold: dict) -> None:
+    if hold.get("source") not in RETIREMENT_SOURCES:
+        raise WriteRefusedError(f"{hold['title']} is not retired")
+    source = registry.prior_hold_source(token, hold, snapshot.tip) or "custom"
+    mark_identity_retirement(registry, token, hold, source)
 
 
 def _over_limits(name: str, policy: dict) -> bool:

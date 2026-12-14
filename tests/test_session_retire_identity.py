@@ -4,13 +4,14 @@ import sys
 import time
 from types import SimpleNamespace
 
+import portalocker
 import psutil
 import pytest
 from conftest import run_cli, snapshot_tree
 from name_fleet import HOST, HOST_ALIAS, REPO, STEM, build_fleet, clone, git
 from process_ownership import reap, spawn_owned_sleeper
 
-from ai_cli import name_registry, session_registry, session_run_state
+from ai_cli import launch_lock, name_registry, session_registry, session_run_state
 from ai_cli.config import get_xdg_state_home
 from ai_cli.name_sqlite import SqliteRegistry
 from ai_cli.stale_session_reaper import heartbeat_path, write_heartbeat
@@ -209,3 +210,177 @@ def test_given_a_shared_name_registry_when_retired_twice_then_the_second_run_pub
     tip = session.fleet.tip()
     assert _retire() == (0, f"already retired: {TITLE}\n", "")
     assert session.fleet.tip() == tip
+
+
+def _unretire(*flags, config=CONFIG):
+    return run_cli(["ai", "unretire-identity", TITLE, *flags], config=config)
+
+
+@pytest.mark.parametrize(
+    "session",
+    [("claude-code", "c"), ("claude-code", "c", "git"), ("claude-code", "c", "dolt")],
+    indirect=True,
+)
+def test_given_a_retired_identity_when_restored_then_only_the_hold_changes(session, monkeypatch):
+    before = session.fleet.rows()[TOKEN]
+    if session.fleet.backend != "sqlite":
+        before = {**before, "source": "picked"}
+        session.fleet.registry.transact(
+            lambda _: name_registry.Change({name_registry.row_path(TOKEN): name_registry.checked_row(before)}, "pick")
+        )
+    code, out, err = _retire()
+    assert code == 0, out + err
+    if session.fleet.backend == "git":
+        name_registry.reassign_name(
+            session.fleet.registry, TOKEN, "box-two", "host replacement", known_hosts=frozenset({"box-two"})
+        )
+        before = {**before, "machine": "box-two"}
+        monkeypatch.setattr("ai_cli.session_naming.host_id", lambda: "box-two")
+    state_before = session_registry.load_registry()
+    worktree_before = snapshot_tree(session.worktree)
+
+    code, out, err = _unretire()
+
+    assert code == 0, out + err
+    assert f"restored: {TITLE}" in out and f"ai c {TITLE}" in out and "re-enables relaunch" in out
+    assert session.fleet.rows()[TOKEN] == before
+    assert session_registry.load_registry() == state_before
+    assert snapshot_tree(session.worktree) == worktree_before
+    tip = session.fleet.tip()
+    code, out, err = _unretire()
+    assert code == 0 and out == f"not retired: {TITLE}\n", out + err
+    assert session.fleet.tip() == tip
+
+
+@pytest.mark.parametrize("session", [("claude-code", "c")], indirect=True)
+def test_given_an_active_identity_when_restored_then_it_is_a_noop(session):
+    before = session.fleet.rows()
+    state_before = snapshot_tree(session.state)
+    path = name_registry.local_registry_path()
+    stat_before = path.stat()
+
+    assert _unretire() == (0, f"not retired: {TITLE}\n", "")
+    assert _unretire() == (0, f"not retired: {TITLE}\n", "")
+    stat_after = path.stat()
+    assert (stat_after.st_ino, stat_after.st_mtime_ns) == (stat_before.st_ino, stat_before.st_mtime_ns)
+    assert session.fleet.rows() == before
+    assert snapshot_tree(session.state) == state_before
+
+
+@pytest.mark.parametrize("session", [("claude-code", "c")], indirect=True)
+def test_given_a_retired_identity_when_restored_elsewhere_then_it_is_refused(session, monkeypatch):
+    code, out, err = _retire()
+    assert code == 0, out + err
+    monkeypatch.setattr("ai_cli.session_naming.host_id", lambda: "box-two")
+
+    code, out, err = _unretire(config={**CONFIG, "machine": {"host_id": "box-two", "host_alias": "other"}})
+
+    assert code == 1 and f"owning host ({HOST})" in err, out + err
+    assert session.fleet.rows()[TOKEN]["source"] == name_registry.RETIRED
+
+
+@pytest.mark.parametrize("session", [("claude-code", "c")], indirect=True)
+@pytest.mark.parametrize("live", ["heartbeat", "process"])
+def test_given_a_retired_identity_with_live_activity_when_restored_then_it_is_refused(session, monkeypatch, live):
+    code, out, err = _retire()
+    assert code == 0, out + err
+    if live == "heartbeat":
+        assert write_heartbeat(session.state, session.name, "current")
+    else:
+        monkeypatch.setattr("ai_cli.session._tmux_session_names", lambda: [session.name])
+
+    code, out, err = _unretire()
+
+    assert code == 1 and ("may still be running" if live == "heartbeat" else "still running") in err, out + err
+    assert session.fleet.rows()[TOKEN]["source"] == name_registry.RETIRED
+
+
+@pytest.mark.parametrize("session", [("claude-code", "c")], indirect=True)
+def test_given_a_launch_lock_when_restoration_is_attempted_then_the_hold_stays_retired(session):
+    code, out, err = _retire()
+    assert code == 0, out + err
+    config = {**CONFIG, "session": {"launch_lock_timeout_seconds": 0.1}}
+
+    with portalocker.Lock(launch_lock.lock_path(session.name), mode="a", timeout=0):
+        code, out, err = _unretire(config=config)
+
+    assert code == 1 and f"another launch of {session.name}" in err, out + err
+    assert session.fleet.rows()[TOKEN]["source"] == name_registry.RETIRED
+
+
+@pytest.mark.parametrize(
+    "session",
+    [("claude-code", "c"), ("claude-code", "c", "git"), ("claude-code", "c", "dolt")],
+    indirect=True,
+)
+def test_given_a_retired_identity_when_restoration_is_previewed_then_nothing_is_written(session):
+    code, out, err = _retire()
+    assert code == 0, out + err
+    registry_before = session.fleet.tip()
+    state_before = snapshot_tree(session.state)
+    data_home = name_registry.local_registry_path().parent
+    data_before = snapshot_tree(data_home)
+    checkout_before = snapshot_tree(session.fleet.repo / ".git")
+
+    code, out, err = _unretire("--dry-run")
+
+    assert code == 0 and f"would restore: {TITLE}" in out and "held" in out, out + err
+    assert session.fleet.tip() == registry_before
+    assert snapshot_tree(session.state) == state_before
+    assert snapshot_tree(data_home) == data_before
+    assert snapshot_tree(session.fleet.repo / ".git") == checkout_before
+    assert session.fleet.rows()[TOKEN]["source"] == name_registry.RETIRED
+
+
+@pytest.mark.parametrize("session", [("claude-code", "c")], indirect=True)
+def test_given_an_interrupted_retirement_when_restored_then_a_named_launch_can_continue(session, monkeypatch):
+    before = session.fleet.rows()[TOKEN]
+    name_registry.mark_identity_retirement(session.fleet.registry, TOKEN, before, name_registry.RETIRING)
+    launch = ["ai", "c", "-p", REPO, "--bare", "-r", TITLE]
+    code, out, err = run_cli(launch, config=CONFIG)
+    assert code == 1 and "is retiring and its name stays reserved" in out + err, out + err
+
+    code, out, err = _unretire()
+    assert code == 0 and f"restored: {TITLE}" in out, out + err
+
+    def handoff(*args, **kwargs):
+        assert f"c-{TITLE}" in args
+        raise SystemExit(0)
+
+    monkeypatch.setattr("ai_cli.session_launch.terminal._bare_agent_handoff", handoff)
+    code, out, err = run_cli(launch, config=CONFIG)
+    assert code == 0, out + err
+
+
+@pytest.mark.parametrize("session", [("claude-code", "c")], indirect=True)
+def test_given_retirement_failed_to_drop_run_state_when_restored_then_the_existing_policy_is_reported(
+    session, monkeypatch
+):
+    write = session_registry._write
+
+    def refuse_drop(path, doc):
+        if not doc["sessions"]:
+            raise OSError("test registry write failure")
+        write(path, doc)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(session_registry, "_write", refuse_drop)
+        code, out, err = _retire()
+        assert code == 1 and "test registry write failure" in err, out + err
+    state = session_registry.load_registry()
+    assert state["sessions"][0]["relaunch"] == "never"
+    assert session.fleet.rows()[TOKEN]["source"] == name_registry.RETIRING
+
+    code, out, err = _unretire()
+
+    assert code == 0 and f"ai c {TITLE}" in out, out + err
+    assert f"ai sessions policy {session.name} auto" in out
+    assert session_registry.load_registry() == state
+    assert session.fleet.rows()[TOKEN]["source"] == "custom"
+
+
+def test_given_the_cli_when_help_is_requested_then_unretire_identity_is_listed():
+    code, out, err = run_cli(["ai", "-h"])
+    assert code == 0 and "unretire-identity" in out, out + err
+    code, out, err = run_cli(["ai", "unretire-identity", "--help"])
+    assert code == 0 and "-d, --dry-run" in out, out + err

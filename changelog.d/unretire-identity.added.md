@@ -1,0 +1,1 @@
+- `ai unretire-identity NAME` restores a retired session's name on its owning machine so the session can launch again. Use `--dry-run` to preview restoration from the local registry.
