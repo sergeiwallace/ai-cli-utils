@@ -14,7 +14,13 @@ from . import config as _config
 from .background_attach import DAEMON_IDENTITY_ENV
 from .direnv_setup import PROJECT_ENV_REFUSED_EXIT
 from .iterm2_restore import INHERITED_LAUNCH_REASON_VAR, LAUNCH_REASON_VAR
-from .launch_logging import AGENT_DIAGNOSTIC_ENV, LAUNCH_LOG_ENV, MIN_AGENT_COLUMNS, MIN_AGENT_ROWS
+from .launch_logging import (
+    AGENT_DIAGNOSTIC_ENV,
+    LAUNCH_LOG_ENV,
+    MIN_AGENT_COLUMNS,
+    MIN_AGENT_ROWS,
+    SESSION_LAUNCH_LOG_ENV,
+)
 from .launch_permissions import CLAUDE_UNLOCKED_SETTINGS
 from .session_lifecycle_script import lifecycle_command, session_state_functions
 from .session_run_state import FULL_EXIT_START_ENV
@@ -1460,7 +1466,30 @@ def get_engine_script(
       unset {LAUNCH_LOG_ENV}
     fi
     # END LAUNCH LOG
-    {cd_cmd}
+    # BEGIN LAUNCH LOG child-stderr
+    # A program this body runs that is not `ai` (direnv, the shell's own `cd`) prints no record,
+    # so its stderr reached only the pane. `_ai_logged CMD...` runs CMD with stderr in a file,
+    # then appends each line to the launch log and replays it to the pane. Bounded to the one
+    # command: a relay on the whole body would outlive it through every background job.
+    _ai_logged() {{
+      local _ai_logged_err _ai_logged_status _ai_logged_line
+      if [[ -z "${{_ai_launch_log:-}}" ]] || ! _ai_logged_err=$(mktemp 2>/dev/null); then
+        "$@"
+        return
+      fi
+      "$@" 2>"$_ai_logged_err"
+      _ai_logged_status=$?
+      while IFS= read -r _ai_logged_line || [[ -n "$_ai_logged_line" ]]; do
+        if [[ -n "$_ai_logged_line" ]]; then
+          printf '%s %s\n' "$(date -u '+%Y-%m-%d %H:%M:%S')" "[session] stderr: $_ai_logged_line" 2>/dev/null >> "$_ai_launch_log"
+        fi
+        printf '%s\n' "$_ai_logged_line" >&2
+      done < "$_ai_logged_err"
+      rm -f "$_ai_logged_err"
+      return $_ai_logged_status
+    }}
+    # END LAUNCH LOG
+    _ai_logged {cd_cmd}
     direnv_root="$PWD"
     tmux_session={shell["session"]}
     _ai_state_dir="${{XDG_STATE_HOME:-$HOME/.local/state}}/ai-cli-utils"
@@ -1625,7 +1654,7 @@ def get_engine_script(
         # banner.  direnv remains optional: a failed export leaves the agent
         # runnable, just as the bare launch path does.
         if command -v direnv >/dev/null 2>&1; then
-          if _direnv_exports="$(direnv export bash)"; then
+          if _direnv_exports="$(_ai_logged direnv export bash)"; then
             eval "$_direnv_exports"
           else
             _ai_emit warning direnv "direnv could not load $direnv_root/.envrc — starting without the project environment."
@@ -1732,6 +1761,13 @@ def get_engine_script(
         [[ "${{1:-}}" == env && "${{4:-}}" == -m && "${{5:-}}" == ai_cli.agy_session ]]
       }}; then
         export {LAUNCH_LOG_ENV}="$_ai_launch_log"
+      fi
+    # END LAUNCH LOG
+    # BEGIN LAUNCH LOG agent-env
+      # The session reads its own launch log through this path (`ai show-launch-logs` finds it
+      # by AI_SESSION_NAME as well); the agent writes straight to the pane, as before.
+      if [[ -n "${{_ai_launch_log:-}}" ]]; then
+        export {SESSION_LAUNCH_LOG_ENV}="$_ai_launch_log"
       fi
     # END LAUNCH LOG
 {_scope_wrap}      # Non-interactive shells redirect a background job's stdin from /dev/null.
@@ -2352,7 +2388,7 @@ with open(path, 'w') as f:
           # Codex needs run_agent's environment before resolving native identity.
           # Mark it initialized so run_agent retains that same environment.
           if command -v direnv >/dev/null 2>&1; then
-            if _direnv_exports="$(direnv export bash)"; then
+            if _direnv_exports="$(_ai_logged direnv export bash)"; then
               eval "$_direnv_exports"
             else
               _ai_emit warning direnv "direnv could not load $direnv_root/.envrc — starting without the project environment."
@@ -2383,7 +2419,7 @@ with open(path, 'w') as f:
           # Antigravity needs run_agent's environment before resolving native identity.
           # Mark it initialized so run_agent retains that same environment.
           if command -v direnv >/dev/null 2>&1; then
-            if _direnv_exports="$(direnv export bash)"; then
+            if _direnv_exports="$(_ai_logged direnv export bash)"; then
               eval "$_direnv_exports"
             else
               _ai_emit warning direnv "direnv could not load $direnv_root/.envrc — starting without the project environment."

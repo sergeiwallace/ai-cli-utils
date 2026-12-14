@@ -50,7 +50,7 @@ from ..git_repair import (
     sync_worktree_branch,
     unmerged_paths,
 )
-from ..launch_logging import AGENT_DIAGNOSTIC_ENV, LaunchLog
+from ..launch_logging import AGENT_DIAGNOSTIC_ENV, SESSION_LAUNCH_LOG_ENV, LaunchLog, record_identity
 from ..launch_reporter import LaunchReporter
 from ..output import Tag, Untagged
 from . import agy_once as _agy_once
@@ -1934,6 +1934,8 @@ def _launch_bare(
         register_run_state(new_start=True)
         if agy_sign_in_token:
             os.environ[_agy_session.SIGN_IN_VERIFIED_ENV] = agy_sign_in_token
+        if launch_log_path:
+            os.environ[SESSION_LAUNCH_LOG_ENV] = launch_log_path
         if engine == "c":
             _terminal._refresh_claude_plugins()
         reporter.handoff(engine=_engine_command._engine_display_name(engine), session=ai_name)
@@ -3129,6 +3131,7 @@ def _do_session_launch(
         rekeyed = launch_log.rekey(session_id)
         if rekeyed is not None:
             launch_log_path = str(rekeyed)
+    record_identity(launch_log_path, ai_name, session_id)
     if (
         engine in ("g", "cx")
         and not bare
@@ -3168,7 +3171,8 @@ def _do_session_launch(
         reporter,
         engine=engine,
         allow_partial=allow_partial_migration,
-        offer_override=replay_recipe is None,
+        replay_session=replay_recipe["session_name"] if replay_recipe is not None else None,
+        is_remote=is_remote,
         attaching_live=lambda: (
             replay_recipe is None
             and not bare

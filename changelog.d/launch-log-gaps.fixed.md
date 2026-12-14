@@ -1,0 +1,1 @@
+- A launch or relaunch that crashes writes its traceback into its launch log; a relaunched session's script appends to the relaunch's log, which it was never given; and stderr from `direnv export` and entering the worktree inside tmux is logged as `[session] stderr:` lines.
