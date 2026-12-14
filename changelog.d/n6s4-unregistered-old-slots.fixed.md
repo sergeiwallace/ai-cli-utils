@@ -1,0 +1,1 @@
+- `ai migrate-session` now handles a `.worktrees/OLD` folder in another repo that git does not register as a worktree: an empty one is removed and reported, and one with content is never deleted but named with its entry count, so the run exits 1 until it is checked.

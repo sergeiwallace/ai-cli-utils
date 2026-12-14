@@ -2236,8 +2236,9 @@ def cmd_migrate_session(
     Every run also cleans up the old name in the other repos under the projects
     dir: a ``.worktrees/OLD`` slot is retired like ``ai retire-session`` (tips
     anchored, checkout removed) when it is clean and landed, and kept and named,
-    exiting 1, when it is not; an empty ``OLD-agents`` container is removed and a
-    full one named. Run with ``-r`` on a repo whose OLD slot is such a leftover
+    exiting 1, when it is not; an empty ``.worktrees/OLD`` folder git does not
+    register is removed and one with content named; an empty ``OLD-agents``
+    container is removed and a full one named. Run with ``-r`` on a repo whose OLD slot is such a leftover
     (branch already ``wt/NEW/...``, no transcript), it does only that cleanup, so
     it works while NEW is live in its own slot elsewhere.
 
