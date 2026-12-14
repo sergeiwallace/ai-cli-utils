@@ -41,7 +41,7 @@ def client_for(name: str, record: dict) -> str:
             client = "antigravity"
         if client in _ENGINES:
             return client
-    return _CLIENTS.get(state.family_for(name), "")
+    return _CLIENTS.get(state.family_for(name) or "", "")
 
 
 def identity_name(entry: dict) -> str:
@@ -117,7 +117,7 @@ class Inventory:
                 self.slots[slot.name].append(slot)
 
     def paths(self, title, sources):
-        paths = dict.fromkeys(self.slots.get(title, ()))
+        paths: dict[Path, None] = dict.fromkeys(self.slots.get(title, ()))
         for source in sources:
             for row in source.records:
                 recipe = _recipe(row)
@@ -260,6 +260,8 @@ def apply(name, before, cfg, catalog, here):
         raise retire.RetireError(f"{name} changed or its absence could not be reconfirmed")
 
     for _, row in current.identities:
+        if snapshot is None:
+            raise retire.RetireError(f"{name} has a name identity but no name catalog snapshot was read")
         name_registry.retirement_hold(snapshot, row["title"])
 
     from .session import _current_branch
