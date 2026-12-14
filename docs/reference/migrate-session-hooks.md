@@ -33,12 +33,14 @@ behaves exactly as it does without this feature.
 ```toml
 name = "notes"
 argv = ["python3", "~/bin/notes_rekey.py", "--store", "~/notes"]
+timeout_s = 120
 ```
 
 | Field | Type | Meaning |
 |---|---|---|
 | `name` | non-empty string | label used in every output line and error |
 | `argv` | non-empty list of strings | the program and its leading arguments, never a shell string |
+| `timeout_s` | positive number, optional | the seconds one run of the hook may take, 120 when absent |
 
 A leading `~` in any element is expanded to the home directory, as a shell
 would, so `["python3", "~/bin/notes_rekey.py"]` finds its script; nothing
@@ -46,7 +48,7 @@ else in an argument is expanded. A program whose name ends in
 `.py` is run with the Python interpreter that runs `ai`, so the same file works
 on Windows, where a `.py` file cannot be executed directly.
 
-A file that is not valid TOML, or whose `name` or `argv` does not match the table,
+A file that is not valid TOML, or whose `name`, `argv` or `timeout_s` does not match the table,
 refuses the migration during planning with the file path and the field named.
 
 ## Invocation
@@ -73,7 +75,10 @@ hook notes: moved notes/myrepo-3 -> notes/myrepo-box-3
 | Planning (`--dry-run`) | the hook can do its part | the whole migration is refused before anything is written; the hook's stderr is quoted. Under `--finish`, or a re-run on a slot that already moved, only that hook is skipped: it is reported as pending with its stderr, the rest of the run goes ahead, and the command exits 1 |
 | Real run | done | a `FAILED` warning naming the hook and quoting its stderr; the remaining hooks still run and the command exits 1 |
 
-A program that cannot be started counts as a non-zero exit.
+A program that cannot be started counts as a non-zero exit. So does a run that passes
+its `timeout_s`: it is stopped and reported as exit 124, `timed out after <n> s and was
+stopped`, with the hook file named, so a hook blocked on an unreachable service cannot
+hold a migration or the `--finish` that `ai c` runs at launch.
 
 Planning runs every hook before the first write, so a hook that cannot do its part
 stops the migration while nothing has moved, and a hook extends the refuse-if-live
