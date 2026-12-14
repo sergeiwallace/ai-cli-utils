@@ -90,9 +90,11 @@ lines, which made rows hard to read.
 
 With no filter the list shows every row in scope: running, relaunched, stale, unknown and exited
 registry records, the published rows of other hosts in scope, and the canonical registry's
-stopped and remote sessions. `[sessions_list] show_all` stays and now defaults to `true`; a user
-who wants the old running-only default sets `show_all = false`. `-a/--all` lists every row for
-one call, ignoring `show_all = false` and the configured `filter`.
+stopped and remote sessions. The `[sessions_list] show_all` key is retired: a running-only
+default is now `filter = "status = 'active'"`. A config that still holds `show_all`, which every
+config written from the old template does, is not refused; the key is ignored with one warning
+on stderr naming that replacement, so an upgraded host lists every session at once.
+`-a/--all` lists every row for one call, ignoring the configured `filter`.
 
 ### Flag filters
 
@@ -118,15 +120,19 @@ term       := factor (AND factor)*
 factor     := NOT factor | '(' expr ')' | comparison
 comparison := field op value
             | field [NOT] IN '(' value (',' value)* ')'
-            | field [NOT] LIKE value
+            | field [NOT] LIKE value [ESCAPE value]
 op         := '=' | '==' | '!=' | '<>' | '<' | '<=' | '>' | '>='
 value      := 'single quoted' | "double quoted" | bare-word
 ```
 
 Keywords and field names are case-insensitive. Text comparison is case-insensitive. `LIKE` uses
-SQL wildcards, `%` for any run and `_` for one character. For `status`, the values `active` and
+SQL wildcards, `%` for any run and `_` for one character; `ESCAPE` names one character that makes
+the next character literal (`name LIKE 'p!_%' ESCAPE '!'`). For `status`, the values `active` and
 `inactive` mean the same groups as in `-t/--status`; for `client`, the aliases of `-c/--client`
-work. `status` and `client` accept `=`, `!=`, `IN` and `LIKE` only, since their order is not
+work. `LIKE` matches the same way: a pattern without wildcards is the same test as `=`
+(`status LIKE 'active'`, `client LIKE 'cx'`), and a pattern with wildcards matches a status row
+by its status or its group, and a client row by its column text, key or any alias
+(`client LIKE 'co%'`). `status` and `client` accept `=`, `!=`, `IN` and `LIKE` only, since their order is not
 alphabetical; the other fields also accept `<`, `<=`, `>`, `>=`, which on `changed` compares ISO
 timestamps (`changed >= '2026-01-01'`). A syntax error, an unknown field or an unknown status or
 client value is refused as a usage error, before any registry is read, naming the problem and
@@ -146,10 +152,10 @@ ai sessions list -F "name LIKE 'c-myproject-%' OR host = 'host-b'" -t running
 
 ### How filters combine
 
-Every filter in effect is ANDed: the `-t`, `-c`, `-H` and `-n` flags, the expression, and
-`show_all = false` when set. The expression in effect is `-F/--sql-filter` when given (an empty
-string means none), otherwise `[sessions_list] filter`. `-a/--all` drops `show_all = false` and
-the configured `filter`, and keeps the flags given on the same command line.
+Every filter in effect is ANDed: the `-t`, `-c`, `-H` and `-n` flags and the expression. The
+expression in effect is `-F/--sql-filter` when given (an empty string means none), otherwise
+`[sessions_list] filter`. `-a/--all` drops the configured `filter`, and keeps the flags given on
+the same command line.
 
 ### The CLIENT column
 
@@ -161,9 +167,12 @@ known prefix shows an empty cell. `-g/--group-by client` groups by it and `clien
 
 The column keys are `host`, `client`, `name`, `status`, `cause`, `changed` and `relaunch`, headed
 `HOST`, `CLIENT`, `SESSION`, `STATUS`, `CAUSE`, `CHANGED` and `RELAUNCH`. The default order is that
-order, so the session name stays next to the state it describes. `-C/--columns host,name,status` or `[sessions_list] columns = [...]` sets which columns show
-and in what order; omitting a key hides it. The grouping column is always printed first, and is
-added when the list leaves it out, so every group stays labelled.
+order, so the session name stays next to the state it describes. `-C/--columns name,status,host`
+or `[sessions_list] columns = [...]` sets exactly which columns show and in what order; omitting a
+key hides it, and nothing is added or moved. Grouping still orders the rows by group. When the
+grouping column is in the list, it names its group on the group's first row, where the list puts
+it. When the list leaves it out, each group starts with a title row, such as `HOST: host-a`, in
+the first column.
 
 A sort key may carry a direction, `KEY:asc` or `KEY:desc`. Without one, `changed` sorts newest
 first and the others ascending: `status` in status order (active first), `host` with this host
@@ -173,8 +182,10 @@ first, the rest A to Z.
 
 On a terminal, when the table's natural width exceeds the terminal width, `output.table` packs
 the columns into blocks that each fit, in column order, and prints the blocks one under another
-with a blank line between them. The `SESSION` column, the row's identity, starts every
-continuation block, like the index of a pandas DataFrame, and the header line of every block but
+with a blank line between them. Every block holds the row's identity, like the index of a pandas
+DataFrame: the `SESSION` column, or the first column when `SESSION` is not shown. Each
+continuation block starts with it wherever it sits in the requested order; the first block keeps
+it in place when it lands there and starts with it otherwise. The header line of every block but
 the last ends in ` \`, which is how pandas marks a continued frame. A single column wider than
 the terminal gets a block of its own and folds within it. On a pipe the width stays unbounded,
 so the table stays one block and each row one line for `grep`. The width comes from
@@ -186,7 +197,6 @@ so the table stays one block and each row one line for `grep`. The width comes f
 [sessions_list]
 group_by = "host"
 sort_by = ["status", "name"]
-show_all = true
 scope = "group"
 group_host = ""
 columns = ["host", "client", "name", "status", "cause", "changed", "relaunch"]
@@ -201,8 +211,9 @@ file, as before.
 - **AC-1.** With no filter options and the built-in defaults, `ai sessions list` prints running,
   unknown and exited rows of this host, the published rows of other hosts in scope, active and
   inactive, and the canonical registry's stopped sessions.
-- **AC-2.** `[sessions_list] show_all = false` lists active rows only, and `-a/--all` lists every
-  row again for that call.
+- **AC-2.** A config holding the retired `show_all` key, `false` included, loads: the key is
+  ignored with one stderr warning naming `filter = "status = 'active'"`, and every row is
+  listed.
 - **AC-3.** `-t/--status` keeps rows whose status is one of its values; `active` and `inactive`
   select the two groups; repeating the flag or giving comma-separated values ORs them.
 - **AC-4.** `-c/--client` keeps rows of the named clients, accepting the aliases (`agy`, `cc`,
@@ -210,8 +221,8 @@ file, as before.
 - **AC-5.** `-H/--host` keeps rows whose host matches the value or glob.
 - **AC-6.** `-n/--name` keeps rows whose session name matches the value or glob.
 - **AC-7.** `-F/--sql-filter` supports `=`, `!=`, `<>`, ordering comparisons, `IN`, `NOT IN`,
-  `LIKE`, `NOT LIKE`, `AND`, `OR`, `NOT` and parentheses, case-insensitively, with `active`,
-  `inactive` and client aliases understood.
+  `LIKE`, `NOT LIKE`, `LIKE ... ESCAPE`, `AND`, `OR`, `NOT` and parentheses, case-insensitively,
+  with `active`, `inactive` and client aliases understood by `=`, `IN` and `LIKE` alike.
 - **AC-8.** Flag filters of different fields and the expression are ANDed; values of one flag
   are ORed.
 - **AC-9.** A malformed expression, an unknown field, an unknown status or client value, or an
@@ -221,14 +232,15 @@ file, as before.
   clears it; `-a/--all` drops it.
 - **AC-11.** The table shows a `CLIENT` column by default with `Claude Code`, `Codex`,
   `Antigravity` or `Pi`; leaving `client` out of the columns hides it.
-- **AC-12.** `[sessions_list] columns` and `-C/--columns` set the displayed columns and their
-  order, the flag winning; the grouping column is printed first even when omitted; an unknown
-  column key is refused.
+- **AC-12.** `[sessions_list] columns` and `-C/--columns` set exactly the displayed columns and
+  their order, the flag winning; a grouping column left out of the list is not added, and each
+  group gets a title row instead; an unknown column key is refused.
 - **AC-13.** `sort_by` and `-s/--sort-by` accept `client` and `cause` and a `:asc` or `:desc`
   direction per key, the flag winning; `-g/--group-by client` groups by client.
 - **AC-14.** On a terminal narrower than the table, the output is column blocks no wider than the
-  terminal, each continuation block starting with `SESSION`, every header but the last ending in
-  ` \`; on a pipe the table is one block.
+  terminal, every block holding `SESSION` (the first column when `SESSION` is not shown) and each
+  continuation block starting with it wherever the order puts it, every header but the last
+  ending in ` \`; on a pipe the table is one block.
 - **AC-15.** Every new option has a short and a long form.
 - **AC-16.** `-j/--json` output is unchanged, and `-j` with a filter or `-C/--columns` is refused
   rather than silently ignoring it.
@@ -239,8 +251,9 @@ file, as before.
 
 - `src/ai_cli/session_list_filter.py` (new): the flag predicates, the expression parser and the
   evaluator.
-- `src/ai_cli/session_list_view.py`: the `client` field, `columns`, `filter` and the new
-  `show_all` default in `[sessions_list]`, sort directions, and filtering in `arrange`.
+- `src/ai_cli/session_list_view.py`: the `client` field, `columns` and `filter` in
+  `[sessions_list]`, the retired `show_all` key, sort directions, filtering in `arrange`, and the
+  group titles.
 - `src/ai_cli/session_commands.py`: the new options on `ai sessions list`.
 - `src/ai_cli/output.py`: `table()` splits a too-wide table into column blocks, repeating a
   named column.
@@ -255,8 +268,8 @@ file, as before.
 
 | Risk | Mitigation |
 |------|------------|
-| A config written from the old template carries `show_all = false`, so that host keeps the running-only default | The key is documented with its new default; deleting the line or setting it to `true` gives the new default. Hosts whose config is managed outside this repo need that one-line change there |
-| The default now reads the canonical registry on every call, which can be slow or fail | The registry read already warns and keeps the live rows when it cannot be read; `show_all = false` skips it |
+| A config written from the old template carries `show_all = false` | The key is ignored rather than refused, so the config loads and the host lists every session; one warning per call names `filter = "status = 'active'"` for a host that wants the old default |
+| The default now reads the canonical registry on every call, which can be slow or fail | The registry read already warns and keeps the live rows when it cannot be read |
 | A hand-written parser mis-parses an edge case | The grammar is small, every token has a position, and every error is refused rather than guessed |
 | A wide default table splits on an ordinary 80-column terminal | Only a terminal narrower than the table splits; `-C/--columns` or `columns` hides what a user does not need |
 
@@ -266,14 +279,14 @@ file, as before.
 
 | # | Decision | Options Considered | Recommended (AI) | Chosen | Diverged? | Rationale | Status |
 |---|----------|-------------------|------------------|--------|-----------|-----------|--------|
-| D-1 | Default rows | (a) every row, `show_all` default true, (b) running only, (c) retire `show_all` | (a) | (a) | No | The ask says "default is no filter"; (c) breaks every template-written config | `Resolved` |
+| D-1 | Default rows | (a) every row, `show_all` retired and ignored with a warning, (b) `show_all` kept, default true, (c) `show_all` retired and refused, (d) running only | (a) | (a) | No | The ask says "default is no filter"; (b) leaves upgraded hosts running-only, (c) breaks their configs | `Resolved` |
 | D-2 | Filter syntax | (a) flags plus an SQL-style expression, ANDed, (b) expression only, (c) flags only, (d) a `key=value` mini syntax | (a) | (a) | No | Flags cover the common picks; the expression covers OR across fields | `Resolved` |
 | D-3 | Expression engine | (a) own recursive-descent parser, (b) SQLite over user text, (c) sqlglot or pyparsing, (d) Jinja2 sandboxed expressions, (e) pandas `query` | (a) | (a) | No | No new dependency and no user text reaches an interpreter | `Resolved` |
 | D-4 | Value semantics | (a) case-insensitive, status groups and client aliases, (b) exact SQL semantics | (a) | (a) | No | The values a user types match the column text and the flags | `Resolved` |
 | D-5 | Flag semantics | (a) repeatable, comma values ORed, fields ANDed, globs for host and name, (b) one value per flag | (a) | (a) | No | "some combination of those" | `Resolved` |
 | D-6 | Config and override | (a) `filter` key replaced by `-F`, flags always ANDed, `-a` drops the defaults, (b) flags and config filters merged | (a) | (a) | No | "Options win" is one rule a user can predict | `Resolved` |
 | D-7 | CLIENT values and source | (a) name prefix through `family_for`, (b) a new registry field | (a) | (a) | No | Every row, remote and canonical ones included, already has the prefix | `Resolved` |
-| D-8 | Column selection | (a) an ordered list, grouping column forced first, (b) show and hide lists | (a) | (a) | No | One list states both which and in what order | `Resolved` |
+| D-8 | Column selection | (a) an exact ordered list, group titles when the grouping column is left out, (b) an ordered list with the grouping column forced first, (c) a separator rule per group, (d) show and hide lists | (a) | (a) | No | The list is honoured as written and every group stays labelled | `Resolved` |
 | D-9 | Sort direction | (a) `KEY:asc`/`KEY:desc`, (b) a `-` prefix, (c) one global reverse flag | (a) | (a) | No | Readable, per key, and `-` would read as a flag | `Resolved` |
 | D-10 | Narrow terminal | (a) pandas-style column blocks in `output.table`, (b) Rich folding (before), (c) truncation with ellipsis, (d) pandas as a dependency | (a) | (a) | No | The ask names pandas; no library splits a table into column blocks | `Resolved` |
 | D-11 | JSON and filters | (a) refuse filters and columns with `-j`, (b) filter the JSON, (c) ignore them | (a) | (a) | No | `-j` is a stable registry dump; a silently ignored filter is a trap | `Resolved` |
@@ -282,21 +295,28 @@ file, as before.
 
 <a id="d-1"></a>
 
-#### D-1: Default rows — ✅ Resolved by Claude Opus 5.5: (a) every row, `show_all` default true
+#### D-1: Default rows — ✅ Resolved by Claude Opus 5.5: (a) every row, `show_all` retired and ignored with a warning
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=PENDING; ai-profile=PENDING -->
 
 **Context.** The ask wants active and inactive sessions listed and says the default is no
-filter. `show_all = false` is written into every config the template created.
+filter. `show_all = false` is written into every config the template created, and the loader
+refuses unknown `[sessions_list]` keys. The package is pre-v1, so no compatibility path keeps
+the key working. A first version chose (b); review found that upgraded hosts then stay
+running-only, and the maintainer ruled for (a).
 
-- **(a) List every row; `show_all` stays, default `true`.** Pros: the default matches the ask;
-  existing configs keep loading. Cons: a host whose config says `show_all = false` keeps the old
-  default until the line changes.
-- **(b) Keep running-only by default.** Cons: contradicts the ask.
-- **(c) Retire `show_all` and refuse it, as `pair_host` was.** Pros: one way to narrow rows.
-  Cons: every config written from the template fails `ai sessions` until edited.
+- **(a) List every row; retire `show_all`; ignore it with one stderr warning naming
+  `filter = "status = 'active'"`.** Pros: every host, upgraded or new, lists every session with no
+  options, and its config still loads; one way to narrow rows. Cons: a host that relied on
+  `show_all = false` loses its running-only default until it sets the filter, which the warning
+  names.
+- **(b) Keep `show_all`, default `true`.** Cons: a template-written `show_all = false` keeps the
+  upgraded host running-only, contrary to the ask.
+- **(c) Retire `show_all` and refuse it, as `pair_host` was.** Cons: every config written from the
+  template fails `ai sessions` until edited.
+- **(d) Keep running-only by default.** Cons: contradicts the ask.
 
-**Recommendation.** (a). The Con is mitigated by documenting the line to change; hosts whose
-config is managed elsewhere need that line updated there.
+**Recommendation.** (a). The Con is mitigated by the warning, which names the exact line that
+restores a running-only default.
 
 <a id="d-2"></a>
 
@@ -376,7 +396,7 @@ package should not gain a heavy dependency for a `WHERE` subset.
 **Context.** The ask wants everything settable in config and on the command line.
 
 - **(a) One `filter` expression key; `-F` replaces it for the call; flag filters always AND;
-  `-a/--all` drops `show_all = false` and `filter`.** Pros: options win, one rule. Cons: a config
+  `-a/--all` drops `filter`.** Pros: options win, one rule. Cons: a config
   cannot hold flag-style filters, but the expression covers them.
 - **(b) Config keys per flag, merged with the flags.** Cons: unclear whether a flag adds to or
   replaces a configured value.
@@ -401,16 +421,26 @@ carry a family field.
 
 <a id="d-8"></a>
 
-#### D-8: Column selection — ✅ Resolved by Claude Opus 5.5: (a) one ordered list
+#### D-8: Column selection — ✅ Resolved by Claude Opus 5.5: (a) an exact ordered list, with group titles
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=PENDING; ai-profile=PENDING -->
 
-**Context.** The ask wants the displayed columns and their order settable.
+**Context.** The ask wants the displayed columns and their order settable. A first version moved
+the grouping column to the front and added it when left out; review found that narrows the ask,
+and the maintainer ruled the list must be honoured exactly, with a group left out of it shown as
+a separator or header line.
 
-- **(a) An ordered list of column keys; the grouping column printed first, added when left
-  out.** Pros: one value for both questions. Cons: hiding one column means listing the others.
-- **(b) Separate show and hide lists.** Cons: two values that can contradict each other.
+- **(a) Honour the list exactly; a shown grouping column names its group on the group's first
+  row where the list puts it; a grouping column left out gives each group a title row such as
+  `HOST: host-a` in the first column.** Pros: the set and the order are exactly what was asked;
+  every group stays labelled. Cons: the title row widens the first column when it is narrower
+  than the title.
+- **(b) An ordered list with the grouping column forced first and added when left out.** Cons:
+  `-C name,status` still prints `HOST`, and `-C name,status,host` loses its order.
+- **(c) A bare separator rule between groups.** Cons: the reader cannot tell which group is which.
+- **(d) Separate show and hide lists.** Cons: two values that can contradict each other.
 
-**Recommendation.** (a).
+**Recommendation.** (a). A user who finds the title row wide can group by none or show the
+grouping column.
 
 <a id="d-9"></a>
 

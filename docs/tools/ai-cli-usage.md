@@ -664,22 +664,28 @@ values, which are ORed:
 - `-H/--host` and `-n/--name` take an ID or name, or a glob such as `c-myproject-*`.
 - `-F/--sql-filter` takes the body of an SQL `WHERE` clause over `host`, `client`, `name` (or
   `session`), `status`, `cause`, `changed` and `relaunch`, with `=`, `!=`, `<>`, `<`, `<=`, `>`,
-  `>=`, `IN (...)`, `LIKE` (`%` and `_`), `NOT`, `AND`, `OR` and parentheses. Comparison is
-  case-insensitive; `active`, `inactive` and the client aliases work as in the flags; `status`
-  and `client` take no ordering comparison. A malformed expression is refused naming its
-  position. The [design](../designs/sessions-list-filters-and-columns.md) has the grammar.
+  `>=`, `IN (...)`, `LIKE` (`%` and `_`, with an optional one-character `ESCAPE`), `NOT`, `AND`,
+  `OR` and parentheses. Comparison is case-insensitive; `active`, `inactive` and the client
+  aliases work as in the flags, for `=`, `IN` and `LIKE` alike (`status LIKE 'active'`,
+  `client LIKE 'cx'`); `status` and `client` take no ordering comparison. A malformed expression
+  is refused naming its position. The [design](../designs/sessions-list-filters-and-columns.md)
+  has the grammar.
 
 ```bash
 ai sessions list -t active -c codex,agy
 ai sessions list -F "client IN ('codex', 'agy') AND status = 'inactive'"
 ai sessions list -F "changed >= '2026-01-01' AND name LIKE 'c-myproject-%'"
+ai sessions list -F "name LIKE 'p!_%' ESCAPE '!'"
 ```
 
-- `-C/--columns` sets the displayed columns and their order, from `host`, `client`, `name`,
-  `status`, `cause`, `changed` and `relaunch`. The grouping column is always printed first.
+- `-C/--columns` sets exactly the displayed columns and their order, from `host`, `client`,
+  `name`, `status`, `cause`, `changed` and `relaunch`. Rows stay grouped: a shown grouping
+  column names its group on the group's first row, and a grouping column left out of the list
+  gives each group a title row such as `HOST: host-a` instead.
 - On a terminal narrower than the table, the columns split into blocks printed one under another,
-  the way pandas prints a wide DataFrame: `SESSION` starts each later block, and every header but
-  the last ends in ` \`. On a pipe the table stays one block, so each row stays one line.
+  the way pandas prints a wide DataFrame: every block holds `SESSION` (or the first column when
+  `SESSION` is not shown), each later block starts with it, and every header but the last ends
+  in ` \`. On a pipe the table stays one block, so each row stays one line.
 
 - `-S/--scope` requests `host`, `group`, or `fleet`, within the profile's visibility limit.
   Local rows come from the live registry. Other hosts' rows come from snapshots, timestamped
@@ -691,8 +697,8 @@ ai sessions list -F "changed >= '2026-01-01' AND name LIKE 'c-myproject-%'"
 - `-g/--group-by` and `-s/--sort-by` choose the grouping column (`client` included) and a
   comma-separated list of sort keys (`status`, `name`, `changed` newest first, `host` this host
   first, `relaunch`, `client`, `cause`), each optionally `KEY:asc` or `KEY:desc`.
-- `-a/--all` drops the `[sessions_list]` filter and `show_all = false` for one call; the filter
-  flags on the same command line still apply.
+- `-a/--all` drops the `[sessions_list]` filter for one call; the filter flags on the same
+  command line still apply.
 - `-j/--json` prints this host's registry records, each with `earlier_boot_gone` (`true` for a
   row the table shows as `stale`, whose `run_state` stays `running`); it ignores `-a`, `-g` and
   `-s`, and refuses `-S group`, `-S fleet`, the filter flags and `-C`. `relaunch_set_by` and
@@ -705,15 +711,16 @@ default within the machine profile's limit; `-F` replaces `filter`.
 [sessions_list]
 group_by = "host"
 sort_by = ["status", "name"]
-show_all = true   # false lists running sessions only
 scope = "group"
 group_host = ""  # fallback member ID or alias, otherwise the default remote machine
 columns = ["host", "client", "name", "status", "cause", "changed", "relaunch"]
-filter = ""       # an SQL WHERE body, such as "status = 'active'"
+filter = ""       # an SQL WHERE body; "status = 'active'" lists running sessions only
 ```
 
-A `config.toml` written before this change says `show_all = false`, which keeps the old
-running-only default; delete the line or set it to `true` to list every session.
+The `show_all` key is retired. A `config.toml` written before this change still says
+`show_all = false`; the list ignores it, prints one warning naming its replacement, and lists
+every session. Delete the line, or set `filter = "status = 'active'"` to keep a running-only
+default.
 
 Set `[machine] profile_class = "personal"` and set `session_group_members = ["host-a", "host-b"]`
 on both hosts to list the group in both directions. These are publication host IDs. If a group

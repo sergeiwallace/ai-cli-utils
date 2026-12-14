@@ -1310,7 +1310,7 @@ ai sessions list -H/--host 'host-*' -n/--name 'c-myproject-*'
 ai sessions list -F/--sql-filter "client IN ('codex', 'agy') AND status = 'inactive'"
 ai sessions list -S/--scope fleet # All publishing hosts when the machine profile permits it
 ai sessions list -C/--columns name,client,status -g/--group-by client -s/--sort-by changed:asc,name
-ai sessions list -a/--all         # Drop the [sessions_list] filter and show_all = false
+ai sessions list -a/--all         # Drop the [sessions_list] filter for one call
 ai sessions list -j/--json        # This host's records with earlier_boot_gone, unfiltered
 ```
 
@@ -1318,7 +1318,7 @@ The table groups rows by host (this host first) and puts running sessions at the
 group. The `CLIENT` column names each session's client: `Claude Code`, `Codex`, `Antigravity` or
 `Pi`. Filter flags of different kinds are ANDed with each other and with the SQL-style filter;
 the values of one flag are ORed. On a terminal narrower than the table, the columns split into
-blocks printed one under another with `SESSION` first in each, the way pandas prints a wide
+blocks printed one under another, each holding `SESSION`, the way pandas prints a wide
 table. Other hosts' rows come from timestamped copies of their session records that each host
 writes to Git with `ai sessions publish` (see [Session boot relaunch](#session-boot-relaunch)).
 Personal profiles include their configured machine host group by default. Work, client, and

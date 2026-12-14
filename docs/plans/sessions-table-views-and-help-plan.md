@@ -95,7 +95,7 @@ first use; a test holds all three equal.
 **D-6. Running sessions only by default.** `-a/--all` adds every other row. "Active" means `running`
 or `relaunched`; an `unknown` row is not proved running, so it is hidden by default. Superseded by
 D-1 of [the sessions list filters design](../designs/sessions-list-filters-and-columns.md): every
-row is listed by default, and `show_all = false` restores this behaviour.
+row is listed by default, `show_all` is retired, and `filter = "status = 'active'"` restores this behaviour.
 
 **D-7. Bare `ai sessions` runs `ai sessions list` with the config defaults.** The group takes no list
 options of its own, so `ai sessions -h` still prints the group's help; options go on `ai sessions list`.
