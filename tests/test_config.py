@@ -323,6 +323,51 @@ class TestEnsureMachineProfileRegistered:
         assert 'os_type = "linux"' in text
         assert tomllib.loads(text)["machine"] == {"host_id": "box1", "os_type": "linux"}
 
+    def test_given_the_file_gained_both_keys_after_loading_when_registering_then_nothing_is_written(self, tmp_path):
+        """Another writer recorded the profile after ``config`` was read; a second copy would break the file."""
+        cfg_file = tmp_path / "config.toml"
+        text = '[machine]\n# identity\nmarker_file = "~/.host"\nhost_id = "host-11"\nos_type = "linux"\n'
+        cfg_file.write_text(text)
+        with patch.dict(os.environ, {"AI_HOST": "host-2"}, clear=False):
+            result = ensure_machine_profile_registered(cfg_file, {"machine": {"marker_file": "~/.host"}})
+        assert result is False
+        assert cfg_file.read_text() == text
+
+    def test_given_an_empty_host_id_line_when_registering_then_it_is_replaced_in_place(self, tmp_path):
+        cfg_file = tmp_path / "config.toml"
+        cfg_file.write_text('[machine]\nhost_id = ""\nos_type = "linux"\n\n[behavior]\nnotify_on_exit = true\n')
+        with patch.dict(os.environ, {"AI_HOST": "my-box"}, clear=False):
+            result = ensure_machine_profile_registered(cfg_file, {"machine": {"host_id": "", "os_type": "linux"}})
+        assert result is True
+        text = cfg_file.read_text()
+        assert text.count("host_id") == 1
+        assert tomllib.loads(text)["machine"] == {"host_id": "my-box", "os_type": "linux"}
+
+    def test_given_a_machine_header_with_a_comment_when_registering_then_the_keys_go_under_it(self, tmp_path):
+        cfg_file = tmp_path / "config.toml"
+        cfg_file.write_text("[machine]  # this host\n\n[behavior]\nnotify_on_exit = true\n")
+        with (
+            patch.dict(os.environ, {"AI_HOST": "box1"}, clear=False),
+            patch("sys.platform", "linux"),
+        ):
+            result = ensure_machine_profile_registered(cfg_file, {})
+        assert result is True
+        parsed = tomllib.loads(cfg_file.read_text())
+        assert parsed["machine"] == {"host_id": "box1", "os_type": "linux"}
+        assert parsed["behavior"] == {"notify_on_exit": True}
+
+    def test_given_a_file_that_does_not_parse_when_registering_then_it_is_left_alone_and_reported(
+        self, tmp_path, capsys
+    ):
+        cfg_file = tmp_path / "config.toml"
+        text = '[machine]\nos_type = "linux"\nos_type = "linux"\n'
+        cfg_file.write_text(text)
+        with patch.dict(os.environ, {"AI_HOST": "my-box"}, clear=False):
+            result = ensure_machine_profile_registered(cfg_file, {})
+        assert result is False
+        assert cfg_file.read_text() == text
+        assert "not recorded" in capsys.readouterr().err
+
 
 class TestProjectPrefixRegistry:
     def test_given_non_repository_git_marker_in_ancestor_when_resolving_then_marker_is_ignored(self, tmp_path):
