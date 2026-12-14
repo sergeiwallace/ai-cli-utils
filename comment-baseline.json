@@ -18,7 +18,7 @@
   "demo/record-demo.sh": 21,
   "docs/designs/single-source-cli-docs.md.invariants.yaml": 19,
   "docs/reference/iterm2-defaults.toml": 94,
-  "docs/reference/sessions-list-defaults.toml": 33,
+  "docs/reference/sessions-list-defaults.toml": 32,
   "docs/wiki/pages.toml": 15,
   "pyproject.toml": 109,
   "pytest_ci_shard.py": 1,
