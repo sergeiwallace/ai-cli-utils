@@ -107,7 +107,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai sessions boot-unit uninstall`](#ai-sessions-boot-unit-uninstall) | Disable and remove the boot relaunch service |
 | [`ai sessions census`](#ai-sessions-census) | Print the live interactive Codex sessions this launcher manages as a JSON array of {thread_id, registry_record_id} rows. |
 | [`ai sessions enrol`](#ai-sessions-enrol) | Give an existing live session a validated restart recipe. |
-| [`ai sessions list`](#ai-sessions-list) | List sessions as a table grouped by host, active sessions first. |
+| [`ai sessions list`](#ai-sessions-list) | List sessions as a table grouped by host, active sessions first: every session in scope, active and inactive, unless a filter narrows it. |
 | [`ai sessions mark`](#ai-sessions-mark) | Record a session's run state in the registry: running, or exited with a cause (-c) and optional JSON evidence (-e) |
 | [`ai sessions policy`](#ai-sessions-policy) | Set a local session's boot relaunch policy as its owner's choice and queue publication. |
 | [`ai sessions publish`](#ai-sessions-publish) | Publish a session snapshot to the configured repo. |
@@ -1807,15 +1807,21 @@ Arguments:
 ai sessions list [OPTIONS]
 ```
 
-List sessions as a table grouped by host, active sessions first. Personal profiles include their machine host group by default. Work, client and unclassified profiles show this host only. -a/--all adds inactive and canonical registry sessions in scope. Peer snapshots older than seven days are marked stale. -S/--scope requests host, group or fleet within the machine profile's limit. -g/--group-by and -s/--sort-by override the [sessions_list] defaults in config.toml. A running record from an earlier boot of this host that tmux and the process table prove gone shows as stale with cause host_reboot. -j/--json prints this host's records, each with earlier_boot_gone
+List sessions as a table grouped by host, active sessions first: every session in scope, active and inactive, unless a filter narrows it. Personal profiles include their machine host group by default. Work, client and unclassified profiles show this host only. -t/--status, -c/--client, -H/--host and -n/--name keep matching rows; each repeats or takes comma-separated values, which are ORed, and different filters are ANDed. -F/--sql-filter takes an SQL WHERE body over host, client, name, status, cause, changed and relaunch, for example "client IN ('codex', 'agy') AND status = 'active'", and replaces the [sessions_list] filter. -a/--all drops the [sessions_list] filter. Peer snapshots older than seven days are marked stale. -S/--scope requests host, group or fleet within the machine profile's limit. -C/--columns sets the exact columns and their order; -C, -g/--group-by and -s/--sort-by override the [sessions_list] defaults in config.toml. A table wider than the terminal splits into column blocks, each holding SESSION. A running record from an earlier boot of this host that tmux and the process table prove gone shows as stale with cause host_reboot. -j/--json prints this host's records, each with earlier_boot_gone
 
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-j` | `--json` |  | Print this host's registry records as JSON |
-| `-a` | `--all` |  | Include inactive and canonical registry sessions |
+| `-a` | `--all` |  | List every session in scope, dropping the [sessions_list] filter |
+| `-t` | `--status` | `STATUSES` | Keep these statuses: running, relaunched, stale, unknown, exited, stopped, remote, active, inactive |
+| `-c` | `--client` | `CLIENTS` | Keep these clients: claude-code (cc), codex (cx), antigravity (agy) or pi |
+| `-H` | `--host` | `GLOBS` | Keep hosts matching these IDs or globs |
+| `-n` | `--name` | `GLOBS` | Keep session names matching these names or globs |
+| `-F` | `--sql-filter` | `EXPR` | Keep rows matching an SQL WHERE body; empty for none |
 | `-S` | `--scope` | `[host\|group\|fleet]` | Request this host, its machine host group, or the fleet within the profile's limit |
-| `-g` | `--group-by` | `[host\|status\|relaunch\|none]` | Column to group rows by |
-| `-s` | `--sort-by` | `KEYS` | Comma-separated sort keys, first key first: status, name, changed, host, relaunch |
+| `-C` | `--columns` | `KEYS` | Comma-separated columns in display order: host, client, name, status, cause, changed, relaunch |
+| `-g` | `--group-by` | `[host\|status\|relaunch\|client\|none]` | Column to group rows by |
+| `-s` | `--sort-by` | `KEYS` | Comma-separated sort keys, first key first, each KEY or KEY:asc or KEY:desc: status, name, changed, host, relaunch, client, cause |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai sessions mark
