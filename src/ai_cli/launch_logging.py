@@ -36,6 +36,7 @@ _LOG_DIRECTORY = "launch-logs"
 LAUNCH_LOG_ENV = "AI_CLI_LAUNCH_LOG"
 SESSION_LAUNCH_LOG_ENV = "AI_CLI_SESSION_LAUNCH_LOG"
 _IDENTITY_PREFIX = "launch log for session "
+_STARTED_PREFIX = "launch log started for session "
 _LOG_NAME = re.compile(r"^(?P<stem>.+)-(?P<stamp>\d{8}T\d{6}\.\d{6}Z)-\d+(?:-\d+)?\.log$")
 _IDENTITY_SCAN_BYTES = 65536
 #: Set by the mosh wrapper of ``ai c -R``: a file on this host that receives a copy of this
@@ -309,7 +310,7 @@ def create_launch_log(session_name: str, *, entry: str = "ai c") -> LaunchLog:
     except OSError:
         return LaunchLog(path=None)
     launch_log = LaunchLog(path=path, _file=log_file, _session_name=safe_name)
-    launch_log.write_line(_out.file_text_line(f"launch log started for session {safe_name} by {launch_caller(entry)}"))
+    launch_log.write_line(_out.file_text_line(f"{_STARTED_PREFIX}{safe_name} by {launch_caller(entry)}"))
     return launch_log
 
 
@@ -338,9 +339,9 @@ def log_directory() -> Path:
 def record_identity(path: str | None, ai_name: str, tmux_session: str) -> None:
     """Name the session a launch resolved to in its log.
 
-    A log file is named after what the launch was given (``ai c 3`` writes ``3-...log``),
-    which is not yet the session's name; this line is how :func:`session_launch_logs`
-    finds the log by the session's name or its tmux session.
+    A log file starts named after what the launch was given (``ai c 3`` writes ``3-...log``)
+    and is renamed to the tmux session once that is resolved; this line is how
+    :func:`session_launch_logs` finds the log by the session's name.
     """
     if not path:
         return
@@ -352,14 +353,18 @@ def record_identity(path: str | None, ai_name: str, tmux_session: str) -> None:
 
 
 def _names_session(path: Path, session: str) -> bool:
-    """Whether the top of ``path`` names ``session``: its identity line, or (in a log from
-    before identity lines) the launcher's ``session: resolved NAME`` or handoff line."""
+    """Whether the top of ``path`` names ``session``: its identity line, the header naming what
+    the launch was given (the file itself is renamed to the tmux session once that is known),
+    or (in a log from before identity lines) the launcher's ``session: resolved NAME`` or
+    handoff line."""
     try:
         with path.open("r", encoding="utf-8", errors="replace") as handle:
             head = handle.read(_IDENTITY_SCAN_BYTES)
     except OSError:
         return False
     if f"{_IDENTITY_PREFIX}{session} (" in head or f"(tmux session {session})" in head:
+        return True
+    if f"{_STARTED_PREFIX}{_safe_session_name(session)} by " in head:
         return True
     name = re.escape(session)
     return re.search(rf"\] session: resolved {name}(?=[\s(]|$)|\] handoff: .*\({name}\)$", head, re.M) is not None

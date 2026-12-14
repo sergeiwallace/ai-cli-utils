@@ -656,7 +656,7 @@ def test_given_a_partial_migration_when_new_is_launched_then_the_refusal_names_t
 def test_given_a_partial_migration_when_new_is_relaunched_from_its_recipe_then_the_refusal_names_the_override_first(
     migrated, hooks, capfd
 ):
-    from ai_cli.main import PartialMigrationRefusal
+    from ai_cli.session_launch.migration import PartialMigrationRefusal
 
     hooks("10-notes", "notes", fail="plan")
 

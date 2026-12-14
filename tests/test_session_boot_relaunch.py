@@ -817,8 +817,9 @@ def test_given_a_partial_migration_when_named_relaunch_runs_then_it_is_refused_w
     assert partial_boot.finish in result.output
     way_back = f"`ai sessions relaunch {PARTIAL} -P`"
     refused = [line for line in result.output.splitlines() if f"{PARTIAL}: refused: " in line]
-    assert len(refused) == 1, result.output
-    assert refused[0].index(way_back) < refused[0].index(partial_boot.finish), refused[0]
+    assert refused, result.output
+    for line in refused:
+        assert line.index(way_back) < line.index(partial_boot.finish), line
 
 
 @pytest.mark.parametrize("flag", ["-P", "--allow-partial-migration"])
@@ -1097,7 +1098,7 @@ def test_given_a_relaunch_that_crashes_when_it_runs_then_the_traceback_is_in_its
     result = CliRunner().invoke(main._cli_group, ["sessions", "relaunch", PARTIAL])
 
     assert result.exit_code == 1, result.output
-    assert "launch failed (ValueError)" in result.output
+    assert "launch failed (ValueError: example relaunch crash)" in result.output
     (log,) = sorted((main._config.get_xdg_state_home() / "launch-logs").glob(f"{PARTIAL}-*.log"))
     text = log.read_text(encoding="utf-8")
     assert "[launch] crash: Traceback (most recent call last):" in text

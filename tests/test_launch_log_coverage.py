@@ -39,9 +39,10 @@ def _logs(state: Path) -> list[Path]:
 
 
 def _new_log(state: Path, before: list[Path]) -> str:
-    """The log this launch wrote, named after what it was given (``3``); a finish may rename others."""
-    (log,) = [path for path in set(_logs(state)) - set(before) if path.name.startswith("3-")]
-    return log.read_text(encoding="utf-8")
+    """The log this launch wrote: its header names what it was given (``3``), whatever the file is renamed to."""
+    texts = [path.read_text(encoding="utf-8") for path in set(_logs(state)) - set(before)]
+    (text,) = [text for text in texts if "launch log started for session 3 by " in text.partition("\n")[0]]
+    return text
 
 
 def _ai(slot, engine: str = "c", *, worktree=None, which=None) -> tuple[int, str, str]:
@@ -134,7 +135,7 @@ def test_given_logs_for_a_session_when_show_launch_logs_runs_inside_it_then_the_
     assert "hook notes (failed: " in shown.output, "the newest launch, whose live hook failed"
     rows = [line for line in listed.output.splitlines() if "list: " in line]
     paths = [row.split("list: ", 1)[1].split(" (", 1)[0] for row in rows]
-    assert [Path(path).name.startswith("3-") for path in paths[:2]] == [True, True], listed.output
+    assert [Path(path).name.startswith(f"c-{NEW}-") for path in paths[:2]] == [True, True], listed.output
     assert all("1 error(s)" in row for row in rows[:2]), listed.output
     assert both.output.count("==> ") == 2
     assert both.output.index(paths[0]) < both.output.index(paths[1]), "newest first"
