@@ -261,6 +261,17 @@ session is already running, `ai c NAME` attaches to it, so `ai attach` is not ne
 | `ai sessions` | List every session, active and inactive, within the machine profile's visibility limit. Filter with `ai sessions list -t active -c codex` or `-F "client = 'agy'"` |
 <!-- start-resume-attach:end -->
 
+When `ai g NAME` or `ai g NAME -r` relaunches a stopped slot, it resumes the
+conversation by ID on the machine running Antigravity. The launcher records a
+new conversation's ID when Antigravity confirms it. It can also recover older
+conversations whose Antigravity title exactly matches the session name or tmux
+slot and whose workspace matches. If several conversations match, the launcher
+uses the most recently modified one and prints the chosen ID.
+
+For an older conversation whose title does not identify the slot, use
+`ai g NAME -J UUID` to bind a known ID to a missing or unconfirmed slot.
+`agy conversations list` lists saved conversations on the host.
+
 ### Command index
 
 Every `ai` command and what it does. Each links to its section of the generated

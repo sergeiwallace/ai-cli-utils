@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
+from process_ownership import owned_process
 from test_agy_control import bridge_tmp_path as bridge_tmp_path
 
 from ai_cli import agy_session, main, session_clients, session_launch_state, session_script, tmux_ownership
@@ -102,6 +103,164 @@ def _mark_writer_dead(record_path: Path) -> None:
     doc = json.loads(record_path.read_text(encoding="utf-8"))
     doc["in_flight"]["writer"]["pid"] = 999_999_999
     record_path.write_text(json.dumps(doc), encoding="utf-8")
+
+
+@pytest.fixture
+def named_agy_launch(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    from ai_cli import name_reconcile_trigger, process_manager, session_naming
+
+    if sys.platform == "win32":
+        pytest.skip("The fake interactive agent uses a POSIX shebang")
+    home = tmp_path / "home"
+    repo = tmp_path / "myproject"
+    workspace = repo / ".worktrees" / AI_NAME
+    workspace.mkdir(parents=True)
+    store = _seed_agy_home(home)
+    (store / "conversations").mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, source in {
+        "ai": f"#!{sys.executable}\nfrom ai_cli.main import cli\ncli()\n",
+        "agy": (
+            f"#!{sys.executable}\n"
+            "import json, os, subprocess, sys\n"
+            "from pathlib import Path\n"
+            "if sys.argv[1:] == ['--version']:\n print('1.5.30'); sys.exit(0)\n"
+            f"cid = sys.argv[sys.argv.index('--conversation') + 1] if '--conversation' in sys.argv else {CONV_1!r}\n"
+            "if '--conversation' not in sys.argv:\n"
+            "    from contextlib import closing\n"
+            "    import sqlite3\n"
+            f"    root = Path({str(store)!r})\n"
+            "    (root / 'conversations' / (cid + '.db')).touch()\n"
+            "    with closing(sqlite3.connect(root / 'conversation_summaries.db')) as db, db:\n"
+            "        db.execute('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)',\n"
+            "                   (cid, json.dumps([Path.cwd().as_uri()]), 'Generated title', '2026-01-01 00:00:00+00:00'))\n"
+            "    from ai_cli.agy_session import PLUGIN_REL_DIR\n"
+            "    hook = json.loads((Path.home() / PLUGIN_REL_DIR / 'hooks.json').read_text())\n"
+            "    command = hook['ai-cli-slot-confirm']['SessionStart'][0]['command']\n"
+            "    event = dict(hookEventName='SessionStart', conversationId=cid, cwd=os.getcwd())\n"
+            "    subprocess.run(command, shell=True, input=json.dumps(event), text=True, check=True, timeout=10)\n"
+            "print('Resumed ' + cid if '--conversation' in sys.argv else 'Starting new conversation')\n"
+        ),
+    }.items():
+        binary = bin_dir / name
+        binary.write_text(source, encoding="utf-8")
+        binary.chmod(0o700)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("AI_HOST", "test-host")
+    monkeypatch.setenv("AI_CLI_SKIP_AUTO_UPDATE", "1")
+    monkeypatch.setenv("PATH", os.pathsep.join((str(bin_dir), os.environ["PATH"])))
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    monkeypatch.chdir(workspace)
+    monkeypatch.setattr(main._session, "detect_repo_root", lambda: repo)
+    monkeypatch.setattr(main._session, "_get_projects_dir", lambda: tmp_path)
+    monkeypatch.setattr(main._config, "_get_projects_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        session_naming,
+        "resolve_launch_naming",
+        lambda *_a, **_kw: session_naming.LaunchNaming("myproject", "myproject", "", True),
+    )
+    monkeypatch.setattr(process_manager, "_start_stale_session_reaper_for_launch", lambda: None)
+    monkeypatch.setattr(name_reconcile_trigger, "_spawn", lambda *_a: None)
+    monkeypatch.setattr(cli_install, "trigger_background_update", lambda *_a, **_kw: None)
+    config_file = main._config._config_path()
+    config_file.parent.mkdir(parents=True)
+    config_file.write_text(
+        f"[session_names]\nenabled = false\n"
+        f"[projects.myproject]\npath = {json.dumps(str(repo))}\nprefix = 'myproject'\n"
+        f"[project_registry.{json.dumps(str(repo))}]\nprefix = 'myproject'\n",
+        encoding="utf-8",
+    )
+    state_dir = main._config.get_xdg_state_home() / "sessions"
+    summary = store / "conversation_summaries.db"
+
+    def seed(rows):
+        from contextlib import closing
+
+        with closing(sqlite3.connect(summary)) as db, db:
+            db.execute(
+                "CREATE TABLE conversation_summaries "
+                "(conversation_id TEXT PRIMARY KEY, workspace_uris TEXT, title TEXT, last_modified_time TEXT)"
+            )
+            db.executemany(
+                "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)",
+                [(cid, json.dumps([workspace.as_uri()]), title, modified) for cid, title, modified in rows],
+            )
+        for cid, _, _ in rows:
+            (store / "conversations" / f"{cid}.db").touch()
+
+    def handoff(_file, argv, **_kwargs):
+        with owned_process(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as child:
+            stdout, _ = child.communicate(timeout=15)
+        print(stdout, end="")
+        raise SystemExit(child.returncode)
+
+    monkeypatch.setattr(launch_terminal, "_exec_handoff", handoff)
+    monkeypatch.setattr(launch_terminal, "_pty_handoff", lambda *_a, **_kw: handoff)
+
+    def launch(*args):
+        return CliRunner().invoke(main._cli_group, ["g", AI_NAME, "-b", "-W", "-D", *args], catch_exceptions=False)
+
+    return launch, seed, state_dir, summary
+
+
+@pytest.mark.parametrize("args", [(), ("-r",)])
+def test_given_legacy_named_conversation_when_ai_g_relaunches_then_it_resumes_by_id(named_agy_launch, args):
+    launch, seed, _, summary = named_agy_launch
+    seed([(CONV_1, AI_NAME, "2026-01-01 00:00:00+00:00")])
+    before = summary.stat()
+
+    result = launch(*args)
+
+    assert result.exit_code == 0, result.output
+    assert f"Resumed {CONV_1}" in result.output
+    after = summary.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
+@pytest.mark.parametrize("already_bound", [False, True])
+def test_given_multiple_named_conversations_when_ai_g_relaunches_then_it_reports_and_resumes_newest(
+    named_agy_launch, already_bound
+):
+    launch, seed, _, _ = named_agy_launch
+    other_id = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
+    seed(
+        [
+            (CONV_2, SLOT, "2026-01-02 00:00:00+00:00"),
+            (CONV_1, AI_NAME, "2026-01-01 00:00:00+00:00"),
+            (other_id, "another conversation", "2026-01-03 00:00:00+00:00"),
+        ]
+    )
+    if already_bound:
+        adopted = launch("-r", "-J", CONV_1)
+        assert adopted.exit_code == 0, adopted.output
+        assert f"Resumed {CONV_1}" in adopted.output
+
+    result = launch("-r")
+
+    assert result.exit_code == 0, result.output
+    assert f"Resumed {CONV_2}" in result.output
+    assert f"Resuming Antigravity conversation {CONV_2}" in result.output
+
+
+def test_given_empty_store_when_ai_g_starts_then_it_records_and_resumes_the_new_id(named_agy_launch):
+    launch, seed, state_dir, _ = named_agy_launch
+    seed([])
+
+    result = launch("-r")
+
+    assert result.exit_code == 0, result.output
+    assert "Starting new conversation" in result.output
+    (record,) = state_dir.glob("*.agy.json")
+    assert json.loads(record.read_text(encoding="utf-8"))["conversation_id"] == CONV_1
+    resumed = launch()
+    assert resumed.exit_code == 0, resumed.output
+    assert f"Resumed {CONV_1}" in resumed.output
 
 
 def test_given_approved_source_workspace_when_slot_is_adopted_then_it_resumes_without_rewriting_native_store(tmp_path):
