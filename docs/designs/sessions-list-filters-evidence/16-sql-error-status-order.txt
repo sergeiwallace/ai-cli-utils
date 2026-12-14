@@ -1,0 +1,5 @@
+$ COLUMNS=200 ai sessions list -F "status > 'running'"    # output to a pipe
+2026-12-13 19:23:39 EST [cli] usage: Usage: ai sessions list [OPTIONS]
+2026-12-13 19:23:39 EST [cli] usage: Try 'ai sessions list -h' for help.
+2026-12-13 19:23:39 EST [cli] usage: Error: -F/--sql-filter: status supports =, !=, IN and LIKE, not > (position 8)
+[exit status 1]

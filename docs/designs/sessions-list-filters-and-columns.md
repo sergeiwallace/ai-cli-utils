@@ -129,7 +129,8 @@ SQL wildcards, `%` for any run and `_` for one character. For `status`, the valu
 work. `status` and `client` accept `=`, `!=`, `IN` and `LIKE` only, since their order is not
 alphabetical; the other fields also accept `<`, `<=`, `>`, `>=`, which on `changed` compares ISO
 timestamps (`changed >= '2026-01-01'`). A syntax error, an unknown field or an unknown status or
-client value is refused with exit status 2, naming the problem and its position.
+client value is refused as a usage error, before any registry is read, naming the problem and
+its position.
 
 The expression is parsed by a small recursive-descent parser in `session_list_filter.py` into a
 tree of comparisons, and evaluated against each row in Python. Nothing is passed to `eval`, a
@@ -214,7 +215,8 @@ file, as before.
 - **AC-8.** Flag filters of different fields and the expression are ANDed; values of one flag
   are ORed.
 - **AC-9.** A malformed expression, an unknown field, an unknown status or client value, or an
-  ordering comparison on `status` or `client` exits with status 2 and a message naming it.
+  ordering comparison on `status` or `client` is refused as a usage error with a message naming
+  it (Click's usage-error status 2 under the test runner; the `ai` entry point exits 1).
 - **AC-10.** `[sessions_list] filter` applies when `-F` is absent; `-F` replaces it; `-F ""`
   clears it; `-a/--all` drops it.
 - **AC-11.** The table shows a `CLIENT` column by default with `Claude Code`, `Codex`,
@@ -455,8 +457,10 @@ frames.
 
 ## Evidence
 
-Captured terminal output of the real command for each state lives in
-[sessions-list-filters-evidence/](sessions-list-filters-evidence/).
+Captured terminal output of the real `ai sessions list` for each state lives in
+[sessions-list-filters-evidence/](sessions-list-filters-evidence/); its
+[README](sessions-list-filters-evidence/README.md) says how the state was built and maps each
+file to the criteria it shows.
 
 ## Approval Log
 

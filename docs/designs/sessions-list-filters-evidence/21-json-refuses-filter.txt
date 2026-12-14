@@ -1,0 +1,5 @@
+$ COLUMNS=200 ai sessions list -j -t active    # output to a pipe
+2026-12-13 19:23:43 EST [cli] usage: Usage: ai sessions list [OPTIONS]
+2026-12-13 19:23:43 EST [cli] usage: Try 'ai sessions list -h' for help.
+2026-12-13 19:23:43 EST [cli] usage: Error: -j/--json prints this host's registry records unfiltered; drop -t, -c, -H, -n, -F and -C, or -j
+[exit status 1]

@@ -1,0 +1,5 @@
+$ COLUMNS=200 ai sessions list -c emacs    # output to a pipe
+2026-12-13 19:23:40 EST [cli] usage: Usage: ai sessions list [OPTIONS]
+2026-12-13 19:23:40 EST [cli] usage: Try 'ai sessions list -h' for help.
+2026-12-13 19:23:40 EST [cli] usage: Error: -c/--client: unknown client 'emacs'; clients: claude-code (claude, cc, c); codex (cx); antigravity (agy, g); pi (p), or the CLIENT column text
+[exit status 1]

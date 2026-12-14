@@ -1,0 +1,11 @@
+$ COLUMNS=200 ai sessions list -t active    # output to a pipe
+HOST     CLIENT        SESSION            STATUS    CAUSE   CHANGED                RELAUNCH
+───────────────────────────────────────────────────────────────────────────────────────────
+host-a   Claude Code   c-myproject-ada    running           2026-12-13T20:00:00Z   auto
+         Codex         cx-myproject-cyd   running           2026-12-13T21:00:00Z   auto
+         Antigravity   g-myproject-gus    running           2026-12-13T22:00:00Z   auto
+
+host-b   Claude Code   c-webapp-max       running           2026-01-04T00:00:00Z   auto
+         Codex         cx-webapp-kim      running           2026-01-04T00:00:00Z   auto
+2026-12-13 19:23:21 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
+[exit status 0]
