@@ -174,6 +174,7 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai sessions list`](../reference/cli.md#ai-sessions-list) | List sessions as a table grouped by host, active sessions first: every session in scope, active and inactive, unless a filter narrows it. |
 | [`ai sessions mark`](../reference/cli.md#ai-sessions-mark) | Record a session's run state in the registry: running, or exited with a cause (-c) and optional JSON evidence (-e) |
 | [`ai sessions policy`](../reference/cli.md#ai-sessions-policy) | Set a local session's boot relaunch policy as its owner's choice and queue publication. |
+| [`ai sessions prune`](../reference/cli.md#ai-sessions-prune) | Check this host's registered sessions against tmux, checkouts, transcripts, heartbeats and name holds. |
 | [`ai sessions publish`](../reference/cli.md#ai-sessions-publish) | Publish a session snapshot to the configured repo. |
 | [`ai sessions publish-timer`](../reference/cli.md#ai-sessions-publish-timer) | Manage the background publication timer |
 | [`ai sessions publish-timer install`](../reference/cli.md#ai-sessions-publish-timer-install) | Install and enable the background timer that publishes session state; removes it instead when no publication repo is configured |

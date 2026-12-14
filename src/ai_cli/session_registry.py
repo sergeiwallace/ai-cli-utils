@@ -55,6 +55,7 @@ REFRESH_TIMEOUT_SECONDS = 5
 DEFERRED_REFRESH_TIMEOUT_SECONDS = 60
 #: Bound on one ``--probe-remote`` dial.
 PROBE_TIMEOUT_SECONDS = 20
+LOCAL_INVENTORY_TIMEOUT_SECONDS = 2
 
 # ``ITERM_SESSION_ID`` is ``w<W>t<T>p<P>:<UUID>``.
 _ITERM_SESSION_ID = re.compile(r"^w(\d+)t(\d+)p(\d+):([0-9A-Fa-f-]{8,})$")
@@ -239,11 +240,16 @@ def _new_record(
     iterm2: dict | None,
     launcher_pid: int | None,
 ) -> dict:
+    from .session_run_state import family_for
+
+    engine = relaunch_argv[1] if len(relaunch_argv) > 1 and Path(relaunch_argv[0]).stem == "ai" else None
+    family = family_for(name, engine)
     now = _now()
     return {
         "id": str(uuid.uuid4()),
         "kind": kind,
         "name": name,
+        **({"family": family} if family else {}),
         "relaunch_argv": list(relaunch_argv),
         "cwd": cwd,
         "remote": remote,
@@ -556,6 +562,40 @@ def _local_session_alive(name: str, *, missing_binary_is_absent: bool = True) ->
     return False if all(answer is False for answer in answers) else None
 
 
+def local_tmux_inventory() -> tuple[set[str], bool]:
+    """List sessions once across local sockets, with a shared deadline for absence proof."""
+    names: set[str] = set()
+    complete = True
+    deadline = time.monotonic() + LOCAL_INVENTORY_TIMEOUT_SECONDS
+    for socket in tmux_binary.discover_sockets():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return names, False
+        try:
+            result = subprocess.run(
+                tmux_binary.argv_for_socket(socket, "list-sessions", "-F", "#{session_name}"),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=remaining,
+            )
+        except FileNotFoundError:
+            return names, False
+        except (OSError, subprocess.TimeoutExpired):
+            return names, False
+        if result.returncode == 0:
+            names.update(result.stdout.splitlines())
+        elif result.returncode != 1 or not _tmux_reports_absence(result.stderr):
+            complete = False
+    return names, complete
+
+
+def _tmux_reports_absence(error: str) -> bool:
+    return any(reason in error for reason in ("can't find session", "no server running", "no sessions")) or (
+        "error connecting" in error and "No such file or directory" in error
+    )
+
+
 def _socket_session_alive(socket: str, name: str, *, missing_binary_is_absent: bool) -> bool | None:
     try:
         result = subprocess.run(
@@ -575,10 +615,7 @@ def _socket_session_alive(socket: str, name: str, *, missing_binary_is_absent: b
     error = result.stderr or b""
     if isinstance(error, bytes):
         error = error.decode("utf-8", errors="replace")
-    absent = any(reason in error for reason in ("can't find session", "no server running", "no sessions")) or (
-        "error connecting" in error and "No such file or directory" in error
-    )
-    return False if absent else None
+    return False if _tmux_reports_absence(error) else None
 
 
 _TMUX_VERSION_MISMATCH_MARKERS = ("server exited unexpectedly", "protocol version mismatch")

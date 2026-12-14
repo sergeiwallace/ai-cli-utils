@@ -48,6 +48,8 @@ def render(doc: dict, host: str) -> str:
             "changed_at": record.get("changed_at") or record.get("launched_at") or "",
             "relaunch": record.get("relaunch", "auto"),
         }
+        if record.get("family"):
+            fields["family"] = record["family"]
         intent = state.full_exit(record)
         if intent.get("phase") == "exited":
             fields.update(

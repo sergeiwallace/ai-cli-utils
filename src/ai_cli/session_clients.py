@@ -159,6 +159,7 @@ class Adapter:
 
     def __init__(self, home: Path | None = None) -> None:
         self.home = home if home is not None else Path.home()
+        self.write_index = True
         self._read: dict[Path, tuple[tuple[int, int, int, int], Record]] = {}
         self._index: dict[str, dict] | None = None
         self._index_dirty = False
@@ -184,6 +185,8 @@ class Adapter:
 
         The index only saves work, so a write that fails leaves the next run a full scan, not an error.
         """
+        if not self.write_index:
+            return
         if listed is not None:
             self._load_index()
         if self._index is None:
@@ -375,6 +378,23 @@ class ClaudeCode(Adapter):
 
     def store_root(self) -> Path:
         return self.home / ".claude" / "projects"
+
+    def project_transcript_state(self, worktree: Path) -> str:
+        """Check a known Claude project without opening logs or scanning the store."""
+        if self._root_problem():
+            return UNKNOWN
+        project = cc_project_dir(worktree, self.home / ".claude")
+        try:
+            for index, path in enumerate(project.iterdir()):
+                if index >= 64:
+                    return UNKNOWN
+                if path.suffix == ".jsonl" and path.is_file():
+                    return PRESENT
+        except FileNotFoundError:
+            return ABSENT
+        except OSError:
+            return UNKNOWN
+        return ABSENT
 
     def _record(self, path: Path) -> Record:
         return self._read_once(path, lambda: self._read_record(path))
