@@ -44,12 +44,12 @@ def _write_prompt(home: Path) -> Path:
 
 
 def _bare_claude(extra_args: list[str] | None = None) -> list[str]:
-    return launch_engine_command._bare_engine_command("c", "myproject-ada", Path.cwd(), None, "", extra_args or [])
+    return launch_engine_command._bare_engine_command("c", "myproject-agent", Path.cwd(), None, "", extra_args or [])
 
 
 def _claude_script(claude_args: list[str] | None = None) -> str:
     return session_script.get_engine_script(
-        "c", "myproject-ada", "c-myproject-ada", "c-myproject-", "myproject", claude_args=claude_args
+        "c", "myproject-agent", "c-myproject-agent", "c-myproject-", "myproject", claude_args=claude_args
     )
 
 
@@ -135,8 +135,10 @@ def test_given_a_configured_file_that_exists_when_launching_codex_then_no_flag_i
     _write_prompt(home)
     _write_config('[claude]\nappend_system_prompt_file = "~/.claude/system-prompt-append.md"\n')
 
-    argv = launch_engine_command._bare_engine_command("cx", "myproject-ada", Path.cwd(), None, "", [])
-    script = session_script.get_engine_script("cx", "myproject-ada", "cx-myproject-ada", "cx-myproject-", "myproject")
+    argv = launch_engine_command._bare_engine_command("cx", "myproject-agent", Path.cwd(), None, "", [])
+    script = session_script.get_engine_script(
+        "cx", "myproject-agent", "cx-myproject-agent", "cx-myproject-", "myproject"
+    )
 
     assert argv[0] == "codex"
     assert FLAG not in argv
