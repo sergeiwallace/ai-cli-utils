@@ -14,7 +14,6 @@ consumers, and renders compact statusline output for both Antigravity and Claude
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import json
 import math
@@ -465,6 +464,8 @@ def read_agy_quota_kv() -> dict[str, Any] | None:
     result: list[dict[str, Any] | None] = [None]
 
     def _read() -> None:
+        import asyncio
+
         from .event_bus import NatsBus, open_bus
 
         try:
@@ -565,12 +566,20 @@ def read_agy_quota_status(
     return local_status
 
 
+_PUBLISH_TIMEOUT_S = 1.5
+_STATUSLINE_PUBLISH_TIMEOUT_S = 0.4
+_PUBLISH_CLOSE_TIMEOUT_S = 0.2
+
+
 def publish_agy_quota(
     *,
     now: datetime | None = None,
     state_path: Path | None = None,
+    timeout_s: float = _PUBLISH_TIMEOUT_S,
 ) -> bool:
     """Publish fresh Antigravity quota state to the event bus when current; returns True if sent."""
+    import asyncio
+
     default_path, max_age = agy_quota_settings()
     target = state_path or default_path
     now_dt = (now or datetime.now(UTC)).astimezone(UTC)
@@ -607,29 +616,32 @@ def publish_agy_quota(
 
     sent = False
 
-    async def _do_publish() -> None:
+    async def _send() -> None:
         nonlocal sent
+        if await bus.connect():
+            await bus.publish("quota.agy.snapshot", snapshot_payload)
+            hw_payload = {
+                "id": str(_uuid.uuid4()),
+                "machine": machine,
+                "used_pct": status["used_percent"],
+                "remaining_fraction": status["remaining_fraction"],
+                "plan_tier": status["plan_tier"],
+                "reset_at": status["reset_at"],
+                "scraped_at": now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "raw": json.dumps(snapshot_payload, sort_keys=True),
+            }
+            await bus.publish("hw.events.usage.agy.snapshot", hw_payload)
+            if machine:
+                await bus.kv_put("core_state", f"quota.agy.current.{machine}", snapshot_payload)
+            await bus.kv_put("core_state", "quota.agy.current", snapshot_payload)
+            sent = True
+
+    async def _do_publish() -> None:
         try:
-            if await bus.connect():
-                await bus.publish("quota.agy.snapshot", snapshot_payload)
-                hw_payload = {
-                    "id": str(_uuid.uuid4()),
-                    "machine": machine,
-                    "used_pct": status["used_percent"],
-                    "remaining_fraction": status["remaining_fraction"],
-                    "plan_tier": status["plan_tier"],
-                    "reset_at": status["reset_at"],
-                    "scraped_at": now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    "raw": json.dumps(snapshot_payload, sort_keys=True),
-                }
-                await bus.publish("hw.events.usage.agy.snapshot", hw_payload)
-                if machine:
-                    await bus.kv_put("core_state", f"quota.agy.current.{machine}", snapshot_payload)
-                await bus.kv_put("core_state", "quota.agy.current", snapshot_payload)
-                sent = True
+            await asyncio.wait_for(_send(), timeout=timeout_s)
         finally:
             with contextlib.suppress(Exception):
-                await bus.close()
+                await asyncio.wait_for(bus.close(), timeout=min(timeout_s, _PUBLISH_CLOSE_TIMEOUT_S))
 
     with contextlib.suppress(Exception):
         asyncio.run(_do_publish())
@@ -1861,7 +1873,7 @@ def render_agy_statusline(
     recorded = record_agy_statusline_payload(payload, now=now_dt, state_path=target)
     if publish and recorded is not None and _should_publish_throttled(target, now_ts):
         with contextlib.suppress(Exception):
-            publish_agy_quota(now=now_dt, state_path=target)
+            publish_agy_quota(now=now_dt, state_path=target, timeout_s=_STATUSLINE_PUBLISH_TIMEOUT_S)
 
     sl_config = load_statusline_config(config_path)
     omit_set: set[str] = sl_config["omit"]

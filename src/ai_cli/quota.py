@@ -8,7 +8,6 @@ Claude Code reports one. Snapshots and usage records live in local SQLite at
 ~/.local/state/ai-cli/quota.db (no external server dependency).
 """
 
-import asyncio
 import contextlib
 import json
 import os
@@ -573,6 +572,8 @@ def _try_read_kv_snapshot() -> dict | None:
     result: list[dict | None] = [None]
 
     def _read() -> None:
+        import asyncio
+
         from .event_bus import NatsBus, open_bus
 
         try:
