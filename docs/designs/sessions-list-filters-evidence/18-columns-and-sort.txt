@@ -1,4 +1,4 @@
-$ ai sessions list -g none -C name,client,status,changed -s changed:asc    # on a 200-column terminal (pty); colour codes stripped
+$ ai sessions list -g none -C name,client,status,changed -s changed:asc
 SESSION            CLIENT        STATUS    CHANGED
 ───────────────────────────────────────────────────────────────
 c-myproject-zed    Claude Code   stopped
@@ -12,5 +12,5 @@ cx-myproject-cyd   Codex         running   2026-12-13T21:00:00Z
 g-myproject-gus    Antigravity   running   2026-12-13T22:00:00Z
 c-myproject-eve    Claude Code   exited    2026-12-13T23:00:00Z
 p-myproject-pat    Pi            exited    2026-12-14T00:00:00Z
-2026-12-13 19:46:14 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
-[exit status 0]
+2026-12-13 20:00:05 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
+$

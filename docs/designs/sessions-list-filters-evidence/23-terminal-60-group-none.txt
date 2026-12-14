@@ -1,4 +1,4 @@
-$ ai sessions list -g none    # on a 60-column terminal (pty); colour codes stripped
+$ ai sessions list -g none
 HOST     CLIENT        SESSION            STATUS  \
 ─────────────────────────────────────────────────
 host-a   Claude Code   c-myproject-ada    running
@@ -40,5 +40,6 @@ cx-myproject-col   auto
 g-webapp-lou       auto
 p-myproject-pat    auto
 p-webapp-ned       auto
-2026-12-13 19:46:19 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
-[exit status 0]
+2026-12-13 20:00:07 EST [sessions] list: host-b: published s
+napshot from 2026-01-04T00:00:00Z (344 days old; stale)
+$

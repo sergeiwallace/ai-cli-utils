@@ -1,4 +1,6 @@
-$ ai sessions list -g none -C host,client,status,cause,changed,relaunch    # on a 30-column terminal (pty); colour codes stripped
+$ ai sessions list -g none -C
+host,client,status,cause,chang
+ed,relaunch
 HOST     CLIENT      \
 ────────────────────
 host-a   Claude Code
@@ -78,5 +80,8 @@ host-a   auto
 host-b   auto
 host-a   auto
 host-b   auto
-2026-12-13 19:46:28 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
-[exit status 0]
+2026-12-13 20:00:13 EST [sessi
+ons] list: host-b: published s
+napshot from 2026-01-04T00:00:
+00Z (344 days old; stale)
+$

@@ -487,13 +487,15 @@ frames.
 
 ## Evidence
 
-Captured output of the real `ai sessions list` for each state lives in
-[sessions-list-filters-evidence/](sessions-list-filters-evidence/), as a text capture and a PNG
-render of it. Every state ran on a real pseudo-terminal of the stated width, except the one that
-shows output to a pipe. Its [README](sessions-list-filters-evidence/README.md) says how the state
-was built and maps each file to the criteria it shows. The captures were taken after the review
-revisions, so they show the retired `show_all` warning, `LIKE` through the aliases, the exact
-column list with group title rows, and `SESSION` starting every block at 30 columns.
+Screenshots of the real `ai sessions list` for each state live in
+[sessions-list-filters-evidence/](sessions-list-filters-evidence/). Each is a tmux pane capture
+at a fixed viewport: the command was typed into the pane's shell, and the PNG keeps the pane's
+colours at exactly the pane's width, beside a plain-text copy of the same grid. The 60-, 80- and
+200-column shots are the primary evidence. The [README](sessions-list-filters-evidence/README.md)
+says how the state was built and maps each file to the criteria it shows. The shots show the
+retired `show_all` warning, `LIKE` through the aliases, `ESCAPE` matching only rows with a
+literal `_` or `%`, the exact column list with group title rows, and `SESSION` starting every
+block at 30 columns.
 
 ## Approval Log
 
@@ -501,3 +503,4 @@ column list with group title rows, and `SESSION` starting every block at 30 colu
 |------|-----|------|
 | 2026-12-14 | Claude Opus 5.5 | Decisions D-1 to D-11 resolved under the build-first default |
 | 2026-12-14 | Claude Opus 5.5 | Revised after a cross-family review (NEEDS WORK) and the launcher's rulings: D-1 retires `show_all`, D-8 keeps the column list exact with group title rows, `LIKE` uses the status groups and client aliases and takes `ESCAPE`, every column block holds `SESSION`; evidence re-captured on a pseudo-terminal with PNG renders |
+| 2026-12-14 | Claude Opus 5.5 | Second review round: evidence re-taken as tmux pane captures at fixed viewports with colour PNGs; `ESCAPE` tests and evidence now match rows holding a literal `_` or `%` and no near miss |

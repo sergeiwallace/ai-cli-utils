@@ -1,11 +1,10 @@
-# config.toml [sessions_list] for this state:
+$ sessions-config
 [sessions_list]
 columns = ["name", "client", "status", "changed"]
 sort_by = ["changed:desc"]
 group_by = "client"
 filter = "status = 'active'"
-
-$ ai sessions list -a    # on a 200-column terminal (pty); colour codes stripped
+$ ai sessions list -a
 SESSION            CLIENT        STATUS    CHANGED
 ───────────────────────────────────────────────────────────────
 g-myproject-gus    Antigravity   running   2026-12-13T22:00:00Z
@@ -22,5 +21,5 @@ cx-webapp-kim                    running   2026-01-04T00:00:00Z
 
 p-myproject-pat    Pi            exited    2026-12-14T00:00:00Z
 p-webapp-ned                     exited    2026-01-04T00:00:00Z
-2026-12-13 19:46:33 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
-[exit status 0]
+2026-12-13 20:00:09 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
+$

@@ -1,5 +1,5 @@
-$ ai sessions list -F "client = 'codex' extra"    # on a 200-column terminal (pty); colour codes stripped
-2026-12-13 19:46:12 EST [cli] usage: Usage: ai sessions list [OPTIONS]
-2026-12-13 19:46:12 EST [cli] usage: Try 'ai sessions list -h' for help.
-2026-12-13 19:46:12 EST [cli] usage: Error: -F/--sql-filter: unexpected 'extra' at position 18
-[exit status 1]
+$ ai sessions list -F "client = 'codex' extra"
+2026-12-13 20:00:03 EST [cli] usage: Usage: ai sessions list [OPTIONS]
+2026-12-13 20:00:03 EST [cli] usage: Try 'ai sessions list -h' for help.
+2026-12-13 20:00:03 EST [cli] usage: Error: -F/--sql-filter: unexpected 'extra' at position 18
+$

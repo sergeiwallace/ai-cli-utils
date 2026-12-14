@@ -1,4 +1,4 @@
-$ ai sessions list --sql-filter "name LIKE '%webapp%' OR NOT status = 'active'"    # on a 200-column terminal (pty); colour codes stripped
+$ ai sessions list --sql-filter "name LIKE '%webapp%' OR NOT status = 'active'"
 HOST     CLIENT        SESSION            STATUS    CAUSE         CHANGED                RELAUNCH
 ─────────────────────────────────────────────────────────────────────────────────────────────────
 host-a   Claude Code   c-myproject-eve    exited    manual_exit   2026-12-13T23:00:00Z   auto
@@ -10,5 +10,5 @@ host-b   Claude Code   c-webapp-max       running                 2026-01-04T00:
          Codex         cx-webapp-kim      running                 2026-01-04T00:00:00Z   auto
          Antigravity   g-webapp-lou       exited    manual_exit   2026-01-04T00:00:00Z   auto
          Pi            p-webapp-ned       exited    crash         2026-01-04T00:00:00Z   auto
-2026-12-13 19:46:08 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
-[exit status 0]
+2026-12-13 20:00:01 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
+$

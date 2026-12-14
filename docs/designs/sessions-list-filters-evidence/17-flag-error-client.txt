@@ -1,5 +1,5 @@
-$ ai sessions list -c emacs    # on a 200-column terminal (pty); colour codes stripped
-2026-12-13 19:46:13 EST [cli] usage: Usage: ai sessions list [OPTIONS]
-2026-12-13 19:46:13 EST [cli] usage: Try 'ai sessions list -h' for help.
-2026-12-13 19:46:13 EST [cli] usage: Error: -c/--client: unknown client 'emacs'; clients: claude-code (claude, cc, c); codex (cx); antigravity (agy, g); pi (p), or the CLIENT column text
-[exit status 1]
+$ ai sessions list -c emacs
+2026-12-13 20:00:04 EST [cli] usage: Usage: ai sessions list [OPTIONS]
+2026-12-13 20:00:04 EST [cli] usage: Try 'ai sessions list -h' for help.
+2026-12-13 20:00:04 EST [cli] usage: Error: -c/--client: unknown client 'emacs'; clients: claude-code (claude, cc, c); codex (cx); antigravity (agy, g); pi (p), or the CLIENT column text
+$

@@ -1,8 +1,20 @@
-$ ai sessions list -F "name LIKE '%#_%' ESCAPE '#' OR client LIKE 'agy'"    # on a 200-column terminal (pty); colour codes stripped
-HOST     CLIENT        SESSION           STATUS    CAUSE         CHANGED                RELAUNCH
-────────────────────────────────────────────────────────────────────────────────────────────────
-host-a   Antigravity   g-myproject-gus   running                 2026-12-13T22:00:00Z   auto
-
-host-b   Antigravity   g-webapp-lou      exited    manual_exit   2026-01-04T00:00:00Z   auto
-2026-12-13 19:46:51 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
-[exit status 0]
+$ ai sessions list -S host -F "name LIKE '%#_%' ESCAPE '#'"
+HOST     CLIENT        SESSION        STATUS   CAUSE         CHANGED                RELAUNCH
+────────────────────────────────────────────────────────────────────────────────────────────
+host-a   Claude Code   c-my_app-ada   exited   manual_exit   2026-12-13T18:00:00Z   auto
+$ ai sessions list -S host -F "name LIKE 'c-my_app-%'"
+HOST     CLIENT        SESSION        STATUS   CAUSE         CHANGED                RELAUNCH
+────────────────────────────────────────────────────────────────────────────────────────────
+host-a   Claude Code   c-my_app-ada   exited   manual_exit   2026-12-13T18:00:00Z   auto
+         Claude Code   c-myxapp-bob   exited   manual_exit   2026-12-13T18:00:00Z   auto
+$ ai sessions list -S host -F "name LIKE '%#%%' ESCAPE '#'"
+HOST     CLIENT        SESSION        STATUS   CAUSE         CHANGED                RELAUNCH
+────────────────────────────────────────────────────────────────────────────────────────────
+host-a   Claude Code   c-50%off-cyd   exited   manual_exit   2026-12-13T18:00:00Z   auto
+$ ai sessions list -S host -F "name LIKE 'c-50%off-%'"
+HOST     CLIENT        SESSION        STATUS   CAUSE         CHANGED                RELAUNCH
+────────────────────────────────────────────────────────────────────────────────────────────
+host-a   Claude Code   c-50%off-cyd   exited   manual_exit   2026-12-13T18:00:00Z   auto
+         Claude Code   c-50off-eve    exited   manual_exit   2026-12-13T18:00:00Z   auto
+         Claude Code   c-50xoff-dan   exited   manual_exit   2026-12-13T18:00:00Z   auto
+$

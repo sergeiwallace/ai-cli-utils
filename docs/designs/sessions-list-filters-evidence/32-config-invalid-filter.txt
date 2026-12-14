@@ -1,9 +1,9 @@
-# config.toml [sessions_list] for this state:
+$ sessions-config
 [sessions_list]
 filter = "client = 'emacs'"
-
-$ ai sessions list    # on a 200-column terminal (pty); colour codes stripped
-2026-12-13 19:46:36 EST [cli] usage: Usage: ai sessions list [OPTIONS]
-2026-12-13 19:46:36 EST [cli] usage: Try 'ai sessions list -h' for help.
-2026-12-13 19:46:36 EST [cli] usage: Error: [sessions_list] filter in /tmp/example/config/ai-cli-utils/config.toml: unknown client 'emacs'; clients: claude-code (claude, cc, c); codex (cx); antigravity (agy, g); pi (p), or the CLIENT column text
-[exit status 1]
+$ ai sessions list
+2026-12-13 20:00:10 EST [cli] usage: Usage: ai sessions list [OPTIONS]
+2026-12-13 20:00:10 EST [cli] usage: Try 'ai sessions list -h' for help.
+2026-12-13 20:00:10 EST [cli] usage: Error: [sessions_list] filter in /tmp/example.v7zBFX/main/config/ai-cli-utils/config.toml: unknown client 'emacs'; clients: claude-code (claude, cc, c); codex (cx)
+; antigravity (agy, g); pi (p), or the CLIENT column text
+$

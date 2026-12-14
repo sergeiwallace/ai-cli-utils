@@ -1,4 +1,4 @@
-$ ai sessions list -c pi -t running    # on a 200-column terminal (pty); colour codes stripped
-2026-12-13 19:46:11 EST [sessions] list: no sessions match the filters
-2026-12-13 19:46:12 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
-[exit status 0]
+$ ai sessions list -c pi -t running
+2026-12-13 20:00:03 EST [sessions] list: no sessions match the filters
+2026-12-13 20:00:03 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
+$

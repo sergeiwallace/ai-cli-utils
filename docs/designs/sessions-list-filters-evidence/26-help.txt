@@ -1,5 +1,4 @@
-$ ai sessions list -h    # on a 100-column terminal (pty); colour codes stripped
-# `-h` prints the whole command tree; only the `ai sessions list` section is kept here.
+$ COLUMNS=100 ai sessions list -h | sed -n '/^  ai sessions list$/,/^  ai sessions mark$/p'
   ai sessions list
     Usage: ai sessions list [OPTIONS]
 
@@ -39,4 +38,6 @@ $ ai sessions list -h    # on a 100-column terminal (pty); colour codes stripped
                                       KEY:asc or KEY:desc: status, name, changed, host, relaunch,
                                       client, cause
       -h, --help                      Show this message and exit.
-[exit status 0]
+
+  ai sessions mark
+$

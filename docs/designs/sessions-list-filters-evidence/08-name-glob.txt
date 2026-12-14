@@ -1,4 +1,4 @@
-$ ai sessions list -n 'c-*'    # on a 200-column terminal (pty); colour codes stripped
+$ ai sessions list -n 'c-*'
 HOST     CLIENT        SESSION           STATUS    CAUSE         CHANGED                RELAUNCH
 ────────────────────────────────────────────────────────────────────────────────────────────────
 host-a   Claude Code   c-myproject-ada   running                 2026-12-13T20:00:00Z   auto
@@ -6,5 +6,5 @@ host-a   Claude Code   c-myproject-ada   running                 2026-12-13T20:0
          Claude Code   c-myproject-zed   stopped
 
 host-b   Claude Code   c-webapp-max      running                 2026-01-04T00:00:00Z   auto
-2026-12-13 19:46:06 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
-[exit status 0]
+2026-12-13 20:00:01 EST [sessions] list: host-b: published snapshot from 2026-01-04T00:00:00Z (344 days old; stale)
+$
