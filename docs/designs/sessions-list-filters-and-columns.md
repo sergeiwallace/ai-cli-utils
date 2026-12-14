@@ -15,7 +15,7 @@ template_version: "design-1.0.0"
 **Created:** 2026-12-14
 
 Platform context: [architecture.md](architecture.md). Builds on the table, grouping and scope
-work in [the sessions table plan](../plans/ai-cli-k2r8-sessions-table-views-and-help-plan.md).
+work in [the sessions table plan](../plans/sessions-table-views-and-help-plan.md).
 
 ## Table of Contents
 

@@ -220,7 +220,7 @@ against the code; the issue that carries the fix is in brackets.
 | `ai-cli-118-daemon-task-tool-self-healing-plan.md` | superseded | the plan records its root cause as tested and falsified; the launch template writes a pre-launch settings override instead (`session_script.py:1510`) | its own issue (needs re-scope) | n/a | cites the archived roadmap [F-06]; its issue open on a falsified premise [F-04] |
 | `ai-cli-46-programmatic-api-plan.md` | implemented | quota half: `read_latest_snapshot`, `QuotaSnapshot`; gemini half removed in v0.7.0 (`3ac237ff`) | the F-08 issue | `tests/test_public_api.py` (quota only) | still declares `ai_cli.gemini` stable [F-08] |
 | `ai-cli-6xyr-session-migrate-carries-every-artifact-plan.md` | implemented | 22 of 22 boxes checked; its issue closed; `session_migrate_*.py` | none needed | `tests/test_session_migrate.py`, `tests/test_session_migrate_agents.py`, `tests/test_session_migrate_container_files.py`, `tests/test_session_migrate_references.py` | none found |
-| `ai-cli-k2r8-sessions-table-views-and-help-plan.md` | implemented | `session_list_view.py`; commit `a6fcba56` (#541); its issues closed | none needed | `tests/test_sessions_list_table.py`, `tests/test_cli_help.py` | none found |
+| `sessions-table-views-and-help-plan.md` | implemented | `session_list_view.py`; commit `a6fcba56` (#541); its issues closed | none needed | `tests/test_sessions_list_table.py`, `tests/test_cli_help.py` | none found |
 | `ai-cli-nyz8-restart-idle-sessions-plan.md` | partial | `-X/--restart-session` (`main.py:6210`), #372, #375, #378 shipped; rollout open | rollout child (T-05) and a follow-up | `tests/test_session_restart.py`, `tests/test_restart_auto.py`, `tests/test_restart_gate_streaming.py`, `tests/test_restart_supervisor.py` | the T-01 to T-04 children still open for shipped work [F-04] |
 | `ai-cli-ofp7-migrate-session-completeness-plan.md` | implemented | its epic and all but two children closed; the two open ones are later bugs | two later bug children | `tests/test_session_migrate_finish_sweep.py`, `tests/test_session_migrate_finished_rule.py`, `tests/test_session_migrate_status_verb.py`, `tests/test_session_migrate_on_launch.py` | 0 of 41 boxes checked while the epic is closed [F-06 scope] |
 | `bare-path-pty-submission.md` | partial | POSIX launcher-owned pty shipped (`pty_host.py`, `_pty_handoff` `main.py:361`); Windows ConPTY not built | ConPTY issue | `tests/test_bare_pty_host.py` | none found |
@@ -461,7 +461,7 @@ it is left to whoever takes the F-07 issue under the decision framework.
 
 ## Already-Correct Items
 
-- `probe-sessions.md`, `session-resume-by-name.md`, `ai-cli-k2r8-...-plan.md`,
+- `probe-sessions.md`, `session-resume-by-name.md`, `sessions-table-views-and-help-plan.md`,
   `launch-output-contract-plan.md` and `tagged-output-enforcement-plan.md` match the code and
   have tests at the CLI entry point.
 - Every superseded doc in the handoff family carries the v0.8.0 supersession banner.
