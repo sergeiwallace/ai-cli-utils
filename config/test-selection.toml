@@ -51,7 +51,11 @@ fetch_timeout_seconds = 120
 
 [shards.linux]
 files_per_shard = 334
-max_shards = 1
+max_shards = 2
+seconds_per_shard = 2100
+durations = "config/test-durations-linux.json"
+test_durations = "config/test-durations-linux-tests.json"
+min_test_seconds = 1.0
 
 [shards.macos]
 files_per_shard = 82

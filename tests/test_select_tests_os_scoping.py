@@ -26,7 +26,7 @@ DURATION_TABLES = {
     f"config/test-durations-{os_name}.json": (REPO / "config" / f"test-durations-{os_name}.json").read_text(
         encoding="utf-8"
     )
-    for os_name in ("macos", "windows")
+    for os_name in ("linux", "macos", "windows")
 }
 
 BASE_FILES = {
@@ -295,7 +295,7 @@ def test_given_full_mode_event_when_planned_then_platform_scoping_does_not_reduc
 ) -> None:
     _commit(sample_repo, {"docs/guides/getting-started.md": "# Updated\n"}, "docs update")
 
-    expected_shards = {"linux": "1", "macos": "5", "windows": "20"}
+    expected_shards = {"linux": "2", "macos": "5", "windows": "20"}
     for os_name, count in expected_shards.items():
         code, _plan, outputs, text = _plan_for_os(sample_repo, tmp_path, os_name, event="push")
         assert code == 0, text
