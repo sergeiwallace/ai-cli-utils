@@ -13,7 +13,9 @@ line of the form::
 
     <helper-name>: transient: <cause>
 
-where ``<helper-name>`` is letters, digits, ``_``, ``.`` or ``-``. Such a line marks the failure
+where ``<helper-name>`` is letters, digits, ``_``, ``.`` or ``-``, and never ``remote``: git
+prefixes what the server sends over its sideband with ``remote:``, and a server line is not a
+helper's. Such a line marks the failure
 transient, so it is retried, and it outranks git's follow-on "could not read Username" or
 "could not read Password". It never outranks a refusal the remote itself gave:
 "Authentication failed", an HTTP 401 or 403, or a rejected ssh key stops at once.
@@ -28,7 +30,7 @@ from __future__ import annotations
 
 import re
 
-_TRANSIENT_MARKER = re.compile(r"^\s*[A-Za-z0-9_.-]+: transient:.*$", re.MULTILINE)
+_TRANSIENT_MARKER = re.compile(r"^\s*(?!remote:)[A-Za-z0-9_.-]+: transient:.*$", re.MULTILINE)
 _REMOTE_REFUSAL = re.compile(
     r"Authentication failed|Permission denied \(publickey|HTTP Basic: Access denied"
     r"|Invalid username or password|returned error: 40[13]",
