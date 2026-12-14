@@ -15,6 +15,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import posix_shell
 import pytest
 from process_ownership import reap, spawn_owned
 
@@ -99,6 +100,7 @@ def _run(
 tmux_session={session}
 _ai_state_dir={state}
 agent_attempted=false
+_ai_probe=false
 agent_direnv_initialized=true
 _child_int_exit_file={tmp_path}/no-int
 _child_int_escape_file={tmp_path}/no-escape
@@ -114,7 +116,7 @@ ai() {{ printf 'AI %s\\n' "$*" >> {log}; }}
     env = {key: value for key, value in os.environ.items() if key != "DBUS_SESSION_BUS_ADDRESS"}
     env.update(PATH=str(path), XDG_RUNTIME_DIR=str(runtime))
     child = spawn_owned(
-        [shell or shutil.which("bash"), str(harness)],
+        [shell or posix_shell.require_bash(), str(harness)],
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,

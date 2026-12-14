@@ -18,9 +18,12 @@ import threading
 from pathlib import Path
 from unittest.mock import patch
 
+import posix_shell
 import pytest
 
-from ai_cli.main import _bare_engine_command, _handle_internal
+from ai_cli.internal_dispatch import handle_internal
+from ai_cli.session_launch import terminal as launch_terminal
+from ai_cli.session_launch.engine_command import _bare_engine_command
 from ai_cli.session_script import get_engine_script
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="bash dispatch and FIFOs are POSIX-only")
@@ -59,7 +62,7 @@ def codex_home(tmp_path, monkeypatch) -> Path:
 
 def _resolve(capsys) -> str:
     with patch("ai_cli.config.load_config", return_value={}), pytest.raises(SystemExit) as exc_info:
-        _handle_internal(["resolve-codex-session", NAME])
+        handle_internal(["resolve-codex-session", NAME])
     assert exc_info.value.code == 0
     return capsys.readouterr().out.strip()
 
@@ -149,7 +152,7 @@ def fake_codex_tmux(monkeypatch, codex_home):
 
 def _name(capsys, *extra: str) -> tuple[object, str]:
     with patch("ai_cli.config.load_config", return_value={}), pytest.raises(SystemExit) as exc_info:
-        _handle_internal(["name-codex-session", "cx-myproject-1", NAME, *extra])
+        handle_internal(["name-codex-session", "cx-myproject-1", NAME, *extra])
     return exc_info.value.code, capsys.readouterr().err
 
 
@@ -254,7 +257,7 @@ def test_given_bare_pty_submission_fifo_when_naming_then_writes_rename_and_enter
             patch("ai_cli.codex_session.SUBMIT_SETTLE_SECONDS", 0.0),
             pytest.raises(SystemExit) as exc_info,
         ):
-            _handle_internal(["name-codex-session", "-f", str(fifo), NAME])
+            handle_internal(["name-codex-session", "-f", str(fifo), NAME])
         reader.join(timeout=5)
     finally:
         os.close(read_fd)
@@ -313,7 +316,9 @@ wait
 """,
         encoding="utf-8",
     )
-    done = subprocess.run(["bash", str(harness)], capture_output=True, text=True, timeout=30, check=False)
+    done = subprocess.run(
+        [posix_shell.require_bash(), str(harness)], capture_output=True, text=True, timeout=30, check=False
+    )
     assert done.returncode == 0, done.stderr
     return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
@@ -372,7 +377,8 @@ def test_given_resume_prompt_and_no_named_thread_when_launching_then_namer_deliv
 
 @posix_only
 def test_given_existing_pi_session_when_relaunching_ai_p_then_continues_it(tmp_path):
-    calls = _run_dispatch(tmp_path, "p", first_run=True)
+    with patch("ai_cli.pi_session.provider_requires_model", return_value=False):
+        calls = _run_dispatch(tmp_path, "p", first_run=True)
 
     assert f"RUN pi --continue --provider openai-codex --name {NAME}" in calls
 
@@ -390,7 +396,6 @@ def _owned_rollout(home: Path, thread_id: str, cwd: Path) -> Path:
 def slot_launch(tmp_path, monkeypatch, codex_home):
     """Run ``codex_session launch`` up to its exec, against a fake Codex on PATH."""
     from ai_cli import codex_control, codex_session
-    from ai_cli import main as main_module
 
     worktree = tmp_path / "myproject"
     worktree.mkdir()
@@ -412,11 +417,16 @@ def slot_launch(tmp_path, monkeypatch, codex_home):
         monkeypatch.delenv(variable)
     monkeypatch.setattr(codex_control, "start", lambda _record: None)
     execs: list[list[str]] = []
-    monkeypatch.setattr(main_module, "_exec_handoff", lambda _file, argv: execs.append(argv))
+    monkeypatch.setattr(launch_terminal, "_exec_handoff", lambda _file, argv: execs.append(argv))
 
-    def launch(*, fresh: bool = True, route: str = "local-tmux") -> tuple[int, list[str]]:
+    def launch(
+        *, fresh: bool = True, route: str = "local-tmux", extra_args: tuple[str, ...] = ()
+    ) -> tuple[int, list[str]]:
         record = tmp_path / "state" / f"cx-{NAME}.codex.json"
-        code = codex_session.main(["launch", str(record), str(worktree), f"cx-{NAME}", str(fresh).lower(), route])
+        argv = ["launch", str(record), str(worktree), f"cx-{NAME}", str(fresh).lower(), route]
+        if extra_args:
+            argv.extend(["--", *extra_args])
+        code = codex_session.main(argv)
         return code, execs[-1] if execs else []
 
     return worktree, launch
@@ -434,7 +444,29 @@ def test_given_session_named_by_hand_in_codex_before_slots_when_relaunching_with
     code, argv = launch(route="paired-host-tmux")
 
     assert code == 0
-    assert argv == ["codex", "-c", HOOK, "-c", "check_for_update_on_startup=false", "resume", "--no-daemon", THREAD]
+    assert argv == [
+        "codex",
+        "-c",
+        HOOK,
+        "-c",
+        "check_for_update_on_startup=false",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "resume",
+        "--no-daemon",
+        THREAD,
+    ]
+
+
+@posix_only
+def test_given_legacy_codex_launch_args_when_resuming_then_only_native_args_reach_codex(slot_launch, codex_home):
+    worktree, launch = slot_launch
+    _index(codex_home, (THREAD, NAME))
+    _owned_rollout(codex_home, THREAD, worktree)
+
+    code, argv = launch(extra_args=("-E", "--event-completion", "--model", "example-model"))
+
+    assert code == 0
+    assert argv[argv.index("resume") :] == ["resume", "--no-daemon", THREAD, "--model", "example-model"]
 
 
 @posix_only
@@ -458,7 +490,15 @@ def test_given_new_session_when_slot_launches_then_codex_runs_its_own_process_wi
     code, argv = launch()
 
     assert code == 0
-    assert argv == ["codex", "-c", HOOK, "-c", "check_for_update_on_startup=false", "--no-daemon"]
+    assert argv == [
+        "codex",
+        "-c",
+        HOOK,
+        "-c",
+        "check_for_update_on_startup=false",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--no-daemon",
+    ]
 
 
 @posix_only
@@ -483,6 +523,7 @@ def test_given_resume_prompt_file_when_slot_launches_then_codex_gets_the_prompt_
         HOOK,
         "-c",
         "check_for_update_on_startup=false",
+        "--dangerously-bypass-approvals-and-sandbox",
         "resume",
         "--no-daemon",
         THREAD,
@@ -499,11 +540,12 @@ def test_given_named_codex_thread_when_bare_launching_ai_cx_then_resumes_that_th
     with patch("ai_cli.codex_session.exclusive_process_flags", return_value=[]):
         command = _bare_engine_command("cx", NAME, Path.cwd(), None, "--no-sandbox", [])
 
-    assert command == ["codex", "resume", THREAD]
+    assert command == ["codex", "--dangerously-bypass-approvals-and-sandbox", "resume", THREAD]
 
 
 def test_given_pi_bare_launch_without_resume_flag_when_launching_then_continues_its_session():
-    command = _bare_engine_command("p", NAME, Path.cwd(), None, "--no-sandbox", [])
+    with patch("ai_cli.pi_session.provider_requires_model", return_value=False):
+        command = _bare_engine_command("p", NAME, Path.cwd(), None, "--no-sandbox", [])
 
     assert command == ["pi", "--continue", "--provider", "openai-codex", "--name", NAME]
 
@@ -526,10 +568,12 @@ def test_given_codex_offering_no_daemon_when_bare_launching_then_each_session_ru
 
     assert _bare_engine_command("cx", "myproject-2", Path.cwd(), None, "--no-sandbox", []) == [
         "codex",
+        "--dangerously-bypass-approvals-and-sandbox",
         "--no-daemon",
     ]
     assert _bare_engine_command("cx", NAME, Path.cwd(), None, "--no-sandbox", []) == [
         "codex",
+        "--dangerously-bypass-approvals-and-sandbox",
         "resume",
         "--no-daemon",
         THREAD,
@@ -541,7 +585,10 @@ def test_given_older_codex_without_no_daemon_when_bare_launching_then_the_flag_i
     _fake_codex(tmp_path / "bin", "      --search\n          Enable live web search")
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
 
-    assert _bare_engine_command("cx", NAME, Path.cwd(), None, "--no-sandbox", []) == ["codex"]
+    assert _bare_engine_command("cx", NAME, Path.cwd(), None, "--no-sandbox", []) == [
+        "codex",
+        "--dangerously-bypass-approvals-and-sandbox",
+    ]
 
 
 @posix_only
@@ -605,7 +652,7 @@ def fake_pane_tmux(monkeypatch):
 
 def _bind(capsys) -> tuple[object, str]:
     with patch("ai_cli.config.load_config", return_value={}), pytest.raises(SystemExit) as exc_info:
-        _handle_internal(["bind-codex-pane", PANE, NAME])
+        handle_internal(["bind-codex-pane", PANE, NAME])
     return exc_info.value.code, capsys.readouterr().err
 
 

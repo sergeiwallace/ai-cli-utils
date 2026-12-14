@@ -30,7 +30,9 @@ a module-level statement in a module the conftest loads. A statement counts as c
 these conftest rules only when its syntax tree differs once docstrings are dropped, so a
 docstring, comment or blank-line edit is never global. A hook or autouse fixture that a
 ``[[conftest_guards]]`` row declares is bounded instead: the change selects that row's tests
-(``bounded-guard``, D-17), and every undeclared one still fails closed. A path no rule maps and no
+(``bounded-guard``, D-17), and every undeclared one still fails closed. An edit to root-conftest
+helpers the import-time code calls is bounded the same way when every changed name that code
+reaches is a unit of one row (D-20); a changed import-time statement stays global. A path no rule maps and no
 ``[[no_test]]`` row declares makes the plan ``failed`` too: unknown impact is never run as
 everything and never skipped. Only a push, schedule or dispatch event plans ``full``.
 
@@ -67,6 +69,16 @@ the changed test files and the tests of changed helpers, always runs. Tier 2, th
 selection, runs in batches while the ``[local]`` wall-clock budget lasts, and the report names
 what ran and what was left to CI. A failing test refuses the push. ``SELECT_TESTS_WRAPPER``,
 when set, is a command prefix pytest starts under, for a machine that serialises test runs.
+Before each pytest run the hook checks host load: on Linux it reads pressure stall information
+under ``[local.load] pressure_dir`` against that table's ``<resource>_<some|full>_<avg10|avg60|avg300>``
+limits, and ``[local.load] admit_command``, when set, is an extra check command: an exit listed in
+``hold_exit_codes`` (``[2]`` by default) is a hold, any other failure or a run past
+``admit_timeout_seconds`` is a warning that leaves the pressure check to decide.
+``SELECT_TESTS_ADMIT`` overrides that command. A per-user file,
+``<XDG_CONFIG_HOME or ~/.config, or %APPDATA% on Windows>/ai-cli-utils/test-selection.toml``, read on
+every run, overrides the ``[local]`` and ``[local.load]`` keys it sets.
+``[local.load] check = false`` turns the built-in check off. A hold is met by ``[local] on_hold``:
+``serial`` runs that batch at ``-n 0``, ``defer`` runs nothing more and refuses the push.
 The pushed commit defaults to pre-commit's ``PRE_COMMIT_TO_REF``, then ``HEAD``.
 
 Exit status: 0 for a ``selected`` or ``full`` plan, 1 for a ``failed`` plan, 2 for a usage,
@@ -80,6 +92,8 @@ import argparse
 import ast
 import copy
 import difflib
+import functools
+import gc
 import json
 import math
 import os
@@ -94,6 +108,7 @@ import tomllib
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ElementTree
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -102,6 +117,8 @@ DEFAULT_CONFIG = "config/test-selection.toml"
 PATH_TOKEN = re.compile(r"[\w./\\-]+")
 DOTTED = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$")
 IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+UNQUALIFIED = re.compile(r"(?<![\w.])[A-Za-z_]\w*")
+WHITESPACE = re.compile(r"\s")
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 COMMAND_DECORATORS = {"command", "group"}
 CLICK_SUFFIXES = ("-command", "-cmd", "-group", "-grp")
@@ -197,9 +214,21 @@ class Config:
     local_budget: float = 600.0
     local_workers: int = 2
     local_batch: int = 10
+    local_on_hold: str = "serial"
+    load_check: bool = True
+    admit_command: tuple[str, ...] = ()
+    hold_exit_codes: tuple[int, ...] = (2,)
+    admit_timeout: float = 30.0
+    pressure_dir: str = "/proc/pressure"
+    load_limits: tuple[tuple[str, str, str, float], ...] = (
+        ("io", "full", "avg60", 10.0),
+        ("memory", "full", "avg60", 5.0),
+    )
     fetch_timeout: float = 120.0
     lock_path: str = ""
     runner: tuple[str, ...] = ()
+    runner_tests: tuple[str, ...] = ()
+    runner_reason: str = ""
     import_names: dict[str, tuple[str, ...]] = field(default_factory=dict)
     pyproject_path: str = ""
     pyproject_tables: tuple[TableRow, ...] = ()
@@ -359,11 +388,78 @@ def _shard_layout(os_name: str, raw: dict, repo: Path) -> ShardLayout:
     )
 
 
+PRESSURE_KINDS = frozenset({"some", "full"})
+PRESSURE_WINDOWS = frozenset({"avg10", "avg60", "avg300"})
+
+
+def _load_settings(table: dict) -> dict:
+    """The ``[local.load]`` settings as Config fields; a table with no limit keys keeps the default limits."""
+    settings: dict = {}
+    if "check" in table:
+        if not isinstance(table["check"], bool):
+            raise PlanError("[local.load] check must be true or false")
+        settings["load_check"] = table["check"]
+    if "admit_command" in table:
+        command = table["admit_command"]
+        if not isinstance(command, list) or not all(isinstance(part, str) and part for part in command):
+            raise PlanError("[local.load] admit_command must be a list of non-empty strings")
+        settings["admit_command"] = tuple(command)
+    if "hold_exit_codes" in table:
+        codes = table["hold_exit_codes"]
+        if not isinstance(codes, list) or not all(
+            isinstance(c, int) and not isinstance(c, bool) and c != 0 for c in codes
+        ):
+            raise PlanError("[local.load] hold_exit_codes must be a list of non-zero integers")
+        settings["hold_exit_codes"] = tuple(codes)
+    if "admit_timeout_seconds" in table:
+        timeout = table["admit_timeout_seconds"]
+        if not isinstance(timeout, int | float) or isinstance(timeout, bool) or timeout <= 0:
+            raise PlanError("[local.load] admit_timeout_seconds must be a positive number of seconds")
+        settings["admit_timeout"] = float(timeout)
+    if "pressure_dir" in table:
+        if not isinstance(table["pressure_dir"], str) or not table["pressure_dir"]:
+            raise PlanError("[local.load] pressure_dir must be a directory path")
+        settings["pressure_dir"] = table["pressure_dir"]
+    limits = []
+    for key, value in table.items():
+        if key in {"check", "pressure_dir", "admit_command", "hold_exit_codes", "admit_timeout_seconds"}:
+            continue
+        parts = key.rsplit("_", 2)
+        if len(parts) != 3 or parts[1] not in PRESSURE_KINDS or parts[2] not in PRESSURE_WINDOWS:
+            raise PlanError(f"[local.load] {key} is not <resource>_<some|full>_<avg10|avg60|avg300>")
+        if not isinstance(value, int | float) or isinstance(value, bool) or value < 0:
+            raise PlanError(f"[local.load] {key} must be a percentage, 0 or more")
+        limits.append((parts[0], parts[1], parts[2], float(value)))
+    if limits:
+        settings["load_limits"] = tuple(limits)
+    return settings
+
+
+def user_config_path() -> Path:
+    """The per-user override file for the ``[local]`` settings."""
+    base = os.environ.get("XDG_CONFIG_HOME") or (os.environ.get("APPDATA") if os.name == "nt" else "")
+    return Path(base or Path.home() / ".config") / "ai-cli-utils" / "test-selection.toml"
+
+
+def _with_user_local(data: dict) -> dict:
+    path = user_config_path()
+    try:
+        override = tomllib.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return data
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise PlanError(f"cannot read the user selection config {path}: {exc}") from exc
+    local = {**data.get("local", {}), **{k: v for k, v in override.get("local", {}).items() if k != "load"}}
+    local["load"] = {**data.get("local", {}).get("load", {}), **override.get("local", {}).get("load", {})}
+    return {**data, "local": local}
+
+
 def load_config(path: Path, display: str, repo: Path) -> Config:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise PlanError(f"cannot read the selection config {display}: {exc}") from exc
+    data = _with_user_local(data)
     tree = data.get("tree", {})
     modes = data.get("modes", {})
     lint_only = {}
@@ -399,21 +495,29 @@ def load_config(path: Path, display: str, repo: Path) -> Config:
         local_budget=data.get("local", {}).get("budget_seconds", 600.0),
         local_workers=data.get("local", {}).get("workers", 2),
         local_batch=data.get("local", {}).get("batch_files", 10),
+        local_on_hold=data.get("local", {}).get("on_hold", "serial"),
+        **_load_settings(data.get("local", {}).get("load", {})),
         fetch_timeout=data.get("merge_queue", {}).get("fetch_timeout_seconds", 120.0),
         lock_path=data.get("lock", {}).get("path", ""),
         runner=_strings(data.get("lock", {}), "runner", "[lock]"),
+        runner_tests=_strings(data.get("lock", {}), "runner_tests", "[lock]"),
+        runner_reason=data.get("lock", {}).get("runner_reason", ""),
         import_names=_import_names(data),
         pyproject_path=data.get("pyproject", {}).get("path", ""),
         pyproject_tables=_table_rows(data),
         lock_packages=_lock_rows(data),
         conftest_guards=_guard_rows(data),
     )
+    if config.runner_tests and (not isinstance(config.runner_reason, str) or not config.runner_reason):
+        raise PlanError("[lock] runner_tests needs a runner_reason")
     if not isinstance(config.local_budget, int | float) or config.local_budget < 0:
         raise PlanError("[local] budget_seconds must be a number of seconds, 0 or more")
     if not isinstance(config.local_workers, int) or config.local_workers < 0:
         raise PlanError("[local] workers must be an integer, 0 or more")
     if not isinstance(config.local_batch, int) or config.local_batch < 1:
         raise PlanError("[local] batch_files must be a positive integer")
+    if config.local_on_hold not in ON_HOLD_CHOICES:
+        raise PlanError(f"[local] on_hold must be one of {', '.join(sorted(ON_HOLD_CHOICES))}")
     if not isinstance(config.fetch_timeout, int | float) or config.fetch_timeout <= 0:
         raise PlanError("[merge_queue] fetch_timeout_seconds must be a positive number of seconds")
     if not isinstance(config.caller_depth, int) or config.caller_depth < 1:
@@ -525,10 +629,12 @@ def walk(root: ast.AST) -> list[ast.AST]:
     for node in nodes:
         for name in node._fields:
             value = getattr(node, name, None)
-            if isinstance(value, ast.AST):
+            if type(value) is list:
+                for item in value:
+                    if isinstance(item, ast.AST):
+                        nodes.append(item)
+            elif isinstance(value, ast.AST):
                 nodes.append(value)
-            elif isinstance(value, list):
-                nodes += [item for item in value if isinstance(item, ast.AST)]
     return nodes
 
 
@@ -694,9 +800,15 @@ def joined_base(node: ast.AST) -> ast.AST | None:
     return None
 
 
-def built_paths(nodes: list[ast.AST]) -> list[ast.expr]:
+def built_paths(
+    nodes: list[ast.AST],
+    *,
+    joined: list[ast.expr] | None = None,
+    assigns: list[ast.Assign | ast.AnnAssign] | None = None,
+) -> list[ast.expr]:
     """The outermost joined-path expressions, skipping a variable's value when the variable only seeds longer paths."""
-    joined = [n for n in nodes if isinstance(n, ast.expr) and is_joined(n)]
+    if joined is None:
+        joined = [n for n in nodes if isinstance(n, ast.expr) and is_joined(n)]
     inner = set()
     seeds = set()
     for node in joined:
@@ -708,7 +820,8 @@ def built_paths(nodes: list[ast.AST]) -> list[ast.expr]:
         if isinstance(base, ast.Name):
             seeds.add(base.id)
     seeded_values = set()
-    for node in nodes:
+    assign_nodes = nodes if assigns is None else assigns
+    for node in assign_nodes:
         if not isinstance(node, ast.Assign) or len(node.targets) != 1:
             continue
         target = node.targets[0]
@@ -794,6 +907,19 @@ def import_bindings(module: ast.Module) -> dict[str, tuple]:
     return found
 
 
+def is_main_guard(test: ast.expr) -> bool:
+    return (
+        isinstance(test, ast.Compare)
+        and isinstance(test.left, ast.Name)
+        and test.left.id == "__name__"
+        and len(test.ops) == 1
+        and isinstance(test.ops[0], ast.Eq)
+        and len(test.comparators) == 1
+        and isinstance(test.comparators[0], ast.Constant)
+        and test.comparators[0].value == "__main__"
+    )
+
+
 def is_type_checking(test: ast.expr) -> bool:
     return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
         isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
@@ -845,6 +971,8 @@ def statements(module: ast.Module) -> list[Statement]:
                 found.append(Statement("import", names, start, end, typing_only=True))
             else:
                 found.append(Statement("other", (), start, end))
+        elif isinstance(node, ast.If) and is_main_guard(node.test) and not node.orelse:
+            found.append(Statement("main", (), start, end))
         elif isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign):
             found.append(Statement("bind", bound_names(node), start, end))
         elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
@@ -918,6 +1046,25 @@ def span(low: int, high: int) -> str:
     return f"line {low}" if low == high else f"lines {low}-{high}"
 
 
+def _index_tests_by_stem(test_files: list[str]) -> dict[str, list[str]]:
+    by_stem: dict[str, list[str]] = {}
+    for test in test_files:
+        name = test.rsplit("/", 1)[-1]
+        if not name.startswith("test_"):
+            continue
+        rest = name[5:]
+        stems: set[str] = set()
+        if rest.endswith(".py"):
+            stems.add(rest[:-3])
+        idx = rest.find("_")
+        while idx != -1:
+            stems.add(rest[:idx])
+            idx = rest.find("_", idx + 1)
+        for stem in stems:
+            by_stem.setdefault(stem, []).append(test)
+    return by_stem
+
+
 @dataclass
 class Index:
     """What every test file and helper in one tree references, keyed for lookup by changed path."""
@@ -937,12 +1084,21 @@ class Index:
     _words: dict[str, dict[str, int]] | None = None
     helper_set: set[str] = field(default_factory=set)
     source_importers: dict[str, list[tuple[str, int]]] | None = None
+    tests_by_stem: dict[str, list[str]] = field(default_factory=dict)
+    _path_set: frozenset[str] = field(default_factory=frozenset)
+    _test_set: frozenset[str] = field(default_factory=frozenset)
+    _fixture_basenames: frozenset[str] = field(default_factory=frozenset)
 
     @classmethod
     def build(cls, tree: Tree, config: Config) -> Index:
         index = cls(tree, config)
+        index._path_set = frozenset(tree.paths)
         index.test_files = [p for p in tree.paths if first_match(p, config.test_globs)]
-        tests = set(index.test_files)
+        tests = frozenset(index.test_files)
+        index._test_set = tests
+        index.tests_by_stem = _index_tests_by_stem(index.test_files)
+        fixture_prefixes = tuple(d.rstrip("/") + "/" for d in config.fixture_dirs)
+        index._fixture_basenames = frozenset(p.rsplit("/", 1)[-1] for p in tree.paths if p.startswith(fixture_prefixes))
         index.helpers = [
             p
             for p in tree.paths
@@ -976,20 +1132,53 @@ class Index:
 
     def _scan_test(self, path: str) -> None:
         text = self.tree.text(path) or ""
+        known_paths = self._path_set
         for number, line in enumerate(text.splitlines(), 1):
-            for token in set(PATH_TOKEN.findall(line)):
+            seen_tokens: set[str] | None = None
+            for token in PATH_TOKEN.findall(line):
+                if token not in known_paths and not token.endswith(".") and not token.startswith("./"):
+                    continue
+                if seen_tokens is None:
+                    seen_tokens = set()
+                if token in seen_tokens:
+                    continue
+                seen_tokens.add(token)
                 for variant in {token, token.rstrip("."), token.removeprefix("./")}:
-                    if variant:
+                    if variant in known_paths:
                         self.path_tokens.setdefault(variant, []).append((path, number))
         module = self.tree.module(path)
         if module is None:
             return
         evaluator = PathEvaluator(path)
         nodes = walk(module)
-        assigns = sorted(
-            (n for n in nodes if isinstance(n, ast.Assign | ast.AnnAssign) and n.value is not None),
-            key=lambda n: (n.lineno, n.col_offset),
-        )
+        assigns: list[ast.Assign | ast.AnnAssign] = []
+        imports: list[ast.Import | ast.ImportFrom] = []
+        strings: list[tuple[str, int]] = []
+        joined: list[ast.expr] = []
+        constant_type = ast.Constant
+        assign_type = ast.Assign
+        ann_assign_type = ast.AnnAssign
+        import_type = ast.Import
+        import_from_type = ast.ImportFrom
+        binop_type = ast.BinOp
+        call_type = ast.Call
+        div_type = ast.Div
+        for node in nodes:
+            node_type = type(node)
+            if node_type is constant_type:
+                if type(node.value) is str:
+                    strings.append((node.value, node.lineno))
+            elif node_type is assign_type or node_type is ann_assign_type:
+                if node.value is not None:
+                    assigns.append(node)
+            elif node_type is import_type or node_type is import_from_type:
+                imports.append(node)
+            elif node_type is binop_type:
+                if type(node.op) is div_type:
+                    joined.append(node)
+            elif node_type is call_type and is_joined(node):
+                joined.append(node)
+        assigns.sort(key=lambda n: (n.lineno, n.col_offset))
         for node in assigns:
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             if len(targets) == 1 and isinstance(targets[0], ast.Name) and node.value is not None:
@@ -997,42 +1186,49 @@ class Index:
                 if value is not None:
                     evaluator.env[targets[0].id] = value
         package = self.package_of(path)
-        for node in nodes:
-            if isinstance(node, ast.Import | ast.ImportFrom):
-                for target in imported_modules(node, package, self.known):
-                    self.imports.setdefault(target, []).append((path, node.lineno))
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-                self._scan_string(path, node.value, node.lineno)
-        for node in built_paths(nodes):
+        for node in imports:
+            for target in imported_modules(node, package, self.known):
+                self.imports.setdefault(target, []).append((path, node.lineno))
+        for text_value, lineno in strings:
+            self._scan_string(path, text_value, lineno)
+        for node in built_paths(nodes, joined=joined, assigns=assigns):
             value = evaluator.value(node)
             if value is not None and value[1]:
                 self.joined.setdefault("/".join(value[1]), []).append((path, node.lineno))
 
     def _scan_string(self, path: str, value: str, line: int) -> None:
-        if len(value) > 300 or any(c.isspace() for c in value):
+        if len(value) > 300 or WHITESPACE.search(value) is not None:
             return
         if DOTTED.match(value):
             target = resolve_dotted(value, self.known)
             if target is not None:
                 self.string_refs.setdefault(target, []).append((path, line))
         self.strings.setdefault(value, []).append((path, line))
-        base = value.replace("\\", "/").rsplit("/", 1)[-1]
-        if base:
-            self.basenames.setdefault(base, []).append((path, line))
+        if self._fixture_basenames:
+            base = value.replace("\\", "/").rsplit("/", 1)[-1]
+            if base in self._fixture_basenames:
+                self.basenames.setdefault(base, []).append((path, line))
 
     def words(self) -> dict[str, dict[str, int]]:
         """Identifier -> test file -> the first line naming it."""
         if self._words is None:
             words: dict[str, dict[str, int]] = {}
             for test in self.test_files:
+                seen: set[str] = set()
                 for number, line in enumerate(self.tree.lines(test), 1):
                     for word in IDENTIFIER.findall(line):
-                        words.setdefault(word, {}).setdefault(test, number)
+                        if word not in seen:
+                            seen.add(word)
+                            entry = words.get(word)
+                            if entry is None:
+                                words[word] = {test: number}
+                            else:
+                                entry[test] = number
             self._words = words
         return self._words
 
     def is_test(self, path: str) -> bool:
-        return first_match(path, self.config.test_globs) is not None
+        return path in self._test_set or first_match(path, self.config.test_globs) is not None
 
     def is_helper(self, path: str) -> bool:
         return path in self.helper_set
@@ -1397,6 +1593,14 @@ class Planner:
         self._hub_references: dict[str, dict[str, Site]] = {}
         self._moved: dict[str, set[str]] = {}
         self._annotation_profiles: dict[str, tuple[set[str], set[str]]] = {}
+        self._matching_tests_cache: dict[tuple[str, ...], tuple[str, ...]] = {}
+
+    def _matching_tests(self, patterns: tuple[str, ...]) -> tuple[str, ...]:
+        cached = self._matching_tests_cache.get(patterns)
+        if cached is None:
+            cached = tuple(test for test in self.head.test_files if first_match(test, patterns))
+            self._matching_tests_cache[patterns] = cached
+        return cached
 
     def base_index(self) -> Index:
         if self._base_index is None:
@@ -1596,13 +1800,15 @@ class Planner:
 
         A file under the reference roots counts when it writes ``<hub>.name`` (``main.name``,
         ``ai_cli.main.name``, a patch target) or imports ``name`` from the hub. A same-named
-        symbol in another module is not a reference to the hub's.
+        symbol in another module is not a reference to the hub's. In the hub itself only an
+        unqualified word counts: ``other_module.name`` there names another module's symbol, which
+        is how a hub calls a symbol it moved out of itself.
         """
         if hub not in self._hub_references:
             references: dict[str, Site] = {}
             hub_lines = self.head.tree.lines(hub)
             for number, line in enumerate(hub_lines, 1):
-                for word in IDENTIFIER.findall(line):
+                for word in UNQUALIFIED.findall(line):
                     references.setdefault(f"self:{word}", (hub, number))
             modules = set(self.own_names(self.head, hub))
             last = {module.rsplit(".", 1)[-1] for module in modules}
@@ -1646,7 +1852,7 @@ class Planner:
         found = []
         for row in rows:
             evidence = f"{self.config.path} [[map]] {row.name}: {name}"
-            tests = [test for test in self.head.test_files if first_match(test, row.tests)]
+            tests = self._matching_tests(row.tests)
             found += [Reason("map", hub, evidence, f"{detail}; {row.reason}", test) for test in tests]
             if not tests:
                 found.append(Reason("map", hub, evidence, f"{detail}; {row.reason}"))
@@ -1738,13 +1944,15 @@ class Planner:
                     detail = f"name {name} changed ({where})"
                     if stmt.kind == "import" and name not in bound:
                         found += self.deleted_reasons(hub, name, f"import of {name} removed ({where})", where)
+                    elif name not in bound:
+                        found += self.deleted_reasons(hub, name, f"name {name} deleted ({where})", where)
                     elif stmt.kind == "import" and self.annotation_only(hub, name):
                         note = f"{detail}; used only in annotations, which the lint job's pyright checks"
                         found.append(Reason("annotation-only", hub, hub, note))
                     else:
                         reasons = self.bound_name_reasons(hub, name, detail, among)
                         found += reasons or self.undeclared(hub, name, detail, where)
-            elif stmt.kind == "other":
+            elif stmt.kind in ("other", "main"):
                 found += self.every_importer(hub, among, f"module-level statement changed at line {stmt.start}")
         if imports_touched and not self.moved_bindings(hub):
             note = f"import statements changed ({', '.join(imports_touched)}); no name they bind changed"
@@ -1837,7 +2045,12 @@ class Planner:
         return found
 
     def lock_change(self, path: str) -> tuple[Reason | None, list[Reason]]:
-        """D-14: the tests reaching each package a modified uv.lock changes, or why the change reaches every test."""
+        """D-14: the tests reaching each package a modified uv.lock changes, or why the change reaches every test.
+
+        D-18: a package in the test runner's closure selects the declared ``[lock] runner_tests``, which stand
+        in for the conftest, the root plugins and the test files and helpers importing it; a source module importing it
+        is still walked to its tests.
+        """
         sides = []
         for tree in (self.base_tree, self.head.tree):
             try:
@@ -1885,9 +2098,22 @@ class Planner:
         for name in [n for n in changed if n not in project]:
             versions = [entries[i].get(name, {}).get("version", "absent") for i in (0, 1)]
             change = f"{name} {versions[0]} -> {versions[1]}"
-            if name in runner:
+            in_runner = name in runner
+            if in_runner:
                 detail = f"{change}: in the test runner's closure ({', '.join(self.config.runner)})"
-                return Reason("global-impact", path, path, detail), []
+                if not self.config.runner_tests:
+                    return Reason("global-impact", path, path, detail), []
+                tests = self._matching_tests(self.config.runner_tests)
+                if not tests:
+                    self.fail_unknown(
+                        path,
+                        f"{path}: [lock] runner_tests in {self.config.path} ({', '.join(self.config.runner_tests)}) "
+                        "match no test file. Fix runner_tests.",
+                    )
+                evidence = f"{self.config.path} [lock] runner_tests"
+                found += [
+                    Reason("lock-runner", path, evidence, f"{detail}; {self.config.runner_reason}", t) for t in tests
+                ]
             chain = {name: name}
             frontier = [name]
             while frontier:
@@ -1896,13 +2122,13 @@ class Planner:
                     if parent not in chain and parent not in project:
                         chain[parent] = f"{chain[current]} <- {parent}"
                         frontier.append(parent)
-            reached = False
+            reached = in_runner
             for package, link in sorted(chain.items()):
                 via = f"{change}" + (f" <- {link.split(' <- ', 1)[1]}" if " <- " in link else "")
                 row = self.config.lock_packages.get(package)
                 if row is not None:
                     reached = True
-                    tests = [test for test in self.head.test_files if first_match(test, row.tests)]
+                    tests = self._matching_tests(row.tests)
                     if not tests:
                         self.fail_unknown(
                             path,
@@ -1914,8 +2140,11 @@ class Planner:
                 modules = self.config.import_names.get(package) or (package.lower().replace("-", "_"),)
                 for module, (importer, line) in self.importers_of(modules):
                     reached = True
+                    runs_tests = importer == self.config.conftest or importer in plugins
+                    if in_runner and (runs_tests or self.head.is_test(importer) or self.head.is_helper(importer)):
+                        continue
                     detail = f"{via}; {importer}:{line} imports {module}"
-                    if importer == self.config.conftest or importer in plugins:
+                    if runs_tests:
                         return Reason("global-impact", path, f"{importer}:{line}", detail), []
                     found += self.package_reasons(path, importer, line, modules, detail)
             if not reached:
@@ -2086,7 +2315,8 @@ class Planner:
         """A global-impact reason when an undeclared hook, autouse fixture or import-time code is in the reach.
 
         A hook or autouse fixture a ``[[conftest_guards]]`` row declares is bounded instead: its
-        row is added to ``guarded`` with the unit it bounds (D-17).
+        row is added to ``guarded`` with the unit it bounds (D-17). So is import-time code reaching
+        only helpers of one row in an edit to the root conftest (D-20).
         """
         conftest = self.config.conftest
         for unit, (line, origin, _via) in sorted(found.items(), key=lambda item: item[1][0]):
@@ -2094,7 +2324,10 @@ class Planner:
             if kind in ("hook", "autouse", "module"):
                 what = "import-time code" if kind == "module" else f"{unit}, {UNIT_KINDS[kind]},"
                 detail = f"{conftest} {what} reaches {origin}, changed ({names[origin]})"
-                row = self.declared_guard(unit) if kind != "module" else None
+                if kind == "module":
+                    row = self.import_time_guard(path, graph, origin, names)
+                else:
+                    row = self.declared_guard(unit)
                 if row is not None:
                     guarded.setdefault(row.name, (row, detail))
                     continue
@@ -2103,6 +2336,22 @@ class Planner:
 
     def declared_guard(self, unit: str) -> GuardRow | None:
         return next((row for row in self.config.conftest_guards if unit in row.units), None)
+
+    def import_time_guard(self, path: str, graph: ConftestGraph, origin: str, names: dict[str, str]) -> GuardRow | None:
+        """D-20: the row bounding an edit to root-conftest helpers its import-time code calls, or None.
+
+        The edit is to the root conftest itself, the name import-time code reaches is a unit of the
+        row, and no other changed name outside that row's units reaches import-time code.
+        """
+        if path != self.config.conftest:
+            return None
+        row = self.declared_guard(origin)
+        if row is None:
+            return None
+        for name in names:
+            if name not in row.units and graph.module.name in graph.reach(set(), seeds={name: name}):
+                return None
+        return row
 
     def guard_reasons(self, path: str, guarded: dict[str, tuple[GuardRow, str]]) -> list[Reason]:
         """D-17: the tests of each ``[[conftest_guards]]`` row bounding a hook or autouse fixture the change reaches."""
@@ -2125,8 +2374,7 @@ class Planner:
             evidence = f"{self.config.path} [[conftest_guards]] {name}"
             matched = [
                 Reason("bounded-guard", path, evidence, f"{detail}; {row.reason}", test)
-                for test in self.head.test_files
-                if first_match(test, row.tests)
+                for test in self._matching_tests(row.tests)
             ]
             if not matched:
                 self.fail_unknown(
@@ -2163,6 +2411,10 @@ class Planner:
                 for name in stmt.names:
                     names.setdefault(name, where)
                 continue
+            if stmt.kind == "import" and (removed := self.removed_import(path, base, head, stmt, graph)):
+                for name in removed:
+                    names.setdefault(name, where)
+                continue
             if stmt.kind != "def":
                 what = "an import" if stmt.kind == "import" else "a statement that runs"
                 detail = f"{path} import-time code changed ({where}): {what} when the conftest loads, for every test"
@@ -2196,6 +2448,41 @@ class Planner:
         extra = {name: (name, name) for name in names}
         reasons = self.reach_reasons(path, graph, found, names, "conftest-edit", extra)
         return None, self.guard_reasons(path, guarded) + reasons
+
+    def removed_import(
+        self, path: str, base: ast.Module, head: ast.Module | None, stmt: Statement, graph: ConftestGraph
+    ) -> tuple[str, ...]:
+        """D-19: the names a top-level import the diff deletes stops binding, or nothing when it stays global.
+
+        The import counts as removed only when it is on the base side alone, no head import binds any
+        of its names, and every module it named resolves in the repository and is still in the head
+        conftest's import-time closure, so loading the conftest still runs that module. An added or
+        changed import, a typing-only one, and one naming a module outside the repository or one
+        that drops out of the closure all return nothing, and the caller keeps them global.
+        """
+        if head is None or stmt.typing_only:
+            return ()
+        node = next(
+            (
+                n
+                for n in base.body
+                if isinstance(n, ast.Import | ast.ImportFrom)
+                and n.lineno == stmt.start
+                and bound_names(n) == stmt.names
+            ),
+            None,
+        )
+        if node is None or not stmt.names or set(stmt.names) & set(import_bindings(head)):
+            return ()
+        package = self.head.package_of(path)
+        loaded = self.conftest_imports(graph)
+        for alias in node.names:
+            single = copy.copy(node)
+            single.names = [alias]
+            targets = imported_modules(single, package, self.head.known)
+            if not targets or any(self.head.known[target] not in loaded for target in targets):
+                return ()
+        return stmt.names
 
     def conftest_file_reasons(self, path: str) -> list[Reason]:
         """The root conftest's own path-literal, scanner and map rows; the import rule does not apply (D-13)."""
@@ -2281,10 +2568,8 @@ class Planner:
                 found.append(Reason("joined-path", path, evidence, joined, site[0]))
         if convention and not index.is_test(path):
             stem = PurePosixPath(path).stem
-            for test in index.test_files:
-                name = PurePosixPath(test).name
-                if name == f"test_{stem}.py" or name.startswith(f"test_{stem}_"):
-                    found.append(Reason("name-convention", path, test, f"stem {stem}", test))
+            for test in index.tests_by_stem.get(stem, ()):
+                found.append(Reason("name-convention", path, test, f"stem {stem}", test))
         if any(path.startswith(d.rstrip("/") + "/") for d in self.config.fixture_dirs):
             for site in index.basenames.get(PurePosixPath(path).name, []):
                 if site[0] == path:
@@ -2301,9 +2586,8 @@ class Planner:
             if pattern is None or row.symbols:
                 continue
             evidence = f"{self.config.path} [[{table}]] {row.name}: {pattern}"
-            for test in self.head.test_files:
-                if first_match(test, row.tests):
-                    found.append(Reason(rule, path, evidence, row.reason, test, row.platforms))
+            for test in self._matching_tests(row.tests):
+                found.append(Reason(rule, path, evidence, row.reason, test, row.platforms))
         return found
 
     def full_trigger(self, path: str, status: str, as_if_changed: bool) -> tuple[Row | None, Reason] | None:
@@ -2321,8 +2605,7 @@ class Planner:
     def bounded_reasons(self, row: Row, trigger: Reason) -> list[Reason]:
         found = [
             Reason("bounded-trigger", trigger.changed_path, trigger.evidence, row.reason, test, row.platforms)
-            for test in self.head.test_files
-            if first_match(test, row.tests)
+            for test in self._matching_tests(row.tests)
         ]
         if not found:
             self.failures.append(
@@ -2679,6 +2962,28 @@ def changed_paths(repo: Path, base: str, head: str) -> list[tuple[str, str]]:
     return [(fields[i][0], fields[i + 1]) for i in range(0, len(fields) - 1, 2)]
 
 
+def _collector_paused(plan: Callable[..., dict]) -> Callable[..., dict]:
+    """Run ``plan`` with the cyclic garbage collector paused, restoring the caller's setting after.
+
+    A plan keeps every parsed tree alive and builds no reference cycle, so each collection only
+    rescans those trees: a whole-tree plan ran 472 of them, for about 45 percent of its CPU time,
+    and reference counting frees all it discards.
+    """
+
+    @functools.wraps(plan)
+    def paused(*args, **kwargs) -> dict:
+        enabled = gc.isenabled()
+        gc.disable()
+        try:
+            return plan(*args, **kwargs)
+        finally:
+            if enabled:
+                gc.enable()
+
+    return paused
+
+
+@_collector_paused
 def build_plan(
     repo: Path,
     config: Config,
@@ -2731,7 +3036,7 @@ def build_plan(
     planner = Planner(repo, config, head_tree, base_tree)
     plan["test_file_count"] = len(planner.head.test_files)
     head_tests = set(planner.head.test_files)
-    selected: dict[str, list[Reason]] = {}
+    selected: dict[str, dict[Reason, None]] = {}
     for status, path in changes:
         planned = status == "M" and not all_tracked and bool(path)
         edited = planned and path == config.conftest
@@ -2775,14 +3080,17 @@ def build_plan(
         planner.failures = []
         for reason in reasons:
             if reason.test in head_tests:
-                selected.setdefault(reason.test, [])
-                if reason not in selected[reason.test]:
-                    selected[reason.test].append(reason)
+                bucket = selected.get(reason.test)
+                if bucket is None:
+                    selected[reason.test] = {reason: None}
+                else:
+                    bucket[reason] = None
     all_platforms = tuple(sorted(config.shards))
     os_files: dict[str, list[str]] = {name: [] for name in all_platforms}
     selected_entries = []
     other_os_selected = []
-    for test, reasons in sorted(selected.items()):
+    for test, reason_map in sorted(selected.items()):
+        reasons = list(reason_map)
         platforms = _selected_platforms(reasons, all_platforms)
         for name in platforms:
             os_files[name].append(test)
@@ -3167,6 +3475,8 @@ def run_verdict(args: argparse.Namespace) -> int:
 
 TIER_ONE_RULES = {"changed-test", "test-helper"}
 WRAPPER_ENV = "SELECT_TESTS_WRAPPER"
+ADMIT_ENV = "SELECT_TESTS_ADMIT"
+ON_HOLD_CHOICES = frozenset({"serial", "defer"})
 
 
 def stop_group(proc: subprocess.Popen) -> None:
@@ -3186,10 +3496,74 @@ def stop_group(proc: subprocess.Popen) -> None:
     proc.wait()
 
 
+def _command_env(name: str) -> list[str]:
+    parts = shlex.split(os.environ.get(name, ""), posix=os.name != "nt")
+    return [part[1:-1] if len(part) > 1 and part[0] == part[-1] == '"' else part for part in parts]
+
+
+def pressure_over_limit(repo: Path, config: Config) -> str:
+    """The first pressure reading at or over its ``[local.load]`` limit, or "" when none is or none can be read."""
+    for resource, kind, window, limit in config.load_limits:
+        try:
+            text = (repo / config.pressure_dir / resource).read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            fields = line.split()
+            if not fields or fields[0] != kind:
+                continue
+            values = dict(field.split("=", 1) for field in fields[1:] if "=" in field)
+            try:
+                reading = float(values[window])
+            except (KeyError, ValueError):
+                continue
+            if reading >= limit:
+                return f"{resource} {kind} {window} {reading:g} is at or over its limit {limit:g}"
+    return ""
+
+
+def load_hold(repo: Path, config: Config) -> str:
+    """Why host load holds the next pytest run, or "" when it is admitted."""
+    if config.load_check:
+        reason = pressure_over_limit(repo, config)
+        if reason:
+            return reason
+    check = _command_env(ADMIT_ENV) or list(config.admit_command)
+    if not check:
+        return ""
+    try:
+        code = subprocess.run(
+            check, cwd=repo, stdout=subprocess.DEVNULL, check=False, timeout=config.admit_timeout
+        ).returncode
+    except subprocess.TimeoutExpired:
+        failure = f"ran past {config.admit_timeout:g} s"
+    except OSError as exc:
+        failure = f"could not run ({exc})"
+    else:
+        if code == 0:
+            return ""
+        if code in config.hold_exit_codes:
+            return f"the admit command exited {code}"
+        failure = f"exited {code}, which is not a hold exit code"
+    print(f"selected-tests: warning: the admit command {failure}; the pressure check alone decides.", file=sys.stderr)
+    return ""
+
+
+def admitted_workers(repo: Path, workers: int, config: Config) -> int | None:
+    """The workers host load admits for the next run; None when a hold defers it."""
+    reason = load_hold(repo, config)
+    if not reason:
+        return workers
+    if config.local_on_hold == "defer":
+        print(f"selected-tests: host load holds the run ({reason}), so it is deferred.", file=sys.stderr)
+        return None
+    print(f"selected-tests: host load holds the run ({reason}), so this run uses -n 0.")
+    return 0
+
+
 def run_pytest(repo: Path, plan_path: Path, files: list[str], workers: int, timeout: float | None) -> int | None:
     """Run pytest over ``files`` with the plan plugin; None when the timeout stopped it."""
-    wrapper = shlex.split(os.environ.get(WRAPPER_ENV, ""), posix=os.name != "nt")
-    wrapper = [part[1:-1] if len(part) > 1 and part[0] == part[-1] == '"' else part for part in wrapper]
+    wrapper = _command_env(WRAPPER_ENV)
     command = [
         *wrapper,
         sys.executable,
@@ -3245,21 +3619,32 @@ def run_local(args: argparse.Namespace) -> int:
     ran: list[str] = []
     left: list[str] = []
     failed = False
+    deferred = False
     with tempfile.TemporaryDirectory(prefix="select-tests-") as scratch:
         plan_path = Path(scratch) / "plan.json"
         local_plan = {**plan, "mode": "selected"} if plan["global_impact"] else plan
         plan_path.write_text(json.dumps(local_plan), encoding="utf-8")
         if tier_one:
-            failed = run_pytest(repo, plan_path, tier_one, workers, None) != 0
-            ran += tier_one
+            admitted = admitted_workers(repo, workers, config)
+            if admitted is None:
+                deferred = True
+                left += tier_one
+            else:
+                failed = run_pytest(repo, plan_path, tier_one, admitted, None) != 0
+                ran += tier_one
         started = time.monotonic()
         for start in range(0, len(tier_two), config.local_batch):
             batch = tier_two[start : start + config.local_batch]
             remaining = budget - (time.monotonic() - started)
-            if failed or remaining <= 0:
+            if failed or deferred or remaining <= 0:
                 left += batch
                 continue
-            code = run_pytest(repo, plan_path, batch, workers, remaining)
+            admitted = admitted_workers(repo, workers, config)
+            if admitted is None:
+                deferred = True
+                left += batch
+                continue
+            code = run_pytest(repo, plan_path, batch, admitted, remaining)
             if code is None:
                 left += batch
                 continue
@@ -3277,6 +3662,12 @@ def run_local(args: argparse.Namespace) -> int:
         )
     if failed:
         print("selected-tests: a selected test failed, so the push is refused.", file=sys.stderr)
+        return 1
+    if deferred:
+        print(
+            "selected-tests: host load held the run, so the push is refused; push again once it eases.",
+            file=sys.stderr,
+        )
         return 1
     return 0
 

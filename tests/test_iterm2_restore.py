@@ -13,9 +13,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from click.testing import CliRunner
 from conftest import TEST_BOOT_ID, run_cli
 
-from ai_cli import iterm2_restore
+from ai_cli import iterm2_restore, main
 
 _IDLE = "/dev/ttys101"
 _BUSY = "/dev/ttys102"
@@ -343,6 +344,26 @@ def test_given_remote_hosts_when_a_remote_alias_is_not_listed_then_that_session_
     assert "ai c -R -m devbox 1" in only[1]
 
 
+def test_given_adopted_remote_record_with_null_session_when_restoring_then_skipped_not_relaunched(machine):
+    machine.config("")
+    unknown = _record("c-r-myproject-2", kind="remote", alias="devbox")
+    unknown["remote"] = {"alias": "devbox", "session": None}
+    known = _record("c-r-myproject-1", kind="remote", alias="devbox")
+    machine.seat(known, unknown)
+
+    dry_code, dry_out, _ = _restore("--dry-run")
+    assert dry_code == 0
+    assert "c-r-myproject-2: skipped (remote session unknown; re-dial it by hand)" in dry_out
+    assert "c-r-myproject-2: would restore" not in dry_out
+
+    code, out, _ = _restore()
+    assert code == 0
+    assert "c-r-myproject-1: restored (window 0 tab 0 pane 0)" in out
+    assert "c-r-myproject-2: skipped (remote session unknown; re-dial it by hand)" in out
+    (only,) = machine.system.typed()
+    assert "ai c -R -m devbox 1" in only[1]
+
+
 @pytest.mark.parametrize(
     ("restore_keys", "flags", "skipped_line"),
     [
@@ -491,6 +512,52 @@ def test_given_no_session_survived_when_previewing_a_startup_restore_then_it_say
     assert "arrangement: would restore 'layout-a' with it2" in out
     assert "it2" not in machine.system.kinds()
     assert machine.system.typed() == []
+
+
+@pytest.mark.parametrize("antigravity", [None, True])
+def test_given_family_config_when_iterm2_starts_then_it_only_relaunches_eligible_families(
+    machine, monkeypatch, tmp_path, antigravity
+):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    config_path = tmp_path / "ai-cli-utils" / "config.toml"
+    config_path.parent.mkdir()
+    override = "" if antigravity is None else "on_boot_by_family.antigravity = true\n"
+    config_path.write_text(
+        '[machine]\nhost_id = "test"\nos_type = "macos"\n[session_relaunch]\non_boot = true\n' + override,
+        encoding="utf-8",
+    )
+    machine.config("on_startup = true\n[iterm2.persistence.restore.relaunch.scenarios]\nmanual_exit = true")
+    claude = _record("c-myproject-1", boot_id="previous-boot")
+    agy = _record("g-myproject-2", boot_id="previous-boot") | {"relaunch_argv": ["ai", "g", "2"]}
+    manual = _record("g-myproject-3", boot_id="previous-boot", exit_cause="manual_exit")
+    manual.update(relaunch_argv=["ai", "g", "3"], run_state="exited", supervisor_exit=manual["exit"])
+    machine.seat(claude, agy, manual)
+    machine.system.gone.update(record["name"] for record in (claude, agy, manual))
+
+    result = CliRunner().invoke(main._cli_group, ["iterm2", "restore", "--startup"])
+
+    assert result.exit_code == 0, result.output
+    assert [where for where, _ in machine.system.typed()] == (
+        ["/dev/ttys300", "/dev/ttys301"] if antigravity else ["/dev/ttys300"]
+    )
+    assert "g-myproject-3: skipped (cause=manual_exit" in result.output
+    rows = json.loads(machine.registry.read_text(encoding="utf-8"))["sessions"]
+    assert {row["id"] for row in rows} == {record["id"] for record in (claude, agy, manual)}
+
+
+def test_given_detached_and_unverified_agy_sessions_when_iterm2_starts_then_only_the_live_tmux_session_reattaches(
+    machine,
+):
+    machine.config("on_startup = true")
+    detached = _record("g-myproject-1") | {"relaunch_argv": ["ai", "g", "1"]}
+    remote = _record("g-r-myproject-2", kind="remote") | {"relaunch_argv": ["ai", "g", "-R", "2"]}
+    machine.seat(detached, remote)
+
+    code, out, _ = _restore("--startup")
+
+    assert code == 0
+    assert [where for where, _ in machine.system.typed()] == ["/dev/ttys300"]
+    assert "g-r-myproject-2: skipped (session_relaunch.on_boot_by_family.antigravity is off)" in out
 
 
 def test_given_startup_when_iterm2_has_no_window_yet_then_it_waits_for_the_arrangement_then_fills(machine):
@@ -965,3 +1032,18 @@ def test_given_a_wound_down_record_when_restoring_then_it_follows_the_host_reboo
         "restore.relaunch.scenarios.host_reboot = false)"
     ) in out
     assert machine.system.typed() == []
+
+
+def test_given_full_exit_receipt_when_restoring_then_only_the_neighbor_is_typed(machine):
+    machine.config("[iterm2.persistence.restore.relaunch.scenarios]\nhost_reboot = true")
+    target = _record("c-myproject-9", exit_cause="maintenance_wind_down")
+    target.update(generation="generation-1", wind_down={"version": 1, "generation": "generation-1", "phase": "exited"})
+    machine.system.gone = {target["name"]}
+    machine.seat(target, _record("c-myproject-1"))
+
+    code, out, _ = _restore()
+
+    assert code == 0
+    assert "full exit blocks terminal restore" in out
+    assert [_typed_text(script) for _, script in machine.system.typed()] == ["cd /work/myproject && ai c 1"]
+    assert _registry_records(machine)[target["name"]]["wind_down"] == target["wind_down"]

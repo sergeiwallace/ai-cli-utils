@@ -27,8 +27,9 @@ from launch_naming import NAMED, human_names, titled  # noqa: F401
 
 from ai_cli import direnv_exec
 from ai_cli.git_repair import pull_rebase_autostash
-from ai_cli.main import _do_session_launch, _exec_with_direnv
 from ai_cli.session import _resolve_is_remote
+from ai_cli.session_launch.launch import _do_session_launch
+from ai_cli.session_launch.terminal import _exec_with_direnv
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry", "human_names")
 
@@ -298,11 +299,11 @@ def test_given_unreachable_remote_when_pull_fails_then_session_still_starts_with
 
     with (
         patch("ai_cli.main.os.execvp", side_effect=SystemExit(0)) as mock_exec,
-        patch("ai_cli.main._pty_handoff", return_value=mock_exec),
+        patch("ai_cli.session_launch.terminal._pty_handoff", return_value=mock_exec),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.trust.ensure_workspace_trusted"),
-        patch("ai_cli.main.pull_rebase_autostash", side_effect=pull_with_progress),
+        patch("ai_cli.session_launch.launch.pull_rebase_autostash", side_effect=pull_with_progress),
     ):
         with pytest.raises(SystemExit) as exc_info:
             _do_session_launch(
@@ -336,7 +337,7 @@ def test_given_unreachable_remote_when_pull_fails_then_session_still_starts_with
 
 def test_given_git_stderr_with_preceding_cause_lines_when_formatted_then_preserves_bounded_context():
     """_format_git_failure_detail keeps up to 5 lines ending at the final fatal/error line."""
-    from ai_cli.main import _format_git_failure_detail
+    from ai_cli.session_launch.launch import _format_git_failure_detail
 
     hook_stderr = "\n".join(
         [
@@ -412,8 +413,8 @@ def test_given_failing_reference_transaction_hook_when_pull_fails_at_launch_then
     try:
         with (
             patch("ai_cli.main.os.execvp", side_effect=SystemExit(0)) as mock_exec,
-            patch("ai_cli.main._pty_handoff", return_value=mock_exec),
-            patch("ai_cli.main._resolve_session_identity", return_value=("c-app-1", "app-1")),
+            patch("ai_cli.session_launch.terminal._pty_handoff", return_value=mock_exec),
+            patch("ai_cli.session_launch.identity._resolve_session_identity", return_value=("c-app-1", "app-1")),
             patch("ai_cli.session.detect_repo_root", return_value=None),
             patch("ai_cli.session.create_worktree", return_value=(worktree, False)),
             patch("ai_cli.config.get_current_project_name", return_value="myproject"),

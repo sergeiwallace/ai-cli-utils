@@ -47,6 +47,7 @@ import contextlib
 import math
 import os
 import signal
+import subprocess
 import sys
 import time
 from abc import ABC, abstractmethod
@@ -112,6 +113,22 @@ class StartTimeMatch(Enum):
     MATCH = "match"
     UNRECORDED = "unrecorded"
     UNPROVEN = "unproven"
+
+
+class TerminalStatus(Enum):
+    """Tri-state controlling-terminal check so unreadable evidence always fails closed."""
+
+    PRESENT = "present"
+    NONE = "none"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class TerminalInfo:
+    """Controlling terminal observation for a process."""
+
+    status: TerminalStatus
+    device: str | None = None
 
 
 @dataclass(frozen=True)
@@ -184,6 +201,36 @@ class ProcessProbe(ABC):
     @abstractmethod
     def manual_end_hint(self, pid: int) -> str:
         """The command an operator can run by hand when reclamation could not act."""
+
+    def controlling_terminal(self, pid: int) -> TerminalInfo:
+        """Report whether ``pid`` currently has a controlling terminal, failing closed on errors."""
+        return TerminalInfo(TerminalStatus.UNKNOWN)
+
+    def parent_pid(self, pid: int) -> int | None:
+        """Return ``pid``'s parent process id, or None when unreadable."""
+        return None
+
+    def ancestors(self, pid: int, *, max_depth: int = 64) -> tuple[list[int], bool]:
+        """Walk parent pids up to init, returning ``(ancestor_pids, reached_root)``."""
+        if pid <= 1:
+            return [], True
+        chain: list[int] = []
+        seen = {pid}
+        current = pid
+        for _ in range(max_depth):
+            ppid = self.parent_pid(current)
+            if ppid is None or ppid < 0:
+                return chain, False
+            if ppid == 0:
+                return chain, True
+            if ppid in seen:
+                return chain, False
+            seen.add(ppid)
+            chain.append(ppid)
+            if ppid == 1:
+                return chain, True
+            current = ppid
+        return chain, False
 
     def has_ended(self, pid: int) -> bool:
         """True when ``pid`` is gone, or present only as an already-exited husk.
@@ -346,6 +393,31 @@ class ProcfsProbe(ProcessProbe):
     def manual_end_hint(self, pid: int) -> str:
         return _posix_end_hint(pid)
 
+    def controlling_terminal(self, pid: int) -> TerminalInfo:
+        fields = self._stat_fields(pid)
+        if len(fields) < 5:
+            return TerminalInfo(TerminalStatus.UNKNOWN)
+        try:
+            tty_nr = int(fields[4])
+        except ValueError:
+            return TerminalInfo(TerminalStatus.UNKNOWN)
+        if tty_nr == 0:
+            return TerminalInfo(TerminalStatus.NONE)
+        device: str | None = None
+        if self._root == _procfs_root():
+            with contextlib.suppress(psutil.Error, OSError, AttributeError):
+                device = psutil.Process(pid).terminal()
+        return TerminalInfo(TerminalStatus.PRESENT, device=device or f"tty_nr={tty_nr}")
+
+    def parent_pid(self, pid: int) -> int | None:
+        fields = self._stat_fields(pid)
+        if len(fields) < 2:
+            return None
+        try:
+            return int(fields[1])
+        except ValueError:
+            return None
+
 
 class PsutilProbe(ProcessProbe):
     """macOS and Windows: inspection and termination through psutil.
@@ -389,25 +461,24 @@ class PsutilProbe(ProcessProbe):
     def start_time_match(self, pid: int, recorded: object) -> StartTimeMatch:
         """Match a numeric ``procStart``, or the ``ps -o lstart`` text macOS records carry.
 
-        A disagreeing lstart value answers UNRECORDED rather than UNPROVEN. Its UTC
-        rendering is measured on macOS records, but the text names no zone, so a writer
-        that rendered local time would otherwise turn every running session on that
-        host into "unproven", and the launcher would resume a transcript a live process
-        is still appending to. UNRECORDED keeps the historical refusal: reading this
-        form can only add proven matches, never remove a block.
+        ``lstart`` carries no timezone name, so it is matched against both UTC and the
+        host's local timezone (including both DST folds). A live session rendered in either
+        zone answers ``MATCH``; a recycled pid whose start time matches neither answers
+        ``UNPROVEN`` so the launcher frees the reserved name without signalling the
+        unrelated process.
         """
-        lstart = _recorded_lstart_epoch_seconds(recorded)
-        expected = lstart if lstart is not None else _recorded_epoch_seconds(recorded)
-        if expected is None:
-            return StartTimeMatch.UNRECORDED
+        candidates = _recorded_lstart_candidates(recorded)
+        if not candidates:
+            expected = _recorded_epoch_seconds(recorded)
+            if expected is None:
+                return StartTimeMatch.UNRECORDED
+            candidates = (expected,)
         try:
             actual = psutil.Process(pid).create_time()
         except (psutil.Error, OSError):
             return StartTimeMatch.UNPROVEN
-        if abs(actual - expected) <= _START_TIME_TOLERANCE_SECONDS:
+        if any(abs(actual - expected) <= _START_TIME_TOLERANCE_SECONDS for expected in candidates):
             return StartTimeMatch.MATCH
-        if lstart is not None:
-            return StartTimeMatch.UNRECORDED
         return StartTimeMatch.UNPROVEN
 
     def capture_identity(self, pid: int) -> ProcessIdentity | None:
@@ -473,6 +544,42 @@ class PsutilProbe(ProcessProbe):
             return f"`taskkill /PID {pid} /T /F`"
         return _posix_end_hint(pid)
 
+    def controlling_terminal(self, pid: int) -> TerminalInfo:
+        if os.name != "posix":
+            return TerminalInfo(TerminalStatus.UNKNOWN)
+        try:
+            tty = psutil.Process(pid).terminal()
+        except (psutil.Error, OSError, AttributeError):
+            return TerminalInfo(TerminalStatus.UNKNOWN)
+        if tty is not None:
+            cleaned = tty.strip()
+            if cleaned and cleaned not in {"?", "??"}:
+                return TerminalInfo(TerminalStatus.PRESENT, device=cleaned)
+        try:
+            result = subprocess.run(
+                ["ps", "-o", "tty=", "-p", str(pid)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return TerminalInfo(TerminalStatus.UNKNOWN)
+        if result.returncode != 0:
+            return TerminalInfo(TerminalStatus.UNKNOWN)
+        raw = (result.stdout or "").strip()
+        if raw in {"?", "??"}:
+            return TerminalInfo(TerminalStatus.NONE)
+        if raw:
+            return TerminalInfo(TerminalStatus.PRESENT, device=raw)
+        return TerminalInfo(TerminalStatus.UNKNOWN)
+
+    def parent_pid(self, pid: int) -> int | None:
+        try:
+            return psutil.Process(pid).ppid()
+        except (psutil.Error, OSError):
+            return None
+
 
 def _for_each(targets: list[psutil.Process], action: Callable[[psutil.Process], None]) -> None:
     """Apply ``action`` to every target, ignoring every failure.
@@ -530,33 +637,42 @@ def _recorded_epoch_seconds(recorded: object) -> float | None:
 _LSTART_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
-def _recorded_lstart_epoch_seconds(recorded: object) -> float | None:
-    """Interpret a ``ps -o lstart`` style ``procStart`` (``Mon Oct  5 21:28:33 2026``) as UTC.
+def _recorded_lstart_candidates(recorded: object) -> tuple[float, ...]:
+    """Interpret a ``ps -o lstart`` style ``procStart`` (``Mon Oct  5 21:28:33 2026``) as UTC or local.
 
-    Measured on macOS: Claude Code records ``procStart`` in exactly this text, rendered
-    in UTC (the host ran at UTC-4 and the record read four hours ahead of ``ps``'s
-    local rendering of the same process), truncated to the second. None of the numeric
-    forms :func:`_recorded_epoch_seconds` reads, so before this every macOS record read
-    as UNRECORDED and a stopped session could never be proved to be the recorded one.
+    Measured on macOS: Claude Code records ``procStart`` in this text without a timezone
+    name, truncated to the second. Returning both UTC and host-local candidates (with both
+    DST folds) proves a live session regardless of which zone the writer rendered while
+    allowing a recycled pid that matches neither to be classified as ``UNPROVEN``.
 
     Parsed by hand rather than with ``strptime``, whose ``%a``/``%b`` follow the
     current locale; the record's names are always English.
     """
     if not isinstance(recorded, str):
-        return None
+        return ()
     parts = recorded.split()
     if len(parts) != 5 or parts[1] not in _LSTART_MONTHS:
-        return None
+        return ()
     clock = parts[3].split(":")
     if len(clock) != 3:
-        return None
+        return ()
     try:
-        hour, minute, second = (int(unit) for unit in clock)
+        year = int(parts[4])
         month = _LSTART_MONTHS.index(parts[1]) + 1
-        moment = datetime(int(parts[4]), month, int(parts[2]), hour, minute, second, tzinfo=UTC)
-    except ValueError:
-        return None
-    return moment.timestamp()
+        day = int(parts[2])
+        hour, minute, second = (int(unit) for unit in clock)
+        utc_moment = datetime(year, month, day, hour, minute, second, tzinfo=UTC)
+        candidates = [utc_moment.timestamp()]
+    except (ValueError, OSError, OverflowError):
+        return ()
+    for fold in (0, 1):
+        try:
+            local_ts = utc_moment.replace(tzinfo=None, fold=fold).timestamp()
+        except (ValueError, OSError, OverflowError):
+            continue
+        if local_ts not in candidates:
+            candidates.append(local_ts)
+    return tuple(candidates)
 
 
 def normalize_proc_start(recorded: object) -> object:

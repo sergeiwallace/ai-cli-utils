@@ -38,12 +38,12 @@ def intents(state: Path, old: str, new: str) -> dict[Path, set[str]]:
 
 
 def unpublished(state: Path, old: str, new: str) -> set[Path]:
-    """Each store whose last re-key intent has no later ``published`` row."""
+    """Each store whose last re-key intent has no later publish resolution."""
     pending: dict[Path, bool] = {}
     for row in _rows(state, old, new):
         if isinstance(row.get("issues"), list):
             pending[Path(row["store"])] = True
-        elif row.get("published") is True:
+        elif row.get("published") is True or row.get("publish_skipped") in ("no changes", "remote read-only"):
             pending[Path(row["store"])] = False
     return {store for store, waiting in pending.items() if waiting}
 
@@ -56,14 +56,17 @@ def _append(state: Path, row: dict) -> None:
         os.fsync(out.fileno())
 
 
-def remember(state: Path, store: Path, old: str, new: str, issues: list[str]) -> None:
-    missing = set(issues) - intents(state, old, new).get(store, set())
+def remember(state: Path, store: Path, old: str, new: str, issues: list[str], *, pending: bool) -> None:
+    missing = set(issues)
+    if pending:
+        missing -= intents(state, old, new).get(store, set())
     if missing:
         _append(state, {"old": old, "new": new, "store": str(store), "issues": sorted(missing)})
 
 
-def remember_published(state: Path, store: Path, old: str, new: str) -> None:
-    _append(state, {"old": old, "new": new, "store": str(store), "published": True})
+def remember_publish_result(state: Path, store: Path, old: str, new: str, *, skipped: str = "") -> None:
+    outcome = {"publish_skipped": skipped} if skipped else {"published": True}
+    _append(state, {"old": old, "new": new, "store": str(store), **outcome})
 
 
 def note(old: str, new: str) -> str:
@@ -89,8 +92,6 @@ def inspect_comments(store, old: str, new: str, intended: set[str]) -> None:
     held = {str(row["id"]) for row in rows if isinstance(row, dict) and row.get("assignee") == new and row.get("id")}
     for issue in sorted(missing):
         if issue not in held:
-            # Neither OLD (``store.issues``) nor NEW holds it: it was handed on to another
-            # session, before or after this migration re-keyed it, so nothing is left to re-key.
             store.completed.append(issue)
             continue
         comments = _bd(store.path, "comments", issue, "--json")

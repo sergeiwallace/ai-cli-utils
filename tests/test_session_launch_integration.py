@@ -17,7 +17,9 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -25,13 +27,16 @@ import libtmux
 import pytest
 from conftest import tmux_runnable
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
+from launch_lock_holder import launch_lock_held_by_child
 from launch_naming import FIRST_NAME, NAMED, human_names, titled  # noqa: F401
 from process_ownership import watch_tmux_directory
 from process_wait import process_wait_seconds
 
 from ai_cli import launch_reporter, tmux_ownership, tmux_setup
 from ai_cli.canonical_worktrees import register_canonical_worktree
-from ai_cli.main import _REMOTE_SHELL_PROBE_CMD, _do_session_launch
+from ai_cli.session_cli import install as cli_install
+from ai_cli.session_launch.launch import _do_session_launch
+from ai_cli.session_launch.remote import _REMOTE_SHELL_PROBE_CMD
 
 _TMUX_RUNNABLE, _TMUX_SKIP_REASON = tmux_runnable()
 
@@ -260,10 +265,8 @@ def patched_subprocess(tmux_server, tmp_path):
                     return _OK()
                 match = next((s for s in server.sessions if s.name == target), None)
                 if match is not None:
-                    try:
+                    with contextlib.suppress(Exception):
                         match.kill()
-                    except Exception:
-                        pass
                 return _OK()
 
             # Other tmux configuration calls — silently succeed.
@@ -299,7 +302,7 @@ def patched_subprocess(tmux_server, tmp_path):
         patch("ai_cli.main.subprocess.run", side_effect=fake_run),
         patch("ai_cli.iterm2.subprocess.run", side_effect=fake_run),
         patch(
-            "ai_cli.main._tmux_ownership.capture_tmux_session_identity",
+            "ai_cli.tmux_ownership.capture_tmux_session_identity",
             side_effect=capture_tmux_session_identity,
         ),
         patch("ai_cli.main.os.execvp", side_effect=fake_execvp),
@@ -417,6 +420,37 @@ def test_given_existing_session_when_relaunched_then_attaches_not_creates(patche
     assert after["c-myproject-tst-2"] in before_ids
 
 
+def test_given_an_existing_remote_session_when_an_ssh_reattach_reruns_the_remote_launch_then_it_attaches_and_starts_nothing(
+    patched_subprocess,
+):
+    """The remote half of a transport reattach: the remote ``ai c --is-remote NAME`` the
+    ssh ladder reruns must attach to the session already running there, never start a
+    second Claude Code session against the same work."""
+    server = patched_subprocess
+    existing = _new_live_session(server, "c-r-myproject-tst-2")
+    before = {s.name: s.id for s in server.sessions}
+
+    with (
+        patch("ai_cli.config.validate_registry_completeness", return_value=True),
+        patch("ai_cli.session.cleanup_stale_sessions"),
+        patch("ai_cli.config.get_current_project_name", return_value="myproject"),
+        patch("ai_cli.iterm2._load_iterm2_config", return_value={}),
+        patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
+        patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
+        patch("ai_cli.iterm2._configure_tmux_for_iterm2"),
+        patch("ai_cli.session_script.get_engine_script", return_value=f"{_LIVE_CHILD_COMMAND}\n"),
+        _tmux_versions_agreeing(),
+    ):
+        with pytest.raises(SystemExit):
+            _do_session_launch(**{**_base_launch_kwargs(name="2"), "is_remote": True})
+
+    assert {s.name: s.id for s in server.sessions} == before
+    assert not [cmd for cmd in server._tmux_commands if "new-session" in cmd]
+    attach_targets = [args for _file, args in server._execvp_calls if "attach-session" in args]
+    assert attach_targets, f"no tmux attach was exec'd: {server._execvp_calls}"
+    assert any(existing.name in " ".join(args) for args in attach_targets)
+
+
 def test_given_existing_session_when_reattached_on_a_terminal_then_its_input_modes_are_cleared_before_tmux_attaches(
     patched_subprocess, monkeypatch
 ):
@@ -494,7 +528,7 @@ def test_given_no_remote_session_when_relaunched_by_hand_on_a_terminal_then_its_
         with (
             _tmux_versions_agreeing(),
             patch("ai_cli.config.validate_registry_completeness", return_value=True),
-            patch("ai_cli.main._resolve_remote_project", return_value=("", "")),
+            patch("ai_cli.session_launch.remote._resolve_remote_project", return_value=("", "")),
             patch("ai_cli.session.cleanup_stale_sessions"),
             patch("ai_cli.session._tmux_session_names", side_effect=lambda: [s.name for s in server.sessions]),
             patch("ai_cli.config.get_current_project_name", return_value="myproject"),
@@ -583,7 +617,7 @@ def test_given_locally_launched_session_when_remote_client_relaunches_it_then_at
     with (
         _tmux_versions_agreeing(),
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
-        patch("ai_cli.main._resolve_remote_project", return_value=("", "")),
+        patch("ai_cli.session_launch.remote._resolve_remote_project", return_value=("", "")),
         patch("ai_cli.session.cleanup_stale_sessions"),
         patch("ai_cli.session._tmux_session_names", side_effect=lambda: [s.name for s in server.sessions]),
         patch("ai_cli.config.get_current_project_name", return_value="myhub"),
@@ -714,7 +748,7 @@ def test_given_live_remote_worktree_when_launched_from_elsewhere_then_reuses_own
         patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
         patch("ai_cli.iterm2._configure_tmux_for_iterm2"),
         patch("ai_cli.trust.ensure_workspace_trusted"),
-        patch("ai_cli.main.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
+        patch("ai_cli.session_launch.launch.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
     ):
         with pytest.raises(SystemExit) as exc_info:
             _do_session_launch(**kwargs)
@@ -787,7 +821,7 @@ def test_given_dead_remote_session_when_relaunched_from_elsewhere_then_reuses_it
         patch("ai_cli.iterm2._configure_tmux_for_iterm2"),
         patch("ai_cli.trust.ensure_workspace_trusted"),
         patch("ai_cli.session_script.get_engine_script", return_value=f"{_LIVE_CHILD_COMMAND}\n"),
-        patch("ai_cli.main.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
+        patch("ai_cli.session_launch.launch.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
     ):
         with pytest.raises(SystemExit) as exc_info:
             _do_session_launch(**kwargs)
@@ -805,6 +839,122 @@ def test_given_dead_remote_session_when_relaunched_from_elsewhere_then_reuses_it
     ] == [f"worktree {repo}", f"worktree {worktree}"]
     assert not (unrelated / ".worktrees").exists()
     assert not selected.exists()
+
+
+_LOCAL_HOME_SESSION = "c-myproject-tst-2"
+
+
+def _register_local_session(name: str, cwd: Path) -> None:
+    """Record ``name`` as this host's own launched session, the row its boot relaunch replays."""
+    from ai_cli import session_launch_state
+
+    session_launch_state.register_launch(
+        name,
+        new_start=True,
+        engine="c",
+        cwd=cwd,
+        project="myproject",
+        project_prefix="myproject",
+        options={},
+        extra_args=[],
+    )
+
+
+def _local_record(name: str) -> dict:
+    from ai_cli import session_registry
+
+    return next(r for r in session_registry.load_registry()["sessions"] if r["name"] == name)
+
+
+def _remote_side_launch(server, **overrides):
+    """Run the launch `ai c NAME -R` hands this host over ssh (`ai c --is-remote ...`)."""
+    kwargs = _base_launch_kwargs(name="2")
+    kwargs.update(is_remote=True, **overrides)
+    with (
+        _tmux_versions_agreeing(),
+        patch("ai_cli.config.validate_registry_completeness", return_value=True),
+        patch("ai_cli.session_launch.remote._resolve_remote_project", return_value=("", "")),
+        patch("ai_cli.session.cleanup_stale_sessions"),
+        patch("ai_cli.session._tmux_session_names", side_effect=lambda: [s.name for s in server.sessions]),
+        patch(
+            "ai_cli.session_registry._local_session_alive",
+            side_effect=lambda name, **_kwargs: name in [s.name for s in server.sessions],
+        ),
+        patch("ai_cli.config.get_current_project_name", return_value="myproject"),
+        patch("ai_cli.iterm2._load_iterm2_config", return_value={}),
+        patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
+        patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
+        patch("ai_cli.iterm2._configure_tmux_for_iterm2"),
+        patch("ai_cli.session_script.get_engine_script", return_value=f"{_LIVE_CHILD_COMMAND}\n"),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        _do_session_launch(**kwargs)
+    return exc_info.value.code
+
+
+def test_given_home_of_a_registered_local_session_that_is_not_running_when_launched_from_elsewhere_then_refuses_with_the_remedy(
+    patched_subprocess, tmp_path, capsys
+):
+    """After a host stop, its own session is registered but has no tmux session until the
+    host's boot relaunch brings it back. A remote launch there would allocate
+    `c-r-<ai_name>` in that session's worktree, and the boot relaunch would then start the
+    local session in the same worktree beside it."""
+    server = patched_subprocess
+    _register_local_session(_LOCAL_HOME_SESSION, tmp_path)
+
+    code = _remote_side_launch(server)
+
+    err = capsys.readouterr().err
+    assert code == 1, err
+    assert _LOCAL_HOME_SESSION in err
+    assert "registered on this host but not running" in err
+    assert "-T/--take-over" in err
+    assert "ai c myproject-tst-2 -r" in err
+    assert not server.sessions
+    assert not any(cmd[1:2] == ["new-session"] for cmd in server._tmux_commands)
+    assert not server._execvp_calls
+    assert "remote_takeover" not in _local_record(_LOCAL_HOME_SESSION)
+
+
+def test_given_home_of_a_live_local_session_when_launched_from_elsewhere_then_attaches_it(
+    patched_subprocess, tmp_path, capsys
+):
+    server = patched_subprocess
+    _register_local_session(_LOCAL_HOME_SESSION, tmp_path)
+    before_id = _new_live_session(server, _LOCAL_HOME_SESSION).id
+
+    code = _remote_side_launch(server, name=_LOCAL_HOME_SESSION)
+
+    _assert_launch_reached_exec(server, capsys)
+    assert code == 0
+    assert {s.name: s.id for s in server.sessions} == {_LOCAL_HOME_SESSION: before_id}
+    assert server._execvp_calls == [("tmux", ["tmux", "attach-session", "-d", "-t", _LOCAL_HOME_SESSION])]
+    assert "remote_takeover" not in _local_record(_LOCAL_HOME_SESSION)
+
+
+def test_given_home_of_a_registered_local_session_that_is_not_running_when_taken_over_then_launches_and_boot_relaunch_skips_it(
+    patched_subprocess, tmp_path, capsys
+):
+    from ai_cli import session_run_state
+
+    server = patched_subprocess
+    _register_local_session(_LOCAL_HOME_SESSION, tmp_path)
+
+    code = _remote_side_launch(server, take_over=True)
+
+    _assert_launch_reached_exec(server, capsys)
+    assert code == 0
+    assert [s.name for s in server.sessions] == ["c-r-myproject-tst-2"]
+    record = _local_record(_LOCAL_HOME_SESSION)
+    assert record["remote_takeover"]["session"] == "c-r-myproject-tst-2"
+    veto = session_run_state.boot_veto(
+        record,
+        cfg=session_run_state.DEFAULTS | {"on_boot": True},
+        host=record["owning_host"],
+        boot_id="next-boot",
+        alive=False,
+    )
+    assert veto == "home taken over by remote session c-r-myproject-tst-2"
 
 
 @pytest.mark.parametrize("pane", ["live", "dead"])
@@ -1314,11 +1464,11 @@ def test_given_uppercase_registered_prefix_when_new_session_launched_then_output
         patch("ai_cli.session.detect_repo_root", return_value=tmp_path),
         patch("ai_cli.session.create_worktree", return_value=(worktree, True)) as create_worktree,
         patch("ai_cli.trust.ensure_workspace_trusted"),
-        patch("ai_cli.main.repair_bare_worktree_config"),
-        patch("ai_cli.main._has_conflict_or_unknown", return_value=False),
-        patch("ai_cli.main.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
-        patch("ai_cli.main.detect_missing_tracked_symlinks", return_value=[]),
-        patch("ai_cli.main.detect_phantom_deleted_files", return_value=[]),
+        patch("ai_cli.session_launch.launch.repair_bare_worktree_config"),
+        patch("ai_cli.session_launch.launch._has_conflict_or_unknown", return_value=False),
+        patch("ai_cli.session_launch.launch.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
+        patch("ai_cli.session_launch.launch.detect_missing_tracked_symlinks", return_value=[]),
+        patch("ai_cli.session_launch.launch.detect_phantom_deleted_files", return_value=[]),
     ):
         kwargs = _base_launch_kwargs()
         kwargs["project_prefix_override"] = ""
@@ -1359,12 +1509,12 @@ def test_given_uppercase_repo_prefix_when_bare_session_launches_then_real_artifa
         patch("ai_cli.main.get_xdg_state_home", return_value=tmp_path / "state"),
         patch("ai_cli.session.cleanup_stale_sessions"),
         patch("ai_cli.trust.ensure_workspace_trusted"),
-        patch("ai_cli.main.repair_bare_worktree_config"),
+        patch("ai_cli.session_launch.launch.repair_bare_worktree_config"),
         patch("ai_cli.session.repair_bare_worktree_config"),
-        patch("ai_cli.main._has_conflict_or_unknown", return_value=False),
-        patch("ai_cli.main.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
-        patch("ai_cli.main.detect_missing_tracked_symlinks", return_value=[]),
-        patch("ai_cli.main.detect_phantom_deleted_files", return_value=[]),
+        patch("ai_cli.session_launch.launch._has_conflict_or_unknown", return_value=False),
+        patch("ai_cli.session_launch.launch.pull_rebase_autostash", return_value=(MagicMock(returncode=0), None)),
+        patch("ai_cli.session_launch.launch.detect_missing_tracked_symlinks", return_value=[]),
+        patch("ai_cli.session_launch.launch.detect_phantom_deleted_files", return_value=[]),
         patch("ai_cli.iterm2._load_iterm2_config", return_value={}),
         patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
         patch("ai_cli.iterm2._emit_iterm2_profile_setup") as emit_profile,
@@ -1675,20 +1825,21 @@ def attached_caller(tmux_server):
         return run(["tmux", "-S", socket, *args], capture_output=True, text=True, check=False, timeout=10)
 
     assert tmux("-f", os.devnull, "new-session", "-d", "-s", "caller", _LIVE_CHILD_COMMAND).returncode == 0
-    client = f"env -u TMUX tmux -S {socket} attach-session -t =caller"
+    client = ["env", "-u", "TMUX", "tmux", "-S", socket, "attach-session", "-t", "=caller"]
     started = run(
-        ["tmux", "-S", outer, "-f", os.devnull, "new-session", "-d", "-x", "120", "-y", "30", client],
+        ["tmux", "-S", outer, "-f", os.devnull, "new-session", "-d", "-x", "120", "-y", "30", *client],
         capture_output=True,
         check=False,
         timeout=10,
     )
-    assert started.returncode == 0
-    deadline = time.monotonic() + _DEAD_PANE_WAIT_SECONDS
-    while not tmux("list-clients", "-t", "=caller").stdout and time.monotonic() < deadline:
-        time.sleep(0.05)
-    pane = tmux("display-message", "-p", "-t", "=caller:", "#{pane_id}").stdout.strip()
-    caller_id = tmux("display-message", "-p", "-t", "=caller:", "#{session_id}").stdout.strip()
     try:
+        assert started.returncode == 0, started.stderr
+        deadline = time.monotonic() + _DEAD_PANE_WAIT_SECONDS
+        while not (clients := tmux("list-clients", "-t", "=caller")).stdout and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert clients.stdout, f"no client attached to the caller session: {clients.stderr}"
+        pane = tmux("display-message", "-p", "-t", "=caller:", "#{pane_id}").stdout.strip()
+        caller_id = tmux("display-message", "-p", "-t", "=caller:", "#{session_id}").stdout.strip()
         yield {"socket": socket, "pane": pane, "session_id": caller_id, "tmux": tmux}
     finally:
         run(["tmux", "-S", outer, "kill-server"], capture_output=True, check=False, timeout=10)
@@ -1703,15 +1854,15 @@ def _run_ai_c() -> object:
         for target, options in _STANDARD_LAUNCH_PATCHES:
             stack.enter_context(patch(target, **options))
         for target in (
-            "ai_cli.main._ensure_dolt_server",
-            "ai_cli.main._ensure_wake_sidecar",
-            "ai_cli.main.trigger_background_update",
+            "ai_cli.session_cli.services._ensure_dolt_server",
+            "ai_cli.session_cli.services._ensure_wake_sidecar",
+            "ai_cli.session_cli.install.trigger_background_update",
             "ai_cli.main._tunnel._ensure_nats_tunnel",
             "ai_cli.main._process_manager._start_stale_session_reaper_for_launch",
-            "ai_cli.main.run_launch_extensions",
+            "ai_cli.session_cli.command.run_launch_extensions",
         ):
             stack.enter_context(patch(target))
-        stack.enter_context(patch("ai_cli.main._auto_update_if_stale", return_value=False))
+        stack.enter_context(patch("ai_cli.self_update._auto_update_if_stale", return_value=False))
         stack.enter_context(patch("ai_cli.config.load_config", return_value={"worktree": {"enabled": False}}))
         # A launch with no terminal to attach reports the detached session and returns.
         try:
@@ -1737,13 +1888,12 @@ def test_given_a_launch_reason_in_the_environment_when_ai_c_runs_then_only_one_s
     A shell or agent inside a relaunched session carries the reason its session was handed,
     marked as inherited. ``ai c <new-name>`` run there must start the new session fresh.
     """
-    from ai_cli import main
 
     monkeypatch.setenv("AI_CLI_LAUNCH_REASON", "host_reboot")
     if inherited is None:
-        monkeypatch.delenv(main._INHERITED_LAUNCH_REASON_VAR, raising=False)
+        monkeypatch.delenv(cli_install._INHERITED_LAUNCH_REASON_VAR, raising=False)
     else:
-        monkeypatch.setenv(main._INHERITED_LAUNCH_REASON_VAR, inherited)
+        monkeypatch.setenv(cli_install._INHERITED_LAUNCH_REASON_VAR, inherited)
 
     _run_ai_c()
 
@@ -1765,7 +1915,7 @@ def test_given_reinstall_continuation_inside_tmux_when_it_hands_off_then_the_cli
     tmux = attached_caller["tmux"]
     monkeypatch.setenv("TMUX", f"{attached_caller['socket']},1,0")
     monkeypatch.setenv("TMUX_PANE", attached_caller["pane"])
-    monkeypatch.setenv(main._LAUNCH_REEXEC_ENV, "1")
+    monkeypatch.setenv(cli_install._LAUNCH_REEXEC_ENV, "1")
     monkeypatch.setattr(main.sys.stdin, "isatty", lambda: True, raising=False)
 
     code = _run_ai_c()
@@ -1806,13 +1956,13 @@ stubs = [
     ("ai_cli.iterm2._configure_tmux_for_iterm2", {}),
     ("ai_cli.session_script.get_engine_script", {"return_value": "sleep 4\\n"}),
     ("ai_cli.session._resolve_is_remote", {"return_value": False}),
-    ("ai_cli.main._ensure_dolt_server", {}),
-    ("ai_cli.main._ensure_wake_sidecar", {}),
-    ("ai_cli.main.trigger_background_update", {}),
+    ("ai_cli.session_cli.services._ensure_dolt_server", {}),
+    ("ai_cli.session_cli.services._ensure_wake_sidecar", {}),
+    ("ai_cli.session_cli.install.trigger_background_update", {}),
     ("ai_cli.main._tunnel._ensure_nats_tunnel", {}),
     ("ai_cli.main._process_manager._start_stale_session_reaper_for_launch", {}),
-    ("ai_cli.main.run_launch_extensions", {}),
-    ("ai_cli.main._auto_update_if_stale", {"return_value": False}),
+    ("ai_cli.session_cli.command.run_launch_extensions", {}),
+    ("ai_cli.self_update._auto_update_if_stale", {"return_value": False}),
     ("ai_cli.config.load_config", {"return_value": {"worktree": {"enabled": False}}}),
 ]
 with ExitStack() as stack:
@@ -1947,3 +2097,155 @@ def test_given_tmux_cuts_short_the_new_session_record_when_a_test_creates_a_sess
 
     assert created.name == "test-session"
     assert [s.name for s in tmux_server.sessions] == ["test-session"]
+
+
+def _launch_patches() -> contextlib.ExitStack:
+    stack = contextlib.ExitStack()
+    stack.enter_context(_tmux_versions_agreeing())
+    for target, value in (
+        ("ai_cli.config.validate_registry_completeness", True),
+        ("ai_cli.config.get_current_project_name", "myproject"),
+        ("ai_cli.iterm2._load_iterm2_config", {}),
+        ("ai_cli.iterm2._assign_iterm2_color_slot", None),
+        ("ai_cli.session_script.get_engine_script", f"{_LIVE_CHILD_COMMAND}\n"),
+    ):
+        stack.enter_context(patch(target, return_value=value))
+    for target in (
+        "ai_cli.session.cleanup_stale_sessions",
+        "ai_cli.iterm2._emit_iterm2_profile_setup",
+        "ai_cli.iterm2._configure_tmux_for_iterm2",
+        "ai_cli.trust.ensure_workspace_trusted",
+    ):
+        stack.enter_context(patch(target))
+    return stack
+
+
+def _session_worktree_with_staged_work(tmp_path: Path) -> tuple[Path, Path, Callable[[], int]]:
+    """A repository and its ``myproject-tst-2`` session worktree carrying 51 staged deletions.
+
+    The launch's sync resets an index with more than 50 staged deletions, so the count
+    left afterwards shows whether a launch synchronised the worktree.
+    """
+    repo = tmp_path / "myproject"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text('[tool.ai-cli]\ntask_prefix = "myproject"\n')
+
+    def git(*args, cwd=repo):
+        return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True)
+
+    git("init", "-q", "-b", "main")
+    for index in range(51):
+        (repo / f"file{index}.txt").write_text(f"{index}\n")
+    git("add", ".")
+    git("-c", "user.name=user", "-c", "user.email=test@example.com", "commit", "-q", "-m", "initial")
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], capture_output=True, check=True)
+    git("remote", "add", "origin", str(origin))
+    git("push", "-q", "origin", "main")
+    git("fetch", "-q", "origin")
+    worktree = repo / ".worktrees" / "myproject-tst-2"
+    git("worktree", "add", "-q", "-b", "wt-myproject-tst-2", str(worktree))
+    git("rm", "-q", *[f"file{index}.txt" for index in range(51)], cwd=worktree)
+
+    def staged_deletions() -> int:
+        return len(git("diff", "--cached", "--name-only", "--diff-filter=D", cwd=worktree).stdout.splitlines())
+
+    assert staged_deletions() == 51
+    return repo, worktree, staged_deletions
+
+
+def test_given_a_launch_in_flight_when_the_same_session_is_launched_then_it_waits_and_then_attaches_without_syncing(
+    patched_subprocess, tmp_path, monkeypatch, capsys
+):
+    """Two launchers of one session started seconds apart both synchronised its worktree and
+    both ran `tmux new-session`; the loser's cleanup then broke the winner's pane.
+
+    The first launch is a child holding the launch lock. While it holds it, the second
+    launch must neither sync nor create; once the first has created the session and gone,
+    the second must find it and attach.
+    """
+    server = patched_subprocess
+    server._real_git = True
+    repo, worktree, staged_deletions = _session_worktree_with_staged_work(tmp_path)
+    monkeypatch.chdir(repo)
+    target = "c-myproject-tst-2"
+    kwargs = _base_launch_kwargs(name="2")
+    kwargs.update(no_worktree=False, config={"worktree": {"enabled": True}})
+    released = threading.Event()
+
+    with launch_lock_held_by_child(target) as first:
+
+        def first_launch_finishes() -> None:
+            time.sleep(1.0)
+            _new_live_session(server, target, start_directory=str(worktree))
+            first.kill()
+            released.set()
+
+        finisher = threading.Thread(target=first_launch_finishes)
+        finisher.start()
+        try:
+            with _launch_patches(), pytest.raises(SystemExit) as exc_info:
+                _do_session_launch(**kwargs)
+        finally:
+            finisher.join()
+
+    assert released.is_set()
+    _assert_launch_reached_exec(server, capsys)
+    assert exc_info.value.code == 0
+    assert not [cmd for cmd in server._tmux_commands if "new-session" in cmd]
+    assert staged_deletions() == 51, "the waiting launch synchronised the worktree of a session it attached to"
+    assert any(target in " ".join(args) for _file, args in server._execvp_calls if "attach-session" in args)
+
+
+def test_given_a_launch_in_flight_when_the_wait_runs_out_then_the_launch_refuses_by_name_and_starts_nothing(
+    patched_subprocess, capsys
+):
+    server = patched_subprocess
+    target = "c-myproject-tst-ada"
+    kwargs = _base_launch_kwargs()
+    kwargs["config"] = {"worktree": {"enabled": False}, "session": {"launch_lock_timeout_seconds": 0.5}}
+
+    with launch_lock_held_by_child(target) as first:
+        with _launch_patches(), pytest.raises(SystemExit) as exc_info:
+            _do_session_launch(**kwargs)
+
+    shown = capsys.readouterr()
+    assert exc_info.value.code == 1
+    assert list(server.sessions) == []
+    assert not [cmd for cmd in server._tmux_commands if "new-session" in cmd]
+    assert target in shown.out + shown.err
+    assert f"pid {first.pid}" in shown.out + shown.err
+
+
+def test_given_a_launch_killed_holding_the_lock_when_the_session_is_launched_then_it_creates_it_without_waiting(
+    patched_subprocess, capsys
+):
+    server = patched_subprocess
+    target = "c-myproject-tst-ada"
+    kwargs = _base_launch_kwargs()
+    kwargs["config"] = {"worktree": {"enabled": False}, "session": {"launch_lock_timeout_seconds": 0.5}}
+
+    with launch_lock_held_by_child(target) as first:
+        first.kill()
+
+    with _launch_patches(), pytest.raises(SystemExit):
+        _do_session_launch(**kwargs)
+
+    _assert_launch_reached_exec(server, capsys)
+    assert [s.name for s in server.sessions] == [target]
+
+
+def test_given_a_launch_that_finished_when_another_process_launches_the_session_then_the_lock_is_free(
+    patched_subprocess, capsys
+):
+    """The lock is released on the way out of a launch, not only by the process ending."""
+    server = patched_subprocess
+    target = "c-myproject-tst-ada"
+    kwargs = _base_launch_kwargs()
+
+    with _launch_patches(), pytest.raises(SystemExit):
+        _do_session_launch(**kwargs)
+    _assert_launch_reached_exec(server, capsys)
+
+    with launch_lock_held_by_child(target):
+        pass

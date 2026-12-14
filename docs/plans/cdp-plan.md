@@ -2,12 +2,12 @@
 title: "CDP Browser Debug Server — Implementation Plan"
 category: plan
 tags: [cdp, chrome, devtools, browser, debugging]
-status: draft
+status: implemented
 ---
 
 # CDP Browser Debug Server — Implementation Plan
 
-**Status:** DRAFT
+**Status:** IMPLEMENTED
 
 **Created:** 2026-04-05
 
@@ -288,7 +288,7 @@ Config access: `config.get("cdp", {}).get("port", 9222)` / `.get("binary_path", 
 |------|--------|
 | `src/ai_cli/main.py` | Add `_find_chrome_binary()`, `_cmd_cdp_start()`, `_cmd_cdp_stop()`, `_cmd_cdp_status()`, dispatch block in `cli()`, DEFAULT_CONFIG comment |
 | `tests/test_cdp.py` | New test file — full coverage of all four functions |
-| `docs/roadmap/master-roadmap.md` | Add the CDP task entry |
+| `docs/roadmap/archive/master-roadmap.DO-NOT-EDIT.md` | Historical roadmap entry (archived; live tasks tracked in Beads) |
 | `docs/tools/ai-cli-usage.md` | Add `ai cdp` command reference |
 
 ### Test strategy
@@ -375,7 +375,7 @@ Update usage reference and roadmap.
 **Deliverables:**
 
 - `docs/tools/ai-cli-usage.md` — `ai cdp` section
-- `docs/roadmap/master-roadmap.md` — the CDP task marked in progress → done
+- `docs/roadmap/archive/master-roadmap.DO-NOT-EDIT.md` — historical roadmap entry (archived; live tasks tracked in Beads)
 
 **Acceptance criteria:**
 

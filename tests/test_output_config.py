@@ -73,7 +73,10 @@ def _dry_run(capsys) -> tuple[int, str, str]:
             ("ai_cli.config.validate_registry_completeness", {"return_value": True}),
             ("ai_cli.session.get_project_prefix", {"return_value": "myproject"}),
             ("ai_cli.session.is_current_project_resolved", {"return_value": True}),
-            ("ai_cli.main._resolve_session_identity", {"return_value": ("c-myproject-7", "myproject-7")}),
+            (
+                "ai_cli.session_launch.identity._resolve_session_identity",
+                {"return_value": ("c-myproject-7", "myproject-7")},
+            ),
             ("ai_cli.tmux_setup.tmux_present", {"return_value": True}),
             ("ai_cli.main.os.execvp", {"side_effect": AssertionError("a dry run must not exec")}),
         ]:
@@ -322,8 +325,11 @@ def test_given_an_output_config_when_the_session_script_emits_then_the_rendered_
     process, _, _ = _start_generated_supervisor(
         tmp_path, "/bin/bash", terminal_pgid="456", supervisor_pgid="123", extra_commands={"ai": ai_stub}
     )
-
-    _, stderr = _finish_supervisor(process)
+    try:
+        _, stderr = _finish_supervisor(process)
+    finally:
+        if process.poll() is None:
+            _finish_supervisor(process)
 
     reason = "supervisor is not in the terminal foreground process group"
     assert f"<session> session: stale-session reaper evidence disabled: {reason}\n" in stderr, stderr

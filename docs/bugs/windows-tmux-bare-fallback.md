@@ -40,7 +40,7 @@ manually edit `config.toml` before the tool is usable on Windows at all.
 
 ## Environment
 
-- OS: Windows 11 (acn-windows, Git Bash / MINGW64)
+- OS: Windows 11 (Git Bash / MINGW64)
 - `ai-cli-utils` v0.7.0 (editable install)
 - tmux: not on PATH (not installed; standard on Windows)
 
@@ -112,7 +112,7 @@ Regression test frozen in
 - [x] All 5 `TestDoSessionLaunchTmuxGuard` tests pass (including macOS/Linux behavior unchanged)
 - [x] `ruff check src/ tests/` clean
 - [x] `tests/test_main.py tests/test_config.py tests/test_sync.py`: 391 passed, 7 skipped, 6 pre-existing failures (POSIX path encoding — unrelated)
-- [x] Manual verification: `ai c 2` on acn-windows no longer errors; session launches in bare mode
+- [x] Manual verification: `ai c 2` on a Windows host no longer errors; session launches in bare mode
 
 ## Lessons Learned
 

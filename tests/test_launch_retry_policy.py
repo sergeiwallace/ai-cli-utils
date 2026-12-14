@@ -31,7 +31,7 @@ from conftest import run_cli
 from name_fleet import HOST, HOST_ALIAS, REPO, build_fleet, git
 
 from ai_cli import session_naming
-from ai_cli.main import _do_update_or_deploy
+from ai_cli.self_update import _do_update_or_deploy
 
 
 def _write_config(tmp_path: Path, monkeypatch, text: str) -> None:
@@ -71,12 +71,12 @@ def sidecar(tmp_path):
         return int(counter.read_text()) if counter.exists() else 0
 
     with ExitStack() as stack:
-        stack.enter_context(patch("ai_cli.main._ensure_dolt_server"))
+        stack.enter_context(patch("ai_cli.session_cli.services._ensure_dolt_server"))
         stack.enter_context(patch("ai_cli.main._tunnel._ensure_nats_tunnel"))
-        launched = stack.enter_context(patch("ai_cli.main._do_session_launch"))
+        launched = stack.enter_context(patch("ai_cli.session_launch.launch._do_session_launch"))
         stack.enter_context(patch("ai_cli.process_manager._start_stale_session_reaper_for_launch"))
-        stack.enter_context(patch("ai_cli.main._wake_sidecar_script", return_value=script))
-        stack.enter_context(patch("ai_cli.main._sidecar_unit_manager_available", return_value=True))
+        stack.enter_context(patch("ai_cli.session_launch.terminal._wake_sidecar_script", return_value=script))
+        stack.enter_context(patch("ai_cli.session_cli.services._sidecar_unit_manager_available", return_value=True))
         yield MagicMock(plan=plan, calls=calls, launched=launched)
 
 
@@ -159,6 +159,23 @@ if step == "hang":
     reader.start()
     reader.join(8)
     sys.exit(1)
+elif step in ("held", "released"):
+    lock = pathlib.Path((here / "client-ref-lock").read_text())
+    if step == "held":
+        import os, subprocess
+        identity = {"GIT_AUTHOR_NAME": "user", "GIT_AUTHOR_EMAIL": "user@example.com"}
+        identity |= {"GIT_COMMITTER_NAME": "user", "GIT_COMMITTER_EMAIL": "user@example.com"}
+        def remote_git(*args):
+            return subprocess.run(
+                ["git", *args], capture_output=True, text=True, check=True, env={**os.environ, **identity}
+            ).stdout.strip()
+        for ref in [r for r in remote_git("for-each-ref", "--format=%(refname)").split() if "session-names" in r]:
+            moved = remote_git("commit-tree", f"{ref}^{{tree}}", "-p", ref, "-m", "another writer")
+            remote_git("update-ref", ref, moved)
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text("")
+    else:
+        lock.unlink(missing_ok=True)
 elif step == "unresolvable":
     sys.stderr.write("fatal: unable to access 'https://example.com/env.git/': Could not resolve host: example.com\\n")
     sys.exit(128)
@@ -191,6 +208,10 @@ def launch(tmp_path, monkeypatch, register_repo):
     python = Path(sys.executable).as_posix()
     git(fleet.repo, "config", "remote.origin.uploadpack", f'"{python}" "{stub.as_posix()}" && git upload-pack')
     clock = itertools.count(start=0.0, step=3.0)
+
+    common = Path(git(fleet.repo, "rev-parse", "--git-common-dir").strip())
+    ref_lock = (common if common.is_absolute() else fleet.repo / common) / "refs/session-names/registry.lock"
+    (stub_dir / "client-ref-lock").write_text(str(ref_lock), encoding="utf-8")
 
     def plan(*steps: str) -> None:
         (stub_dir / "upload-pack-plan").write_text(" ".join(steps), encoding="utf-8")
@@ -268,6 +289,19 @@ def test_given_a_registry_remote_that_cannot_be_resolved_once_when_launching_the
 
     assert code == 0, out + err
     assert launch.calls() == 2
+    assert "name registry fetched" in _fetch_outcome(err)
+
+
+def test_given_another_fetch_holding_the_local_registry_ref_once_when_launching_then_it_is_retried_and_completes(
+    launch, monkeypatch
+):
+    _write_config(launch.tmp, monkeypatch, _FAST_FETCH)
+    launch.plan("held", "released")
+
+    code, out, err = launch.run("-d")
+
+    assert code == 0, out + err
+    assert launch.calls() == 2, _fetch_outcome(err)
     assert "name registry fetched" in _fetch_outcome(err)
 
 

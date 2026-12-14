@@ -1,0 +1,1 @@
+- The design record now describes `ai upgrade`, `ai setup` and the optional session-name registry as the code has them, and the messaging module has a module docstring.

@@ -56,12 +56,12 @@ def _ai(slot, engine: str = "c", *, worktree=None, which=None) -> tuple[int, str
             ("ai_cli.session._tmux_session_names", {"return_value": []}),
             ("ai_cli.config._get_projects_dir", {"return_value": slot["repo"].parent}),
             ("ai_cli.trust.ensure_workspace_trusted", {}),
-            ("ai_cli.main._ensure_dolt_server", {}),
+            ("ai_cli.session_cli.services._ensure_dolt_server", {}),
             ("ai_cli.tunnel._ensure_nats_tunnel", {}),
         ):
             stack.enter_context(patch(target, **kwargs))
         if which is not None:
-            stack.enter_context(patch("ai_cli.main.shutil.which", side_effect=which))
+            stack.enter_context(patch("ai_cli.session_launch.launch.shutil.which", side_effect=which))
         stack.enter_context(patch.dict(os.environ))
         os.environ.pop("TMUX", None)
         return test_session_migrate.run_cli(["ai", engine, "3", "-b", "-D", "--project-prefix", "myrepo"])

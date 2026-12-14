@@ -17,12 +17,12 @@ import textwrap
 import time
 
 import pytest
-from name_fleet import HOST, OTHER_HOST, REPO, build_fleet
+from name_fleet import FLOW_BACKEND, HOST, OTHER_HOST, REPO, build_fleet
 
 from ai_cli import name_prompt
 from ai_cli import name_registry as reg
 
-pytestmark = pytest.mark.usefixtures("registry_backend")
+pytestmark = [pytest.mark.usefixtures("registry_backend"), FLOW_BACKEND]
 
 WORDS = frozenset({"may", "sun", "dirk", "valleys"})
 SLOT = reg.Slot(repo=REPO, repo_alias=REPO, host_alias="box", label=None, machine=HOST, client="claude-code")
@@ -527,19 +527,84 @@ def test_given_a_held_confusable_alias_or_over_limit_name_and_allow_name_when_st
     assert fleet.tip() == before
 
 
+def test_given_a_dictionary_word_when_no_then_empty_answer_then_it_cancels_with_the_original_reason(fleet):
+    before = fleet.tip()
+    reader = Reader("n", "")
+
+    outcome = exits(fleet, "dirk", reader)
+
+    assert reader.asked == [word_question("dirk"), QUESTION]
+    assert outcome.code == 2
+    assert "dirk is an English dictionary word" in outcome.message
+    assert fleet.tip() == before
+    assert keep_names(fleet) == []
+
+
+def test_given_an_unknown_name_when_no_then_empty_answer_then_it_cancels_with_the_original_reason(fleet):
+    before = fleet.tip()
+    reader = Reader("n", "   ")
+
+    outcome = exits(fleet, "zara", reader)
+
+    assert reader.asked == [ADD_ZARA, QUESTION]
+    assert outcome.code == 2
+    assert "zara is not in the name database" in outcome.message
+    assert fleet.tip() == before
+
+
+def test_given_a_held_name_when_empty_answer_at_alternative_prompt_then_it_cancels_with_the_held_reason(fleet):
+    hold(fleet, "cleo")
+    before = fleet.tip()
+    reader = Reader("")
+
+    outcome = exits(fleet, "cleo", reader)
+
+    assert reader.asked == [QUESTION]
+    assert outcome.code == 2
+    assert f"cleo is held by {REPO}-two-cleo@{OTHER_HOST}" in outcome.message
+    assert fleet.tip() == before
+
+
+def test_given_a_dictionary_word_when_no_then_another_word_then_yes_then_the_second_word_is_kept_and_held(fleet):
+    reader = Reader("n", "sun", "y")
+
+    reservation = run(fleet, "dirk", reader)
+
+    assert reader.asked == [word_question("dirk"), QUESTION, word_question("sun")]
+    assert reservation.name == "sun" and reservation.kept_word and reservation.added_to_database
+    assert keep_names(fleet) == ["sun"]
+    assert "dirk" not in fleet.rows()
+
+
+def test_given_a_dictionary_word_when_no_then_another_word_then_no_then_empty_then_it_cancels_with_original_reason(
+    fleet,
+):
+    before = fleet.tip()
+    reader = Reader("n", "sun", "n", "")
+
+    outcome = exits(fleet, "dirk", reader)
+
+    assert reader.asked == [word_question("dirk"), QUESTION, word_question("sun"), QUESTION]
+    assert outcome.code == 2
+    assert "dirk is an English dictionary word" in outcome.message
+    assert fleet.tip() == before
+    assert keep_names(fleet) == []
+
+
 # --- through a pseudo-terminal --------------------------------------------------------
 
 _CHILD = textwrap.dedent(
     """
     import json, sys
     from pathlib import Path
-    from ai_cli import config, main, name_prompt
+    from ai_cli import config, name_prompt
+    from ai_cli.session_launch import identity
     from ai_cli import name_registry as reg
     repo = Path(sys.argv[1])
     registry = reg.discover().registry
     slot = reg.Slot(repo="myrepo", repo_alias="myrepo", host_alias="box", label=None, machine="box-one",
                     client="claude-code")
-    io = name_prompt.PromptIO(terminal=config._can_prompt(), ask=main._prompt_line,
+    io = name_prompt.PromptIO(terminal=config._can_prompt(), ask=identity._prompt_line,
                               say=lambda message: sys.stderr.write(message + "\\n"))
     try:
         reservation = name_prompt.choose_by_hand(registry, slot, sys.argv[3], io=io, words=frozenset(),

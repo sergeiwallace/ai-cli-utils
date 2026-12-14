@@ -15,7 +15,7 @@ from unittest.mock import patch
 import pytest
 
 from ai_cli import session_registry
-from ai_cli.main import _NamingRequest
+from ai_cli.session_launch.identity import _NamingRequest
 
 FIRST_NAME = "ada"
 NAMED = _NamingRequest(custom=FIRST_NAME)
@@ -30,7 +30,7 @@ def titled(stem: str) -> str:
 def stub_identity(engine: str, title: str, *, remote: bool = False):
     """A patch that resolves every launch's naming step to ``title`` without a registry."""
     session_id = f"{engine}{'-r' if remote else ''}-{title}"
-    return patch("ai_cli.main._resolve_session_identity", return_value=(session_id, title))
+    return patch("ai_cli.session_launch.identity._resolve_session_identity", return_value=(session_id, title))
 
 
 @pytest.fixture

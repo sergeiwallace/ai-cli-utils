@@ -1,0 +1,1 @@
+- Place a quota reading taken exactly on a weekly reset before the reset anchor in the week that reset starts, instead of the week before it, so its snapshot and burn rate count toward the right week.

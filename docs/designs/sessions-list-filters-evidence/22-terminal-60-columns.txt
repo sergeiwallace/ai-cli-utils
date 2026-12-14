@@ -1,0 +1,48 @@
+$ ai sessions list
+HOST     CLIENT        SESSION          STATUS  \
+───────────────────────────────────────────────
+host-a   Claude Code   c-myproject-1    running
+         Codex         cx-myproject-2   running
+         Antigravity   g-myproject-1    running
+         Claude Code   c-myproject-4    exited
+         Claude Code   c-myproject-5    stopped
+         Codex         cx-myproject-1   exited
+         Pi            p-myproject-1    exited
+
+host-b   Claude Code   c-webapp-1       running
+         Codex         cx-webapp-1      running
+         Antigravity   g-webapp-1       exited
+         Pi            p-webapp-1       exited
+
+SESSION          CAUSE         CHANGED              \
+───────────────────────────────────────────────────
+c-myproject-1                  2026-12-13T20:00:00Z
+cx-myproject-2                 2026-12-13T21:00:00Z
+g-myproject-1                  2026-12-13T22:00:00Z
+c-myproject-4    manual_exit   2026-12-13T23:00:00Z
+c-myproject-5
+cx-myproject-1   crash         2026-12-13T19:00:00Z
+p-myproject-1    manual_exit   2026-12-14T00:00:00Z
+
+c-webapp-1                     2026-01-04T00:00:00Z
+cx-webapp-1                    2026-01-04T00:00:00Z
+g-webapp-1       manual_exit   2026-01-04T00:00:00Z
+p-webapp-1       crash         2026-01-04T00:00:00Z
+
+SESSION          RELAUNCH
+─────────────────────────
+c-myproject-1    auto
+cx-myproject-2   auto
+g-myproject-1    auto
+c-myproject-4    auto
+c-myproject-5
+cx-myproject-1   auto
+p-myproject-1    auto
+
+c-webapp-1       auto
+cx-webapp-1      auto
+g-webapp-1       auto
+p-webapp-1       auto
+2026-12-13 20:08:12 EST [sessions] list: host-b: published s
+napshot from 2026-01-04T00:00:00Z (344 days old; stale)
+$

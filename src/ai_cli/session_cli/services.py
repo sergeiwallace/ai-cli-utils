@@ -1,0 +1,123 @@
+"""The optional Dolt server and wake sidecar a session launch ensures before it starts."""
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from .. import config as _config
+from .. import output as _out
+from .. import retry as _retry
+from ..config import load_config
+from ..output import Tag
+from ..session_launch import terminal as _terminal
+
+
+def _dolt_server_script() -> Path | None:
+    """Locate the environment's dolt_server.py without hardcoding a cross-repo path.
+
+    Most sessions launch into a repo that is NOT the one shipping the script, so a
+    bare cwd-relative lookup only ever fires inside that repository itself.
+    Deliberately config.toml-driven, not env-var-driven: ``load_config()`` is
+    re-read from disk on every call, so editing ``[dolt_server] script_path`` (or
+    ``[project] projects_dir``, which ``_find_project_dir`` already reads) takes
+    effect on the next launch -- no CC session or agent needs to restart to pick
+    up the change, which an env var would require.
+
+    Checked in order: an explicit ``[dolt_server] script_path`` override, the
+    ``[project] environment_repo`` checkout under ``[project] projects_dir`` (default
+    ``~/projects``), then a source checkout that vendors its own copy (resolved from cwd).
+    """
+    configured = load_config().get("dolt_server", {}).get("script_path")
+    if isinstance(configured, str) and configured.strip():
+        return Path(configured.strip()).expanduser()
+    for root in _terminal._environment_roots():
+        script = root / "scripts" / "dolt_server.py"
+        if script.is_file():
+            return script
+    return None
+
+
+def _ensure_dolt_server() -> None:
+    """Run the optional local Dolt supervisor before a real session launch.
+
+    The supervisor is advisory by design: it reports healthy, restarted, or the
+    visible embedded fallback itself and always permits the requested session.
+    Its output is relayed as ``[dolt_server]`` lines rather than inherited, so a
+    child's ``dolt_server: healthy`` never reaches the terminal untagged.
+
+    The wait is bounded under ``[retry.dolt_server]``. Stopping the ensure stops only this
+    wait: a server it asked the unit manager to start keeps starting, and the launch
+    continues as it does when the supervisor reports its embedded fallback.
+    """
+    script = _dolt_server_script()
+    if script is None:
+        return
+
+    def attempt(current: _retry.Attempt) -> None:
+        try:
+            _out.run_relayed(
+                Tag.DOLT_SERVER,
+                "ensure",
+                [sys.executable, str(script), "ensure", "--repo", str(Path.cwd())],
+                check=False,
+                timeout=current.timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise _DoltEnsureTimeoutError(
+                f"the Dolt server ensure did not finish within {current.timeout:g} s"
+            ) from exc
+
+    try:
+        _retry.run("dolt_server", attempt, transient=lambda exc: isinstance(exc, _DoltEnsureTimeoutError))
+    except _retry.RetryExhaustedError as exc:
+        _out.error(Tag.DOLT_SERVER, "ensure", f"{exc}; launch continues")
+
+
+class _DoltEnsureTimeoutError(Exception):
+    """The Dolt supervisor's ensure did not answer within its attempt's timeout."""
+
+
+def _sidecar_unit_manager_available() -> bool:
+    """Return whether this platform can host the supported machine sidecar unit."""
+    if sys.platform == "win32":
+        return False
+    if sys.platform == "darwin":
+        return shutil.which("launchctl") is not None
+    if sys.platform.startswith("linux"):
+        return shutil.which("systemctl") is not None
+    return False
+
+
+def _ensure_wake_sidecar(config: dict) -> None:
+    """Ask the optional sidecar CLI to idempotently ensure its machine unit."""
+    if not _sidecar_unit_manager_available():
+        return
+    script = _terminal._wake_sidecar_script()
+    if script is None:
+        if _config.get_sidecar_config(config)["enabled"]:
+            _out.warning(Tag.DAEMON, "ensure", "no wake sidecar implementation was found; launch continues")
+        return
+
+    try:
+        completed = _terminal._run_wake_sidecar(script, "ensure")
+    except _retry.RetryExhaustedError as exc:
+        _out.error(Tag.DAEMON, "ensure", f"wake sidecar failed: {exc}; launch continues")
+        return
+    except OSError as exc:
+        _out.error(Tag.DAEMON, "ensure", f"wake sidecar failed: {exc}; launch continues")
+        return
+
+    try:
+        result = json.loads(completed.stdout)
+        action = result["action"]
+        reason = result["reason"]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        _out.error(Tag.DAEMON, "ensure", "wake sidecar failed: invalid ensure response; launch continues")
+        return
+
+    if completed.returncode != 0 or action == "failed":
+        _out.error(Tag.DAEMON, "ensure", f"wake sidecar failed: {reason}; launch continues")
+    elif action == "started":
+        _out.emit(Tag.DAEMON, "ensure", "wake sidecar started", err=True)

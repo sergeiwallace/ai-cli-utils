@@ -1,0 +1,1 @@
+- Docs and one source docstring no longer name private machines, and the public-repo hygiene test now checks for those names.

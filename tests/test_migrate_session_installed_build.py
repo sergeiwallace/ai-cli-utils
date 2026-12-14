@@ -15,10 +15,10 @@ from pathlib import Path
 import pytest
 from test_session_migrate import NEW, OLD, _everything, _migrate, run_cli, slot  # noqa: F401  (slot is a fixture)
 
-from ai_cli import main
+from ai_cli import session_migrate_cli
 from ai_cli.session_migrate import BASE_MIGRATION_FORMAT, MIGRATION_FORMAT
 
-REAL_PROBE = main._installed_migration_format
+REAL_PROBE = session_migrate_cli._installed_migration_format
 FAKE_AI = str(Path("/opt/example/bin/ai"))
 UPDATE = [FAKE_AI, "update", "--force", "--quiet"]
 
@@ -49,7 +49,7 @@ class FakeAi:
 @pytest.fixture
 def installed(monkeypatch):
     """Install a :class:`FakeAi` on ``PATH``; the test sets its format."""
-    monkeypatch.setattr(main, "_installed_migration_format", REAL_PROBE)
+    monkeypatch.setattr(session_migrate_cli, "_installed_migration_format", REAL_PROBE)
     fake = FakeAi(None)
     real_which = shutil.which
     inner_run = subprocess.run

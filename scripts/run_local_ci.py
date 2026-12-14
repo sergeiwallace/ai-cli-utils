@@ -117,11 +117,25 @@ def _git(root: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
 
 
+def _bash() -> str | None:
+    """The bash on PATH by absolute path, or None when there is none or it is the WSL launcher.
+
+    Windows starts ``System32\\bash.exe`` for a bare ``bash`` before it searches PATH, and that
+    launcher cannot see this checkout, so a step must name the resolved path instead.
+    """
+    found = shutil.which("bash")
+    if found is None:
+        return None
+    if sys.platform == "win32" and "system32" in (part.lower() for part in Path(found).parts):
+        return None
+    return found
+
+
 def _preflight(name: str, check: Check, report: bool, root: Path) -> str | None:
     if sys.platform not in check.platforms:
         raise Refusal(f"{name} runs on {', '.join(check.platforms)}; this machine is {sys.platform}")
-    if sys.platform == "win32" and not shutil.which("bash"):
-        raise Refusal(f"{name} runs its steps in an MSYS2 shell; start this script from one")
+    if _bash() is None:
+        raise Refusal(f"{name} runs its steps in bash; on Windows start this script from an MSYS2 shell")
     missing = [tool for tool in check.tools if shutil.which(tool) is None]
     if missing:
         raise Refusal(f"{name} needs {', '.join(missing)} on PATH, as its CI job installs")
@@ -181,10 +195,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"run_local_ci: {refusal}", file=sys.stderr)
         return 2
 
+    bash = _bash()
     passed = True
     for command in planned:
         print(f"run_local_ci: $ {command}", flush=True)
-        if subprocess.run(["bash", "-c", command], cwd=ROOT, check=False).returncode != 0:
+        if subprocess.run([bash, "-c", command], cwd=ROOT, check=False).returncode != 0:
             passed = False
             break
     print(f"run_local_ci: {args.check} {'passed' if passed else 'failed'}")

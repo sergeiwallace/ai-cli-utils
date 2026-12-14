@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 import pytest
+from process_ownership import spawn_owned
 
 from ai_cli.event_bus import LocalBus
 
@@ -91,7 +92,7 @@ def _rows(db: Path) -> list[tuple]:
 
 
 def _spawn(code: str, *args: object) -> subprocess.Popen:
-    return subprocess.Popen(
+    return spawn_owned(
         [sys.executable, "-c", code, *map(str, args)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

@@ -132,6 +132,7 @@ class DoltRegistry(reg.FleetRegistry):
                 input=input,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=budget,
                 cwd=str(cwd or self.path),
                 env=self.dolt_env(),

@@ -16,25 +16,31 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import click
+import portalocker
 import psutil
+from portalocker.exceptions import LockException
 
 from . import (
     canonical_worktrees,
-    chief_of_staff,
     config,
+    firstmate,
+    host_fence,
     name_registry,
     output,
     session_boot_unit,
+    session_list_filter,
     session_list_view,
     session_naming,
     session_publish_timer,
     session_reconcile,
+    session_restart_policy,
     session_state_publish,
     tmux_binary,
 )
 from . import session_registry as registry
 from . import session_run_state as state
 from .cli_help import HelpGroup
+from .live_sessions import live_codex_sessions
 from .name_sqlite import SqliteRegistry
 from .output import Untagged
 from .process_probe import StartTimeMatch, normalize_proc_start, probe_for
@@ -55,6 +61,50 @@ def sessions(ctx):
 
 
 sessions.add_command(enrol)
+
+
+@sessions.group("_host-fence", hidden=True, help="Manage this boot's automatic launch fence.")
+def host_fence_command():
+    pass
+
+
+@host_fence_command.command("take", help="Hold automatic launches for this boot.")
+@click.option("-r", "--request-id", required=True, help="Request claiming the launch fence")
+def take_host_fence(request_id):
+    try:
+        host_fence.take(request_id)
+    except (ValueError, OSError, registry.RegistryError, LockException) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@host_fence_command.command("release", help="Release an owned launch fence.")
+@click.option("-r", "--request-id", required=True, help="Request that owns the launch fence")
+def release_host_fence(request_id):
+    try:
+        host_fence.release(request_id)
+    except (ValueError, OSError, registry.RegistryError, LockException) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@host_fence_command.command("status", help="Show the launch fence and pending pre-fence reservations.")
+@click.option("-j", "--json", "as_json", is_flag=True, help="Print the fence and reservations as JSON")
+def host_fence_status(as_json):
+    try:
+        result = host_fence.status()
+    except (ValueError, OSError, registry.RegistryError, psutil.Error) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if as_json:
+        output.raw(Untagged.JSON, json.dumps(result))
+    elif result["state"] == "none":
+        output.raw(Untagged.INTERNAL_REPLY, "none")
+    else:
+        label = "held, stale boot" if result["state"] == "stale-boot" else "held"
+        output.raw(
+            Untagged.INTERNAL_REPLY,
+            f"{label} by {result['holder']} (request {result['request_id']}, boot {result['boot_id']})",
+        )
+        for row in result["reservations"]:
+            output.raw(Untagged.INTERNAL_REPLY, f"pending launch: {row['name']} (pid {row['pid']})")
 
 
 @sessions.command(
@@ -112,7 +162,10 @@ def exit_receipt(name, generation, timeout):
 @click.argument("name")
 @click.option("--launch-metadata", hidden=True, help="Generated launcher metadata for registration recovery")
 @click.option("--supervisor-pid", type=int, hidden=True, help="Internal: the PID of the session's supervisor process")
-def begin(name, launch_metadata, supervisor_pid):
+@click.option(
+    "--full-exit-protocol", is_flag=True, hidden=True, help="Internal: the supervisor speaks the full-exit protocol"
+)
+def begin(name, launch_metadata, supervisor_pid, full_exit_protocol):
     # Acquisition precedes the generated shell's terminal reset. A previous
     # agent may have left extended keys enabled, encoding Ctrl+C as text. Use
     # the controlling terminal: stdout is a captured generation-token reply.
@@ -187,9 +240,16 @@ def begin(name, launch_metadata, supervisor_pid):
         if supervisor_pid is not None:
             parent = psutil.Process(supervisor_pid)
             supervisor = {"pid": parent.pid, "started_at": parent.create_time()}
+            if full_exit_protocol:
+                supervisor["full_exit_protocol"] = state.FULL_EXIT_PROTOCOL
         output.raw(
             Untagged.INTERNAL_REPLY,
-            state.begin(name, recovery_recipe=recipe, supervisor=supervisor),
+            state.begin(
+                name,
+                recovery_recipe=recipe,
+                supervisor=supervisor,
+                authorization=os.environ.get(state.FULL_EXIT_START_ENV, ""),
+            ),
         )
     except Exception as exc:
         raise click.ClickException(f"cannot acquire a durable supervisor generation: {exc}") from exc
@@ -210,7 +270,7 @@ _BIND_TMUX_TIMEOUT_SECONDS = 10
 @click.argument("session_id")
 @click.argument("token")
 def bind_exit_tmux(name, generation, session_id, token):
-    from .session_exit import TmuxIdentity, _tmux_server
+    from .session_exit import TmuxIdentity, _tmux_server, full_exit_socket
 
     if not re.fullmatch(r"\$[0-9]+", session_id) or not re.fullmatch(r"[A-Za-z0-9_-]+", token):
         raise click.ClickException("invalid tmux identity")
@@ -234,11 +294,36 @@ def bind_exit_tmux(name, generation, session_id, token):
         if row.get("generation") != generation or supervisor.get("generation") != generation:
             raise ValueError("stale supervisor generation")
         supervisor["tmux"] = {"session_id": session_id, "generation": token}
+        if supervisor.get("full_exit_protocol") == state.FULL_EXIT_PROTOCOL:
+            supervisor["full_exit_tmux"] = full_exit_socket(session_id, server)
         return True
 
     try:
         registry._mutate(bind, timeout=2)
-    except (ValueError, OSError, registry.RegistryError) as exc:
+    except (ValueError, OSError, psutil.Error, registry.RegistryError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@sessions.command("_supervisor-full-exit", hidden=True)
+@click.argument("name")
+@click.argument("generation")
+@click.argument("supervisor_pid", type=int, required=False)
+@click.option("-e", "--explicit-start", is_flag=True, help="Honor explicit authorization for the initial spawn")
+def supervisor_full_exit(name, generation, supervisor_pid, explicit_start):
+    from . import session_exit
+
+    try:
+        doc = registry.load_registry()
+        row = next((r for r in doc["sessions"] if r.get("kind") == "local" and r.get("name") == name), None)
+        authorization = "explicit" if explicit_start else ""
+        if row is None or supervisor_pid is None:
+            if row is not None and row.get("generation") != generation:
+                raise ValueError("stale supervisor generation")
+            held = bool(state.full_exit(row or {}) or host_fence.refusal(doc, authorization))
+        else:
+            held = session_exit.supervisor_full_exit(name, generation, supervisor_pid, authorization=authorization)
+        output.raw(Untagged.INTERNAL_REPLY, "hold" if held else "continue")
+    except (ValueError, OSError, psutil.Error, registry.RegistryError, session_exit.LockException) as exc:
         raise click.ClickException(str(exc)) from exc
 
 
@@ -249,14 +334,33 @@ def sequence():
 
 @sessions.command(
     "publish",
-    help="Publish a snapshot of the session registry to the configured publication repo, when it "
-    "has unpublished changes and the debounce window has passed",
+    help="Publish a session snapshot to the configured repo. A missing snapshot or a changed "
+    "publication host ID publishes immediately. Other updates wait for the debounce window.",
 )
 @click.option("-n", "--now", is_flag=True, help="Ignore the debounce window")
 @click.option("-t", "--tick", is_flag=True, help="Run one publication timer tick")
 def publish(now, tick):
     result = session_state_publish.publish(now=now, tick=tick)
     output.emit(output.Tag.SESSIONS, "sync", result.reason)
+
+
+@sessions.command(
+    "census",
+    help="Print the live interactive Codex sessions this launcher manages as a JSON array of "
+    "{thread_id, registry_record_id} rows. An empty array is a successful census with no live session and "
+    "null means a required source could not be read. All three exit 0, so a caller reads the result from "
+    "stdout. Read-only",
+)
+@click.option(
+    "-j",
+    "--json",
+    "as_json",
+    is_flag=True,
+    expose_value=False,
+    help="Accepted for symmetry with `ai sessions list`; the output is always JSON",
+)
+def census():
+    output.raw(Untagged.JSON, json.dumps(live_codex_sessions()))
 
 
 def _local_host(doc: dict, cfg: dict | None = None) -> str:
@@ -285,6 +389,7 @@ def _group_hosts(cfg: dict, group_host: str, local: str, published_local: str) -
 
     remote = cfg.get("remote", {})
     machines = remote.get("machines", {}) if isinstance(remote, dict) else {}
+    fleet = config._fleet_registry_for(cfg)
     hosts = {}
     notes = []
     for index, member in enumerate(members, start=1):
@@ -302,8 +407,10 @@ def _group_hosts(cfg: dict, group_host: str, local: str, published_local: str) -
                 f"Group member {name}: its publication host ID could not be resolved. "
                 "Set the host ID in [machine] session_group_members or [remote.machines.<alias>] host_id."
             )
-        elif host not in (local, published_local):
-            hosts[host] = hosts.get(host, True) and alias and "host_id" not in machine
+        else:
+            host = (fleet.canonical(host) or host) if fleet else host
+            if host not in (local, published_local):
+                hosts[host] = hosts.get(host, True) and alias and "host_id" not in machine
     return hosts, notes
 
 
@@ -320,7 +427,7 @@ def _earlier_boot_gone(record: dict, boot: str | None) -> bool:
 def _snapshot_rows(host: str, doc: dict) -> list[session_list_view.Row]:
     rows = []
     for name, fields in doc["sessions"].items():
-        if not isinstance(fields, dict):
+        if not isinstance(fields, dict) or fields.get("probe"):
             continue
         rows.append(
             session_list_view.Row(
@@ -402,34 +509,90 @@ def _canonical_rows(
 
 @sessions.command(
     "list",
-    help="List sessions as a table grouped by host, active sessions first. Personal profiles include their "
+    help="List sessions as a table grouped by host, active sessions first: every session in scope, active "
+    "and inactive, unless a filter narrows it. Personal profiles include their "
     "machine host group by default. Work, client and unclassified profiles show this host only. "
-    "-a/--all adds inactive and canonical registry sessions in scope. Peer snapshots older than seven days "
+    "-t/--status, -c/--client, -H/--host and -n/--name keep matching rows; each repeats or takes "
+    "comma-separated values, which are ORed, and different filters are ANDed. -F/--sql-filter takes an "
+    "SQL WHERE body over host, client, name, status, cause, changed and relaunch, for example "
+    "\"client IN ('codex', 'agy') AND status = 'active'\", and replaces the [sessions_list] filter. "
+    "-a/--all drops the [sessions_list] filter. Peer snapshots older than seven days "
     "are marked stale. -S/--scope requests host, group or fleet within the machine "
-    "profile's limit. -g/--group-by and -s/--sort-by override the [sessions_list] "
-    "defaults in config.toml. A running record from an earlier boot of this host that tmux and the process "
-    "table prove gone shows as stale with cause host_reboot. -j/--json prints this host's records, each with earlier_boot_gone",
+    "profile's limit. -C/--columns sets the exact columns and their order; -C, -g/--group-by and "
+    "-s/--sort-by override the [sessions_list] defaults in config.toml. A table wider than the terminal "
+    "splits into column blocks, each holding SESSION. A running record from an earlier boot of this host that tmux and the process "
+    "table prove gone shows as stale with cause host_reboot. -j/--json prints this host's records, each with "
+    "earlier_boot_gone",
 )
 @click.option("-j", "--json", "as_json", is_flag=True, help="Print this host's registry records as JSON")
 @click.option(
-    "-a", "--all", "show_all", is_flag=True, default=None, help="Include inactive and canonical registry sessions"
+    "-a",
+    "--all",
+    "show_all",
+    is_flag=True,
+    default=None,
+    help="List every session in scope, dropping the [sessions_list] filter",
 )
+@click.option(
+    "-t",
+    "--status",
+    "statuses",
+    multiple=True,
+    metavar="STATUSES",
+    help=f"Keep these statuses: {', '.join((*session_list_view.STATUSES, *session_list_filter.STATUS_GROUPS))}",
+)
+@click.option(
+    "-c",
+    "--client",
+    "clients",
+    multiple=True,
+    metavar="CLIENTS",
+    help="Keep these clients: claude-code (cc), codex (cx), antigravity (agy) or pi",
+)
+@click.option("-H", "--host", "hosts", multiple=True, metavar="GLOBS", help="Keep hosts matching these IDs or globs")
+@click.option(
+    "-n", "--name", "names", multiple=True, metavar="GLOBS", help="Keep session names matching these names or globs"
+)
+@click.option("-F", "--sql-filter", metavar="EXPR", help="Keep rows matching an SQL WHERE body; empty for none")
 @click.option(
     "-S",
     "--scope",
     type=click.Choice(session_list_view.SCOPES),
     help="Request this host, its machine host group, or the fleet within the profile's limit",
 )
+@click.option(
+    "-C",
+    "--columns",
+    metavar="KEYS",
+    help=f"Comma-separated columns in display order: {', '.join(session_list_view.FIELDS)}",
+)
 @click.option("-g", "--group-by", type=click.Choice(session_list_view.GROUP_KEYS), help="Column to group rows by")
 @click.option(
     "-s",
     "--sort-by",
     metavar="KEYS",
-    help=f"Comma-separated sort keys, first key first: {', '.join(session_list_view.SORT_KEYS)}",
+    help=f"Comma-separated sort keys, first key first, each KEY or KEY:asc or KEY:desc: "
+    f"{', '.join(session_list_view.SORT_KEYS)}",
 )
-def list_sessions(as_json=False, show_all=None, scope=None, group_by=None, sort_by=None):
+def list_sessions(
+    as_json=False,
+    show_all=None,
+    statuses=(),
+    clients=(),
+    hosts=(),
+    names=(),
+    sql_filter=None,
+    scope=None,
+    columns=None,
+    group_by=None,
+    sort_by=None,
+):
     if as_json and scope in ("group", "fleet"):
         raise click.UsageError("-j/--json prints this host's registry only; drop -S/--scope or -j")
+    if as_json and (statuses or clients or hosts or names or sql_filter is not None or columns is not None):
+        raise click.UsageError(
+            "-j/--json prints this host's registry records unfiltered; drop -t, -c, -H, -n, -F and -C, or -j"
+        )
     try:
         cfg = config.load_config(read_only=True)
         view = session_list_view.settings(cfg)
@@ -440,12 +603,26 @@ def list_sessions(as_json=False, show_all=None, scope=None, group_by=None, sort_
             narrowed = narrowed if configured else ""
         if sort_by is not None:
             view["sort_by"] = session_list_view.parse_sort(sort_by, "-s/--sort-by")
-    except session_list_view.ViewError as exc:
+        if columns is not None:
+            view["columns"] = session_list_view.parse_columns(columns, "-C/--columns")
+        configured_filter = sql_filter is None and not show_all and bool(view["filter"].strip())
+        keep = session_list_filter.build(
+            {
+                "status": ("-t/--status", statuses),
+                "client": ("-c/--client", clients),
+                "host": ("-H/--host", hosts),
+                "name": ("-n/--name", names),
+            },
+            view["filter"] if configured_filter else sql_filter or "",
+            f"[sessions_list] filter in {config.config_file_text()}" if configured_filter else "-F/--sql-filter",
+        )
+    except (session_list_view.ViewError, session_list_filter.FilterError) as exc:
         raise click.UsageError(str(exc)) from exc
     session_reconcile.reconcile()
     session_reconcile.age_out()
     doc = registry.load_registry()
     boot = registry.current_boot_id()
+    runtime_records = [record for record in doc["sessions"] if not record.get("probe")]
     records = [
         {
             "name": r["name"],
@@ -455,14 +632,16 @@ def list_sessions(as_json=False, show_all=None, scope=None, group_by=None, sort_
             "relaunch": r.get("relaunch", "auto"),
             "earlier_boot_gone": _earlier_boot_gone(r, boot),
         }
-        for r in doc["sessions"]
+        for r in runtime_records
     ]
     if as_json:
         output.raw(Untagged.JSON, json.dumps(records))
         return
     local = _local_host(doc, cfg)
-    rows = [
-        session_list_view.Row(
+    rows = []
+    connections = []
+    for record, r in zip(runtime_records, records, strict=True):
+        row = session_list_view.Row(
             host=local,
             name=r["name"],
             status=session_list_view.STALE if r["earlier_boot_gone"] else r["run_state"],
@@ -470,8 +649,7 @@ def list_sessions(as_json=False, show_all=None, scope=None, group_by=None, sort_
             changed=r["changed_at"],
             relaunch=r["relaunch"],
         )
-        for r in records
-    ]
+        (connections if record.get("kind") == "remote" else rows).append(row)
     notes = [narrowed] if narrowed else []
     here = session_naming.machine_identity(local)
     wanted: dict[str, bool] | None = {}
@@ -492,6 +670,9 @@ def list_sessions(as_json=False, show_all=None, scope=None, group_by=None, sort_
                 if here.matches(host) or host == published_local:
                     continue
                 published = snapshots.hosts.get(host)
+                if published is None and wanted is not None:
+                    former = config.fleet_former_host_ids(host) - {local, published_local}
+                    published = next((snapshots.hosts[old] for old in sorted(former) if old in snapshots.hosts), None)
                 if published is None:
                     if snapshots.problem:
                         continue
@@ -509,22 +690,22 @@ def list_sessions(as_json=False, show_all=None, scope=None, group_by=None, sort_
                 rows += _snapshot_rows(host, published)
                 notes.append(_snapshot_note(host, published.get("published_at"), now))
     group = group_by or view["group_by"]
-    everything = view["show_all"] if show_all is None else show_all
-    if everything:
-        rows += _canonical_rows(here, wanted)
+    rows += connections
+    rows += _canonical_rows(here, wanted)
     by_name: dict[str, session_list_view.Row] = {}
     for row in rows:
         by_name.setdefault(row.name, row)
     groups = session_list_view.arrange(
-        by_name.values(), local_host=local, group_by=group, sort_by=view["sort_by"], show_all=everything
+        by_name.values(), local_host=local, group_by=group, sort_by=view["sort_by"], keep=keep
     )
     if groups:
-        headers, cells = session_list_view.table(groups, group)
-        output.table(headers, cells)
+        shown = session_list_view.table(groups, group, view["columns"])
+        output.table(shown.headers, shown.cells, repeat=shown.identity, titles=shown.titles)
+    elif keep is not None:
+        hint = "; -a/--all drops the [sessions_list] filter" if configured_filter else ""
+        output.emit(output.Tag.SESSIONS, "list", f"no sessions match the filters{hint}")
     else:
-        shown = "sessions" if everything else "running sessions"
-        hint = "" if everything else "; -a/--all shows every row"
-        output.emit(output.Tag.SESSIONS, "list", f"no {shown} recorded{hint}")
+        output.emit(output.Tag.SESSIONS, "list", "no sessions recorded")
     for note in notes:
         output.emit(output.Tag.SESSIONS, "list", note)
 
@@ -536,6 +717,83 @@ def _session_slug(_ctx, _param, value):
     if value is not None and not re.fullmatch(_SESSION_SLUG, value):
         raise click.BadParameter("invalid session name; use only letters, digits, underscores and hyphens")
     return value
+
+
+@click.command("set-restart", help="Set or clear a session's restart overrides.")
+@click.argument("session", callback=_session_slug)
+@click.option(
+    "-r", "--relaunch", type=click.Choice([*session_restart_policy.MODES, "default"]), help="Process restart policy"
+)
+@click.option(
+    "-a", "--reattach", type=click.Choice([*session_restart_policy.MODES, "default"]), help="Terminal reattach policy"
+)
+@click.option("-i", "--after", help="Comma-separated machine_reboot and terminal_quit_or_crash values, or default")
+def set_restart(session, relaunch, reattach, after):
+    updates = {"relaunch": relaunch, "reattach": reattach, "if_running_after": after}
+    if all(value is None for value in updates.values()):
+        raise click.UsageError("Specify at least one of --relaunch, --reattach or --after")
+    if after not in (None, "default"):
+        updates["if_running_after"] = [value.strip() for value in after.split(",")]
+        if not session_restart_policy._valid_setting("if_running_after", updates["if_running_after"]):
+            raise click.BadParameter(
+                "expected machine_reboot, terminal_quit_or_crash, or both separated by a comma",
+                param_hint="--after",
+            )
+
+    def change(doc):
+        record = session_restart_policy._find_session(doc, session)
+        previous = record.get("restart", {})
+        overrides = dict(previous) if isinstance(previous, dict) else {}
+        for key, value in updates.items():
+            if value == "default":
+                overrides.pop(key, None)
+            elif value is not None:
+                overrides[key] = value
+        if overrides == previous:
+            return False
+        if overrides:
+            record["restart"] = overrides
+        else:
+            record.pop("restart", None)
+        return True
+
+    try:
+        registry._mutate(change, timeout=2)
+    except (ValueError, OSError, registry.RegistryError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    output.emit(output.Tag.SESSIONS, "session", f"Updated restart settings for {session}")
+
+
+@click.command(
+    "explain-restart", help="Show current restart settings, facts and recent decisions without writing state."
+)
+@click.argument("session", required=False, callback=_session_slug)
+@click.option(
+    "-t",
+    "--trigger",
+    type=click.Choice(session_restart_policy.TRIGGERS),
+    default="on_demand",
+    show_default=True,
+    help="Restart trigger to explain",
+)
+@click.option("-j", "--json", "as_json", is_flag=True, help="Print JSON")
+def explain_restart(session, trigger, as_json):
+    try:
+        report = session_restart_policy._explain(session, trigger)
+    except (ValueError, OSError, registry.RegistryError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if as_json:
+        output.raw(Untagged.JSON, json.dumps(report, default=str))
+        return
+    for decision in report["decisions"]:
+        output.emit(output.Tag.SESSIONS, "session", f"Session {decision['session']}")
+        for key, value in decision.items():
+            if key not in ("session", "stale_keys"):
+                output.emit(output.Tag.SESSIONS, "session", f"  {key}: {json.dumps(value, default=str)}")
+        for entry in report["history"][decision["session"]]:
+            output.emit(output.Tag.SESSIONS, "session", f"  Logged decision: {json.dumps(entry)}")
+    for key, replacement in report["stale_keys"].items():
+        output.emit(output.Tag.SESSIONS, "session", f"  {key} -> {replacement}")
 
 
 def int_exit_marker(tmux_session: str) -> Path:
@@ -728,12 +986,18 @@ def _owned_record(doc: dict, slug: str) -> dict:
     raise click.ClickException(f"{slug}: foreign or remote session; not owned by this host{detail}")
 
 
-@sessions.command(
-    "wind-down",
-    help="Stop a running session for a maintenance window, recording maintenance_wind_down so the "
-    "boot relaunch or a named relaunch brings it back",
+@sessions.command("wind-down")
+@click.argument("slug", required=False, callback=_session_slug)
+@click.option(
+    "-o",
+    "--operation",
+    type=click.Choice(
+        ["contract", "preflight", "arm", "claim-quit", "ack-quit", "complete", "status", "admission", "cancel"]
+    ),
+    help="Run a full-exit operation with JSON output. Preflight and arm read the request options as JSON from stdin.",
 )
-@click.argument("slug", callback=_session_slug)
+@click.option("-g", "--generation", help="Expected launcher generation for the full-exit operation")
+@click.option("-r", "--request-id", help="Stable identifier shared by all operations for this full exit")
 @click.option(
     "-t",
     "--timeout",
@@ -743,8 +1007,64 @@ def _owned_record(doc: dict, slug: str) -> dict:
     help="Seconds to wait for the session to exit",
 )
 @click.option("-d", "--dry-run", is_flag=True, help="Check the session and print the plan without writing or stopping")
-def wind_down(slug, timeout, dry_run):
-    """Record the wind-down cause first, then end the session through its wrapper's clean exit."""
+def wind_down(slug, operation, generation, request_id, timeout, dry_run):
+    """Stop a running session for a maintenance window.
+
+    With just a session name, stop the session and record maintenance_wind_down so boot replay
+    or a named relaunch can bring it back.
+
+    Full-exit callers require protocol version 1 from `ai sessions wind-down -o contract`.
+    Bind the request to the current session generation. Preflight and arm read an object with
+    `source` (maintenance or handoff), `reboot_auto_launch` (a resolved boolean), and
+    `reboot_source`. Arm also needs the absolute path to the checkpoint JSON file. Its
+    `name`, `request_id`, `generation`, `conversation_id`, and `agent` (the `pid` and
+    `started_at` returned by preflight) bind the saved checkpoint to this exit.
+
+    Proceed with native quit only when claim-quit returns `quit_authorized: true`. After
+    submitting quit, report it with ack-quit. Retry complete until it verifies the stopped
+    client, supervisor and tmux session, or read the current state with status. Cancel is
+    available before quit is claimed. Admission checks automatic actions against the expected
+    generation. Only a completed exit with reboot auto-launch enabled can be reserved by boot
+    replay on a different boot. An explicit local named launch can supersede a completed exit.
+    """
+    if operation:
+        from . import session_exit, session_restart
+
+        if operation == "contract":
+            output.raw(Untagged.JSON, json.dumps({"version": state.FULL_EXIT_PROTOCOL}))
+            return
+        if (
+            dry_run
+            or not slug
+            or not generation
+            or (operation != "admission" and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", request_id or ""))
+        ):
+            raise click.UsageError(
+                "full exit requires a session, expected generation and request ID (except admission)"
+            )
+        try:
+            payload = json.loads(sys.stdin.read(65537)) if operation in ("arm", "preflight") else {}
+            if not isinstance(payload, dict):
+                raise ValueError("full exit expects a JSON object")
+            reply = session_exit.full_exit_operation(slug, generation, request_id or "", operation, payload)
+        except (
+            ValueError,
+            OSError,
+            RuntimeError,
+            psutil.Error,
+            subprocess.SubprocessError,
+            session_exit.LockException,
+            session_restart.Refusal,
+        ) as exc:
+            reason = "invalid full-exit request JSON" if isinstance(exc, json.JSONDecodeError) else str(exc)
+            output.raw(
+                Untagged.JSON, json.dumps({"version": state.FULL_EXIT_PROTOCOL, "allowed": False, "error": reason})
+            )
+            raise click.exceptions.Exit(1) from exc
+        output.raw(Untagged.JSON, json.dumps({"version": state.FULL_EXIT_PROTOCOL, **reply}))
+        return
+    if not slug or generation or request_id:
+        raise click.UsageError("provide a session name, or specify a full-exit operation")
     selected = {}
 
     def change(doc):
@@ -840,7 +1160,7 @@ def repair_policy(dry_run):
 
 def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migration: bool = False) -> None:
     from .launch_logging import create_launch_log
-    from .main import _do_session_launch
+    from .session_launch.launch import _do_session_launch
 
     recipe = record["boot_recipe"]
     options = recipe["options"]
@@ -849,13 +1169,15 @@ def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migr
     previous_cwd = Path.cwd()
     # A replay writes a launch log like `ai c` does, and its session script appends to it, so
     # what it reported (a partial migration it started past, a crash) can be read after the fact.
-    launch_log = create_launch_log(record["name"])
+    launch_log = create_launch_log(record["name"], entry=f"relaunch ({cause})" if cause else "boot relaunch")
     previous_sink = output.attach_file_sink(launch_log.write_line)
-    role_names = (chief_of_staff.ROLE_ENV, chief_of_staff.FM_HOME_ENV)
+    role_names = (firstmate.ROLE_ENV, firstmate.FM_HOME_ENV)
     previous_role_env = {name: os.environ.get(name) for name in role_names}
     for name in role_names:
         os.environ.pop(name, None)
-    os.environ.update(chief_of_staff.verified_chief_environment(recipe["session_name"]))
+    os.environ.update(firstmate.verified_chief_environment(recipe["session_name"]))
+    from .launch_permissions import AgyLaunchOverrides
+
     try:
         os.chdir(recipe["cwd"])
         _do_session_launch(
@@ -866,6 +1188,7 @@ def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migr
             bare=False,
             notify=options.get("notify", False),
             sandbox=options.get("sandbox", False),
+            unlocked=options.get("unlocked", False),
             no_worktree=True,
             remote=False,
             project=recipe["project"],
@@ -884,9 +1207,15 @@ def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migr
                 cause or record.get("boot_decision", {}).get("cause") or state.cause(record, registry.current_boot_id())
             ),
             launch_log_path=str(launch_log.path) if launch_log.path is not None else None,
+            agy_overrides=AgyLaunchOverrides.from_recipe_dict(options.get("agy_options")),
+            full_exit_boot=record["generation"] if state.full_exit(record).get("boot_reservation") else "",
         )
-    except Exception as exc:
-        launch_log.record_exception(exc)
+    except (Exception, SystemExit) as exc:
+        detail = _launch_failure(exc)
+        output.error(output.Tag.SESSIONS, "session", f"{record['name']}: {detail}")
+        state.LOGGER.error("%s: %s", record["name"], detail)
+        if isinstance(exc, Exception):
+            launch_log.record_exception(exc)
         raise
     finally:
         output.attach_file_sink(previous_sink)
@@ -901,10 +1230,15 @@ def _launch_recipe(record: dict, *, cause: str | None = None, allow_partial_migr
 
 def _launch_failure(exc: BaseException) -> str:
     """The recorded reason a replay did not start: a partial-migration refusal names its finish command."""
-    from .main import PartialMigrationRefusal
+    from .session_launch.migration import PartialMigrationRefusal
 
     if isinstance(exc, PartialMigrationRefusal):
         return f"refused: {exc.reason}"
+    detail = " ".join(str(exc).split()).strip()
+    if len(detail) > 500:
+        detail = detail[:497] + "..."
+    if detail:
+        return f"launch failed ({type(exc).__name__}: {detail})"
     return f"launch failed ({type(exc).__name__})"
 
 
@@ -924,7 +1258,7 @@ def _earlier_boot_run(record: dict, host: str, boot: str | None) -> bool:
     """Whether ``record`` still claims a run of this host that an earlier boot started."""
     if record.get("kind") != "local" or not session_naming.machine_identity(host).matches(record.get("owning_host")):
         return False
-    if not boot:
+    if not boot or state.full_exit(record):
         return False
     if state.tombstone_path(record["name"], host).exists():
         return False
@@ -997,6 +1331,8 @@ def _relaunch_named(slug: str, *, dry_run: bool, allow_partial_migration: bool =
 
     def select(doc):
         record = _owned_record(doc, slug)
+        if refusal := host_fence.refusal(doc) or state.start_refusal(record):
+            raise click.ClickException(f"{slug}: {refusal}; use an explicit local named launch")
         alive = registry._local_session_alive(slug)
         if alive is not False:
             reason = "tmux session already exists" if alive else "tmux liveness could not be established"
@@ -1034,9 +1370,10 @@ def _relaunch_named(slug: str, *, dry_run: bool, allow_partial_migration: bool =
         return True
 
     registry._mutate(finish, timeout=2)
-    state.LOGGER.info("%s: %s", slug, reason)
     if failed:
+        state.LOGGER.error("%s: %s", slug, reason)
         raise click.ClickException(f"{slug}: {reason}")
+    state.LOGGER.info("%s: %s", slug, reason)
     output.emit(output.Tag.SESSIONS, "session", f"{slug}: {reason}")
 
 
@@ -1069,6 +1406,9 @@ def relaunch(slug, boot, dry_run, allow_partial_migration):
         if not dry_run:
             session_reconcile.reconcile(names={slug})
         _relaunch_named(slug, dry_run=dry_run, allow_partial_migration=allow_partial_migration)
+        return
+    if refusal := host_fence.refusal(registry.load_registry()):
+        output.emit(output.Tag.SESSIONS, "session", refusal)
         return
     if not dry_run:
         session_reconcile.reconcile()
@@ -1104,6 +1444,9 @@ def relaunch(slug, boot, dry_run, allow_partial_migration):
         def reserve(
             current, snapshot=snapshot, readiness=readiness, selected=selected, initial_veto=veto, gone=gone, down=down
         ):
+            if refusal := host_fence.refusal(current):
+                selected.update(veto=refusal)
+                return False
             for record in current["sessions"]:
                 if (record.get("kind"), record.get("owning_host"), record.get("name")) != (
                     snapshot.get("kind"),
@@ -1112,6 +1455,14 @@ def relaunch(slug, boot, dry_run, allow_partial_migration):
                 ):
                     continue
                 reason = _boot_check(record, cfg, host, boot_id, booted) or initial_veto or readiness
+                if (state.full_exit(snapshot) or state.full_exit(record)) and record.get("generation") != snapshot.get(
+                    "generation"
+                ):
+                    return False
+                intent = state.full_exit(record)
+                if intent.get("boot_reservation"):
+                    selected.update(record=deepcopy(record), veto=reason)
+                    return False
                 # A concurrent explicit launch can change the recipe during the wait.
                 if reason is None and record.get("boot_recipe") != snapshot.get("boot_recipe"):
                     reason = "boot recipe changed during readiness wait"
@@ -1122,7 +1473,11 @@ def relaunch(slug, boot, dry_run, allow_partial_migration):
                     "at": registry._now(),
                 }
                 if reason is None:
-                    record.update(relaunched_boot_id=boot_id, run_state="relaunched", changed_at=registry._now())
+                    if intent:
+                        intent["boot_reservation"] = boot_id
+                        record["relaunched_boot_id"] = boot_id
+                    else:
+                        record.update(relaunched_boot_id=boot_id, run_state="relaunched", changed_at=registry._now())
                 elif (
                     gone
                     and this_boot is not None
@@ -1140,8 +1495,9 @@ def relaunch(slug, boot, dry_run, allow_partial_migration):
         registry._mutate(reserve, timeout=2)
         if not selected:
             continue
-        record, veto = selected["record"], selected["veto"]
+        veto = selected["veto"]
         if veto is None:
+            record = selected["record"]
             try:
                 _launch_recipe(record, allow_partial_migration=allow_partial_migration)
                 reason = "relaunched detached"
@@ -1157,7 +1513,16 @@ def relaunch(slug, boot, dry_run, allow_partial_migration):
                         and session_naming.machine_identity(host).matches(item.get("owning_host"))
                         and item.get("relaunched_boot_id") == boot_id
                     ):
-                        item.setdefault("boot_decision", record["boot_decision"])["reason"] = reason
+                        decision = item.setdefault("boot_decision", record["boot_decision"])
+                        if state.full_exit(record) and item.get("generation") not in (
+                            record["generation"],
+                            decision.get("replacement_generation"),
+                        ):
+                            return False
+                        if reason == "relaunched detached" and state.full_exit(item):
+                            decision["reason"] = "boot launch submitted; awaiting supervisor generation"
+                        else:
+                            decision["reason"] = reason
                         return True
                 return False
 
@@ -1218,6 +1583,7 @@ def _boot_unit_command(action):
             result = session_boot_unit.manage(action, on_boot=on_boot, dry_run=dry_run)
         except (OSError, RuntimeError, ValueError) as exc:
             message = str(exc) if isinstance(exc, (RuntimeError, ValueError)) else type(exc).__name__
+            state.LOGGER.error("boot unit %s failed: %s", action, message)
             raise click.ClickException(f"boot unit failed: {message}") from exc
         if dry_run:
             output.raw(Untagged.SERVICE_UNIT, result)
@@ -1255,24 +1621,41 @@ def _run_on_this_terminal(command: list[str]) -> int:
 
 @sessions.command("_run", hidden=True, context_settings={"ignore_unknown_options": True})
 @click.option("-l", "--launch-log", default="", help="Launch log that records why the agent ended")
+@click.option("-p", "--probe", is_flag=True, hidden=True, help="Run a throwaway probe")
 @click.argument("name")
 @click.argument("command", nargs=-1, type=click.UNPROCESSED, required=True)
-def run_once(launch_log, name, command):
+def run_once(launch_log, name, command, probe):
     """Keep a local lifecycle owner around bare and once-only agent processes."""
-    from .launch_logging import AGENT_DIAGNOSTIC_ENV, agent_program, record_agent_exit
+    from .launch_logging import AGENT_DIAGNOSTIC_ENV, LAUNCH_LOG_ENV, agent_program, record_agent_exit
 
-    generation = state.begin(name, command=list(command))
-    sequence = time.monotonic_ns()
-    if not state.mark_running(name, generation=generation, sequence=sequence):
-        raise click.ClickException("startup persistence failed; agent was not started")
+    generation = None
+    if not probe:
+        try:
+            generation = state.begin(
+                name, command=list(command), authorization=os.environ.pop(state.FULL_EXIT_START_ENV, "")
+            )
+        except (ValueError, OSError, registry.RegistryError, LockException) as exc:
+            raise click.ClickException(str(exc)) from exc
+        if not state.mark_running(name, generation=generation, sequence=time.monotonic_ns()):
+            raise click.ClickException("startup persistence failed; agent was not started")
     cause = "manual_exit"
     failure: OSError | None = None
     diagnostic_path = os.environ.pop(AGENT_DIAGNOSTIC_ENV, "")
+    is_slot_trampoline = any(tok in ("ai_cli.agy_session", "ai_cli.codex_session") for tok in command)
+    previous_launch_log_env = os.environ.get(LAUNCH_LOG_ENV)
+    if launch_log and is_slot_trampoline:
+        os.environ[LAUNCH_LOG_ENV] = launch_log
     started = time.monotonic()
     try:
         status = _run_on_this_terminal(list(command))
     except OSError as exc:
         cause, status, failure = "unknown", 1, exc
+    finally:
+        if launch_log and is_slot_trampoline:
+            if previous_launch_log_env is None:
+                os.environ.pop(LAUNCH_LOG_ENV, None)
+            else:
+                os.environ[LAUNCH_LOG_ENV] = previous_launch_log_env
     record_agent_exit(
         name=name,
         path=launch_log,
@@ -1283,7 +1666,7 @@ def run_once(launch_log, name, command):
         diagnostic_path=diagnostic_path,
         record_clean_exit=True,
     )
-    while not state.mark_exited(
+    while generation is not None and not state.mark_exited(
         name, cause, {"source": "single-run", "status": status}, generation=generation, sequence=time.monotonic_ns()
     ):
         output.error(output.Tag.SESSIONS, "exit", "session exit persistence failed; retrying local safety write")
@@ -1308,3 +1691,24 @@ def render_title():
     from .agy_quota import cmd_render_agy_title
 
     sys.exit(cmd_render_agy_title())
+
+
+@click.command(
+    "retire-identity",
+    help=(
+        "Retire a registered Claude Code, Codex, or Antigravity session by its title. "
+        "Stop the session, disable automatic relaunch, clear its run-state records, and reserve its name. "
+        "Preserve the worktree and branch. A fresh heartbeat blocks retirement."
+    ),
+)
+@click.argument("name")
+def retire_identity_command(name):
+    import psutil
+
+    from .session_retire import RetireError, retire_identity
+
+    try:
+        retired = retire_identity(name, lambda line: output.emit(output.Tag.RETIRE, "retire", line))
+    except (RetireError, OSError, RuntimeError, ValueError, psutil.Error, portalocker.exceptions.LockException) as exc:
+        raise click.ClickException(str(exc)) from exc
+    output.raw(Untagged.RETIRE_IDENTITY, f"{'retired' if retired else 'already retired'}: {name}")

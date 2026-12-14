@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from process_ownership import owned_process
 
-from ai_cli.main import _write_launch_script_if_changed
+from ai_cli.session_launch.engine_command import _write_launch_script_if_changed
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="session scripts are POSIX shell scripts")
 

@@ -34,6 +34,7 @@ from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import patch
 
+import posix_shell
 import pytest
 from conftest import TMUX_REQUIRED_REMEDY, tmux_runnable
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
@@ -42,7 +43,7 @@ from legacy_run_state import legacy_run_state_helpers  # noqa: F401  (autouse fi
 from process_ownership import watch_tmux_directory
 from process_wait import process_wait_seconds
 
-from ai_cli.main import _do_session_launch
+from ai_cli.session_launch.launch import _do_session_launch
 from ai_cli.session_script import SESSION_SHELL_PREFERENCE, get_engine_script
 
 # Binaries the launch path and the harness scripts legitimately reach for. The
@@ -205,27 +206,50 @@ def _wait_for_file(path: Path, timeout: float | None = None) -> bool:
     return False
 
 
-def _wait_while_launching(done: Callable[[], bool], launches: Path, max_windows: int = 5) -> bool:
+def _wait_while_launching(
+    done: Callable[[], bool],
+    launches: Path,
+    max_windows: int = 5,
+    *,
+    window: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[bool, str]:
     """Wait for ``done``, allowing ``_OBSERVE_SECONDS`` after each new agent launch.
 
     A multi-launch sequence under one fixed window fails on a contended host even
     though every restart happens, just slowly. Only a stall of a full window with no
     new launch is a failure; ``max_windows`` caps the total so a loop that never
-    stops relaunching still ends.
+    stops relaunching still ends. Returns ``(completed, timing_report)`` listing
+    each measured launch duration and the configured per-launch and total budgets.
     """
-    started = time.monotonic()
+    per_launch_budget = _OBSERVE_SECONDS if window is None else window
+    total_budget = per_launch_budget * max_windows
+    started = clock()
+    last_change = started
     last = None
-    deadline = started + _OBSERVE_SECONDS
+    durations: list[str] = []
+    deadline = started + per_launch_budget
+
+    def _report(now: float) -> str:
+        formatted = ", ".join(durations) if durations else "none"
+        return (
+            f"launch_durations=[{formatted}], elapsed={now - started:.2f}s, "
+            f"per_launch_budget={per_launch_budget:.1f}s, total_budget={total_budget:.1f}s"
+        )
+
     while not done():
-        now = time.monotonic()
-        if now >= deadline or now - started >= _OBSERVE_SECONDS * max_windows:
-            return False
+        now = clock()
         seen = launches.read_text().strip() if launches.exists() else None
-        if seen != last:
+        if seen and seen != last:
+            durations.append(f"#{seen}: {now - last_change:.2f}s")
             last = seen
-            deadline = now + _OBSERVE_SECONDS
-        time.sleep(0.1)
-    return True
+            last_change = now
+            deadline = now + per_launch_budget
+        if now >= deadline or now - started >= total_budget:
+            return False, _report(now)
+        sleep(0.1)
+    return True, _report(clock())
 
 
 def _session_alive(sock: str, session_id: str) -> bool:
@@ -345,7 +369,7 @@ def _invoke_run_agent(tmp_path: Path, bin_dir: Path, agent_marker: Path) -> subp
         f'run_agent touch "{agent_marker}"\n'
         f'echo "RUN_AGENT_RC=$?"\n'
     )
-    bash = shutil.which("bash") or "/bin/bash"
+    bash = posix_shell.require_bash()
     return subprocess.run(
         [bash, str(harness)],
         capture_output=True,
@@ -454,7 +478,7 @@ def test_given_restarting_agent_when_direnv_is_available_then_environment_loads_
         f'run_agent sh -c \'test "$DIRENV_TEST_VALUE" = loaded && touch "{second_marker}"; exit 4\'\n'
     )
 
-    bash = shutil.which("bash") or "/bin/bash"
+    bash = posix_shell.require_bash()
     result = subprocess.run(
         [bash, str(harness)],
         capture_output=True,
@@ -584,7 +608,7 @@ def test_given_three_slow_agent_failures_when_session_runs_then_restart_loop_sto
     # cannot satisfy the test by stopping the first attempt for a timing reason.
     script.write_text(rendered.replace(fast_crash_guard, "if false; then"))
     script.chmod(0o755)
-    shell = shutil.which("bash")
+    shell = posix_shell.bash()
     assert shell is not None
     runner = tmp_path / "slow-failure-runner.sh"
     runner.write_text(
@@ -636,7 +660,7 @@ def test_given_three_slow_agent_failures_when_session_runs_then_restart_loop_sto
         check=False,
     )
     assert started, f"the slow failing agent never started: {initial_pane.stdout!r} {initial_pane.stderr!r}"
-    _wait_while_launching(circuit_breaker_reported, launches)
+    _, timing = _wait_while_launching(circuit_breaker_reported, launches)
     final_pane = subprocess.run(
         ["tmux", "-S", real_tmux_socket, "capture-pane", "-p", "-t", session_name, "-S", "-80"],
         capture_output=True,
@@ -645,7 +669,7 @@ def test_given_three_slow_agent_failures_when_session_runs_then_restart_loop_sto
     )
     launch_count = launches.read_text().strip() if launches.exists() else "missing"
     assert circuit_breaker_reported(), (
-        f"slow failures kept restarting without a stop after {launch_count} attempts: {final_pane.stdout!r}"
+        f"slow failures kept restarting without a stop after {launch_count} attempts ({timing}): {final_pane.stdout!r}"
     )
     assert launches.read_text().strip() == "3", "the breaker must stop the third consecutive failure"
 
@@ -698,7 +722,7 @@ def test_given_agents_that_each_ran_healthily_when_they_fail_three_times_then_se
     session_name = "p-myproject-healthy"
     rendered = get_engine_script("p", "healthy", session_name, "p-myproject-", "myproject", worktree_dir=str(tmp_path))
     script.write_text(rendered.replace("_healthy_agent_seconds=60", "_healthy_agent_seconds=4"))
-    shell = shutil.which("bash")
+    shell = posix_shell.bash()
     assert shell is not None
     runner = tmp_path / "healthy-runner.sh"
     runner.write_text(
@@ -720,7 +744,7 @@ def test_given_agents_that_each_ran_healthily_when_they_fail_three_times_then_se
     )
     assert created.returncode == 0, created.stderr
 
-    _wait_while_launching(fourth.exists, launches)
+    _, timing = _wait_while_launching(fourth.exists, launches)
     pane = subprocess.run(
         ["tmux", "-S", real_tmux_socket, "capture-pane", "-p", "-t", session_name, "-S", "-80"],
         capture_output=True,
@@ -728,8 +752,38 @@ def test_given_agents_that_each_ran_healthily_when_they_fail_three_times_then_se
         check=False,
     ).stdout
     launch_count = launches.read_text().strip() if launches.exists() else "missing"
-    assert fourth.exists(), f"the session stopped restarting healthy agents after {launch_count} launches: {pane!r}"
+    assert fourth.exists(), (
+        f"the session stopped restarting healthy agents after {launch_count} launches ({timing}): {pane!r}"
+    )
     assert "AI CLI keeps failing to start" not in pane, pane
+
+
+def test_given_wait_while_launching_exceeds_budget_when_launches_stall_then_report_states_durations_and_budget(
+    tmp_path,
+):
+    launches = tmp_path / "launches"
+    now = [0.0]
+
+    def fake_sleep(dt: float) -> None:
+        now[0] += 5.0
+        if now[0] == 5.0:
+            launches.write_text("1\n")
+        elif now[0] == 15.0:
+            launches.write_text("2\n")
+
+    completed, report = _wait_while_launching(
+        lambda: False,
+        launches,
+        max_windows=5,
+        window=12.0,
+        clock=lambda: now[0],
+        sleep=fake_sleep,
+    )
+    assert not completed
+    assert "#1: 5.00s" in report
+    assert "#2: 10.00s" in report
+    assert "per_launch_budget=12.0s" in report
+    assert "total_budget=60.0s" in report
 
 
 def _start_restarting_claude_session(
@@ -1029,7 +1083,7 @@ def test_given_direnv_available_when_once_launched_then_the_engine_runs_under_di
     # untouched: `_find_envrc` still reads the real .envrc above, `_direnv_prefix`
     # still makes the real decision, and the stub direnv below is really exec'd by
     # the command the launch path produced.
-    with patch("ai_cli.main._direnv_env_usable", return_value=True):
+    with patch("ai_cli.session_launch.terminal._direnv_env_usable", return_value=True):
         argv = _capture_once_argv(tmp_path)
     interpreter, command = argv[-3], argv[-1]
 

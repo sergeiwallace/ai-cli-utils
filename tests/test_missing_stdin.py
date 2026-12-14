@@ -20,7 +20,7 @@ def test_given_no_stdin_when_a_session_launches_then_it_is_treated_as_no_termina
     monkeypatch.setattr(sys, "stdin", None)
     seen: dict = {}
 
-    with patch("ai_cli.main._do_session_launch", side_effect=lambda **kwargs: seen.update(kwargs)):
+    with patch("ai_cli.session_launch.launch._do_session_launch", side_effect=lambda **kwargs: seen.update(kwargs)):
         code, _, stderr = run_cli(["ai", "c", *flags, "-d", "1"])
 
     assert code == 0, stderr

@@ -8,12 +8,10 @@ A failure of the configured command prints one warning and the session still sta
 
 from __future__ import annotations
 
-import shutil
 import subprocess
-from pathlib import Path
 
 from . import config as _config
-from . import output
+from . import configured_command, output
 
 
 def _warn(message: str) -> None:
@@ -30,11 +28,9 @@ def register(client: str) -> None:
     if settings is None:
         return
     argv = [word.replace(_config.SESSION_REGISTER_PLACEHOLDER, client) for word in settings["command"]]
-    # A bare name is looked up on PATH here, so Windows also finds .cmd and .bat programs.
-    resolved = shutil.which(argv[0]) if Path(argv[0]).name == argv[0] else None
-    argv = [resolved or argv[0], *argv[1:]]
     timeout = settings["timeout_seconds"]
     try:
+        argv = configured_command.resolve(argv)
         # Output is captured: the hook's stdout is its reply to the client.
         result = subprocess.run(
             argv,

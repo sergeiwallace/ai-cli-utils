@@ -65,7 +65,14 @@ from jinja2.sandbox import SandboxedEnvironment
 from . import output as _out
 from .config import get_canonical_source_repo, get_fleet_registry_path
 from .copier_mirror_lock import CopierMirrorLockError, copier_mirror_lock
-from .copier_pr import EnvironmentSyncError, PendingUpdatePR, _open_update_pr, sync_locked_environment
+from .copier_pr import (
+    EnvironmentSyncError,
+    PendingUpdatePR,
+    _github_repo_is_archived,
+    _open_update_pr,
+    push_env,
+    sync_locked_environment,
+)
 from .copier_recovery import (
     UnfiledRecoveryIssue,
     _anchor_failed_update,
@@ -75,6 +82,7 @@ from .copier_recovery import (
     _push_backup_anchor,
 )
 from .git_repair import _creator_env, _git_env, repair_bare_worktree_config
+from .git_transport import remote_refuses_writes
 from .output import Tag
 
 EX_CONFIG = 78
@@ -138,6 +146,14 @@ class RecoveredPushFailure:
 
     anchor_ref: str
     push_error: str
+
+
+@dataclass(frozen=True)
+class RecoveredCommitFailure:
+    """A rejected update commit preserved under a verified backup ref."""
+
+    anchor_ref: str
+    commit_error: str
 
 
 def write_copier_update_inspection(inspection: CopierUpdateInspection, output_path: Path) -> None:
@@ -263,7 +279,7 @@ def _reachable_source(source: str) -> str:
     """A GitHub SSH template source this host cannot reach is read over HTTPS instead.
 
     A project stores whichever spelling the machine that generated it used. A host with SSH keys
-    keeps the stored SSH URL; a host that authenticates over HTTPS (fw-lnx) cannot clone
+    keeps the stored SSH URL; a host that authenticates over HTTPS cannot clone
     it, so every update of such a project failed before Copier ran. The stored answer is untouched:
     only this run's source changes, and the answers file is restored afterwards.
     """
@@ -570,7 +586,7 @@ def _load_mirror_excludes(projects_dir: Path) -> dict[str, tuple[str, ...]]:
     return {source_repo: tuple(sorted(paths))}
 
 
-def _load_archived_repos(projects_dir: Path) -> frozenset[str]:
+def _load_archived_repos(projects_dir: Path, *, include_retired_stores: bool = False) -> frozenset[str]:
     """Names of repositories the fleet manifest marks archived.
 
     A stale copy of one can linger in the projects directory with no remote and no issue store,
@@ -585,10 +601,16 @@ def _load_archived_repos(projects_dir: Path) -> frozenset[str]:
     except (OSError, UnicodeError, yaml.YAMLError):
         _out.warning(Tag.COPIER, "update", f"Could not read {path}. Continuing without archived-repo exclusions.")
         return frozenset()
-    rows = data.get("archived_repos") if isinstance(data, dict) else None
-    if not isinstance(rows, list):
+    if not isinstance(data, dict):
         return frozenset()
-    return frozenset(row["repo"] for row in rows if isinstance(row, dict) and isinstance(row.get("repo"), str))
+    sections = ("archived_repos", "retired_stores") if include_retired_stores else ("archived_repos",)
+    return frozenset(
+        row["repo"]
+        for section in sections
+        if isinstance(rows := data.get(section), list)
+        for row in rows
+        if isinstance(row, dict) and isinstance(row.get("repo"), str)
+    )
 
 
 def _mirror_skip_note(paths: tuple[str, ...]) -> str:
@@ -930,7 +952,38 @@ def _verify_update_parity(
         path for path in template_paths if path not in {"copier.yml", "copier.yaml"} and not path.startswith(".copier-")
     }
     expected_paths -= ignored_paths
-    missing_paths = sorted(path for path in expected_paths if not (_path_candidates(path) & changed_paths))
+
+    def carries_template_change(path: str) -> bool:
+        """Whether the project's own copy of a modified file already holds every line each static hunk sets."""
+        if not _path_candidates(path) & (previous_template_paths or set()):
+            return False
+        hunks = [hunk for hunk in template_hunks if _path_candidates(hunk[0]) & _path_candidates(path)]
+        if not hunks or any(
+            path not in verified_render_paths and marker in line
+            for _, removed, added in hunks
+            for line in (*removed, *added)
+            for marker in ("{{", "{%")
+        ):
+            return False
+        for candidate in _path_candidates(path):
+            try:
+                lines = Counter(
+                    (project_dir / candidate).read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+                )
+            except OSError:
+                continue
+            if all(
+                Counter(added) <= lines and not any(line in lines for line in removed if line not in added)
+                for _, removed, added in hunks
+            ):
+                return True
+        return False
+
+    missing_paths = sorted(
+        path
+        for path in expected_paths
+        if not (_path_candidates(path) & changed_paths) and not carries_template_change(path)
+    )
     if missing_paths:
         return f"template parity failed: missing changed file(s): {', '.join(missing_paths)}"
 
@@ -1555,6 +1608,19 @@ def _prepare_dependencies(wt_dir: Path) -> str | None:
     return _run_js_e2e_installs(e2e_installs)
 
 
+def fast_forward_main_tree(root: Path) -> bool:
+    """Fast-forward the shared main working tree to its upstream, never rewriting its commits."""
+    fetched = subprocess.run(
+        ["git", "-C", str(root), "fetch", "origin"], capture_output=True, env=_git_env(), check=False
+    )
+    if fetched.returncode != 0:
+        return False
+    merged = subprocess.run(
+        ["git", "-C", str(root), "merge", "--ff-only", "@{upstream}"], capture_output=True, env=_git_env(), check=False
+    )
+    return merged.returncode == 0
+
+
 def _do_update_in_worktree(
     wt_dir: Path,
     root: Path,
@@ -1575,8 +1641,9 @@ def _do_update_in_worktree(
       conflict  — merge conflicts — detail = list[str] of relative paths
       parityfail — a template file or hunk did not land — detail = str (message)
       prpending: update has an open pull request, detail = PendingUpdatePR
+      commitfail — commit hook rejected the update — detail = str (diagnostics)
       pushfail  — committed but push or PR failed — detail = str (diagnostics)
-      failed    — copier or commit failed — detail = str (message)
+      failed    — copier or prerequisite step failed — detail = str (message)
     """
     update_error, original_answers, template_changes = _run_copier_update(
         wt_dir, copier_bin, resolved_source, mirror_excludes=mirror_excludes
@@ -1653,8 +1720,9 @@ def _do_update_in_worktree(
         if commit.returncode == 0 or attempt == 1 or not _hooks_rewrote_files(wt_dir):
             break
     if commit.returncode != 0:
-        # A commit failure is retried as transient; the isolated target is discarded.
-        return "failed", (commit.stderr.strip() or commit.stdout.strip() or "commit failed")
+        # Preserve hook-rejected updates under a backup anchor instead of discarding them.
+        commit_report = "\n".join(part for part in (commit.stdout.strip(), commit.stderr.strip()) if part)
+        return "commitfail", (commit_report or "commit failed")
 
     if inspect:
         commit_hash = subprocess.run(
@@ -1677,6 +1745,10 @@ def _do_update_in_worktree(
     except EnvironmentSyncError as exc:
         return "failed", str(exc)
 
+    head_subject = _git_read(["-C", str(wt_dir), "log", "-1", "--format=%s", "HEAD"])
+    if head_subject is not None and head_subject.strip() == "Backup failed template update":
+        return "pushfail", "Refusing to push a backup anchor commit to main; re-commit with a conventional message."
+
     report = "Direct push to main is gated by the fleet project registry."
     if not pr_only and _has_merge_queue(wt_dir):
         pr_only = True
@@ -1686,14 +1758,11 @@ def _do_update_in_worktree(
             ["git", "-C", str(wt_dir), "push", "origin", "HEAD:main"],
             capture_output=True,
             text=True,
-            env=_git_env(),
+            env=push_env(),
             check=False,
         )
         if pushed.returncode == 0:
-            # Keep the repo's main working tree in sync with what we just shipped.
-            subprocess.run(
-                ["git", "-C", str(root), "pull", "--rebase"], capture_output=True, env=_git_env(), check=False
-            )
+            fast_forward_main_tree(root)
             repair_bare_worktree_config(root)
             return "ok", delivered_update if inspect else ""
         # Hooks may report on stdout while Git's closing failure line is on stderr.
@@ -1725,15 +1794,16 @@ def _update_one_isolated(
     *,
     mirror_excludes: tuple[str, ...] = (),
     pr_only: bool = False,
-) -> tuple[str, str | list[str] | DeliveredUpdate | RecoveredPushFailure | PendingUpdatePR]:
+) -> tuple[str, str | list[str] | DeliveredUpdate | RecoveredPushFailure | RecoveredCommitFailure | PendingUpdatePR]:
     """Update one repo in an isolated temp worktree. Returns (status, detail).
 
-    On ok/nochange/failed/prpending the temp worktree is removed. Conflicts and semantic
-    failures and rejected pushes are anchored and removed. Recovery failures keep
-    the checkout and return ``recoveryfail``. A
+    On ok/nochange/failed/prpending the temp worktree is removed. Conflicts, semantic
+    failures, commit hook rejections, and rejected pushes are anchored and removed.
+    Recovery failures keep the checkout and return ``recoveryfail``. A
     leftover from a prior run that is not provably disposable returns ``kept`` with
     its path and reason, and nothing is removed. When inspect=True, an ok result
     contains copied content before that cleanup.
+    A confirmed read-only remote returns ``archived`` after a clean checkout is removed.
     """
     root = _repo_root(project_dir)
     if root is None:
@@ -1807,10 +1877,20 @@ def _update_one_isolated(
         assert isinstance(detail, DeliveredUpdate)
         detail = DeliveredUpdate(project_dir, detail.commit_hash, detail.changed_files)
 
-    if status in ("conflict", "parityfail", "pushfail"):
+    if status in ("conflict", "parityfail", "pushfail", "commitfail"):
         dirty = _git_read(["-C", str(wt_dir), "status", "--porcelain"])
         if dirty is None:
             return "recoveryfail", f"{wt_dir}: backup anchor: could not inspect failed update; nothing removed"
+        if (
+            status == "pushfail"
+            and not dirty.strip()
+            and isinstance(detail, str)
+            and remote_refuses_writes(detail, include_forbidden=False)
+        ):
+            _cleanup_worktree(root, wt_dir, branch)
+            if not _worktree_removed(root, wt_dir, branch):
+                return "recoveryfail", f"{wt_dir}: archived repository worktree or branch cleanup failed"
+            return "archived", ""
         # A rejected push may retain only an actual committed update ahead of the
         # original base. Resolve HEAD in root, not in the linked checkout.
         keep_commit = False
@@ -1850,6 +1930,20 @@ def _update_one_isolated(
                     _report_unfiled_recovery_issue(filed)
                 except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
                     filing_error = str(exc)
+            elif status == "commitfail":
+                assert isinstance(detail, str)
+                try:
+                    filed = _file_recovery_issue(
+                        root,
+                        ref,
+                        [],
+                        f"{project_answers.get('_commit')}..{template_commit}",
+                        detail,
+                        failure_label="Commit failure output:",
+                    )
+                    _report_unfiled_recovery_issue(filed)
+                except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                    filing_error = str(exc)
             if keep_commit:
                 _clean_anchored_pushfail(root, wt_dir, branch, ref)
             else:
@@ -1864,6 +1958,9 @@ def _update_one_isolated(
             if status == "pushfail":
                 assert isinstance(detail, str)
                 detail = RecoveredPushFailure(ref, detail)
+            elif status == "commitfail":
+                assert isinstance(detail, str)
+                detail = RecoveredCommitFailure(ref, detail)
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
             return "recoveryfail", f"{wt_dir}: recovery failed: {exc}"
 
@@ -1959,15 +2056,24 @@ def _run_isolated(
 ) -> int | CopierUpdateInspection:
     """Isolated-worktree flow. Returns exit code."""
     gated_projects = set()
+    skipped = 0
     if push:
         try:
             gated_projects = _load_gated_main_projects()
         except (OSError, ValueError):
             _out.error(Tag.COPIER, "update", "Could not read the fleet project registry for main push gates.")
             return EX_CONFIG
+        active_projects = []
+        for project in projects:
+            if _github_repo_is_archived(project):
+                _out.emit(Tag.COPIER, "update", f"  {project.name}... skipped: archived")
+                skipped += 1
+            else:
+                active_projects.append(project)
+        projects = active_projects
     with _prepared_copier_sources(projects) as prepared_sources:
         return _run_isolated_prepared(
-            projects, copier_bin, push, inspect, prepared_sources, mirror_excludes or {}, gated_projects
+            projects, copier_bin, push, inspect, prepared_sources, mirror_excludes or {}, gated_projects, skipped
         )
 
 
@@ -1979,6 +2085,7 @@ def _run_isolated_prepared(
     prepared_sources: dict[Path, PreparedCopierSource],
     mirror_excludes: dict[str, tuple[str, ...]],
     gated_projects: set[str],
+    skipped: int,
 ) -> int | CopierUpdateInspection:
     """Run isolated updates while their run-scoped template snapshots exist."""
     _out.emit(Tag.COPIER, "update", f"Updating {len(projects)} project(s) [isolated worktree → main]:\n")
@@ -2019,6 +2126,9 @@ def _run_isolated_prepared(
             pending += 1
         elif status == "nochange":
             _out.cont(Tag.COPIER, "update", "· no changes" + note)
+        elif status == "archived":
+            _out.cont(Tag.COPIER, "update", "skipped: archived")
+            skipped += 1
         elif status == "conflict":
             assert isinstance(detail, list)  # conflict status returns list[str] of paths
             _out.cont(
@@ -2037,6 +2147,17 @@ def _run_isolated_prepared(
                 "✗ TEMPLATE PARITY FAILED — saved in backup anchor; see recovery issue" + note,
             )
             _out.emit(Tag.COPIER, "update", f"    {detail}")
+            failed += 1
+            has_partial_mutation = True
+        elif status == "commitfail":
+            assert isinstance(detail, RecoveredCommitFailure)
+            _out.cont(
+                Tag.COPIER,
+                "update",
+                f"✗ COMMIT FAILED — saved in backup anchor {detail.anchor_ref}; see recovery issue" + note,
+            )
+            for line in detail.commit_error.splitlines():
+                _out.emit(Tag.COPIER, "update", f"    {line}")
             failed += 1
             has_partial_mutation = True
         elif status == "pushfail":
@@ -2077,12 +2198,17 @@ def _run_isolated_prepared(
             else:
                 has_transient_failure = True
 
+    skip_note = f", {skipped} skipped" if skipped else ""
     if failed:
-        _out.emit(Tag.COPIER, "update", f"{failed} project(s) had errors or conflicts — resolve before continuing.")
+        _out.emit(
+            Tag.COPIER,
+            "update",
+            f"{failed} project(s) had errors or conflicts{skip_note} — resolve before continuing.",
+        )
     elif pending:
-        _out.emit(Tag.COPIER, "update", f"All updates succeeded ({changed} updated, {pending} PR pending).")
+        _out.emit(Tag.COPIER, "update", f"All updates succeeded ({changed} updated, {pending} PR pending{skip_note}).")
     else:
-        _out.emit(Tag.COPIER, "update", f"All projects up to date ({changed} updated).")
+        _out.emit(Tag.COPIER, "update", f"All projects up to date ({changed} updated{skip_note}).")
     if has_partial_mutation:
         exit_code = EX_PARTIAL_MUTATION
     elif has_config_failure:

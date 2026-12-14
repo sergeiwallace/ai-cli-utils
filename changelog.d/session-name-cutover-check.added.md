@@ -1,0 +1,1 @@
+- `ai check-names -c/--cutover` checks that the fleet's Dolt session-name database holds exactly the frozen git tree, the seed the cutover record pins and the cache-only quarantines, prints the counts, and exits 1 naming each difference.

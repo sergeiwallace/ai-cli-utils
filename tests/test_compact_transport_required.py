@@ -26,7 +26,7 @@ from launch_naming import stub_identity
 
 from ai_cli import compact_transport
 from ai_cli.launch_reporter import LaunchReporter
-from ai_cli.main import _do_session_launch
+from ai_cli.session_launch.launch import _do_session_launch
 
 _NO_PTY_PLATFORM = compact_transport.PtyProbe(
     False,
@@ -104,7 +104,7 @@ def _run_launch(repo, tmp_path, monkeypatch, **over):
 
     with (
         patch("ai_cli.main.os.execvp", side_effect=fake_execvp),
-        patch("ai_cli.main._pty_handoff", return_value=fake_execvp),
+        patch("ai_cli.session_launch.terminal._pty_handoff", return_value=fake_execvp),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session._resolve_is_remote", return_value=False),

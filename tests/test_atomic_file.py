@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
+from process_ownership import spawn_owned
 
 from ai_cli import atomic_file, session_registry
 from ai_cli.atomic_file import replace_file
@@ -153,9 +154,7 @@ def test_given_other_process_loads_registry_in_loop_when_written_100_times_then_
     path = session_registry.registry_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     session_registry._write(path, {"schema": session_registry.SCHEMA_VERSION, "sessions": []})
-    reader = subprocess.Popen(
-        [sys.executable, "-c", _READER, "60"], stdout=subprocess.PIPE, text=True, encoding="utf-8"
-    )
+    reader = spawn_owned([sys.executable, "-c", _READER, "60"], stdout=subprocess.PIPE, text=True, encoding="utf-8")
     try:
         assert reader.stdout.readline().strip() == "ready"
         for index in range(100):
@@ -170,9 +169,10 @@ _REPLACE_CALL = re.compile(r"\.replace\([^,()\"']+\)|os\.replace\(")
 _DATETIME = re.compile(r"tzinfo=|microsecond=")
 
 _NOT_ADOPTED = {
+    ("ai_cli/codex_session.py", "os.replace(staged_name, path.name, src_dir_fd=directory, dst_dir_fd=directory)"),
     ("ai_cli/background_attach.py", "prompt_file.replace(kept)"),
-    ("ai_cli/main.py", "temporary.replace(script_path)"),
-    ("ai_cli/main.py", "script_path.replace(aside)"),
+    ("ai_cli/session_launch/engine_command.py", "temporary.replace(script_path)"),
+    ("ai_cli/session_launch/engine_command.py", "script_path.replace(aside)"),
     ("ai_cli/session_clients.py", "change.path.replace(change.moved_from)"),
     ("ai_cli/session_clients.py", "record.path.replace(target)"),
     ("ai_cli/session_migrate_links.py", "temporary.replace(path)"),

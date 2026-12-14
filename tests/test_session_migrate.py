@@ -261,6 +261,28 @@ def test_given_renamed_record_with_stale_numeric_resume_when_finished_then_launc
     assert record["relaunch_argv"] == ["ai", "c", NEW, "-p", "myrepo", "-D"]
 
 
+def test_given_exited_old_row_beside_new_row_when_finished_then_exited_old_row_is_pruned(slot):
+    code, out, err = _migrate(slot["repo"], "-y")
+    assert code == 0, out + err
+    path = slot["state"] / "iterm2-sessions.json"
+    doc = json.loads(path.read_text())
+    stale_exited = {
+        **doc["sessions"][0],
+        "id": "stale-exited-old",
+        "name": f"c-{OLD}",
+        "run_state": "exited",
+        "ended_at": "2026-01-01T00:00:00Z",
+        "relaunch_argv": ["ai", "c", f"c-{OLD}"],
+    }
+    doc["sessions"].append(stale_exited)
+    path.write_text(json.dumps(doc))
+    code, out, err = _migrate(slot["repo"], "--finish", "-y")
+    assert code == 0, out + err
+    sessions = json.loads(path.read_text())["sessions"]
+    assert [row["name"] for row in sessions] == [f"c-{NEW}"]
+    assert sessions[0]["id"] != "stale-exited-old"
+
+
 def test_given_running_restore_record_when_migrated_then_refused_before_any_artifact_moves(slot):
     path = slot["state"] / "iterm2-sessions.json"
     document = json.loads(path.read_text())
@@ -962,6 +984,9 @@ elif args[0] == "update":
     issue = next(i for i in issues if i["id"] == args[1])
     if issue["status"] == "in_progress" and issue["assignee"] != actor and "--force" not in args:
         sys.exit(f"Error: held by {issue['assignee']}; coordinate with the holder")
+    if data["fail"].get(store) == "reassigned":
+        issue["assignee"] = "other-1"
+        db.write_text(json.dumps(data))
     if issue["assignee"] != opt("--if-assignee"):
         sys.exit(13)
     issue["assignee"] = opt("--assignee")
@@ -1044,13 +1069,21 @@ store = sys.argv[sys.argv.index("--repo") + 1]
 held = {i["id"]: i["assignee"] for i in data["stores"].get(store, [])}
 with open(os.environ["FAKE_PUBLISH_LOG"], "a") as log:
     log.write(json.dumps({"argv": sys.argv[1:], "cwd": str(Path.cwd().resolve()), "held": held}) + "\\n")
+peer = control.get("peer")
+if peer and peer["store"] == store:
+    calls = [json.loads(line) for line in Path(os.environ["FAKE_PUBLISH_LOG"]).read_text().splitlines()]
+    count = sum(1 for call in calls if call["argv"][-1] == store)
+    if count <= peer["rounds"]:
+        data["stores"][store].append({"id": f"PEER-{count}", "status": "open", "assignee": peer["assignee"]})
+        db.write_text(json.dumps(data))
 if control.get("revert"):
     next(i for i in data["stores"][store] if i["id"] == "TST-1")["assignee"] = control["revert"]
     db.write_text(json.dumps(data))
 if control.get("sleep"):
     time.sleep(control["sleep"])
 if control["exit"]:
-    print(f"publish refused: exit {control['exit']}", file=sys.stderr)
+    print(control.get("stdout", ""))
+    print(control.get("stderr", f"publish refused: exit {control['exit']}"), file=sys.stderr)
     sys.exit(control["exit"])
 """
 
@@ -1066,6 +1099,7 @@ def publish(stores, tmp_path, monkeypatch):
     control.write_text(json.dumps({"exit": 0}), encoding="utf-8")
     monkeypatch.setenv("FAKE_PUBLISH_CONTROL", str(control))
     monkeypatch.setenv("FAKE_PUBLISH_LOG", str(root / "calls.jsonl"))
+    monkeypatch.setenv("PYTHONIOENCODING", "utf-8")
     config = get_xdg_config_home() / "migrate-session-publish.d"
     config.mkdir(parents=True)
     (config / "beads.toml").write_text(
@@ -1170,6 +1204,47 @@ def test_given_a_published_store_still_holding_an_issue_on_old_when_migrated_the
     assert code == 1, out + err
     assert f"beads store {stores['repo']} was published but still holds TST-1 on {OLD}: NOT converged" in err
     assert _part(out, "beads store").startswith("failed: ")
+    assert len([call for call in _publish_calls(publish) if call["argv"][-1] == str(stores["repo"])]) == 1
+
+
+def _repo_publishes(stores, publish) -> list[dict]:
+    return [call for call in _publish_calls(publish) if call["argv"][-1] == str(stores["repo"])]
+
+
+def test_given_a_peer_filing_on_old_during_the_publish_when_migrated_then_the_newcomer_is_re_keyed_and_published(
+    stores, publish, slot
+):
+    """The fake publish files ``PEER-1`` on OLD in the slot's store, as a peer would between the plan and the publish."""
+    peer = {"store": str(stores["repo"]), "rounds": 1, "assignee": OLD}
+    publish["control"].write_text(json.dumps({"exit": 0, "peer": peer}), encoding="utf-8")
+
+    code, out, err = _migrate(stores["repo"], "-y")
+
+    assert code == 0, out + err
+    assert _assignees(stores)["PEER-1"] == NEW
+    assert len(_repo_publishes(stores, publish)) == 2
+    assert _repo_publishes(stores, publish)[-1]["held"]["PEER-1"] == NEW
+    assert "NOT converged" not in err
+    assert f"beads store: {stores['repo']} (published: 3 re-keyed)" in out, out
+    assert len(_ledger_finished(slot)) == 1
+
+
+def test_given_a_peer_filing_on_old_at_every_publish_when_migrated_then_the_run_stops_at_the_bound_and_names_finish(
+    stores, publish, slot
+):
+    peer = {"store": str(stores["repo"]), "rounds": 99, "assignee": OLD}
+    publish["control"].write_text(json.dumps({"exit": 0, "peer": peer}), encoding="utf-8")
+
+    code, out, err = _migrate(stores["repo"], "-y")
+
+    assert code == 1, out + err
+    rounds = 1 + session_migrate.PUBLISH_CONVERGE_ROUNDS
+    assert len(_repo_publishes(stores, publish)) == rounds
+    last = f"PEER-{rounds}"
+    assert f"beads store {stores['repo']} was published but still holds {last} on {OLD}: NOT converged" in err
+    assert f"`ai migrate-session {OLD} {NEW} --finish -r {stores['repo']}`" in err
+    assert _assignees(stores)[f"PEER-{rounds - 1}"] == NEW
+    assert _ledger_finished(slot) == []
 
 
 def test_given_a_publish_file_without_the_store_placeholder_when_migrated_then_the_store_reads_failed(stores, publish):
@@ -1351,11 +1426,11 @@ EVIDENCE_ID = "6caa27dd582811e0"
 
 
 def _chief_home() -> Path:
-    return Path(os.environ["XDG_STATE_HOME"]) / "myhub" / "chief-of-staff" / "m-test"
+    return Path(os.environ["XDG_STATE_HOME"]) / "myhub" / "firstmate" / "m-test"
 
 
 def _seed_chief(name: str = OLD, tmux_target: str | None = None) -> dict[str, Path]:
-    """A chief registration naming ``name``, as `ai cos` writes it."""
+    """A chief registration naming ``name``, as `ai c -F` writes it."""
     home = _chief_home()
     (home / "state").mkdir(parents=True, exist_ok=True)
     registration = home / "state" / "chief-session.json"
@@ -1375,7 +1450,7 @@ def _seed_chief(name: str = OLD, tmux_target: str | None = None) -> dict[str, Pa
         json.dumps(
             {
                 "schema_version": 2,
-                "chief_of_staff_session": f"{name}@host",
+                "firstmate_session": f"{name}@host",
                 "chief_generation": 2,
                 "chief_routes": {"native_agent_name": name, "route_revision": 2},
                 "vp_sessions": [{"vp_id": "other-1@host"}],
@@ -1412,7 +1487,7 @@ def _assert_chief_names_new(chief: dict[str, Path]) -> None:
     )
     assert registration["chief_generation"] == 2
     registry = json.loads(chief["registry"].read_text(encoding="utf-8"))
-    assert registry["chief_of_staff_session"] == f"{NEW}@host"
+    assert registry["firstmate_session"] == f"{NEW}@host"
     assert registry["chief_routes"] == {"native_agent_name": NEW, "route_revision": 2}
     assert registry["vp_sessions"] == [{"vp_id": "other-1@host"}]
 
@@ -1562,3 +1637,27 @@ def test_given_an_already_relocated_venv_when_relocated_again_then_no_file_chang
 
     assert {p.name for p in first} == {"tool", "pyvenv.cfg", "__editable__.pkg.pth"}
     assert second == []
+
+
+def test_given_host_without_bd_on_path_when_migrating_then_beads_stores_emit_info_and_exit_0(stores, monkeypatch):
+    monkeypatch.setattr("ai_cli.session_migrate.BD_COMMAND", ("bd-not-installed-here",))
+
+    dry_code, dry_out, dry_err = _migrate(stores["repo"], "-n")
+    assert dry_code == 0, dry_out + dry_err
+    for store_path in (stores["repo"], stores["workspace"]):
+        assert f"beads store: {store_path} (not read: bd-not-installed-here is not installed on this host" in dry_out, (
+            dry_out
+        )
+    assert f"bd list --assignee {OLD} --all" in dry_out
+    assert f"bd update ID --assignee {NEW} --if-assignee {OLD}" in dry_out
+    assert "FAILED" not in dry_err
+
+    code, out, err = _migrate(stores["repo"], "-y")
+    assert code == 0, out + err
+    for store_path in (stores["repo"], stores["workspace"]):
+        assert f"beads store: {store_path} (not read: bd-not-installed-here is not installed on this host" in out, out
+    assert f"bd list --assignee {OLD} --all" in out
+    assert f"bd update ID --assignee {NEW} --if-assignee {OLD}" in out
+    assert "FAILED" not in err and "warning:" not in err.lower()
+    assert _assignees(stores)["TST-1"] == OLD
+    assert (stores["repo"] / ".worktrees" / NEW).is_dir()

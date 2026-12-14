@@ -20,7 +20,9 @@ from process_ownership import reap, spawn_owned
 
 from ai_cli import session_registry
 from ai_cli.iterm2 import _PERSISTENCE_DEFAULTS
-from ai_cli.main import _REMOTE_SHELL_PROBE_CMD, _do_session_launch, cli
+from ai_cli.main import cli
+from ai_cli.session_launch.launch import _do_session_launch
+from ai_cli.session_launch.remote import _REMOTE_SHELL_PROBE_CMD
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -165,7 +167,7 @@ def _remote_preflight(command, **_kwargs):
     return subprocess.CompletedProcess(command, 0, stdout="current", stderr="")
 
 
-def _launch_remote(argv, *, runner=None, ssh_exit_codes=None, real_iterm2_setup=False, run=None):
+def _launch_remote(argv, *, runner=None, ssh_exit_codes=None, ssh_call=None, real_iterm2_setup=False, run=None):
     """Drive ``ai c -R`` over the pure-ssh transport through ``cli()``.
 
     With ``runner``, it replaces ``run_ssh_with_reconnect``. With ``ssh_exit_codes``, the
@@ -176,7 +178,10 @@ def _launch_remote(argv, *, runner=None, ssh_exit_codes=None, real_iterm2_setup=
     handoff = (
         patch("ai_cli.transport.run_ssh_with_reconnect", side_effect=runner)
         if runner is not None
-        else patch("ai_cli.transport.subprocess.call", side_effect=list(ssh_exit_codes or [0]))
+        else patch(
+            "ai_cli.transport.subprocess.call",
+            side_effect=ssh_call if ssh_call is not None else list(ssh_exit_codes or [0]),
+        )
     )
     with (
         patch("sys.argv", argv),
@@ -187,7 +192,7 @@ def _launch_remote(argv, *, runner=None, ssh_exit_codes=None, real_iterm2_setup=
         patch("ai_cli.session.is_current_project_resolved", return_value=True),
         patch("ai_cli.config.get_project_aliases", return_value={}),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
-        patch("ai_cli.main.trigger_background_update"),
+        patch("ai_cli.session_cli.install.trigger_background_update"),
         patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
         contextlib.nullcontext() if real_iterm2_setup else patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
         patch("ai_cli.iterm2._current_pane_tty", return_value=_PANE_TTY),
@@ -662,6 +667,114 @@ def test_given_no_record_written_when_ssh_exits_zero_then_the_launch_still_exits
     assert not _registry_file(state_home).exists()
 
 
+def _launch_remote_mosh(argv, *, vpn_active: bool, exit_code: int = 0, elapsed: float = 5.0):
+    mosh_config = {
+        "remote": {
+            "default": "example-box",
+            "machines": {
+                "example-box": {
+                    **_REMOTE_CONFIG["remote"]["machines"]["example-box"],
+                    "transport": "mosh",
+                }
+            },
+        }
+    }
+    proc = MagicMock()
+    proc.pid = 42424
+    proc.returncode = exit_code
+    proc.poll.return_value = exit_code
+    proc.wait.return_value = exit_code
+    clock = iter([100.0, 100.0 + elapsed, 100.0 + elapsed])
+
+    def mosh_run(cmd, *args, **kwargs):
+        if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "ai":
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if isinstance(cmd, (list, tuple)) and cmd and "diagnostic_file=" in str(cmd[-1]):
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return _remote_preflight(cmd, **kwargs)
+
+    with (
+        patch("sys.argv", argv),
+        patch("ai_cli.main.sys.platform", "linux"),
+        patch("ai_cli.main.shutil.which", return_value="/usr/bin/tmux"),
+        patch("ai_cli.config.load_config", return_value=mosh_config),
+        patch("ai_cli.session.get_project_prefix", return_value="myproject"),
+        patch("ai_cli.session.is_current_project_resolved", return_value=True),
+        patch("ai_cli.config.get_project_aliases", return_value={}),
+        patch("ai_cli.config.get_current_project_name", return_value="myproject"),
+        patch("ai_cli.session_cli.install.trigger_background_update"),
+        patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
+        patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
+        patch("ai_cli.iterm2._current_pane_tty", return_value=_PANE_TTY),
+        patch("ai_cli.transport._ensure_vpn_watcher"),
+        patch("ai_cli.transport._maybe_stop_vpn_watcher"),
+        patch("ai_cli.event_bus.open_bus", side_effect=RuntimeError("no bus")),
+        patch("ai_cli.transport._is_vpn_active", return_value=vpn_active),
+        patch("ai_cli.transport.subprocess.Popen", return_value=proc),
+        patch("subprocess.run", side_effect=mosh_run),
+        patch("ai_cli.transport._monotonic", side_effect=lambda: next(clock, 100.0 + elapsed)),
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            cli()
+    return exc_info.value.code
+
+
+def test_given_mosh_transport_runs_ssh_under_vpn_when_ssh_exits_zero_then_the_record_is_marked_ended(
+    state_home, iterm2_toml, outside_iterm2
+):
+    code = _launch_remote_mosh(["ai", "c", "-R", "2"], vpn_active=True, exit_code=0)
+
+    assert code == 0
+    outcome = json.loads((state_home / "ai-cli-utils" / "transport-outcomes" / "c-r-myproject-2.json").read_text())
+    assert outcome["verdict"] == "clean_exit"
+    assert outcome["pid"] == os.getpid()
+    (record,) = _sessions(state_home)
+    assert record["ended_at"] is not None
+    assert record["exit"]["cause"] == "manual_exit"
+    assert record["exit"]["evidence"] == {"source": "on_clean_exit"}
+
+
+def test_given_mosh_transport_exits_cleanly_when_the_loop_returns_then_the_record_is_marked_ended(
+    state_home, iterm2_toml, outside_iterm2
+):
+    code = _launch_remote_mosh(["ai", "c", "-R", "2"], vpn_active=False, exit_code=0, elapsed=20.0)
+
+    assert code == 0
+    (record,) = _sessions(state_home)
+    assert record["ended_at"] is not None
+    assert record["exit"]["cause"] == "manual_exit"
+    assert record["exit"]["evidence"] == {"source": "on_clean_exit"}
+
+
+def test_given_record_replaced_by_reattach_when_ssh_exits_zero_then_the_replacement_record_is_marked_ended(
+    state_home, iterm2_toml, outside_iterm2
+):
+    def ssh_call_with_reattach(*_args, **_kwargs):
+        original = _sessions(state_home)[0]
+        replacement = session_registry.record_launch(
+            kind="remote",
+            name="c-r-myproject-2",
+            relaunch_argv=["ai", "c", "-R", "2"],
+            cwd=None,
+            remote={"alias": "example-box", "session": "c-r-myproject-2"},
+            tty=_PANE_TTY,
+            iterm_session_id=_ITERM_SESSION_ID,
+            launcher_pid=os.getpid() + 1000,
+            config=_PERSISTENCE_DEFAULTS,
+        )
+        assert replacement is not None
+        assert replacement["id"] != original["id"]
+        return 0
+
+    code = _launch_remote(["ai", "c", "-R", "2"], ssh_call=ssh_call_with_reattach)
+
+    assert code == 0
+    (record,) = _sessions(state_home)
+    assert record["ended_at"] is not None
+    assert record["exit"]["cause"] == "manual_exit"
+    assert record["exit"]["evidence"] == {"source": "on_clean_exit"}
+
+
 def test_remote_dial_argv_is_unchanged_by_tracking(state_home, iterm2_toml, outside_iterm2):
     """Bookkeeping must not alter what is dialled."""
     dialled = []
@@ -679,10 +792,9 @@ def test_remote_dial_argv_is_unchanged_by_tracking(state_home, iterm2_toml, outs
     normalised_dials = []
     for args in dialled:
         # Only the per-launch diagnostic UUID may differ when tracking is toggled.
-        remote_command, count = re.subn(
-            r"(?<=/transport-errors/)[0-9a-f]{32}(?=\.stderr\.agent\b)", "<launch-id>", args[-1]
-        )
-        assert count == 1
+        ids = set(re.findall(r"(?<=/transport-errors/)[0-9a-f]{32}(?=\.stderr(?:\.agent)?\b)", args[-1]))
+        assert len(ids) == 1
+        remote_command = args[-1].replace(next(iter(ids)), "<launch-id>")
         normalised_dials.append([*args[:-1], remote_command])
     assert normalised_dials[0] == normalised_dials[1]
 
@@ -721,16 +833,20 @@ def _seed(name, *, kind="local", remote=None, tty="", iterm_session_id=None, lau
     return record
 
 
-def _fake_tmux_and_ssh(*, live_local=(), clients=None, remote_answers=None):
+def _fake_tmux_and_ssh(*, live_local=(), clients=None, remote_answers=None, remote_migrations=None):
     """Stand in for tmux (local) and ssh (remote probe).
 
     ``live_local``: local session names tmux reports as existing. ``clients``: session ->
     the client tty `tmux list-clients` reports. ``remote_answers``: remote session ->
-    the exit code the probe's ssh returns.
+    the exit code the probe's ssh returns. ``remote_migrations``: optional iterable of
+    ``(old, new)`` pairs returned when the remote migration ledger is queried.
     """
     calls: list[list[str]] = []
     clients = clients or {}
     remote_answers = remote_answers or {}
+    ledger_bytes = "\n".join(json.dumps({"old": old, "new": new}) for old, new in (remote_migrations or ())).encode(
+        "utf-8"
+    )
 
     def run(cmd, *args, **kwargs):
         calls.append(list(cmd))
@@ -741,6 +857,8 @@ def _fake_tmux_and_ssh(*, live_local=(), clients=None, remote_answers=None):
             tty = clients.get(cmd[3], "")
             return subprocess.CompletedProcess(cmd, 0 if tty else 1, f"{tty}\n" if tty else "", "")
         if cmd[0] == "ssh":
+            if "session-migrations.jsonl" in cmd[-1]:
+                return subprocess.CompletedProcess(cmd, 0, ledger_bytes, b"")
             session = shlex.split(cmd[-1])[-1].removeprefix("=")
             return subprocess.CompletedProcess(cmd, remote_answers.get(session, 255), b"", b"")
         raise AssertionError(f"unexpected command {cmd}")
@@ -806,8 +924,51 @@ def test_given_probe_remote_when_pruned_then_only_a_session_the_remote_tmux_deni
     assert "removed c-r-myproject-2 (remote probe found no such tmux session)" in out
     assert [r["name"] for r in _sessions(state_home)] == ["c-r-myproject-1", "c-r-myproject-3"]
     ssh_calls = [c for c in calls if c[0] == "ssh"]
-    assert len(ssh_calls) == 3
-    assert "exampleuser@192.0.2.10" in ssh_calls[0]
+    has_session_calls = [c for c in ssh_calls if "has-session" in c[-1]]
+    assert len(has_session_calls) == 3
+    assert "exampleuser@192.0.2.10" in has_session_calls[0]
+
+
+def test_given_remote_session_renamed_on_host_when_pruned_with_probe_remote_then_record_is_kept_and_updated(
+    state_home,
+):
+    _seed("c-r-myproject-1", kind="remote", remote={"alias": "example-box", "session": "c-r-myproject-1"})
+    tmux, _ = _fake_tmux_and_ssh(
+        remote_answers={"c-r-myproject-1": 1, "c-r-myproject-22": 0},
+        remote_migrations=[("myproject-1", "myproject-22")],
+    )
+
+    with patch("ai_cli.session_registry.subprocess.run", side_effect=tmux):
+        code, out, _ = run_cli(["ai", "iterm2", "sessions", "--prune", "--probe-remote"], config=_REMOTE_CONFIG)
+
+    assert code == 0
+    assert "nothing to prune" in out
+    sessions = _sessions(state_home)
+    assert len(sessions) == 1
+    assert sessions[0]["name"] == "c-r-myproject-22"
+    assert sessions[0]["remote"]["session"] == "c-r-myproject-22"
+    assert sessions[0]["relaunch_argv"] == ["ai", "c", "c-r-myproject-22"]
+
+
+def test_given_remote_tmux_version_mismatch_when_probed_then_retries_with_local_bin_on_path(state_home):
+    _seed("c-r-myproject-1", kind="remote", remote={"alias": "example-box", "session": "c-r-myproject-1"})
+    seen_commands: list[str] = []
+
+    def fake_run(cmd, *args, **kwargs):
+        seen_commands.append(cmd[-1])
+        if "$HOME/.local/bin" in cmd[-1]:
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+        return subprocess.CompletedProcess(cmd, 1, b"", b"server exited unexpectedly")
+
+    with patch("ai_cli.session_registry.subprocess.run", side_effect=fake_run):
+        code, out, _ = run_cli(["ai", "iterm2", "sessions", "--prune", "--probe-remote"], config=_REMOTE_CONFIG)
+
+    assert code == 0
+    assert "nothing to prune" in out
+    assert [r["name"] for r in _sessions(state_home)] == ["c-r-myproject-1"]
+    assert len(seen_commands) == 2
+    assert seen_commands[0].startswith("tmux has-session ")
+    assert 'PATH="$HOME/.local/bin:$PATH"' in seen_commands[1]
 
 
 def test_given_probe_remote_without_prune_when_invoked_then_it_is_a_usage_error(state_home):

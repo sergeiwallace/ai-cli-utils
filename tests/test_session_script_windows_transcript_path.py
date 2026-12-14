@@ -12,10 +12,10 @@ Each test renders the real script and runs every line of it that derives an id f
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
+import posix_shell
 import pytest
 
 from ai_cli.session_script import get_engine_script
@@ -27,7 +27,7 @@ POSIX_PATH = f"/home/someone/.claude/projects/-home-someone-projects-demo/{SESSI
 _DERIVATION = re.compile(r'^\s*(\w+)="(\$\{matched_file##[^}]*\})"\s*$')
 _SESSION_ID_FLAG = re.compile(r'^\s*(_bg_conversation)="--session-id=(\$\{matched_file##[^}]*\})"\s*$')
 
-_BASH = shutil.which("bash")
+_BASH = posix_shell.bash()
 
 pytestmark = pytest.mark.skipif(_BASH is None, reason="needs bash")
 

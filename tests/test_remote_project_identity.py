@@ -3,7 +3,8 @@
 import pytest
 from conftest import run_cli
 
-from ai_cli import config, main
+from ai_cli import config
+from ai_cli.session_launch import identity as launch_identity
 
 
 @pytest.fixture
@@ -45,7 +46,7 @@ def test_given_profile_disagreement_when_remote_allocates_then_it_refuses_before
     def forbidden(*args, **kwargs):
         pytest.fail("a conflicting project reached session allocation")
 
-    monkeypatch.setattr(main, "_resolve_session_identity", forbidden)
+    monkeypatch.setattr(launch_identity, "_resolve_session_identity", forbidden)
     code, _, output = run_cli(
         ["ai", "internal", "allocate-session-name", "c", "pa", "alpha", "--project", "project-b"], config={}
     )

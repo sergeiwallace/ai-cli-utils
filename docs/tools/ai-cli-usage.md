@@ -31,7 +31,7 @@ else `less` or `more`. Search it with `/` in `less`, and quit with `q`. Piped or
 - [Overview](#overview)
 - [Session Management](#session-management)
   - [ai c](#ai-c)
-  - [ai cos](#ai-cos)
+  - [ai c -F](#ai-cos)
   - [ai ls](#ai-ls)
   - [ai attach](#ai-attach)
   - [ai sessions](#ai-sessions)
@@ -75,8 +75,8 @@ started.
 | `ai c NAME -R -r` | The same on the default remote machine; -m ALIAS picks another configured machine |
 | `ai c -t NAME` | Start a throwaway probe session: it holds no first name, its worktree lives outside the repo, it is never a session home and it is never relaunched at boot |
 | `ai c NAME -P` | Start NAME even though a recorded migration to it is partial (-P/--allow-partial-migration); the parts left go into the launch log. To finish the migration instead, run the `ai migrate-session OLD NEW --finish` command the refusal prints |
-| `ai cos -r` | Resume this machine's chief-of-staff session |
-| `ai sessions` | List running sessions within the machine profile's visibility limit. Use `ai sessions list -a` to include other session states |
+| `ai c -F -r` | Resume this machine's firstmate session |
+| `ai sessions` | List every session, active and inactive, within the machine profile's visibility limit. Filter with `ai sessions list -t active -c codex` or `-F "client = 'agy'"` |
 <!-- start-resume-attach:end -->
 
 ## Command index
@@ -104,23 +104,25 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai clear-restart-request`](../reference/cli.md#ai-clear-restart-request) | Clear a fenced restart request after its recorded target has exited |
 | [`ai color`](../reference/cli.md#ai-color) | Reassign iTerm2 color for the current ai session |
 | [`ai copier-update`](../reference/cli.md#ai-copier-update) | Propagate project-template changes to downstream projects |
-| [`ai cos`](../reference/cli.md#ai-cos) | Attach to, resume or launch this machine's chief-of-staff Claude Code session, here or with -R on a remote machine (`ai c --chief`). |
 | [`ai cx`](../reference/cli.md#ai-cx) | Launch a Codex session. |
 | [`ai delete-session`](../reference/cli.md#ai-delete-session) | Delete every artifact of a session and free its name: stop it, retire its worktree, delete its merged branches, archive then remove its transcript, and release its name. |
-| [`ai deploy`](../reference/cli.md#ai-deploy) | Alias for update (historical) |
+| [`ai deploy`](../reference/cli.md#ai-deploy) | Alias for ai update (historical) |
 | [`ai doctor`](../reference/cli.md#ai-doctor) | Check the native binaries ai-cli-utils needs, installing what it can |
 | [`ai exit-session`](../reference/cli.md#ai-exit-session) | Persist a final exit and stop the exact recorded session processes. |
+| [`ai explain-restart`](../reference/cli.md#ai-explain-restart) | Show current restart settings, facts and recent decisions without writing state. |
 | [`ai find-names`](../reference/cli.md#ai-find-names) | Session names: find pool names by status, verdict scope, holder and hold state, or show a name's history |
+| [`ai freeze-names`](../reference/cli.md#ai-freeze-names) | Session names: publish the schema-2 policy snapshot on the old git-tree registry, so no client allocates there, and record the frozen tip in the fleet's Dolt database; refuses if the old ref moved |
 | [`ai g`](../reference/cli.md#ai-g) | Launch an Antigravity (agy) session. |
 | [`ai import-names`](../reference/cli.md#ai-import-names) | Session names: copy the old git-tree registry (pool, manual names, held rows, renames) into the fleet's Dolt database in one commit; a second run finds nothing to import |
 | [`ai iterm2`](../reference/cli.md#ai-iterm2) | iTerm2 session tracking |
 | [`ai iterm2 restore`](../reference/cli.md#ai-iterm2-restore) | Re-attach the recorded sessions in iTerm2 (macOS) |
 | [`ai iterm2 sessions`](../reference/cli.md#ai-iterm2-sessions) | List the sessions recorded for iTerm2 restore; prune or refresh them |
-| [`ai layout`](../reference/cli.md#ai-layout) | Apply a tmux pane layout. |
+| [`ai layout`](../reference/cli.md#ai-layout) | Apply an iTerm2 pane layout. |
 | [`ai layout list`](../reference/cli.md#ai-layout-list) | List the available layout files |
 | [`ai layout profiles`](../reference/cli.md#ai-layout-profiles) | Regenerate a layout's iTerm2 Dynamic Profiles without relaunching it |
 | [`ai layout validate`](../reference/cli.md#ai-layout-validate) | Check a layout file against the layout schema without applying it |
 | [`ai list-capabilities`](../reference/cli.md#ai-list-capabilities) | Print the optional behaviours this launcher has enabled, one per line |
+| [`ai list-machines`](../reference/cli.md#ai-list-machines) | List configured and SSH-discovered remote machines grouped with their aliases |
 | [`ai list-migrations`](../reference/cli.md#ai-list-migrations) | Session names: list every recorded rename with its state |
 | [`ai list-name-candidates`](../reference/cli.md#ai-list-name-candidates) | Session names: count the free names per length and the letter tiers the picker would use |
 | [`ai list-names`](../reference/cli.md#ai-list-names) | Session names: list every held name with its title, host, client, kind and general status |
@@ -154,7 +156,9 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai release-name`](../reference/cli.md#ai-release-name) | Session names: release one name once its worktree and transcript are both gone |
 | [`ai remove-name`](../reference/cli.md#ai-remove-name) | Session names: remove a name that was added by hand |
 | [`ai resolve-name`](../reference/cli.md#ai-resolve-name) | Session names: print the current title of a session title, following every recorded rename |
+| [`ai retire-identity`](../reference/cli.md#ai-retire-identity) | Retire a registered Claude Code, Codex, or Antigravity session by its title. |
 | [`ai retire-session`](../reference/cli.md#ai-retire-session) | Retire a dead session's worktree (its home slot `.worktrees/NAME`, or a probe's): anchor its branch tips, then remove the checkout and its registry entry. |
+| [`ai rollback-names`](../reference/cli.md#ai-rollback-names) | Session names: copy every hold and rename the fleet's Dolt database has and the frozen old tree lacks back onto the old tree in one commit, with Dolt writes off, restoring its schema-1 policy once the policy file names the git tree again; refuses, writing nothing, if one cannot be kept there |
 | [`ai seed-name-verdicts`](../reference/cli.md#ai-seed-name-verdicts) | Session names: apply the owner's approvals from a seed file, after checking it part by part against the owner-approved oracle the cutover record pins |
 | [`ai session-reaper`](../reference/cli.md#ai-session-reaper) | Independently managed stale-session reaper |
 | [`ai session-reaper start`](../reference/cli.md#ai-session-reaper-start) | Register the stale-session reaper with Circus |
@@ -165,11 +169,12 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai sessions boot-unit install`](../reference/cli.md#ai-sessions-boot-unit-install) | Write the boot relaunch service and enable it, or disable and remove it, as session_relaunch.on_boot (or -b/--on-boot) asks |
 | [`ai sessions boot-unit status`](../reference/cli.md#ai-sessions-boot-unit-status) | Report whether the boot relaunch service is installed, current and enabled |
 | [`ai sessions boot-unit uninstall`](../reference/cli.md#ai-sessions-boot-unit-uninstall) | Disable and remove the boot relaunch service |
+| [`ai sessions census`](../reference/cli.md#ai-sessions-census) | Print the live interactive Codex sessions this launcher manages as a JSON array of {thread_id, registry_record_id} rows. |
 | [`ai sessions enrol`](../reference/cli.md#ai-sessions-enrol) | Give an existing live session a validated restart recipe. |
-| [`ai sessions list`](../reference/cli.md#ai-sessions-list) | List sessions as a table grouped by host, active sessions first. |
+| [`ai sessions list`](../reference/cli.md#ai-sessions-list) | List sessions as a table grouped by host, active sessions first: every session in scope, active and inactive, unless a filter narrows it. |
 | [`ai sessions mark`](../reference/cli.md#ai-sessions-mark) | Record a session's run state in the registry: running, or exited with a cause (-c) and optional JSON evidence (-e) |
 | [`ai sessions policy`](../reference/cli.md#ai-sessions-policy) | Set a local session's boot relaunch policy as its owner's choice and queue publication. |
-| [`ai sessions publish`](../reference/cli.md#ai-sessions-publish) | Publish a snapshot of the session registry to the configured publication repo, when it has unpublished changes and the debounce window has passed |
+| [`ai sessions publish`](../reference/cli.md#ai-sessions-publish) | Publish a session snapshot to the configured repo. |
 | [`ai sessions publish-timer`](../reference/cli.md#ai-sessions-publish-timer) | Manage the background publication timer |
 | [`ai sessions publish-timer install`](../reference/cli.md#ai-sessions-publish-timer-install) | Install and enable the background timer that publishes session state; removes it instead when no publication repo is configured |
 | [`ai sessions publish-timer status`](../reference/cli.md#ai-sessions-publish-timer-status) | Report whether the publication timer is installed, current and active |
@@ -178,10 +183,12 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai sessions render-title`](../reference/cli.md#ai-sessions-render-title) | Render a plain-text terminal window title from Antigravity stdin JSON |
 | [`ai sessions repair-policy`](../reference/cli.md#ai-sessions-repair-policy) | Give this host's sessions left at an unattributed never the default boot policy auto. |
 | [`ai sessions stop`](../reference/cli.md#ai-sessions-stop) | Stop a managed session so its wrapper does not relaunch the agent |
-| [`ai sessions wind-down`](../reference/cli.md#ai-sessions-wind-down) | Stop a running session for a maintenance window, recording maintenance_wind_down so the boot relaunch or a named relaunch brings it back |
+| [`ai sessions wind-down`](../reference/cli.md#ai-sessions-wind-down) | Stop a running session for a maintenance window. |
 | [`ai set-name-status`](../reference/cli.md#ai-set-name-status) | Session names: set the general status of one or more names in one commit; only approved names are picked, unreviewed is every name nobody has ruled on, rejected is never picked or taken by hand |
 | [`ai set-name-verdict`](../reference/cli.md#ai-set-name-verdict) | Session names: approve or reject names for one repository, host or session only; a scoped rejection keeps the name out of picks there, a session approval lets that session take it by hand |
-| [`ai setup`](../reference/cli.md#ai-setup) | Run interactive setup wizard |
+| [`ai set-name-writes`](../reference/cli.md#ai-set-name-writes) | Session names: turn ordinary writes to the fleet's Dolt database on or off in one Dolt commit; turning them on refuses unless the policy is schema 2 on Dolt and the old ref still equals its frozen tip |
+| [`ai set-restart`](../reference/cli.md#ai-set-restart) | Set or clear a session's restart overrides. |
+| [`ai setup`](../reference/cli.md#ai-setup) | Install direnv, tmux and zsh for sessions; pick this clone's CLAUDE.md |
 | [`ai show-launch-logs`](../reference/cli.md#ai-show-launch-logs) | Print the newest launch log of SESSION, or list them all with -l/--list. |
 | [`ai show-name-config`](../reference/cli.md#ai-show-name-config) | Session names: print each naming setting, its value and the layer that set it |
 | [`ai ssh`](../reference/cli.md#ai-ssh) | Open an interactive SSH shell on ALIAS, or the configured default when omitted |
@@ -200,8 +207,8 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai tunnel start`](../reference/cli.md#ai-tunnel-start) | Start an SSH tunnel |
 | [`ai tunnel status`](../reference/cli.md#ai-tunnel-status) | Show running SSH tunnels |
 | [`ai tunnel stop`](../reference/cli.md#ai-tunnel-stop) | Stop an SSH tunnel |
-| [`ai update`](../reference/cli.md#ai-update) | Update ai-cli-utils from the source tree (git pull + uv tool install) |
-| [`ai upgrade`](../reference/cli.md#ai-upgrade) | Upgrade ai-cli-utils via uv tool upgrade |
+| [`ai update`](../reference/cli.md#ai-update) | Update a local-clone install (git pull + uv tool install); PyPI: ai upgrade |
+| [`ai upgrade`](../reference/cli.md#ai-upgrade) | Upgrade a PyPI install (uv tool upgrade); local clone: ai update |
 | [`ai watch-vpn`](../reference/cli.md#ai-watch-vpn) | Run the VPN watch daemon |
 | [`ai ws`](../reference/cli.md#ai-ws) | Workspace-wide operations across all repos |
 | [`ai ws pull`](../reference/cli.md#ai-ws-pull) | Pull/rebase all repos and worktrees in a VS Code workspace file |
@@ -259,7 +266,10 @@ Launch (or resume) a Claude Code session in a tmux worktree. The primary command
 - `LABEL` — an optional label the title carries: `ai c review` is `myrepo-box-review-ada` with human
   names on, `myrepo-box-review-1` without.
 - `NAME` — a human name this repo already holds on this host reattaches to that session
-  (`ai c ada`); a positional name never creates one.
+  (`ai c ada`). If another client owns the name, the launch exits before creating a session
+  or worktree. The error shows the owner and lists the names reserved for the requested
+  client in that repository on that host, or says there are none. With `-R`, the remote
+  host checks its own registry before the launcher opens the session.
 - `-r`/`--resume`: resume the existing session NAME or TITLE names, or refuse. TITLE is
   the full title with either suffix style: a first name (`myrepo-box-ada`) or a legacy
   index from before human names (`myrepo-box-2`, `myrepo-box-chief-1`). A running tmux
@@ -269,17 +279,17 @@ Launch (or resume) a Claude Code session in a tmux worktree. The primary command
   creates a worktree, branch or transcript, or asks a remote host to allocate one, and
   lists the closest existing titles and the command that starts a new session. An
   unreadable name registry refuses with its read error. With `-R`, the remote host answers
-  the same question for its own sessions (`ai c myrepo-box-ada -R -r`); the chief of staff
-  resumes with `ai cos -r` or `ai cos -R -r`. With `-d`, the plan is the attach, the
+  the same question for its own sessions (`ai c myrepo-box-ada -R -r`); the firstmate
+  resumes with `ai c -F -r` or `ai c -F -R -r`. With `-d`, the plan is the attach, the
   relaunch or the refusal; a remote dry run contacts no host, so the remote host decides
   at launch. Design: [session-resume-by-name.md](../designs/session-resume-by-name.md).
 - `-t`/`--probe`: launch a throwaway probe or test session that nothing treats as a
   session home. It is titled `myrepo-box-probe-1` (`myrepo-box-probe-NAME-1` with a NAME)
   by index and reserves no first name. Its worktree is made under the per-user state
   directory (`probe-worktrees/<repo>-<digest>/<title>`), outside the repository, and is not
-  recorded as a canonical session worktree. Its run record is never relaunched at boot,
-  the iTerm2 restore skips it, and `ai iterm2 sessions --prune` drops it once the session
-  is gone. Refused with `-r`, `-N`, `-w`, `-u`, `-S`, `-F` and `-R`. Remove the worktree
+  recorded as a canonical session worktree. Probes stay out of the session registry, lists,
+  snapshots, boot relaunch, and iTerm2 restore. Older probe records are cleaned up once the
+  session ends. Refused with `-r`, `-N`, `-w`, `-u`, `-S`, `-F` and `-R`. Remove the worktree
   with `git worktree remove` once the probe has exited. Design:
   [probe-sessions.md](../designs/probe-sessions.md).
 - `-N`/`--name NAME` — name the new session with this first name. It is checked like a picked
@@ -378,12 +388,17 @@ The name records which machine launched the session. `ai c <name> -R` attaches t
 session of that name on the remote host whichever way it was launched, so a session the
 remote host started itself (`c-<project>-<name>`) is attached, not duplicated as a
 `c-r-` session; only a slot with no live session is allocated as `c-r-`.
+A slot whose remote-host session is registered there but not running (stopped with the host,
+before its boot relaunch brings it back) is refused instead: a `c-r-` session in that worktree
+would share it with the relaunched one. Wait for the host's relaunch, or pass `-T/--take-over`
+to launch anyway; the takeover is recorded and the host's boot relaunch skips that session until
+it is started again on the host.
 Without `-r`, a positional word that is not an existing title labels a NEW session, and the
 launch prints `new session <title>` before it creates a worktree or a tmux session, so a
 mistyped resume (`ai c cos` meant as `ai c <title> -r`) is visible.
 
 Every alias lookup refreshes the local host identity before naming, including engine
-launches, `ai cos`, remote allocation, migration, audit labels and name commands.
+launches, `ai c -F`, remote allocation, migration, audit labels and name commands.
 The single source order is:
 a fresh login shell run without inherited `AI_HOST`, then the global tmux environment, then
 the inherited `AI_HOST` only when neither fresh source answers. Each fresh probe is bounded
@@ -394,7 +409,7 @@ remaining identity has no host alias, `[naming] legacy_convention` controls whet
 a refusal names the host id it tried and, when replaced, the inherited id.
 
 The user config file (`$XDG_CONFIG_HOME/ai-cli-utils/config.toml`, defaulting to
-`~/.config/ai-cli-utils/config.toml`; `%APPDATA%/ai-cli-utils/config.toml` on Windows)
+`~/.config/ai-cli-utils/config.toml`; `%APPDATA%/ai-cli-utils/config.toml` on Windows) <!-- gitignored-path-ok: names the user's config file location, not evidence -->
 is read on every launch; no restart is needed.
 Choose the conventions per machine in its `[naming]` table:
 
@@ -408,7 +423,7 @@ Choose the conventions per machine in its `[naming]` table:
 With aliases enabled, `"reach"` reaches existing legacy slots but requires an alias for a
 new name. `alias_convention = false` with `legacy_convention = "reach"` is invalid;
 change the latter to `"full"` or `"off"`. Invalid values and disabled naming report the
-config keys to change. `ai cos` and `--chief` use the same policy as ordinary engine
+config keys to change. `ai c -F` and `--firstmate` use the same policy as ordinary engine
 launches, including legacy fallback when no alias resolves. `auto_migrate` controls only
 fresh interactive legacy-slot migration; automatic restarts and recipe replay retain the
 recorded identity without a migration or alias prompt.
@@ -431,6 +446,22 @@ and another list to record the resulting version. The launch log contains
 Each command has a 10-second timeout. A failed command or timeout logs one warning
 and launch continues with the available installation. Missing `claude` skips the
 refresh silently. This also applies to bare and one-shot launches.
+
+**An appended system prompt for Claude Code.** Every Claude Code launch, tmux, bare and
+one-shot alike, adds `--append-system-prompt-file <path>` when the configured file exists:
+
+```toml
+[claude]
+append_system_prompt_file = "~/.claude/system-prompt-append.md"
+```
+
+That path is the default, so the key only needs setting to change it. `~` is expanded and
+the absolute path is passed. The launcher reads the key on every launch and whenever it
+regenerates a session's script. When the file does not exist the launch goes ahead without the flag;
+if you set the key yourself, it also prints one warning naming the missing path. `""` or
+`false` turns it off. An `--append-system-prompt-file` or `--append-system-prompt` you pass
+on the command line is kept and no second one is added. Codex, Antigravity and pi launches
+are unaffected.
 
 On Windows, a launch from an elevated (Administrator) terminal is refused. Files created
 from an elevated terminal are owned by `BUILTIN\Administrators`, and git then refuses those
@@ -611,26 +642,24 @@ By default, interactive `ai g` launches `agy` directly with the full host enviro
 
 **Headless print mode:** when `-p`/`--print` is passed through to `agy`, an explicit `--mode` flag is required so unattended runs never inherit the interactive default.
 
-### ai cos
+### ai c -F
 
 ```bash
-ai cos [SUFFIX|N] [-k|--machine-key KEY] [-H|--fm-home DIR] [-R] [-m MACHINE] [-r] [-d|--dry-run]
-ai c -F|--chief [SUFFIX|N] ...     # the same launch on any engine: ai c, ai g, ai p, ai cx
-ai mychief [SUFFIX|N] ...          # a configured command_aliases entry: the same as ai cos  # docs-example: skip
+ai c -F [SUFFIX|N] [-k|--machine-key KEY] [-H|--fm-home DIR] [-R] [-m MACHINE] [-r] [-d|--dry-run]
+ai c -F|--firstmate [SUFFIX|N] ...     # the same launch on any engine: ai c, ai g, ai p, ai cx
 ```
 
-Attach to, resume or launch this machine's one chief-of-staff session (with `-R`, the remote
-machine's). It needs the `[chief_of_staff]` settings in `config.toml`; the first four have no
+Attach to, resume or launch this machine's one firstmate session (with `-R`, the remote
+machine's). It needs the `[firstmate]` settings in `config.toml`; the first four have no
 built-in default, and a launch that needs one that is unset exits 1 and names it:
 
 | Setting | Used for |
 |---|---|
 | `project` | the repository every chief launches into, whatever the cwd; `-p` may name it but no other project |
 | `session_name` | the session-name segment that marks a chief: `ai c <session_name>[-N]` is the chief launch itself |
+| `retired_session_names` | optional: segments that marked a chief before `session_name`; a chief registered under one still attaches and is told to `ai migrate-session` when relaunched, and a new session named with one is refused |
 | `instance_key_prefix` | the registry's `chief_instance_key`, written as `<instance_key_prefix>/<machine-key>` |
 | `homes_dir` | the directory of per-machine chief homes, relative to `$XDG_STATE_HOME` unless absolute or `~`; not needed with `-H` |
-| `command_aliases` | optional list of extra subcommand names that behave exactly like `ai cos`; one naming a built-in command is refused |
-| `flag_aliases` | optional list of extra long-flag names, without the `--`, that behave exactly like `--chief` on every engine command; one naming an existing option is refused |
 
 - `-k`/`--machine-key KEY` — machine key naming the chief home (default `$AI_MACHINE_ID`, else
   the one seeded home under `homes_dir`).
@@ -640,8 +669,8 @@ built-in default, and a launch that needs one that is unset exits 1 and names it
 - `-N`/`--name NAME` — the chief named NAME (`<session_name>-NAME`), carried to the remote
   machine with `-R`; a different running chief is refused, never attached to.
 
-Both `-k` and `-H` are refused without `-F`/`--chief` or `ai cos`. The full behaviour (attach,
-resume, create, one chief per machine) is in the README's "Chief-of-staff session" section.
+Both `-k` and `-H` are refused without `-F`/`--firstmate` or `ai c -F`. The full behaviour (attach,
+resume, create, one chief per machine) is in the README's "Firstmate session" section.
 
 ### ai ls
 
@@ -669,48 +698,100 @@ Exits with error if no session named `<session-name>` exists.
 
 ### ai sessions
 
+Use `ai set-restart` to set a session's restart overrides and `ai explain-restart` to inspect its
+effective settings and decision history. See the [session restart guide](../session-restart.md).
+
 ```bash
-ai sessions [list] [-a] [-S host|group|fleet] [-g host|status|relaunch|none] [-s KEYS] [-j]
+ai sessions [list] [-a] [-t STATUSES] [-c CLIENTS] [-H GLOBS] [-n GLOBS] [-F EXPR]
+            [-S host|group|fleet] [-C KEYS] [-g host|status|relaunch|client|none] [-s KEYS] [-j]
 ```
 
 Bare `ai sessions` runs `ai sessions list` with the `[sessions_list]` defaults. It prints one table
-with the columns `HOST`, `SESSION`, `STATUS`, `CAUSE`, `CHANGED` and `RELAUNCH`, grouped by host
-with this host first, and sorted by status (`running`, `relaunched`, `stale`, `unknown`, `exited`)
-and then by name. A record from an earlier boot of this host that still says `running`, but whose
-tmux session and processes are both gone, shows as `stale` with cause `host_reboot`; the record
-itself is not rewritten, so the boot relaunch keeps its evidence. The proof is the one the
-migration preflight uses, and a row whose liveness cannot be proved still shows `running`. Only running sessions are listed unless `-a/--all` is given. `CHANGED` is the time of the
-session's last run-state change; a policy change does not move it. `RELAUNCH` is the boot relaunch
-policy (`auto`, `always` or `never`).
+with the columns `HOST`, `CLIENT`, `SESSION`, `STATUS`, `CAUSE`, `CHANGED` and `RELAUNCH`, grouped by
+host with this host first, and sorted by status (`running`, `relaunched`, `stale`, `unknown`,
+`exited`) and then by name. Every session in scope is listed, active and inactive, including the
+canonical registry's stopped sessions, unless a filter narrows it. A record from an earlier boot
+of this host that still says `running`, but whose tmux session and processes are both gone, shows
+as `stale` with cause `host_reboot`; the record itself is not rewritten, so the boot relaunch keeps
+its evidence. The proof is the one the migration preflight uses, and a row whose liveness cannot
+be proved still shows `running`. `CLIENT` is `Claude Code`, `Codex`, `Antigravity` or `Pi`, from
+the session name's prefix. `CHANGED` is the time of the session's last run-state change; a policy
+change does not move it. `RELAUNCH` is the boot relaunch policy (`auto`, `always` or `never`).
+
+Filters keep the rows that match every filter given. Each flag repeats or takes comma-separated
+values, which are ORed:
+
+- `-t/--status` takes `running`, `relaunched`, `stale`, `unknown`, `exited`, `stopped`, `remote`,
+  or the groups `active` (running or relaunched) and `inactive` (everything else).
+- `-c/--client` takes `claude-code` (`claude`, `cc`), `codex` (`cx`), `antigravity` (`agy`) or
+  `pi`, or the column text.
+- `-H/--host` and `-n/--name` take an ID or name, or a glob such as `c-myproject-*`.
+- `-F/--sql-filter` takes the body of an SQL `WHERE` clause over `host`, `client`, `name` (or
+  `session`), `status`, `cause`, `changed` and `relaunch`, with `=`, `!=`, `<>`, `<`, `<=`, `>`,
+  `>=`, `IN (...)`, `LIKE` (`%` and `_`, with an optional one-character `ESCAPE`), `NOT`, `AND`,
+  `OR` and parentheses. Comparison is case-insensitive; `active`, `inactive` and the client
+  aliases work as in the flags, for `=`, `IN` and `LIKE` alike (`status LIKE 'active'`,
+  `client LIKE 'cx'`); `status` and `client` take no ordering comparison. A malformed expression
+  is refused naming its position. The [design](../designs/sessions-list-filters-and-columns.md)
+  has the grammar.
+
+```bash
+ai sessions list -t active -c codex,agy
+ai sessions list -F "client IN ('codex', 'agy') AND status = 'inactive'"
+ai sessions list -F "changed >= '2026-01-01' AND name LIKE 'c-myproject-%'"
+ai sessions list -F "name LIKE 'p!_%' ESCAPE '!'"
+```
+
+- `-C/--columns` sets exactly the displayed columns and their order, from `host`, `client`,
+  `name`, `status`, `cause`, `changed` and `relaunch`. Rows stay grouped: a shown grouping
+  column names its group on the group's first row, and a grouping column left out of the list
+  gives each group a title row such as `HOST: host-a` instead.
+- On a terminal narrower than the table, the columns split into blocks printed one under another,
+  the way pandas prints a wide DataFrame: every block holds `SESSION` (or the first column when
+  `SESSION` is not shown), each later block starts with it, and every header but the last ends
+  in ` \`. On a pipe the table stays one block, so each row stays one line.
 
 - `-S/--scope` requests `host`, `group`, or `fleet`, within the profile's visibility limit.
   Local rows come from the live registry. Other hosts' rows come from snapshots, timestamped
   copies of their session records. Each host writes its snapshot with `ai sessions publish` to
-  `[session_relaunch.publish] repo`. The reader fetches with a 15-second bound and prints each
+  `[session_relaunch.publish] repo`. A missing snapshot or changed publication ID publishes on
+  the next call or timer tick, regardless of the dirty state and debounce window. The reader
+  fetches with a 15-second bound and prints each
   snapshot's time under the table. A missing group snapshot produces a hint to publish it.
-- `-g/--group-by` and `-s/--sort-by` choose the grouping column and a comma-separated list of sort
-  keys (`status`, `name`, `changed` newest first, `host` this host first, `relaunch`).
+- `-g/--group-by` and `-s/--sort-by` choose the grouping column (`client` included) and a
+  comma-separated list of sort keys (`status`, `name`, `changed` newest first, `host` this host
+  first, `relaunch`, `client`, `cause`), each optionally `KEY:asc` or `KEY:desc`.
+- `-a/--all` drops the `[sessions_list]` filter for one call; the filter flags on the same
+  command line still apply.
 - `-j/--json` prints this host's registry records, each with `earlier_boot_gone` (`true` for a
-  row the table shows as `stale`, whose `run_state` stays `running`); it ignores the other options
-  and refuses `-S group` and `-S fleet`. `relaunch_set_by` and `relaunch_changed_at` are in the
-  registry file itself ([fields](../iterm2-persistence.md)).
+  row the table shows as `stale`, whose `run_state` stays `running`); it ignores `-a`, `-g` and
+  `-s`, and refuses `-S group`, `-S fleet`, the filter flags and `-C`. `relaunch_set_by` and
+  `relaunch_changed_at` are in the registry file itself ([fields](../iterm2-persistence.md)).
 
 The defaults live in `[sessions_list]` in `config.toml`. A flag overrides the corresponding
-default within the machine profile's limit.
+default within the machine profile's limit; `-F` replaces `filter`.
 
 ```toml
 [sessions_list]
 group_by = "host"
 sort_by = ["status", "name"]
-show_all = false
 scope = "group"
 group_host = ""  # fallback member ID or alias, otherwise the default remote machine
+columns = ["host", "client", "name", "status", "cause", "changed", "relaunch"]
+filter = ""       # an SQL WHERE body; "status = 'active'" lists running sessions only
 ```
+
+The `show_all` key is retired. A `config.toml` written before this change still says
+`show_all = false`; the list ignores it, prints one warning naming its replacement, and lists
+every session. Delete the line, or set `filter = "status = 'active'"` to keep a running-only
+default.
 
 Set `[machine] profile_class = "personal"` and set `session_group_members = ["host-a", "host-b"]`
 on both hosts to list the group in both directions. These are publication host IDs. If a group
 entry or the default remote machine uses an SSH alias, set its `[remote.machines.<alias>] host_id`
-to the ID used to publish its snapshot. Personal profiles default to `group` and can restrict the
+to the ID used to publish its snapshot. Former host IDs in the fleet registry resolve to the
+current host, and the list can show its former snapshot while it awaits a new one.
+Personal profiles default to `group` and can restrict the
 scope to `host` or explicitly permit `fleet` with `[machine] sessions_list_scope`. Work, client,
 and unclassified profiles always use `host`. When the profile narrows a scope set by `-S/--scope` or
 `[sessions_list] scope`, the list ends with one line naming the reason and the key to set. The
@@ -729,9 +810,8 @@ ai sessions repair-policy [-d]
 `ai sessions policy` sets a local session's boot relaunch policy as its owner's choice: it writes
 `relaunch`, `relaunch_set_by = "owner"` and `relaunch_changed_at`, and queues publication. It does
 not touch `changed_at`, so `ai sessions list` keeps showing the last run-state change under
-`CHANGED`. No launch, enrolment or recovery replaces an owner's policy. Without one, a session gets
-the default: `never` for a probe, `auto` for every other session, with
-`relaunch_set_by = "default"`. Exiting or stopping a session records its exit cause and never
+`CHANGED`. No launch, enrolment or recovery replaces an owner's policy. Without one, a registered
+session gets `auto` with `relaunch_set_by = "default"`. Exiting or stopping a session records its exit cause and never
 changes its policy; a `manual_exit` or `unknown` cause keeps it down at boot whatever the policy.
 
 `ai sessions repair-policy` is a one-time repair for records written by older releases, which gave
@@ -1026,6 +1106,28 @@ re-authenticate and retries on a 30s backoff doubling to 15 minutes, for up to `
 reconnect_auth_wait_seconds` (default 14400, four hours) of continuous credential failure,
 then reattaches by itself once a login succeeds.
 
+**A local network outage is not a dropped link either.** When this machine's own network is
+down, every attempt fails at once with `Network is unreachable`, `No route to host`, `Could
+not resolve hostname` or a connect timeout. After a laptop wakes, wifi or VPN can take
+longer to return than the whole attempt budget lasts. An attempt whose stderr matches
+`[remote] reconnect_network_patterns` does not spend `reconnect_attempts`. It retries on a
+5s backoff doubling to 60s for up to `[remote] reconnect_network_wait_seconds` (default
+14400) of continuous network failure, then reattaches by itself. While it waits, the outcome
+record reads verdict `awaiting_network`, cause `network`. When the wait runs out it says so
+under `network-wait:` and leaves verdict `gave_up`, cause `network`.
+
+**A client host that kills or starves its own ssh is not a dropped link either.** On a
+machine loaded far past its core count, ssh children can die by a signal (the runner sees
+exit -9 for SIGKILL) and new attempts time out during banner exchange, while the remote
+session keeps running. An attempt killed by a signal, or whose stderr matches `[remote]
+reconnect_local_patterns` (by default `timed out during banner exchange`), does not spend
+`reconnect_attempts`. It says which of the two happened and, when the 1-minute load is at
+least twice the core count, that this machine is overloaded. It retries on a jittered 5s
+backoff doubling to 60s for up to `[remote] reconnect_local_wait_seconds` (default 14400),
+then reattaches by itself. While it waits, the outcome record reads verdict
+`awaiting_local`, cause `local`; when the wait runs out it says so under `local-wait:`.
+These patterns are checked before the credential and network patterns.
+
 **A remote launch that refuses is not a dropped link.** When the remote `ai`
 refuses to launch (a chief home it cannot find, a session that must be migrated first), it
 exits 78 rather than 1. ssh relays that status, and the ladder stops on it with one message
@@ -1057,9 +1159,9 @@ Python cleanup survives it.
 ### ai cdp
 
 ```bash
-ai cdp start [-p|--port N] [-I|--no-incognito] [-t|--tunnel] [-L|--forward]
-ai cdp stop  [-p|--port N] [-t|--tunnel]
-ai cdp status
+ai cdp start [-p|--port N] [-P|--profile NAME] [-I|--no-incognito] [-t|--tunnel] [-L|--forward]
+ai cdp stop  [-p|--port N] [-P|--profile NAME] [-t|--tunnel]
+ai cdp status [-p|--port N] [-P|--profile NAME]
 ```
 
 Launches and manages a Chrome, Chromium or Microsoft Edge instance with the Chrome DevTools
@@ -1069,29 +1171,38 @@ manually. Edge is supported because some managed endpoints ship Edge and no Chro
 Chromium-derived it takes the same flags and is found by the same port scan, so nothing
 downstream distinguishes them.
 
-- `start` — launches Chrome in the background with `--remote-debugging-port=<port>` and
-  `--user-data-dir=/tmp/chrome-debug-<port>` (required to force a fresh process). Adds
-  `--incognito` by default (disable with `--no-incognito` / `-I`). Waits up to 5 s for
-  `localhost:<port>/json/version` to respond, then prints `CDP ready at localhost:<port>`.
-  Idempotent — prints "already running" if a live process is registered on that port.
-  Writes PID to `~/.local/state/ai-cli-utils/cdp-<port>.pid`.
+- `start` launches Chrome in the background with the selected user-data directory and port.
+  Use `-I`/`--no-incognito` to keep sign-ins across browser restarts. If another process
+  holds the requested port, use the port reported by `start` in subsequent commands.
   - `-t`/`--tunnel` — also starts an SSH tunnel for the CDP port after Chrome launches.
     Defaults to a **reverse tunnel** (`-R`) so remote machines can reach the local Chrome
     via `localhost:<port>`. Pass `-L`/`--forward` to use a forward tunnel instead.
-- `stop` — sends SIGTERM to the registered process and removes the PID file.
-  Silent if no process is registered on that port. Pass `-t`/`--tunnel` to also stop
-  the SSH tunnel registered on the same port.
-- `status` — lists all registered CDP processes with port, PID, and alive/dead state.
-  Cleans up stale PID files for dead processes.
+- `stop` terminates the registered browser and removes its PID and launch attestation.
+  Omit `--port` to use the configured default. Pass `-t`/`--tunnel` to also stop the SSH
+  tunnel on that port.
+- `status` lists registered processes for the selected profile and removes stale records.
+  Pass `--port` to check a specific port. Omit `--profile` to list the default profile's processes.
 
-Options and defaults: [`ai cdp start`](../reference/cli.md#ai-cdp-start) and
-[`ai cdp stop`](../reference/cli.md#ai-cdp-stop) in the CLI reference.
+Profile names accept ASCII letters, digits, underscores, and hyphens. Names are case-insensitive.
+If `[cdp].profile_dir` ends in `automation`, `--profile account-2` uses the sibling directory
+`automation-account-2` and keeps its own process records. Use a different port for each
+running profile.
+
+```bash
+ai cdp start --profile account-2 --port 9333 --no-incognito
+ai cdp status --profile account-2
+ai cdp stop --profile account-2 --port 9333
+```
+
+See the reference for [`ai cdp start`](../reference/cli.md#ai-cdp-start),
+[`ai cdp status`](../reference/cli.md#ai-cdp-status), and [`ai cdp stop`](../reference/cli.md#ai-cdp-stop).
 
 **Config (`[cdp]` section in `config.toml`):**
 
 ```toml
 [cdp]
 # binary_path = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+# profile_dir = "~/.local/share/ai-cli-utils/chrome-profiles/automation"
 # port = 9222
 # wm_class = "cdp-chrome"
 ```
@@ -1155,9 +1266,13 @@ a push to `main`.
 The pull request route uses `copier-update/<short-template-sha>` as the head branch and
 targets `main`. It reports an existing open pull request for that head, or uses `gh` to
 open one. If the remote branch already exists, the command reuses it. The run summary shows
-the pull request number and URL. A pending pull request counts as success. If the branch push
-or a `gh` command fails, the command saves a verified backup anchor, files a recovery issue,
-and returns a nonzero exit code.
+the pull request number and URL. A pending pull request counts as success.
+
+With publishing enabled, the command checks GitHub for archived repositories before preparing
+updates. If the host explicitly rejects publication because a repository is archived or read-only,
+a clean temporary checkout is removed and the project counts as skipped. Skipped projects appear
+in the summary and contribute zero failures. Other pull request publication failures go through
+recovery, which saves a verified backup anchor, files a recovery issue, and returns a nonzero exit code.
 
 A project with no `.beads/` of its own, because its work is tracked in another repository's
 store, never gets a store created. When its entry in the fleet project registry

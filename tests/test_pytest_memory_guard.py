@@ -194,12 +194,18 @@ def _pytest_config_args(repository_root: Path) -> list[str]:
     Passing no ``-c`` at all lets pytest fall back to its own auto-discovery
     from ``cwd``, which is always correct but only used as the last resort so
     an explicit config file is still preferred when one exists.
+
+    Every caller blocks the main plugin with ``-p no:fleet_testkit``, so the
+    config's ``required_plugins`` is cleared too: fleet-testkit refuses a run
+    that blocks its main plugin while still requiring the distribution, and
+    ``-o required_plugins=`` is its deliberate-block spelling.
     """
+    overrides = ["-o", "required_plugins="]
     for name in ("pytest.ini", "pytest.ini.jinja", "pyproject.toml"):
         candidate = repository_root / name
         if candidate.exists():
-            return ["-c", str(candidate)]
-    return []
+            return ["-c", str(candidate), *overrides]
+    return overrides
 
 
 def test_plugin_import_does_not_require_portable_watchdog_dependency():

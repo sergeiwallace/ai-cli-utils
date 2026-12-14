@@ -228,7 +228,7 @@ No user-facing configuration for the statusline itself. Related config:
 | `src/ai_cli/quota.py` → `quota_statusline_part()` | Python: quota DB read, format output with ANSI codes |
 | `~/.claude/statusline-command.sh` (automation framework) | Copy installed by `ai setup`; must stay in sync with source |
 
-The shell script is installed to `~/.claude/statusline-command.sh` by `ai setup` and referenced in `.claude/settings.json` as the `hooks.statusLine` command.
+The shell script is installed to `~/.claude/statusline-command.sh` by `ai setup` and referenced in `.claude/settings.json` as the top-level `statusLine` command.
 
 ## Integration
 
@@ -236,7 +236,7 @@ The shell script is installed to `~/.claude/statusline-command.sh` by `ai setup`
 - **`ai quota record`** writes to `quota_snapshots` via `QuotaDB.record()`.
 - **The statusline never starts a scrape** (2026-11-15). With no seven-day value from any source, `quota_statusline_part()` prints nothing. `ai quota publish` sends the native reading to NATS from the state file the statusline writes.
 - **No `/usage` scrape remains.** The per-model weekly (Fable) columns in `quota_snapshots` keep their last stored values and get no new ones: Claude Code's statusline payload has no Fable window, and `/usage` stopped showing a per-model line in July 2026. The scrape-format `quota_meta` keys and the broken-scraper prefix went with the scrape.
-- **CC statusLine hook** — configured in `.claude/settings.json`: `{"hooks": {"statusLine": [{"type": "command", "command": "~/.claude/statusline-command.sh"}]}}`.
+- **CC statusLine setting** — configured in `.claude/settings.json` as a top-level object: `{"statusLine": {"type": "command", "command": "~/.claude/statusline-command.sh"}}`.
 
 ## Open Questions
 

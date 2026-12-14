@@ -262,3 +262,58 @@ def test_given_a_quarantined_spare_over_the_limits_when_reconciled_then_it_stays
     assert "lola" not in report.spares_released
     row = fleet.rows()["lola"]
     assert row["kind"] == "spare" and row["state"] == reg.QUARANTINED
+
+
+OLD_TITLE = f"{REPO}-3"
+
+
+def _reserve_rename(fleet, name: str) -> reg.Reservation:
+    return reg.reserve_for_migration(
+        fleet.registry, _slot(), OLD_TITLE, name=name, max_length=None, words=frozenset(), reserved_names=frozenset()
+    )
+
+
+def test_given_a_rename_reserved_when_completed_then_its_record_goes_from_intent_to_complete(fleet):
+    reservation = _reserve_rename(fleet, "cleo")
+    intent = fleet.registry.snapshot().migrations[OLD_TITLE]
+
+    wrote = reg.complete_migration(fleet.registry, OLD_TITLE, HOST)
+
+    after = fleet.registry.snapshot()
+    record = after.migrations[OLD_TITLE]
+    assert intent["status"] == "intent" and intent["new_title"] == reservation.title
+    assert wrote and record["status"] == "complete" and record["completed_at"]
+    assert after.rows["cleo"]["state"] == "active"
+    assert not reg.complete_migration(fleet.registry, OLD_TITLE, HOST)
+
+
+def test_given_a_rename_held_incomplete_when_completed_then_its_recovery_is_cleared_and_the_row_active(fleet):
+    reservation = _reserve_rename(fleet, "cleo")
+    survivors = [{"kind": "worktree", "identifier": f".worktrees/{reservation.title}"}]
+    reg.mark_migration_incomplete(fleet.registry, OLD_TITLE, HOST, survivors)
+    held = fleet.registry.snapshot().rows["cleo"]
+
+    reg.complete_migration(fleet.registry, OLD_TITLE, HOST)
+
+    row = fleet.registry.snapshot().rows["cleo"]
+    assert held["state"] == "migration-incomplete" and held["recovery"] == survivors
+    assert row["state"] == "active" and row["recovery"] is None
+
+
+def test_given_a_failed_rename_when_released_then_its_record_and_row_are_gone(fleet):
+    _reserve_rename(fleet, "cleo")
+
+    reg.release_failed_migration(fleet.registry, OLD_TITLE, HOST)
+
+    after = fleet.registry.snapshot()
+    assert OLD_TITLE not in after.migrations
+    assert "cleo" not in after.rows
+
+
+@pytest.mark.registry_backends("dolt")
+def test_given_the_remote_gone_when_the_registry_is_read_then_it_is_unreachable_naming_the_ref(fleet):
+    """Dolt only: a local SQLite registry has no remote to fetch from."""
+    fleet.offline()
+
+    with pytest.raises(reg.RegistryUnreachableError, match="could not fetch refs/dolt/session-names"):
+        fleet.registry.snapshot()

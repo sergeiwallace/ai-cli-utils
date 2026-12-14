@@ -10,12 +10,21 @@ from typing import Protocol
 
 import portalocker
 
-from . import config, name_registry, session, session_migrate, session_naming, session_title
+from . import (
+    config,
+    name_registry,
+    session,
+    session_migrate,
+    session_migrate_status,
+    session_naming,
+    session_title,
+)
 from .agy_adopt import AgyAdapter
 from .canonical_worktrees import register_canonical_worktree
 from .cc_adopt import ClaudeAdapter
 from .codex_adopt import CodexAdapter
 from .name_sqlite import SqliteRegistry
+from .pi_adopt import PiAdoption
 from .session_adopt import AdoptionError
 
 
@@ -57,6 +66,7 @@ ADAPTERS: dict[str, Adapter] = {
     "claude": ClaudeAdapter(),
     "cx": CodexAdapter(),
     "agy": AgyAdapter(),
+    "pi": PiAdoption(),
 }
 
 
@@ -143,11 +153,13 @@ def _plan(repo: Path, first_name: str, adapter: Adapter, selector: str, source: 
         session._resolve_worktree_target(repo)
 
     assignee = transfer.assignee
-    result = session_migrate.MigrationResult(assignee or selector, destination.title, transfer.workspace, worktree)
+    old = assignee if assignee and assignee != destination.title else transfer.identity
+    result = session_migrate.MigrationResult(old, destination.title, transfer.workspace, worktree)
     beads = []
     if assignee and assignee != destination.title:
-        stores = session_migrate._stores(config._get_projects_dir().resolve(), repo)
-        beads = session_migrate._plan_beads(assignee, destination.title, stores, state)
+        projects = config._get_projects_dir().resolve()
+        stores = session_migrate._stores(projects, repo)
+        beads = session_migrate._plan_beads(assignee, destination.title, stores, state, projects_dir=projects)
         session_migrate._describe_beads(assignee, destination.title, beads, result)
         if result.failed:
             raise AdoptionError("\n".join(result.warnings))
@@ -177,6 +189,7 @@ def _apply(plan: Plan, adapter: Adapter) -> None:
     registry recovery. A retry refuses a reservation without proof of ownership.
     """
     title, worktree = plan.destination.title, plan.destination.worktree
+    state = config.get_xdg_state_home()
     if not plan.reserved:
         reservation = name_registry.reserve_hand_chosen(
             plan.registry,
@@ -197,9 +210,15 @@ def _apply(plan: Plan, adapter: Adapter) -> None:
     if plan.create:
         session.create_worktree(title, repo_root=plan.repo, fresh=True)
     register_canonical_worktree(worktree, engine=adapter.engine, session_name=f"{adapter.engine}-{title}")
+    old = plan.result.old
+    if not session_migrate._migration_evidence(old, title, state):
+        transcripts = [plan.transfer.identity] if adapter.client == "claude" else []
+        session_migrate._record_migration(state, old, title, plan.repo, worktree, transcripts=transcripts)
     plan.transfer.apply()
     if plan.beads:
-        session_migrate._apply_beads(plan.result.old, title, plan.beads, plan.result)
+        session_migrate._apply_beads(old, title, plan.beads, plan.result)
+    if not plan.result.failed:
+        session_migrate_status.verify(plan.result, plan.repo, state)
 
 
 def adopt(

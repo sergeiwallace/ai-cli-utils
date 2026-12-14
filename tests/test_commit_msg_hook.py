@@ -14,6 +14,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import posix_shell
 import pytest
 import yaml
 
@@ -79,7 +80,12 @@ def hooked_repo(tmp_path: Path) -> tuple[Path, dict[str, str]]:
     assert seeded.returncode == 0, seeded.stderr
 
     installed = subprocess.run(
-        ["bash", ".githooks/install.sh"], cwd=repo, capture_output=True, text=True, env=env, check=False
+        [posix_shell.require_bash(), ".githooks/install.sh"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
     )
     assert installed.returncode == 0, installed.stdout + installed.stderr
     return repo, env

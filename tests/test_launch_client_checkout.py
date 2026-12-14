@@ -69,13 +69,13 @@ def _launch(checkout: Path, argv=("ai", "c", "session-1", "-R")):
     with (
         patch("sys.argv", list(argv)),
         patch("ai_cli.config.load_config", return_value=REMOTE_CONFIG),
-        patch("ai_cli.main._find_aicli_project_path", return_value=checkout),
-        patch("ai_cli.main._launch_install_origin", return_value=InstallOrigin.EDITABLE_CHECKOUT),
-        patch("ai_cli.main._auto_update_if_stale", return_value=False),
-        patch("ai_cli.main._ensure_dolt_server"),
-        patch("ai_cli.main.trigger_background_update"),
+        patch("ai_cli.self_update._find_aicli_project_path", return_value=checkout),
+        patch("ai_cli.session_cli.install._launch_install_origin", return_value=InstallOrigin.EDITABLE_CHECKOUT),
+        patch("ai_cli.self_update._auto_update_if_stale", return_value=False),
+        patch("ai_cli.session_cli.services._ensure_dolt_server"),
+        patch("ai_cli.session_cli.install.trigger_background_update"),
         patch("ai_cli.tunnel._ensure_nats_tunnel"),
-        patch("ai_cli.main._do_session_launch", session_launch),
+        patch("ai_cli.session_launch.launch._do_session_launch", session_launch),
         patch("ai_cli.main.os.execvp", execvp),
         patch("sys.stderr", stderr),
         pytest.raises(SystemExit),
@@ -219,7 +219,9 @@ counter = pathlib.Path(__file__).with_name("upload-pack-calls")
 n = int(counter.read_text()) + 1 if counter.exists() else 1
 counter.write_text(str(n))
 if n == 1:
-    time.sleep(8)
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline and counter.read_text() == "1":
+        time.sleep(0.05)
 """
 
 

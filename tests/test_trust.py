@@ -153,3 +153,19 @@ def test_backfill_includes_linked_worktrees(claude_json, tmp_path):
 def test_backfill_nonexistent_root_is_noop(claude_json, tmp_path):
     added = trust.backfill_projects_trust(tmp_path / "nope")
     assert added == []
+
+
+def test_given_a_hook_leaked_git_dir_when_trust_is_registered_then_the_named_repo_is_keyed(
+    claude_json, tmp_path, monkeypatch
+):
+    """A git hook exports GIT_DIR/GIT_WORK_TREE; trust must still key the repo it was given."""
+    repo = _init_repo(tmp_path / "repo")
+    decoy = _init_repo(tmp_path / "decoy")
+    claude_json.write_text(json.dumps({"projects": {}}, indent=2))
+    monkeypatch.setenv("GIT_DIR", str(decoy / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(decoy))
+
+    added = trust.ensure_workspace_trusted([repo])
+
+    assert added == [str(repo.resolve())]
+    assert str(decoy.resolve()) not in json.loads(claude_json.read_text())["projects"]

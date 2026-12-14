@@ -8,6 +8,15 @@ guard, and it landed on ``main`` because nothing in the suite could see it from 
 
 That last part is the point. A developer on macOS or Linux cannot reproduce this by running the
 suite; the guard has to be a static scan or it is not a guard at all.
+
+Scope boundary (deliberate): this scanner checks **module-level imports only**, not function-level
+POSIX-only attributes of cross-platform modules (such as ``signal.SIGKILL`` or ``os.killpg``).
+Unlike a module-level import, an unguarded attribute inside a test function causes a localized
+single-test ``AttributeError`` rather than a shard-aborting collection error, and selective Windows
+CI shards already catch it directly in a few minutes. Empirically, over a third of POSIX-only
+attribute references across ``tests/`` are legitimately guarded through fixture-level skips,
+POSIX-only helpers, or fake methods invoked only on POSIX production paths; scanning them statically
+would require either a brittle per-site allowlist or redundant inline guards across green tests.
 """
 
 from __future__ import annotations

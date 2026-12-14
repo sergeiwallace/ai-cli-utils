@@ -66,3 +66,24 @@ def is_transient(stderr: str) -> bool:
     if auth_refusal(stderr) is not None:
         return False
     return transient_marker(stderr) is not None or bool(_CONNECTION_FAILURE.search(stderr))
+
+
+def remote_refuses_writes(output: str, *, include_forbidden: bool = True) -> bool:
+    if re.search(
+        r"\b(?:auth(?:entication|orization) failed|unauthenticated|unauthorized|"
+        r"(?:bad|invalid|expired) (?:credentials|token)|token (?:is )?(?:invalid|expired)|"
+        r"connection (?:timed out|refused|reset)|could not resolve host)\b",
+        output,
+        re.IGNORECASE,
+    ):
+        return False
+    if re.search(
+        r"\b(?:(?:remote|repo(?:sitory)?) (?:is |was |has been )?(?:read[ -]only|archived)|"
+        r"(?:read[ -]only|archived) (?:remote|repo(?:sitory)?))\b",
+        output,
+        re.IGNORECASE,
+    ):
+        return True
+    return include_forbidden and bool(
+        re.search(r"\b(?:forbidden|(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|returned error)[: =]+403)\b", output, re.I)
+    )

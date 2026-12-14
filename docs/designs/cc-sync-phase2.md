@@ -2,7 +2,7 @@
 title: "CC Memory & History Sync Phase 2 — Bidirectional `ai sync` CLI"
 category: infrastructure
 tags: [cc, sync, ai-cli, git]
-status: approved
+status: implemented
 source: myproject
 ---
 
@@ -14,7 +14,7 @@ source: myproject
 
 # CC Memory & History Sync Phase 2 — Bidirectional `ai sync` CLI
 
-**Status:** APPROVED
+**Status:** IMPLEMENTED
 
 **Created:** 2026-03-23
 
@@ -75,7 +75,7 @@ source: myproject
 
 Claude Code stores all session memory and conversation history under `~/.claude/projects/`, keyed by the absolute path of the project directory. Local Mac and the Hetzner dev server have different absolute paths (`/Users/user/projects/` vs `/home/user/projects/`), so Claude Code on each machine accumulates a completely isolated store. Memories learned on one machine are invisible on the other; conversation history diverges.
 
-Phase 1 ([cc-memory-history-sync-plan.md](../plans/cc-memory-history-sync-plan.md)) solves the immediate problem with a one-way rsync shell script triggered by a CC stop hook. This is sufficient for the common case (work on Mac, push to server) but has fundamental limitations:
+Phase 1 (an earlier plan doc not migrated into this repository) solves the immediate problem with a one-way rsync shell script triggered by a CC stop hook. This is sufficient for the common case (work on Mac, push to server) but has fundamental limitations:
 
 1. **No bidirectionality.** Work done on the server (remote CC sessions via `ai c --remote`) never flows back to the Mac. The server accumulates its own memories and conversations that are invisible locally.
 2. **No conflict detection.** rsync with `--update` uses last-modified-time as the tiebreaker. If both machines edited the same memory file, the older version is silently discarded.
@@ -86,7 +86,6 @@ Phase 2 replaces the rsync script with a git-backed `ai sync push/pull` CLI subc
 
 **Related documents:**
 - [Architecture & Design Philosophy](architecture.md) — platform-level design principles
-- [CC Memory & History Sync — Implementation Plan](../plans/cc-memory-history-sync-plan.md) — approved decisions and Phase 1 spec
 
 ---
 

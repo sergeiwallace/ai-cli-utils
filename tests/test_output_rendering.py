@@ -39,9 +39,9 @@ from test_line_discipline import (
 )
 
 from ai_cli import output as _out
-from ai_cli.main import _auto_update_if_stale as _REAL_AUTO_UPDATE
 from ai_cli.main import cli
 from ai_cli.output import Level, Record, Tag
+from ai_cli.self_update import _auto_update_if_stale as _REAL_AUTO_UPDATE
 from ai_cli.transport import _TERMINAL_RESTORE
 
 REPO = Path(__file__).resolve().parents[1]
@@ -130,7 +130,13 @@ def _assert_styled_reattach(tmp_path: Path, terminal: Terminal) -> None:
 
 
 def _reattach_with_stale_launcher(tmp_path: Path, terminal: Terminal) -> None:
-    with patch("ai_cli.transport._current_update_commit", side_effect=_stale_launcher_commits()):
+    with (
+        patch("ai_cli.transport._current_update_commit", side_effect=_stale_launcher_commits()),
+        patch(
+            "ai_cli.transport._exec_reconnect_handoff",
+            side_effect=OSError("re-exec disabled in PTY styling test"),
+        ),
+    ):
         code = _launch(tmp_path, attempts=2, ssh=lambda *_a, **_k: 255, stdout=terminal.stream, stderr=terminal.stream)
     assert code == 255
 
@@ -245,9 +251,9 @@ def _launch_with_update(tmp_path: Path, run):
     with ExitStack() as stack:
         _launch_patches(stack, tmp_path, 1, lambda *_a, **_k: 0, f"{DOLT_LINE}\n")
         for target, kwargs in [
-            ("ai_cli.main._auto_update_if_stale", {"new": _REAL_AUTO_UPDATE}),
-            ("ai_cli.main._find_aicli_project_path", {"return_value": project}),
-            ("ai_cli.main._installed_source_fingerprint", {"return_value": "fingerprint-1"}),
+            ("ai_cli.self_update._auto_update_if_stale", {"new": _REAL_AUTO_UPDATE}),
+            ("ai_cli.self_update._find_aicli_project_path", {"return_value": project}),
+            ("ai_cli.self_update._installed_source_fingerprint", {"return_value": "fingerprint-1"}),
             ("ai_cli.main.subprocess.run", {"side_effect": run}),
             ("ai_cli.main.os.execvp", {"side_effect": SystemExit(0)}),
         ]:
@@ -314,8 +320,11 @@ def test_given_no_ai_entry_point_when_the_session_script_emits_then_a_plain_tagg
     process, _, _ = _start_generated_supervisor(
         tmp_path, "/bin/bash", terminal_pgid="456", supervisor_pgid="123", extra_commands={"ai": ai_stub}
     )
-
-    _, stderr = _finish_supervisor(process)
+    try:
+        _, stderr = _finish_supervisor(process)
+    finally:
+        if process.poll() is None:
+            _finish_supervisor(process)
 
     reason = "supervisor is not in the terminal foreground process group"
     assert f"[session] session: stale-session reaper evidence disabled: {reason}\n" in stderr, stderr
@@ -341,8 +350,11 @@ def test_given_a_working_ai_entry_point_when_the_session_script_emits_then_the_r
     process, _, _ = _start_generated_supervisor(
         tmp_path, "/bin/bash", terminal_pgid="456", supervisor_pgid="123", extra_commands={"ai": ai_stub}
     )
-
-    _, stderr = _finish_supervisor(process)
+    try:
+        _, stderr = _finish_supervisor(process)
+    finally:
+        if process.poll() is None:
+            _finish_supervisor(process)
 
     reason = "supervisor is not in the terminal foreground process group"
     # The real CLI renders the shipped line, which leads with the wall-clock time.

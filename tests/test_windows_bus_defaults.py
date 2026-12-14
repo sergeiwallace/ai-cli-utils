@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from nats.errors import NoServersError
+from process_ownership import spawn_owned
 
 from ai_cli.config import config_file_text, get_xdg_state_home
 from ai_cli.messaging import NATSClient
@@ -206,7 +207,7 @@ def _recorded_usage(quota_db: Path, child: subprocess.Popen) -> list[float]:
 def test_given_the_default_config_when_one_ai_process_publishes_then_a_durable_consumer_in_another_receives_it(
     host,
 ):
-    consumer = subprocess.Popen(
+    consumer = spawn_owned(
         [sys.executable, "-c", CLI, "internal", "quota-subscriber"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

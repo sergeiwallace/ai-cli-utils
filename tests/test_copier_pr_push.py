@@ -47,6 +47,8 @@ def forge(update_worktree):
 
     def run(cmd, *args, **kwargs):
         calls.append((list(cmd), kwargs.get("timeout")))
+        if cmd[0] == "ssh":
+            return subprocess.CompletedProcess(cmd, 0, "hostname github.com\n", "")
         if cmd[0] == "gh":
             out = "[]" if cmd[1:3] == ["pr", "list"] else "https://github.com/example/myproject/pull/7\n"
             return subprocess.CompletedProcess(cmd, 0, out, "")
@@ -79,6 +81,16 @@ def test_given_a_pre_push_gate_that_fails_when_the_update_pr_opens_then_the_erro
 
     assert "PR branch push failed (exit 1)" in str(raised.value)
     assert "pyright: Failed to spawn" in str(raised.value)
+
+
+def test_given_a_pre_push_gate_that_drops_key_named_variables_when_the_update_pr_opens_then_its_git_still_runs(forge):
+    root, wt_dir, _ = forge
+    _pre_push_hook(root, "env -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 git rev-parse HEAD >/dev/null || exit 1\n")
+
+    pending = _open_update_pr(wt_dir, "myproject", "https://example.com/project-template.git")
+
+    assert pending.number == 7
+    assert _git("ls-remote", "origin", "refs/heads/copier-update/abcdef0", cwd=root).strip()
 
 
 def test_given_hook_output_with_a_credential_when_the_push_fails_then_the_error_redacts_it(forge):
@@ -191,3 +203,98 @@ def test_given_a_sync_that_cannot_start_when_the_environment_is_synced_then_it_i
     with patch("ai_cli.copier_pr.subprocess.run", side_effect=FileNotFoundError("uv")):
         with pytest.raises(EnvironmentSyncError, match=r"environment sync could not run \(FileNotFoundError\)"):
             sync_locked_environment(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "origin_url",
+    [
+        "gh-example-myproject:example/myproject.git",
+        "git@gh-example-myproject:example/myproject.git",
+        "ssh://git@gh-example-myproject/example/myproject.git",
+    ],
+)
+def test_given_ssh_host_alias_when_opening_pr_then_gh_repo_uses_resolved_hostname(update_worktree, origin_url):
+    _, wt_dir = update_worktree
+    real_run = subprocess.run
+    gh_repos: list[str] = []
+    ssh_cmds: list[list[str]] = []
+
+    def run(cmd, *args, **kwargs):
+        if cmd[0] == "ssh":
+            ssh_cmds.append(list(cmd))
+            return subprocess.CompletedProcess(cmd, 0, "user git\nhostname github.com\nport 22\n", "")
+        if cmd[0] == "gh":
+            gh_repos.append(kwargs["env"]["GH_REPO"])
+            out = "[]" if cmd[1:3] == ["pr", "list"] else "https://github.com/example/myproject/pull/7\n"
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+        if cmd[3:] == ["remote", "get-url", "origin"]:
+            return subprocess.CompletedProcess(cmd, 0, f"{origin_url}\n", "")
+        return real_run(cmd, *args, **kwargs)
+
+    with (
+        patch("ai_cli.copier_pr.subprocess.run", side_effect=run),
+        patch("ai_cli.copier_pr._template_tip", return_value=_TIP),
+        patch("ai_cli.copier_pr._config.get_worktree_marker_prefix", return_value=""),
+    ):
+        pr = _open_update_pr(wt_dir, "myproject", "https://example.com/project-template.git")
+
+    assert pr.number == 7
+    assert ssh_cmds and ssh_cmds[0][:3] == ["ssh", "-G", "--"]
+    assert gh_repos == ["github.com/example/myproject", "github.com/example/myproject"]
+
+
+def test_given_ssh_lookup_failure_when_opening_pr_then_falls_back_to_alias_hostname(update_worktree):
+    _, wt_dir = update_worktree
+    real_run = subprocess.run
+    gh_repos: list[str] = []
+
+    def run(cmd, *args, **kwargs):
+        if cmd[0] == "ssh":
+            raise FileNotFoundError("ssh")
+        if cmd[0] == "gh":
+            gh_repos.append(kwargs["env"]["GH_REPO"])
+            out = "[]" if cmd[1:3] == ["pr", "list"] else "https://github.com/example/myproject/pull/7\n"
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+        if cmd[3:] == ["remote", "get-url", "origin"]:
+            return subprocess.CompletedProcess(cmd, 0, "gh-example-myproject:example/myproject.git\n", "")
+        return real_run(cmd, *args, **kwargs)
+
+    with (
+        patch("ai_cli.copier_pr.subprocess.run", side_effect=run),
+        patch("ai_cli.copier_pr._template_tip", return_value=_TIP),
+        patch("ai_cli.copier_pr._config.get_worktree_marker_prefix", return_value=""),
+    ):
+        pr = _open_update_pr(wt_dir, "myproject", "https://example.com/project-template.git")
+
+    assert pr.number == 7
+    assert gh_repos == ["gh-example-myproject/example/myproject", "gh-example-myproject/example/myproject"]
+
+
+def test_given_https_origin_when_opening_pr_then_ssh_is_not_called(update_worktree):
+    _, wt_dir = update_worktree
+    real_run = subprocess.run
+    ssh_cmds: list[list[str]] = []
+    gh_repos: list[str] = []
+
+    def run(cmd, *args, **kwargs):
+        if cmd[0] == "ssh":
+            ssh_cmds.append(list(cmd))
+            raise AssertionError("ssh must not be called for https origins")
+        if cmd[0] == "gh":
+            gh_repos.append(kwargs["env"]["GH_REPO"])
+            out = "[]" if cmd[1:3] == ["pr", "list"] else "https://github.com/example/myproject/pull/7\n"
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+        if cmd[3:] == ["remote", "get-url", "origin"]:
+            return subprocess.CompletedProcess(cmd, 0, "https://github.com/example/myproject.git\n", "")
+        return real_run(cmd, *args, **kwargs)
+
+    with (
+        patch("ai_cli.copier_pr.subprocess.run", side_effect=run),
+        patch("ai_cli.copier_pr._template_tip", return_value=_TIP),
+        patch("ai_cli.copier_pr._config.get_worktree_marker_prefix", return_value=""),
+    ):
+        pr = _open_update_pr(wt_dir, "myproject", "https://example.com/project-template.git")
+
+    assert pr.number == 7
+    assert ssh_cmds == []
+    assert gh_repos == ["github.com/example/myproject", "github.com/example/myproject"]

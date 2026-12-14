@@ -16,7 +16,7 @@ import test_session_migrate
 import test_session_migrate_hooks
 from test_session_migrate import NEW, OLD, _assert_leftovers_carried, _everything, _leftovers, _migrate, run_cli
 
-from ai_cli import main
+from ai_cli import main, session_migrate_cli
 from ai_cli import session_migrate as m
 
 slot = test_session_migrate.slot
@@ -221,7 +221,9 @@ def test_given_no_yes_when_the_sweep_is_confirmed_then_it_finishes(recorded):
 
 
 def test_given_two_partial_pairs_when_the_sweep_runs_then_the_installed_build_is_checked_once(recorded, other):
-    with patch.object(main, "_installed_migration_format", return_value=("ai", m.MIGRATION_FORMAT)) as probe:
+    with patch.object(
+        session_migrate_cli, "_installed_migration_format", return_value=("ai", m.MIGRATION_FORMAT)
+    ) as probe:
         code, out, err = _sweep(recorded, "-f", "-a", "-y")
 
     assert code == 0, out + err

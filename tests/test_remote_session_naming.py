@@ -7,6 +7,8 @@ from conftest import run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli import main, session, session_title
+from ai_cli.session_launch import identity as launch_identity
+from ai_cli.session_launch import launch as session_launch
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -31,7 +33,7 @@ def test_given_stopped_named_worktree_when_reattached_then_origin_is_preserved(t
     title = "myrepo-box-alpha"
     (tmp_path / ".worktrees" / title).mkdir(parents=True)
     monkeypatch.setattr(session, "detect_repo_root", lambda: tmp_path)
-    result = main._reattach_title(
+    result = launch_identity._reattach_title(
         "c",
         "myrepo-box",
         session_title.classify_positional("alpha", frozenset({"alpha"})),
@@ -45,7 +47,7 @@ def test_given_stopped_named_worktree_when_reattached_then_origin_is_preserved(t
 
 
 def test_given_remote_origin_when_cli_reports_start_then_it_is_remote(monkeypatch):
-    monkeypatch.setattr(main, "_do_session_launch", lambda **kwargs: None)
+    monkeypatch.setattr(session_launch, "_do_session_launch", lambda **kwargs: None)
     code, _, output = run_cli(["ai", "c", "--is-remote", "-d", "-D"])
     assert code == 0
     assert "Starting Claude Code session (remote, tmux)" in output
@@ -57,7 +59,7 @@ def test_given_remote_origin_when_launch_reports_host_then_it_does_not_claim_loc
     register_repo(tmp_path, "myrepo")
     monkeypatch.setattr(session, "detect_repo_root", lambda: tmp_path)
     monkeypatch.setattr(main._config, "_find_project_dir", lambda name: tmp_path)
-    main._do_session_launch(
+    session_launch._do_session_launch(
         engine="c",
         name="1",
         resume=False,
@@ -85,7 +87,7 @@ def test_given_stopped_label_worktree_when_reattached_remotely_then_origin_is_pr
     (tmp_path / ".worktrees" / title).mkdir(parents=True)
     monkeypatch.setattr(session, "detect_repo_root", lambda: tmp_path)
     snapshot = SimpleNamespace(rows={"review": {"kind": "label", "title": title, "machine": "host-a"}})
-    result = main._reserve_label_title(
+    result = launch_identity._reserve_label_title(
         "c",
         SimpleNamespace(stem="myrepo-box", machine="host-a"),
         "review",

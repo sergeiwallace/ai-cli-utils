@@ -26,6 +26,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import portalocker
+import posix_shell
 import psutil
 import pytest
 from conftest import TMUX_REQUIRED_REMEDY, tmux_unusable_skip_reason
@@ -245,13 +246,16 @@ def real_tmux_socket() -> Iterator[str]:
 
 
 def _wait_for_dead_pane(socket: str, session_id: str) -> None:
-    deadline = time.monotonic() + _PROCESS_WAIT_SECONDS
+    started = time.monotonic()
+    budget = _PROCESS_WAIT_SECONDS
+    deadline = started + budget
     while time.monotonic() < deadline:
         result = _tmux_run(socket, "list-panes", "-t", session_id, "-F", "#{pane_dead}")
         if result.returncode == 0 and result.stdout.strip() == "1":
             return
         time.sleep(0.05)
-    pytest.fail("tmux pane did not become dead")
+    elapsed = time.monotonic() - started
+    pytest.fail(f"tmux pane did not become dead after {elapsed:.2f}s (budget {budget:.2f}s)")
 
 
 def _create_dead_managed_session(socket: str, session_id: str, generation: str = "generation-token") -> None:
@@ -264,32 +268,59 @@ def _create_dead_managed_session(socket: str, session_id: str, generation: str =
 
 
 def _wait_for_missing_session(socket: str, session_id: str) -> None:
-    deadline = time.monotonic() + _PROCESS_WAIT_SECONDS
+    started = time.monotonic()
+    budget = _PROCESS_WAIT_SECONDS
+    deadline = started + budget
     while time.monotonic() < deadline:
         result = _tmux_run(socket, "has-session", "-t", session_id)
         if result.returncode != 0:
             return
         time.sleep(0.05)
-    pytest.fail("tmux session did not terminate")
+    elapsed = time.monotonic() - started
+    pytest.fail(f"tmux session did not terminate after {elapsed:.2f}s (budget {budget:.2f}s)")
 
 
 def _wait_for_lines(path: Path, count: int) -> list[str]:
-    deadline = time.monotonic() + _PROCESS_WAIT_SECONDS
+    started = time.monotonic()
+    budget = _PROCESS_WAIT_SECONDS
+    deadline = started + budget
+    lines: list[str] = []
     while time.monotonic() < deadline:
         lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
         if len(lines) >= count:
             return lines
         time.sleep(0.05)
-    raise AssertionError(f"{path.name} did not contain {count} lines")
+    elapsed = time.monotonic() - started
+    raise AssertionError(
+        f"{path.name} did not contain {count} lines after {elapsed:.2f}s (budget {budget:.2f}s); got {len(lines)}"
+    )
 
 
 def _wait_for_condition(description: str, predicate: Callable[[], bool], timeout: float | None = None) -> None:
-    deadline = time.monotonic() + (_PROCESS_WAIT_SECONDS if timeout is None else timeout)
+    started = time.monotonic()
+    budget = _PROCESS_WAIT_SECONDS if timeout is None else timeout
+    deadline = started + budget
     while time.monotonic() < deadline:
         if predicate():
             return
         time.sleep(0.05)
-    pytest.fail(f"timed out waiting for {description}")
+    elapsed = time.monotonic() - started
+    pytest.fail(f"timed out waiting for {description} after {elapsed:.2f}s (budget {budget:.2f}s)")
+
+
+def test_given_unmet_condition_when_wait_for_condition_times_out_then_failure_reports_duration_and_budget(monkeypatch):
+    ticks = iter([100.0, 100.0, 106.25, 106.25])
+    monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(sys.modules[__name__], "_PROCESS_WAIT_SECONDS", 5.0)
+
+    with pytest.raises(pytest.fail.Exception) as exc_info:
+        _wait_for_condition("synthetic reaper check", lambda: False)
+
+    message = str(exc_info.value)
+    assert "synthetic reaper check" in message
+    assert "6.25s" in message
+    assert "budget 5.00s" in message
 
 
 def _process_gone(process: psutil.Process) -> bool:
@@ -626,7 +657,9 @@ def _find_detached_ticker(supervisor_script: Path) -> psutil.Process:
     thing the caller is asserting does not survive.
     """
     target = str(supervisor_script)
-    deadline = time.monotonic() + _PROCESS_WAIT_SECONDS
+    started = time.monotonic()
+    budget = _PROCESS_WAIT_SECONDS
+    deadline = started + budget
     while time.monotonic() < deadline:
         for process in psutil.process_iter(["cmdline"]):
             with contextlib.suppress(psutil.Error):
@@ -634,7 +667,10 @@ def _find_detached_ticker(supervisor_script: Path) -> psutil.Process:
                 if "--ai-cli-heartbeat-ticker" in cmdline and target in cmdline:
                     return process
         time.sleep(0.05)
-    pytest.fail("the supervisor never spawned its detached heartbeat ticker")
+    elapsed = time.monotonic() - started
+    pytest.fail(
+        f"the supervisor never spawned its detached heartbeat ticker after {elapsed:.2f}s (budget {budget:.2f}s)"
+    )
 
 
 @pytest.mark.real_tmux
@@ -683,6 +719,43 @@ fi
         # This test is the one proving the ticker ends itself, so it cannot assume that:
         # reap it here whichever way the assertion went, or a red run leaks the very
         # process the run was measuring.
+        with contextlib.suppress(psutil.Error):
+            ticker.kill()
+
+
+@pytest.mark.real_tmux
+def test_given_real_supervisor_clean_exit_when_the_ticker_is_detached_then_the_ticker_process_is_reaped(
+    real_tmux_socket: str, tmp_path: Path, real_supervisor_shell: str
+):
+    """A clean supervisor exit must reap its detached heartbeat ticker promptly via SIGTERM."""
+    stop_file = tmp_path / "stop-child"
+    child_body = f"""#!{real_supervisor_shell}
+if [[ "${{1:-}}" == "--ai-cli-child-body" ]]; then
+  printf '%s\\n' "$$" > "$AI_CLI_TEST_CHILD_READY"
+  while [[ ! -f {shlex.quote(str(stop_file))} ]]; do
+    sleep 0.05
+  done
+  exit 77
+fi
+"""
+    session_id, state_home, _ = _start_real_tmux_supervisor(
+        real_tmux_socket, tmp_path, real_supervisor_shell, is_remote=False, child_body=child_body
+    )
+    _wait_for_condition("the live child", lambda: (tmp_path / "child-ready").exists())
+    generation = _tmux_generation(real_tmux_socket, session_id)
+    hb = heartbeat_path(state_home, session_id, generation)
+    _wait_for_condition("the initial heartbeat", hb.exists)
+    ticker = _find_detached_ticker(tmp_path / "supervisor.sh")
+
+    try:
+        stop_file.write_text("stop\n", encoding="utf-8")
+        _wait_for_missing_session(real_tmux_socket, session_id)
+        _wait_for_condition(
+            "the detached heartbeat ticker to exit on clean supervisor exit",
+            lambda: _process_gone(ticker),
+        )
+        assert not hb.exists(), "heartbeat record must be revoked after clean supervisor exit"
+    finally:
         with contextlib.suppress(psutil.Error):
             ticker.kill()
 
@@ -1731,7 +1804,7 @@ def test_given_shell_held_descriptor_when_python_lock_helper_exits_then_lease_re
             [
                 sys.executable,
                 "-c",
-                "import sys; from ai_cli.main import _handle_internal; _handle_internal(['acquire-generation-lease', sys.argv[1]])",
+                "import sys; from ai_cli.internal_dispatch import handle_internal; handle_internal(['acquire-generation-lease', sys.argv[1]])",
                 str(descriptor),
             ],
             pass_fds=(descriptor,),
@@ -1792,7 +1865,7 @@ def supported_session_shell(request: pytest.FixtureRequest) -> str:
 
 @pytest.fixture
 def real_supervisor_shell() -> str:
-    shell = shutil.which("bash")
+    shell = posix_shell.bash()
     if shell is None:
         pytest.skip("bash is required for real supervisor continuity coverage")
     return shell
@@ -1873,7 +1946,9 @@ def test_given_isolated_tmux_wrapper_when_path_starts_with_its_directory_then_it
 
 def _wait_for_path(path: Path, process: subprocess.Popen[str], timeout: float | None = None) -> None:
     owned = _SPAWNED_SUPERVISORS.get(process.pid)
-    deadline = time.monotonic() + (_PROCESS_WAIT_SECONDS if timeout is None else timeout)
+    started = time.monotonic()
+    budget = _PROCESS_WAIT_SECONDS if timeout is None else timeout
+    deadline = started + budget
     while time.monotonic() < deadline:
         if owned is not None:
             owned.note_tree(throttle=True)
@@ -1886,7 +1961,8 @@ def _wait_for_path(path: Path, process: subprocess.Popen[str], timeout: float | 
             stdout, stderr = _communicate_supervisor(process)
             pytest.fail(f"supervisor exited before its child was ready: {stdout!r} {stderr!r}")
         time.sleep(0.02)
-    pytest.fail("supervisor child did not become ready")
+    elapsed = time.monotonic() - started
+    pytest.fail(f"supervisor child did not become ready after {elapsed:.2f}s (budget {budget:.2f}s)")
 
 
 def _communicate_supervisor(process: subprocess.Popen[str]) -> tuple[str, str]:
@@ -2183,13 +2259,16 @@ fi
 
 
 def _finish_supervisor(process: subprocess.Popen[str]) -> tuple[str, str]:
-    owned = _SPAWNED_SUPERVISORS.get(process.pid)
-    if owned is not None:
-        owned.note_tree()
-    if process.poll() is None:
-        os.kill(process.pid, signal.SIGTERM)
-    stdout, stderr = _communicate_supervisor(process)
-    return stdout, stderr
+    owned = _SPAWNED_SUPERVISORS.pop(process.pid, None)
+    try:
+        if owned is not None:
+            owned.note_tree()
+        if process.poll() is None:
+            os.kill(process.pid, signal.SIGTERM)
+        return _communicate_supervisor(process)
+    finally:
+        if owned is not None:
+            owned.reap()
 
 
 _READY_WRITE = '> "$AI_CLI_TEST_CHILD_READY"'
@@ -2324,7 +2403,7 @@ def _run_supervisor_on_a_terminal_owned_elsewhere(
 
     owner_fd = os.open(slave_name, os.O_RDWR)
     owner = subprocess.Popen(
-        ["bash", "-c", "echo owner-up; read -r _"],
+        [posix_shell.require_bash(), "-c", "echo owner-up; read -r _"],
         stdin=owner_fd,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -2472,7 +2551,7 @@ def _terminal_owned_elsewhere() -> Iterator[str]:
     os.close(initial_slave_fd)
     owner_fd = os.open(slave_name, os.O_RDWR)
     owner = subprocess.Popen(
-        ["bash", "-c", "echo owner-up; read -r _"],
+        [posix_shell.require_bash(), "-c", "echo owner-up; read -r _"],
         stdin=owner_fd,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -2504,14 +2583,17 @@ def _start_supervisor_on(slave_name: str, tmp_path: Path, shell: str, **options)
 def _wait_for_child_report(tmp_path: Path, process: subprocess.Popen[str]) -> None:
     """Wait until the supervisor's ready file holds the group its child reported."""
     state = tmp_path / "state" / "ai-cli-utils"
-    deadline = time.monotonic() + _PROCESS_WAIT_SECONDS
+    started = time.monotonic()
+    budget = _PROCESS_WAIT_SECONDS
+    deadline = started + budget
     while time.monotonic() < deadline:
         if any(path.read_text(encoding="utf-8").strip() for path in state.glob("child-ready.*")):
             return
         if process.poll() is not None:
             pytest.fail(f"supervisor exited before its child reported: {_communicate_supervisor(process)!r}")
         time.sleep(0.02)
-    pytest.fail("the supervisor's child never reported its process group")
+    elapsed = time.monotonic() - started
+    pytest.fail(f"the supervisor's child never reported its process group after {elapsed:.2f}s (budget {budget:.2f}s)")
 
 
 def _assert_interrupt_tore_down_the_session(tmp_path: Path, process: subprocess.Popen[str]) -> None:
@@ -2965,8 +3047,6 @@ if [[ "${{1:-}}" == "--ai-cli-child-body" ]]; then
   count=$((count + 1))
   printf '%s\\n' "$count" > "$count_file"
   if (( count == 1 )); then
-    printf '%s\\n' "$$" > "$AI_CLI_TEST_CHILD_READY"
-    sleep 0.2
     exit 0
   fi
   trap 'printf "TERM\\n" >> "$AI_CLI_TEST_EVENTS"; exit 0' TERM
@@ -2978,11 +3058,6 @@ fi
         tmp_path, supported_session_shell, lease_acquired=False, child_body=child_body
     )
 
-    deadline = time.monotonic() + _PROCESS_WAIT_SECONDS
-    while time.monotonic() < deadline:
-        if (tmp_path / "child-ready.count").read_text(encoding="utf-8").strip() == "2":
-            break
-        time.sleep(0.02)
     try:
         assert (tmp_path / "child-ready.count").read_text(encoding="utf-8").strip() == "2"
         os.kill(process.pid, signal.SIGINT)

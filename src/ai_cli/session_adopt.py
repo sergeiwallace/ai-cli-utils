@@ -70,6 +70,7 @@ import functools
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -89,6 +90,7 @@ from .cc_migrate import (
     transcript_title,
     transcript_titles,
 )
+from .git_repair import _git_env
 from .session_adopt_renames import RenamePlan, apply_renames, hook_failure_warning, plan_renames
 
 #: Headroom demanded on top of the bytes an adoption actually plans to write.
@@ -388,6 +390,40 @@ def describe_candidate(path: Path) -> TitleCandidate:
     )
 
 
+def _repo_worktree_paths(repo_root: Path) -> list[Path]:
+    """Every worktree path belonging to ``repo_root`` (excluding ``repo_root`` itself)."""
+    root = repo_root.resolve()
+    seen: set[Path] = {root}
+    paths: list[Path] = []
+
+    def add(candidate: Path) -> None:
+        resolved = candidate.resolve()
+        if resolved not in seen and resolved.is_dir():
+            seen.add(resolved)
+            paths.append(resolved)
+
+    try:
+        listed = subprocess.run(
+            ["git", "-C", str(root), "worktree", "list", "--porcelain"],
+            capture_output=True,
+            text=True,
+            env=_git_env(),
+            check=False,
+        )
+    except OSError:
+        listed = None
+    if listed is not None and listed.returncode == 0:
+        for line in listed.stdout.splitlines():
+            if line.startswith("worktree "):
+                add(Path(line[len("worktree ") :].strip()))
+    for parent in (root / ".worktrees", root / ".claude" / "worktrees"):
+        if parent.is_dir():
+            for child in sorted(parent.iterdir()):
+                if child.is_dir():
+                    add(child)
+    return paths
+
+
 def _project_dirs_for_repo(repo_root: Path, claude_home: Path | None) -> list[Path]:
     """Project dirs for the repo root and each of its session worktrees."""
     dirs = [cc_project_dir(repo_root, claude_home)]
@@ -499,7 +535,7 @@ def retitle_transcript(path: Path, old_title: str, new_title: str) -> int:
     return changed
 
 
-def _neutralise_worktree_record(raw: str, dest: str) -> str:
+def _neutralise_worktree_record(raw: str, dest: str | None) -> str:
     try:
         record = json.loads(raw)
     except ValueError:
@@ -509,14 +545,24 @@ def _neutralise_worktree_record(raw: str, dest: str) -> str:
     kind = record.get("type")
     if kind == "worktree-state" and record.get("worktreeSession") is not None:
         record["worktreeSession"] = None
-    elif kind == "relocated" and record.get("relocatedCwd") not in (None, dest):
+    elif dest is not None and kind == "relocated" and record.get("relocatedCwd") not in (None, dest):
         record["relocatedCwd"] = dest
     else:
         return raw
     return json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
 
 
-def neutralise_worktree_state(path: Path, dest_root: Path) -> int:
+def _worktree_records_to_change(path: Path, dest: str | None) -> int:
+    """How many records :func:`neutralise_worktree_state` would rewrite, read-only."""
+    changed = 0
+    with path.open("r", encoding="utf-8") as src:
+        for raw in src:
+            if '"worktree-state"' in raw or '"relocated"' in raw:
+                changed += _neutralise_worktree_record(raw, dest) is not raw
+    return changed
+
+
+def neutralise_worktree_state(path: Path, dest_root: Path | None) -> int:
     """Clear a transcript's stale worktree binding so Claude Code stops relocating it.
 
     Why this is necessary, and why nothing weaker works
@@ -546,10 +592,20 @@ def neutralise_worktree_state(path: Path, dest_root: Path) -> int:
     file now sits. Conversation content is untouched: these are session-metadata
     records, and the worktree they referred to is transient anyway.
 
-    Written to a sibling temp file and atomically replaced, so an interrupted call
-    leaves the original transcript intact. Returns the number of records changed.
+    ``dest_root=None`` clears the binding only and leaves ``relocated`` stamps as
+    they are, for a transcript that is not being moved (see
+    :func:`clear_stale_worktree_binding`).
+
+    A transcript with nothing to change is not written at all, not even to a temp
+    file: a rewrite that changes nothing is still a filesystem event to anything
+    watching the path, and the read-only pass that proves it is cheap. Otherwise it
+    is written to a sibling temp file and atomically replaced, so an interrupted
+    call leaves the original transcript intact. Returns the number of records
+    changed.
     """
-    dest = str(dest_root)
+    dest = None if dest_root is None else str(dest_root)
+    if not _worktree_records_to_change(path, dest):
+        return 0
     temp = path.with_name(path.name + ".worktree-tmp")
     changed = 0
     try:
@@ -565,6 +621,105 @@ def neutralise_worktree_state(path: Path, dest_root: Path) -> int:
         temp.unlink(missing_ok=True)
         raise
     return changed
+
+
+@dataclass(frozen=True)
+class WorktreeBinding:
+    """The worktree binding a transcript's last ``worktree-state`` record holds.
+
+    ``live`` is True when the binding is in real use: the recorded
+    ``worktreePath`` still exists **and** the transcript's most recent ``cwd`` lies
+    inside it. Claude Code stamps every conversation record with the directory
+    the session was in when it wrote it, so the last stamp is where the session
+    actually is (or was when it stopped). Both halves are needed: an existing
+    worktree the session has since left is not in use, and a session whose last
+    cwd is inside a deleted worktree has nowhere to return to.
+    """
+
+    worktree_path: str
+    original_cwd: str
+    last_cwd: str
+    live: bool
+
+
+def _is_within(child: Path, parent: Path) -> bool:
+    try:
+        return child.resolve(strict=False).is_relative_to(parent.resolve(strict=False))
+    except (OSError, ValueError):
+        return False
+
+
+def read_worktree_binding(path: Path) -> WorktreeBinding | None:
+    """The active worktree binding ``path`` carries, or None when there is none.
+
+    Claude Code reads the *last* ``worktree-state`` record, so that is the one
+    that counts: a null there means no binding, however many non-null records
+    precede it. Streamed line by line, parsing only lines that can matter,
+    because live transcripts exceed 1 GB.
+    """
+    binding: object = None
+    last_cwd = ""
+    with path.open("rb") as fh:
+        for raw in fh:
+            if b'"worktree-state"' not in raw and b'"cwd"' not in raw:
+                continue
+            try:
+                record = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            if record.get("type") == "worktree-state":
+                binding = record.get("worktreeSession")
+            elif record.get("cwd"):
+                last_cwd = str(record["cwd"])
+    if not isinstance(binding, dict):
+        return None
+    worktree = str(binding.get("worktreePath") or "")
+    original = str(binding.get("preEnterOriginalCwd") or binding.get("originalCwd") or "")
+    live = bool(worktree and last_cwd) and Path(worktree).is_dir() and _is_within(Path(last_cwd), Path(worktree))
+    return WorktreeBinding(worktree_path=worktree, original_cwd=original, last_cwd=last_cwd, live=live)
+
+
+@dataclass(frozen=True)
+class BindingRepair:
+    """What :func:`clear_stale_worktree_binding` did to one transcript."""
+
+    transcript: Path
+    binding: WorktreeBinding | None
+    cleared: int = 0
+    refused: str = ""
+    failed: bool = False
+
+
+def clear_stale_worktree_binding(path: Path, *, running: bool = False) -> BindingRepair:
+    """Clear a stale worktree binding in place, without adopting the session.
+
+    The adoption-time fix (:func:`neutralise_worktree_state`) only runs as part
+    of a full adoption. A session already in the right project directory can
+    still carry a stale binding, and on the next worktree exit Claude Code will
+    rename its transcript to the binding's original cwd. This clears the binding
+    alone: the transcript is not moved and no ``cwd`` or ``relocated`` field is
+    rewritten.
+
+    Refused, writing nothing, when ``running`` (a live process owns the file and
+    would race the rewrite) or when the binding is live (see
+    :class:`WorktreeBinding`). A transcript with no active binding is not opened
+    for writing, so a second run reports zero records cleared.
+
+    Observed against Claude Code 2.1.223. If a later version moves the rename
+    from the worktree-exit path into the resume path, re-verify this.
+    """
+    binding = read_worktree_binding(path)
+    if binding is None:
+        return BindingRepair(path, None)
+    if running:
+        return BindingRepair(path, binding, refused="a Claude Code process is running this session")
+    if binding.live:
+        return BindingRepair(
+            path, binding, refused=f"live binding: the session is inside {binding.worktree_path}, which exists"
+        )
+    return BindingRepair(path, binding, cleared=neutralise_worktree_state(path, None))
 
 
 # --- task namespaces --------------------------------------------------------
@@ -741,8 +896,9 @@ class ResumeMove:
     """One resume artifact, and what the adoption decided to do with it.
 
     ``dest`` is None exactly when nothing is renamed — a lock that is removed, or
-    one left alone. Only ``"move"``, ``"merge"`` and ``"remove-stale-lock"`` mutate
-    anything. ``kept`` is the epoch a ``"merge"`` leaves in ``dest``.
+    one left alone. Only ``"move"``, ``"merge"``, ``"concat"`` and
+    ``"remove-stale-lock"`` mutate anything. ``kept`` is the epoch a ``"merge"``
+    leaves in ``dest``.
     """
 
     source: Path
@@ -755,10 +911,12 @@ class ResumeMove:
         # `dest` is None for every action that renames nothing, so it is narrowed here
         # rather than assumed from the action name -- the two are only kept in step by
         # construction, and a type checker cannot see that.
-        if self.dest is not None and self.action in ("move", "merge", "conflict"):
+        if self.dest is not None and self.action in ("move", "merge", "concat", "conflict"):
             renamed = f"{where} -> {self.dest.name}"
             if self.action == "merge":
                 return f"{renamed} merged (keeps the later timestamp {self.kept})"
+            if self.action == "concat":
+                return f"{renamed} concatenated (append-only series)"
             return renamed if self.action == "move" else f"{renamed} SKIPPED (target exists)"
         if self.action == "remove-stale-lock":
             return f"{where} removed (lock, no live holder)"
@@ -823,6 +981,50 @@ def _lsof_pids(target: str) -> str:
         timeout=10,
         check=False,
     ).stdout
+
+
+_LSOF_CHUNK = 200
+
+
+def _lsof_batch(targets: list[str]) -> Callable[[str], str]:
+    """A per-lock probe answered by one ``lsof`` run per :data:`_LSOF_CHUNK` locks.
+
+    One ``lsof`` per lock cost about 1.4 s each on a loaded host, so a session with a few
+    hundred attempt locks spent minutes per plan. ``lsof -t`` cannot say which of several
+    targets a pid holds, so the batch asks for field output: a ``p<pid>`` line starts each
+    process and an ``n<name>`` line names each target it holds open, by its real path. A chunk
+    whose run fails or times out makes every lock in it raise, which :func:`_lock_state` reads
+    as unprovable, as it read one failed run before.
+    """
+    held: dict[str, list[str]] = {}
+    failed: set[str] = set()
+    for start in range(0, len(targets), _LSOF_CHUNK):
+        chunk = targets[start : start + _LSOF_CHUNK]
+        try:
+            out = subprocess.run(
+                ["lsof", "-F", "pn", "--", *chunk],
+                capture_output=True,
+                text=True,
+                timeout=10 + len(chunk) // 10,
+                check=False,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            failed.update(os.path.realpath(target) for target in chunk)
+            continue
+        pid = ""
+        for line in out.splitlines():
+            if line.startswith("p"):
+                pid = line[1:]
+            elif line.startswith("n") and pid.isdigit():
+                held.setdefault(os.path.realpath(line[1:]), []).append(pid)
+
+    def probe(target: str) -> str:
+        key = os.path.realpath(target)
+        if key in failed:
+            raise OSError(f"lsof could not probe {target}")
+        return "".join(f"{pid}\n" for pid in held.get(key, []))
+
+    return probe
 
 
 _PROC = Path("/proc")
@@ -994,6 +1196,62 @@ def _merged_epoch(*paths: Path) -> int | None:
     return None if None in epochs else max(e for e in epochs if e is not None)
 
 
+_APPEND_ONLY_SERIES_SUFFIXES = {"history": ".jsonl", "logs": ".log"}
+
+
+def _is_append_only_series(path: Path) -> bool:
+    """True when ``path`` is an append-only resume series safe to concatenate on key conflict.
+
+    ``history/<key>.jsonl`` and ``logs/<key>.log`` are line-oriented append-only
+    records: skipping on conflict strands the earlier key's half of the series,
+    whereas concatenating preserves every record under the new key.
+    """
+    return path.suffix == _APPEND_ONLY_SERIES_SUFFIXES.get(path.parent.name)
+
+
+def _can_concat_series(*paths: Path) -> bool:
+    """True when every path is a regular non-symlink append-only resume series."""
+    return all(_is_append_only_series(path) and not path.is_symlink() and path.is_file() for path in paths)
+
+
+def _join_series_chunks(*chunks: bytes) -> bytes:
+    """Concatenate non-empty line-oriented byte chunks without fusing boundary lines."""
+    parts: list[bytes] = []
+    for chunk in chunks:
+        if not chunk:
+            continue
+        if parts and not parts[-1].endswith(b"\n"):
+            parts.append(b"\n")
+        parts.append(chunk)
+    return b"".join(parts)
+
+
+def _concat_series(source: Path, dest: Path, *, tail_bytes: int | None = None) -> None:
+    """Concatenate ``source`` into ``dest`` atomically, then remove ``source``.
+
+    When ``tail_bytes`` is None, ``dest``'s entire existing content is treated as
+    the trailing portion so ``source`` (the earlier key) lands before ``dest``
+    (keeping the newest records at the tail where reverse-scanning readers look).
+    When ``rekey_name_artifacts`` migrates several earlier keys in chronological
+    order, ``tail_bytes`` holds the byte length of ``dest``'s pre-existing content
+    (``0`` if ``dest`` was created during this run), inserting each earlier key's
+    lines in order before the pre-existing tail.
+    """
+    source_bytes = source.read_bytes()
+    dest_bytes = dest.read_bytes()
+    keep_tail = len(dest_bytes) if tail_bytes is None else min(tail_bytes, len(dest_bytes))
+    head = dest_bytes[:-keep_tail] if keep_tail else dest_bytes
+    tail = dest_bytes[-keep_tail:] if keep_tail else b""
+    combined = _join_series_chunks(head, source_bytes, tail)
+    tmp = dest.with_name(f".{dest.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+    try:
+        tmp.write_bytes(combined)
+        replace_file(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+    source.unlink()
+
+
 def migrate_resume_artifacts(
     old_key: str,
     new_key: str,
@@ -1002,6 +1260,7 @@ def migrate_resume_artifacts(
     resume_root: Path | None = None,
     dry_run: bool = False,
     lsof_fn: Callable[[str], str] | None = None,
+    _series_tail_bytes: dict[Path, int] | None = None,
 ) -> list[ResumeMove]:
     """Re-key ``old_key``'s resume artifacts to ``new_key``. Moves, never copies.
 
@@ -1015,10 +1274,13 @@ def migrate_resume_artifacts(
 
     An existing target is never overwritten. It is reported as a ``"conflict"``
     and left alone, because the destination artifact belongs to whoever already
-    holds the new name and is the only copy of it. The one exception is a poller
-    ``.notified`` marker whose source and target each hold one epoch: both mean
-    "this fault was announced", so the ``"merge"`` keeps the later epoch under the
-    new name and removes the source. A marker holding anything else conflicts.
+    holds the new name and is the only copy of it. Two exceptions preserve both
+    sides safely: a poller ``.notified`` marker whose source and target each hold
+    one epoch (``"merge"`` keeps the later epoch under the new name and removes
+    the source; a marker holding anything else conflicts), and an append-only
+    resume series (``history/<key>.jsonl`` or ``logs/<key>.log``), where
+    ``"concat"`` concatenates the earlier key's lines before the target's existing
+    records atomically and removes the source.
     """
     if not old_key or not new_key or old_key == new_key:
         return []
@@ -1027,7 +1289,10 @@ def migrate_resume_artifacts(
 
     planned: list[ResumeMove] = []
     proc_scan = functools.cache(_scan_proc)
-    for source in resume_artifacts(root, old_key):
+    artifacts = resume_artifacts(root, old_key)
+    if lsof_fn is None and shutil.which("lsof") is not None:
+        lsof_fn = _lsof_batch([str(path) for path in artifacts if path.suffix == ".lock"])
+    for source in artifacts:
         dest = source.with_name(new_key + source.name[len(old_key) :])
         if source.suffix == ".lock":
             state = _lock_state(source, lsof_fn, proc_scan)
@@ -1040,20 +1305,25 @@ def migrate_resume_artifacts(
         if not dest.exists():
             planned.append(ResumeMove(source=source, dest=dest, action="move"))
             continue
+        if _can_concat_series(source, dest):
+            planned.append(ResumeMove(source=source, dest=dest, action="concat"))
+            continue
         kept = _merged_epoch(source, dest)
         planned.append(ResumeMove(source=source, dest=dest, action="conflict" if kept is None else "merge", kept=kept))
 
     if dry_run:
         return planned
 
-    # Only ``"move"`` and ``"merge"`` reach a rename, and only ``"merge"`` and
-    # ``"remove-stale-lock"`` an unlink. Every other action is inert by construction
-    # rather than by a check placed next to the mutation.
+    # Only ``"move"``, ``"merge"`` and ``"concat"`` reach a rename, and only ``"merge"``,
+    # ``"concat"`` and ``"remove-stale-lock"`` an unlink. Every other action is inert
+    # by construction rather than by a check placed next to the mutation.
     for move in planned:
         if move.action == "move":
             assert move.dest is not None
             move.dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             shutil.move(str(move.source), str(move.dest))
+            if _series_tail_bytes is not None and _is_append_only_series(move.dest):
+                _series_tail_bytes.setdefault(move.dest, 0)
         elif move.action == "merge":
             assert move.dest is not None
             # The source survives only when it holds the later epoch; the target is
@@ -1062,6 +1332,14 @@ def migrate_resume_artifacts(
                 replace_file(move.source, move.dest)
             else:
                 move.source.unlink()
+        elif move.action == "concat":
+            assert move.dest is not None
+            tail_bytes = (
+                None
+                if _series_tail_bytes is None
+                else _series_tail_bytes.setdefault(move.dest, move.dest.stat().st_size)
+            )
+            _concat_series(move.source, move.dest, tail_bytes=tail_bytes)
         elif move.action == "remove-stale-lock":
             move.source.unlink(missing_ok=True)
     return planned
@@ -1123,24 +1401,34 @@ def rekey_name_artifacts(
 
     resume_moves: list[ResumeMove] = []
     claimed: dict[Path, ResumeMove] = {}
+    series_tail_bytes: dict[Path, int] = {}
     for source_key in resume_keys:
-        for move in migrate_resume_artifacts(source_key, target, claude_home=claude_home, dry_run=dry_run):
+        for move in migrate_resume_artifacts(
+            source_key,
+            target,
+            claude_home=claude_home,
+            dry_run=dry_run,
+            _series_tail_bytes=series_tail_bytes if not dry_run else None,
+        ):
             # A dry run moves nothing, so a second key claiming a destination the
             # first already planned would not see it there and would report two
             # moves where a real run performs one move and one conflict (or, for a
-            # poller marker, a merge with what the first key left). Tracking the
+            # poller marker or append-only series, a merge/concat). Tracking the
             # claims keeps the preview honest about what the real run will do,
             # which is the only reason to offer a preview at all.
-            if dry_run and move.action in ("move", "merge") and move.dest is not None:
+            if dry_run and move.action in ("move", "merge", "concat") and move.dest is not None:
                 dest = move.dest
                 earlier = claimed.get(dest)
                 if earlier is not None:
-                    kept = _merged_epoch(move.source, earlier.source)
-                    if kept is not None and earlier.kept is not None:
-                        kept = max(kept, earlier.kept)
-                    move = ResumeMove(
-                        source=move.source, dest=dest, action="conflict" if kept is None else "merge", kept=kept
-                    )
+                    if _can_concat_series(move.source, earlier.source):
+                        move = ResumeMove(source=move.source, dest=dest, action="concat")
+                    else:
+                        kept = _merged_epoch(move.source, earlier.source)
+                        if kept is not None and earlier.kept is not None:
+                            kept = max(kept, earlier.kept)
+                        move = ResumeMove(
+                            source=move.source, dest=dest, action="conflict" if kept is None else "merge", kept=kept
+                        )
                 if move.action != "conflict":
                     claimed[dest] = move
             resume_moves.append(move)
@@ -1255,6 +1543,7 @@ def adopt_session(
     :class:`InsufficientSpaceError` before writing anything.
     """
     repo_root = repo_root.resolve()
+    explicit_source = source_root is not None or source_project_dir is not None
     source_root = (source_root or repo_root).resolve()
     home = claude_home if claude_home is not None else Path.home() / ".claude"
 
@@ -1267,8 +1556,27 @@ def adopt_session(
 
     source_dir = (source_project_dir or cc_project_dir(source_root, home)).resolve()
     src_jsonl = find_transcript(source_dir, title=ai_name)
-    dest_root_guess = repo_root / ".worktrees" / target_title
+    dest_root_guess = (repo_root / ".worktrees" / target_title).resolve()
     already = probe_resolves(dest_root_guess, target_title, home)
+    if src_jsonl is None and already is None and not explicit_source:
+        worktree_matches: list[tuple[Path, Path, Path]] = []
+        for wt_path in _repo_worktree_paths(repo_root):
+            if wt_path == dest_root_guess:
+                continue
+            wt_dir = cc_project_dir(wt_path, home).resolve()
+            if wt_dir == source_dir:
+                continue
+            found = find_transcript(wt_dir, title=ai_name)
+            if found is not None:
+                worktree_matches.append((wt_path, wt_dir, found))
+        if len(worktree_matches) == 1:
+            source_root, source_dir, src_jsonl = worktree_matches[0]
+        elif len(worktree_matches) > 1:
+            locations = ", ".join(str(wt_path) for wt_path, _, _ in worktree_matches)
+            raise AdoptionError(
+                f"transcript titled {ai_name!r} found in multiple worktrees ({locations}) — "
+                f"pass -s/--source <worktree> or -t/--transcript <path> to choose one"
+            )
 
     # Locating the transcript first is read-only, and it makes this refusal
     # *precise*: the session being adopted can be recognised by its UUID as well
@@ -1303,9 +1611,14 @@ def adopt_session(
                 dry_run=dry_run,
                 already_adopted=True,
             )
+        available = (
+            sorted({t for p in source_dir.glob("*.jsonl") if (t := transcript_title(p))}) if source_dir.is_dir() else []
+        )
+        found_hint = f" (found titles: {', '.join(repr(t) for t in available[:5])})" if available else ""
         raise AdoptionError(
-            f"no transcript titled {ai_name!r} in {source_dir} — nothing to adopt "
-            f"(check the title with `ai migrate-transcript --dry-run`, or pass -s/--source)"
+            f"no transcript titled {ai_name!r} in {source_dir}{found_hint} — nothing to adopt "
+            f"(check the title with `ai migrate-transcript --dry-run` or `ai session-audit`, "
+            f"or pass -s/--source or -t/--transcript)"
         )
 
     candidates = find_title_candidates(repo_root, ai_name, home, extra_dirs=[source_dir])

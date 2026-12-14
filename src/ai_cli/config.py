@@ -20,8 +20,10 @@ from typing import overload
 
 from . import fleet_registry as _fleet_registry
 from . import output as _out
+from . import remote_machines as _remote_machines
 from .atomic_file import replace_file
 from .output import Tag
+from .remote_machines import RemoteMachineError as RemoteMachineError
 
 _INSPECTION_ONLY = ContextVar("inspection_only", default=False)
 
@@ -225,12 +227,21 @@ def _current_host_id(host_id: str, source: str, config: dict | None) -> str:
     if current is None:
         assert registry is not None
         if source == "AI_HOST":
-            named_by, remedy = "AI_HOST names", "fix AI_HOST"
+            from .host_env import host_source_label
+
+            label = host_source_label()
+            named_by = f"AI_HOST (read from {label}) names" if label else "AI_HOST names"
+            remedy = (
+                "Set AI_HOST to this machine's current name from the registry in the shell or provisioning config "
+                "that exports it. If the old id should still resolve, ask the fleet registry maintainer to add it "
+                "as an alias and republish."
+            )
         else:
-            named_by, remedy = f"the marker {source} names", f"fix {source}"
+            named_by = f"the marker {source} names"
+            remedy = f"Either add the machine to the fleet registry or fix {source}."
         _report_host_id_problem(
             f"{named_by} host_id {host_id!r}, which the fleet registry {registry.source} does not name; this "
-            f"machine is {UNKNOWN_HOST_ID!r}. Either add the machine to the fleet registry or {remedy}."
+            f"machine is {UNKNOWN_HOST_ID!r}. {remedy}"
         )
         return UNKNOWN_HOST_ID
     if source == HOST_ID_SOURCE_CONFIG and current != host_id:
@@ -251,7 +262,7 @@ def detect_machine_profile(config: dict | None = None) -> dict[str, str]:
     ``[machine] host_id`` the machine's first launch recorded in config.toml. When none answers
     the host_id is :data:`UNKNOWN_HOST_ID`. A hostname is never an identity: on a cloud host it
     names a lease, which changes on every replacement, and the value it would stand in for keys
-    the per-machine profile and the chief-of-staff registration, both of which outlive the
+    the per-machine profile and the firstmate registration, both of which outlive the
     lease. The recorded tier is what makes every shell on one machine agree: a shell whose login
     profile does not export ``AI_HOST`` (PowerShell beside Git Bash) takes the recorded id.
     os_type: sys.platform mapped to 'windows' / 'macos' / 'linux'.
@@ -540,14 +551,19 @@ def repo_alias_limit() -> tuple[int, str]:
     return _registry_max_length(data, path), str(path)
 
 
+def _is_symlink_or_junction(path: Path, st: os.stat_result) -> bool:
+    """True when ``path`` is a symlink or a Windows NTFS directory junction."""
+    return stat.S_ISLNK(st.st_mode) or (hasattr(os.path, "isjunction") and os.path.isjunction(path))
+
+
 def _secure_config_file(config_path: Path) -> None:
     """Create and validate the secret-bearing config file with owner-only modes."""
     config_dir = config_path.parent
     config_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    dir_stat = config_dir.lstat()
+    if _is_symlink_or_junction(config_dir, dir_stat) or not stat.S_ISDIR(dir_stat.st_mode):
+        raise OSError(f"Config directory is not a real directory: {config_dir}")
     if sys.platform != "win32":
-        dir_stat = config_dir.lstat()
-        if stat.S_ISLNK(dir_stat.st_mode) or not stat.S_ISDIR(dir_stat.st_mode):
-            raise OSError(f"Config directory is not a real directory: {config_dir}")
         if hasattr(os, "getuid") and dir_stat.st_uid != os.getuid():
             raise OSError(f"Config directory is not owned by the current user: {config_dir}")
         config_dir.chmod(0o700)
@@ -560,10 +576,10 @@ def _secure_config_file(config_path: Path) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(DEFAULT_CONFIG)
 
+    file_stat = config_path.lstat()
+    if _is_symlink_or_junction(config_path, file_stat) or not stat.S_ISREG(file_stat.st_mode):
+        raise OSError(f"Config file is not a regular file: {config_path}")
     if sys.platform != "win32":
-        file_stat = config_path.lstat()
-        if stat.S_ISLNK(file_stat.st_mode) or not stat.S_ISREG(file_stat.st_mode):
-            raise OSError(f"Config file is not a regular file: {config_path}")
         if hasattr(os, "getuid") and file_stat.st_uid != os.getuid():
             raise OSError(f"Config file is not owned by the current user: {config_path}")
         config_path.chmod(0o600)
@@ -626,6 +642,19 @@ def read_launch_config(config: dict) -> dict:
     return {"refresh_plugins": plugins}
 
 
+CLAUDE_DEFAULTS = {"append_system_prompt_file": "~/.claude/system-prompt-append.md"}
+
+
+def read_claude_config(config: dict) -> dict:
+    section = config.get("claude", {})
+    if not isinstance(section, dict):
+        raise ValueError("claude must be a table")
+    value = (CLAUDE_DEFAULTS | section)["append_system_prompt_file"]
+    if value is not False and not isinstance(value, str):
+        raise ValueError('invalid claude.append_system_prompt_file: use a file path, or "" to turn it off')
+    return {"append_system_prompt_file": (value or "").strip(), "explicit": "append_system_prompt_file" in section}
+
+
 RESTART_SESSION_DEFAULTS = {
     "context_threshold_pct": 20,
     "compaction_fresh_turns": 1,
@@ -641,6 +670,7 @@ RESTART_SESSION_DEFAULTS = {
     "compaction_wait_seconds": 1800,
     "auto": False,
     "auto_interval_seconds": 600,
+    "require_remote_control": True,
 }
 
 
@@ -914,6 +944,29 @@ def read_session_register_config(config: dict) -> dict | None:
     return {"command": command, "timeout_seconds": float(timeout)}
 
 
+DEFAULT_STALE_REF_LOCK_TIMEOUT = 180.0
+
+
+def read_stale_ref_lock_config(config: dict) -> dict | None:
+    """``[stale_ref_lock]``: the command that proves and deletes stale git ref locks, or ``None``.
+
+    The launcher's worktree sync appends each candidate lock path to ``command`` and runs it
+    before it fetches. Raises ``ValueError`` for a setting that is present but unusable.
+    """
+    section = config.get("stale_ref_lock", {})
+    if not isinstance(section, dict):
+        raise ValueError("stale_ref_lock must be a table")
+    command = section.get("command")
+    if command is None or command == []:
+        return None
+    if not isinstance(command, list) or not all(isinstance(word, str) and word for word in command):
+        raise ValueError("invalid stale_ref_lock.command: use a list of non-empty strings")
+    timeout = section.get("timeout_seconds", DEFAULT_STALE_REF_LOCK_TIMEOUT)
+    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("invalid stale_ref_lock.timeout_seconds: use a positive number")
+    return {"command": command, "timeout_seconds": float(timeout)}
+
+
 CODEX_PUBLISHER_DEFAULTS: dict = {
     "command": [],
     "timeout_ms": 15000,
@@ -945,6 +998,9 @@ def read_codex_publisher_config(config: dict) -> dict:
         value = result[key]
         if type(value) is not int or not 0 < value <= limit:
             raise ValueError(f"invalid codex.publisher.{key}: use a whole number from 1 to {limit}")
+    lease = result.get("lease_seconds")
+    if lease is not None and (type(lease) is not int or not 3 <= lease <= 86_400):
+        raise ValueError("invalid codex.publisher.lease_seconds: use a whole number from 3 to 86400")
     if not isinstance(result["remote_flag"], str) or not re.fullmatch(
         r"--?[A-Za-z][A-Za-z0-9-]*", result["remote_flag"]
     ):
@@ -994,6 +1050,13 @@ DEFAULT_CONFIG = """## ai-cli-utils configuration
 # refresh_plugins = []
 allow_elevated = false
 
+[claude]
+## A file appended to Claude Code's system prompt on every launch, passed as
+## `--append-system-prompt-file <path>`. Read on every launch. A path that does not exist
+## is skipped (with one warning when this key is set here). "" or false turns it off; an
+## --append-system-prompt-file or --append-system-prompt given on the command line wins.
+# append_system_prompt_file = "~/.claude/system-prompt-append.md"
+
 [extensions]
 ## Commands run once by every `ai c` launch, before the session starts, on the machine
 ## that hosts the session. Read on every launch. Nothing listed: nothing runs.
@@ -1032,6 +1095,7 @@ allow_elevated = false
 # compaction_wait_seconds = 1800
 # auto = false
 # auto_interval_seconds = 600
+require_remote_control = true
 
 [naming]
 ## Which session-name conventions `ai` accepts, read on every launch. During a cutover
@@ -1108,12 +1172,12 @@ allow_elevated = false
 # launcher = "agy-run"
 
 [pi]
-## Provider passed to `pi --provider ...` on every launch. pi's own built-in
-## default (google) is silently unready unless you have separately configured
-## Google credentials for it -- ai-cli-utils always passes an explicit provider
-## rather than relying on that default. Run `pi auth check --provider <name>`
-## to see which providers are actually ready on this machine.
+## Provider and optional model passed to `pi` on launch. Newer pi releases require
+## `--model <pattern>` whenever `--provider <name>` is supplied; when `model` is
+## unset on those releases, `--provider` is omitted so pi uses its own configured
+## default. Run `pi auth check --provider <name>` to verify provider readiness.
 # provider = "openai-codex"
+# model = ""
 
 [project_prefixes]
 ## Task-prefix overrides, keyed by project directory name. Consulted before the
@@ -1135,6 +1199,11 @@ notify_on_exit = true
 [notifications]
 os_fallback = true
 url_schemes = ["https", "http", "file", "vscode"]
+## Command that posts the desktop notification instead of the native banner on macOS and Linux
+## (Windows keeps its toast). It runs with the title and body appended; "{feature}" in any
+## element becomes the caller's feature class ("general" unless the caller names one). A
+## command that cannot be found posts nothing and is reported. Empty uses the native banner.
+# command = ["my-notifier", "--feature", "{feature}"]
 
 [notifications.windows]
 app_id = ""
@@ -1227,6 +1296,10 @@ stale_session_timeout = 15
 ## session instead (so does `ai exit-session`). 0 restarts at once. Default 3. Read at
 ## every clean exit, so a change applies at the next one.
 # restart_stop_window_seconds = 3
+## Seconds an `ai c` launch waits while another launch of the same session is between
+## its worktree sync and its tmux handoff. It then reattaches to the session that launch
+## started, or, if the wait runs out, refuses and names the other launch's pid. Default 120.
+# launch_lock_timeout_seconds = 120
 
 [resume_restore]
 ## A command run before every Claude Code resume (`ai c`, its automatic restarts and the
@@ -1253,6 +1326,17 @@ stale_session_timeout = 15
 # command = ["register-session", "--client", "{client}"]
 ## Seconds the command may run before it is stopped. Default 15.
 # timeout_seconds = 15
+
+[stale_ref_lock]
+## A command that proves a stale git ref lock may be deleted, and deletes it. Before a launch
+## syncs its worktree, every ref lock at least an hour old in the worktree's git dirs
+## (packed-refs.lock, refs/**/*.lock) is appended to the command as an argument. A git killed
+## inside its ref update leaves such a lock, and every later fetch fails on it. The command
+## runs without a shell; its output is reported on one warning line and the sync goes on.
+## Unset: the locks stay and the warning names them.
+# command = ["prove-stale-lock", "rm"]
+## Seconds the command may run before it is stopped. Default 180.
+# timeout_seconds = 180
 
 [tmux]
 ## The multiplexer executable every tmux call runs: the launch, attach, ls and every
@@ -1296,11 +1380,19 @@ stale_session_timeout = 15
 ## 300 on Windows.
 # registry_clone_timeout_seconds = 60
 
+[session_restart]
+relaunch = "if_running"
+reattach = "if_running"
+if_running_after = ["machine_reboot", "terminal_quit_or_crash"]
+
 [session_relaunch]
 on_boot = false
 causes = ["host_reboot", "terminal_quit_or_crash"]
 network_wait_seconds = 120
 network_probe = "api.anthropic.com:443"
+boot_after_units = []
+## Automatic startup defaults to false for antigravity and true for claude, codex, and pi.
+# on_boot_by_family.antigravity = true
 
 [session_relaunch.exit_persistence]
 ## Bounds for final-exit persistence, captured before loading the project environment.
@@ -1327,18 +1419,24 @@ host = ""
 ## How `ai sessions` and `ai sessions list` choose, group and order their rows. Read on
 ## every call; a flag on the command overrides each one. Reference:
 ## docs/reference/sessions-list-defaults.toml.
-## Column the table groups rows by: "host", "status", "relaunch" or "none".
+## Column the table groups rows by: "host", "status", "relaunch", "client" or "none".
 group_by = "host"
 ## Sort keys, first key first: "status" (running, relaunched, unknown, exited), "name",
-## "changed" (newest first), "host" (this host first) and "relaunch".
+## "changed" (newest first), "host" (this host first), "relaunch", "client" and "cause".
+## Add ":asc" or ":desc" to a key to set its direction (-s/--sort-by).
 sort_by = ["status", "name"]
-## false lists running sessions only; true adds exited and unknown ones (-a/--all).
-show_all = false
 ## Request "host", "group" or "fleet". The [machine] profile limits the effective scope.
 scope = "group"
 ## Fallback member ID or SSH alias when [machine] session_group_members is unset.
 ## Empty uses the default remote machine, when configured.
 group_host = ""
+## Displayed columns, exactly these in this order (-C/--columns): "host", "client",
+## "name", "status", "cause", "changed" and "relaunch".
+columns = ["host", "client", "name", "status", "cause", "changed", "relaunch"]
+## An SQL WHERE body that rows must match; empty keeps every row, active and inactive.
+## "status = 'active'" lists running sessions only (it replaces the retired show_all).
+## -F/--sql-filter replaces it and -a/--all drops it.
+filter = ""
 
 [stale_session_reaper]
 ## The independently supervised reaper evaluates candidates in observe mode by
@@ -1397,6 +1495,26 @@ stale_after_seconds = 600
 ## Case-insensitive regexes that mark stderr as a credential fault. Replaces the built-in
 ## list (expired tokens, failed SSO refresh, "Permission denied (") when set.
 # reconnect_auth_patterns = ["token (has |is )?expired", "permission denied \\("]
+## A failed attempt whose stderr says this machine's network is down (no route, no name
+## resolution, a connect timeout) does not spend reconnect_attempts either: after a laptop
+## wakes, wifi or VPN can take longer to return than the whole attempt budget lasts. It
+## retries (5s backoff, doubling to 60s) for up to this many seconds of continuous network
+## failure, then gives up with a message naming the network.
+# reconnect_network_wait_seconds = 14400
+## Case-insensitive regexes that mark stderr as a network-down fault. Replaces the built-in
+## list ("Network is unreachable", "No route to host", "Could not resolve hostname", connect
+## timeouts and similar) when set. Credential patterns are checked first.
+# reconnect_network_patterns = ["network is unreachable", "no route to host"]
+## A failed attempt whose ssh child was killed by a signal on this machine (exit -9 is
+## SIGKILL), or whose handshake timed out during banner exchange, is this machine killing
+## or starving its own ssh, as under a load far past its core count. It does not spend
+## reconnect_attempts: it retries (5s backoff, doubling to 60s, jittered) for up to this
+## many seconds of continuous local failure, naming the signal and the load, then gives up.
+# reconnect_local_wait_seconds = 14400
+## Case-insensitive regexes that mark stderr as a local fault. Replaces the built-in list
+## ("timed out during banner exchange") when set. Checked before the credential and network
+## patterns; a signal exit always counts.
+# reconnect_local_patterns = ["timed out during banner exchange"]
 
 [sync]
 ## Remote host for cc sync (SSH user@host format). Derived from the default remote machine if not set.
@@ -1432,24 +1550,19 @@ stale_after_seconds = 600
 ## registry is read with equal weight.
 # environment_repo = "myenv"
 
-[chief_of_staff]
-## Settings for `ai cos` / `-F/--chief`. A chief launch that needs one of these and finds
+[firstmate]
+## Settings for `ai c -F` / `-F/--firstmate`. A chief launch that needs one of these and finds
 ## it unset refuses and names it; nothing here has a built-in default.
 ## The repository every chief launches into, whatever repository you run the command from.
 # project = "myenv"
 ## The session-name segment that marks a chief: `ai c chief`, `ai c chief-ada`.
 # session_name = "chief"
+retired_session_names = []
 ## The registry records the chief as <instance_key_prefix>/<machine-key>.
 # instance_key_prefix = "example-chief"
 ## Directory holding one chief home per machine key; relative to $XDG_STATE_HOME unless
 ## absolute or starting with ~. -H/--fm-home names a home directly instead.
-# homes_dir = "myenv/chief-of-staff"
-## Extra subcommand names that behave exactly like `ai cos`; one naming a built-in
-## command is refused.
-# command_aliases = ["mychief"]
-## Extra long-flag names (without the leading --) that behave exactly like --chief on
-## every engine command; one naming an existing option is refused.
-# flag_aliases = ["mychief"]
+# homes_dir = "myenv/firstmate"
 
 [messaging]
 ## auto: the local SQLite bus on Windows, NATS at nats_servers elsewhere; "nats" or "local"
@@ -1567,7 +1680,7 @@ def get_sidecar_config(config: dict) -> dict[str, bool | str]:
     return {key: sidecar.get(key, value) for key, value in defaults.items()}
 
 
-def load_config(*, read_only: bool = False):
+def load_config(*, read_only: bool = False, validate_legacy_relaunch: bool = True):
     read_only = read_only or _INSPECTION_ONLY.get()
     # Inspection commands must not initialise a profile or change permissions.
     config_path = Path(config_file_text()) if read_only else get_xdg_config_home() / "config.toml"
@@ -1601,74 +1714,43 @@ def load_config(*, read_only: bool = False):
             if "host_id" in missing:
                 machine[_DETECTED_SOURCE_KEY] = profile["host_id_source"]
     elif ensure_machine_profile_registered(config_path, cfg):
-        try:
+        with contextlib.suppress(Exception):
             with config_path.open("rb") as f:
                 cfg = tomllib.load(f)
-        except Exception:
-            pass
     machine = cfg.get("machine")
     if isinstance(machine, dict) and isinstance(machine.get("host_id"), str) and machine["host_id"].strip():
         source = machine.get(_DETECTED_SOURCE_KEY) or HOST_ID_SOURCE_CONFIG
         machine["host_id"] = _current_host_id(machine["host_id"].strip(), source, cfg)
 
     cfg["sidecar"] = get_sidecar_config(cfg)
-    causes = cfg.get("session_relaunch", {}).get("causes", ["host_reboot", "terminal_quit_or_crash"])
-    relaunchable = {"host_reboot", "terminal_quit_or_crash", "maintenance_wind_down"}
-    if not isinstance(causes, list) or any(c not in relaunchable for c in causes):
-        raise ValueError(
-            "session_relaunch.causes permits only host_reboot, terminal_quit_or_crash and maintenance_wind_down"
-        )
+    if validate_legacy_relaunch:
+        causes = cfg.get("session_relaunch", {}).get("causes", ["host_reboot", "terminal_quit_or_crash"])
+        relaunchable = {"host_reboot", "terminal_quit_or_crash", "maintenance_wind_down"}
+        if not isinstance(causes, list) or any(c not in relaunchable for c in causes):
+            raise ValueError(
+                "session_relaunch.causes permits only host_reboot, terminal_quit_or_crash and maintenance_wind_down"
+            )
 
     return cfg
-
-
-class RemoteMachineError(ValueError):
-    """Raised when a configured remote-machine alias cannot be resolved."""
 
 
 def get_remote_machine(config: dict, alias: str = "") -> dict:
     """Return a named remote machine, or the configured default.
 
     Legacy flat ``[remote]`` configuration remains a single implicit default
-    machine. New configurations use ``[remote.machines.<alias>]`` and select a
-    default with ``[remote] default``.
+    machine. New configurations use ``[remote.machines.<alias>]`` (with optional
+    ``aliases``) and auto-discover concrete ``Host`` entries from ``~/.ssh/config``.
     """
-    selected = resolve_remote_machine_alias(config, alias)
-    remote = config.get("remote", {})
-    return remote["machines"][selected] if selected else remote
+    return _remote_machines.get_remote_machine(config, alias)
 
 
 def resolve_remote_machine_alias(config: dict, alias: str = "") -> str:
-    """Return the ``[remote.machines]`` alias a launch with *alias* selects.
+    """Return the canonical machine name a launch with *alias* selects.
 
     Returns "" for a legacy flat ``[remote]`` table, which has no alias. Raises
     :class:`RemoteMachineError` exactly when :func:`get_remote_machine` would.
     """
-    remote = config.get("remote", {})
-    if not isinstance(remote, dict):
-        raise RemoteMachineError("[remote] must be a table")
-
-    machines = remote.get("machines")
-    if machines is None:
-        if alias:
-            raise RemoteMachineError(
-                f"Remote machine '{alias}' is not configured. Configured aliases: none (legacy [remote] is the default)"
-            )
-        return ""
-    if not isinstance(machines, dict):
-        raise RemoteMachineError("[remote.machines] must be a table")
-
-    aliases = sorted(name for name, machine in machines.items() if isinstance(machine, dict))
-    available = ", ".join(aliases) or "none"
-    selected = alias or remote.get("default", "")
-    if not selected:
-        if len(aliases) == 1:
-            selected = aliases[0]
-        else:
-            raise RemoteMachineError(f"No default remote machine is configured. Configured aliases: {available}")
-    if not isinstance(selected, str) or selected not in machines or not isinstance(machines[selected], dict):
-        raise RemoteMachineError(f"Remote machine '{selected}' is not configured. Configured aliases: {available}")
-    return selected
+    return _remote_machines.resolve_remote_machine_alias(config, alias)
 
 
 # --- Prefix registry ---
@@ -1718,6 +1800,24 @@ def _has_valid_git_marker(path: Path) -> bool:
         return marker.read_text(encoding="utf-8").lstrip().lower().startswith("gitdir:")
     except (OSError, UnicodeError):
         return False
+
+
+def _linked_worktree_owner(checkout: Path) -> Path | None:
+    """Return the main checkout a linked worktree belongs to, read from its ``gitdir`` and ``commondir``.
+
+    A worktree made outside the repository, such as a probe worktree under the XDG
+    state directory, has no ``.worktrees`` segment to strip, so only git's own
+    pointers name its repository.
+    """
+    try:
+        pointer = (checkout / ".git").read_text(encoding="utf-8").strip()
+        gitdir = checkout / pointer.split(":", 1)[1].strip()
+        common = (gitdir / (gitdir / "commondir").read_text(encoding="utf-8").strip()).resolve()
+    except (OSError, UnicodeError, IndexError):
+        return None
+    if common.name == ".git" and _has_valid_git_marker(common.parent):
+        return common.parent
+    return None
 
 
 def _project_root(path: Path) -> Path:
@@ -2092,6 +2192,8 @@ def resolve_project_prefix(path: Path | None = None) -> str:
     project.
     """
     root = _project_root(path or Path.cwd())
+    if (root / ".git").is_file():
+        root = _linked_worktree_owner(root) or root
     name = root.name
 
     fleet_prefix = _fleet_registry_prefix(name)
@@ -2226,6 +2328,18 @@ def get_worktree_venv_sync_timeout() -> float:
         return DEFAULT_WORKTREE_VENV_SYNC_TIMEOUT
     if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
         return DEFAULT_WORKTREE_VENV_SYNC_TIMEOUT
+    return float(value)
+
+
+DEFAULT_LAUNCH_LOCK_TIMEOUT = 120.0
+
+
+def get_launch_lock_timeout(config: dict) -> float:
+    """``[session] launch_lock_timeout_seconds`` from ``config``; positive, else the default."""
+    section = config.get("session")
+    value = section.get("launch_lock_timeout_seconds") if isinstance(section, dict) else None
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
+        return DEFAULT_LAUNCH_LOCK_TIMEOUT
     return float(value)
 
 
@@ -2560,7 +2674,9 @@ _warned_absent_alias_conflicts: set[tuple[str, str, str]] = set()
 _warned_unrelated_alias_conflicts: set[tuple[str, str, str]] = set()
 
 
-def registered_project_names(*, project: str | None = None, prefix: str = "") -> dict[str, str]:
+def registered_project_names(
+    *, project: str | None = None, prefix: str = "", findings: list[str] | None = None
+) -> dict[str, str]:
     """Map every registered task prefix (lowercased) to the project name ``-p`` accepts for it.
 
     Unlike :func:`get_project_aliases` this keeps a project whose prefix equals its name
@@ -2574,20 +2690,35 @@ def registered_project_names(*, project: str | None = None, prefix: str = "") ->
     present project owns the prefix and a warning names the absent one. Raises
     :class:`ProjectPrefixError` when a registry cannot be read. With a launch target
     supplied, present-project conflicts elsewhere warn once and leave the launch usable.
+    With ``findings`` supplied, every conflict and ignored entry is appended to it as the
+    message a launch would print, instead of being raised or warned, which is how
+    ``ai doctor`` reports them all.
     """
     names: dict[str, str] = {}
+    origins: dict[str, str] = {}
     conflicts: set[tuple[str, str, str]] = set()
+    fleet_path = get_fleet_registry_path()
+    fleet_named = f" ({fleet_path})" if fleet_path is not None else ""
 
     def conflict_message(alias: str, first: str, second: str) -> str:
         return (
-            f"Conflicting project aliases for prefix {alias!r}: {first!r} and {second!r}. "
-            "Fix: assign unique task prefixes in the project registries on both machines."
+            f"Conflicting project aliases for prefix {alias!r}: {first!r} (in {origins[first.casefold()]}) and "
+            f"{second!r} (in {origins[second.casefold()]}). Fix: assign unique task prefixes in the files "
+            f"named. The fleet registry wins, so a local entry may only add a prefix the fleet "
+            f"registry{fleet_named} does not hold."
         )
+
+    def warn(message: str) -> None:
+        if findings is not None:
+            findings.append(message)
+        else:
+            _out.warning(Tag.CONFIG, "load", message)
 
     def present(name: str) -> bool:
         return _find_project_dir(name).is_dir()
 
-    def add(prefix: str, name: str) -> None:
+    def add(prefix: str, name: str, origin: str) -> None:
+        origins.setdefault(name.casefold(), origin)
         key = prefix.lower()
         previous = names.get(key)
         if previous is None:
@@ -2601,27 +2732,28 @@ def registered_project_names(*, project: str | None = None, prefix: str = "") ->
                 if name.casefold() == directory.name.casefold():
                     names[key] = name
                 return
-            if project is None:
+            if findings is not None:
+                findings.append(conflict_message(prefix, previous, name))
+            elif project is None:
                 raise ProjectPrefixError(conflict_message(prefix, previous, name))
-            conflicts.add((key, previous, name))
+            else:
+                conflicts.add((key, previous, name))
             return
         winner, loser = (name, previous) if present(name) and not present(previous) else (previous, name)
         names[key] = winner
         warning_key = (key, winner.casefold(), loser.casefold())
-        if warning_key not in _warned_absent_alias_conflicts:
-            _warned_absent_alias_conflicts.add(warning_key)
-            _out.warning(
-                Tag.CONFIG,
-                "load",
-                f"Prefix {prefix!r} is registered for both {previous!r} and {name!r}, and not both are "
-                f"checked out on this host; using {winner!r}. Fix: assign unique task prefixes in the "
-                "shared registry.",
+        if findings is not None or warning_key not in _warned_absent_alias_conflicts:
+            if findings is None:
+                _warned_absent_alias_conflicts.add(warning_key)
+            warn(
+                f"Prefix {prefix!r} is registered for both {previous!r} (in {origins[previous.casefold()]}) and "
+                f"{name!r} (in {origins[name.casefold()]}), and not both are checked out on this host; using "
+                f"{winner!r}. Fix: assign unique task prefixes in the shared registry."
             )
 
-    fleet_path = get_fleet_registry_path()
     fleet_entries = _projects_table_entries(fleet_path) if fleet_path is not None and fleet_path.is_file() else {}
     for entry in fleet_entries.values():
-        add(entry["prefix"], entry["name"])
+        add(entry["prefix"], entry["name"], str(fleet_path))
     for p in load_project_registry():
         if p.get("task_prefix") and p.get("name"):
             local_prefix, name = str(p["task_prefix"]), str(p["name"])
@@ -2629,20 +2761,19 @@ def registered_project_names(*, project: str | None = None, prefix: str = "") ->
             if fleet_entry is not None and fleet_entry["prefix"].lower() != local_prefix.lower():
                 source = str(_get_project_registry_path())
                 warning_key = (source, name.lower(), local_prefix.lower(), fleet_entry["prefix"])
-                if warning_key not in _warned_stale_project_aliases:
-                    _out.warning(
-                        Tag.CONFIG,
-                        "load",
+                if findings is not None or warning_key not in _warned_stale_project_aliases:
+                    warn(
                         f"Ignoring stale task_prefix {local_prefix!r} for project {name!r}; "
                         f"the fleet registry declares {fleet_entry['prefix']!r}. "
                         f"If {source} is in a repository checkout, pull it first: the fix may already "
-                        "be upstream. Otherwise edit the project's task_prefix there to match the fleet registry.",
+                        "be upstream. Otherwise edit the project's task_prefix there to match the fleet registry."
                     )
-                    _warned_stale_project_aliases.add(warning_key)
+                    if findings is None:
+                        _warned_stale_project_aliases.add(warning_key)
                 continue
-            add(local_prefix, name)
+            add(local_prefix, name, str(_get_project_registry_path()))
     for root, entry in _registry_entries().items():
-        add(entry["prefix"], Path(root).name)
+        add(entry["prefix"], Path(root).name, f"{_config_path()} [project_registry]")
     if project is not None:
         selected = {project.casefold(), names.get(project.lower(), project).casefold()}
         for conflict in sorted(conflicts):
@@ -2653,6 +2784,16 @@ def registered_project_names(*, project: str | None = None, prefix: str = "") ->
                 _warned_unrelated_alias_conflicts.add(conflict)
                 _out.warning(Tag.CONFIG, "load", conflict_message(*conflict))
     return names
+
+
+def project_alias_findings() -> list[str]:
+    """Every project alias conflict and ignored local prefix on this host, as ``ai doctor`` reports them."""
+    findings: list[str] = []
+    try:
+        registered_project_names(findings=findings)
+    except ProjectPrefixError as exc:
+        findings.append(str(exc))
+    return findings
 
 
 def validate_remote_project(project: str, prefix: str) -> None:

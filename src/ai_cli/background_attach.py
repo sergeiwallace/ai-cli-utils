@@ -28,8 +28,8 @@ from typing import TypeGuard
 
 import psutil
 
+from . import configured_command, tmux_binary
 from . import output as _out
-from . import tmux_binary
 from .config import get_xdg_state_home, read_relaunch_config
 from .output import Tag
 
@@ -301,14 +301,13 @@ def _run_resolver(command: str, session_key: str, tmux_session: str, timeout: fl
         return _ResolverReply(problem=f"has an unparsable command ({error})")
     if not words:
         return _ResolverReply(problem="has an empty command")
-    words[0] = str(Path(words[0]).expanduser())
     with tempfile.TemporaryDirectory(prefix="ai-background-resolver-") as scratch:
         capture = Path(scratch) / "pane.txt"
         if not _capture_pane(tmux_session, capture):
             return _ResolverReply(problem="was skipped because the session pane could not be captured")
         try:
             completed = subprocess.run(
-                [*words, "--session", session_key, "--pane-capture", str(capture)],
+                configured_command.resolve([*words, "--session", session_key, "--pane-capture", str(capture)]),
                 capture_output=True,
                 text=True,
                 timeout=timeout,

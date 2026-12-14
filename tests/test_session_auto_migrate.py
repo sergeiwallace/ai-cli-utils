@@ -48,7 +48,7 @@ def _launch(
             ("ai_cli.session_naming.resolve_host_alias", {"return_value": "box"}),
             ("ai_cli.config._get_projects_dir", {"return_value": slot["repo"].parent}),
             ("ai_cli.trust.ensure_workspace_trusted", {}),
-            ("ai_cli.main._ensure_dolt_server", {}),
+            ("ai_cli.session_cli.services._ensure_dolt_server", {}),
             ("ai_cli.tunnel._ensure_nats_tunnel", {}),
         )
         for target, kwargs in patches:

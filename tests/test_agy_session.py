@@ -15,9 +15,20 @@ from unittest.mock import patch
 
 import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
+from process_ownership import owned_process
 from test_agy_control import bridge_tmp_path as bridge_tmp_path
 
-from ai_cli import agy_session, main, session_clients
+from ai_cli import agy_session, main, session_clients, session_launch_state, session_script, tmux_ownership
+from ai_cli.session_cli import attach as cli_attach
+from ai_cli.session_cli import install as cli_install
+from ai_cli.session_launch import agy_once as launch_agy_once
+from ai_cli.session_launch import claude_resume as launch_claude_resume
+from ai_cli.session_launch import engine_command as launch_engine_command
+from ai_cli.session_launch import identity as launch_identity
+from ai_cli.session_launch import launch as session_launch
+from ai_cli.session_launch import migration as launch_migration
+from ai_cli.session_launch import remote as launch_remote
+from ai_cli.session_launch import terminal as launch_terminal
 from ai_cli.session_script import get_engine_script
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
@@ -26,6 +37,12 @@ CONV_1 = "11111111-2222-4333-8444-555555555555"
 CONV_2 = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 SLOT = "g-myproject-1"
 AI_NAME = "myproject-1"
+
+
+@pytest.fixture(autouse=True)
+def _restore_process_environ():
+    with patch.dict(os.environ, {}, clear=False):
+        yield
 
 
 def _seed_agy_home(
@@ -88,6 +105,164 @@ def _mark_writer_dead(record_path: Path) -> None:
     record_path.write_text(json.dumps(doc), encoding="utf-8")
 
 
+@pytest.fixture
+def named_agy_launch(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    from ai_cli import name_reconcile_trigger, process_manager, session_naming
+
+    if sys.platform == "win32":
+        pytest.skip("The fake interactive agent uses a POSIX shebang")
+    home = tmp_path / "home"
+    repo = tmp_path / "myproject"
+    workspace = repo / ".worktrees" / AI_NAME
+    workspace.mkdir(parents=True)
+    store = _seed_agy_home(home)
+    (store / "conversations").mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, source in {
+        "ai": f"#!{sys.executable}\nfrom ai_cli.main import cli\ncli()\n",
+        "agy": (
+            f"#!{sys.executable}\n"
+            "import json, os, subprocess, sys\n"
+            "from pathlib import Path\n"
+            "if sys.argv[1:] == ['--version']:\n print('1.5.30'); sys.exit(0)\n"
+            f"cid = sys.argv[sys.argv.index('--conversation') + 1] if '--conversation' in sys.argv else {CONV_1!r}\n"
+            "if '--conversation' not in sys.argv:\n"
+            "    from contextlib import closing\n"
+            "    import sqlite3\n"
+            f"    root = Path({str(store)!r})\n"
+            "    (root / 'conversations' / (cid + '.db')).touch()\n"
+            "    with closing(sqlite3.connect(root / 'conversation_summaries.db')) as db, db:\n"
+            "        db.execute('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)',\n"
+            "                   (cid, json.dumps([Path.cwd().as_uri()]), 'Generated title', '2026-01-01 00:00:00+00:00'))\n"
+            "    from ai_cli.agy_session import PLUGIN_REL_DIR\n"
+            "    hook = json.loads((Path.home() / PLUGIN_REL_DIR / 'hooks.json').read_text())\n"
+            "    command = hook['ai-cli-slot-confirm']['SessionStart'][0]['command']\n"
+            "    event = dict(hookEventName='SessionStart', conversationId=cid, cwd=os.getcwd())\n"
+            "    subprocess.run(command, shell=True, input=json.dumps(event), text=True, check=True, timeout=10)\n"
+            "print('Resumed ' + cid if '--conversation' in sys.argv else 'Starting new conversation')\n"
+        ),
+    }.items():
+        binary = bin_dir / name
+        binary.write_text(source, encoding="utf-8")
+        binary.chmod(0o700)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("AI_HOST", "test-host")
+    monkeypatch.setenv("AI_CLI_SKIP_AUTO_UPDATE", "1")
+    monkeypatch.setenv("PATH", os.pathsep.join((str(bin_dir), os.environ["PATH"])))
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    monkeypatch.chdir(workspace)
+    monkeypatch.setattr(main._session, "detect_repo_root", lambda: repo)
+    monkeypatch.setattr(main._session, "_get_projects_dir", lambda: tmp_path)
+    monkeypatch.setattr(main._config, "_get_projects_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        session_naming,
+        "resolve_launch_naming",
+        lambda *_a, **_kw: session_naming.LaunchNaming("myproject", "myproject", "", True),
+    )
+    monkeypatch.setattr(process_manager, "_start_stale_session_reaper_for_launch", lambda: None)
+    monkeypatch.setattr(name_reconcile_trigger, "_spawn", lambda *_a: None)
+    monkeypatch.setattr(cli_install, "trigger_background_update", lambda *_a, **_kw: None)
+    config_file = main._config._config_path()
+    config_file.parent.mkdir(parents=True)
+    config_file.write_text(
+        f"[session_names]\nenabled = false\n"
+        f"[projects.myproject]\npath = {json.dumps(str(repo))}\nprefix = 'myproject'\n"
+        f"[project_registry.{json.dumps(str(repo))}]\nprefix = 'myproject'\n",
+        encoding="utf-8",
+    )
+    state_dir = main._config.get_xdg_state_home() / "sessions"
+    summary = store / "conversation_summaries.db"
+
+    def seed(rows):
+        from contextlib import closing
+
+        with closing(sqlite3.connect(summary)) as db, db:
+            db.execute(
+                "CREATE TABLE conversation_summaries "
+                "(conversation_id TEXT PRIMARY KEY, workspace_uris TEXT, title TEXT, last_modified_time TEXT)"
+            )
+            db.executemany(
+                "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)",
+                [(cid, json.dumps([workspace.as_uri()]), title, modified) for cid, title, modified in rows],
+            )
+        for cid, _, _ in rows:
+            (store / "conversations" / f"{cid}.db").touch()
+
+    def handoff(_file, argv, **_kwargs):
+        with owned_process(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as child:
+            stdout, _ = child.communicate(timeout=15)
+        print(stdout, end="")
+        raise SystemExit(child.returncode)
+
+    monkeypatch.setattr(launch_terminal, "_exec_handoff", handoff)
+    monkeypatch.setattr(launch_terminal, "_pty_handoff", lambda *_a, **_kw: handoff)
+
+    def launch(*args):
+        return CliRunner().invoke(main._cli_group, ["g", AI_NAME, "-b", "-W", "-D", *args], catch_exceptions=False)
+
+    return launch, seed, state_dir, summary
+
+
+@pytest.mark.parametrize("args", [(), ("-r",)])
+def test_given_legacy_named_conversation_when_ai_g_relaunches_then_it_resumes_by_id(named_agy_launch, args):
+    launch, seed, _, summary = named_agy_launch
+    seed([(CONV_1, AI_NAME, "2026-01-01 00:00:00+00:00")])
+    before = summary.stat()
+
+    result = launch(*args)
+
+    assert result.exit_code == 0, result.output
+    assert f"Resumed {CONV_1}" in result.output
+    after = summary.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
+@pytest.mark.parametrize("already_bound", [False, True])
+def test_given_multiple_named_conversations_when_ai_g_relaunches_then_it_reports_and_resumes_newest(
+    named_agy_launch, already_bound
+):
+    launch, seed, _, _ = named_agy_launch
+    other_id = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
+    seed(
+        [
+            (CONV_2, SLOT, "2026-01-02 00:00:00+00:00"),
+            (CONV_1, AI_NAME, "2026-01-01 00:00:00+00:00"),
+            (other_id, "another conversation", "2026-01-03 00:00:00+00:00"),
+        ]
+    )
+    if already_bound:
+        adopted = launch("-r", "-J", CONV_1)
+        assert adopted.exit_code == 0, adopted.output
+        assert f"Resumed {CONV_1}" in adopted.output
+
+    result = launch("-r")
+
+    assert result.exit_code == 0, result.output
+    assert f"Resumed {CONV_2}" in result.output
+    assert f"Resuming Antigravity conversation {CONV_2}" in result.output
+
+
+def test_given_empty_store_when_ai_g_starts_then_it_records_and_resumes_the_new_id(named_agy_launch):
+    launch, seed, state_dir, _ = named_agy_launch
+    seed([])
+
+    result = launch("-r")
+
+    assert result.exit_code == 0, result.output
+    assert "Starting new conversation" in result.output
+    (record,) = state_dir.glob("*.agy.json")
+    assert json.loads(record.read_text(encoding="utf-8"))["conversation_id"] == CONV_1
+    resumed = launch()
+    assert resumed.exit_code == 0, resumed.output
+    assert f"Resumed {CONV_1}" in resumed.output
+
+
 def test_given_approved_source_workspace_when_slot_is_adopted_then_it_resumes_without_rewriting_native_store(tmp_path):
     home = tmp_path / "home"
     source = tmp_path / "original"
@@ -141,6 +316,40 @@ def test_given_api_key_env_vars_when_strip_api_keys_called_then_removes_all_bill
     }
     agy_session.strip_api_keys(env)
     assert env == {"PATH": "/usr/bin"}
+
+
+def test_given_secret_laden_environment_when_restrict_env_called_then_only_allowlisted_names_remain():
+    env = {
+        "PATH": "/usr/bin",
+        "HOME": "/home/u",
+        "TMUX_PANE": "%3",
+        "LC_ALL": "C",
+        "XDG_RUNTIME_DIR": "/run/user/1",
+        "AI_SESSION_NAME": "session-1",
+        "AI_CLI_AGY_LAUNCH_TOKEN": "t",
+        "GEMINI_API_KEY": "k",
+        "AGY_ADC_AUTH": "1",
+        "DOPPLER_TOKEN": "s1",
+        "APNS_PRIVATE_KEY": "s2",
+        "AI_CORE_JWT_PRIVATE_KEY": "s3",
+        "DIRENV_DIFF": "s4",
+    }
+    agy_session.restrict_env(env)
+    assert sorted(env) == [
+        "AI_CLI_AGY_LAUNCH_TOKEN",
+        "AI_SESSION_NAME",
+        "HOME",
+        "LC_ALL",
+        "PATH",
+        "TMUX_PANE",
+        "XDG_RUNTIME_DIR",
+    ]
+
+
+def test_given_extra_names_variable_when_restrict_env_called_then_those_names_are_kept():
+    env = {"PATH": "/usr/bin", "KEEP_ME": "1", "DROP_ME": "2", agy_session.AGY_ENV_EXTRA_ENV: "keep_me, other"}
+    agy_session.restrict_env(env)
+    assert "KEEP_ME" in env and "DROP_ME" not in env
 
 
 @pytest.mark.parametrize(
@@ -428,7 +637,7 @@ def test_given_valid_launch_when_main_execs_then_strips_api_keys_exports_session
     if entry == "printed-paired":
         printed = []
         monkeypatch.setattr(main._out, "raw", lambda _tag, line: printed.append(line))
-        main._print_agy_tmux_launch(
+        session_launch._print_agy_tmux_launch(
             record, worktree, slot, AI_NAME, "myagy", sandbox=True, confined=True, extra_args=args
         )
         recipe = shlex.split(printed[0])
@@ -453,7 +662,7 @@ def test_given_valid_launch_when_main_execs_then_strips_api_keys_exports_session
     with (
         patch.object(agy_session, "_interactive_launcher", return_value="/example/agy-run"),
         patch.object(agy_session, "_detect_version", return_value="1.5.14"),
-        patch.object(main, "_exec_handoff", side_effect=fake_exec),
+        patch.object(launch_terminal, "_exec_handoff", side_effect=fake_exec),
     ):
         with pytest.raises(SystemExit) as exc_info:
             agy_session.main(launch)
@@ -516,7 +725,7 @@ def test_given_incompatible_runner_when_launch_requested_then_refuses_before_pre
         agy_session.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 0, probe_output, "")
     )
     monkeypatch.setattr(agy_session, "prepare", lambda *a, **kw: pytest.fail("prepared an unconfined slot"))
-    monkeypatch.setattr(main, "_exec_handoff", lambda *a, **kw: pytest.fail("exec without confinement"))
+    monkeypatch.setattr(launch_terminal, "_exec_handoff", lambda *a, **kw: pytest.fail("exec without confinement"))
     assert (
         agy_session.main(
             ["launch", str(tmp_path / "slot.agy.json"), str(tmp_path), SLOT, AI_NAME, "true", "bare", "--confined"]
@@ -569,7 +778,7 @@ def _launch_fresh_interactive(
 
     with (
         patch.object(agy_session, "_detect_version", return_value="1.5.14"),
-        patch.object(main, "_exec_handoff", side_effect=fake_exec),
+        patch.object(launch_terminal, "_exec_handoff", side_effect=fake_exec),
         pytest.raises(SystemExit),
     ):
         agy_session.main(
@@ -844,7 +1053,7 @@ def test_given_g_engine_when_get_engine_script_called_then_invokes_agy_session_w
 
 
 def test_given_g_engine_bare_launch_when_bare_engine_command_built_then_delegates_to_agy_session(tmp_path):
-    cmd = main._bare_engine_command(
+    cmd = launch_engine_command._bare_engine_command(
         "g", AI_NAME, tmp_path, None, "--no-sandbox", ["--model", "gemini-4-neon-low"], resume=False
     )
     assert cmd[1:4] == ["-m", "ai_cli.agy_session", "launch"]
@@ -1116,8 +1325,8 @@ def test_given_legacy_gemini_live_pane_when_ai_g_resumes_or_ls_runs_then_identif
     (tmp_path / "sessions" / "g-myproject-stale.agy.json").write_text("{}", encoding="utf-8")
     (tmp_path / "sessions" / "g-myproject-new.agy.json").write_text("{}", encoding="utf-8")
 
-    assert main._g_session_client("g-myproject-old") == "gemini"
-    assert main._g_session_client("g-myproject-new") == "agy"
+    assert cli_attach._g_session_client("g-myproject-old") == "gemini"
+    assert cli_attach._g_session_client("g-myproject-new") == "agy"
 
     # 1. Marker naming another client (e.g. gemini) MUST refuse even if a stale .agy.json exists.
     with patch.object(
@@ -1125,7 +1334,7 @@ def test_given_legacy_gemini_live_pane_when_ai_g_resumes_or_ls_runs_then_identif
         "run",
         return_value=type("R", (), {"returncode": 0, "stdout": "gemini\n"})(),
     ):
-        refusal_gemini = main._verify_live_agy_tmux_session("g-myproject-stale")
+        refusal_gemini = launch_agy_once._verify_live_agy_tmux_session("g-myproject-stale")
     assert refusal_gemini is not None and "gemini" in refusal_gemini and "Relaunch with `ai g`" in refusal_gemini
 
     # 2. Missing marker / failed tmux show-options MUST refuse (pre-marker sessions must relaunch).
@@ -1134,7 +1343,7 @@ def test_given_legacy_gemini_live_pane_when_ai_g_resumes_or_ls_runs_then_identif
         "run",
         return_value=type("R", (), {"returncode": 1, "stdout": ""})(),
     ):
-        refusal_missing = main._verify_live_agy_tmux_session("g-myproject-new")
+        refusal_missing = launch_agy_once._verify_live_agy_tmux_session("g-myproject-new")
     assert refusal_missing is not None and "Relaunch with `ai g`" in refusal_missing
 
     # 3. Authoritative @ai_cli_client=agy marker verifies exact literal 'agy' only (never AGY, padded, or CR on POSIX).
@@ -1143,7 +1352,7 @@ def test_given_legacy_gemini_live_pane_when_ai_g_resumes_or_ls_runs_then_identif
         "run",
         return_value=type("R", (), {"returncode": 0, "stdout": b"agy\n"})(),
     ):
-        assert main._verify_live_agy_tmux_session("g-myproject-new") is None
+        assert launch_agy_once._verify_live_agy_tmux_session("g-myproject-new") is None
     bad_markers = [b"AGY\n", b" agy \n", b"agy \n", b" agy\n"]
     if sys.platform != "win32":
         bad_markers.append(b"agy\r\n")
@@ -1153,7 +1362,7 @@ def test_given_legacy_gemini_live_pane_when_ai_g_resumes_or_ls_runs_then_identif
             "run",
             return_value=type("R", (), {"returncode": 0, "stdout": bad_marker})(),
         ):
-            bad_refusal = main._verify_live_agy_tmux_session("g-myproject-new")
+            bad_refusal = launch_agy_once._verify_live_agy_tmux_session("g-myproject-new")
         assert bad_refusal is not None and "Relaunch with `ai g`" in bad_refusal
 
     reporter = main.LaunchReporter(verbose=False)
@@ -1166,7 +1375,7 @@ def test_given_legacy_gemini_live_pane_when_ai_g_resumes_or_ls_runs_then_identif
         ),
         pytest.raises(SystemExit) as exc,
     ):
-        main._resolve_resume_target(
+        launch_identity._resolve_resume_target(
             "g",
             "myproject",
             "myproject",
@@ -1371,21 +1580,21 @@ def test_given_bare_headless_print_launch_with_pty_transport_when_dispatched_the
         },
     )
     monkeypatch.setattr(main.shutil, "which", lambda name, *a, **kw: "/usr/bin/agy" if name == "agy" else None)
-    monkeypatch.setattr(main, "_pty_handoff", fake_pty_handoff)
-    monkeypatch.setattr(main, "_exec_with_direnv", fake_exec_with_direnv)
+    monkeypatch.setattr(launch_terminal, "_pty_handoff", fake_pty_handoff)
+    monkeypatch.setattr(launch_terminal, "_exec_with_direnv", fake_exec_with_direnv)
     monkeypatch.setattr(
         main._compact_transport,
         "resolve",
         lambda **_kw: _ct.CompactTransport(kind="pty", tmux_detail="bare", pty_detail="pty-test"),
     )
     monkeypatch.setattr(
-        main,
+        launch_identity,
         "_resolve_session_identity",
         lambda *args, **kwargs: (SLOT, AI_NAME),
     )
     monkeypatch.setattr(main._session, "is_current_project_resolved", lambda: True)
     monkeypatch.setattr(main._session, "get_project_prefix", lambda *_a, **_kw: "myproject")
-    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _sid, h: h)
+    monkeypatch.setattr(session_launch_state, "handoff", lambda _sid, h, **_kw: h)
 
     from click.testing import CliRunner
 
@@ -1396,7 +1605,7 @@ def test_given_bare_headless_print_launch_with_pty_transport_when_dispatched_the
     assert result.exit_code == 0, result.output
     assert not pty_called
     assert exec_handoff_args
-    assert exec_handoff_args[0][1] is main._exec_handoff
+    assert exec_handoff_args[0][1] is launch_terminal._exec_handoff
 
 
 def test_given_absent_token_file_and_signed_in_agy_on_darwin_when_subscription_refusal_checked_then_allows(
@@ -1684,14 +1893,14 @@ def test_given_remote_agy_launch_when_dispatched_then_validates_locally_and_forw
         captured_ssh.append(list(ssh_args))
         return 0
 
-    monkeypatch.setattr(main, "_resolve_remote_shell", lambda *_a, **_kw: "/bin/bash")
-    monkeypatch.setattr(main, "_update_remote_ai_cli", lambda *_a, **_kw: (True, "up to date"))
+    monkeypatch.setattr(launch_remote, "_resolve_remote_shell", lambda *_a, **_kw: "/bin/bash")
+    monkeypatch.setattr(launch_remote, "_update_remote_ai_cli", lambda *_a, **_kw: (True, "up to date"))
     monkeypatch.setattr(
-        main, "_request_remote_session_allocation", lambda *_a, **_kw: ("g-r-myproject-1", "myproject-1")
+        launch_remote, "_request_remote_session_allocation", lambda *_a, **_kw: ("g-r-myproject-1", "myproject-1")
     )
     monkeypatch.setattr(main._iterm2, "_assign_iterm2_color_slot", lambda *_a, **_kw: None)
     monkeypatch.setattr(main._iterm2, "_emit_iterm2_profile_setup", lambda *_a, **_kw: None)
-    monkeypatch.setattr(main, "_track_launch", lambda *_a, **_kw: None)
+    monkeypatch.setattr(session_launch, "_track_launch", lambda *_a, **_kw: None)
     monkeypatch.setattr(main._transport, "_ensure_vpn_watcher", lambda *_a, **_kw: None)
     monkeypatch.setattr(main._transport, "_maybe_stop_vpn_watcher", lambda *_a, **_kw: None)
     monkeypatch.setattr(main._transport, "_run_transport_loop", fake_transport_loop)
@@ -1735,11 +1944,11 @@ def test_given_headless_print_without_bare_and_use_pty_false_when_dispatched_the
         },
     )
     monkeypatch.setattr(main.shutil, "which", lambda name, *a, **kw: "/usr/bin/agy" if name == "agy" else None)
-    monkeypatch.setattr(main, "_exec_with_direnv", fake_exec_with_direnv)
-    monkeypatch.setattr(main, "_resolve_session_identity", lambda *a, **kw: (SLOT, AI_NAME))
+    monkeypatch.setattr(launch_terminal, "_exec_with_direnv", fake_exec_with_direnv)
+    monkeypatch.setattr(launch_identity, "_resolve_session_identity", lambda *a, **kw: (SLOT, AI_NAME))
     monkeypatch.setattr(main._session, "is_current_project_resolved", lambda: True)
     monkeypatch.setattr(main._session, "get_project_prefix", lambda *_a, **_kw: "myproject")
-    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _sid, h: h)
+    monkeypatch.setattr(session_launch_state, "handoff", lambda _sid, h, **_kw: h)
 
     # Without -b and with use_pty=false, headless print still routes synchronously (never detached tmux / PTY refusal).
     result = CliRunner().invoke(
@@ -1748,7 +1957,7 @@ def test_given_headless_print_without_bare_and_use_pty_false_when_dispatched_the
     )
     assert result.exit_code == 0, result.output
     assert handed_off
-    assert handed_off[0][1] is main._exec_handoff
+    assert handed_off[0][1] is launch_terminal._exec_handoff
 
 
 def test_given_no_worktree_shared_dir_when_slot2_starts_and_stopped_slot1_resumes_then_both_succeed(
@@ -1777,7 +1986,7 @@ def test_given_no_worktree_shared_dir_when_slot2_starts_and_stopped_slot1_resume
     assert target2 == "new"
 
     # Stopped -W slot 1 has no worktree directory, yet valid .agy.json binding proves resumable evidence.
-    assert main._session_evidence("g", repo_root, "myproject-1") == "myproject-1"
+    assert launch_identity._session_evidence("g", repo_root, "myproject-1") == "myproject-1"
 
 
 def test_given_g_session_attach_when_do_attach_runs_then_uses_exact_tmux_target(tmp_path, monkeypatch):
@@ -1795,8 +2004,8 @@ def test_given_g_session_attach_when_do_attach_runs_then_uses_exact_tmux_target(
         return type("R", (), {"returncode": 0})()
 
     monkeypatch.setattr(main.subprocess, "run", fake_has)
-    monkeypatch.setattr(main, "_resume_suspended_panes", lambda _name: None)
-    monkeypatch.setattr(main, "_exec_tmux", lambda argv: (attach_calls.append(list(argv)), sys.exit(0)))
+    monkeypatch.setattr(launch_claude_resume, "_resume_suspended_panes", lambda _name: None)
+    monkeypatch.setattr(launch_terminal, "_exec_tmux", lambda argv: (attach_calls.append(list(argv)), sys.exit(0)))
 
     res = CliRunner().invoke(main._cli_group, ["attach", "g-myproject-1"])
     assert res.exit_code == 0, res.output
@@ -1861,12 +2070,12 @@ def _configure_remote_ssh_dispatch(tmp_path, monkeypatch, engine: str, session_i
             "projects": {"myproject": {"path": str(worktree), "prefix": "myproject"}},
         },
     )
-    monkeypatch.setattr(main, "_resolve_remote_shell", lambda *_a, **_kw: "/bin/bash")
-    monkeypatch.setattr(main, "_update_remote_ai_cli", lambda *_a, **_kw: (True, "up to date"))
-    monkeypatch.setattr(main, "_request_remote_session_allocation", lambda *_a, **_kw: (session_id, ai_name))
+    monkeypatch.setattr(launch_remote, "_resolve_remote_shell", lambda *_a, **_kw: "/bin/bash")
+    monkeypatch.setattr(launch_remote, "_update_remote_ai_cli", lambda *_a, **_kw: (True, "up to date"))
+    monkeypatch.setattr(launch_remote, "_request_remote_session_allocation", lambda *_a, **_kw: (session_id, ai_name))
     monkeypatch.setattr(main._iterm2, "_assign_iterm2_color_slot", lambda *_a, **_kw: None)
     monkeypatch.setattr(main._iterm2, "_emit_iterm2_profile_setup", lambda *_a, **_kw: None)
-    monkeypatch.setattr(main, "_track_launch", lambda *_a, **_kw: None)
+    monkeypatch.setattr(session_launch, "_track_launch", lambda *_a, **_kw: None)
     monkeypatch.setattr(main.shutil, "which", lambda name, *a, **kw: "/usr/bin/" + name)
 
 
@@ -1952,7 +2161,7 @@ def test_given_darwin_signin_probe_timeout_when_ai_g_runs_then_warns_once_and_re
     def fake_exec_with_direnv(_root, command, *, handoff=None):
         # Run the real agy_session.main() child step in-process to verify preflight cache reuse.
         idx = command.index("ai_cli.agy_session")
-        with patch.object(main, "_exec_handoff", side_effect=fake_agy_handoff):
+        with patch.object(launch_terminal, "_exec_handoff", side_effect=fake_agy_handoff):
             rc = agy_session.main(command[idx + 1 :])
         raise SystemExit(rc)
 
@@ -1967,11 +2176,11 @@ def test_given_darwin_signin_probe_timeout_when_ai_g_runs_then_warns_once_and_re
         },
     )
     monkeypatch.setattr(main.shutil, "which", lambda name, *a, **kw: "/usr/bin/agy" if name == "agy" else None)
-    monkeypatch.setattr(main, "_exec_with_direnv", fake_exec_with_direnv)
-    monkeypatch.setattr(main, "_resolve_session_identity", lambda *a, **kw: (SLOT, AI_NAME))
+    monkeypatch.setattr(launch_terminal, "_exec_with_direnv", fake_exec_with_direnv)
+    monkeypatch.setattr(launch_identity, "_resolve_session_identity", lambda *a, **kw: (SLOT, AI_NAME))
     monkeypatch.setattr(main._session, "is_current_project_resolved", lambda: True)
     monkeypatch.setattr(main._session, "get_project_prefix", lambda *_a, **_kw: "myproject")
-    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _sid, h: h)
+    monkeypatch.setattr(session_launch_state, "handoff", lambda _sid, h, **_kw: h)
     monkeypatch.setattr(
         main._compact_transport,
         "resolve",
@@ -2024,9 +2233,9 @@ def _setup_agy_cli_tmux_env(tmp_path, monkeypatch, session_name: str = "g-myproj
     monkeypatch.setattr(main._session, "get_project_prefix", lambda *_a, **_kw: "myproject")
     monkeypatch.setattr(main._session, "detect_repo_root", lambda *_a, **_kw: None)
     monkeypatch.setattr(main._session, "_tmux_session_names", lambda *_a, **_kw: [session_name])
-    monkeypatch.setattr(main, "trigger_background_update", lambda *_a, **_kw: None)
+    monkeypatch.setattr(cli_install, "trigger_background_update", lambda *_a, **_kw: None)
     monkeypatch.setattr(main._iterm2, "_emit_iterm2_profile_setup", lambda *_a, **_kw: None)
-    monkeypatch.setattr(main, "_resolve_session_identity", lambda *a, **kw: (session_name, "myproject-1"))
+    monkeypatch.setattr(launch_identity, "_resolve_session_identity", lambda *a, **kw: (session_name, "myproject-1"))
     monkeypatch.setattr(main.sys, "stdin", type("FakeTTY", (), {"isatty": lambda self: True})())
     return state_dir
 
@@ -2039,14 +2248,14 @@ def test_given_tmux_client_marker_agy_when_ai_g_1_runs_then_attaches(tmp_path, m
         attached.append(list(argv))
         raise SystemExit(0)
 
-    monkeypatch.setattr(main, "_exec_tmux", fake_attach)
+    monkeypatch.setattr(launch_terminal, "_exec_tmux", fake_attach)
 
     def fake_run(cmd, **kwargs):
         if "-V" in cmd:
             return type("R", (), {"returncode": 0, "stdout": "tmux 3.4\n", "stderr": ""})()
         if "has-session" in cmd:
             return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
-        if "show-options" in cmd and main._TMUX_CLIENT_OPTION in cmd:
+        if "show-options" in cmd and launch_agy_once._TMUX_CLIENT_OPTION in cmd:
             return type("R", (), {"returncode": 0, "stdout": "agy\n", "stderr": ""})()
         if "list-panes" in cmd:
             return type("R", (), {"returncode": 0, "stdout": "0\n", "stderr": ""})()
@@ -2074,7 +2283,7 @@ def test_given_tmux_client_marker_missing_when_ai_g_attach_paths_run_then_refuse
 ):
     state_dir = _setup_agy_cli_tmux_env(tmp_path, monkeypatch, session_name=session_name)
     attached: list[list[str]] = []
-    monkeypatch.setattr(main, "_exec_tmux", lambda argv: attached.append(list(argv)))
+    monkeypatch.setattr(launch_terminal, "_exec_tmux", lambda argv: attached.append(list(argv)))
 
     def fake_run(cmd, **kwargs):
         if "-V" in cmd:
@@ -2083,7 +2292,7 @@ def test_given_tmux_client_marker_missing_when_ai_g_attach_paths_run_then_refuse
             return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
         if "display-message" in cmd and any("pane_current_path" in str(arg) for arg in cmd):
             return type("R", (), {"returncode": 0, "stdout": f"{tmp_path / 'wt'}\n", "stderr": ""})()
-        if "show-options" in cmd and main._TMUX_CLIENT_OPTION in cmd:
+        if "show-options" in cmd and launch_agy_once._TMUX_CLIENT_OPTION in cmd:
             return type("R", (), {"returncode": 1, "stdout": "", "stderr": "invalid option"})()
         if "list-sessions" in cmd:
             return type("R", (), {"returncode": 0, "stdout": f"{session_name}\n", "stderr": ""})()
@@ -2096,7 +2305,7 @@ def test_given_tmux_client_marker_missing_when_ai_g_attach_paths_run_then_refuse
         main.cli()
     assert exc.value.code != 0
     err = capsys.readouterr().err
-    assert main._TMUX_CLIENT_OPTION in err and "Relaunch with `ai g`" in err
+    assert launch_agy_once._TMUX_CLIENT_OPTION in err and "Relaunch with `ai g`" in err
     assert not attached
     assert not (state_dir / "sessions" / f"{session_name}.sh").exists()
 
@@ -2114,7 +2323,7 @@ def test_given_tmux_client_marker_gemini_when_ai_g_attach_paths_run_then_refuses
 ):
     state_dir = _setup_agy_cli_tmux_env(tmp_path, monkeypatch, session_name=session_name)
     attached: list[list[str]] = []
-    monkeypatch.setattr(main, "_exec_tmux", lambda argv: attached.append(list(argv)))
+    monkeypatch.setattr(launch_terminal, "_exec_tmux", lambda argv: attached.append(list(argv)))
 
     def fake_run(cmd, **kwargs):
         if "-V" in cmd:
@@ -2123,7 +2332,7 @@ def test_given_tmux_client_marker_gemini_when_ai_g_attach_paths_run_then_refuses
             return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
         if "display-message" in cmd and any("pane_current_path" in str(arg) for arg in cmd):
             return type("R", (), {"returncode": 0, "stdout": f"{tmp_path / 'wt'}\n", "stderr": ""})()
-        if "show-options" in cmd and main._TMUX_CLIENT_OPTION in cmd:
+        if "show-options" in cmd and launch_agy_once._TMUX_CLIENT_OPTION in cmd:
             return type("R", (), {"returncode": 0, "stdout": "gemini\n", "stderr": ""})()
         if "list-sessions" in cmd:
             return type("R", (), {"returncode": 0, "stdout": f"{session_name}\n", "stderr": ""})()
@@ -2145,14 +2354,14 @@ def test_given_slots_1_and_10_live_when_ai_g_1_checks_marker_then_targets_exact_
     _setup_agy_cli_tmux_env(tmp_path, monkeypatch, session_name="g-myproject-1")
     attached: list[list[str]] = []
     show_opt_cmds: list[list[str]] = []
-    monkeypatch.setattr(main, "_exec_tmux", lambda argv: attached.append(list(argv)))
+    monkeypatch.setattr(launch_terminal, "_exec_tmux", lambda argv: attached.append(list(argv)))
 
     def fake_run(cmd, **kwargs):
         if "-V" in cmd:
             return type("R", (), {"returncode": 0, "stdout": "tmux 3.4\n", "stderr": ""})()
         if "has-session" in cmd:
             return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
-        if "show-options" in cmd and main._TMUX_CLIENT_OPTION in cmd:
+        if "show-options" in cmd and launch_agy_once._TMUX_CLIENT_OPTION in cmd:
             show_opt_cmds.append(list(cmd))
             # Slot 10 is marked agy, but slot 1 is marked gemini; exact `=g-myproject-1:` must not match slot 10.
             if "=g-myproject-10:" in cmd:
@@ -2168,7 +2377,9 @@ def test_given_slots_1_and_10_live_when_ai_g_1_checks_marker_then_targets_exact_
     with pytest.raises(SystemExit) as exc:
         main.cli()
     assert exc.value.code == 1
-    assert show_opt_cmds == [["tmux", "show-options", "-t", "=g-myproject-1:", "-v", main._TMUX_CLIENT_OPTION]]
+    assert show_opt_cmds == [
+        ["tmux", "show-options", "-t", "=g-myproject-1:", "-v", launch_agy_once._TMUX_CLIENT_OPTION]
+    ]
     assert "'gemini'" in capsys.readouterr().err
     assert not attached
 
@@ -2182,7 +2393,7 @@ def test_given_split_window_with_sibling_panes_and_agy_marker_when_ai_g_1_runs_t
         attached.append(list(argv))
         raise SystemExit(0)
 
-    monkeypatch.setattr(main, "_exec_tmux", fake_attach)
+    monkeypatch.setattr(launch_terminal, "_exec_tmux", fake_attach)
 
     def fake_run(cmd, **kwargs):
         seen_cmds.append(list(cmd))
@@ -2190,7 +2401,7 @@ def test_given_split_window_with_sibling_panes_and_agy_marker_when_ai_g_1_runs_t
             return type("R", (), {"returncode": 0, "stdout": "tmux 3.4\n", "stderr": ""})()
         if "has-session" in cmd:
             return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
-        if "show-options" in cmd and main._TMUX_CLIENT_OPTION in cmd:
+        if "show-options" in cmd and launch_agy_once._TMUX_CLIENT_OPTION in cmd:
             return type("R", (), {"returncode": 0, "stdout": "agy\n", "stderr": ""})()
         if "list-panes" in cmd:
             # Multi-pane split window (both panes alive); attach trusts @ai_cli_client=agy without guessing commands.
@@ -2216,11 +2427,11 @@ def test_given_new_agy_tmux_launch_when_ai_g_creates_session_then_sets_client_ma
         attached.append(list(argv))
         raise SystemExit(0)
 
-    monkeypatch.setattr(main, "_exec_tmux", fake_attach)
+    monkeypatch.setattr(launch_terminal, "_exec_tmux", fake_attach)
     monkeypatch.setattr(
-        main._tmux_ownership,
+        tmux_ownership,
         "capture_tmux_session_identity",
-        lambda sid, expected_generation=None, **_kw: main._tmux_ownership.TmuxSessionIdentity(
+        lambda sid, expected_generation=None, **_kw: tmux_ownership.TmuxSessionIdentity(
             sid, "g-myproject-1", expected_generation or "gen-test"
         ),
     )
@@ -2238,7 +2449,7 @@ def test_given_new_agy_tmux_launch_when_ai_g_creates_session_then_sets_client_ma
         return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
     monkeypatch.setattr(main.subprocess, "run", fake_run)
-    monkeypatch.setattr(main._tmux_ownership.subprocess, "run", fake_run)
+    monkeypatch.setattr(tmux_ownership.subprocess, "run", fake_run)
     monkeypatch.setattr(main.sys, "argv", ["ai", "g", "1", "--no-worktree"])
 
     with pytest.raises(SystemExit) as exc:
@@ -2249,7 +2460,7 @@ def test_given_new_agy_tmux_launch_when_ai_g_creates_session_then_sets_client_ma
         i
         for i, c in enumerate(seen_cmds)
         if c[:5] == ["tmux", "if-shell", "-F", "-t", "$7"]
-        and c[6] == f"set-option -t '$7' '{main._TMUX_CLIENT_OPTION}' 'agy'"
+        and c[6] == f"set-option -t '$7' '{launch_agy_once._TMUX_CLIENT_OPTION}' 'agy'"
     )
     respawn_idx = next(
         i
@@ -2272,13 +2483,13 @@ def test_given_regular_agy_launch_when_client_marker_write_fails_then_kills_owne
     seen_cmds: list[list[str]] = []
 
     monkeypatch.setattr(
-        main._tmux_ownership,
+        tmux_ownership,
         "capture_tmux_session_identity",
-        lambda sid, expected_generation=None, **_kw: main._tmux_ownership.TmuxSessionIdentity(
+        lambda sid, expected_generation=None, **_kw: tmux_ownership.TmuxSessionIdentity(
             sid, "g-myproject-1", expected_generation or "gen-test"
         ),
     )
-    monkeypatch.setattr(main._tmux_ownership, "kill_owned_tmux_session", lambda ident: (killed.append(ident), True)[1])
+    monkeypatch.setattr(tmux_ownership, "kill_owned_tmux_session", lambda ident: (killed.append(ident), True)[1])
 
     def fake_run(cmd, **kwargs):
         seen_cmds.append(list(cmd))
@@ -2288,12 +2499,12 @@ def test_given_regular_agy_launch_when_client_marker_write_fails_then_kills_owne
             return type("R", (), {"returncode": 1, "stdout": "", "stderr": ""})()
         if "new-session" in cmd:
             return type("R", (), {"returncode": 0, "stdout": "$9\n", "stderr": ""})()
-        if "if-shell" in cmd and any(main._TMUX_CLIENT_OPTION in part for part in cmd):
+        if "if-shell" in cmd and any(launch_agy_once._TMUX_CLIENT_OPTION in part for part in cmd):
             return type("R", (), {"returncode": 1, "stdout": "", "stderr": "set-option failed"})()
         return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
     monkeypatch.setattr(main.subprocess, "run", fake_run)
-    monkeypatch.setattr(main._tmux_ownership.subprocess, "run", fake_run)
+    monkeypatch.setattr(tmux_ownership.subprocess, "run", fake_run)
     monkeypatch.setattr(main.sys, "argv", ["ai", "g", "1", "--no-worktree"])
 
     with pytest.raises(SystemExit) as exc:
@@ -2389,9 +2600,9 @@ def test_given_once_agy_launch_when_attached_and_marker_succeeds_or_fails_then_u
     monkeypatch.setattr(main.tmux_binary, "command", lambda *_a, **_kw: ("/custom/bin/psmux",))
     monkeypatch.setattr(main.tmux_binary, "argv", lambda *args: ["/custom/bin/psmux", *args])
     monkeypatch.setattr(
-        main._tmux_ownership,
+        tmux_ownership,
         "capture_tmux_session_identity",
-        lambda sid, expected_generation=None, **_kw: main._tmux_ownership.TmuxSessionIdentity(
+        lambda sid, expected_generation=None, **_kw: tmux_ownership.TmuxSessionIdentity(
             sid, "g-myproject-1", expected_generation or "gen-test"
         ),
     )
@@ -2412,9 +2623,9 @@ def test_given_once_agy_launch_when_attached_and_marker_succeeds_or_fails_then_u
             return type("R", (), {"returncode": 0, "stdout": "$11\n", "stderr": ""})()
         return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
-    monkeypatch.setattr(main, "_exec_tmux", fake_exec)
+    monkeypatch.setattr(launch_terminal, "_exec_tmux", fake_exec)
     monkeypatch.setattr(main.subprocess, "run", fake_run_ok)
-    monkeypatch.setattr(main._tmux_ownership.subprocess, "run", fake_run_ok)
+    monkeypatch.setattr(tmux_ownership.subprocess, "run", fake_run_ok)
     monkeypatch.setattr(main.sys, "argv", ["ai", "g", "-o", "1", "--no-worktree"])
     with pytest.raises(SystemExit) as exc:
         main.cli()
@@ -2424,7 +2635,7 @@ def test_given_once_agy_launch_when_attached_and_marker_succeeds_or_fails_then_u
         i
         for i, c in enumerate(seen_ok)
         if c[:5] == ["/custom/bin/psmux", "if-shell", "-F", "-t", "$11"]
-        and c[6] == f"set-option -t '$11' '{main._TMUX_CLIENT_OPTION}' 'agy'"
+        and c[6] == f"set-option -t '$11' '{launch_agy_once._TMUX_CLIENT_OPTION}' 'agy'"
     )
     respawn_idx = next(
         i
@@ -2441,7 +2652,7 @@ def test_given_once_agy_launch_when_attached_and_marker_succeeds_or_fails_then_u
     execed.clear()
     seen_fail: list[list[str]] = []
     killed: list[object] = []
-    monkeypatch.setattr(main._tmux_ownership, "kill_owned_tmux_session", lambda ident: (killed.append(ident), True)[1])
+    monkeypatch.setattr(tmux_ownership, "kill_owned_tmux_session", lambda ident: (killed.append(ident), True)[1])
 
     def fake_run_fail(cmd, **kw):
         seen_fail.append(list(cmd))
@@ -2449,12 +2660,12 @@ def test_given_once_agy_launch_when_attached_and_marker_succeeds_or_fails_then_u
             return type("R", (), {"returncode": 0, "stdout": "tmux 3.4\n", "stderr": ""})()
         if "new-session" in cmd:
             return type("R", (), {"returncode": 0, "stdout": "$12\n", "stderr": ""})()
-        if "if-shell" in cmd and any(main._TMUX_CLIENT_OPTION in part for part in cmd):
+        if "if-shell" in cmd and any(launch_agy_once._TMUX_CLIENT_OPTION in part for part in cmd):
             return type("R", (), {"returncode": 0, "stdout": "__ai_cli_ownership_mismatch__\n", "stderr": ""})()
         return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
     monkeypatch.setattr(main.subprocess, "run", fake_run_fail)
-    monkeypatch.setattr(main._tmux_ownership.subprocess, "run", fake_run_fail)
+    monkeypatch.setattr(tmux_ownership.subprocess, "run", fake_run_fail)
     monkeypatch.setattr(main.sys, "argv", ["ai", "g", "-o", "1", "--no-worktree"])
     with pytest.raises(SystemExit) as exc2:
         main.cli()
@@ -2473,16 +2684,16 @@ def test_given_once_agy_launch_when_respawn_fails_then_kills_owned_session_witho
     monkeypatch.setattr(main.tmux_binary, "command", lambda *_a, **_kw: ("tmux",))
     monkeypatch.setattr(main.tmux_binary, "argv", lambda *args: ["tmux", *args])
     monkeypatch.setattr(
-        main._tmux_ownership,
+        tmux_ownership,
         "capture_tmux_session_identity",
-        lambda sid, expected_generation=None, **_kw: main._tmux_ownership.TmuxSessionIdentity(
+        lambda sid, expected_generation=None, **_kw: tmux_ownership.TmuxSessionIdentity(
             sid, "g-myproject-1", expected_generation or "gen-test"
         ),
     )
     killed: list[object] = []
     execed: list[list[str]] = []
-    monkeypatch.setattr(main._tmux_ownership, "kill_owned_tmux_session", lambda ident: (killed.append(ident), True)[1])
-    monkeypatch.setattr(main, "_exec_tmux", lambda argv: (execed.append(list(argv)), None)[1])
+    monkeypatch.setattr(tmux_ownership, "kill_owned_tmux_session", lambda ident: (killed.append(ident), True)[1])
+    monkeypatch.setattr(launch_terminal, "_exec_tmux", lambda argv: (execed.append(list(argv)), None)[1])
 
     def fake_run(cmd, **kw):
         if "-V" in cmd:
@@ -2494,7 +2705,7 @@ def test_given_once_agy_launch_when_respawn_fails_then_kills_owned_session_witho
         return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
     monkeypatch.setattr(main.subprocess, "run", fake_run)
-    monkeypatch.setattr(main._tmux_ownership.subprocess, "run", fake_run)
+    monkeypatch.setattr(tmux_ownership.subprocess, "run", fake_run)
     monkeypatch.setattr(main.sys, "argv", ["ai", "g", "-o", "1", "--no-worktree"])
     with pytest.raises(SystemExit) as exc:
         main.cli()
@@ -2513,18 +2724,18 @@ def test_given_once_agy_launch_when_ownership_or_mux_fails_before_identity_then_
     monkeypatch.setattr(main.tmux_binary, "command", lambda *_a, **_kw: ("tmux",))
     monkeypatch.setattr(main.tmux_binary, "argv", lambda *args: ["tmux", *args])
     execed: list[list[str]] = []
-    monkeypatch.setattr(main, "_exec_tmux", lambda argv: (execed.append(list(argv)), None)[1])
+    monkeypatch.setattr(launch_terminal, "_exec_tmux", lambda argv: (execed.append(list(argv)), None)[1])
 
     # 1. set-option @ai_cli_session_generation fails -> tries provisional fenced kill, then unmarked placeholder kill.
     provisional_kills: list[object] = []
     placeholder_kills: list[tuple[str, str]] = []
     monkeypatch.setattr(
-        main._tmux_ownership,
+        tmux_ownership,
         "kill_owned_tmux_session",
         lambda ident: (provisional_kills.append(ident), False)[1],
     )
     monkeypatch.setattr(
-        main._tmux_ownership,
+        tmux_ownership,
         "kill_unmarked_tmux_placeholder",
         lambda sid, name, **_kw: (placeholder_kills.append((sid, name)), True)[1],
     )
@@ -2551,9 +2762,9 @@ def test_given_once_agy_launch_when_ownership_or_mux_fails_before_identity_then_
     # 2. capture_tmux_session_identity returns None after generation stamp -> provisional fenced kill succeeds.
     provisional_kills.clear()
     placeholder_kills.clear()
-    monkeypatch.setattr(main._tmux_ownership, "capture_tmux_session_identity", lambda *_a, **_kw: None)
+    monkeypatch.setattr(tmux_ownership, "capture_tmux_session_identity", lambda *_a, **_kw: None)
     monkeypatch.setattr(
-        main._tmux_ownership,
+        tmux_ownership,
         "kill_owned_tmux_session",
         lambda ident: (provisional_kills.append(ident), True)[1],
     )
@@ -2577,7 +2788,7 @@ def test_given_once_agy_launch_when_ownership_or_mux_fails_before_identity_then_
     provisional_kills.clear()
     placeholder_kills.clear()
     monkeypatch.setattr(
-        main._tmux_ownership,
+        tmux_ownership,
         "kill_owned_tmux_session",
         lambda ident: (provisional_kills.append(ident), False)[1],
     )
@@ -2626,7 +2837,7 @@ def test_given_once_agy_launch_when_agent_exits_before_attach_then_handles_fast_
     monkeypatch.setattr(main.tmux_binary, "command", lambda *_a, **_kw: ("tmux",))
     monkeypatch.setattr(main.tmux_binary, "argv", lambda *args: ["tmux", *args])
     execed: list[list[str]] = []
-    monkeypatch.setattr(main, "_exec_tmux", lambda argv: (execed.append(list(argv)), None)[1])
+    monkeypatch.setattr(launch_terminal, "_exec_tmux", lambda argv: (execed.append(list(argv)), None)[1])
 
     def fake_run(cmd, **kw):
         if "-V" in cmd:
@@ -2636,7 +2847,7 @@ def test_given_once_agy_launch_when_agent_exits_before_attach_then_handles_fast_
         return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
     monkeypatch.setattr(main.subprocess, "run", fake_run)
-    monkeypatch.setattr(main._tmux_ownership.subprocess, "run", fake_run)
+    monkeypatch.setattr(tmux_ownership.subprocess, "run", fake_run)
 
     # First capture (during setup) succeeds; second capture (right before attach) returns None (session already exited).
     def _install_disappearing_capture():
@@ -2645,16 +2856,16 @@ def test_given_once_agy_launch_when_agent_exits_before_attach_then_handles_fast_
         def capture(sid, expected_generation=None):
             calls["n"] += 1
             if calls["n"] == 1:
-                return main._tmux_ownership.TmuxSessionIdentity(sid, "g-myproject-1", expected_generation or "gen-test")
+                return tmux_ownership.TmuxSessionIdentity(sid, "g-myproject-1", expected_generation or "gen-test")
             return None
 
-        monkeypatch.setattr(main._tmux_ownership, "capture_tmux_session_identity", capture)
+        monkeypatch.setattr(tmux_ownership, "capture_tmux_session_identity", capture)
 
     monkeypatch.setattr(main.sys, "argv", ["ai", "g", "-o", "1", "--no-worktree"])
 
     # 1. Recorded clean exit (status 0) -> returns cleanly without invoking attach-session.
     _install_disappearing_capture()
-    monkeypatch.setattr(main, "_recorded_single_run_exit_status", lambda _name: 0)
+    monkeypatch.setattr(launch_agy_once, "_recorded_single_run_exit_status", lambda _name: 0)
     with pytest.raises(SystemExit) as exc_clean:
         main.cli()
     assert exc_clean.value.code == 0
@@ -2664,7 +2875,7 @@ def test_given_once_agy_launch_when_agent_exits_before_attach_then_handles_fast_
 
     # 2. Recorded failure exit (status 76) -> exits 76 without invoking attach-session.
     _install_disappearing_capture()
-    monkeypatch.setattr(main, "_recorded_single_run_exit_status", lambda _name: 76)
+    monkeypatch.setattr(launch_agy_once, "_recorded_single_run_exit_status", lambda _name: 76)
     with pytest.raises(SystemExit) as exc_fail:
         main.cli()
     assert exc_fail.value.code == 76
@@ -2673,7 +2884,7 @@ def test_given_once_agy_launch_when_agent_exits_before_attach_then_handles_fast_
 
     # 3. Unrecorded exit (None) -> fail-closed exit 1 without invoking attach-session.
     _install_disappearing_capture()
-    monkeypatch.setattr(main, "_recorded_single_run_exit_status", lambda _name: None)
+    monkeypatch.setattr(launch_agy_once, "_recorded_single_run_exit_status", lambda _name: None)
     with pytest.raises(SystemExit) as exc_unknown:
         main.cli()
     assert exc_unknown.value.code == 1
@@ -2712,8 +2923,8 @@ def test_given_registry_records_when_reading_single_run_exit_status_then_ignores
             ]
         },
     )
-    assert main._recorded_single_run_exit_status("g-myproject-stale") is None
-    assert main._recorded_single_run_exit_status("g-myproject-fresh") == 76
+    assert launch_agy_once._recorded_single_run_exit_status("g-myproject-stale") is None
+    assert launch_agy_once._recorded_single_run_exit_status("g-myproject-fresh") == 76
 
 
 def test_given_non_g_engine_when_session_script_generated_then_omits_agy_signin_supervisor_logic(tmp_path):
@@ -2775,8 +2986,8 @@ def test_given_mismatched_tmux_server_when_agy_print_mode_launches_then_skips_tm
         handed_off.append((file, list(args)))
         raise SystemExit(0)
 
-    monkeypatch.setattr(main, "_exec_handoff", fake_handoff)
-    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _name, delegate: delegate)
+    monkeypatch.setattr(launch_terminal, "_exec_handoff", fake_handoff)
+    monkeypatch.setattr(session_launch_state, "handoff", lambda _name, delegate, **_kw: delegate)
     monkeypatch.setattr(main.sys, "argv", ["ai", "g", "1", "--no-worktree", "--", *extra_argv])
 
     with pytest.raises(SystemExit) as exc:
@@ -2792,7 +3003,7 @@ def test_given_detached_replay_with_print_args_when_tmux_unusable_then_still_ref
     _setup_agy_cli_tmux_env(tmp_path, monkeypatch)
     monkeypatch.setattr(main._tmux_setup, "tmux_runs", lambda: False)
     with pytest.raises(RuntimeError, match="detached replay requires a working tmux executable"):
-        main._do_session_launch(
+        session_launch._do_session_launch(
             engine="g",
             name="1",
             resume=False,
@@ -2838,11 +3049,11 @@ def test_given_detached_replay_with_print_args_when_tmux_healthy_then_still_runs
         raise SystemExit(0)
 
     monkeypatch.setattr(main.subprocess, "run", fake_run)
-    monkeypatch.setattr(main, "_exec_handoff", fake_handoff)
-    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _name, delegate: delegate)
+    monkeypatch.setattr(launch_terminal, "_exec_handoff", fake_handoff)
+    monkeypatch.setattr(session_launch_state, "handoff", lambda _name, delegate, **_kw: delegate)
 
     with pytest.raises(SystemExit) as exc:
-        main._do_session_launch(
+        session_launch._do_session_launch(
             engine="g",
             name="1",
             resume=False,
@@ -2898,11 +3109,11 @@ def test_given_current_and_legacy_live_agy_slots_when_resuming_ambiguously_then_
     monkeypatch.delenv("TMUX_PANE", raising=False)
     monkeypatch.setattr(main._session, "_tmux_session_names", lambda: list(live_sessions))
     monkeypatch.setattr(main._session.subprocess, "run", _fake_tmux_has_session(live_sessions))
-    monkeypatch.setattr(main, "_verify_live_agy_tmux_session", lambda _s: None)
+    monkeypatch.setattr(launch_agy_once, "_verify_live_agy_tmux_session", lambda _s: None)
     reporter = main.LaunchReporter(verbose=False)
 
     with pytest.raises(SystemExit) as exc:
-        main._resolve_resume_target(
+        launch_identity._resolve_resume_target(
             "g",
             naming_prefix,
             legacy_prefix,
@@ -2947,10 +3158,10 @@ def test_given_current_or_legacy_live_agy_slots_when_resuming_unambiguously_then
     monkeypatch.delenv("TMUX_PANE", raising=False)
     monkeypatch.setattr(main._session, "_tmux_session_names", lambda: list(live_sessions))
     monkeypatch.setattr(main._session.subprocess, "run", _fake_tmux_has_session(live_sessions))
-    monkeypatch.setattr(main, "_verify_live_agy_tmux_session", lambda _s: None)
+    monkeypatch.setattr(launch_agy_once, "_verify_live_agy_tmux_session", lambda _s: None)
     reporter = main.LaunchReporter(verbose=False)
 
-    target = main._resolve_resume_target(
+    target = launch_identity._resolve_resume_target(
         "g",
         "myproject-box",
         "myproject",
@@ -2999,17 +3210,17 @@ def test_given_live_current_and_legacy_agy_slots_when_launching_resume_with_lega
     )
     monkeypatch.setattr(main._session, "_tmux_session_names", lambda: list(live_sessions))
     monkeypatch.setattr(main._session.subprocess, "run", _fake_tmux_has_session(live_sessions))
-    monkeypatch.setattr(main, "_verify_live_agy_tmux_session", lambda _s: None)
-    monkeypatch.setattr(main, "_resume_suspended_panes", lambda _s: None)
-    monkeypatch.setattr(main._session_launch_state, "reattach", lambda _s: None)
-    monkeypatch.setattr(main, "_track_launch", lambda *_a, **_kw: None)
+    monkeypatch.setattr(launch_agy_once, "_verify_live_agy_tmux_session", lambda _s: None)
+    monkeypatch.setattr(launch_claude_resume, "_resume_suspended_panes", lambda _s: None)
+    monkeypatch.setattr(session_launch_state, "reattach", lambda _s: None)
+    monkeypatch.setattr(session_launch, "_track_launch", lambda *_a, **_kw: None)
     attached: list[list[str]] = []
     created: list[str] = []
-    monkeypatch.setattr(main, "_exec_tmux", lambda argv: (attached.append(list(argv)), sys.exit(0)))
+    monkeypatch.setattr(launch_terminal, "_exec_tmux", lambda argv: (attached.append(list(argv)), sys.exit(0)))
     monkeypatch.setattr(main._session, "create_worktree", lambda *a, **kw: created.append("wt"))
 
     with pytest.raises(SystemExit) as exc:
-        main._do_session_launch(
+        session_launch._do_session_launch(
             engine="g",
             name="",
             resume=True,
@@ -3093,11 +3304,11 @@ def test_given_confirmed_agy_slot_when_tmux_launches_then_attaches_without_regis
         lambda *a, **kw: {**load_config(*a, **kw), "session_register": {"command": ["register-session", "{client}"]}},
     )
     monkeypatch.setattr(agy_session, "bound_slot_conversation", lambda *_: CONV_1)
-    monkeypatch.setattr(main, "_start_session_wake_watcher", lambda *_a, **_kw: None)
+    monkeypatch.setattr(launch_terminal, "_start_session_wake_watcher", lambda *_a, **_kw: None)
     monkeypatch.setattr(main._iterm2, "_configure_tmux_for_iterm2", lambda *_: None)
     monkeypatch.setattr(main._iterm2, "_rename_tmux_window", lambda *_: None)
-    identity = main._tmux_ownership.TmuxSessionIdentity("$11", "g-myproject-1", "test-generation")
-    monkeypatch.setattr(main._tmux_ownership, "capture_tmux_session_identity", lambda *_a, **_kw: identity)
+    identity = tmux_ownership.TmuxSessionIdentity("$11", "g-myproject-1", "test-generation")
+    monkeypatch.setattr(tmux_ownership, "capture_tmux_session_identity", lambda *_a, **_kw: identity)
     observed = []
 
     def fake_tmux(argv, **_kwargs):
@@ -3118,7 +3329,7 @@ def test_given_confirmed_agy_slot_when_tmux_launches_then_attaches_without_regis
         raise SystemExit(0)
 
     monkeypatch.setattr(main.subprocess, "run", fake_tmux)
-    monkeypatch.setattr(main, "_exec_tmux", attach)
+    monkeypatch.setattr(launch_terminal, "_exec_tmux", attach)
     monkeypatch.setattr(main.sys, "argv", ["ai", "g", *once_args, "1", "-W"])
     with pytest.raises(SystemExit) as exc:
         main.cli()
@@ -3153,9 +3364,9 @@ def test_given_stopped_no_worktree_agy_slot_when_resuming_without_dash_W_then_re
     )
     monkeypatch.setattr(main._session_naming, "validate_script_metadata", lambda *_a, **_kw: None)
     monkeypatch.setattr(main._session, "cleanup_stale_sessions", lambda _cfg: None)
-    monkeypatch.setattr(main, "_finish_recorded_migrations", lambda *_a, **_kw: None)
-    monkeypatch.setattr(main._session_launch_state, "register_launch", lambda *_a, **_kw: None)
-    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _name, delegate: delegate)
+    monkeypatch.setattr(launch_migration, "_finish_recorded_migrations", lambda *_a, **_kw: None)
+    monkeypatch.setattr(session_launch_state, "register_launch", lambda *_a, **_kw: None)
+    monkeypatch.setattr(session_launch_state, "handoff", lambda _name, delegate, **_kw: delegate)
 
     slot = "g-myproject-box-1"
     _write_agy_slot_record(state_dir, slot, repo_root.resolve())
@@ -3169,11 +3380,11 @@ def test_given_stopped_no_worktree_agy_slot_when_resuming_without_dash_W_then_re
         handed_off.append((Path.cwd().resolve(), list(args)))
         raise SystemExit(0)
 
-    monkeypatch.setattr(main, "_exec_handoff", fake_handoff)
-    monkeypatch.setattr(main, "_pty_handoff", lambda *_a, **_kw: fake_handoff)
+    monkeypatch.setattr(launch_terminal, "_exec_handoff", fake_handoff)
+    monkeypatch.setattr(launch_terminal, "_pty_handoff", lambda *_a, **_kw: fake_handoff)
 
     with pytest.raises(SystemExit) as exc:
-        main._do_session_launch(
+        session_launch._do_session_launch(
             engine="g",
             name="myproject-box-1",
             resume=True,
@@ -3224,9 +3435,9 @@ def test_given_stopped_no_worktree_agy_slot_when_dry_run_resume_without_dash_W_t
     _write_agy_slot_record(state_dir, "g-myproject-box-1", repo_root.resolve())
 
     seen_plans: list[dict] = []
-    monkeypatch.setattr(main, "_print_launch_plan", lambda **kw: seen_plans.append(kw))
+    monkeypatch.setattr(session_launch, "_print_launch_plan", lambda **kw: seen_plans.append(kw))
 
-    main._do_session_launch(
+    session_launch._do_session_launch(
         engine="g",
         name="myproject-box-1",
         resume=True,
@@ -3283,7 +3494,7 @@ def test_given_stopped_no_worktree_agy_slot_when_resuming_tmux_without_dash_W_th
     )
     monkeypatch.setattr(main._session_naming, "validate_script_metadata", lambda *_a, **_kw: None)
     monkeypatch.setattr(main._session, "cleanup_stale_sessions", lambda _cfg: None)
-    monkeypatch.setattr(main, "_finish_recorded_migrations", lambda *_a, **_kw: None)
+    monkeypatch.setattr(launch_migration, "_finish_recorded_migrations", lambda *_a, **_kw: None)
 
     slot = "g-myproject-box-1"
     _write_agy_slot_record(state_dir, slot, repo_root.resolve())
@@ -3297,10 +3508,10 @@ def test_given_stopped_no_worktree_agy_slot_when_resuming_tmux_without_dash_W_th
         seen_script_worktree.append(args[7] if len(args) > 7 else kwargs.get("worktree_dir"))
         raise SystemExit(0)
 
-    monkeypatch.setattr(main._session_script, "get_engine_script", fake_get_engine_script)
+    monkeypatch.setattr(session_script, "get_engine_script", fake_get_engine_script)
 
     with pytest.raises(SystemExit) as exc:
-        main._do_session_launch(
+        session_launch._do_session_launch(
             engine="g",
             name="myproject-box-1",
             resume=True,
@@ -3356,7 +3567,7 @@ def test_given_stopped_no_worktree_agy_slot_in_subdir_when_resuming_tmux_from_re
         ),
     )
     monkeypatch.setattr(main._session, "cleanup_stale_sessions", lambda _cfg: None)
-    monkeypatch.setattr(main, "_finish_recorded_migrations", lambda *_a, **_kw: None)
+    monkeypatch.setattr(launch_migration, "_finish_recorded_migrations", lambda *_a, **_kw: None)
 
     slot = "g-myproject-box-1"
     _write_agy_slot_record(state_dir, slot, subdir.resolve())
@@ -3365,7 +3576,7 @@ def test_given_stopped_no_worktree_agy_slot_in_subdir_when_resuming_tmux_from_re
     monkeypatch.setattr(main._session, "create_worktree", lambda *a, **kw: created_worktrees.append(str(a)))
 
     with pytest.raises(SystemExit) as exc:
-        main._do_session_launch(
+        session_launch._do_session_launch(
             engine="g",
             name="myproject-box-1",
             resume=True,
@@ -3399,17 +3610,17 @@ def test_given_stopped_worktree_agy_slot_when_checking_saved_no_worktree_cwd_the
     monkeypatch.setattr(main._config, "get_xdg_state_home", lambda: state_dir)
 
     _write_agy_slot_record(state_dir, "g-myproject-box-1", wt_dir.resolve())
-    assert main._saved_agy_no_worktree_cwd("g-myproject-box-1", repo_root) is None
+    assert launch_identity._saved_agy_no_worktree_cwd("g-myproject-box-1", repo_root) is None
 
     # Foreign directory outside repo_root is also ignored.
     other = tmp_path / "other"
     other.mkdir()
     _write_agy_slot_record(state_dir, "g-myproject-box-2", other.resolve())
-    assert main._saved_agy_no_worktree_cwd("g-myproject-box-2", repo_root) is None
+    assert launch_identity._saved_agy_no_worktree_cwd("g-myproject-box-2", repo_root) is None
 
     # Repo root itself is recognized.
     _write_agy_slot_record(state_dir, "g-myproject-box-3", repo_root.resolve())
-    assert main._saved_agy_no_worktree_cwd("g-myproject-box-3", repo_root) == repo_root.resolve()
+    assert launch_identity._saved_agy_no_worktree_cwd("g-myproject-box-3", repo_root) == repo_root.resolve()
 
 
 @pytest.mark.parametrize(
@@ -3427,7 +3638,7 @@ def test_given_stopped_worktree_agy_slot_when_checking_saved_no_worktree_cwd_the
     ],
 )
 def test_given_pane_command_name_when_classifying_g_client_then_matches_only_real_clients(command_name, expected):
-    assert main._classify_g_command_name(command_name) == expected
+    assert cli_attach._classify_g_command_name(command_name) == expected
 
 
 def test_given_manually_started_agy_pane_without_metadata_when_do_attach_runs_then_prints_agy_label(
@@ -3449,8 +3660,8 @@ def test_given_manually_started_agy_pane_without_metadata_when_do_attach_runs_th
         return type("R", (), {"returncode": 1, "stdout": ""})()
 
     monkeypatch.setattr(main.subprocess, "run", fake_run)
-    monkeypatch.setattr(main, "_resume_suspended_panes", lambda _name: None)
-    monkeypatch.setattr(main, "_exec_tmux", lambda argv: (attach_calls.append(list(argv)), sys.exit(0)))
+    monkeypatch.setattr(launch_claude_resume, "_resume_suspended_panes", lambda _name: None)
+    monkeypatch.setattr(launch_terminal, "_exec_tmux", lambda argv: (attach_calls.append(list(argv)), sys.exit(0)))
 
     res = CliRunner().invoke(main._cli_group, ["attach", "g-myproject-manual"])
     assert res.exit_code == 0, res.output
@@ -3471,7 +3682,7 @@ def test_given_g_session_without_metadata_when_probing_live_panes_then_handles_m
         "run",
         lambda *_a, **_kw: type("R", (), {"returncode": 0, "stdout": b"agy\tbash\n"})(),
     )
-    assert main._g_session_client("g-myproject-1") == "agy"
+    assert cli_attach._g_session_client("g-myproject-1") == "agy"
 
     # 2. Explicit non-agy/non-gemini (or padded/space-only) @ai_cli_client marker refuses fallback.
     for raw_marker in (b"legacy\tagy\n", b" agy \tagy\n", b" \tagy\n"):
@@ -3480,7 +3691,7 @@ def test_given_g_session_without_metadata_when_probing_live_panes_then_handles_m
             "run",
             lambda *_a, _raw=raw_marker, **_kw: type("R", (), {"returncode": 0, "stdout": _raw})(),
         )
-        assert main._g_session_client("g-myproject-marked-other") is None
+        assert cli_attach._g_session_client("g-myproject-marked-other") is None
 
     # 3. Malformed single-field row is ignored and never treated as an authoritative marker.
     monkeypatch.setattr(
@@ -3488,7 +3699,7 @@ def test_given_g_session_without_metadata_when_probing_live_panes_then_handles_m
         "run",
         lambda *_a, **_kw: type("R", (), {"returncode": 0, "stdout": b"agy\n"})(),
     )
-    assert main._g_session_client("g-myproject-malformed") is None
+    assert cli_attach._g_session_client("g-myproject-malformed") is None
 
     # 4. Non-UTF-8 bytes in tmux stdout are decoded with replacement instead of raising UnicodeDecodeError.
     monkeypatch.setattr(
@@ -3496,7 +3707,7 @@ def test_given_g_session_without_metadata_when_probing_live_panes_then_handles_m
         "run",
         lambda *_a, **_kw: type("R", (), {"returncode": 0, "stdout": b"\t\xff\xfe\n\tagy\n"})(),
     )
-    assert main._g_session_client("g-myproject-nonutf8") == "agy"
+    assert cli_attach._g_session_client("g-myproject-nonutf8") == "agy"
 
     # 5. Multi-pane session with one agy pane and one helper shell still resolves to agy.
     monkeypatch.setattr(
@@ -3504,7 +3715,7 @@ def test_given_g_session_without_metadata_when_probing_live_panes_then_handles_m
         "run",
         lambda *_a, **_kw: type("R", (), {"returncode": 0, "stdout": b"\tbash\n\tagy\n"})(),
     )
-    assert main._g_session_client("g-myproject-2") == "agy"
+    assert cli_attach._g_session_client("g-myproject-2") == "agy"
 
     # 6. Multi-pane session with both agy and gemini is ambiguous -> None.
     monkeypatch.setattr(
@@ -3512,7 +3723,7 @@ def test_given_g_session_without_metadata_when_probing_live_panes_then_handles_m
         "run",
         lambda *_a, **_kw: type("R", (), {"returncode": 0, "stdout": b"\tagy\n\tgemini\n"})(),
     )
-    assert main._g_session_client("g-myproject-3") is None
+    assert cli_attach._g_session_client("g-myproject-3") is None
 
     # 7. Plain shell pane or empty output -> None.
     monkeypatch.setattr(
@@ -3520,13 +3731,13 @@ def test_given_g_session_without_metadata_when_probing_live_panes_then_handles_m
         "run",
         lambda *_a, **_kw: type("R", (), {"returncode": 0, "stdout": b"\tzsh\n"})(),
     )
-    assert main._g_session_client("g-myproject-4") is None
+    assert cli_attach._g_session_client("g-myproject-4") is None
     monkeypatch.setattr(
         main.subprocess,
         "run",
         lambda *_a, **_kw: type("R", (), {"returncode": 0, "stdout": b""})(),
     )
-    assert main._g_session_client("g-myproject-empty") is None
+    assert cli_attach._g_session_client("g-myproject-empty") is None
 
     # 8. Nonzero exit, missing tmux binary, and timeout degrade cleanly to None with exact argv + timeout=5.
     monkeypatch.setattr(
@@ -3534,13 +3745,13 @@ def test_given_g_session_without_metadata_when_probing_live_panes_then_handles_m
         "run",
         lambda *_a, **_kw: type("R", (), {"returncode": 1, "stdout": b"\tagy\n"})(),
     )
-    assert main._g_session_client("g-myproject-nonzero") is None
+    assert cli_attach._g_session_client("g-myproject-nonzero") is None
 
     def raise_missing(*_a, **_kw):
         raise FileNotFoundError("tmux")
 
     monkeypatch.setattr(main.subprocess, "run", raise_missing)
-    assert main._g_session_client("g-myproject-missing-tmux") is None
+    assert cli_attach._g_session_client("g-myproject-missing-tmux") is None
 
     timeout_calls: list[tuple[list[str], dict[str, object]]] = []
 
@@ -3549,9 +3760,9 @@ def test_given_g_session_without_metadata_when_probing_live_panes_then_handles_m
         raise main.subprocess.TimeoutExpired(["tmux"], 5)
 
     monkeypatch.setattr(main.subprocess, "run", raise_timeout)
-    assert main._g_session_client("g-myproject-5") is None
+    assert cli_attach._g_session_client("g-myproject-5") is None
     assert len(timeout_calls) == 1
-    assert timeout_calls[0][0][-4:] == ["-t", "=g-myproject-5:", "-F", main._G_PANE_QUERY_FORMAT]
+    assert timeout_calls[0][0][-4:] == ["-t", "=g-myproject-5:", "-F", cli_attach._G_PANE_QUERY_FORMAT]
     assert timeout_calls[0][1].get("timeout") == 5
     assert timeout_calls[0][1].get("text") is False
 
@@ -3623,7 +3834,7 @@ def test_given_multiple_unmetadated_g_sessions_when_ls_runs_then_batches_into_si
             },
         )(),
     )
-    assert main._probe_all_g_session_clients_from_tmux() == {
+    assert cli_attach._probe_all_g_session_clients_from_tmux() == {
         "g-myproject-1": None,
         "g-myproject-other": None,
         "g-myproject-space": None,
@@ -3633,7 +3844,7 @@ def test_given_multiple_unmetadated_g_sessions_when_ls_runs_then_batches_into_si
         raise main.subprocess.TimeoutExpired(["tmux"], 5)
 
     monkeypatch.setattr(main.subprocess, "run", raise_timeout)
-    assert main._probe_all_g_session_clients_from_tmux() == {}
+    assert cli_attach._probe_all_g_session_clients_from_tmux() == {}
 
 
 def test_given_stopped_no_worktree_agy_slot_in_subdir_when_resuming_with_explicit_no_worktree_flag_via_cli_then_keeps_caller_cwd(
@@ -3671,7 +3882,7 @@ def test_given_stopped_no_worktree_agy_slot_in_subdir_when_resuming_with_explici
     )
     monkeypatch.setattr(main._session_naming, "validate_script_metadata", lambda *_a, **_kw: None)
     monkeypatch.setattr(main._session, "cleanup_stale_sessions", lambda _cfg: None)
-    monkeypatch.setattr(main, "_finish_recorded_migrations", lambda *_a, **_kw: None)
+    monkeypatch.setattr(launch_migration, "_finish_recorded_migrations", lambda *_a, **_kw: None)
 
     slot = "g-myproject-box-1"
     _write_agy_slot_record(state_dir, slot, subdir.resolve())
@@ -3685,7 +3896,7 @@ def test_given_stopped_no_worktree_agy_slot_in_subdir_when_resuming_with_explici
         seen_script_worktree.append(args[7] if len(args) > 7 else kwargs.get("worktree_dir"))
         raise SystemExit(0)
 
-    monkeypatch.setattr(main._session_script, "get_engine_script", fake_get_engine_script)
+    monkeypatch.setattr(session_script, "get_engine_script", fake_get_engine_script)
 
     res = CliRunner().invoke(main._cli_group, ["g", "myproject-box-1", "-r", "-W", "--no-direnv"])
     assert res.exit_code == 0, res.output
@@ -3710,8 +3921,8 @@ def test_given_agy_slot_record_with_embedded_nul_cwd_when_checking_evidence_or_s
         encoding="utf-8",
     )
 
-    assert main._session_evidence("g", repo_root, "myproject-box-1") is None
-    assert main._saved_agy_no_worktree_cwd(slot, repo_root) is None
+    assert launch_identity._session_evidence("g", repo_root, "myproject-box-1") is None
+    assert launch_identity._saved_agy_no_worktree_cwd(slot, repo_root) is None
 
 
 def test_given_default_interactive_launch_when_main_execs_then_runs_unconfined_with_full_env_and_control_bridge(
@@ -3800,7 +4011,7 @@ def test_given_default_interactive_launch_when_main_execs_then_runs_unconfined_w
 
     with (
         patch.object(agy_session, "_detect_version", return_value="1.5.14"),
-        patch.object(main, "_exec_handoff", side_effect=fake_exec),
+        patch.object(launch_terminal, "_exec_handoff", side_effect=fake_exec),
         pytest.raises(SystemExit) as exc_info,
     ):
         agy_session.main(launch)
@@ -3863,7 +4074,7 @@ def test_given_config_agy_confined_true_when_main_execs_then_uses_confined_launc
     with (
         patch.object(agy_session, "_interactive_launcher", return_value="/example/agy-run"),
         patch.object(agy_session, "_detect_version", return_value="1.5.14"),
-        patch.object(main, "_exec_handoff", side_effect=fake_exec),
+        patch.object(launch_terminal, "_exec_handoff", side_effect=fake_exec),
         pytest.raises(SystemExit) as exc_info,
     ):
         agy_session.main(launch)
@@ -3882,7 +4093,7 @@ def test_given_confined_flag_when_cli_and_script_plumb_agy_then_forwards_confine
     assert '"agy_confined": true' in script
 
     monkeypatch.setattr(main._session_naming, "validate_script_metadata", lambda *_a, **_kw: None)
-    regenerated = main._engine_script_from_meta(
+    regenerated = launch_engine_command._engine_script_from_meta(
         {
             "engine": "g",
             "ai_name": AI_NAME,
@@ -3896,7 +4107,7 @@ def test_given_confined_flag_when_cli_and_script_plumb_agy_then_forwards_confine
     )
     assert "--confined" in regenerated
 
-    bare_cmd = main._bare_engine_command(
+    bare_cmd = launch_engine_command._bare_engine_command(
         "g", AI_NAME, tmp_path, None, "", [], session_id=SLOT, agy_cmd="agy", confined=True
     )
     assert "--confined" in bare_cmd
@@ -3951,17 +4162,6 @@ def test_given_fresh_unconfined_session_when_session_start_and_pre_invocation_ev
         "cwd": str(worktree),
     }
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(pre_before)))
-    assert agy_session.confirm_from_environment([]) == 1
-    assert registered == []
-    capsys.readouterr()
-
-    session_start = {
-        "hookEventName": "SessionStart",
-        "conversationId": CONV_1,
-        "cwd": str(worktree),
-        "transcriptPath": str(tmp_path / "t.jsonl"),
-    }
-    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(session_start)))
     assert agy_session.confirm_from_environment([]) == 0
     assert capsys.readouterr().out.strip() == "{}"
     assert registered == ["agy"]
@@ -3979,6 +4179,82 @@ def test_given_fresh_unconfined_session_when_session_start_and_pre_invocation_ev
         assert out.out.strip() == "{}"
         assert out.err == ""
     assert registered == ["agy"]
+
+
+def _fresh_slot_env(tmp_path, monkeypatch):
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    home = tmp_path / "home"
+    _seed_agy_home(home)
+    record = tmp_path / "state" / f"{SLOT}.agy.json"
+    _, _, token = agy_session.prepare(
+        record, worktree, SLOT, fresh=True, route="local-tmux", client_version="1.5.30", home=home
+    )
+    monkeypatch.setenv(agy_session.SLOT_RECORD_ENV, str(record))
+    monkeypatch.setenv(agy_session.LAUNCH_TOKEN_ENV, token)
+    monkeypatch.setattr("ai_cli.session_register.register", lambda client: None)
+    event = {"hookEventName": "PreInvocation", "invocationNum": 0, "conversationId": CONV_1, "cwd": str(worktree)}
+    return record, token, event
+
+
+def _confirm_status(monkeypatch, event):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(event)))
+    return agy_session.confirm_from_environment([])
+
+
+def test_given_new_slot_whose_session_start_was_missed_when_first_pre_invocation_arrives_then_confirms(
+    tmp_path, monkeypatch, capsys
+):
+    record, _, event = _fresh_slot_env(tmp_path, monkeypatch)
+    assert json.loads(record.read_text(encoding="utf-8"))["phase"] == "unconfirmed"
+    assert _confirm_status(monkeypatch, event) == 0
+    doc = json.loads(record.read_text(encoding="utf-8"))
+    assert doc["phase"] == "confirmed"
+    assert doc["conversation_id"] == CONV_1
+
+
+def test_given_new_slot_when_pre_invocation_carries_wrong_env_token_then_does_not_confirm(
+    tmp_path, monkeypatch, capsys
+):
+    record, _, event = _fresh_slot_env(tmp_path, monkeypatch)
+    monkeypatch.setenv(agy_session.LAUNCH_TOKEN_ENV, "not-the-launch-token")
+    _confirm_status(monkeypatch, event)
+    assert json.loads(record.read_text(encoding="utf-8"))["phase"] == "unconfirmed"
+
+
+def test_given_new_slot_when_token_is_only_in_the_payload_then_refuses(tmp_path, monkeypatch, capsys):
+    record, token, event = _fresh_slot_env(tmp_path, monkeypatch)
+    monkeypatch.delenv(agy_session.LAUNCH_TOKEN_ENV)
+    assert _confirm_status(monkeypatch, {**event, "token": token, "launchToken": token}) == 1
+    assert json.loads(record.read_text(encoding="utf-8"))["phase"] == "unconfirmed"
+
+
+@pytest.mark.parametrize("mutation", ["dead_pid", "reused_pid"])
+def test_given_new_slot_when_writer_is_dead_or_reused_then_pre_invocation_refuses(
+    tmp_path, monkeypatch, capsys, mutation
+):
+    record, _, event = _fresh_slot_env(tmp_path, monkeypatch)
+    doc = json.loads(record.read_text(encoding="utf-8"))
+    if mutation == "dead_pid":
+        doc["in_flight"]["writer"]["pid"] = 0x7FFFFFFE
+    else:
+        doc["in_flight"]["writer"]["start_time"] = doc["in_flight"]["writer"]["start_time"] + 12345
+    record.write_text(json.dumps(doc), encoding="utf-8")
+    assert _confirm_status(monkeypatch, event) == 1
+    assert json.loads(record.read_text(encoding="utf-8"))["phase"] == "unconfirmed"
+
+
+def test_given_conversation_owned_by_another_slot_when_new_slot_gets_pre_invocation_then_refuses(
+    tmp_path, monkeypatch, capsys
+):
+    record, _, event = _fresh_slot_env(tmp_path, monkeypatch)
+    other = record.parent / "other-slot.agy.json"
+    other_doc = json.loads(record.read_text(encoding="utf-8"))
+    other_doc.update(slot="other-slot", phase="confirmed", conversation_id=CONV_1, result="confirmed")
+    other_doc["resumable"] = {"conversation_id": CONV_1, "transcript_path": None}
+    other.write_text(json.dumps(other_doc), encoding="utf-8")
+    assert _confirm_status(monkeypatch, event) == 1
+    assert json.loads(record.read_text(encoding="utf-8"))["phase"] == "unconfirmed"
 
 
 def test_given_resumed_unconfined_session_when_pre_invocation_events_fire_then_turn_zero_confirms_and_later_turns_succeed_cleanly(
@@ -4103,7 +4379,7 @@ def test_given_darwin_unconfined_ai_g_when_launched_then_execs_agy_directly_with
 
     def fake_exec_with_direnv(_root, command, *, handoff=None):
         idx = command.index("ai_cli.agy_session")
-        with patch.object(main, "_exec_handoff", side_effect=fake_agy_handoff):
+        with patch.object(launch_terminal, "_exec_handoff", side_effect=fake_agy_handoff):
             rc = agy_session.main(command[idx + 1 :])
         raise SystemExit(rc)
 
@@ -4118,11 +4394,11 @@ def test_given_darwin_unconfined_ai_g_when_launched_then_execs_agy_directly_with
         },
     )
     monkeypatch.setattr(main.shutil, "which", lambda name, *a, **kw: "/usr/bin/agy" if name == "agy" else None)
-    monkeypatch.setattr(main, "_exec_with_direnv", fake_exec_with_direnv)
-    monkeypatch.setattr(main, "_resolve_session_identity", lambda *a, **kw: (SLOT, AI_NAME))
+    monkeypatch.setattr(launch_terminal, "_exec_with_direnv", fake_exec_with_direnv)
+    monkeypatch.setattr(launch_identity, "_resolve_session_identity", lambda *a, **kw: (SLOT, AI_NAME))
     monkeypatch.setattr(main._session, "is_current_project_resolved", lambda: True)
     monkeypatch.setattr(main._session, "get_project_prefix", lambda *_a, **_kw: "myproject")
-    monkeypatch.setattr(main._session_launch_state, "handoff", lambda _sid, h: h)
+    monkeypatch.setattr(session_launch_state, "handoff", lambda _sid, h, **_kw: h)
     monkeypatch.setattr(
         main._compact_transport,
         "resolve",
@@ -4135,4 +4411,4 @@ def test_given_darwin_unconfined_ai_g_when_launched_then_execs_agy_directly_with
 
     result = CliRunner().invoke(main._cli_group, ["g", "1", "--no-worktree", "--bare"])
     assert result.exit_code == 0, result.output
-    assert execed_agy == [("agy", ["agy"])]
+    assert execed_agy == [("agy", ["agy", "--dangerously-skip-permissions", "--mode", "auto"])]

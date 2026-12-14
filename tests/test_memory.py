@@ -1,146 +1,67 @@
 """Tests for memory watch daemon."""
 
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from watchdog.events import FileCreatedEvent, FileModifiedEvent
 
 from ai_cli.memory import MemoryFileHandler, _find_memory_dirs
 
+_MEMORY_MD = "/home/user/.claude/projects/abc/memory/MEMORY.md"
+
+
+def _handler(started: list, settled: list) -> MemoryFileHandler:
+    return MemoryFileHandler(on_write_start=started.append, on_write_settle=lambda: settled.append(True))
+
 
 class TestMemoryFileHandler:
-    def test_on_modified_when_memory_md_changed_then_starts_dream(self):
-        started = []
-        settled = []
-        handler = MemoryFileHandler(
-            on_write_start=lambda p: started.append(p),
-            on_write_settle=lambda: settled.append(True),
-        )
-        event = FileModifiedEvent("/home/user/.claude/projects/abc/memory/MEMORY.md")
-        handler.on_modified(event)
-        assert len(started) == 1
-        assert handler.dreaming is True
+    def test_given_file_events_when_handled_then_only_a_modified_memory_md_starts_a_dream(self):
+        rows = [
+            (FileModifiedEvent(_MEMORY_MD), True),
+            (FileModifiedEvent("/home/user/.claude/projects/abc/config.json"), False),
+            (FileCreatedEvent(_MEMORY_MD), False),
+        ]
+        got = []
+        for event, _ in rows:
+            started: list = []
+            handler = _handler(started, [])
+            handler.on_modified(event)
+            got.append((event, handler.dreaming and started == [event.src_path]))
+        assert got == rows
 
-    def test_on_modified_when_non_memory_file_then_ignores(self):
-        started = []
-        settled = []
-        handler = MemoryFileHandler(
-            on_write_start=lambda p: started.append(p),
-            on_write_settle=lambda: settled.append(True),
-        )
-        event = FileModifiedEvent("/home/user/.claude/projects/abc/config.json")
-        handler.on_modified(event)
-        assert len(started) == 0
-        assert handler.dreaming is False
-
-    def test_on_modified_when_already_dreaming_then_no_duplicate_start(self):
-        started = []
-        handler = MemoryFileHandler(
-            on_write_start=lambda p: started.append(p),
-            on_write_settle=lambda: None,
-        )
-        event = FileModifiedEvent("/home/user/.claude/projects/abc/memory/MEMORY.md")
-        handler.on_modified(event)
-        handler.on_modified(event)
-        handler.on_modified(event)
-        assert len(started) == 1
-
-    def test_check_settle_when_debounce_elapsed_then_emits_settle(self):
-        settled = []
-        handler = MemoryFileHandler(
-            on_write_start=lambda p: None,
-            on_write_settle=lambda: settled.append(True),
-        )
-        handler._debounce_s = 0.0  # Instant settle for test
-        event = FileModifiedEvent("/home/user/.claude/projects/abc/memory/MEMORY.md")
-        handler.on_modified(event)
-        assert handler.dreaming is True
+    def test_given_repeated_writes_when_checking_settle_then_one_dream_starts_and_ends_after_the_debounce(self):
+        started: list = []
+        settled: list = []
+        handler = _handler(started, settled)
+        handler._debounce_s = 999.0
+        handler.check_settle()  # not dreaming: nothing to settle
+        assert settled == []
+        for _ in range(3):
+            handler.on_modified(FileModifiedEvent(_MEMORY_MD))
+        assert started == [_MEMORY_MD]
+        handler.check_settle()  # still inside the debounce window
+        assert (handler.dreaming, settled) == (True, [])
+        handler._debounce_s = 0.0
         handler.check_settle()
-        assert handler.dreaming is False
-        assert len(settled) == 1
-
-    def test_check_settle_when_still_writing_then_stays_dreaming(self):
-        settled = []
-        handler = MemoryFileHandler(
-            on_write_start=lambda p: None,
-            on_write_settle=lambda: settled.append(True),
-        )
-        handler._debounce_s = 999.0  # Never settles
-        event = FileModifiedEvent("/home/user/.claude/projects/abc/memory/MEMORY.md")
-        handler.on_modified(event)
-        handler.check_settle()
-        assert handler.dreaming is True
-        assert len(settled) == 0
-
-    def test_check_settle_when_not_dreaming_then_no_op(self):
-        settled = []
-        handler = MemoryFileHandler(
-            on_write_start=lambda p: None,
-            on_write_settle=lambda: settled.append(True),
-        )
-        handler.check_settle()
-        assert len(settled) == 0
-
-    def test_on_modified_when_non_file_event_then_returns_early(self):
-        """Line 36: non-FileModifiedEvent triggers early return."""
-        started = []
-        handler = MemoryFileHandler(
-            on_write_start=lambda p: started.append(p),
-            on_write_settle=lambda: None,
-        )
-        event = FileCreatedEvent("/home/user/.claude/projects/abc/memory/MEMORY.md")
-        handler.on_modified(event)
-        assert len(started) == 0
-        assert handler.dreaming is False
+        assert (handler.dreaming, settled) == (False, [True])
 
 
-class TestFindMemoryDirs:
-    def test_find_memory_dirs_when_no_cc_dir_then_returns_empty(self, tmp_path):
-        from pathlib import Path
-        from unittest.mock import patch
-
-        with patch.object(Path, "home", return_value=tmp_path):
-            result = _find_memory_dirs()
-        assert result == []
-
-    def test_find_memory_dirs_when_memory_subdir_exists_then_includes(self, tmp_path):
-        cc_projects = tmp_path / ".claude" / "projects"
-        project_dir = cc_projects / "test-project"
-        memory_dir = project_dir / "memory"
-        memory_dir.mkdir(parents=True)
-        (memory_dir / "MEMORY.md").write_text("test")
-
-        from pathlib import Path
-        from unittest.mock import patch
-
-        with patch.object(Path, "home", return_value=tmp_path):
-            result = _find_memory_dirs()
-        assert memory_dir in result
-
-    def test_find_memory_dirs_when_file_in_projects_dir_then_skips(self, tmp_path):
-        """Line 60: continue when item is a file, not a directory."""
-        from pathlib import Path
-
-        cc_projects = tmp_path / ".claude" / "projects"
-        cc_projects.mkdir(parents=True)
-        # Create a file (not a directory) inside projects dir
-        (cc_projects / "some-file.txt").write_text("not a dir")
-
-        with patch.object(Path, "home", return_value=tmp_path):
-            result = _find_memory_dirs()
-        assert result == []
-
-    def test_find_memory_dirs_when_no_memory_subdir_but_has_memory_md_then_watches_project_dir(self, tmp_path):
-        """Lines 64-65: project dir has MEMORY.md but no memory/ subdir."""
-        from pathlib import Path
-
-        cc_projects = tmp_path / ".claude" / "projects"
-        project_dir = cc_projects / "test-project"
-        project_dir.mkdir(parents=True)
-        (project_dir / "MEMORY.md").write_text("# Memory")
-
-        with patch.object(Path, "home", return_value=tmp_path):
-            result = _find_memory_dirs()
-        assert project_dir in result
+def test_given_a_projects_tree_when_finding_memory_dirs_then_memory_subdirs_win_and_bare_memory_md_falls_back(
+    tmp_path,
+):
+    with patch.object(Path, "home", return_value=tmp_path):
+        assert _find_memory_dirs() == []
+    cc_projects = tmp_path / ".claude" / "projects"
+    with_subdir = cc_projects / "with-subdir"
+    (with_subdir / "memory").mkdir(parents=True)
+    (with_subdir / "memory" / "MEMORY.md").write_text("test")
+    bare = cc_projects / "bare"
+    bare.mkdir()
+    (bare / "MEMORY.md").write_text("# Memory")
+    (cc_projects / "neither").mkdir()
+    (cc_projects / "some-file.txt").write_text("not a dir")
+    with patch.object(Path, "home", return_value=tmp_path):
+        assert sorted(_find_memory_dirs()) == sorted([with_subdir / "memory", bare])
 
 
 class TestMemoryWatch:
@@ -233,114 +154,63 @@ class TestMemoryWatch:
         mock_observer.join.assert_called_once()
         mock_release.assert_called_with("memory-watch")
 
-    def test_memory_watch_when_callbacks_invoked_then_publishes(self, tmp_path):
-        """Covers lines 99-103, 106-110: on_write_start and on_write_settle callback bodies."""
-        mock_client = MagicMock()
-        mock_client.nc = None
-
-        async def fake_connect():
-            mock_client.nc = MagicMock()
-
-        async def fake_publish(*args, **kwargs):
-            pass
-
-        async def fake_close():
-            pass
-
-        mock_client.connect = fake_connect
-        mock_client.publish = MagicMock(side_effect=fake_publish)
-        mock_client.close = MagicMock(side_effect=fake_close)
-
-        mock_observer = MagicMock()
-        captured_callbacks = []
-
+    def test_given_publish_working_or_failing_when_a_dream_starts_and_settles_then_both_events_go_out_or_are_logged(
+        self, tmp_path, capsys
+    ):
+        rows = [False, True]
         original_init = MemoryFileHandler.__init__
+        wrong = []
+        for raises in rows:
+            mock_client = MagicMock()
+            mock_client.nc = None
 
-        def capturing_init(self, on_write_start, on_write_settle):
-            captured_callbacks.append((on_write_start, on_write_settle))
-            original_init(self, on_write_start, on_write_settle)
+            async def fake_connect(mock_client=mock_client):
+                mock_client.nc = MagicMock()
 
-        call_count = 0
+            async def fake_publish(*args, raises=raises, **kwargs):
+                if raises:
+                    raise Exception("publish error")
 
-        def fake_sleep(_):
-            nonlocal call_count
-            call_count += 1
-            if call_count == 1 and captured_callbacks:
-                on_start, on_settle = captured_callbacks[0]
-                on_start("/path/to/MEMORY.md")
-                on_settle()
-            raise KeyboardInterrupt
+            async def fake_close():
+                pass
 
-        with (
-            patch("ai_cli.sync._acquire_pid_file", return_value=True),
-            patch("ai_cli.sync._holds_pid_file", return_value=True),
-            patch("ai_cli.sync._release_pid_file"),
-            patch("ai_cli.messaging.NATSClient", return_value=mock_client),
-            patch("ai_cli.memory._find_memory_dirs", return_value=[tmp_path]),
-            patch("ai_cli.memory.Observer", return_value=mock_observer),
-            patch("ai_cli.memory.MemoryFileHandler.__init__", capturing_init),
-            patch("time.sleep", fake_sleep),
-        ):
-            from ai_cli.memory import memory_watch
+            mock_client.connect = fake_connect
+            mock_client.publish = MagicMock(side_effect=fake_publish)
+            mock_client.close = MagicMock(side_effect=fake_close)
 
-            memory_watch()
+            captured_callbacks = []
 
-        assert mock_client.publish.call_count >= 2
-        subjects = [call.args[0] for call in mock_client.publish.call_args_list]
-        assert "memory.dream.started" in subjects
-        assert "memory.dream.completed" in subjects
+            def capturing_init(self, on_write_start, on_write_settle, _captured=captured_callbacks):
+                _captured.append((on_write_start, on_write_settle))
+                original_init(self, on_write_start, on_write_settle)
 
-    def test_memory_watch_when_publish_raises_then_logs_error(self, tmp_path, capsys):
-        """Covers lines 102-103, 109-110: except Exception in callback publish calls."""
-        mock_client = MagicMock()
-        mock_client.nc = None
+            sleeps = {"n": 0}
 
-        async def fake_connect():
-            mock_client.nc = MagicMock()
+            def fake_sleep(_, _captured=captured_callbacks, _sleeps=sleeps):
+                _sleeps["n"] += 1
+                if _sleeps["n"] == 1 and _captured:
+                    on_start, on_settle = _captured[0]
+                    on_start("/path/to/MEMORY.md")
+                    on_settle()
+                raise KeyboardInterrupt
 
-        async def fake_publish_raises(*args, **kwargs):
-            raise Exception("publish error")
+            with (
+                patch("ai_cli.sync._acquire_pid_file", return_value=True),
+                patch("ai_cli.sync._holds_pid_file", return_value=True),
+                patch("ai_cli.sync._release_pid_file"),
+                patch("ai_cli.messaging.NATSClient", return_value=mock_client),
+                patch("ai_cli.memory._find_memory_dirs", return_value=[tmp_path]),
+                patch("ai_cli.memory.Observer", return_value=MagicMock()),
+                patch("ai_cli.memory.MemoryFileHandler.__init__", capturing_init),
+                patch("time.sleep", fake_sleep),
+            ):
+                from ai_cli.memory import memory_watch
 
-        async def fake_close():
-            pass
+                memory_watch()
 
-        mock_client.connect = fake_connect
-        mock_client.publish = MagicMock(side_effect=fake_publish_raises)
-        mock_client.close = MagicMock(side_effect=fake_close)
-
-        mock_observer = MagicMock()
-        captured_callbacks = []
-
-        original_init = MemoryFileHandler.__init__
-
-        def capturing_init(self, on_write_start, on_write_settle):
-            captured_callbacks.append((on_write_start, on_write_settle))
-            original_init(self, on_write_start, on_write_settle)
-
-        call_count = 0
-
-        def fake_sleep(_):
-            nonlocal call_count
-            call_count += 1
-            if call_count == 1 and captured_callbacks:
-                on_start, on_settle = captured_callbacks[0]
-                on_start("/path/to/MEMORY.md")
-                on_settle()
-            raise KeyboardInterrupt
-
-        with (
-            patch("ai_cli.sync._acquire_pid_file", return_value=True),
-            patch("ai_cli.sync._holds_pid_file", return_value=True),
-            patch("ai_cli.sync._release_pid_file"),
-            patch("ai_cli.messaging.NATSClient", return_value=mock_client),
-            patch("ai_cli.memory._find_memory_dirs", return_value=[tmp_path]),
-            patch("ai_cli.memory.Observer", return_value=mock_observer),
-            patch("ai_cli.memory.MemoryFileHandler.__init__", capturing_init),
-            patch("time.sleep", fake_sleep),
-        ):
-            from ai_cli.memory import memory_watch
-
-            memory_watch()
-
-        err = capsys.readouterr().err
-        assert "failed to publish" in err
+            subjects = [call.args[0] for call in mock_client.publish.call_args_list]
+            err = capsys.readouterr().err
+            attempted = {"memory.dream.started", "memory.dream.completed"} <= set(subjects)
+            if not attempted or ("failed to publish" in err) is not raises:
+                wrong.append((raises, subjects, err))
+        assert wrong == []

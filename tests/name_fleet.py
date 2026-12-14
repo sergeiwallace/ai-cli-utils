@@ -14,6 +14,12 @@ registry. The registry is the backend :data:`BACKEND` names, which the parametri
     a local SQLite file shared by every "machine", with no remote and no policy file
     in the environment checkout.
 
+A module testing a flow that does not depend on the store, a prompt, a title, a migration
+or a launch, adds :data:`FLOW_BACKEND` to its marks and runs on the git registry, the one a
+fleet policy selects by default. The storage each backend implements is pinned once per
+backend in ``test_name_backend_parity.py``. A flow test whose outcome depends on the backend
+names its backends with its own ``registry_backends`` mark, which overrides the module's.
+
 Nothing here reaches the network or a real remote.
 """
 
@@ -44,6 +50,7 @@ REPO = "myrepo"
 STEM = f"{REPO}-{HOST_ALIAS}"
 NAMES = ["ada", "bob", "cyd", "bert", "cleo", "dora", "hugo", "iris", "jude", "kurt", "lola", "milo", "nora"]
 BACKEND = "git"
+FLOW_BACKEND = pytest.mark.registry_backends(BACKEND)
 
 # Every subprocess budget the fixtures give a registry, for its local calls and for the
 # fetch, push and clone the shipped config defaults otherwise bound. Each call runs the

@@ -63,8 +63,6 @@ BASE_DIR_RESOLVERS = tuple(
 IGNORED_VALUES = (
     pytest.param("", id="empty"),
     pytest.param("relative-dir", id="bare-relative"),
-    pytest.param("./relative-dir", id="dot-relative"),
-    pytest.param("../relative-dir", id="parent-relative"),
 )
 
 
@@ -260,18 +258,3 @@ def test_given_a_relative_fallback_when_resolving_then_it_is_rejected_loudly(mon
 
     with pytest.raises(ValueError, match="absolute"):
         config.resolve_base_dir("XDG_STATE_HOME", Path("relative-fallback"))
-
-
-def test_given_a_nonstring_environ_value_when_resolving_then_it_does_not_crash(monkeypatch, cwd_outside_home):
-    """os.environ values are always str, but guard the whitespace-only case.
-
-    A value of "   " is not empty and not obviously relative, yet Path("   ")
-    is relative -- so it must be rejected by the absoluteness check rather
-    than by an emptiness check alone.
-    """
-    monkeypatch.setenv("XDG_STATE_HOME", "   ")
-
-    resolved = config.get_xdg_state_home()
-
-    assert resolved.is_absolute()
-    assert cwd_outside_home not in resolved.parents

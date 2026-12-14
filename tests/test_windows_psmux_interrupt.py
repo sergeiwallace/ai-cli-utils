@@ -17,12 +17,12 @@ from __future__ import annotations
 
 import contextlib
 import os
-import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+import posix_shell
 import psutil
 import pytest
 from conftest import (
@@ -221,7 +221,7 @@ def psmux_session(tmp_path, monkeypatch):
     runnable, reason = tmux_runnable()
     if not runnable:
         pytest.skip(reason)
-    bash = shutil.which("bash")
+    bash = posix_shell.bash()
     if bash is None:
         pytest.skip("the session wrapper needs Git Bash")
     shell_state = tmp_path / "shell-state"

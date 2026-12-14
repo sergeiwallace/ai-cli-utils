@@ -19,7 +19,8 @@ import pytest
 from conftest import run_cli
 
 from ai_cli import config as _config
-from ai_cli.main import _bare_engine_command, _cc_project_dir
+from ai_cli.session_launch.claude_resume import _cc_project_dir
+from ai_cli.session_launch.engine_command import _bare_engine_command
 
 OLD = "myproject-1"
 NEW = "myproject-renamed"

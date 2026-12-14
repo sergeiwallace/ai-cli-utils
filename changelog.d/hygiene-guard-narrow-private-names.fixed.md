@@ -1,0 +1,1 @@
+- The public-content guard no longer treats the plain word for the launcher role as a private name; it flags only the private fork name and the private home path segment.

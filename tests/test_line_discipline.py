@@ -34,8 +34,9 @@ import pyte
 import pytest
 
 from ai_cli import output as _out
-from ai_cli.main import _REMOTE_SHELL_PROBE_CMD, cli
+from ai_cli.main import cli
 from ai_cli.output import Tag
+from ai_cli.session_launch.remote import _REMOTE_SHELL_PROBE_CMD
 
 if sys.platform != "win32":
     import fcntl
@@ -105,12 +106,12 @@ def _launch_patches(stack: ExitStack, tmp_path: Path, attempts: int, ssh, dolt_s
         ("ai_cli.main.sys.platform", {"new": "linux"}),
         ("ai_cli.main.shutil.which", {"return_value": "/usr/bin/tmux"}),
         ("ai_cli.config.load_config", {"return_value": config}),
-        ("ai_cli.main.load_config", {"return_value": config}),
+        ("ai_cli.session_cli.services.load_config", {"return_value": config}),
         ("ai_cli.session.get_project_prefix", {"return_value": "myproject"}),
         ("ai_cli.session.is_current_project_resolved", {"return_value": True}),
         ("ai_cli.config.get_project_aliases", {"return_value": {}}),
         ("ai_cli.config.get_current_project_name", {"return_value": "myproject"}),
-        ("ai_cli.main.trigger_background_update", {}),
+        ("ai_cli.session_cli.install.trigger_background_update", {}),
         ("ai_cli.iterm2._assign_iterm2_color_slot", {"return_value": None}),
         ("ai_cli.iterm2._emit_iterm2_profile_setup", {}),
         ("ai_cli.iterm2._current_pane_tty", {"return_value": None}),
@@ -337,9 +338,9 @@ _DRIVER = textwrap.dedent(
         harness._launch_patches(stack, Path(sys.argv[3]), 2, ssh, harness.DOLT_LINE + "\\n")
         # No conftest guards this process: nothing may exec, re-install, or reach the network.
         stack.enter_context(patch("os.execvp", side_effect=AssertionError("the launch must not exec")))
-        stack.enter_context(patch("ai_cli.main._auto_update_if_stale", return_value=False))
-        stack.enter_context(patch("ai_cli.main._sync_launch_client", return_value=None))
-        stack.enter_context(patch("ai_cli.main._track_launch", return_value=None))
+        stack.enter_context(patch("ai_cli.self_update._auto_update_if_stale", return_value=False))
+        stack.enter_context(patch("ai_cli.session_cli.install._sync_launch_client", return_value=None))
+        stack.enter_context(patch("ai_cli.session_launch.launch._track_launch", return_value=None))
         stack.enter_context(patch("ai_cli.main._tunnel._ensure_nats_tunnel"))
         cli()
     """

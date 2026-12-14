@@ -1,0 +1,1 @@
+- `ai quota render-statusline` now reads shared statusline configuration from `$XDG_CONFIG_HOME/ai-fleet/statusline-config.json` and aligns the Antigravity statusline with the canonical segment order, thresholds, compact model/effort labels, plain session names, reset suffixes, banked resets, and unread notification/wake/storage-alert badges (`AI-CLI-o0ks6`).

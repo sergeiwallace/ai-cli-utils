@@ -171,14 +171,12 @@ def reconcile(*, names: set[str] | None = None) -> None:
 
     The existing reaper invokes this every minute, including in observe mode.
     Readers also use it so a stopped scheduler cannot make stale state authoritative.
-    Different or missing boot identities are never changed, even after power loss.
+    Canonical rows from a different or missing boot are left for boot replay.
     """
     if not registry.registry_path().exists():
         return
     try:
         boot = registry.current_boot_id()
-        if not boot:
-            return
         host = state.config.load_config().get("machine", {}).get("host_id") or registry.load_registry()["machine"]
         here = session_naming.machine_identity(host)
         settled = []
@@ -186,11 +184,16 @@ def reconcile(*, names: set[str] | None = None) -> None:
         for record in registry.load_registry()["sessions"]:
             if (
                 record.get("kind") != "local"
+                or state.full_exit(record)
                 or not here.matches(record.get("owning_host", host))
-                or record.get("boot_id") != boot
                 or (names is not None and record.get("name") not in names)
-                or state.run_state(record) not in {"running", "unknown"}
             ):
+                continue
+            if record.get("probe"):
+                if registry._local_session_alive(record["name"]) is False and _process_alive(record) is False:
+                    candidates.append((record, None))
+                continue
+            if not boot or record.get("boot_id") != boot or state.run_state(record) not in {"running", "unknown"}:
                 continue
             safety = state.tombstone_path(record["name"], record.get("owning_host", ""))
             if safety.exists():
@@ -221,6 +224,10 @@ def reconcile(*, names: set[str] | None = None) -> None:
                 # Generation, sequence, recipe and launcher changes all veto a stale
                 # observation. Slow probes must never block an exit or new launch.
                 if record is None or record != snapshot:
+                    continue
+                if record.get("probe"):
+                    doc["sessions"].remove(record)
+                    changed = True
                     continue
                 if saved is not None:
                     record.update(saved)
@@ -341,24 +348,38 @@ def _launcher_alive(record: dict) -> bool | None:
     return created <= launched + 1
 
 
-def _local_gone(record: dict, *, host: str, boot: str | None, booted: float | None, cutoff: float) -> str | None:
+def _local_gone(
+    record: dict,
+    *,
+    host: str,
+    boot: str | None,
+    booted: float | None,
+    cutoff: float,
+    renames: dict[str, str] | None = None,
+) -> str | None:
     owner = record.get("owning_host")
-    if owner not in (None, "", host):
+    if owner not in (None, "", host) or state.full_exit(record):
         return None
     if state.tombstone_path(record["name"], owner or "").exists():
         return None
-    seen = _last_seen(record, ("changed_at", "ended_at", "refreshed_at", "launched_at"))
-    if not boot or record.get("boot_id") != boot:
-        # A row from an earlier boot is the boot relaunch's to replay, so its clock
-        # starts when this boot did.
-        if booted is None:
+    renamed_to = (
+        registry._resolve_renamed_session(record["name"], renames)
+        if renames and record.get("run_state") == "exited"
+        else None
+    )
+    if renamed_to is None:
+        seen = _last_seen(record, ("changed_at", "ended_at", "refreshed_at", "launched_at"))
+        if not boot or record.get("boot_id") != boot:
+            # A row from an earlier boot is the boot relaunch's to replay, so its clock
+            # starts when this boot did.
+            if booted is None:
+                return None
+            seen = max(seen or booted, booted)
+        if seen is None or seen > cutoff:
             return None
-        seen = max(seen or booted, booted)
-    if seen is None or seen > cutoff:
-        return None
     if registry._local_session_alive(record["name"]) is not False or _process_alive(record) is not False:
         return None
-    return "no tmux session or agent process"
+    return f"renamed to {renamed_to}" if renamed_to is not None else "no tmux session or agent process"
 
 
 def age_out(*, probe_remote: bool = False) -> list[tuple[dict, str]]:
@@ -384,6 +405,7 @@ def age_out(*, probe_remote: bool = False) -> list[tuple[dict, str]]:
         boot = registry.current_boot_id()
         booted = boot_time()
         cutoff = time.time() - retention
+        local_renames = registry.local_migration_renames()
         verdicts: dict[str, tuple[dict, str]] = {}
         probed: dict[str, dict] = {}
         unreachable: set[str] = set()
@@ -391,7 +413,7 @@ def age_out(*, probe_remote: bool = False) -> list[tuple[dict, str]]:
             if not isinstance(record, dict) or not record.get("id") or not isinstance(record.get("name"), str):
                 continue
             if record.get("kind") == "local":
-                reason = _local_gone(record, host=host, boot=boot, booted=booted, cutoff=cutoff)
+                reason = _local_gone(record, host=host, boot=boot, booted=booted, cutoff=cutoff, renames=local_renames)
                 if reason is not None:
                     verdicts[record["id"]] = (deepcopy(record), reason)
                 continue

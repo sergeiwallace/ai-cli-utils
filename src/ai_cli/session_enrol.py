@@ -77,9 +77,9 @@ def _script_recipe(name: str, engine: str, cwd: str, argv: list[str], script: Pa
             if not isinstance(value, str) or f"{key}={shlex.quote(value)}" not in lines:
                 raise ValueError
         launches = [shlex.split(line) for line in lines if line.startswith("run_agent claude ")]
-        expected = ["run_agent", "claude", "$claude_perms_flag"]
         allowed = [
-            expected + resume + ["--name", "$ai_name"] + prompt
+            ["run_agent", "claude", "$claude_perms_flag", *settings, *resume, "--name", "$ai_name", *prompt]
+            for settings in ([], ["$claude_mode_settings_flag", "$claude_mode_settings"])
             for resume in ([], ["--resume", "$session_id"])
             for prompt in ([], ["$resume_msg"])
         ]
@@ -214,7 +214,7 @@ def enrol_session(name: str, *, dry_run: bool = False) -> None:
 
 def _live_recipe(name: str, cwd: str, argv: list[str], host: str) -> tuple[dict, str]:
     """Validate launch evidence and render its current replacement without executing it."""
-    from .main import _engine_script_from_meta
+    from .session_launch.engine_command import _engine_script_from_meta
 
     script = config.get_xdg_state_home() / "sessions" / f"{name}.sh"
     if argv != [str(script)] and not (
@@ -231,6 +231,8 @@ def _live_recipe(name: str, cwd: str, argv: list[str], host: str) -> tuple[dict,
         if tokens[:2] != ["printf", "%s"] or tokens[3:] != [">", "$_ai_state_dir/session-meta-$tmux_session.json"]:
             raise ValueError
         meta = json.loads(tokens[2])
+        if isinstance(meta, dict) and meta.get("probe"):
+            raise ValueError("probe sessions are not enrolled")
         engine, ai_name = meta["engine"], meta["ai_name"]
         remote = meta.get("is_remote", False)
         if meta["session"] != name or name != f"{engine}-{'r-' if remote else ''}{ai_name}":
@@ -290,7 +292,9 @@ def _live_recipe(name: str, cwd: str, argv: list[str], host: str) -> tuple[dict,
 
         replacement = _engine_script_from_meta(meta)
         actual = launches(source)
-        if not actual or not actual <= launches(replacement):
+        current = launches(replacement)
+        current |= {line.replace(" $claude_mode_settings_flag $claude_mode_settings", "") for line in current}
+        if not actual or not actual <= current:
             raise ValueError
     except (OSError, UnicodeError, ValueError, KeyError, IndexError, TypeError) as exc:
         raise ValueError("generated launch metadata, identity, directory or flags could not be validated") from exc
@@ -362,7 +366,7 @@ def _enrol_live(name: str, *, dry_run: bool) -> str:
     # terminal command or changes a supervisor generation inside the transaction.
     if _pane_snapshot(name) != pane or script.read_bytes() not in (source, replacement.encode("utf-8")):
         raise ValueError("live pane changed during enrolment; retry")
-    from .main import _write_launch_script_if_changed
+    from .session_launch.engine_command import _write_launch_script_if_changed
 
     status = "registered"
 

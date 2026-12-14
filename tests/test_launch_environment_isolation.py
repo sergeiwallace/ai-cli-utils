@@ -31,7 +31,7 @@ from test_bare_worktree import _launch_kwargs
 from ai_cli import agy_session
 from ai_cli.background_attach import PARENT_AGENT_IDENTITY_ENV
 from ai_cli.launch_logging import AGENT_DIAGNOSTIC_ENV
-from ai_cli.main import _do_session_launch
+from ai_cli.session_launch.launch import _do_session_launch
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -68,12 +68,12 @@ def test_inner_2_given_a_diagnostic_address_when_a_bare_launch_hands_off_then_it
     handoff = MagicMock(side_effect=SystemExit(0))
     with (
         patch("ai_cli.main.os.execvp", handoff),
-        patch("ai_cli.main._pty_handoff", return_value=handoff),
-        patch("ai_cli.main._refresh_claude_plugins"),
+        patch("ai_cli.session_launch.terminal._pty_handoff", return_value=handoff),
+        patch("ai_cli.session_launch.terminal._refresh_claude_plugins"),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
-        patch("ai_cli.main._prepare_project_environment"),
+        patch("ai_cli.session_launch.terminal._prepare_project_environment"),
         patch("ai_cli.trust.ensure_workspace_trusted"),
         pytest.raises(SystemExit),
     ):

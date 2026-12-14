@@ -14,6 +14,7 @@ from conftest import run_cli
 import ai_cli
 from ai_cli import launch_imports, main
 from ai_cli.compact_transport import CompactTransport
+from ai_cli.session_launch import terminal as launch_terminal
 
 SRC_DIR = Path(ai_cli.__file__).parent
 
@@ -72,9 +73,9 @@ def test_given_a_pty_transport_when_the_bare_launch_picks_its_handoff_then_only_
     monkeypatch.setattr(launch_imports.os, "name", os_name)
     pty = CompactTransport(kind="pty", tmux_detail="not installed", pty_detail="probe passed")
 
-    assert main._runs_on_pty(pty, agy_print_bare=False) is expected
-    assert main._runs_on_pty(pty, agy_print_bare=True) is False
-    assert main._runs_on_pty(None, agy_print_bare=False) is False
+    assert launch_terminal._runs_on_pty(pty, agy_print_bare=False) is expected
+    assert launch_terminal._runs_on_pty(pty, agy_print_bare=True) is False
+    assert launch_terminal._runs_on_pty(None, agy_print_bare=False) is False
 
 
 def test_given_a_launch_path_module_half_installed_when_the_command_runs_then_one_line_and_nonzero_exit(

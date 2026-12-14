@@ -1,0 +1,1 @@
+- The work-queue docket is no longer tracked in the repository: it copies task titles verbatim, so it stays a local, git-ignored cache.

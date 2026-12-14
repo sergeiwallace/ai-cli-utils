@@ -9,7 +9,7 @@ issue: KC-qx6
 
 ## Symptom
 
-On framework-fedora (Fedora 44, GNOME/Wayland with XWayland), `knowledge-curation`'s
+On a Fedora 44 laptop ( GNOME/Wayland with XWayland), `knowledge-curation`'s
 `extract_ft_cookies.sh` called `ai cdp start`, which reported a PID and then never became reachable
 on its CDP port — not even after a generous retry window (`KC-9yf` fixed the retry/backoff logic
 itself, but the port still never opened). The same failure reproduced when `ai cdp start` was

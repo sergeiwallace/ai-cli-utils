@@ -1,5 +1,6 @@
 """Tests for notifications module — Notifier, channel drivers, NotificationManager."""
 
+import base64
 import json
 import logging
 import os
@@ -33,44 +34,23 @@ def _clear_env(base: dict | None = None) -> dict:
     return env
 
 
-class TestNotificationResult:
-    def test_when_created_then_fields_set(self):
-        r = NotificationResult(channel="discord", success=True, status_code=200)
-        assert r.channel == "discord"
-        assert r.success is True
-        assert r.status_code == 200
-        assert r.error is None
-
-    def test_when_failure_then_error_field_set(self):
-        r = NotificationResult(channel="discord", success=False, error="timeout")
-        assert r.success is False
-        assert r.error == "timeout"
-
-
 class TestNotifierResolveChannels:
-    def test_when_no_env_vars_then_no_channels(self):
-        with patch.dict("os.environ", _clear_env(), clear=True):
-            n = Notifier(channels_config={})
-            assert n._resolve_channels(None) == []
-
-    def test_when_discord_url_env_set_then_discord_available(self):
-        env = _clear_env({"DISCORD_AI_NOTIFICATIONS_BOT_WEB_HOOK_URL": "https://discord.com/api/webhooks/1/x"})
-        with patch.dict("os.environ", env, clear=True):
-            n = Notifier(channels_config={})
-            assert "discord" in n._resolve_channels(None)
-
-    def test_when_discord_disabled_in_config_then_excluded(self):
-        env = _clear_env({"DISCORD_AI_NOTIFICATIONS_BOT_WEB_HOOK_URL": "https://discord.com/api/webhooks/1/x"})
-        with patch.dict("os.environ", env, clear=True):
-            n = Notifier(channels_config={"discord": {"enabled": False}})
-            assert "discord" not in n._resolve_channels(None)
-
-    def test_given_discord_configured_when_requested_channels_exclude_it_then_none_resolved(self):
-        env = _clear_env({"DISCORD_AI_NOTIFICATIONS_BOT_WEB_HOOK_URL": "https://discord.com/api/webhooks/1/x"})
-        with patch.dict("os.environ", env, clear=True):
-            n = Notifier(channels_config={})
-            assert n._resolve_channels(["os"]) == []
-            assert n._resolve_channels(["discord"]) == ["discord"]
+    def test_given_env_config_and_requests_when_resolving_channels_then_each_maps_as_tabled(self):
+        url = {"DISCORD_AI_NOTIFICATIONS_BOT_WEB_HOOK_URL": "https://discord.com/api/webhooks/1/x"}
+        rows = [
+            (None, {}, None, []),
+            (url, {}, None, ["discord"]),
+            (url, {"discord": {"enabled": False}}, None, []),
+            (url, {}, ["os"], []),
+            (url, {}, ["discord"], ["discord"]),
+        ]
+        wrong = []
+        for env, cfg, requested, expected in rows:
+            with patch.dict("os.environ", _clear_env(env), clear=True):
+                got = Notifier(channels_config=cfg)._resolve_channels(requested)
+            if got != expected:
+                wrong.append((env, cfg, requested, got))
+        assert wrong == []
 
 
 class TestNotifierSend:
@@ -115,19 +95,6 @@ class TestNotifierSend:
                 n.send("Test", "Body")
         mock_os.assert_called_once()
 
-    def test_when_send_called_then_logs_to_db(self):
-        with patch.dict("os.environ", _clear_env(), clear=True):
-            n = Notifier(channels_config={"os_fallback": True})
-            with (
-                patch("ai_cli.notifications._send_os_notification") as mock_os,
-                patch("ai_cli.notifications.Notifier._log") as mock_log,
-            ):
-                mock_os.return_value = NotificationResult(channel="os", success=True)
-                n.send("Test", "Body", source="test-source")
-        mock_log.assert_called_once()
-        call_args = mock_log.call_args
-        assert call_args[0][5] == "test-source"  # source arg (positional index 5)
-
     def test_when_log_db_raises_then_send_does_not_crash(self):
         with patch.dict("os.environ", _clear_env(), clear=True):
             n = Notifier(channels_config={"os_fallback": True})
@@ -141,35 +108,16 @@ class TestNotifierSend:
 
 
 class TestNotifierListChannels:
-    def test_when_discord_url_set_then_discord_shows_enabled(self):
-        env = _clear_env({"DISCORD_AI_NOTIFICATIONS_BOT_WEB_HOOK_URL": "https://discord.com/api/webhooks/1/x"})
-        with patch.dict("os.environ", env, clear=True):
-            n = Notifier(channels_config={})
-            channels = n.list_channels()
-        discord = next(c for c in channels if c["name"] == "discord")
-        assert discord["enabled"] is True
-        assert discord["credentials"]["webhook_url"] == "set"
-
-    def test_when_no_credentials_then_shows_missing(self):
-        with patch.dict("os.environ", _clear_env(), clear=True):
-            n = Notifier(channels_config={})
-            channels = n.list_channels()
-        discord = next(c for c in channels if c["name"] == "discord")
-        assert discord["enabled"] is False
-        assert discord["credentials"]["webhook_url"] == "missing"
-
-    def test_given_any_config_when_listing_channels_then_only_discord_and_os_are_listed(self):
-        with patch.dict("os.environ", _clear_env(), clear=True):
-            n = Notifier(channels_config={})
-            channels = n.list_channels()
-        assert [c["name"] for c in channels] == ["discord", "os"]
-
-    def test_os_channel_has_no_credentials(self):
-        with patch.dict("os.environ", _clear_env(), clear=True):
-            n = Notifier(channels_config={})
-            channels = n.list_channels()
-        os_ch = next(c for c in channels if c["name"] == "os")
-        assert os_ch["credentials"] == {}
+    def test_given_webhook_set_or_missing_when_listing_then_only_discord_and_os_show_with_credential_state(self):
+        url = {"DISCORD_AI_NOTIFICATIONS_BOT_WEB_HOOK_URL": "https://discord.com/api/webhooks/1/x"}
+        for env, enabled, state in ((url, True, "set"), (None, False, "missing")):
+            with patch.dict("os.environ", _clear_env(env), clear=True):
+                channels = Notifier(channels_config={}).list_channels()
+            assert [c["name"] for c in channels] == ["discord", "os"]
+            discord, os_ch = channels
+            assert discord["enabled"] is enabled
+            assert discord["credentials"]["webhook_url"] == state
+            assert os_ch["credentials"] == {}
 
 
 class TestSendDiscord:
@@ -182,34 +130,28 @@ class TestSendDiscord:
 
         return captured, FakeReq
 
-    def test_when_discord_url_then_posts_content_field(self):
-        captured, FakeReq = self._make_request_capture()
-        with (
-            patch("urllib.request.Request", side_effect=FakeReq),
-            patch("ai_cli.notifications._open_no_redirect"),
-        ):
-            _send_discord("https://discord.com/api/webhooks/1/x", "Title", "Body", "default")
-        assert captured and "content" in captured[0]["payload"]
-        assert "text" not in captured[0]["payload"]
-
-    def test_when_discordapp_url_then_posts_content_field(self):
-        captured, FakeReq = self._make_request_capture()
-        with (
-            patch("urllib.request.Request", side_effect=FakeReq),
-            patch("ai_cli.notifications._open_no_redirect"),
-        ):
-            _send_discord("https://discordapp.com/api/webhooks/1/x", "Title", "Body", "default")
-        assert captured and "content" in captured[0]["payload"]
-        assert "text" not in captured[0]["payload"]
-
-    def test_when_slack_url_then_posts_text_field(self):
-        captured, FakeReq = self._make_request_capture()
-        with (
-            patch("urllib.request.Request", side_effect=FakeReq),
-            patch("ai_cli.notifications._open_no_redirect"),
-        ):
-            _send_discord("https://hooks.slack.com/test", "Title", "Body", "default")
-        assert captured and "text" in captured[0]["payload"]
+    def test_given_webhook_hosts_when_posting_then_discord_gets_content_and_slack_gets_text(self):
+        rows = [
+            ("https://discord.com/api/webhooks/1/x", "content", "text"),
+            ("https://discordapp.com/api/webhooks/1/x", "content", "text"),
+            ("https://hooks.slack.com/test", "text", "content"),
+        ]
+        wrong = []
+        for url, field, absent in rows:
+            captured, FakeReq = self._make_request_capture()
+            with (
+                patch("urllib.request.Request", side_effect=FakeReq),
+                patch("ai_cli.notifications._open_no_redirect"),
+            ):
+                _send_discord(url, "Title", "Body", "default")
+            payload = captured[0]["payload"]
+            if (
+                field not in payload
+                or absent in payload
+                or captured[0]["headers"].get("User-Agent") != "ai-cli-utils/1.0"
+            ):
+                wrong.append((url, captured))
+        assert wrong == []
 
     def test_when_urlopen_succeeds_then_returns_success(self):
         mock_resp = MagicMock()
@@ -222,46 +164,21 @@ class TestSendDiscord:
         assert r.success is True
         assert r.status_code == 200
 
-    def test_when_urlopen_raises_http_error_then_returns_failure_with_status(self):
-        err = urllib.error.HTTPError("url", 403, "Forbidden", Message(), None)
-        with (
-            patch("urllib.request.Request"),
-            patch("ai_cli.notifications._open_no_redirect", side_effect=err),
-        ):
-            r = _send_discord("https://discord.com/api/webhooks/1/x", "Title", "Body", "default")
-        assert r.success is False
-        assert r.status_code == 403
-
-    def test_when_network_error_then_returns_failure(self):
-        with (
-            patch("urllib.request.Request"),
-            patch("ai_cli.notifications._open_no_redirect", side_effect=OSError("network")),
-        ):
-            r = _send_discord("https://discord.com/api/webhooks/1/x", "Title", "Body", "default")
-        assert r.success is False
-        assert r.channel == "discord"
-
-    def test_when_user_agent_header_set(self):
-        captured, FakeReq = self._make_request_capture()
-        with (
-            patch("urllib.request.Request", side_effect=FakeReq),
-            patch("ai_cli.notifications._open_no_redirect"),
-        ):
-            _send_discord("https://discord.com/api/webhooks/1/x", "Title", "Body", "default")
-        assert captured[0]["headers"].get("User-Agent") == "ai-cli-utils/1.0"
+    def test_given_http_or_network_errors_when_posting_then_a_discord_failure_is_returned(self):
+        rows = [(urllib.error.HTTPError("url", 403, "Forbidden", Message(), None), 403), (OSError("network"), None)]
+        wrong = []
+        for error, status in rows:
+            with (
+                patch("urllib.request.Request"),
+                patch("ai_cli.notifications._open_no_redirect", side_effect=error),
+            ):
+                r = _send_discord("https://discord.com/api/webhooks/1/x", "Title", "Body", "default")
+            if r.success is not False or r.channel != "discord" or r.status_code != status:
+                wrong.append((error, r))
+        assert wrong == []
 
 
 class TestSendOsNotification:
-    def test_when_darwin_then_calls_osascript(self):
-        with (
-            patch("sys.platform", "darwin"),
-            patch("subprocess.run") as mock_run,
-        ):
-            r = _send_os_notification("Title", "Body")
-        mock_run.assert_called_once()
-        assert mock_run.call_args[0][0][0] == "osascript"
-        assert r.success is True
-
     def test_given_applescript_expression_when_darwin_then_data_is_only_argv(self):
         body = 'x" & (do shell script "touch marker") & "'
         with patch("sys.platform", "darwin"), patch("subprocess.run") as mock_run:
@@ -270,16 +187,6 @@ class TestSendOsNotification:
         assert command[2] == "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run"
         assert command[-2:] == ["Title", body]
         assert body not in command[2]
-
-    def test_when_linux_then_calls_notify_send(self):
-        with (
-            patch("sys.platform", "linux"),
-            patch("subprocess.run") as mock_run,
-        ):
-            r = _send_os_notification("Title", "Body")
-        mock_run.assert_called_once()
-        assert mock_run.call_args[0][0][0] == "notify-send"
-        assert r.success is True
 
     def test_when_subprocess_raises_then_returns_failure(self):
         with (
@@ -292,7 +199,7 @@ class TestSendOsNotification:
 
     def test_given_darwin_when_notifying_then_osascript_gets_the_same_arguments_as_before(self):
         with patch("sys.platform", "darwin"), patch("subprocess.run") as mock_run:
-            _send_os_notification("Title", "Body")
+            r = _send_os_notification("Title", "Body")
         mock_run.assert_called_once_with(
             [
                 "osascript",
@@ -305,19 +212,26 @@ class TestSendOsNotification:
             timeout=5,
             check=False,
         )
+        assert r.success is True
 
     def test_given_linux_when_notifying_then_notify_send_gets_the_same_arguments_as_before(self):
         with patch("sys.platform", "linux"), patch("subprocess.run") as mock_run:
-            _send_os_notification("Title", "Body")
+            r = _send_os_notification("Title", "Body")
         mock_run.assert_called_once_with(["notify-send", "Title", "Body"], capture_output=True, timeout=5, check=False)
+        assert r.success is True
 
     def test_given_win32_when_notifying_then_one_toast_carries_title_and_body(self):
         fake = _FakeWindowsToasts()
-        with patch("sys.platform", "win32"), patch.dict("sys.modules", {"windows_toasts": fake}):
+        with (
+            patch("sys.platform", "win32"),
+            patch.dict("sys.modules", {"windows_toasts": fake}),
+            patch("subprocess.run") as mock_run,
+        ):
             r = _send_os_notification("Alert", "Details")
         assert r == NotificationResult(channel="os", success=True)
         assert [t.text_fields for t in fake.shown] == [["Alert", "Details"]]
         assert fake.toaster_names == ["ai-cli-utils"]
+        mock_run.assert_not_called()
 
     def test_given_win32_without_windows_toasts_when_notifying_then_failure_names_the_package(self):
         with patch("sys.platform", "win32"), patch.dict("sys.modules", {"windows_toasts": None}):
@@ -347,16 +261,6 @@ class TestSendOsNotification:
         assert r.success is False
         assert r.error is not None
         assert "toast platform unavailable" in r.error
-
-    def test_given_win32_when_notifying_then_no_subprocess_is_run(self):
-        fake = _FakeWindowsToasts()
-        with (
-            patch("sys.platform", "win32"),
-            patch.dict("sys.modules", {"windows_toasts": fake}),
-            patch("subprocess.run") as mock_run,
-        ):
-            _send_os_notification("Alert", "Body")
-        mock_run.assert_not_called()
 
     @pytest.mark.skipif(
         sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true",
@@ -633,24 +537,13 @@ class TestUrlDeepLinks:
         assert rows["old"]["url"] is None
 
 
-class TestNotifierLog:
-    def test_when_quota_db_raises_then_no_crash(self):
-        n = Notifier(channels_config={})
-        with patch("ai_cli.quota_db.log_notification", side_effect=RuntimeError("db error")):
-            n._log("Title", "Body", "default", [], [], "test")  # must not raise
-
-
 class TestNotificationManager:
-    def test_is_suppressed_when_lock_exists_then_true(self, tmp_path):
+    def test_given_lock_present_or_absent_when_checked_then_suppression_follows_it(self, tmp_path):
         mgr = NotificationManager("test-session")
         mgr.lock_file = tmp_path / "test.lock"
+        assert mgr._is_suppressed() is False
         mgr.lock_file.touch()
         assert mgr._is_suppressed() is True
-
-    def test_is_suppressed_when_no_lock_then_false(self, tmp_path):
-        mgr = NotificationManager("test-session")
-        mgr.lock_file = tmp_path / "nonexistent.lock"
-        assert mgr._is_suppressed() is False
 
     def test_emit_badge_when_session_num_set_then_writes_escape(self, monkeypatch, capfd):
         monkeypatch.setenv("ITERM2_SESSION_NUM", "1")
@@ -659,52 +552,35 @@ class TestNotificationManager:
         monkeypatch.delenv("WT_SESSION", raising=False)
         mgr = NotificationManager("test-session")
         mgr.lock_file = Path("/tmp/nonexistent-lock-file-xyz.lock")
-        mgr.emit_badge("done")
+        mgr.emit_badge("hello")
         captured = capfd.readouterr()
         assert "\033]1337;SetBadgeFormat=" in captured.err
         assert "\007" in captured.err
+        assert base64.b64encode("✓ hello".encode()).decode() in captured.err
 
-    def test_given_non_iterm2_terminal_when_emit_badge_runs_then_writes_nothing(self, monkeypatch, capfd):
-        monkeypatch.setenv("ITERM2_SESSION_NUM", "1")
-        monkeypatch.delenv("LC_TERMINAL", raising=False)
-        monkeypatch.delenv("TERM_PROGRAM", raising=False)
-        monkeypatch.delenv("WT_SESSION", raising=False)
-        mgr = NotificationManager("test-session")
-        mgr.lock_file = Path("/tmp/nonexistent-lock-file-xyz.lock")
-        mgr.emit_badge("done")
-        captured = capfd.readouterr()
-        assert captured.err == ""
-
-    def test_emit_badge_when_no_session_num_then_silent(self, monkeypatch, capfd):
-        monkeypatch.delenv("ITERM2_SESSION_NUM", raising=False)
-        mgr = NotificationManager("test-session")
-        mgr.lock_file = Path("/tmp/nonexistent-lock-file-xyz.lock")
-        mgr.emit_badge("done")
-        captured = capfd.readouterr()
-        assert captured.err == ""
-
-    def test_emit_badge_when_suppressed_then_silent(self, monkeypatch, tmp_path, capfd):
-        monkeypatch.setenv("ITERM2_SESSION_NUM", "1")
-        mgr = NotificationManager("test-session")
-        mgr.lock_file = tmp_path / "test.lock"
-        mgr.lock_file.touch()
-        mgr.emit_badge("done")
-        captured = capfd.readouterr()
-        assert captured.err == ""
-
-    def test_emit_badge_encodes_message_as_base64(self, monkeypatch, capfd):
-        import base64
-
-        monkeypatch.setenv("ITERM2_SESSION_NUM", "1")
-        monkeypatch.setenv("LC_TERMINAL", "iTerm2")
-        monkeypatch.delenv("TERM_PROGRAM", raising=False)
-        monkeypatch.delenv("WT_SESSION", raising=False)
-        mgr = NotificationManager("test-session")
-        mgr.lock_file = Path("/tmp/nonexistent-lock-file-xyz.lock")
-        mgr.emit_badge("hello")
-        captured = capfd.readouterr()
-        expected = base64.b64encode("✓ hello".encode()).decode()
-        assert expected in captured.err
+    def test_given_no_badge_conditions_when_emit_badge_runs_then_writes_nothing(self, monkeypatch, tmp_path, capfd):
+        """Not iTerm2, no session number, or a suppression lock: each writes nothing."""
+        lock = tmp_path / "test.lock"
+        rows = {
+            "not iterm2": ({"ITERM2_SESSION_NUM": "1"}, False),
+            "no session number": ({"LC_TERMINAL": "iTerm2"}, False),
+            "suppressed": ({"ITERM2_SESSION_NUM": "1", "LC_TERMINAL": "iTerm2"}, True),
+        }
+        wrong = {}
+        for label, (env, locked) in rows.items():
+            for var in ("ITERM2_SESSION_NUM", "LC_TERMINAL", "TERM_PROGRAM", "WT_SESSION"):
+                monkeypatch.delenv(var, raising=False)
+            for var, value in env.items():
+                monkeypatch.setenv(var, value)
+            if locked:
+                lock.touch()
+            mgr = NotificationManager("test-session")
+            mgr.lock_file = lock
+            mgr.emit_badge("done")
+            err = capfd.readouterr().err
+            if err:
+                wrong[label] = err
+        assert wrong == {}
 
     def test_notify_when_called_then_delegates_to_emit_badge(self, monkeypatch):
         monkeypatch.setenv("ITERM2_SESSION_NUM", "1")

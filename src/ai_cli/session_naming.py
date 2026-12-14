@@ -71,7 +71,7 @@ ALIAS_REGISTRY_MARKER = Path("config") / ALIAS_FILENAME
 DEFAULT_MAX_LENGTH = 5
 PREFERRED_LENGTH = 3
 
-# Lowercase letters and digits, starting with a letter (``acn``, ``ec2``). Every name
+# Lowercase letters and digits, starting with a letter (``abc``, ``ec2``). Every name
 # parser splits the index off the LAST hyphen, so a digit inside the alias segment is
 # never read as an index; a leading letter keeps an alias from being all digits.
 _ALIAS_RE = re.compile(r"[a-z][a-z0-9]*")
@@ -663,7 +663,8 @@ def validate_launch_input(
 
 def launch_title(value: str) -> str:
     """The title carried by a qualified engine/tmux request, or the bare input."""
-    return re.sub(r"^(?:cx|c|g|p|claude|gemini|pi|codex)(?:-r)?-", "", value)
+    stripped = re.sub(r"^(?:cx|c|g|p|claude|gemini|pi|codex)(?:-r)?-", "", value)
+    return stripped if "-" in stripped else value
 
 
 def _refuse_diagnostic(label: str, title: str) -> None:

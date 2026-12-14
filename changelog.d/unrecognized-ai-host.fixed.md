@@ -1,0 +1,1 @@
+- When the fleet registry does not recognize `AI_HOST`, the warning now tells you where to update the export and who can publish a former-id alias.

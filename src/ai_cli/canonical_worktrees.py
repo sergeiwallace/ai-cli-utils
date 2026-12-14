@@ -195,19 +195,30 @@ def register_canonical_worktree(path: Path, *, engine: str, session_name: str) -
         raise CanonicalWorktreeRegistryError(f"cannot lock canonical worktree registry {registry_path}: {exc}") from exc
 
 
-def registered_canonical_worktrees() -> tuple[set[Path], Path]:
+_READ_LOCK_TIMEOUT_SECONDS = 5.0
+
+
+def _read_lock_flags() -> portalocker.LockFlags:
+    if os.name == "posix":
+        return portalocker.LOCK_SH | portalocker.LOCK_NB
+    return portalocker.LOCK_EX | portalocker.LOCK_NB
+
+
+def registered_canonical_worktrees(*, timeout: float = _READ_LOCK_TIMEOUT_SECONDS) -> tuple[set[Path], Path]:
     """Return registered paths, refusing an absent, malformed, or locked registry.
 
     Deletion guards use this fail-closed reader.  A missing registry is not
     equivalent to an empty registry: it means the guard cannot prove a target
-    is safe to remove.
+    is safe to remove.  Readers take a shared lock on POSIX (and wait briefly
+    behind an active writer everywhere) so concurrent reads do not contend with
+    each other.
     """
     registry_path = get_canonical_worktree_registry_path()
     if not registry_path.is_file():
         raise CanonicalWorktreeRegistryError(f"canonical worktree registry is missing: {registry_path}")
     lock_path = registry_path.with_suffix(f"{registry_path.suffix}.lock")
     try:
-        with portalocker.Lock(str(lock_path), mode="a", timeout=0):
+        with portalocker.Lock(str(lock_path), mode="a", flags=_read_lock_flags(), timeout=timeout):
             payload = _load_registry(registry_path)
     except (OSError, portalocker.exceptions.LockException) as exc:
         raise CanonicalWorktreeRegistryError(f"cannot lock canonical worktree registry {registry_path}: {exc}") from exc

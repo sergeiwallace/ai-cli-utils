@@ -28,24 +28,26 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai clear-restart-request`](#ai-clear-restart-request) | Clear a fenced restart request after its recorded target has exited |
 | [`ai color`](#ai-color) | Reassign iTerm2 color for the current ai session |
 | [`ai copier-update`](#ai-copier-update) | Propagate project-template changes to downstream projects |
-| [`ai cos`](#ai-cos) | Attach to, resume or launch this machine's chief-of-staff Claude Code session, here or with -R on a remote machine (`ai c --chief`). |
 | [`ai cx`](#ai-cx) | Launch a Codex session. |
 | [`ai delete-session`](#ai-delete-session) | Delete every artifact of a session and free its name: stop it, retire its worktree, delete its merged branches, archive then remove its transcript, and release its name. |
-| [`ai deploy`](#ai-deploy) | Alias for update (historical) |
+| [`ai deploy`](#ai-deploy) | Alias for ai update (historical) |
 | [`ai doctor`](#ai-doctor) | Check the native binaries ai-cli-utils needs, installing what it can |
 | [`ai exit-session`](#ai-exit-session) | Persist a final exit and stop the exact recorded session processes. |
+| [`ai explain-restart`](#ai-explain-restart) | Show current restart settings, facts and recent decisions without writing state. |
 | [`ai find-names`](#ai-find-names) | Session names: find pool names by status, verdict scope, holder and hold state, or show a name's history |
+| [`ai freeze-names`](#ai-freeze-names) | Session names: publish the schema-2 policy snapshot on the old git-tree registry, so no client allocates there, and record the frozen tip in the fleet's Dolt database; refuses if the old ref moved |
 | [`ai g`](#ai-g) | Launch an Antigravity (agy) session. |
 | [`ai import-names`](#ai-import-names) | Session names: copy the old git-tree registry (pool, manual names, held rows, renames) into the fleet's Dolt database in one commit; a second run finds nothing to import |
 | [`ai iterm2`](#ai-iterm2) | iTerm2 session tracking |
 | [`ai iterm2 restore`](#ai-iterm2-restore) | Re-attach the recorded sessions in iTerm2 (macOS) |
 | [`ai iterm2 sessions`](#ai-iterm2-sessions) | List the sessions recorded for iTerm2 restore; prune or refresh them |
-| [`ai layout`](#ai-layout) | Apply a tmux pane layout. |
+| [`ai layout`](#ai-layout) | Apply an iTerm2 pane layout. |
 | [`ai layout _apply`](#ai-layout-_apply) |  |
 | [`ai layout list`](#ai-layout-list) | List the available layout files |
 | [`ai layout profiles`](#ai-layout-profiles) | Regenerate a layout's iTerm2 Dynamic Profiles without relaunching it |
 | [`ai layout validate`](#ai-layout-validate) | Check a layout file against the layout schema without applying it |
 | [`ai list-capabilities`](#ai-list-capabilities) | Print the optional behaviours this launcher has enabled, one per line |
+| [`ai list-machines`](#ai-list-machines) | List configured and SSH-discovered remote machines grouped with their aliases |
 | [`ai list-migrations`](#ai-list-migrations) | Session names: list every recorded rename with its state |
 | [`ai list-name-candidates`](#ai-list-name-candidates) | Session names: count the free names per length and the letter tiers the picker would use |
 | [`ai list-names`](#ai-list-names) | Session names: list every held name with its title, host, client, kind and general status |
@@ -79,7 +81,9 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai release-name`](#ai-release-name) | Session names: release one name once its worktree and transcript are both gone |
 | [`ai remove-name`](#ai-remove-name) | Session names: remove a name that was added by hand |
 | [`ai resolve-name`](#ai-resolve-name) | Session names: print the current title of a session title, following every recorded rename |
+| [`ai retire-identity`](#ai-retire-identity) | Retire a registered Claude Code, Codex, or Antigravity session by its title. |
 | [`ai retire-session`](#ai-retire-session) | Retire a dead session's worktree (its home slot `.worktrees/NAME`, or a probe's): anchor its branch tips, then remove the checkout and its registry entry. |
+| [`ai rollback-names`](#ai-rollback-names) | Session names: copy every hold and rename the fleet's Dolt database has and the frozen old tree lacks back onto the old tree in one commit, with Dolt writes off, restoring its schema-1 policy once the policy file names the git tree again; refuses, writing nothing, if one cannot be kept there |
 | [`ai seed-name-verdicts`](#ai-seed-name-verdicts) | Session names: apply the owner's approvals from a seed file, after checking it part by part against the owner-approved oracle the cutover record pins |
 | [`ai session-reaper`](#ai-session-reaper) | Independently managed stale-session reaper |
 | [`ai session-reaper run`](#ai-session-reaper-run) |  |
@@ -90,17 +94,23 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai sessions _begin`](#ai-sessions-_begin) |  |
 | [`ai sessions _bind-exit-tmux`](#ai-sessions-_bind-exit-tmux) |  |
 | [`ai sessions _exit-receipt`](#ai-sessions-_exit-receipt) |  |
+| [`ai sessions _host-fence`](#ai-sessions-_host-fence) | Manage this boot's automatic launch fence. |
+| [`ai sessions _host-fence release`](#ai-sessions-_host-fence-release) | Release an owned launch fence. |
+| [`ai sessions _host-fence status`](#ai-sessions-_host-fence-status) | Show the launch fence and pending pre-fence reservations. |
+| [`ai sessions _host-fence take`](#ai-sessions-_host-fence-take) | Hold automatic launches for this boot. |
 | [`ai sessions _run`](#ai-sessions-_run) | Keep a local lifecycle owner around bare and once-only agent processes. |
 | [`ai sessions _sequence`](#ai-sessions-_sequence) |  |
+| [`ai sessions _supervisor-full-exit`](#ai-sessions-_supervisor-full-exit) |  |
 | [`ai sessions boot-unit`](#ai-sessions-boot-unit) | Manage the one-shot boot relaunch service (macOS and Linux) |
 | [`ai sessions boot-unit install`](#ai-sessions-boot-unit-install) | Write the boot relaunch service and enable it, or disable and remove it, as session_relaunch.on_boot (or -b/--on-boot) asks |
 | [`ai sessions boot-unit status`](#ai-sessions-boot-unit-status) | Report whether the boot relaunch service is installed, current and enabled |
 | [`ai sessions boot-unit uninstall`](#ai-sessions-boot-unit-uninstall) | Disable and remove the boot relaunch service |
+| [`ai sessions census`](#ai-sessions-census) | Print the live interactive Codex sessions this launcher manages as a JSON array of {thread_id, registry_record_id} rows. |
 | [`ai sessions enrol`](#ai-sessions-enrol) | Give an existing live session a validated restart recipe. |
-| [`ai sessions list`](#ai-sessions-list) | List sessions as a table grouped by host, active sessions first. |
+| [`ai sessions list`](#ai-sessions-list) | List sessions as a table grouped by host, active sessions first: every session in scope, active and inactive, unless a filter narrows it. |
 | [`ai sessions mark`](#ai-sessions-mark) | Record a session's run state in the registry: running, or exited with a cause (-c) and optional JSON evidence (-e) |
 | [`ai sessions policy`](#ai-sessions-policy) | Set a local session's boot relaunch policy as its owner's choice and queue publication. |
-| [`ai sessions publish`](#ai-sessions-publish) | Publish a snapshot of the session registry to the configured publication repo, when it has unpublished changes and the debounce window has passed |
+| [`ai sessions publish`](#ai-sessions-publish) | Publish a session snapshot to the configured repo. |
 | [`ai sessions publish-timer`](#ai-sessions-publish-timer) | Manage the background publication timer |
 | [`ai sessions publish-timer install`](#ai-sessions-publish-timer-install) | Install and enable the background timer that publishes session state; removes it instead when no publication repo is configured |
 | [`ai sessions publish-timer status`](#ai-sessions-publish-timer-status) | Report whether the publication timer is installed, current and active |
@@ -109,10 +119,12 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai sessions render-title`](#ai-sessions-render-title) | Render a plain-text terminal window title from Antigravity stdin JSON |
 | [`ai sessions repair-policy`](#ai-sessions-repair-policy) | Give this host's sessions left at an unattributed never the default boot policy auto. |
 | [`ai sessions stop`](#ai-sessions-stop) | Stop a managed session so its wrapper does not relaunch the agent |
-| [`ai sessions wind-down`](#ai-sessions-wind-down) | Stop a running session for a maintenance window, recording maintenance_wind_down so the boot relaunch or a named relaunch brings it back |
+| [`ai sessions wind-down`](#ai-sessions-wind-down) | Stop a running session for a maintenance window. |
 | [`ai set-name-status`](#ai-set-name-status) | Session names: set the general status of one or more names in one commit; only approved names are picked, unreviewed is every name nobody has ruled on, rejected is never picked or taken by hand |
 | [`ai set-name-verdict`](#ai-set-name-verdict) | Session names: approve or reject names for one repository, host or session only; a scoped rejection keeps the name out of picks there, a session approval lets that session take it by hand |
-| [`ai setup`](#ai-setup) | Run interactive setup wizard |
+| [`ai set-name-writes`](#ai-set-name-writes) | Session names: turn ordinary writes to the fleet's Dolt database on or off in one Dolt commit; turning them on refuses unless the policy is schema 2 on Dolt and the old ref still equals its frozen tip |
+| [`ai set-restart`](#ai-set-restart) | Set or clear a session's restart overrides. |
+| [`ai setup`](#ai-setup) | Install direnv, tmux and zsh for sessions; pick this clone's CLAUDE.md |
 | [`ai show-launch-logs`](#ai-show-launch-logs) | Print the newest launch log of SESSION, or list them all with -l/--list. |
 | [`ai show-name-config`](#ai-show-name-config) | Session names: print each naming setting, its value and the layer that set it |
 | [`ai ssh`](#ai-ssh) | Open an interactive SSH shell on ALIAS, or the configured default when omitted |
@@ -131,8 +143,8 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai tunnel start`](#ai-tunnel-start) | Start an SSH tunnel |
 | [`ai tunnel status`](#ai-tunnel-status) | Show running SSH tunnels |
 | [`ai tunnel stop`](#ai-tunnel-stop) | Stop an SSH tunnel |
-| [`ai update`](#ai-update) | Update ai-cli-utils from the source tree (git pull + uv tool install) |
-| [`ai upgrade`](#ai-upgrade) | Upgrade ai-cli-utils via uv tool upgrade |
+| [`ai update`](#ai-update) | Update a local-clone install (git pull + uv tool install); PyPI: ai upgrade |
+| [`ai upgrade`](#ai-upgrade) | Upgrade a PyPI install (uv tool upgrade); local clone: ai update |
 | [`ai watch-vpn`](#ai-watch-vpn) | Run the VPN watch daemon |
 | [`ai ws`](#ai-ws) | Workspace-wide operations across all repos |
 | [`ai ws pull`](#ai-ws-pull) | Pull/rebase all repos and worktrees in a VS Code workspace file |
@@ -192,6 +204,8 @@ For Codex CLI, desktop or app-server sessions, quit Codex and use -e cx with the
 
 For a stopped Antigravity conversation, use its UUID as SELECTOR with -e agy, then resume with `ai g FIRST_NAME -r`.
 
+For Pi (-e pi), exit the session and pass its ID, exact title or JSONL path as SELECTOR. Resume with `ai p FIRST_NAME -r` from the target repo.
+
 To rename a session already in an `ai` slot, use `ai migrate-session`.
 
 Arguments:
@@ -211,7 +225,7 @@ Arguments:
 | `-n` | `--dry-run` |  | Show what would happen without writing anything |
 | `-y` | `--yes` |  | Skip the confirmation prompt (never covers a title collision) |
 | `-m` | `--name` | `TEXT` | Adopt into a slot named with this first name, reserved first  [default: ""] |
-| `-e` | `--engine` | `TEXT` | Session client (claude, agy, or an installed adoption adapter)  [default: claude] |
+| `-e` | `--engine` | `TEXT` | Session client (claude, agy, pi, or an installed adoption adapter)  [default: claude] |
 | `-u` | `--conversation` | `TEXT` | Exact Antigravity conversation UUID |
 | `-P` | `--pid` | `INTEGER RANGE` | Discover the Antigravity conversation from an agy PID  [x>=1] |
 | `-M` | `--tmux-session` | `TEXT` | Discover the Antigravity conversation from a tmux session |
@@ -251,6 +265,7 @@ Survey titled Claude Code sessions fleet-wide and report which `ai c <n>` cannot
 | `-n` | `--dry-run` |  | With -a: show what would be adopted without writing anything |
 | `-y` | `--yes` |  | Skip the confirmation prompt (never covers a title collision) |
 | `-N` | `--naming` |  | Read-only naming census across slots, registry and launch artifacts |
+| `-b` | `--clear-stale-bindings` |  | Clear stale worktree bindings in place, without adopting (live bindings are left alone) |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai backfill-trust
@@ -274,7 +289,7 @@ ai c [OPTIONS] [NAME]
 
 Launch a Claude Code session. A migration to the session's name that this host recorded and never finished is finished first, as `ai migrate-session OLD NEW --finish -y` would, one recorded verified finished is trusted unless it has accepted kept holds (`ai migrate-session -s -a` re-checks it), and one recorded finished without verification is finished again when starting its existing slot. If any is still partial, the launch is refused: it starts nothing, prints the parts left and the --finish command, and exits 1. -P/--allow-partial-migration starts the session anyway. When the session is already running, nothing can be finished, so attaching to it warns with the parts left and the --finish command to run once it exits.
 
-Resume an existing session by name with `ai c TITLE -r`, or `ai c TITLE -R -r` for one on the remote host. TITLE is the session's title, ending in a first name (myrepo-box-ada), or the index of one started before first names (myrepo-box-2); a first name alone also works. Without -r, a NAME that is not an existing title labels a NEW session, and the launch says so before it creates anything. The chief of staff resumes with `ai cos -r`.
+Resume an existing session by name with `ai c TITLE -r`, or `ai c TITLE -R -r` for one on the remote host. TITLE is the session's title, ending in a first name (myrepo-box-ada), or the index of one started before first names (myrepo-box-2); a first name alone also works. Without -r, a NAME that is not an existing title labels a NEW session, and the launch says so before it creates anything. The firstmate resumes with `ai c -F -r`.
 
 For a throwaway probe or test session, use `ai c -t [NAME]`: nothing treats it as a session home, and `ai retire-session TITLE` removes it once it exits.
 
@@ -295,16 +310,18 @@ Arguments:
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
 | `-a` | `--allow-name` |  | With -N: add the name to the name database without asking, even when it is an English word |
 | `-N` | `--name` | `TEXT` | Use this first name for the new session |
-| `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[chief_of_staff] homes_dir>/&lt;machine-key>)  [default: ""] |
+| `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[firstmate] homes_dir>/&lt;machine-key>)  [default: ""] |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID)  [default: ""] |
-| `-F` | `--chief` |  | Launch as the chief-of-staff session (one per machine; with -R, on the remote machine) |
+| `-F` | `--firstmate` |  | Launch as the firstmate session (one per machine; with -R, on the remote machine) |
+| `-T` | `--take-over` |  | With -R: launch even though the remote host's own session for this home is registered but not running, and record the takeover so that host's boot relaunch skips its session |
 | `-P` | `--allow-partial-migration` |  | Start the session even though a recorded migration to its name is partial; the parts left are written into the launch log |
 | `-d` | `--dry-run` |  | Print the resolved launch plan and exit; creates and starts nothing |
 | `-v` | `--verbose` |  | Show additional launch progress details |
 | `-q` | `--quiet` |  | Suppress launch progress output |
 | `-D` | `--no-direnv` |  | Skip the direnv preflight, auto-install and .envrc approval |
 | `-W` | `--no-worktree` |  | Disable git worktree isolation |
-| `-s` | `--sandbox` |  | Enable sandboxing (default: off) |
+| `-U` | `--unlocked` |  | Run fully unlocked without sandbox or approval prompts (overrides machine profile) |
+| `-s` | `--sandbox` |  | Run in sandboxed mode with approvals (overrides machine profile; default: unlocked) |
 | `-n` | `--notify` |  | Fire system notifications on task completion |
 | `-b` | `--bare` |  | Run bare tool without tmux at all |
 | `-t` | `--probe` |  | Launch a throwaway probe or test session (PREFIX-probe[-NAME]-N): no first name, a worktree outside the repository that is not a canonical session worktree, no boot relaunch |
@@ -376,6 +393,7 @@ Launch Chrome with a CDP port
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-p` | `--port` | `INTEGER` | CDP port (default: [cdp].port in config) |
+| `-P` | `--profile` | `NAME` | Select a named CDP profile (case-insensitive) |
 | `-I` | `--no-incognito` |  | Use a normal (persistent) profile |
 | `-t` | `--tunnel` |  | Start an SSH tunnel alongside Chrome |
 | `-L` | `--forward` |  | Use forward tunnel (default: reverse) |
@@ -391,6 +409,8 @@ Show CDP Chrome status
 
 | Short | Long | Value | Description |
 |---|---|---|---|
+| `-p` | `--port` | `INTEGER` | Show only this CDP port |
+| `-P` | `--profile` | `NAME` | Select a named CDP profile (case-insensitive) |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai cdp stop
@@ -404,6 +424,7 @@ Stop a CDP-launched Chrome instance
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-p` | `--port` | `INTEGER` | CDP port |
+| `-P` | `--profile` | `NAME` | Select a named CDP profile (case-insensitive) |
 | `-t` | `--tunnel` |  | Also stop the SSH tunnel for this port |
 | `-h` | `--help` |  | Show this message and exit. |
 
@@ -418,6 +439,7 @@ Session names: report every held name outside the length limits; exit 1 when one
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-j` | `--json` |  | Print the report as JSON |
+| `-c` | `--cutover` |  | Instead, check the fleet's Dolt database holds exactly the frozen old tree, the attested seed and the cache-only quarantines; exit 1 naming each difference |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai clear-restart-request
@@ -470,48 +492,6 @@ Propagate project-template changes to downstream projects
 | `-N` | `--no-push` |  | Isolated mode: commit in the temp worktree but do not push HEAD:main |
 | `-h` | `--help` |  | Show this message and exit. |
 
-## ai cos
-
-```text
-ai cos [OPTIONS] [NAME]
-```
-
-Attach to, resume or launch this machine's chief-of-staff Claude Code session, here or with -R on a remote machine (`ai c --chief`). Needs the [chief_of_staff] settings in config.toml, whose command_aliases and flag_aliases add synonyms for `cos` and `--chief`
-
-Arguments:
-
-- `[NAME]`
-
-| Short | Long | Value | Description |
-|---|---|---|---|
-|  | `--project-prefix` | `TEXT` | Internal: the project prefix a recorded or forwarded launch already resolved  [default: ""] |
-|  | `--is-remote` |  | Internal: set by the local machine on the command it runs on the remote one |
-| `-p` | `--project` | `TEXT` | Project to open on remote server (directory name, e.g. 'myproject', 'webapp')  [default: ""] |
-| `-m` | `--remote-machine` | `TEXT` | Remote-machine alias to use with -R/--remote  [default: ""] |
-| `-A` | `--split` |  | Start the session detached and attach it in a vertical iTerm2 split of this pane, keeping the focus here (macOS iTerm2; elsewhere the session is only started detached) |
-| `-R` | `--remote` |  | Run session on the default remote machine |
-| `-S` | `--session-names` |  | Use a first name for this launch |
-| `-u` | `--no-name` |  | With a label, drop the first name |
-| `-w` | `--with-name` |  | With a label, keep a first name after it |
-| `-a` | `--allow-name` |  | With -N: add the name to the name database without asking, even when it is an English word |
-| `-N` | `--name` | `TEXT` | Use this first name for the new session |
-| `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[chief_of_staff] homes_dir>/&lt;machine-key>)  [default: ""] |
-| `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID)  [default: ""] |
-| `-F` | `--chief` |  | Launch as the chief-of-staff session (one per machine; with -R, on the remote machine) |
-| `-P` | `--allow-partial-migration` |  | Start the session even though a recorded migration to its name is partial; the parts left are written into the launch log |
-| `-d` | `--dry-run` |  | Print the resolved launch plan and exit; creates and starts nothing |
-| `-v` | `--verbose` |  | Show additional launch progress details |
-| `-q` | `--quiet` |  | Suppress launch progress output |
-| `-D` | `--no-direnv` |  | Skip the direnv preflight, auto-install and .envrc approval |
-| `-W` | `--no-worktree` |  | Disable git worktree isolation |
-| `-s` | `--sandbox` |  | Enable sandboxing (default: off) |
-| `-n` | `--notify` |  | Fire system notifications on task completion |
-| `-b` | `--bare` |  | Run bare tool without tmux at all |
-| `-t` | `--probe` |  | Launch a throwaway probe or test session (PREFIX-probe[-NAME]-N): no first name, a worktree outside the repository that is not a canonical session worktree, no boot relaunch |
-| `-o` | `--once` |  | Run once without tmux auto-resume loop |
-| `-r` | `--resume` |  | Resume the existing session NAME names (its title, first name or index; running or stopped). Refuses, creating nothing, when no session holds NAME |
-| `-h` | `--help` |  | Show this message and exit. |
-
 ## ai cx
 
 ```text
@@ -539,16 +519,18 @@ Arguments:
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
 | `-a` | `--allow-name` |  | With -N: add the name to the name database without asking, even when it is an English word |
 | `-N` | `--name` | `TEXT` | Use this first name for the new session |
-| `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[chief_of_staff] homes_dir>/&lt;machine-key>)  [default: ""] |
+| `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[firstmate] homes_dir>/&lt;machine-key>)  [default: ""] |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID)  [default: ""] |
-| `-F` | `--chief` |  | Launch as the chief-of-staff session (one per machine; with -R, on the remote machine) |
+| `-F` | `--firstmate` |  | Launch as the firstmate session (one per machine; with -R, on the remote machine) |
+| `-T` | `--take-over` |  | With -R: launch even though the remote host's own session for this home is registered but not running, and record the takeover so that host's boot relaunch skips its session |
 | `-P` | `--allow-partial-migration` |  | Start the session even though a recorded migration to its name is partial; the parts left are written into the launch log |
 | `-d` | `--dry-run` |  | Print the resolved launch plan and exit; creates and starts nothing |
 | `-v` | `--verbose` |  | Show additional launch progress details |
 | `-q` | `--quiet` |  | Suppress launch progress output |
 | `-D` | `--no-direnv` |  | Skip the direnv preflight, auto-install and .envrc approval |
 | `-W` | `--no-worktree` |  | Disable git worktree isolation |
-| `-s` | `--sandbox` |  | Enable sandboxing (default: off) |
+| `-U` | `--unlocked` |  | Run fully unlocked without sandbox or approval prompts (overrides machine profile) |
+| `-s` | `--sandbox` |  | Run in sandboxed mode with approvals (overrides machine profile; default: unlocked) |
 | `-n` | `--notify` |  | Fire system notifications on task completion |
 | `-b` | `--bare` |  | Run bare tool without tmux at all |
 | `-t` | `--probe` |  | Launch a throwaway probe or test session (PREFIX-probe[-NAME]-N): no first name, a worktree outside the repository that is not a canonical session worktree, no boot relaunch |
@@ -585,7 +567,7 @@ Arguments:
 ai deploy [OPTIONS]
 ```
 
-Alias for update (historical)
+Alias for ai update (historical)
 
 | Short | Long | Value | Description |
 |---|---|---|---|
@@ -627,6 +609,24 @@ Arguments:
 | `-d` | `--dry-run` |  | Show the verified exit without writing or signalling |
 | `-h` | `--help` |  | Show this message and exit. |
 
+## ai explain-restart
+
+```text
+ai explain-restart [OPTIONS] [SESSION]
+```
+
+Show current restart settings, facts and recent decisions without writing state.
+
+Arguments:
+
+- `[SESSION]`
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-t` | `--trigger` | `[machine_start\|terminal_start\|on_demand]` | Restart trigger to explain  [default: on_demand] |
+| `-j` | `--json` |  | Print JSON |
+| `-h` | `--help` |  | Show this message and exit. |
+
 ## ai find-names
 
 ```text
@@ -646,6 +646,20 @@ Session names: find pool names by status, verdict scope, holder and hold state, 
 | `-j` | `--json` |  | Print JSON |
 | `-h` | `--help` |  | Show this message and exit. |
 
+## ai freeze-names
+
+```text
+ai freeze-names [OPTIONS]
+```
+
+Session names: publish the schema-2 policy snapshot on the old git-tree registry, so no client allocates there, and record the frozen tip in the fleet's Dolt database; refuses if the old ref moved
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-p` | `--pre-freeze-tip` | `TEXT` | The old ref's tip recorded once spools drained  [required] |
+| `-f` | `--from-ref` | `TEXT` | The old registry ref (default: registry_ref) |
+| `-h` | `--help` |  | Show this message and exit. |
+
 ## ai g
 
 ```text
@@ -656,7 +670,7 @@ Launch an Antigravity (agy) session.
 
 Interactive sessions run `agy` directly by default so they inherit the full host environment. Pass -K/--confined (or set `[agy] confined = true` in config.toml) to wrap Linux interactive launches through `agy-run interactive` and the one-shot `/agy-bridge` socket instead.
 
-Requires Google account sign-in (`~/.gemini/antigravity-cli/antigravity-oauth-token`) and refuses API-billed `modelProvider` settings so launches never fall back to API billing. Confirmed sessions bind to their native conversation ID and resume with `--conversation`. For a stopped legacy or manual slot with no identity record, owner-approved recovery is available through `python -m ai_cli.agy_session prepare RECORD CWD SESSION AI_NAME false local-tmux --start-fresh SESSION` (short form: -F SESSION) or `--adopt-conversation UUID SESSION` (short form: -A UUID SESSION).
+Requires Google account sign-in (`~/.gemini/antigravity-cli/antigravity-oauth-token`) and refuses API-billed `modelProvider` settings so launches never fall back to API billing. Confirmed sessions bind to their native conversation ID and resume with `--conversation`. Recover a stopped slot with no confirmed identity using --start-fresh or --adopt-conversation UUID on the host that owns the slot.
 
 Arguments:
 
@@ -675,22 +689,31 @@ Arguments:
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
 | `-a` | `--allow-name` |  | With -N: add the name to the name database without asking, even when it is an English word |
 | `-N` | `--name` | `TEXT` | Use this first name for the new session |
-| `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[chief_of_staff] homes_dir>/&lt;machine-key>)  [default: ""] |
+| `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[firstmate] homes_dir>/&lt;machine-key>)  [default: ""] |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID)  [default: ""] |
-| `-F` | `--chief` |  | Launch as the chief-of-staff session (one per machine; with -R, on the remote machine) |
+| `-F` | `--firstmate` |  | Launch as the firstmate session (one per machine; with -R, on the remote machine) |
+| `-T` | `--take-over` |  | With -R: launch even though the remote host's own session for this home is registered but not running, and record the takeover so that host's boot relaunch skips its session |
 | `-P` | `--allow-partial-migration` |  | Start the session even though a recorded migration to its name is partial; the parts left are written into the launch log |
 | `-d` | `--dry-run` |  | Print the resolved launch plan and exit; creates and starts nothing |
 | `-v` | `--verbose` |  | Show additional launch progress details |
 | `-q` | `--quiet` |  | Suppress launch progress output |
 | `-D` | `--no-direnv` |  | Skip the direnv preflight, auto-install and .envrc approval |
 | `-W` | `--no-worktree` |  | Disable git worktree isolation |
-| `-s` | `--sandbox` |  | Enable sandboxing (default: off) |
+| `-U` | `--unlocked` |  | Run fully unlocked without sandbox or approval prompts (overrides machine profile) |
+| `-s` | `--sandbox` |  | Run in sandboxed mode with approvals (overrides machine profile; default: unlocked) |
 | `-n` | `--notify` |  | Fire system notifications on task completion |
 | `-b` | `--bare` |  | Run bare tool without tmux at all |
 | `-t` | `--probe` |  | Launch a throwaway probe or test session (PREFIX-probe[-NAME]-N): no first name, a worktree outside the repository that is not a canonical session worktree, no boot relaunch |
 | `-o` | `--once` |  | Run once without tmux auto-resume loop |
 | `-r` | `--resume` |  | Resume the existing session NAME names (its title, first name or index; running or stopped). Refuses, creating nothing, when no session holds NAME |
 | `-K` | `--confined` |  | Wrap Linux interactive agy launches through `agy-run interactive` and `/agy-bridge` (default: off; or set [agy] confined = true) |
+| `-I` | `--skip-permissions` | `[on\|off]` | Override agy --dangerously-skip-permissions for this launch (default: from machine profile, else on) |
+| `-M` | `--agent-mode` | `[accept-edits\|auto\|plan\|default]` | Override agy --mode for this launch (default clears any configured mode; built-in unlocked default: auto) |
+| `-C` | `--remote-control` | `[on\|off]` | Override agy --remote-control for this launch (default: from machine profile, else off) |
+| `-E` | `--effort` | `[low\|medium\|high\|xhigh\|max\|default]` | Override agy --effort for this launch (default clears any configured effort) |
+| `-L` | `--model` | `TEXT` | Override agy --model for this launch ('default' clears any configured model) |
+| `-f` | `--start-fresh` |  | Start a new conversation for this stopped slot |
+| `-J` | `--adopt-conversation` | `UUID` | Bind this stopped slot to a verified conversation |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai import-names
@@ -705,6 +728,7 @@ Session names: copy the old git-tree registry (pool, manual names, held rows, re
 |---|---|---|---|
 | `-f` | `--from-ref` | `TEXT` | The old registry ref (default: registry_ref) |
 | `-d` | `--dry-run` |  | Count what would be imported and write nothing |
+| `-q` | `--quarantine` | `FILE` | A host's cutover inventory (JSON); every cached spare the old tree does not hold is held as cutover-quarantined in the same commit. Repeat once per host |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai iterm2
@@ -762,7 +786,7 @@ List the sessions recorded for iTerm2 restore; prune or refresh them
 ai layout [OPTIONS] NAME | COMMAND [ARGS]...
 ```
 
-Apply a tmux pane layout. `ai layout NAME` applies the layout file NAME; the commands below list, validate or regenerate profiles for a layout instead.
+Apply an iTerm2 pane layout. `ai layout NAME` applies the layout file NAME (requires the optional `iterm2` Python package); the commands below list, validate or regenerate profiles for a layout instead.
 
 | Short | Long | Value | Description |
 |---|---|---|---|
@@ -836,6 +860,19 @@ Print the optional behaviours this launcher has enabled, one per line
 
 | Short | Long | Value | Description |
 |---|---|---|---|
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai list-machines
+
+```text
+ai list-machines [OPTIONS]
+```
+
+List configured and SSH-discovered remote machines grouped with their aliases
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-j` | `--json` |  | Print machines as JSON |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai list-migrations
@@ -947,6 +984,8 @@ For a stopped Claude Code session from any directory, use `ai migrate-session NA
 
 For Codex CLI, desktop or app-server sessions, quit Codex and use -e cx with the exact thread ID or a unique name. Resume in the target repo with `ai cx FIRST_NAME -r`.
 
+For Pi (-e pi), exit the session and pass its ID, exact title or JSONL path as SELECTOR. Resume with `ai p FIRST_NAME -r` from the target repo.
+
 Afterwards it cleans up the old name in every other repo: a clean, landed `.worktrees/OLD` slot is retired (tips anchored, checkout removed) and an empty `OLD-agents` container removed; anything kept is named with its reason and the command exits 1. On a repo whose OLD slot is such a leftover, it does only that cleanup, even while NEW is live elsewhere.
 
 Every Beads issue assigned to exactly OLD and not closed, in each store under the projects dir, is re-keyed to NEW with `bd --actor OLD update --if-assignee OLD` and a comment; a store bd cannot read is named and the command exits 1, and each changed store is named as needing its publish step. With --finish it re-keys only when this host records that OLD was migrated to NEW; --beads-only does just that re-key, and runs while NEW is live.
@@ -964,6 +1003,8 @@ A run that finishes then looks for references to OLD left behind. It runs the `[
 A launch of NEW that a partial migration refuses names first the way back into the session, `ai c NEW -P` (-P/--allow-partial-migration; `ai sessions relaunch NAME -P` for a relaunch, `ai c NEW -R -P` for a remote launch), which starts it anyway and writes the parts left into its launch log, then the --finish command.
 
 -f/--finish -a/--all re-plans every recorded migration on this host, verified or not, and finishes each partial one whose sessions are stopped, so a migration recorded before a fix (or stuck on a refusal since fixed) needs no hand run. A live pair, or one it cannot plan, is skipped and named. It checks the installed `ai` once, lists what it would finish and asks unless -y is given, and with -n/--dry-run writes nothing. It prints one row per pair and exits 1 if any pair is left partial or skipped.
+
+A NEW that only changes OLD's label and keeps its first name (`myrepo-box-chief-ada` to `myrepo-box-fm-ada`) is retitled in the name registry like -t/--to-name.
 
 With -t/--to-name [NAME], reserve a first name (NAME, or the shortest free one) and migrate OLD to it; with -a/--all -T/--to-names, list every index-named session of the repo on this host, and with -y migrate each stopped one. -L/--max-length N picks names of at most N letters, within the configured limits; -O/--over-limit selects this host's sessions whose name is longer than max_name_length.
 
@@ -1076,6 +1117,7 @@ Send a notification through the configured channels
 | `-p` | `--priority` | `[urgent\|high\|default\|low]` | Notification priority  [default: default] |
 | `-c` | `--channel` | `[discord\|os]` | Only attempt this channel (repeatable); the OS fallback still fires when every channel fails |
 | `-S` | `--source` | `TEXT` | Source recorded in the notification log (e.g. nightly-job) |
+| `-f` | `--feature` | `TEXT` | Feature class passed to a configured [notifications] command as {feature}  [default: general] |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai p
@@ -1103,16 +1145,18 @@ Arguments:
 | `-w` | `--with-name` |  | With a label, keep a first name after it |
 | `-a` | `--allow-name` |  | With -N: add the name to the name database without asking, even when it is an English word |
 | `-N` | `--name` | `TEXT` | Use this first name for the new session |
-| `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[chief_of_staff] homes_dir>/&lt;machine-key>)  [default: ""] |
+| `-H` | `--fm-home` | `TEXT` | With -F: chief home directory (default: &lt;[firstmate] homes_dir>/&lt;machine-key>)  [default: ""] |
 | `-k` | `--machine-key` | `TEXT` | With -F: machine key naming the chief home (default: $AI_MACHINE_ID)  [default: ""] |
-| `-F` | `--chief` |  | Launch as the chief-of-staff session (one per machine; with -R, on the remote machine) |
+| `-F` | `--firstmate` |  | Launch as the firstmate session (one per machine; with -R, on the remote machine) |
+| `-T` | `--take-over` |  | With -R: launch even though the remote host's own session for this home is registered but not running, and record the takeover so that host's boot relaunch skips its session |
 | `-P` | `--allow-partial-migration` |  | Start the session even though a recorded migration to its name is partial; the parts left are written into the launch log |
 | `-d` | `--dry-run` |  | Print the resolved launch plan and exit; creates and starts nothing |
 | `-v` | `--verbose` |  | Show additional launch progress details |
 | `-q` | `--quiet` |  | Suppress launch progress output |
 | `-D` | `--no-direnv` |  | Skip the direnv preflight, auto-install and .envrc approval |
 | `-W` | `--no-worktree` |  | Disable git worktree isolation |
-| `-s` | `--sandbox` |  | Enable sandboxing (default: off) |
+| `-U` | `--unlocked` |  | Run fully unlocked without sandbox or approval prompts (overrides machine profile) |
+| `-s` | `--sandbox` |  | Run in sandboxed mode with approvals (overrides machine profile; default: unlocked) |
 | `-n` | `--notify` |  | Fire system notifications on task completion |
 | `-b` | `--bare` |  | Run bare tool without tmux at all |
 | `-t` | `--probe` |  | Launch a throwaway probe or test session (PREFIX-probe[-NAME]-N): no first name, a worktree outside the repository that is not a canonical session worktree, no boot relaunch |
@@ -1310,8 +1354,9 @@ Session names: publish offline activations, release names whose worktree and tra
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-t` | `--title` | `TEXT` | Consider only the row for this title |
-| `-d` | `--dry-run` |  | Report what would be released; write nothing |
+| `-d` | `--dry-run` |  | Report what would be released or reconciled; write nothing |
 | `-j` | `--json` |  | Print the summary as JSON |
+| `-q` | `--quarantine` | `FILE` | Instead, reconcile the cutover-quarantined spares these host inventories (JSON) account for, once each host runs the new release; every other quarantine stays held. Repeat once per host |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai reconnect
@@ -1394,6 +1439,22 @@ Arguments:
 | `-j` | `--json` |  | Print one JSON object with the title, current title and chain |
 | `-h` | `--help` |  | Show this message and exit. |
 
+## ai retire-identity
+
+```text
+ai retire-identity [OPTIONS] NAME
+```
+
+Retire a registered Claude Code, Codex, or Antigravity session by its title. Stop the session, disable automatic relaunch, clear its run-state records, and reserve its name. Preserve the worktree and branch. A fresh heartbeat blocks retirement.
+
+Arguments:
+
+- `NAME`
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-h` | `--help` |  | Show this message and exit. |
+
 ## ai retire-session
 
 ```text
@@ -1413,6 +1474,20 @@ Arguments:
 | `-r` | `--repo` | `DIRECTORY` | Repo root that owns .worktrees/ (default: detected from the current directory) |
 | `-n` | `--dry-run` |  | Print what would be removed and preserved without writing |
 | `-y` | `--yes` |  | Skip the confirmation prompt |
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai rollback-names
+
+```text
+ai rollback-names [OPTIONS]
+```
+
+Session names: copy every hold and rename the fleet's Dolt database has and the frozen old tree lacks back onto the old tree in one commit, with Dolt writes off, restoring its schema-1 policy once the policy file names the git tree again; refuses, writing nothing, if one cannot be kept there
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-o` | `--output` | `FILE` | Write the exported holds here (JSON) |
+| `-d` | `--dry-run` |  | Export and check the holds; recreate nothing |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai seed-name-verdicts
@@ -1512,6 +1587,7 @@ Arguments:
 |---|---|---|---|
 |  | `--launch-metadata` | `TEXT` | Generated launcher metadata for registration recovery |
 |  | `--supervisor-pid` | `INTEGER` | Internal: the PID of the session's supervisor process |
+|  | `--full-exit-protocol` |  | Internal: the supervisor speaks the full-exit protocol |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai sessions _bind-exit-tmux
@@ -1547,6 +1623,57 @@ Arguments:
 |---|---|---|---|
 | `-h` | `--help` |  | Show this message and exit. |
 
+## ai sessions _host-fence
+
+```text
+ai sessions _host-fence [OPTIONS] COMMAND [ARGS]...
+```
+
+Manage this boot's automatic launch fence.
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai sessions _host-fence release
+
+```text
+ai sessions _host-fence release [OPTIONS]
+```
+
+Release an owned launch fence.
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-r` | `--request-id` | `TEXT` | Request that owns the launch fence  [required] |
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai sessions _host-fence status
+
+```text
+ai sessions _host-fence status [OPTIONS]
+```
+
+Show the launch fence and pending pre-fence reservations.
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-j` | `--json` |  | Print the fence and reservations as JSON |
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai sessions _host-fence take
+
+```text
+ai sessions _host-fence take [OPTIONS]
+```
+
+Hold automatic launches for this boot.
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-r` | `--request-id` | `TEXT` | Request claiming the launch fence  [required] |
+| `-h` | `--help` |  | Show this message and exit. |
+
 ## ai sessions _run
 
 ```text
@@ -1563,6 +1690,7 @@ Arguments:
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-l` | `--launch-log` | `TEXT` | Launch log that records why the agent ended  [default: ""] |
+| `-p` | `--probe` |  | Run a throwaway probe |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai sessions _sequence
@@ -1573,6 +1701,23 @@ ai sessions _sequence [OPTIONS]
 
 | Short | Long | Value | Description |
 |---|---|---|---|
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai sessions _supervisor-full-exit
+
+```text
+ai sessions _supervisor-full-exit [OPTIONS] NAME GENERATION [SUPERVISOR_PID]
+```
+
+Arguments:
+
+- `NAME`
+- `GENERATION`
+- `[SUPERVISOR_PID]`
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-e` | `--explicit-start` |  | Honor explicit authorization for the initial spawn |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai sessions boot-unit
@@ -1627,6 +1772,19 @@ Disable and remove the boot relaunch service
 | `-d` | `--dry-run` |  | Print the unit, path and actions without making changes |
 | `-h` | `--help` |  | Show this message and exit. |
 
+## ai sessions census
+
+```text
+ai sessions census [OPTIONS]
+```
+
+Print the live interactive Codex sessions this launcher manages as a JSON array of {thread_id, registry_record_id} rows. An empty array is a successful census with no live session and null means a required source could not be read. All three exit 0, so a caller reads the result from stdout. Read-only
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-j` | `--json` |  | Accepted for symmetry with `ai sessions list`; the output is always JSON |
+| `-h` | `--help` |  | Show this message and exit. |
+
 ## ai sessions enrol
 
 ```text
@@ -1652,15 +1810,21 @@ Arguments:
 ai sessions list [OPTIONS]
 ```
 
-List sessions as a table grouped by host, active sessions first. Personal profiles include their machine host group by default. Work, client and unclassified profiles show this host only. -a/--all adds inactive and canonical registry sessions in scope. Peer snapshots older than seven days are marked stale. -S/--scope requests host, group or fleet within the machine profile's limit. -g/--group-by and -s/--sort-by override the [sessions_list] defaults in config.toml. A running record from an earlier boot of this host that tmux and the process table prove gone shows as stale with cause host_reboot. -j/--json prints this host's records, each with earlier_boot_gone
+List sessions as a table grouped by host, active sessions first: every session in scope, active and inactive, unless a filter narrows it. Personal profiles include their machine host group by default. Work, client and unclassified profiles show this host only. -t/--status, -c/--client, -H/--host and -n/--name keep matching rows; each repeats or takes comma-separated values, which are ORed, and different filters are ANDed. -F/--sql-filter takes an SQL WHERE body over host, client, name, status, cause, changed and relaunch, for example "client IN ('codex', 'agy') AND status = 'active'", and replaces the [sessions_list] filter. -a/--all drops the [sessions_list] filter. Peer snapshots older than seven days are marked stale. -S/--scope requests host, group or fleet within the machine profile's limit. -C/--columns sets the exact columns and their order; -C, -g/--group-by and -s/--sort-by override the [sessions_list] defaults in config.toml. A table wider than the terminal splits into column blocks, each holding SESSION. A running record from an earlier boot of this host that tmux and the process table prove gone shows as stale with cause host_reboot. -j/--json prints this host's records, each with earlier_boot_gone
 
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-j` | `--json` |  | Print this host's registry records as JSON |
-| `-a` | `--all` |  | Include inactive and canonical registry sessions |
+| `-a` | `--all` |  | List every session in scope, dropping the [sessions_list] filter |
+| `-t` | `--status` | `STATUSES` | Keep these statuses: running, relaunched, stale, unknown, exited, stopped, remote, active, inactive |
+| `-c` | `--client` | `CLIENTS` | Keep these clients: claude-code (cc), codex (cx), antigravity (agy) or pi |
+| `-H` | `--host` | `GLOBS` | Keep hosts matching these IDs or globs |
+| `-n` | `--name` | `GLOBS` | Keep session names matching these names or globs |
+| `-F` | `--sql-filter` | `EXPR` | Keep rows matching an SQL WHERE body; empty for none |
 | `-S` | `--scope` | `[host\|group\|fleet]` | Request this host, its machine host group, or the fleet within the profile's limit |
-| `-g` | `--group-by` | `[host\|status\|relaunch\|none]` | Column to group rows by |
-| `-s` | `--sort-by` | `KEYS` | Comma-separated sort keys, first key first: status, name, changed, host, relaunch |
+| `-C` | `--columns` | `KEYS` | Comma-separated columns in display order: host, client, name, status, cause, changed, relaunch |
+| `-g` | `--group-by` | `[host\|status\|relaunch\|client\|none]` | Column to group rows by |
+| `-s` | `--sort-by` | `KEYS` | Comma-separated sort keys, first key first, each KEY or KEY:asc or KEY:desc: status, name, changed, host, relaunch, client, cause |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai sessions mark
@@ -1709,7 +1873,7 @@ Arguments:
 ai sessions publish [OPTIONS]
 ```
 
-Publish a snapshot of the session registry to the configured publication repo, when it has unpublished changes and the debounce window has passed
+Publish a session snapshot to the configured repo. A missing snapshot or a changed publication host ID publishes immediately. Other updates wait for the debounce window.
 
 | Short | Long | Value | Description |
 |---|---|---|---|
@@ -1835,17 +1999,26 @@ Arguments:
 ## ai sessions wind-down
 
 ```text
-ai sessions wind-down [OPTIONS] SLUG
+ai sessions wind-down [OPTIONS] [SLUG]
 ```
 
-Stop a running session for a maintenance window, recording maintenance_wind_down so the boot relaunch or a named relaunch brings it back
+Stop a running session for a maintenance window.
+
+With just a session name, stop the session and record maintenance_wind_down so boot replay or a named relaunch can bring it back.
+
+Full-exit callers require protocol version 1 from `ai sessions wind-down -o contract`. Bind the request to the current session generation. Preflight and arm read an object with `source` (maintenance or handoff), `reboot_auto_launch` (a resolved boolean), and `reboot_source`. Arm also needs the absolute path to the checkpoint JSON file. Its `name`, `request_id`, `generation`, `conversation_id`, and `agent` (the `pid` and `started_at` returned by preflight) bind the saved checkpoint to this exit.
+
+Proceed with native quit only when claim-quit returns `quit_authorized: true`. After submitting quit, report it with ack-quit. Retry complete until it verifies the stopped client, supervisor and tmux session, or read the current state with status. Cancel is available before quit is claimed. Admission checks automatic actions against the expected generation. Only a completed exit with reboot auto-launch enabled can be reserved by boot replay on a different boot. An explicit local named launch can supersede a completed exit.
 
 Arguments:
 
-- `SLUG`
+- `[SLUG]`
 
 | Short | Long | Value | Description |
 |---|---|---|---|
+| `-o` | `--operation` | `[contract\|preflight\|arm\|claim-quit\|ack-quit\|complete\|status\|admission\|cancel]` | Run a full-exit operation with JSON output. Preflight and arm read the request options as JSON from stdin. |
+| `-g` | `--generation` | `TEXT` | Expected launcher generation for the full-exit operation |
+| `-r` | `--request-id` | `TEXT` | Stable identifier shared by all operations for this full exit |
 | `-t` | `--timeout` | `FLOAT RANGE` | Seconds to wait for the session to exit  [default: 30.0; x>=0] |
 | `-d` | `--dry-run` |  | Check the session and print the plan without writing or stopping |
 | `-h` | `--help` |  | Show this message and exit. |
@@ -1891,13 +2064,48 @@ Arguments:
 | `-d` | `--delete` |  | Remove the verdict instead of setting it |
 | `-h` | `--help` |  | Show this message and exit. |
 
+## ai set-name-writes
+
+```text
+ai set-name-writes [OPTIONS] {on|off}
+```
+
+Session names: turn ordinary writes to the fleet's Dolt database on or off in one Dolt commit; turning them on refuses unless the policy is schema 2 on Dolt and the old ref still equals its frozen tip
+
+Arguments:
+
+- `{on|off}`
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai set-restart
+
+```text
+ai set-restart [OPTIONS] SESSION
+```
+
+Set or clear a session's restart overrides.
+
+Arguments:
+
+- `SESSION`
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-r` | `--relaunch` | `[never\|if_running\|always\|default]` | Process restart policy |
+| `-a` | `--reattach` | `[never\|if_running\|always\|default]` | Terminal reattach policy |
+| `-i` | `--after` | `TEXT` | Comma-separated machine_reboot and terminal_quit_or_crash values, or default |
+| `-h` | `--help` |  | Show this message and exit. |
+
 ## ai setup
 
 ```text
 ai setup [OPTIONS]
 ```
 
-Run interactive setup wizard
+Install direnv, tmux and zsh for sessions; pick this clone's CLAUDE.md
 
 | Short | Long | Value | Description |
 |---|---|---|---|
@@ -2170,7 +2378,7 @@ Arguments:
 ai update [OPTIONS]
 ```
 
-Update ai-cli-utils from the source tree (git pull + uv tool install)
+Update a local-clone install (git pull + uv tool install); PyPI: ai upgrade
 
 | Short | Long | Value | Description |
 |---|---|---|---|
@@ -2186,7 +2394,7 @@ Update ai-cli-utils from the source tree (git pull + uv tool install)
 ai upgrade [OPTIONS]
 ```
 
-Upgrade ai-cli-utils via uv tool upgrade
+Upgrade a PyPI install (uv tool upgrade); local clone: ai update
 
 | Short | Long | Value | Description |
 |---|---|---|---|
@@ -2271,7 +2479,7 @@ Machine-to-machine actions the session scripts, hooks and remote launches run. T
 | `ai internal refresh-template <tmux_session>` | Write a fresh session script from the session's metadata and print its path |
 | `ai internal release-color-slot <ai_name>` | Release the iTerm2 color slot a session held |
 | `ai internal resolve-background-target <cwd> <ai_name> [<tmux_session>] [--resume-follows] [--prompted] [--defer-hold-warning] [--session-id=UUID] [--held-seconds=N] [--hold-attempt=N] [--relaunch-started-at=SECONDS]` | Print the background session a launch should attach to, or exit with the hold or stopped status |
-| `ai internal resolve-chief-session [--machine-key KEY] [--fm-home DIR] [--name NAME]` | Print the running chief-of-staff session as JSON, or exit 1 when none runs here |
+| `ai internal resolve-chief-session [--machine-key KEY] [--fm-home DIR] [--name NAME]` | Print the running firstmate session as JSON, or exit 1 when none runs here |
 | `ai internal resolve-codex-display` | Print the display variables a Codex session needs |
 | `ai internal resolve-codex-session <ai_name>` | Print the Codex thread a session resumes |
 | `ai internal resolve-continue-target <cwd> <ai_name> [--restart]` | Print the Claude Code transcript a resume or restart continues |
@@ -2282,6 +2490,7 @@ Machine-to-machine actions the session scripts, hooks and remote launches run. T
 | `ai internal restart-pin <tmux_session> <title> \| --probe` | Resolve the transcript a restarting child resumes; --probe prints the protocol this build speaks |
 | `ai internal restart-remedy <tmux_session>` | Print the remedy for a fenced restart |
 | `ai internal restore-transcript <session_id>` | Restore an archived Claude Code transcript |
+| `ai internal resume-reconnect <handoff_json_path>` | Resume a remote transport reconnect loop in fresh code after an install update |
 | `ai internal return-tmux-client <tmux_session_id>` | Switch a tmux client back to the session it came from |
 | `ai internal revoke-heartbeat <session_id> <generation_token>` | Remove the heartbeat record a supervisor generation created |
 | `ai internal set-iterm2-name <tmux_session\|tty> <name>` | Rename the iTerm2 pane showing a session |

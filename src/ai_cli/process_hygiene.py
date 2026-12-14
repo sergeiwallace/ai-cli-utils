@@ -3,7 +3,6 @@ Process hygiene: detect and clean up orphaned ai-cli-managed processes.
 
 Tracked processes:
 - mosh-server:  High orphan risk — client disconnect leaves server running
-- signal-watch: Medium risk — tied to a tmux session that may be gone
 - ai memory watch / ai sync watch: Medium risk — launched per tmux session
 - autossh, circusd, nats-server: Low risk (intentionally persistent, report only)
 
@@ -17,6 +16,7 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import subprocess
@@ -72,17 +72,9 @@ def _capture_process_create_time(pid: int) -> float | None:
 
 def _clean_stale_transport_files() -> None:
     """Remove transport-*.json state files whose parent process is no longer alive."""
-    state_dir = _get_state_dir()
-    for f in state_dir.glob("transport-*.json"):
-        try:
-            data = json.loads(f.read_text())
-            parent_pid = data.get("parent_pid")
-            if parent_pid and not psutil.pid_exists(parent_pid):
-                raise ProcessLookupError(parent_pid)
-        except (ProcessLookupError, PermissionError):
-            f.unlink(missing_ok=True)
-        except Exception:
-            pass
+    from .transport import live_transport_states
+
+    live_transport_states(_get_state_dir())
 
 
 def _verdict_for(score: int) -> str:
@@ -337,40 +329,6 @@ def score_mosh_server(
     return score, detail
 
 
-def score_signal_watch(
-    pid: int,
-    age_seconds: float,
-    args: str,
-    tmux_sessions: dict[str, bool],
-) -> tuple[int, str]:
-    """
-    Score a signal-watch process.
-
-    Returns *(score, detail)*.
-    """
-    score = 0
-    reasons: list[str] = []
-
-    # Extract watched session ID from args: "ai internal signal-watch <project> <session>"
-    watched_session: str | None = None
-    parts = args.split()
-    for i, p in enumerate(parts):
-        if p == "signal-watch" and i + 2 < len(parts):
-            watched_session = parts[i + 2]  # session is the 2nd arg after signal-watch
-            break
-
-    if watched_session is not None and watched_session not in tmux_sessions:
-        score += 30
-        reasons.append(f"tmux session {watched_session!r} gone")
-
-    if age_seconds > 12 * 3600:
-        score += 20
-        reasons.append("age > 12h")
-
-    detail = ", ".join(reasons) if reasons else "active"
-    return score, detail
-
-
 def score_watcher(
     pid: int,
     age_seconds: float,
@@ -436,8 +394,6 @@ def collect_local_processes(
 
         if "mosh-server" in name or "mosh-server" in args:
             score, detail = score_mosh_server(pid, age, args, udp_ports, tmux_sessions, lsof_available)
-        elif "signal-watch" in args and "ai" in args:
-            score, detail = score_signal_watch(pid, age, args, tmux_sessions)
         elif ("memory" in args and "watch" in args and "ai" in args) or (
             "sync" in args and "watch" in args and "ai" in args
         ):
@@ -592,8 +548,6 @@ def _parse_remote_ps(stdout: str) -> list[ProcessInfo]:
             score, detail = score_mosh_server(row["pid"], age, args, set(), {}, lsof_available=False)
         elif name in ("nats-server",):
             score, detail = 0, "persistent"
-        elif "signal-watch" in args and "ai" in args:
-            score, detail = score_signal_watch(row["pid"], age, args, {})
         else:
             continue
 
@@ -758,12 +712,10 @@ def cmd_ps(
     # don't hang. Requires mullvad to be on PATH; silently skipped if not installed.
     vpn_host = remote_cfg.get("vpn_host", "") or remote_host
     if vpn_host and vpn_host != remote_host and remote_host:
-        try:
+        with contextlib.suppress(Exception):
             _vpn_result = subprocess.run(["mullvad", "status"], capture_output=True, text=True, timeout=2, check=False)
             if "Connected" in _vpn_result.stdout:
                 remote_host = vpn_host
-        except Exception:
-            pass
     hygiene_cfg = config.get("process_hygiene", {})
     cache_ttl = int(hygiene_cfg.get("cache_ttl_minutes", 30)) * 60
     idle_since_launch_hours = float(hygiene_cfg.get("idle_since_launch_hours", IDLE_SINCE_LAUNCH_HOURS))

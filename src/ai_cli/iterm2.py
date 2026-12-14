@@ -398,7 +398,7 @@ def _assign_iterm2_color_slot(ai_name: str, engine: str, project_name: str = "")
             # different sessions get different colors instead of all piling on slot 0.
             import hashlib as _hashlib
 
-            _fallback_idx = int(_hashlib.md5(ai_name.encode()).hexdigest(), 16) % len(palette)
+            _fallback_idx = int(_hashlib.sha256(ai_name.encode()).hexdigest(), 16) % len(palette)
 
             use_avoidance = cfg.get("iterm2", {}).get("color", {}).get("collision_avoidance", True)
             # A human-named session (a letters tail) prefers the slot its name maps to, so the
@@ -737,7 +737,7 @@ def _current_pane_tty() -> str:
     return ""
 
 
-def _configure_tmux_for_iterm2(session_id: str) -> None:
+def _configure_tmux_for_iterm2(session_id: str, *, socket: str | None = None) -> None:
     """Enable DCS passthrough and disable auto-rename for a tmux session.
 
     Two options together ensure the bash script's DCS-wrapped SetProfile /
@@ -753,21 +753,25 @@ def _configure_tmux_for_iterm2(session_id: str) -> None:
     Both options are silently ignored on tmux versions that don't support them.
     """
     if _is_iterm2():
-        passthrough_cmd = tmux_binary.argv("set-option", "-p", "-t", session_id, "allow-passthrough", "all")
+        passthrough_cmd = tmux_binary.argv_for_socket(
+            socket, "set-option", "-p", "-t", session_id, "allow-passthrough", "all"
+        )
     else:
-        passthrough_cmd = tmux_binary.argv("set-option", "-p", "-u", "-t", session_id, "allow-passthrough")
+        passthrough_cmd = tmux_binary.argv_for_socket(
+            socket, "set-option", "-p", "-u", "-t", session_id, "allow-passthrough"
+        )
     subprocess.run(passthrough_cmd, capture_output=True, check=False)
     subprocess.run(
-        tmux_binary.argv("set-window-option", "-t", session_id, "automatic-rename", "off"),
+        tmux_binary.argv_for_socket(socket, "set-window-option", "-t", session_id, "automatic-rename", "off"),
         capture_output=True,
         check=False,
     )
 
 
-def _rename_tmux_window(session_id: str, name: str) -> None:
+def _rename_tmux_window(session_id: str, name: str, *, socket: str | None = None) -> None:
     """Set the tmux window name shown in tmux's native status line."""
     subprocess.run(
-        tmux_binary.argv("rename-window", "-t", session_id, name),
+        tmux_binary.argv_for_socket(socket, "rename-window", "-t", session_id, name),
         capture_output=True,
         check=False,
     )
@@ -809,7 +813,7 @@ def _emit_iterm2_profile_setup(
         color_hex = f"#{palette[0][1]}" if palette else "#e74c3c"
 
     # Generate icon + Dynamic Profile
-    try:
+    with contextlib.suppress(Exception):  # Icon generation failure must never block session launch
         from . import icon_generator as _ig
 
         # Resolve icon_color via defaults → project → session
@@ -830,8 +834,6 @@ def _emit_iterm2_profile_setup(
         import time as _time
 
         _time.sleep(0.3)
-    except Exception:
-        pass  # Icon generation failure must never block session launch
 
     # Emit profile/color/title sequences
     profile_name = f"ai-cli:{ai_name}"

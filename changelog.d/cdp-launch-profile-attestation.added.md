@@ -1,0 +1,1 @@
+- Emit `ai-cli-cdp-launch-v1` profile attestation records (`cdp-<port>.attestation.json` and per-launch profile sentinel) on `ai cdp start` and pass an explicit `--profile-directory` (configurable via `[cdp].profile_directory`, defaulting to `Default`).

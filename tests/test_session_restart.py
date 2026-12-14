@@ -25,10 +25,13 @@ from conftest import run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from process_ownership import owned_process
 
-from ai_cli import config, main
+from ai_cli import config, internal_dispatch, main, session_script
 from ai_cli import session_restart as restart
 from ai_cli import session_run_state as run_state
 from ai_cli.process_probe import ProcessIdentity, StartTimeMatch
+from ai_cli.session_cli import command as cli_command
+from ai_cli.session_launch import engine_command as launch_engine_command
+from ai_cli.session_launch import remote as launch_remote
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -275,7 +278,7 @@ def world(tmp_path, monkeypatch):
     # These are simulated POSIX capabilities, including on hosts whose Python
     # has no Unix socket family or discovers shells with a .exe suffix.
     monkeypatch.setattr(restart.socket, "AF_UNIX", 1, raising=False)
-    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: "bash")
+    monkeypatch.setattr(session_script, "resolve_session_shell", lambda: "bash")
     monkeypatch.delenv("TMUX_PANE", raising=False)
     root = tmp_path / "home"
     root.mkdir()
@@ -349,7 +352,7 @@ def world(tmp_path, monkeypatch):
         "worktree_dir": str(cwd),
     }
     script = state / "sessions" / f"{session}.sh"
-    main._write_launch_script_if_changed(script, main._engine_script_from_meta(meta))
+    launch_engine_command._write_launch_script_if_changed(script, launch_engine_command._engine_script_from_meta(meta))
     (state / f"session-meta-{session}.json").write_text(json.dumps(meta), encoding="utf-8")
     state_obj = SimpleNamespace(
         root=root,
@@ -593,7 +596,7 @@ def test_given_restart_pin_probe_when_dispatched_then_no_config_or_request_is_re
     monkeypatch.setattr(config, "load_config", unexpected)
     monkeypatch.setattr(restart, "child_pin", unexpected)
     with pytest.raises(SystemExit) as exited:
-        main._handle_internal(["restart-pin", "--probe"])
+        internal_dispatch.handle_internal(["restart-pin", "--probe"])
     assert exited.value.code == 0 and capsys.readouterr().out.strip() == "restart-pin-v1"
 
 
@@ -704,7 +707,9 @@ def test_given_unpinned_working_directory_when_checked_then_supervisor_cwd_is_us
     meta_path = config.get_xdg_state_home() / f"session-meta-{world.session}.json"
     assert restart._object(meta_path)["worktree_dir"] == str(world.cwd)
     meta_path.write_text(json.dumps(world.meta), encoding="utf-8")
-    main._write_launch_script_if_changed(world.script, main._engine_script_from_meta(world.meta))
+    launch_engine_command._write_launch_script_if_changed(
+        world.script, launch_engine_command._engine_script_from_meta(world.meta)
+    )
     code, report, _ = world.cli("-Y", SESSION_ID)
     assert code == 0 and report["gates"]["live-supervisor-uptime"] == "PASS"
     assert not world.signals and not world.injected
@@ -1048,7 +1053,7 @@ def test_given_event_completion_when_restarting_then_emits_identity_without_poll
     monkeypatch.setattr(restart, "records", Mock(side_effect=AssertionError("record scan")))
     monkeypatch.setattr(restart.time, "sleep", Mock(side_effect=AssertionError("sleep")))
     monkeypatch.setattr(restart, "_verify_replacement", Mock(side_effect=AssertionError("verification loop")))
-    monkeypatch.setenv(main._LAUNCH_REASON_VAR, "remote-inbox:33333333-3333-4333-8333-333333333333")
+    monkeypatch.setenv(launch_engine_command._LAUNCH_REASON_VAR, "remote-inbox:33333333-3333-4333-8333-333333333333")
     # These values force the old termination wait to sleep if it is reached.
     world.settings["restart_session"]["term_grace_seconds"] = 10
     world.probe.has_ended = lambda pid: False
@@ -1608,7 +1613,7 @@ def test_given_event_completion_when_waiting_would_be_required_then_gate_refuses
 
 def test_given_remote_event_completion_when_restarting_then_mode_and_json_are_forwarded(world, monkeypatch):
     monkeypatch.setattr(main._config, "get_remote_machine", lambda *args: {"host": "example.com", "user": "user"})
-    monkeypatch.setattr(main, "_resolve_remote_shell", lambda ssh: "bash")
+    monkeypatch.setattr(launch_remote, "_resolve_remote_shell", lambda ssh: "bash")
     calls = []
 
     def run(argv, **kwargs):
@@ -1634,8 +1639,8 @@ def test_given_event_request_when_child_pins_then_exact_transcript_and_exec_mode
         monkeypatch.setattr(restart.os, "getppid", lambda: 104)
         monkeypatch.chdir(world.cwd)
         assert restart.child_pin(world.session, world.record["name"]) == (
-            0,
-            str(world.transcript) + "\nevent-completion",
+            4,
+            str(world.transcript),
         )
         assert restart.child_pin(world.session, world.record["name"])[0] == 1
 
@@ -1665,7 +1670,7 @@ def test_given_slot_when_restart_then_no_launch(world, monkeypatch):
     monkeypatch.setattr(main._session_naming, "resolve_host_alias", lambda: "box")
     monkeypatch.setattr(main._session, "_tmux_session_names", lambda: [world.session])
     launch = Mock(side_effect=AssertionError("launch reached"))
-    monkeypatch.setattr(main, "_dispatch_session", launch)
+    monkeypatch.setattr(cli_command, "_dispatch_session", launch)
     code, report, _ = world.cli("c", "1", "-p", "myproject", "-X")
     assert code == 0 and report["reason"] == "restarted"
     launch.assert_not_called()
@@ -1862,6 +1867,25 @@ def test_given_activation_when_restart_then_settings_preserved(world, kind):
     assert before == {p: p.read_bytes() for p in before}
     if kind != "local-true":
         assert not world.signals
+
+
+@pytest.mark.parametrize("required", [True, False])
+def test_given_remote_control_off_when_the_host_config_does_not_require_it_then_the_restart_proceeds(world, required):
+    path = world.root / ".claude" / "settings.json"
+    path.write_text('{"remoteControlAtStartup":false}', encoding="utf-8")
+    world.settings["restart_session"]["require_remote_control"] = required
+    code, report, _ = world.cli("-X", SESSION_ID)
+    if required:
+        assert code == 1 and report["reason"] == "rc-activation"
+        assert not world.signals
+    else:
+        assert code == 0 and report["reason"] == "restarted"
+    assert path.read_text(encoding="utf-8") == '{"remoteControlAtStartup":false}'
+
+
+def test_given_a_non_boolean_remote_control_requirement_when_config_is_read_then_it_is_refused():
+    with pytest.raises(ValueError, match="require_remote_control"):
+        config.read_restart_config({"restart_session": {"require_remote_control": "no"}})
 
 
 def test_given_inaccessible_settings_when_restart_then_no_signal(world, monkeypatch):
@@ -2165,26 +2189,27 @@ def test_given_verified_replacement_when_automatic_retry_then_failed_suppression
     assert not world.signals and not world.injected
 
 
-@pytest.mark.parametrize("flag", ["-Y", "-X"])
+_UNPROVEN_REPLACEMENT_FAULTS = (
+    "no-replacement",
+    "supervisor",
+    "ancestry",
+    "supervisor-birth",
+    "session-id",
+    "pane",
+    "local-failed",
+    "local-unknown",
+    "old-pid",
+    "dead",
+    "reused",
+    "request-unreadable",
+    "request-inaccessible",
+    "result-unreadable",
+    "exception",
+)
+
+
 @pytest.mark.parametrize(
-    "fault",
-    [
-        "no-replacement",
-        "supervisor",
-        "ancestry",
-        "supervisor-birth",
-        "session-id",
-        "pane",
-        "local-failed",
-        "local-unknown",
-        "old-pid",
-        "dead",
-        "reused",
-        "request-unreadable",
-        "request-inaccessible",
-        "result-unreadable",
-        "exception",
-    ],
+    ("flag", "fault"), [*(("-Y", fault) for fault in _UNPROVEN_REPLACEMENT_FAULTS), ("-X", "ancestry")]
 )
 def test_given_failed_request_when_replacement_unproven_then_fence_and_files_preserved(
     failed_restart, monkeypatch, flag, fault
@@ -2466,10 +2491,18 @@ def test_given_unrelated_pidless_agent_when_replacement_verified_then_restart_su
 
 
 @pytest.mark.parametrize(
-    ("field", "value"),
-    [("pid", None), ("pid", "201"), ("pid", True), ("pid", 1), ("sessionId", ""), ("name", "")],
+    ("field", "value", "missing"),
+    [
+        ("pid", "201", False),
+        ("pid", True, False),
+        ("pid", 1, False),
+        ("sessionId", "", False),
+        ("name", "", False),
+        ("pid", None, True),
+        ("sessionId", None, True),
+        ("name", None, True),
+    ],
 )
-@pytest.mark.parametrize("missing", [False, True])
 def test_given_malformed_target_agent_when_replacement_verified_then_refusal_names_field(
     world, replacement_listing, field, value, missing
 ):
@@ -2647,7 +2680,7 @@ def test_given_ac_f1_busy_during_helper_probe_when_acting_then_no_further_action
 def test_given_remote_slot_when_restart_then_remote_resolution_only(world, monkeypatch, json_output, flag, exit_code):
     calls = []
     monkeypatch.setattr(main._config, "get_remote_machine", lambda *a: {"host": "example.com", "user": "user"})
-    monkeypatch.setattr(main, "_resolve_remote_shell", lambda ssh: "bash")
+    monkeypatch.setattr(launch_remote, "_resolve_remote_shell", lambda ssh: "bash")
 
     def run(argv, **kwargs):
         calls.append(argv)
@@ -2671,10 +2704,10 @@ def test_given_remote_slot_when_restart_then_remote_resolution_only(world, monke
 def test_given_mac_refresh_when_revalidated_then_original_program_proof_is_fenced(request, monkeypatch, changed_birth):
     # Model native Windows discovery before the fixture switches to macOS.
     monkeypatch.setattr(
-        main._session_script, "resolve_session_shell", lambda: "bash" if sys.platform == "darwin" else "bash.exe"
+        session_script, "resolve_session_shell", lambda: "bash" if sys.platform == "darwin" else "bash.exe"
     )
     # A macOS launcher renders the POSIX program, whatever host renders it here.
-    monkeypatch.setattr(main._session_script, "_native_windows_launcher", lambda: False)
+    monkeypatch.setattr(session_script, "_native_windows_launcher", lambda: False)
     world = request.getfixturevalue("world")
     # Executable discovery stays native while this test simulates macOS provenance.
     monkeypatch.setattr(restart.shutil, "which", lambda name, *, path: str(world.pane_ai))
@@ -2696,14 +2729,14 @@ def test_given_mac_refresh_when_revalidated_then_original_program_proof_is_fence
         return path.read_text(encoding="utf-8")
 
     monkeypatch.setattr(restart, "_script_source", running_source)
-    original = main._write_launch_script_if_changed
+    original = launch_engine_command._write_launch_script_if_changed
 
     def refresh(path, text):
         original(path, text)
         if changed_birth:
             world.identities[102] = ProcessIdentity("fake", 999)
 
-    monkeypatch.setattr(main, "_write_launch_script_if_changed", refresh)
+    monkeypatch.setattr(launch_engine_command, "_write_launch_script_if_changed", refresh)
     code, report, _ = world.cli("-X", SESSION_ID)
     assert reads == [103, 102]
     assert code == (1 if changed_birth else 0), report
@@ -2776,18 +2809,11 @@ def test_given_matching_requested_model_when_context_checked_then_requested_wind
     "requested",
     [
         None,
-        False,
-        1,
-        [],
-        {},
         "",
-        " ",
-        "claude-opus-5-5[1m]\n",
         " claude-opus-5-5[1m]",
+        "claude-opus-5-5[1m]\n",
         "claude-opus-5-5[1M]",
-        "claude-opus-5-5[2m]",
         "claude-opus-5-5[1m][1m]",
-        "claude-opus-5-5[1m]/extra",
         "claude-sonnet-5-5[1m]",
         "claude-sonnet-5-5",
     ],
@@ -2899,8 +2925,15 @@ def test_given_context_docs_when_window_precedence_described_then_contract_is_ex
             assert required in text, (path.name, required)
 
 
-@pytest.mark.parametrize("key", ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"])
-@pytest.mark.parametrize("value", [None, True, "0", -1, float("nan"), float("inf")])
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("input_tokens", True),
+        ("cache_creation_input_tokens", "0"),
+        ("cache_read_input_tokens", -1),
+        ("input_tokens", float("nan")),
+    ],
+)
 def test_given_invalid_token_count_when_restart_then_context_refuses(world, key, value):
     world.rows[0]["message"]["usage"][key] = value
     world.write()

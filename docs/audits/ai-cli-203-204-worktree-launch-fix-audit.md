@@ -798,6 +798,7 @@ in one round was the signal to stop and hand this to a more careful, dedicated p
 <a id="ad-1"></a>
 
 ### AD-1: Concurrent worktree creation policy — [PENDING]
+<!-- decision-record: chosen-option=PENDING; ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 **Context:** DV-1 confirms that two launchers can race between registration probing and Git add,
 and the loser can report creation after both of its add attempts failed. The team must choose the

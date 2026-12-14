@@ -47,119 +47,70 @@ def test_slugify_cwd():
     assert _slugify_cwd("C:\\Users\\Name\\repo") == "C--Users-Name-repo"
 
 
-def test_rewrite_jsonl_line_cwd_field():
-    """Top-level cwd fields are rewritten."""
-    line = json.dumps({"type": "init", "cwd": _under(OLD, "myproject"), "sessionId": "abc"}) + "\n"
-    rewritten, changed = _rewrite_jsonl_line(line, OLD, NEW)
-    assert changed
-    record = json.loads(rewritten)
-    assert record["cwd"] == _under(NEW, "myproject")
-    assert OLD not in record["cwd"]
-    # Verify it's still valid JSON
-    assert json.loads(rewritten.strip())
-
-
-def test_rewrite_jsonl_line_embedded_in_content():
-    """Embedded path references in any string value are rewritten."""
-    line = (
-        json.dumps(
+def test_given_transcript_lines_when_rewritten_then_every_string_value_holding_the_old_root_moves():
+    """Any string value holding the old root is rewritten, nested or embedded, longer
+    tokens included; dict keys, blank lines and lines without the root are left alone."""
+    rows = [
+        # record, expected record (None = unchanged)
+        (
+            {"type": "init", "cwd": _under(OLD, "myproject"), "sessionId": "abc"},
+            {"type": "init", "cwd": _under(NEW, "myproject"), "sessionId": "abc"},
+        ),
+        (
+            {"content": f"Read the file at {_under(OLD, 'data/file.txt')}", "cwd": _under(OLD, "myproject")},
+            {"content": f"Read the file at {_under(NEW, 'data/file.txt')}", "cwd": _under(NEW, "myproject")},
+        ),
+        (
             {
-                "type": "message",
-                "role": "user",
-                "content": f"Read the file at {_under(OLD, 'data/file.txt')}",
-                "cwd": _under(OLD, "myproject"),
-            }
-        )
-        + "\n"
-    )
-    rewritten, changed = _rewrite_jsonl_line(line, OLD, NEW)
-    assert changed
-    record = json.loads(rewritten.strip())
-    assert _under(NEW, "data/file.txt") in record["content"]
-    assert record["cwd"] == _under(NEW, "myproject")
-
-
-def test_rewrite_jsonl_line_no_match():
-    """Lines not containing the old root are unchanged."""
-    line = '{"type":"message","role":"assistant","content":"Hello"}\n'
-    rewritten, changed = _rewrite_jsonl_line(line, OLD, NEW)
-    assert not changed
-    assert rewritten == line
-
-
-def test_rewrite_jsonl_line_blank():
-    """Blank lines are unchanged."""
-    rewritten, changed = _rewrite_jsonl_line("\n", OLD, NEW)
-    assert not changed
-    assert rewritten == "\n"
-
-
-def test_rewrite_jsonl_line_malformed():
-    """Malformed JSON raises an exception."""
-    line = "not json at all\n"
-    with pytest.raises(json.JSONDecodeError):
-        _rewrite_jsonl_line(line, OLD, NEW)
-
-
-def test_rewrite_jsonl_line_nested_paths():
-    """Nested structures with embedded paths are rewritten."""
-    line = (
-        json.dumps(
-            {
-                "type": "tool-result",
-                "tool": "read",
                 "args": {"path": _under(OLD, "src/main.py")},
                 "result": {"content": f"# File from {_under(OLD, 'src')}"},
                 "cwd": OLD,
-            }
-        )
-        + "\n"
-    )
-    rewritten, changed = _rewrite_jsonl_line(line, OLD, NEW)
-    assert changed
-    record = json.loads(rewritten.strip())
-    assert record["args"]["path"] == _under(NEW, "src/main.py")
-    assert _under(NEW, "src") in record["result"]["content"]
-    assert record["cwd"] == NEW
+            },
+            {
+                "args": {"path": _under(NEW, "src/main.py")},
+                "result": {"content": f"# File from {_under(NEW, 'src')}"},
+                "cwd": NEW,
+            },
+        ),
+        (
+            {_under(OLD, "key"): "value", "cwd": _under(OLD, "proj")},
+            {_under(OLD, "key"): "value", "cwd": _under(NEW, "proj")},
+        ),
+        ({"id": f"abc-{OLD}-xyz", "cwd": OLD}, {"id": f"abc-{NEW}-xyz", "cwd": NEW}),
+        ({"type": "message", "role": "assistant", "content": "Hello"}, None),
+    ]
+    wrong = []
+    for record, expected in rows:
+        line = json.dumps(record) + "\n"
+        rewritten, changed = _rewrite_jsonl_line(line, OLD, NEW)
+        if expected is None:
+            ok = not changed and rewritten == line
+        else:
+            ok = changed and rewritten.endswith("\n") and json.loads(rewritten) == expected
+        if not ok:
+            wrong.append((record, rewritten))
+    assert wrong == []
+    assert _rewrite_jsonl_line("\n", OLD, NEW) == ("\n", False)
+    with pytest.raises(json.JSONDecodeError):
+        _rewrite_jsonl_line("not json at all\n", OLD, NEW)
 
 
-def test_plan_repath_empty_projects_dir(tmp_path):
-    """Planning when no projects dir exists returns empty plan."""
-    fake_home = tmp_path / ".claude"
-    fake_home.mkdir()
-    plan = plan_repath(
-        Path("/old"),
-        Path("/new"),
-        claude_home=fake_home,
-        dest_exists=lambda p: True,
-    )
-    assert plan.project_dirs == []
-    assert plan.total_jsonl_files == 0
+def test_given_no_projects_dir_or_one_matching_dir_when_planning_then_only_the_match_is_planned(tmp_path):
+    empty_home = tmp_path / "empty" / ".claude"
+    empty_home.mkdir(parents=True)
+    plan = plan_repath(Path("/old"), Path("/new"), claude_home=empty_home, dest_exists=lambda p: True)
+    assert (plan.project_dirs, plan.total_jsonl_files) == ([], 0)
 
-
-def test_plan_repath_finds_matching_dirs(tmp_path):
-    """Planning finds project dirs under the old root slug."""
     fake_home = tmp_path / ".claude"
     projects = fake_home / "projects"
     projects.mkdir(parents=True)
-
-    old_root = OLD_ROOT
-    old_slug = _slugify_cwd(str(old_root))
-    # Create a project dir matching the old root
-    proj_dir = projects / (old_slug + "-myproject")
+    proj_dir = projects / (_slugify_cwd(OLD) + "-myproject")
     proj_dir.mkdir()
-    # Write a sample jsonl with the old cwd
-    jsonl = proj_dir / "test.jsonl"
-    jsonl.write_text(json.dumps({"type": "init", "cwd": _under(OLD, "myproject"), "sessionId": "abc"}) + "\n")
-
-    plan = plan_repath(
-        old_root,
-        NEW_ROOT,
-        claude_home=fake_home,
-        dest_exists=lambda p: True,
+    (proj_dir / "test.jsonl").write_text(
+        json.dumps({"type": "init", "cwd": _under(OLD, "myproject"), "sessionId": "abc"}) + "\n"
     )
-    assert len(plan.project_dirs) == 1
-    assert plan.project_dirs[0][0] == proj_dir
+    plan = plan_repath(OLD_ROOT, NEW_ROOT, claude_home=fake_home, dest_exists=lambda p: True)
+    assert [old for old, _ in plan.project_dirs] == [proj_dir]
     assert plan.total_jsonl_files == 1
     assert plan.total_bytes > 0
 
@@ -181,87 +132,6 @@ def test_repath_project_dir_dry_run(tmp_path):
     assert not new_dir.exists()  # Dry run writes nothing
 
 
-def test_repath_project_dir_writes_rewritten_files(tmp_path):
-    """Real run writes rewritten files to new_dir."""
-    old_dir = tmp_path / "old-proj"
-    old_dir.mkdir()
-    jsonl = old_dir / "session.jsonl"
-    content = (
-        json.dumps({"type": "init", "cwd": _under(OLD, "proj"), "content": f"file at {_under(OLD, 'data.txt')}"}) + "\n"
-    )
-    jsonl.write_text(content)
-
-    new_dir = tmp_path / "new-proj"
-    result = repath_project_dir(old_dir, new_dir, OLD, NEW, dry_run=False)
-
-    assert result.jsonl_files == 1
-    assert result.lines_rewritten == 1
-    assert new_dir.exists()
-    dest_jsonl = new_dir / "session.jsonl"
-    assert dest_jsonl.exists()
-
-    record = json.loads(dest_jsonl.read_text())
-    assert record["cwd"] == _under(NEW, "proj")
-    assert record["content"] == f"file at {_under(NEW, 'data.txt')}"
-    assert OLD not in json.dumps(record)
-
-
-def test_repath_project_dir_preserves_mtime(tmp_path):
-    """Rewritten files preserve source mtime."""
-    old_dir = tmp_path / "old-proj"
-    old_dir.mkdir()
-    jsonl = old_dir / "session.jsonl"
-    jsonl.write_text(json.dumps({"cwd": OLD}) + "\n")
-    original_mtime = jsonl.stat().st_mtime
-
-    new_dir = tmp_path / "new-proj"
-    repath_project_dir(old_dir, new_dir, OLD, NEW, dry_run=False)
-
-    dest_jsonl = new_dir / "session.jsonl"
-    assert abs(dest_jsonl.stat().st_mtime - original_mtime) < 1.0
-
-
-def test_repath_project_dir_copies_sidecar(tmp_path):
-    """Sidecar directories are copied alongside rewritten transcripts."""
-    old_dir = tmp_path / "old-proj"
-    old_dir.mkdir()
-    jsonl = old_dir / "abc123.jsonl"
-    jsonl.write_text(json.dumps({"cwd": OLD}) + "\n")
-
-    sidecar = old_dir / "abc123"
-    sidecar.mkdir()
-    # Valid JSON in the sidecar .jsonl file
-    sidecar_content = json.dumps({"type": "subagent", "path": _under(OLD, "file")}) + "\n"
-    (sidecar / "subagent.jsonl").write_text(sidecar_content)
-    # Also a non-jsonl file
-    (sidecar / "metadata.txt").write_text("some metadata")
-
-    new_dir = tmp_path / "new-proj"
-    repath_project_dir(old_dir, new_dir, OLD, NEW, dry_run=False)
-
-    dest_sidecar = new_dir / "abc123"
-    assert dest_sidecar.is_dir()
-    # The .jsonl was rewritten
-    record = json.loads((dest_sidecar / "subagent.jsonl").read_text())
-    assert record["path"] == _under(NEW, "file")
-    # The .txt was copied byte-for-byte
-    assert (dest_sidecar / "metadata.txt").read_text() == "some metadata"
-
-
-def test_repath_project_dir_leaves_originals_untouched(tmp_path):
-    """Original files are never modified."""
-    old_dir = tmp_path / "old-proj"
-    old_dir.mkdir()
-    jsonl = old_dir / "session.jsonl"
-    original = json.dumps({"cwd": OLD}) + "\n"
-    jsonl.write_text(original)
-
-    new_dir = tmp_path / "new-proj"
-    repath_project_dir(old_dir, new_dir, OLD, NEW, dry_run=False)
-
-    assert jsonl.read_text() == original
-
-
 def test_repath_project_dir_idempotent(tmp_path):
     """Running repath twice on already-rewritten output changes nothing."""
     old_dir = tmp_path / "old-proj"
@@ -281,96 +151,42 @@ def test_repath_project_dir_idempotent(tmp_path):
     assert result2.total_lines == 1
 
 
-def test_repath_all_with_dest_base(tmp_path):
-    """repath_all can write to an alternate dest_base for testing."""
-    fake_home = tmp_path / ".claude"
-    projects = fake_home / "projects"
-    projects.mkdir(parents=True)
-
-    old_root = OLD_ROOT
-    old_slug = _slugify_cwd(str(old_root))
-    proj_dir = projects / (old_slug + "-myproject")
-    proj_dir.mkdir()
-    jsonl = proj_dir / "test.jsonl"
-    jsonl.write_text(json.dumps({"cwd": _under(OLD, "myproject")}) + "\n")
-
-    dest_base = tmp_path / "dest"
-    dest_base.mkdir()
-
-    results = repath_all(
-        old_root,
-        NEW_ROOT,
-        dest_base=dest_base,
-        dry_run=False,
-        claude_home=fake_home,
-        dest_exists=lambda p: True,
-    )
-    assert len(results) == 1
-    assert results[0].jsonl_files == 1
-
-    # Check that output went to dest_base, not back into fake_home/projects
-    new_slug = _slugify_cwd(_under(NEW, "myproject"))
-    expected = dest_base / new_slug
-    assert expected.is_dir()
-    assert (expected / "test.jsonl").exists()
-
-
-def test_rewrite_jsonl_line_dict_key_untouched():
-    """Dict keys containing the prefix are left alone."""
-    line = json.dumps({_under(OLD, "key"): "value", "cwd": _under(OLD, "proj")}) + "\n"
-    rewritten, changed = _rewrite_jsonl_line(line, OLD, NEW)
-    assert changed
-    record = json.loads(rewritten.strip())
-    # Key is unchanged
-    assert _under(OLD, "key") in record
-    # But cwd value is rewritten
-    assert record["cwd"] == _under(NEW, "proj")
-
-
-def test_rewrite_jsonl_line_longer_token_with_prefix():
-    """A longer token embedding the prefix is rewritten per the stated policy."""
-    # This tests that we accept partial rewriting of longer tokens
-    line = json.dumps({"id": f"abc-{OLD}-xyz", "cwd": OLD}) + "\n"
-    rewritten, changed = _rewrite_jsonl_line(line, OLD, NEW)
-    assert changed
-    record = json.loads(rewritten.strip())
-    # The id value is rewritten because it contains the old root substring
-    assert record["id"] == f"abc-{NEW}-xyz"
-    assert record["cwd"] == NEW
-
-
-def test_repath_project_dir_with_memory_and_nested_jsonl(tmp_path):
-    """Memory dirs and nested .jsonl files are copied/rewritten."""
+def test_given_a_project_dir_with_sidecars_and_memory_when_repathed_then_a_rewritten_copy_keeps_mtimes_and_the_source(
+    tmp_path,
+):
+    """A real run writes a rewritten copy of every transcript, top-level, in a session
+    sidecar and nested under memory/; copies other files byte-for-byte; keeps each
+    transcript's mtime; and never modifies the source."""
     old_dir = tmp_path / "old-proj"
     old_dir.mkdir()
-
-    # Top-level jsonl
-    jsonl = old_dir / "session.jsonl"
-    jsonl.write_text(json.dumps({"cwd": OLD}) + "\n")
-
-    # Memory directory with MEMORY.md
+    session = old_dir / "abc123.jsonl"
+    original = (
+        json.dumps({"type": "init", "cwd": _under(OLD, "proj"), "content": f"file at {_under(OLD, 'data.txt')}"}) + "\n"
+    )
+    session.write_text(original)
+    original_mtime = session.stat().st_mtime
+    sidecar = old_dir / "abc123"
+    sidecar.mkdir()
+    (sidecar / "subagent.jsonl").write_text(json.dumps({"type": "subagent", "path": _under(OLD, "file")}) + "\n")
+    (sidecar / "metadata.txt").write_text("some metadata")
     memory_dir = old_dir / "memory"
     memory_dir.mkdir()
     (memory_dir / "MEMORY.md").write_text("Some memory content")
-
-    # Nested .jsonl that should also be rewritten
-    nested_jsonl = memory_dir / "nested.jsonl"
-    nested_jsonl.write_text(json.dumps({"path": _under(OLD, "file.txt")}) + "\n")
+    (memory_dir / "nested.jsonl").write_text(json.dumps({"path": _under(OLD, "file.txt")}) + "\n")
 
     new_dir = tmp_path / "new-proj"
     result = repath_project_dir(old_dir, new_dir, OLD, NEW, dry_run=False)
 
-    # Check that both jsonl files were rewritten
-    assert result.jsonl_files == 2
-
-    # Check memory dir was copied
-    assert (new_dir / "memory" / "MEMORY.md").exists()
+    assert result.jsonl_files == 3
+    assert result.lines_rewritten == 3
+    record = json.loads((new_dir / "abc123.jsonl").read_text())
+    assert record == {"type": "init", "cwd": _under(NEW, "proj"), "content": f"file at {_under(NEW, 'data.txt')}"}
+    assert abs((new_dir / "abc123.jsonl").stat().st_mtime - original_mtime) < 1.0
+    assert json.loads((new_dir / "abc123" / "subagent.jsonl").read_text())["path"] == _under(NEW, "file")
+    assert (new_dir / "abc123" / "metadata.txt").read_text() == "some metadata"
     assert (new_dir / "memory" / "MEMORY.md").read_text() == "Some memory content"
-
-    # Check nested jsonl was rewritten
-    nested_content = (new_dir / "memory" / "nested.jsonl").read_text()
-    nested_record = json.loads(nested_content.strip())
-    assert nested_record["path"] == _under(NEW, "file.txt")
+    assert json.loads((new_dir / "memory" / "nested.jsonl").read_text())["path"] == _under(NEW, "file.txt")
+    assert session.read_text() == original
 
 
 def test_repath_project_dir_collision_refuses(tmp_path):

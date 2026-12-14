@@ -1068,7 +1068,9 @@ def test_given_leaked_parent_supervising_nested_pytest_controller_and_worker_whe
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
-                Path({str(worker_ready)!r}).write_text(
+                ready = Path({str(worker_ready)!r})
+                partial = ready.with_name(ready.name + ".partial")
+                partial.write_text(
                     json.dumps(
                         {{
                             "pid": pid,
@@ -1079,6 +1081,7 @@ def test_given_leaked_parent_supervising_nested_pytest_controller_and_worker_whe
                     ),
                     encoding="utf-8",
                 )
+                os.replace(partial, ready)
                 time.sleep(60)
         """),
         encoding="utf-8",
@@ -1118,7 +1121,14 @@ def test_given_leaked_parent_supervising_nested_pytest_controller_and_worker_whe
             while not ready.exists() and time.monotonic() < deadline:
                 time.sleep(0.05)
             assert ready.exists(), "nested xdist worker did not start"
-            worker = json.loads(ready.read_text(encoding="utf-8"))
+            while True:
+                try:
+                    worker = json.loads(ready.read_text(encoding="utf-8"))
+                    break
+                except PermissionError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
             print(
                 json.dumps(
                     {{
@@ -1503,7 +1513,14 @@ def test_given_wrapper_running_inner_pytest_when_sweeping_then_inner_pytest_is_e
             while not ready.exists() and time.monotonic() < deadline:
                 time.sleep(0.05)
             assert ready.exists()
-            inner_info = json.loads(ready.read_text(encoding="utf-8"))
+            while True:
+                try:
+                    inner_info = json.loads(ready.read_text(encoding="utf-8"))
+                    break
+                except PermissionError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
             print(
                 json.dumps(
                     {{
@@ -2596,3 +2613,77 @@ def test_given_older_orphan_matching_recycled_parent_pid_when_reaping_then_skips
     assert older_orphan.terminated is False
     assert older_orphan.killed is False
     assert older_orphan.alive is True
+
+
+def test_given_leaked_process_with_pytest_current_test_when_formatted_then_owner_test_and_tool_category_are_named(
+    tmp_path: Path,
+) -> None:
+    """The leak gate names the owning test from PYTEST_CURRENT_TEST and classifies safe known tools."""
+    owner_node = "tests/test_example.py::test_given_foo_when_bar_then_baz[case-1] (call)"
+    found = suite_conftest.find_surviving_pytest_processes(
+        (str(tmp_path),),
+        run_id="aipt-owner-1",
+        processes=[
+            {
+                "pid": 9005101,
+                "cmdline": ["/bin/sleep", "30"],
+                "cwd": str(tmp_path),
+                "status": psutil.STATUS_RUNNING,
+                "create_time": 1005.0,
+                "environ": {
+                    suite_conftest._PYTEST_RUN_MARKER_ENV: "aipt-owner-1",
+                    "PYTEST_CURRENT_TEST": owner_node,
+                },
+            },
+            {
+                "pid": 9005102,
+                "cmdline": ["git", "gc", "--auto"],
+                "cwd": str(tmp_path),
+                "status": psutil.STATUS_RUNNING,
+                "create_time": 1005.0,
+                "environ": {
+                    suite_conftest._PYTEST_RUN_MARKER_ENV: "aipt-owner-1",
+                    "PYTEST_CURRENT_TEST": owner_node,
+                },
+            },
+        ],
+    )
+    assert [(item.pid, item.category, item.owner_test) for item in found] == [
+        (9005101, "sleep", owner_node),
+        (9005102, "git", owner_node),
+    ]
+    msg = suite_conftest.process_leak_failure_message(found)
+    assert msg is not None
+    assert f"pid 9005101: sleep (matched via cwd) [owner: {owner_node}]" in msg
+    assert f"pid 9005102: git (matched via cwd) [owner: {owner_node}]" in msg
+
+
+def test_given_leaked_process_without_pytest_current_test_when_cwd_is_under_test_dir_then_tmp_dir_owner_is_inferred(
+    tmp_path: Path,
+) -> None:
+    """Without a valid PYTEST_CURRENT_TEST, the gate infers the test tmp_dir and rejects unsafe env values."""
+    test_subdir = tmp_path / "popen-gw1" / "test_given_sample_case0" / "repo"
+    test_subdir.mkdir(parents=True)
+    found = suite_conftest.find_surviving_pytest_processes(
+        (str(tmp_path),),
+        run_id="aipt-owner-2",
+        processes=[
+            {
+                "pid": 9005201,
+                "cmdline": ["sleep", "5"],
+                "cwd": str(test_subdir),
+                "status": psutil.STATUS_RUNNING,
+                "create_time": 1005.0,
+                "environ": {
+                    suite_conftest._PYTEST_RUN_MARKER_ENV: "aipt-owner-2",
+                    "PYTEST_CURRENT_TEST": "tests/t.py::test_x[--api-key=SECRET_VAL] (call)",
+                },
+            }
+        ],
+    )
+    assert len(found) == 1
+    assert found[0].owner_test == "tmp_dir:test_given_sample_case0"
+    msg = suite_conftest.process_leak_failure_message(found)
+    assert msg is not None
+    assert "SECRET_VAL" not in msg
+    assert "pid 9005201: sleep (matched via cwd) [owner: tmp_dir:test_given_sample_case0]" in msg

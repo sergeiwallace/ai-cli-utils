@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 
+import posix_shell
 import pytest
 
 from ai_cli.session_script import get_engine_script
@@ -36,7 +37,9 @@ def _run_on_pty(command: str) -> bytes:
     leader, follower = pty.openpty()
     chunks: list[bytes] = []
     try:
-        proc = subprocess.Popen(["bash", "-c", command], stdin=follower, stdout=follower, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(
+            [posix_shell.require_bash(), "-c", command], stdin=follower, stdout=follower, stderr=subprocess.DEVNULL
+        )
         # Drain while the child runs: macOS discards unread pty output once the last
         # follower descriptor closes, so reading only afterwards sees nothing.
         while True:

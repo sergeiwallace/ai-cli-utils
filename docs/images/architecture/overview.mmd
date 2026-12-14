@@ -1,0 +1,16 @@
+flowchart TB
+    user([User or terminal]) --> cli["ai CLI<br/>main.py"]
+    cli --> launchCmds["Launch commands<br/>ai c, g, p, cx"]
+    cli --> mgmtCmds["Session commands<br/>sessions, names, migrate, retire"]
+    cli --> toolCmds["Tool commands<br/>sync, tunnel, quota, update"]
+    launchCmds --> launch["Session launch<br/>session_launch/"]
+    launch --> wt["Worktrees and git<br/>session.py, git_repair.py"]
+    launch --> names["Session names<br/>name_registry.py"]
+    launch --> reg["Session registry and run state<br/>session_registry.py"]
+    mgmtCmds --> reg
+    launch --> sup["Session supervisor script<br/>session_script.py"]
+    sup --> tmux[[tmux]]
+    sup --> agents[["Agent CLIs<br/>claude, agy, pi, codex"]]
+    wt --> git[[git]]
+    launch --> remote[["ssh or mosh<br/>to a remote host"]]
+    toolCmds --> bus[["Event bus<br/>NATS or local SQLite"]]

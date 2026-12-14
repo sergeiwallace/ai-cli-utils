@@ -56,7 +56,7 @@ a pinned restart and a bare (`-b`) launch.
 ## When it fails
 
 A non-zero exit, a timeout or a command that cannot start stops the resume before Claude
-Code starts. The launcher prints the session id, the exit status (or the timeout), the
+Code starts. At the timeout the launcher ends the command and every process it started. The launcher prints the session id, the exit status (or the timeout), the
 command and its output. In a tmux session the session then ends and the terminal returns to
 the shell that ran `ai c`, with that output kept in the session's launch log: fix the cause,
 then run `ai c NAME` again. A bare launch exits 1.
@@ -74,4 +74,8 @@ machine restores them before it archives anything.
 
 The command runs without a shell on every platform. A `.cmd` or `.bat` program on `PATH` is
 found by its bare name; anything else that needs a shell must be wrapped explicitly, for
-example `["cmd", "/c", "restore.cmd", "{session_id}"]`.
+example `["cmd", "/c", "restore.cmd", "{session_id}"]`. A script whose first line is a `#!`
+line, such as `#!/usr/bin/env bash`, runs through the interpreter that line names, looked up
+on `PATH` by name (Git Bash puts its `bash` there); the same holds for every configured
+command: `[session_register]`, `[relaunch] background_session_resolver`, `[extensions]` and
+the Codex publisher.

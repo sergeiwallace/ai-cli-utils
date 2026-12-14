@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import posix_shell
 import psutil
 import pytest
 from click.testing import CliRunner
@@ -20,8 +21,8 @@ from process_ownership import reap_tree, spawn_owned_python
 from ai_cli import session_launch_state as launch_state
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
+from ai_cli.internal_dispatch import handle_internal
 from ai_cli.main import _cli_group as cli
-from ai_cli.main import _handle_internal
 from ai_cli.process_probe import StartTimeMatch, probe_for
 from ai_cli.session_script import get_engine_script
 
@@ -102,7 +103,7 @@ def _start_session(
 
     registry._mutate(bind)
     with pytest.raises(SystemExit) as exc_info:
-        _handle_internal(["record-agent-identity", name, str(agent.pid), generation])
+        handle_internal(["record-agent-identity", name, str(agent.pid), generation])
     assert exc_info.value.code == 0
     return generation, supervisor, agent
 
@@ -163,7 +164,7 @@ def test_given_stale_generation_when_agent_identity_is_recorded_then_row_is_left
     name, _generation, supervisor, _agent = codex_session
 
     with pytest.raises(SystemExit) as exc_info:
-        _handle_internal(["record-agent-identity", name, str(supervisor.pid), "an-older-generation"])
+        handle_internal(["record-agent-identity", name, str(supervisor.pid), "an-older-generation"])
 
     assert exc_info.value.code == 1
     assert _row(name)["agent_identity"]["pid"] != supervisor.pid
@@ -228,7 +229,9 @@ def _identity_env(tmp_path: Path, engine: str) -> dict[str, str]:
         'printf "AI_SESSION_NAME=%s\\nCLAUDE_CODE_TASK_LIST_ID=%s\\n" "${AI_SESSION_NAME-}" "${CLAUDE_CODE_TASK_LIST_ID-}"\n',
         encoding="utf-8",
     )
-    done = subprocess.run(["bash", str(harness)], capture_output=True, text=True, timeout=30, check=False)
+    done = subprocess.run(
+        [posix_shell.require_bash(), str(harness)], capture_output=True, text=True, timeout=30, check=False
+    )
     assert done.returncode == 0, done.stderr
     return dict(line.split("=", 1) for line in done.stdout.splitlines())
 
@@ -257,6 +260,7 @@ def test_given_agent_started_twice_by_the_session_script_when_running_then_each_
         f"""
 tmux_session=cx-{CANONICAL}
 agent_attempted=false
+_ai_probe=false
 agent_direnv_initialized=true
 _child_int_exit_file={tmp_path}/no-int
 _child_int_escape_file={tmp_path}/no-escape
@@ -271,7 +275,9 @@ wait
 """,
         encoding="utf-8",
     )
-    done = subprocess.run(["bash", str(harness)], capture_output=True, text=True, timeout=30, check=False)
+    done = subprocess.run(
+        [posix_shell.require_bash(), str(harness)], capture_output=True, text=True, timeout=30, check=False
+    )
 
     assert done.returncode == 0, done.stderr
     pids = [(tmp_path / f"agent-{n}.pid").read_text().strip() for n in (1, 2)]
@@ -371,7 +377,7 @@ def test_given_agent_attested_by_one_session_when_another_session_claims_the_sam
     before = _row(name)["agent_identity"]
 
     with pytest.raises(SystemExit) as exc_info:
-        _handle_internal(["record-agent-identity", other, str(agent.pid), other_generation])
+        handle_internal(["record-agent-identity", other, str(agent.pid), other_generation])
 
     assert exc_info.value.code == 1
     assert f"agent identity not recorded: pid {agent.pid} is already attested by live session {name}" in (
@@ -413,6 +419,61 @@ def test_given_slot_launcher_that_has_not_exec_d_codex_yet_when_recorded_then_it
         assert _row(name)["agent_identity"]["engine_binding"] == "exclusive"
     finally:
         reap_tree(supervisor)
+
+
+def test_given_transient_access_denied_mid_exec_when_recording_agent_identity_then_retries_and_records(
+    codex_session, monkeypatch
+):
+    name, generation, _supervisor, agent = codex_session
+    real_process = psutil.Process
+    outcomes: list[object] = [
+        psutil.AccessDenied(agent.pid),
+        SystemError("KERN_PROCARGS2 transient failure"),
+        [sys.executable, "-c", "pass", "codex", "--no-daemon"],
+    ]
+
+    class FlakyCmdlineProcess:
+        def __init__(self, pid: int):
+            self._inner = real_process(pid)
+
+        def create_time(self) -> float:
+            return self._inner.create_time()
+
+        def cmdline(self) -> list[str]:
+            step = outcomes.pop(0) if len(outcomes) > 1 else outcomes[0]
+            if isinstance(step, BaseException):
+                raise step
+            return list(step)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(psutil, "Process", FlakyCmdlineProcess)
+        refusal = state.record_agent(name, agent.pid, generation)
+
+    assert refusal is None
+    assert _row(name)["agent_identity"]["engine_binding"] == "exclusive"
+
+
+def test_given_persistent_access_denied_past_deadline_when_recording_agent_identity_then_raises(
+    codex_session, monkeypatch
+):
+    name, generation, _supervisor, agent = codex_session
+    real_process = psutil.Process
+
+    class DeniedCmdlineProcess:
+        def __init__(self, pid: int):
+            self._inner = real_process(pid)
+
+        def create_time(self) -> float:
+            return self._inner.create_time()
+
+        def cmdline(self) -> list[str]:
+            raise psutil.AccessDenied(agent.pid)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(psutil, "Process", DeniedCmdlineProcess)
+        scoped.setattr(state, "_EXEC_SETTLE_SECONDS", 0.05)
+        with pytest.raises(psutil.AccessDenied):
+            state.record_agent(name, agent.pid, generation)
 
 
 def test_given_default_codex_on_the_shared_daemon_when_recorded_then_its_binding_is_shared_daemon(

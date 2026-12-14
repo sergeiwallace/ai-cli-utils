@@ -26,10 +26,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import patch
 
+import posix_shell
 import pytest
+from process_ownership import spawn_owned
+from process_wait import process_wait_seconds
 
 from ai_cli.codex_session import HOOK_DECLARATION, UPDATE_CHECK_OFF
-from ai_cli.main import _bare_engine_command
+from ai_cli.session_launch.engine_command import _bare_engine_command
 from ai_cli.session_script import _CODEX_PUBLISHER_END, _CODEX_PUBLISHER_START, get_engine_script
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the session script and Unix sockets are POSIX-only")
@@ -45,6 +48,9 @@ TUI_THREAD = "11111111-2222-4333-8444-555555555555"
 OTHER_THREAD = "66666666-7777-4888-8999-000000000000"
 PHASE_TIMEOUT_MS = 10_000
 """Far above a cold start of the fake publisher on a loaded host, and below every sleep meant to outlast it."""
+_OBSERVE_SECONDS = process_wait_seconds()
+_REFRESH_WAIT_SECONDS = min(180.0, max(90.0, _OBSERVE_SECONDS * 3))
+_LAUNCH_TIMEOUT_SECONDS = min(270.0, max(120.0, _OBSERVE_SECONDS * 4))
 
 FAKE_PUBLISHER = r"""
 import json, os, subprocess, sys, time
@@ -109,6 +115,9 @@ FAKE_CODEX = r"""
 import json, os, signal, subprocess, sys, time
 from pathlib import Path
 
+HELPER_TIMEOUT_SECONDS = float(os.environ.get("FAKE_HELPER_TIMEOUT_SECONDS", "60"))
+REFRESH_WAIT_SECONDS = float(os.environ.get("FAKE_REFRESH_WAIT_SECONDS", "90"))
+
 def note(**fields):
     with open(os.environ["FAKE_CODEX_LOG"], "a", encoding="utf-8") as handle:
         handle.write(json.dumps({"t": time.time(), **fields}) + "\n")
@@ -119,7 +128,8 @@ def hook(thread, source):
     event = {"hook_event_name": "SessionStart", "session_id": thread, "source": source,
              "cwd": os.getcwd(), "transcript_path": None}
     done = subprocess.run([sys.executable, "-m", "ai_cli.main", "internal", "codex-session-confirm"],
-                          input=json.dumps(event), text=True, capture_output=True, timeout=10)
+                          input=json.dumps(event), text=True, capture_output=True,
+                          timeout=HELPER_TIMEOUT_SECONDS)
     after = record.read_bytes()
     note(hook=thread, source=source, status=done.returncode, unchanged=before == after,
          confirmed=json.loads(after)["thread_id"])
@@ -150,19 +160,36 @@ def serve_thread_protocol(connection):
 
 def rpc(connection, method, **params):
     connection.send(json.dumps({"id": 1, "method": method, "params": params}))
-    return json.loads(connection.recv(timeout=10))["result"]
+    return json.loads(connection.recv(timeout=HELPER_TIMEOUT_SECONDS))["result"]
 
 def start_thread(connection, thread):
     rpc(connection, "initialize", clientInfo={"name": "test-client", "version": "1"})
     connection.send(json.dumps({"method": "initialized"}))
     rpc(connection, "thread/start", threadId=thread)
 
-def wait_for_refresh(count=1, seconds=15):
+def wait_for_refresh(count=1, seconds=None):
     log = Path(os.environ["FAKE_CODEX_LOG"]).with_name("publisher.log")
-    deadline = time.monotonic() + seconds
-    while log.read_text().count('"phase": "refresh"') < count:
-        if time.monotonic() >= deadline:
-            raise TimeoutError("publisher did not reach refresh")
+    step_budget = REFRESH_WAIT_SECONDS if seconds is None else float(seconds)
+    total_budget = min(240.0, max(step_budget, step_budget * max(1, count)))
+    started = time.monotonic()
+    deadline = started + step_budget
+    last_lines = -1
+    while True:
+        text = log.read_text(encoding="utf-8") if log.exists() else ""
+        seen = text.count('"phase": "refresh"')
+        if seen >= count:
+            return
+        now = time.monotonic()
+        line_count = text.count("\n")
+        if line_count > last_lines:
+            last_lines = line_count
+            deadline = min(started + total_budget, now + step_budget)
+        if now >= deadline or now - started >= total_budget:
+            elapsed = now - started
+            raise TimeoutError(
+                f"publisher did not reach {count} refresh(es) within {elapsed:.1f}s "
+                f"(step_budget={step_budget:.1f}s, total_budget={total_budget:.1f}s, saw={seen})"
+            )
         time.sleep(0.02)
 
 args = sys.argv[1:]
@@ -206,7 +233,7 @@ if "--remote" in args:
                         rpc(connection, "turn/start", threadId=thread)
         refreshes = {"one-refresh": 1, "two-refreshes": 2, "three-refreshes": 3, "nine-refreshes": 9}
         if scenario in refreshes:
-            wait_for_refresh(refreshes[scenario], seconds=90)
+            wait_for_refresh(refreshes[scenario])
         if scenario in {"exit-during-retry", "wrapper-exit-during-retry"}:
             wait_for_refresh(2)
             if scenario == "wrapper-exit-during-retry":
@@ -349,6 +376,8 @@ def _environment(world, generation: str, tui_seconds: float, tmux: tuple[str, st
         "FAKE_TUI_SECONDS": str(tui_seconds),
         "FAKE_THREAD_IDS": json.dumps([TUI_THREAD, OTHER_THREAD, RECORD]),
         "FAKE_THREAD_SCENARIO": scenario,
+        "FAKE_HELPER_TIMEOUT_SECONDS": str(max(60.0, _OBSERVE_SECONDS)),
+        "FAKE_REFRESH_WAIT_SECONDS": str(_REFRESH_WAIT_SECONDS),
     }
     if tmux:
         env |= {"TMUX": tmux[0], "TMUX_PANE": tmux[1]}
@@ -402,10 +431,10 @@ wait
         encoding="utf-8",
     )
     done = subprocess.run(
-        ["bash", str(harness)],
+        [posix_shell.require_bash(), str(harness)],
         capture_output=True,
         text=True,
-        timeout=120,
+        timeout=_LAUNCH_TIMEOUT_SECONDS,
         check=False,
         env=_environment(world, generation, tui_seconds, tmux, scenario),
         cwd=world["project"],
@@ -460,10 +489,22 @@ def _gone(pid: int, within: float = 5.0) -> bool:
 
 
 def _attached(world) -> list[str]:
-    return ["-c", HOOK_DECLARATION, *UPDATE_CHECK_OFF, "--remote", f"unix://{_socket(world)}"]
+    return [
+        "-c",
+        HOOK_DECLARATION,
+        *UPDATE_CHECK_OFF,
+        "--remote",
+        f"unix://{_socket(world)}",
+    ]
 
 
-TODAY = ["-c", HOOK_DECLARATION, *UPDATE_CHECK_OFF, "--no-daemon"]
+TODAY = [
+    "-c",
+    HOOK_DECLARATION,
+    *UPDATE_CHECK_OFF,
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--no-daemon",
+]
 TODAY_ROUTE = ("true", "local-tmux")
 
 
@@ -544,7 +585,17 @@ def test_given_a_fresh_start_whose_first_two_enrolls_see_no_thread_when_the_thir
     }
     [engine] = launch.engines()
     [tui] = launch.tuis()
-    assert engine["argv"] == ["-c", HOOK_DECLARATION, "app-server", "--listen", f"unix://{_socket(world)}"]
+    assert engine["argv"] == [
+        "-c",
+        HOOK_DECLARATION,
+        "-c",
+        'approval_policy="never"',
+        "-c",
+        'sandbox_mode="danger-full-access"',
+        "app-server",
+        "--listen",
+        f"unix://{_socket(world)}",
+    ]
     assert engine["ppid"] == tui["pid"]
     assert engine["env"] == tui["env"] and all(engine["env"].values())
     assert launch.requests("running") == [{"schemaVersion": 1, "recordId": RECORD, "enginePid": engine["engine"]}]
@@ -599,6 +650,113 @@ def test_given_an_enrolled_session_when_a_refresh_is_refused_then_refreshing_sto
     tui_end_at = next(entry["t"] for entry in launch.codex if "tui_end" in entry)
     assert finish_at < tui_end_at
     assert launch.notices() == 1, launch.stderr
+
+
+@pytest.mark.parametrize(
+    ("refresh", "timeout", "lease", "expected"),
+    [
+        (60, 15000, 35, (10, 15000)),
+        (86400, 600000, 35, (10, 600000)),
+        (2, 500, 35, (2, 500)),
+        (60, 15000, None, (60, 15000)),
+    ],
+)
+def test_given_lease_configuration_when_settings_load_then_refresh_fits_lease(refresh, timeout, lease, expected):
+    """The settings boundary protects the publisher's externally supplied lease contract."""
+    from ai_cli import codex_publisher
+
+    config = {"codex": {"publisher": {"command": ["publisher"], "refresh_seconds": refresh, "timeout_ms": timeout}}}
+    if lease is not None:
+        config["codex"]["publisher"]["lease_seconds"] = lease
+    with patch("ai_cli.config.load_config", return_value=config):
+        settings = codex_publisher.load_settings(report=True)
+    assert settings is not None
+    assert (settings.refresh_seconds, settings.timeout_ms) == expected
+
+
+@pytest.mark.parametrize("lease", [True, 0, 2, 86401, "35"])
+def test_given_invalid_lease_when_settings_load_then_notifications_are_disabled(lease):
+    from ai_cli import codex_publisher
+
+    config = {"codex": {"publisher": {"command": ["publisher"], "lease_seconds": lease}}}
+    with patch("ai_cli.config.load_config", return_value=config):
+        assert codex_publisher.load_settings(report=False) is None
+
+
+def test_given_slot_probe_timeout_when_enrolling_then_it_fails_closed():
+    from ai_cli import codex_publisher
+
+    async def timed_out(*_args):
+        raise TimeoutError("probe timed out")
+
+    with patch.object(codex_publisher, "_loaded_thread", timed_out):
+        assert not codex_publisher._enroll_slot({"socketPath": "/tmp/not-used"}, 1000)
+
+
+@posix_only
+def test_given_a_lease_when_enrollment_succeeds_then_refresh_occurs_without_an_extra_interval(world):
+    _write_config(
+        world, _publisher_settings(world, {"begin": [_accepted_begin(world)]}, refresh_seconds=10, lease_seconds=6)
+    )
+    launch = _launch(world, scenario="one-refresh")
+    assert launch.returncode == 0, launch.stderr
+    assert launch.phases[:4] == ["begin", "running", "enroll", "refresh"]
+
+
+@posix_only
+def test_given_a_lease_when_refresh_is_pending_then_the_monitor_retries(world):
+    pending = {"exit": 3, "status": "pending", "reason": "thread-not-loaded"}
+    _write_config(
+        world,
+        _publisher_settings(world, {"begin": [_accepted_begin(world)], "refresh": [pending, {}]}, lease_seconds=6),
+    )
+    launch = _launch(world, scenario="two-refreshes")
+    assert launch.returncode == 0, launch.stderr
+    assert launch.phases[:5] == ["begin", "running", "enroll", "refresh", "refresh"]
+    assert launch.phases[-1] == "finish"
+
+
+@posix_only
+def test_given_short_lease_when_begin_is_slow_then_begin_keeps_its_configured_timeout(world):
+    _write_config(
+        world,
+        _publisher_settings(world, {"begin": [_accepted_begin(world) | {"sleep": 1.5}]}, lease_seconds=3),
+    )
+    launch = _launch(world, scenario="one-refresh")
+    assert launch.returncode == 0, launch.stderr
+    assert launch.phases[:4] == ["begin", "running", "enroll", "refresh"]
+
+
+@posix_only
+def test_given_short_lease_when_refresh_hangs_then_it_times_out_and_retries(world):
+    _write_config(
+        world,
+        _publisher_settings(world, {"begin": [_accepted_begin(world)], "refresh": [{"sleep": 3}, {}]}, lease_seconds=3),
+    )
+    launch = _launch(world, scenario="two-refreshes")
+    assert launch.returncode == 0, launch.stderr
+    entries = launch.publisher
+    starts = [entry["spawned"] for entry in entries if entry.get("phase") == "refresh"]
+    assert len(starts) >= 2
+    assert 1.5 < starts[1] - starts[0] < 3
+
+
+@posix_only
+def test_given_a_lease_when_refresh_response_is_delayed_then_cadence_starts_at_request(world):
+    _write_config(
+        world,
+        _publisher_settings(
+            world,
+            {"begin": [_accepted_begin(world)], "refresh": [{"sleep": 1.1}, {}]},
+            refresh_seconds=10,
+            lease_seconds=6,
+        ),
+    )
+    launch = _launch(world, scenario="two-refreshes")
+    assert launch.returncode == 0, launch.stderr
+    starts = [entry["spawned"] for entry in launch.publisher if entry.get("phase") == "refresh"]
+    assert len(starts) >= 2
+    assert starts[1] - starts[0] < 2.9
 
 
 @posix_only
@@ -772,7 +930,7 @@ def test_given_begin_exits_4_when_the_agent_restarts_then_the_next_begin_can_att
     _write_config(world, _publisher_settings(world, {"begin": [uncertain, _accepted_begin(world)]}))
 
     first = _launch(world, tui_seconds=2)
-    restarted = _launch(world, tui_seconds=5)
+    restarted = _launch(world, scenario="one-refresh")
 
     assert first.returncode == restarted.returncode == 0
     assert first.phases == ["begin", "reconcile"]
@@ -1140,7 +1298,7 @@ def test_given_the_session_shell_is_gone_when_the_monitor_sees_it_then_it_stops_
     attach, _err = _attach(capsys, config)
     assert attach == ["--remote", f"unix://{_socket(attach_env)}"]
     [engine] = [entry["engine"] for entry in _read_log(attach_env["tmp"] / "codex.log") if "engine" in entry]
-    wrapper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    wrapper = spawn_owned([sys.executable, "-c", "import time; time.sleep(60)"])
     wrapper.kill()
     wrapper.wait()
 
@@ -1158,3 +1316,21 @@ def test_given_the_session_shell_is_gone_when_the_monitor_sees_it_then_it_stops_
     assert code == 0
     assert _phases(attach_env) == ["begin", "running"]
     assert capsys.readouterr().err.count(NOTICE) == 1
+
+
+@posix_only
+def test_given_short_enroll_window_when_thread_is_loaded_then_enrollment_is_attempted(world):
+    _write_config(
+        world,
+        _publisher_settings(
+            world,
+            {"begin": [_accepted_begin(world)]},
+            refresh_seconds=60,
+            lease_seconds=35,
+            enroll_window_seconds=1,
+        ),
+    )
+    launch = _launch(world, tui_seconds=12)
+    assert launch.returncode == 0, launch.stderr
+    assert "enroll" in launch.phases, launch.phases
+    assert "refresh" in launch.phases, launch.phases

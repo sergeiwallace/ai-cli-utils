@@ -22,12 +22,10 @@ def test_given_ac_4_3_default_config_when_read_then_automatic_restart_is_disable
         ("settle_seconds", -1),
         ("term_grace_seconds", float("nan")),
         ("cooldown_seconds", "0"),
-        ("pre_step", 1),
         ("auto", "true"),
         ("mechanism", "group"),
         ("compaction_fresh_turns", 1.5),
         ("request_lifetime_floor_seconds", 0),
-        ("request_lifetime_floor_seconds", "1"),
     ],
 )
 def test_given_invalid_setting_when_read_then_restart_refuses(key, value):

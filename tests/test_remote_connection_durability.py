@@ -14,13 +14,15 @@ neither the existing ``ConnectTimeout`` options nor the fast-failure branches in
 
 import asyncio
 import json
+import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from conftest import remote_allocation_reply, tmux_runnable  # noqa: F401  (tmux_runnable: parity with sibling modules)
 
 from ai_cli import transport as _transport
-from ai_cli.main import _REMOTE_SHELL_PROBE_CMD, _run_transport_loop, cli
+from ai_cli.main import _run_transport_loop, cli
+from ai_cli.session_launch.remote import _REMOTE_SHELL_PROBE_CMD
 
 
 @pytest.fixture(autouse=True)
@@ -100,7 +102,7 @@ def _capture_ssh_argv(config):
         patch("ai_cli.config.load_config", return_value=config),
         patch("ai_cli.session.get_project_prefix", return_value="session"),
         patch("ai_cli.config.get_project_aliases", return_value={}),
-        patch("ai_cli.main.trigger_background_update"),
+        patch("ai_cli.session_cli.install.trigger_background_update"),
         patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
         patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
         patch("ai_cli.main.subprocess.run", side_effect=fake_probe),
@@ -177,7 +179,7 @@ class TestTheTerminalIsHandedBack:
     mouse report (``CSI < 35 ; 66 ; 6 M``) with its introducer already consumed.
     """
 
-    def _drive_loop(self, tmp_path, returncode=0, poll_sequence=None, isatty=True):
+    def _drive_loop(self, tmp_path, returncode=0, poll_sequence=None, isatty=True, config=None):
         proc = _make_proc(returncode=returncode, poll_sequence=poll_sequence or [None, returncode])
         nc = _mock_nats_client()
         written = []
@@ -198,7 +200,13 @@ class TestTheTerminalIsHandedBack:
                 patch("asyncio.sleep", new_callable=AsyncMock),
                 patch.object(_transport.sys, "stdout", stream),
             ):
-                await _run_transport_loop(["ssh", "-t", "user@host", "cmd"], MOSH_ARGS, CLEANUP_CMD, SESSION, CONFIG)
+                await _run_transport_loop(
+                    ["ssh", "-t", "user@host", "cmd"],
+                    MOSH_ARGS,
+                    CLEANUP_CMD,
+                    SESSION,
+                    config or CONFIG,
+                )
 
         asyncio.run(run())
         return "".join(written)
@@ -258,7 +266,12 @@ class TestTheTerminalIsHandedBack:
         the restore has to be unconditional on the way out rather than tied to a
         successful exit.
         """
-        emitted = self._drive_loop(tmp_path, returncode=255, poll_sequence=[None, 255])
+        emitted = self._drive_loop(
+            tmp_path,
+            returncode=255,
+            poll_sequence=[None, 255],
+            config={**CONFIG, "remote": {"reconnect_attempts": 1}},
+        )
 
         assert "\x1b[?1006l" in emitted
         assert "\x1b[?2004l" in emitted
@@ -295,7 +308,7 @@ class TestTheTerminalIsHandedBack:
             ),
             patch("ai_cli.session.get_project_prefix", return_value="session"),
             patch("ai_cli.config.get_project_aliases", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
             patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
             patch("ai_cli.main.subprocess.run", side_effect=fake_probe),
@@ -527,7 +540,7 @@ class TestALongLivedSessionKeepsItsReconnectBudget:
             patch("ai_cli.config.load_config", return_value={"remote": remote}),
             patch("ai_cli.session.get_project_prefix", return_value="session"),
             patch("ai_cli.config.get_project_aliases", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
             patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
             patch("ai_cli.main.subprocess.run", side_effect=fake_probe),
@@ -615,13 +628,16 @@ class TestACredentialOutageDoesNotSpendTheReconnectBudget:
     AUTH_REASON = "[proxy] SSO token is expired -- Token has expired and refresh failed\n"
     LINK_REASON = "Connection closed by 192.0.2.10 port 22\n"
 
-    def _launch(self, fault_until, reason, config_extra=None, first_runs=()):
+    def _launch(self, fault_until, reason, config_extra=None, first_runs=(), snapshots=None, fault_cycle=None):
         """Drive ``ai c 1 --remote`` where every ssh run fails with *reason* until the clock
         passes *fault_until* seconds, and then exits cleanly.
 
         ``time.sleep`` advances the same clock, so the simulated outage is measured in the
         runner's own backoff rather than in a count of calls chosen by the test.
         ``first_runs`` are ``(exit_code, stderr, seconds_connected)`` runs played first.
+        ``snapshots``, when given, collects the on-disk outcome record at every sleep.
+        ``fault_cycle``, when given, replaces the single 255-and-*reason* fault with a cycle of
+        ``(exit_code, stderr)`` faults played in order.
         """
         clock = {"now": 0.0}
         calls = []
@@ -642,14 +658,21 @@ class TestACredentialOutageDoesNotSpendTheReconnectBudget:
                 return exit_code
             clock["now"] += 2.0
             if clock["now"] < fault_until:
+                exit_code, text = (
+                    fault_cycle[(len(calls) - len(first_runs) - 1) % len(fault_cycle)] if fault_cycle else (255, reason)
+                )
                 stderr = kwargs.get("stderr")
-                if stderr is not None:
-                    stderr.write(reason.encode())
+                if stderr is not None and text:
+                    stderr.write(text.encode())
                     stderr.flush()
-                return 255
+                return exit_code
             return 0
 
         def fake_sleep(seconds):
+            if snapshots is not None:
+                outcomes = list((_transport.get_xdg_state_home() / "transport-outcomes").glob("*.json"))
+                if outcomes:
+                    snapshots.append(json.loads(outcomes[0].read_text()))
             clock["now"] += seconds
 
         remote = {"host": "h.example.com", "user": "dev", "transport": "ssh", **(config_extra or {})}
@@ -658,7 +681,7 @@ class TestACredentialOutageDoesNotSpendTheReconnectBudget:
             patch("ai_cli.config.load_config", return_value={"remote": remote}),
             patch("ai_cli.session.get_project_prefix", return_value="session"),
             patch("ai_cli.config.get_project_aliases", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
             patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
             patch("ai_cli.main.subprocess.run", side_effect=fake_probe),
@@ -765,6 +788,188 @@ class TestACredentialOutageDoesNotSpendTheReconnectBudget:
         assert self._outcome()["failed_attempts"] == 0
 
 
+class TestANetworkOutageDoesNotSpendTheReconnectBudget:
+    """A client whose own network is down is not a dropped link the host can fix either.
+
+    A laptop that wakes before its wifi or VPN is back fails every reattach in milliseconds
+    with ssh exit 255 and a reason such as ``Network is unreachable`` or ``Could not resolve
+    hostname``. Ten backed-off attempts last about three and a half minutes, so an outage
+    longer than that ended the launcher at the local prompt while the remote tmux session
+    was still running. Those reasons now wait on their own bounded clock, like a credential
+    fault, without spending the attempt budget.
+
+    Every test drives a real ``ai c --remote`` launch through the real reconnect loop; the
+    ssh child, its stderr and the clock are the only fakes.
+    """
+
+    NETWORK_REASON = "ssh: connect to host h.example.com port 22: Network is unreachable\n"
+    DNS_REASON = "ssh: Could not resolve hostname h.example.com: Temporary failure in name resolution\n"
+
+    _launch = TestACredentialOutageDoesNotSpendTheReconnectBudget._launch
+    _outcome = staticmethod(TestACredentialOutageDoesNotSpendTheReconnectBudget._outcome)
+
+    @pytest.mark.parametrize("reason", [NETWORK_REASON, DNS_REASON])
+    def test_given_a_network_outage_longer_than_the_ladder_when_the_network_returns_then_the_session_reattaches(
+        self, reason
+    ):
+        """The reproduction. A 30-minute outage of the client's own network, far longer than
+        the ~3.5 minutes ten backed-off attempts last. Before the fix the ladder spent all
+        ten attempts and exited 255 with the remote session intact."""
+        rc, calls, elapsed = self._launch(fault_until=30 * 60, reason=reason)
+
+        assert rc == 0, "the session gave up during a network outage instead of waiting it out"
+        assert elapsed >= 30 * 60
+        outcome = self._outcome()
+        assert outcome["verdict"] == "clean_exit"
+        assert outcome["failed_attempts"] == 0, "network faults consumed the transport attempt budget"
+        assert outcome["network_faults"] == len(calls) - 1
+
+    def test_given_a_network_that_never_returns_when_the_network_wait_expires_then_it_gives_up_visibly(self, capsys):
+        """The wait is bounded too: it gives up on its own clock, says so on the terminal and
+        leaves a record naming the network as the cause."""
+        rc, _, elapsed = self._launch(
+            fault_until=float("inf"),
+            reason=self.NETWORK_REASON,
+            config_extra={"reconnect_network_wait_seconds": 1800},
+        )
+
+        assert rc == 255
+        assert 1800 <= elapsed < 1800 + 5 * 60
+        err = capsys.readouterr().err
+        assert "giving up" in err
+        assert "network" in err.lower()
+        outcome = self._outcome()
+        assert outcome["verdict"] == "gave_up"
+        assert outcome["cause"] == "network"
+        assert outcome["failed_attempts"] == 0
+        assert "Network is unreachable" in outcome["last_error"]
+
+    def test_given_a_network_outage_when_the_runner_waits_then_each_wait_is_recorded_with_its_cause(self, capsys):
+        """While it waits, the durable record says it is waiting on the network, so a launcher
+        found mid-outage is distinguishable from one spending its transport budget."""
+        snapshots: list[dict] = []
+        self._launch(fault_until=10 * 60, reason=self.NETWORK_REASON, snapshots=snapshots)
+
+        waiting = [s for s in snapshots if s["verdict"] == "awaiting_network"]
+        assert waiting, f"no awaiting_network record was written; saw {[s['verdict'] for s in snapshots]}"
+        assert all(s["cause"] == "network" for s in waiting)
+        assert waiting[-1]["network_faults"] == len(waiting)
+        err = capsys.readouterr().err
+        assert "does not use the reconnect budget" in err
+        assert "attempt 1/10" not in err
+
+    def test_given_a_network_outage_when_it_reattaches_then_every_attempt_targets_the_first_session(self):
+        """A reattach must join the session the launch created, never allocate a second one: every
+        retry replays the first ssh command, which names the one remote session already resolved."""
+        rc, calls, _ = self._launch(fault_until=10 * 60, reason=self.NETWORK_REASON)
+
+        assert rc == 0
+        assert len(calls) > 2
+        assert all(call == calls[0] for call in calls), "a reattach ran a different remote command"
+        assert "c-r-session-1" in calls[0][-1]
+
+    def test_given_custom_network_patterns_when_the_reason_matches_one_then_it_is_treated_as_a_network_fault(self):
+        """Config over code: a network stack with its own wording is reachable from config."""
+        rc, _, _ = self._launch(
+            fault_until=30 * 60,
+            reason="tunnel: uplink offline\n",
+            config_extra={"reconnect_network_patterns": ["uplink offline"]},
+        )
+
+        assert rc == 0
+        assert self._outcome()["failed_attempts"] == 0
+
+
+class TestALocalHostFaultDoesNotSpendTheReconnectBudget:
+    """A client host that kills or starves its own ssh is not a dropped link either.
+
+    Measured on a client host whose load climbed to about six times its core count: the
+    ssh children of every attached launcher began dying by SIGKILL (subprocess reports
+    exit -9) and the reattaches that did start failed with ``Connection timed out during
+    banner exchange``. Each launcher spent its ten attempts in about ten minutes and
+    ended at the local prompt while every remote tmux session was still running. Both
+    faults are local and transient, so they now wait on their own bounded clock, say
+    which of the two happened, and reattach once the host recovers.
+
+    Every test drives a real ``ai c --remote`` launch through the real reconnect loop; the
+    ssh child, its stderr and the clock are the only fakes.
+    """
+
+    BANNER_REASON = "Connection timed out during banner exchange\nConnection to UNKNOWN port 65535 timed out\n"
+    INCIDENT = ((255, BANNER_REASON), (-9, ""), (-9, ""))
+
+    _launch = TestACredentialOutageDoesNotSpendTheReconnectBudget._launch
+    _outcome = staticmethod(TestACredentialOutageDoesNotSpendTheReconnectBudget._outcome)
+
+    def test_given_sigkilled_ssh_and_banner_timeouts_longer_than_the_ladder_when_the_host_recovers_then_it_reattaches(
+        self,
+    ):
+        """The reproduction. Thirty minutes of the measured mix of SIGKILLed ssh children and
+        banner-exchange timeouts, far longer than the ~10 minutes ten attempts lasted. Before
+        the fix the ladder spent all ten attempts and gave up with the remote session intact."""
+        rc, calls, elapsed = self._launch(fault_until=30 * 60, reason="", fault_cycle=self.INCIDENT)
+
+        assert rc == 0, "the session gave up while this machine was overloaded instead of waiting it out"
+        assert elapsed >= 30 * 60
+        outcome = self._outcome()
+        assert outcome["verdict"] == "clean_exit"
+        assert outcome["failed_attempts"] == 0, "local faults consumed the transport attempt budget"
+        assert outcome["local_faults"] == len(calls) - 1
+
+    def test_given_ssh_killed_by_a_signal_when_the_runner_waits_then_it_names_the_signal_and_the_load(self, capsys):
+        """The operator is told plainly that ssh was killed on this machine and by which
+        signal, and the load reading says why, instead of a bare ``ssh exit -9``."""
+        with (
+            patch("ai_cli.transport.os.getloadavg", return_value=(65.0, 60.0, 40.0), create=True),
+            patch("ai_cli.transport.os.cpu_count", return_value=10),
+        ):
+            rc, _, _ = self._launch(fault_until=60, reason="", fault_cycle=((-9, ""),))
+
+        assert rc == 0
+        err = capsys.readouterr().err
+        assert ("exit -9" if sys.platform == "win32" else "killed by SIGKILL") in err
+        assert "this machine" in err
+        assert "overloaded" in err
+        assert "65" in err
+        assert "does not use the reconnect budget" in err
+        assert "attempt 1/10" not in err
+
+    def test_given_a_banner_exchange_timeout_when_the_runner_waits_then_it_is_not_reported_as_a_network_outage(
+        self, capsys
+    ):
+        """A handshake that timed out reached the far end, so calling it an unreachable
+        network sends the operator after the wrong fault."""
+        rc, _, _ = self._launch(fault_until=60, reason=self.BANNER_REASON)
+
+        assert rc == 0
+        err = capsys.readouterr().err
+        assert "banner exchange" in err
+        assert "Network unreachable" not in err
+        assert self._outcome()["failed_attempts"] == 0
+
+    def test_given_a_host_that_never_recovers_when_the_local_wait_expires_then_it_gives_up_naming_this_machine(
+        self, capsys
+    ):
+        """The wait is bounded: it gives up on its own clock, says so, and leaves a record
+        naming this machine as the cause."""
+        rc, _, elapsed = self._launch(
+            fault_until=float("inf"),
+            reason="",
+            fault_cycle=self.INCIDENT,
+            config_extra={"reconnect_local_wait_seconds": 1800},
+        )
+
+        assert rc in (255, -9)
+        assert 1800 <= elapsed < 1800 + 5 * 60
+        err = capsys.readouterr().err
+        assert "giving up" in err
+        assert "this machine" in err
+        outcome = self._outcome()
+        assert outcome["verdict"] == "gave_up"
+        assert outcome["cause"] == "local"
+        assert outcome["failed_attempts"] == 0
+
+
 class TestALongLivedLauncherSaysWhatItIsRunning:
     """A launcher that gave up must leave enough behind to say why, from artifacts alone.
 
@@ -819,7 +1024,7 @@ class TestALongLivedLauncherSaysWhatItIsRunning:
             patch("ai_cli.config.load_config", return_value={"remote": remote}),
             patch("ai_cli.session.get_project_prefix", return_value="session"),
             patch("ai_cli.config.get_project_aliases", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
             patch("ai_cli.iterm2._emit_iterm2_profile_setup"),
             patch("ai_cli.main.subprocess.run", side_effect=fake_probe),
@@ -845,16 +1050,16 @@ class TestALongLivedLauncherSaysWhatItIsRunning:
     def test_given_an_update_installed_after_launch_when_the_link_drops_then_the_notice_says_the_code_is_stale(
         self, capsys
     ):
-        """A launcher keeps the code it started with. When the installed code has moved on,
-        each drop says so once and names the remedy, which costs nothing because the remote
-        session survives a reattach."""
+        """When in-place re-exec is unavailable (Windows or OSError), each update still warns
+        once and names the remedy, which costs nothing because the remote session survives."""
         self._stamp(self.LOADED)
 
         def install_update(n):
             if n == 2:
                 self._stamp(self.INSTALLED)
 
-        self._launch([(255, 3600.0)] * 4 + [(0, 60.0)], on_call=install_update)
+        with patch("ai_cli.transport._exec_reconnect_handoff", side_effect=OSError("exec unavailable")):
+            self._launch([(255, 3600.0)] * 4 + [(0, 60.0)], on_call=install_update)
 
         err = capsys.readouterr().err
         assert err.count("older than the installed") == 1, "the stale-code notice must appear once per update"

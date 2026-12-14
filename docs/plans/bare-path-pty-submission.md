@@ -103,6 +103,7 @@ the master. Options considered:
 Chosen: (a). It is the smallest thing that delivers the ask and is easy to replace. The path is
 derived from the session name, so a supervisor that knows the session can find it without reading
 any record.
+<!-- decision-record: chosen-option=(a); ai-family=PENDING; ai-model=PENDING; ai-effort=PENDING; ai-profile=PENDING -->
 
 **Consequence, stated rather than hidden:** a tmux submitter verifies landing by capturing the pane.
 A FIFO gives a submitter no screen to capture. A supervisor driving a bare session submits blind

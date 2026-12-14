@@ -17,6 +17,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import ClassVar
 
+import posix_shell
 import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_output_config import _T2_GOLDEN, CONFIG_ERROR, PLAN, START, _dry_run, _internal_emit, _write_config
@@ -227,7 +228,9 @@ def test_given_a_datetime_led_record_on_supervisor_stderr_when_relayed_then_it_i
         f"printf '%s\\n' '{SUMMER} [launch] ready' '[update] ok' 'a bare child line' >&2\n"
     )
 
-    result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=30, check=False)
+    result = subprocess.run(
+        [posix_shell.require_bash(), "-c", harness], capture_output=True, text=True, timeout=30, check=False
+    )
 
     assert result.stdout.splitlines() == [
         f"{SUMMER} [launch] ready",
@@ -245,8 +248,11 @@ def test_given_no_ai_entry_point_when_the_session_script_emits_then_the_plain_li
     process, _, _ = _start_generated_supervisor(
         tmp_path, "/bin/bash", terminal_pgid="456", supervisor_pgid="123", extra_commands={"ai": ai_stub}
     )
-
-    _, stderr = _finish_supervisor(process)
+    try:
+        _, stderr = _finish_supervisor(process)
+    finally:
+        if process.poll() is None:
+            _finish_supervisor(process)
 
     reason = "supervisor is not in the terminal foreground process group"
     stamped = re.compile(

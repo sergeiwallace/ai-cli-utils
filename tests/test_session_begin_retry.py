@@ -2,19 +2,20 @@
 
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 
+import posix_shell
 import pytest
 from legacy_run_state import legacy_child_generation
+from process_ownership import spawn_owned
 
 from ai_cli.session_script import get_engine_script
 
 
 @pytest.fixture
 def legacy_begin(tmp_path):
-    shell = shutil.which("bash")
+    shell = posix_shell.bash()
     if shell is None or sys.platform == "win32":
         pytest.skip("POSIX shell signals are required")
     generated = get_engine_script("c", "session-1", "c-session-1", "c-session-", "myproject")
@@ -73,7 +74,7 @@ def test_given_legacy_begin_failures_when_repeated_then_delay_doubles_caps_and_s
 def test_given_twentieth_failure_when_acquired_then_clean_stop_prevents_legacy_relaunch(legacy_begin):
     shell, body, env, root = legacy_begin
     (root / "session-begin-failures-c-session-1").write_text("19\n")
-    process = subprocess.Popen([shell, "-c", body], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    process = spawn_owned([shell, "-c", body], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         out, err = process.communicate(timeout=2)
         assert process.returncode == 77

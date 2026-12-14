@@ -412,3 +412,65 @@ def test_given_unit_file_on_disk_when_probe_errors_with_stderr_then_state_is_unk
     assert result.exit_code != 0
     assert "cannot determine boot-unit state" in result.output
     assert not any("enable" in argv for argv in unit.calls)
+
+
+def test_given_no_boot_after_units_when_rendered_then_linux_unit_omits_after(unit):
+    content = next(iter(unit.files().values()))
+    if unit.platform == "linux":
+        assert b"After=" not in content
+
+
+def test_given_boot_after_units_when_installed_then_linux_unit_orders_after_them_and_macos_ignores(unit):
+    unit.cfg["session_relaunch"]["boot_after_units"] = [
+        "resume-prep.service",
+        "network-ready.target",
+        "resume-prep.service",
+    ]
+    result = unit.invoke("install")
+    assert result.exit_code == 0, result.output
+    target = next(iter(unit.files()))
+    written = target.read_bytes()
+    if unit.platform == "linux":
+        text = written.decode("utf-8")
+        lines = text.splitlines()
+        assert "After=resume-prep.service network-ready.target" in lines
+        assert lines.index("After=resume-prep.service network-ready.target") < lines.index("[Service]")
+        assert "installed and enabled" in unit.invoke("status").output
+    else:
+        assert written == next(iter(unit.files().values()))
+        assert "installed and enabled" in unit.invoke("status").output
+
+
+@pytest.mark.parametrize("unit", ["linux"], indirect=True)
+def test_given_boot_after_units_changed_when_reinstalled_then_unit_is_rewritten_and_reloaded(unit):
+    assert unit.invoke("install").exit_code == 0
+    unit.cfg["session_relaunch"]["boot_after_units"] = ["prep.service"]
+    assert "outdated" in unit.invoke("status").output
+    unit.calls.clear()
+    result = unit.invoke("install")
+    assert result.exit_code == 0, result.output
+    assert "After=prep.service\n" in next(iter(unit.files())).read_text(encoding="utf-8")
+    assert ["systemctl", "--user", "daemon-reload"] in unit.calls
+    assert "installed and enabled" in unit.invoke("status").output
+
+
+@pytest.mark.parametrize(
+    "bad_value",
+    [
+        "prep.service",
+        [""],
+        ["prep.service extra.service"],
+        ["prep.service\nExecStart=/bin/sh"],
+        [123],
+    ],
+    ids=["not-a-list", "empty-entry", "whitespace", "newline-injection", "non-string"],
+)
+def test_given_invalid_boot_after_units_when_managed_then_refused_in_output_and_logs(unit, caplog, bad_value):
+    unit.cfg["session_relaunch"]["boot_after_units"] = bad_value
+    with caplog.at_level("ERROR", logger=boot.state.LOGGER.name):
+        result = unit.invoke("install")
+    assert result.exit_code != 0
+    assert "session_relaunch.boot_after_units" in result.output
+    assert any("session_relaunch.boot_after_units" in rec.getMessage() for rec in caplog.records)
+    assert not unit.calls
+    assert not any(path.exists() for path in unit.files())

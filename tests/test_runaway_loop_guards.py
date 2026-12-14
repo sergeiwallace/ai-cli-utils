@@ -24,11 +24,14 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
+import posix_shell
 import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 import ai_cli.main as main
-from ai_cli.main import _refresh_live_session_scripts, _write_stable_session_script
+import ai_cli.self_update as self_update
+from ai_cli.main import _write_stable_session_script
+from ai_cli.self_update import _refresh_live_session_scripts
 from ai_cli.session_script import get_engine_script
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
@@ -59,7 +62,7 @@ def _run_watcher_loop(tmp_path: Path) -> int:
     measurement reflects the loop's own pacing, not process-spawn latency, and so
     no live tmux/ai process is touched.
     """
-    shell = shutil.which("zsh") or shutil.which("bash")
+    shell = shutil.which("zsh") or posix_shell.bash()
     if shell is None:  # pragma: no cover - CI always has one of these
         pytest.skip("no zsh/bash available to run the watcher loop")
 
@@ -162,8 +165,8 @@ def refresh_env(monkeypatch, tmp_path):
     state = tmp_path / "ai-cli-utils"
     monkeypatch.setattr("ai_cli.config.get_xdg_state_home", lambda: state)
     monkeypatch.setattr("ai_cli.session_registry.get_xdg_state_home", lambda: state)
-    monkeypatch.setattr(main, "_REFRESH_CALL_TIMES", [], raising=False)
-    monkeypatch.setattr(main, "_REFRESH_BURST_REPORTED_AT", 0.0, raising=False)
+    monkeypatch.setattr(self_update, "_REFRESH_CALL_TIMES", [], raising=False)
+    monkeypatch.setattr(self_update, "_REFRESH_BURST_REPORTED_AT", 0.0, raising=False)
     _install_session_meta(state, "c-session-1", "session-1")
     fake_tmux = _FakeTmux(["c-session-1", "c-other-9"])
     with patch.object(main.subprocess, "run", fake_tmux):
@@ -218,19 +221,19 @@ def test_given_refresh_called_in_a_storm_then_it_stops_and_reports_the_caller(re
     refresh must bound its own work and say why it stopped rather than spin.
     """
     _, fake_tmux = refresh_env
-    attempts = main._REFRESH_BURST_LIMIT * 5
+    attempts = self_update._REFRESH_BURST_LIMIT * 5
 
     for _ in range(attempts):
         _refresh_live_session_scripts()
 
-    assert fake_tmux.calls <= main._REFRESH_BURST_LIMIT, (
+    assert fake_tmux.calls <= self_update._REFRESH_BURST_LIMIT, (
         f"{fake_tmux.calls} tmux discoveries for {attempts} refresh attempts — the refresh is not bounded"
     )
     # Enrolment also reads each candidate pane, at most twice per refresh.
-    assert len(fake_tmux.commands) <= main._REFRESH_BURST_LIMIT * (1 + 2 * len(fake_tmux.sessions))
+    assert len(fake_tmux.commands) <= self_update._REFRESH_BURST_LIMIT * (1 + 2 * len(fake_tmux.sessions))
     err = capsys.readouterr().err
     assert "refresh" in err.lower()
-    assert str(main._REFRESH_BURST_LIMIT) in err
+    assert str(self_update._REFRESH_BURST_LIMIT) in err
     # The complaint itself must not become the storm.
     assert err.lower().count("refusing to run") == 1
 
@@ -240,7 +243,7 @@ def test_given_refresh_budget_is_spent_when_caller_keeps_spinning_then_rejection
 ):
     """After the bound trips, a runaway must not merely move its writes to the counter."""
     state, fake_tmux = refresh_env
-    for _ in range(main._REFRESH_BURST_LIMIT):
+    for _ in range(self_update._REFRESH_BURST_LIMIT):
         _refresh_live_session_scripts()
 
     calls_path = state / "refresh-template-calls.json"
@@ -255,10 +258,10 @@ def test_given_refresh_budget_is_spent_when_caller_keeps_spinning_then_rejection
         return original_write_text(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "write_text", count_counter_writes)
-    for _ in range(main._REFRESH_BURST_LIMIT * 5):
+    for _ in range(self_update._REFRESH_BURST_LIMIT * 5):
         _refresh_live_session_scripts()
 
-    assert fake_tmux.calls == main._REFRESH_BURST_LIMIT
+    assert fake_tmux.calls == self_update._REFRESH_BURST_LIMIT
     assert len(fake_tmux.commands) == original_commands
     assert counter_writes == 0
 
@@ -266,8 +269,8 @@ def test_given_refresh_budget_is_spent_when_caller_keeps_spinning_then_rejection
 def test_given_no_metadata_when_writing_stable_script_then_it_reports_failure(monkeypatch, tmp_path):
     """The unchanged-script short circuit must not mask a genuinely missing session."""
     monkeypatch.setattr("ai_cli.config.get_xdg_state_home", lambda: tmp_path / "ai-cli-utils")
-    monkeypatch.setattr(main, "_REFRESH_CALL_TIMES", [], raising=False)
-    monkeypatch.setattr(main, "_REFRESH_BURST_REPORTED_AT", 0.0, raising=False)
+    monkeypatch.setattr(self_update, "_REFRESH_CALL_TIMES", [], raising=False)
+    monkeypatch.setattr(self_update, "_REFRESH_BURST_REPORTED_AT", 0.0, raising=False)
     assert _write_stable_session_script("c-nope-1") is False
 
 
@@ -275,9 +278,51 @@ def test_given_unchanged_script_when_writing_stable_script_then_it_reports_succe
     """``ai internal write-stable-script`` exits 0 when the script is already current."""
     state = tmp_path / "ai-cli-utils"
     monkeypatch.setattr("ai_cli.config.get_xdg_state_home", lambda: state)
-    monkeypatch.setattr(main, "_REFRESH_CALL_TIMES", [], raising=False)
-    monkeypatch.setattr(main, "_REFRESH_BURST_REPORTED_AT", 0.0, raising=False)
+    monkeypatch.setattr(self_update, "_REFRESH_CALL_TIMES", [], raising=False)
+    monkeypatch.setattr(self_update, "_REFRESH_BURST_REPORTED_AT", 0.0, raising=False)
     _install_session_meta(state, "c-session-1", "session-1")
 
     assert _write_stable_session_script("c-session-1") is True
     assert _write_stable_session_script("c-session-1") is True
+
+
+def _install_unregistered_meta(state: Path, tmux_session: str, *, probe: bool) -> None:
+    """Session metadata whose checkout belongs to a repository with no registered task prefix."""
+    state.mkdir(parents=True, exist_ok=True)
+    checkout = state / "probe-worktrees" / "myrepo-0123abcd" / "session-163"
+    checkout.mkdir(parents=True, exist_ok=True)
+    meta = {
+        "engine": "g",
+        "ai_name": "session-163",
+        "session": tmux_session,
+        "prefix": "g-",
+        "worktree_dir": str(checkout),
+        "project_name": "myrepo",
+    }
+    if probe:
+        meta["probe"] = True
+    (state / f"session-meta-{tmux_session}.json").write_text(json.dumps(meta))
+
+
+@pytest.mark.parametrize(("probe", "warns"), [(True, False), (False, True)])
+def test_given_an_unregistered_checkout_when_refresh_runs_then_only_a_non_probe_session_warns(
+    monkeypatch, tmp_path, capsys, probe, warns
+):
+    """A probe session is throwaway and never relaunched, so its refresh failure is not the user's to fix.
+
+    A non-probe session in the same state still warns: the skip is scoped to probes.
+    """
+    state = tmp_path / "ai-cli-utils"
+    monkeypatch.setattr("ai_cli.config.get_xdg_state_home", lambda: state)
+    monkeypatch.setattr("ai_cli.session_registry.get_xdg_state_home", lambda: state)
+    monkeypatch.setattr(self_update, "_REFRESH_CALL_TIMES", [], raising=False)
+    monkeypatch.setattr(self_update, "_REFRESH_BURST_REPORTED_AT", 0.0, raising=False)
+    _install_unregistered_meta(state, "g-session-163", probe=probe)
+
+    with patch.object(main.subprocess, "run", _FakeTmux(["g-session-163"])):
+        refreshed = _refresh_live_session_scripts()
+
+    err = capsys.readouterr().err
+    assert refreshed == 0
+    assert ("could not regenerate g-session-163" in err) is warns
+    assert ("ai register" in err) is warns

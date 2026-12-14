@@ -8,6 +8,7 @@ import re
 import shlex
 import shutil
 import sys
+from pathlib import Path
 
 from . import config as _config
 from .background_attach import DAEMON_IDENTITY_ENV
@@ -20,7 +21,10 @@ from .launch_logging import (
     MIN_AGENT_ROWS,
     SESSION_LAUNCH_LOG_ENV,
 )
-from .session_lifecycle_script import session_state_functions
+from .launch_permissions import CLAUDE_UNLOCKED_SETTINGS
+from .session_lifecycle_script import lifecycle_command, session_state_functions
+from .session_run_state import FULL_EXIT_START_ENV
+from .tmux_ownership import KEEP_FAILED_PANE_OPTION
 
 # Interpreters that can run the generated session template, most preferred first.
 # zsh stays first because that is what every host has used to date; the ordering,
@@ -162,8 +166,10 @@ POSIX_AGENT_RUN = """      if [[ -t 0 && -r /dev/tty ]]; then
     # BEGIN RUN STATE agent-identity
       # Record the agent's own pid and start time on the session's registry row, so the
       # session can be proved from the process table (`ai exit-session` from inside it).
-      (ai internal record-agent-identity "$tmux_session" "$active_agent_pid" "${AI_CLI_RUN_GENERATION:-}" >/dev/null 2>&1 || true) &
-      _ai_identity_job=$!
+      if ! $_ai_probe; then
+        (ai internal record-agent-identity "$tmux_session" "$active_agent_pid" "${AI_CLI_RUN_GENERATION:-}" >/dev/null 2>&1 || true) &
+        _ai_identity_job=$!
+      fi
     # END RUN STATE
     # BEGIN SHELL RETURN agent-wait
       # A trapped SIGINT interrupts wait even if the TUI kept running. Collect
@@ -450,9 +456,15 @@ def get_engine_script(
     agy_cmd: str | None = None,
     agy_args: list[str] | None = None,
     agy_confined: bool = False,
+    claude_args: list[str] | None = None,
+    codex_args: list[str] | None = None,
     resume: bool = False,
     pi_provider: str = "openai-codex",
+    pi_model: str | None = None,
+    pi_args: list[str] | None = None,
     launch_log_path: str | None = None,
+    probe: bool = False,
+    probe_repo: Path | None = None,
 ) -> str:
     from . import agy_session as _agy_session
 
@@ -511,6 +523,43 @@ def get_engine_script(
     )
     agy_supervisor_after_child = "        unset AI_CLI_AGY_SIGN_IN_VERIFIED\n" if engine == "g" else ""
     agy_extra_tokens = " ".join(shlex.quote(arg) for arg in resolved_agy_args)
+    resolved_claude_args = list(claude_args or []) if engine == "c" else []
+    resolved_codex_args = list(codex_args or []) if engine == "cx" else []
+    resolved_pi_args = list(pi_args or []) if engine == "p" else []
+    if engine == "p":
+        from . import pi_session as _pi_session
+
+        pi_flags = _pi_session.launch_flags(pi_provider, pi_model, extra_args=resolved_pi_args)
+    else:
+        pi_flags = []
+    pi_flag_tokens = (" " + " ".join(shlex.quote(arg) for arg in pi_flags)) if pi_flags else ""
+    pi_extra_tokens = (" " + " ".join(shlex.quote(arg) for arg in resolved_pi_args)) if resolved_pi_args else ""
+    if engine == "c":
+        from . import session_model as _session_model
+
+        policy = _session_model.load_policy()
+        claude_policy_flags = (
+            _session_model.claude_launch_flags(
+                policy,
+                is_firstmate=_session_model.is_firstmate_session(
+                    ai_name, chief_session_name=_session_model.read_firstmate_session_name()
+                ),
+                existing_args=resolved_claude_args,
+            )
+            if policy is not None
+            else []
+        )
+        claude_extra_flags = [
+            *claude_policy_flags,
+            *_session_model.claude_append_system_prompt_flags(resolved_claude_args),
+            *resolved_claude_args,
+        ]
+    else:
+        claude_extra_flags = []
+    claude_flag_tokens = (" " + " ".join(shlex.quote(arg) for arg in claude_extra_flags)) if claude_extra_flags else ""
+    codex_extra_tokens = (
+        (" -- " + " ".join(shlex.quote(arg) for arg in resolved_codex_args)) if resolved_codex_args else ""
+    )
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", project_prefix):
         raise ValueError("project_prefix has an invalid format")
     shell = {
@@ -556,18 +605,23 @@ def get_engine_script(
     # environment loading changes PATH or XDG_STATE_HOME. `[session] auto_restart` is read from
     # config.toml at the same moment (config.auto_restart_enabled), so an edit applies at the
     # next exit with no relaunch; a missing, unreadable or malformed file leaves restarts on.
-    _relaunch_policy_command = shlex.join(
-        pinned_python(
-            "import json; from pathlib import Path; "
-            "from ai_cli.config import auto_restart_enabled; "
-            "from ai_cli.session_run_state import stops_restart_after_exit; "
-            f"doc = json.loads(Path({registry_path().as_posix()!r}).read_text()); "
-            f"record = next((r for r in doc['sessions'] "
-            f"if r.get('kind') == 'local' and r.get('name') == {session!r}), {{}}); "
-            "print('never' if stops_restart_after_exit(record) "
-            f"else 'auto' if auto_restart_enabled({config_file_text()!r}) else 'auto_restart_off')"
+    _auto_restart_policy = f"'auto' if auto_restart_enabled({config_file_text()!r}) else 'auto_restart_off'"
+    if probe:
+        _relaunch_policy_command = shlex.join(
+            pinned_python(f"from ai_cli.config import auto_restart_enabled; print({_auto_restart_policy})")
         )
-    )
+    else:
+        _relaunch_policy_command = shlex.join(
+            pinned_python(
+                "import json; from pathlib import Path; "
+                "from ai_cli.config import auto_restart_enabled; "
+                "from ai_cli.session_run_state import stops_restart_after_exit; "
+                f"doc = json.loads(Path({registry_path().as_posix()!r}).read_text()); "
+                f"record = next((r for r in doc['sessions'] "
+                f"if r.get('kind') == 'local' and r.get('name') == {session!r}), {{}}); "
+                f"print('never' if stops_restart_after_exit(record) else {_auto_restart_policy})"
+            )
+        )
 
     # `[session] restart_stop_window_seconds`, read at each clean exit like auto_restart above.
     _restart_window_command = shlex.join(
@@ -601,12 +655,25 @@ def get_engine_script(
         "pi_provider": pi_provider,
         "launch_log_path": launch_log_path or "",
     }
+    if probe:
+        _meta_dict["probe"] = True
+        if probe_repo is not None:
+            _meta_dict["probe_repo"] = str(probe_repo)
     if engine == "g":
         _meta_dict["agy_cmd"] = resolved_agy_cmd
         if resolved_agy_args:
             _meta_dict["agy_args"] = resolved_agy_args
         if agy_confined:
             _meta_dict["agy_confined"] = True
+    if engine == "c" and resolved_claude_args:
+        _meta_dict["claude_args"] = resolved_claude_args
+    if engine == "cx" and resolved_codex_args:
+        _meta_dict["codex_args"] = resolved_codex_args
+    if engine == "p":
+        if pi_model:
+            _meta_dict["pi_model"] = pi_model
+        if resolved_pi_args:
+            _meta_dict["pi_args"] = resolved_pi_args
     _meta = json.dumps(_meta_dict)
     _generation_meta = json.dumps(
         {
@@ -628,12 +695,34 @@ def get_engine_script(
     _codex_publisher_start, _codex_publisher_end = (
         (_CODEX_PUBLISHER_START, _CODEX_PUBLISHER_END) if engine == "cx" and _codex_publisher_configured() else ("", "")
     )
+    _child_recovery = ' "$@"' if engine == "g" else ""
+    _save_recovery = '      _agy_recovery_args=("$@")\n' if engine == "g" else ""
+    _clear_recovery = "        set --\n" if engine == "g" else ""
+    _keep_agy_failure = "        if ${_keep_agy_failure:-false}; then return; fi\n" if engine == "g" else ""
+    _agy_startup_failure = (
+        f"""          if [[ {shell["engine"]} == g ]]; then
+            _ai_emit error exit "Antigravity startup failed (status 76)."
+            if [[ -n "$_ai_launch_log" ]]; then
+              _ai_emit info exit "Launch log: $_ai_launch_log"
+            fi
+            if [[ ! -f "$_ai_state_dir/session-final-exit-$tmux_session" ]]; then
+              _ai_persist_exit unknown '{{"reason":"Antigravity startup failed","status":76}}'
+            fi
+            if tmux set-option -p -t "$TMUX_PANE" {KEEP_FAILED_PANE_OPTION} 1 2>/dev/null; then
+              _keep_agy_failure=true
+            fi
+            exit 76
+          fi
+"""
+        if engine == "g"
+        else ""
+    )
     _posix_child_run = f"""        # With job control disabled, Bash backgrounds a command with SIGINT and
         # SIGQUIT ignored and redirects stdin unless it is explicit. Reset the
         # dispositions in a short exec wrapper before the child shell starts,
         # retain stdin explicitly, and then wait interruptibly in this shell.
         python3 -c '{CHILD_BODY_SHIM}' \
-          {shlex.quote(_session_shell)} "$_supervisor_script" --ai-cli-child-body <&0 &
+          {shlex.quote(_session_shell)} "$_supervisor_script" --ai-cli-child-body{_child_recovery} <&0 &
         _child_pid=$!
         _supervisor_promote_child
         _promotion_status=$?
@@ -694,10 +783,13 @@ def get_engine_script(
         # is no process group to promote, and a foreground command keeps its SIGINT
         # disposition, so the child's own double Ctrl+C handling still applies.
         _child_pid=""
-        {shlex.quote(_session_shell)} "$_supervisor_script" --ai-cli-child-body
+        {shlex.quote(_session_shell)} "$_supervisor_script" --ai-cli-child-body{_child_recovery}
         _child_status=$?
         _supervisor_foreground=0"""
     _child_run = _windows_child_run if windows else _posix_child_run
+    _full_exit_option = " --full-exit-protocol" if not windows and engine in ("c", "cx", "g") else ""
+    _supervisor_gate_pid = ' "$_ai_supervisor_pid"' if _full_exit_option else ""
+    _full_exit_check = shlex.join(lifecycle_command(registry_path()))
     _agent_run = WINDOWS_AGENT_RUN if windows else POSIX_AGENT_RUN
     _scope_save, _scope_wrap, _scope_fallback, _scope_stop = session_scope_blocks(
         session_scope_slice(session)
@@ -750,6 +842,7 @@ def get_engine_script(
     # children so a hot reload can never transfer the generation lease to a new
     # pane PID.
     _ai_cli_child_mode=false
+    _ai_probe={"true" if probe else "false"}
     if [[ "${{1:-}}" == "--ai-cli-heartbeat-ticker" ]]; then
       shift
       tmux_session="$1"
@@ -776,7 +869,7 @@ def get_engine_script(
     if [[ "${{1:-}}" == "--ai-cli-child-body" ]]; then
       _ai_cli_child_mode=true
       shift
-    fi
+{_save_recovery}    fi
     _ai_launch_log={shell["launch_log_path"]}
     # Every message this script prints is one record from the `ai` renderer:
     # `_ai_emit <info|warning|error> <operation> <text>`. The script prints the
@@ -870,9 +963,14 @@ def get_engine_script(
         "$_ai_state_dir/session-agent-exits-$tmux_session" \
         "$_ai_progress_marker" "$_ai_reload_reason_file" "$_ai_reload_run_file"
     # BEGIN RUN STATE supervisor-generation
-      _ai_supervisor_pid=$(_ai_native_pid "$$") || exit 1
-      AI_CLI_RUN_GENERATION=$(ai sessions _begin "$tmux_session" --supervisor-pid "$_ai_supervisor_pid" --launch-metadata {shlex.quote(_generation_meta)}) || exit 1
-      export AI_CLI_RUN_GENERATION
+      _first_spawn_options=()
+      if ! $_ai_probe; then
+        if [[ "${{{FULL_EXIT_START_ENV}:-}}" == explicit ]]; then _first_spawn_options=(--explicit-start); fi
+        _ai_supervisor_pid=$(_ai_native_pid "$$") || exit 1
+        AI_CLI_RUN_GENERATION=$(ai sessions _begin "$tmux_session" --supervisor-pid "$_ai_supervisor_pid" --launch-metadata {shlex.quote(_generation_meta)}{_full_exit_option}) || exit 1
+        export AI_CLI_RUN_GENERATION
+        unset {FULL_EXIT_START_ENV}
+      fi
     # END RUN STATE
       generation_token=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))' 2>/dev/null || true)
     # BEGIN RUN STATE generation-token-option
@@ -933,7 +1031,7 @@ def get_engine_script(
       if [[ "$_supervisor_tmux_session_id" =~ ^[$][0-9]+$ ]] && tmux set-option -t "$_supervisor_tmux_session_id" @ai_cli_session_generation "$generation_token" 2>/dev/null; then
         _supervisor_tmux_ownership_established=true
       fi
-      if $_supervisor_signal_model_verified && $_supervisor_tmux_ownership_established; then
+      if $_supervisor_signal_model_verified && $_supervisor_tmux_ownership_established && ! $_ai_probe; then
         _lease_session=$(printf '%s' "$tmux_session" | base64 | tr '/+' '_-' | tr -d '=\\n')
         _lease_generation=$(printf '%s' "$generation_token" | base64 | tr '/+' '_-' | tr -d '=\\n')
         _lease_path="$_ai_state_dir/session-leases/${{_lease_session}}-${{_lease_generation}}.lock"
@@ -988,7 +1086,11 @@ def get_engine_script(
           "$_ai_state_dir/session-agent-exits-$tmux_session" "$_ai_reload_reason_file"
         ai internal release-color-slot "$ai_name" 2>/dev/null
         ai internal cleanup-session-files "$ai_name" 2>/dev/null
-{_scope_stop}    # BEGIN RUN STATE return-client
+    # BEGIN RUN STATE maintenance-cleanup
+        # A maintenance driver proves the pane is safe to remove after this supervisor exits.
+        if ${{_full_exit_held:-false}}; then return; fi
+    # END RUN STATE
+{_scope_stop}{_keep_agy_failure}    # BEGIN RUN STATE return-client
         # A client `ai c` switched in from another tmux session goes back there before this
         # session ends, rather than leaving tmux with it (tmux_ownership.return_switched_client).
         if $_supervisor_tmux_ownership_established; then
@@ -1211,7 +1313,7 @@ def get_engine_script(
       trap '_supervisor_term' TERM
       trap '_supervisor_cleanup' EXIT
     # BEGIN RUN STATE exit-tmux-binding
-      if $_supervisor_tmux_ownership_established; then
+      if $_supervisor_tmux_ownership_established && ! $_ai_probe; then
         ai sessions _bind-exit-tmux "$tmux_session" "$AI_CLI_RUN_GENERATION" "$_supervisor_tmux_session_id" "$generation_token" || exit 1
       fi
     # END RUN STATE
@@ -1234,7 +1336,23 @@ def get_engine_script(
         _heartbeat_pid=$!
         disown "$_heartbeat_pid" 2>/dev/null || true
       fi
+    # BEGIN RUN STATE maintenance-admission
+      _full_exit_held=false
+      _check_full_exit() {{
+        if {str(windows).lower()} || $_ai_probe || [[ -z "${{AI_CLI_RUN_GENERATION:-}}" ]]; then return; fi
+        local _decision
+        if _decision=$({_full_exit_check} sessions _supervisor-full-exit "$tmux_session" "$AI_CLI_RUN_GENERATION"{_supervisor_gate_pid} "$@") && [[ "$_decision" == continue ]]; then
+          return
+        fi
+        _full_exit_held=true
+      }}
+    # END RUN STATE
 {agy_supervisor_init}      while true; do
+    # BEGIN RUN STATE maintenance-spawn-gate
+        _check_full_exit "${{_first_spawn_options[@]}}"
+        _first_spawn_options=()
+        if $_full_exit_held; then break; fi
+    # END RUN STATE
         if [[ -f "$_ai_state_dir/sessions/$tmux_session.sh" ]]; then
           _supervisor_script="$_ai_state_dir/sessions/$tmux_session.sh"
         fi
@@ -1247,7 +1365,11 @@ def get_engine_script(
         _supervisor_spawn_int_count=$_supervisor_int_count
     # END RUN STATE
 {agy_supervisor_before_child}{_child_run}
-{agy_supervisor_after_child}        rm -f "$_supervisor_child_ready_path"
+{agy_supervisor_after_child}{_clear_recovery}        rm -f "$_supervisor_child_ready_path"
+    # BEGIN RUN STATE maintenance-restart-gate
+        _check_full_exit
+        if $_full_exit_held; then break; fi
+    # END RUN STATE
         if [[ -f "$_ai_state_dir/session-int-exit-$tmux_session" ]]; then
     # BEGIN RUN STATE supervisor-interrupt
           _ai_final_manual_exit
@@ -1264,7 +1386,7 @@ def get_engine_script(
         fi
     # BEGIN RUN STATE startup-failure
         if (( _child_status == 76 )); then
-          if [[ ! -f "$_ai_state_dir/session-final-exit-$tmux_session" ]]; then
+{_agy_startup_failure}          if [[ ! -f "$_ai_state_dir/session-final-exit-$tmux_session" ]]; then
             _ai_emit error exit "Session startup persistence failed."
             _ai_persist_exit unknown '{{"reason":"startup persistence failed"}}'
           fi
@@ -1375,7 +1497,7 @@ def get_engine_script(
     # BEGIN RUN STATE legacy-child-generation
     # A supported pre-feature supervisor cannot pass a run-state generation.
     # Its refreshed child acquires one before any agent or final-exit path runs.
-    if [[ -z "${{AI_CLI_RUN_GENERATION:-}}" ]]; then
+    if ! $_ai_probe && [[ -z "${{AI_CLI_RUN_GENERATION:-}}" ]]; then
       # Old supervisors restart every status except 77/79. Install the clean-stop
       # traps before Python starts, including its imports and error reporting.
       trap 'exit 77' INT
@@ -1469,7 +1591,20 @@ def get_engine_script(
     # startups. Mirrors the supervisor's own double-press window
     # so a second Ctrl+C within 3s reliably exits instead.
     _child_record_int() {{
-{_child_int_windows}      _child_int_now=$(date +%s)
+{_child_int_windows}    # BEGIN RUN STATE child-int-pending-fastpath
+      _child_saved_int_deadline=""
+      {{ read -r _child_saved_int_deadline < "$_child_int_escape_file"; }} 2>/dev/null || _child_saved_int_deadline=""
+      if [[ "$_child_saved_int_deadline" == "pending" ]]; then
+        printf '%s\n' "exit" > "$_child_int_exit_file"
+        rm -f "$_child_int_escape_file"
+        if [[ -n "$active_agent_pid" ]] && kill -0 "$active_agent_pid" 2>/dev/null; then
+          kill -TERM "$active_agent_pid" 2>/dev/null || true
+          wait "$active_agent_pid" 2>/dev/null || true
+        fi
+        return
+      fi
+    # END RUN STATE
+      _child_int_now=$(date +%s)
       _child_saved_int_deadline=$(cat "$_child_int_escape_file" 2>/dev/null || echo "")
       if [[ "$_child_saved_int_deadline" == "pending" ]] || \
         ( [[ "$_child_saved_int_deadline" =~ ^[0-9]+$ ]] && (( _child_int_now <= _child_saved_int_deadline )) ); then
@@ -1621,6 +1756,12 @@ def get_engine_script(
       # `env -u`, so starting the agent needs no program beyond the agent itself; the agent is
       # forked without it, and it is exported again once the agent has exited (below).
       unset {LAUNCH_LOG_ENV}
+      if [[ -n "${{_ai_launch_log:-}}" ]] && {{
+        [[ "${{2:-}}" == -m && ( "${{3:-}}" == ai_cli.agy_session || "${{3:-}}" == ai_cli.codex_session ) ]] ||
+        [[ "${{1:-}}" == env && "${{4:-}}" == -m && "${{5:-}}" == ai_cli.agy_session ]]
+      }}; then
+        export {LAUNCH_LOG_ENV}="$_ai_launch_log"
+      fi
     # END LAUNCH LOG
     # BEGIN LAUNCH LOG agent-env
       # The session reads its own launch log through this path (`ai show-launch-logs` finds it
@@ -1763,10 +1904,14 @@ def get_engine_script(
     _iterm2_show_status_sym="{_it2_show_status}"
 
     # --dangerously-skip-permissions is blocked when running as root
-    if [[ $(id -u) -eq 0 ]]; then
+    if [[ $(id -u) -eq 0 ]]{" || true" if sandbox else ""}; then
       claude_perms_flag=""
+      claude_mode_settings_flag=""
+      claude_mode_settings=""
     else
       claude_perms_flag="--dangerously-skip-permissions"
+      claude_mode_settings_flag={shlex.quote(CLAUDE_UNLOCKED_SETTINGS[0])}
+      claude_mode_settings={shlex.quote(CLAUDE_UNLOCKED_SETTINGS[1])}
     fi
 
     if [[ "$engine" == "c" ]]; then
@@ -2079,9 +2224,8 @@ with open(path, 'w') as f:
       while [[ "$engine" == "c" && -e "$_restart_request" ]]; do
         matched_file=$(ai internal restart-pin "$tmux_session" "$ai_name")
         _pin_status=$?
-        if [[ $_pin_status -eq 0 && -n "$matched_file" ]]; then
-          if [[ "$matched_file" == *$'\\nevent-completion' ]]; then
-            matched_file="${{matched_file%$'\\nevent-completion'}}"
+        if [[ ( $_pin_status -eq 0 || $_pin_status -eq 4 ) && -n "$matched_file" ]]; then
+          if [[ $_pin_status -eq 4 ]]; then
             _restart_event_completion=true
           fi
           _restart_requested=true
@@ -2262,7 +2406,7 @@ with open(path, 'w') as f:
         elif [[ $# -gt 0 ]]; then
           export AI_CLI_CODEX_PROMPT_FILE="$prompt_file.codex"
         fi
-{_codex_publisher_start}        run_agent {shlex.quote(sys.executable)} -m ai_cli.codex_session launch "$_ai_state_dir/sessions/$tmux_session.codex.json" "$PWD" "$tmux_session" "$first_run" {"paired-host-tmux" if is_remote else "local-tmux"}
+{_codex_publisher_start}        run_agent {shlex.quote(sys.executable)} -m ai_cli.codex_session launch "$_ai_state_dir/sessions/$tmux_session.codex.json" "$PWD" "$tmux_session" "$first_run" {"paired-host-tmux" if is_remote else "local-tmux"}{" --sandbox" if sandbox else ""}{codex_extra_tokens}
 {_codex_publisher_end}        if [[ -n "${{AI_CLI_CODEX_PROMPT_FILE:-}}" ]]; then rm -f "$AI_CLI_CODEX_PROMPT_FILE"; unset AI_CLI_CODEX_PROMPT_FILE; fi
         if [[ "${{agent_exit_code:-0}}" == 76 ]]; then exit 76; fi
       }}
@@ -2286,11 +2430,17 @@ with open(path, 'w') as f:
         unset AI_CLI_AGY_SIGN_IN_VERIFIED
         if [[ -n "$_agy_signin_token" ]]; then
           tmux set-environment -t "=$tmux_session" -u AI_CLI_AGY_SIGN_IN_VERIFIED 2>/dev/null || true
-          if [[ $# -gt 0 || -n {shlex.quote(agy_extra_tokens)} ]]; then
-            run_agent env "AI_CLI_AGY_SIGN_IN_VERIFIED=$_agy_signin_token" {agy_pane} -- {agy_extra_tokens}{" " if agy_extra_tokens else ""}"$@"
-          else
-            run_agent env "AI_CLI_AGY_SIGN_IN_VERIFIED=$_agy_signin_token" {agy_pane}
+        fi
+        if [[ -n "$_agy_signin_token" || ${{#_agy_recovery_args[@]}} -gt 0 ]]; then
+          local _agy_launch=()
+          if [[ -n "$_agy_signin_token" ]]; then
+            _agy_launch+=(env "AI_CLI_AGY_SIGN_IN_VERIFIED=$_agy_signin_token")
           fi
+          _agy_launch+=({agy_pane} "${{_agy_recovery_args[@]}}")
+          if [[ $# -gt 0 || -n {shlex.quote(agy_extra_tokens)} ]]; then
+            _agy_launch+=(-- {agy_extra_tokens}{" " if agy_extra_tokens else ""}"$@")
+          fi
+          run_agent "${{_agy_launch[@]}}"
         elif [[ $# -gt 0 || -n {shlex.quote(agy_extra_tokens)} ]]; then
           run_agent {agy_pane} -- {agy_extra_tokens}{" " if agy_extra_tokens else ""}"$@"
         else
@@ -2326,9 +2476,9 @@ with open(path, 'w') as f:
           if [[ $resolve_status -eq 0 && -n "$matched_file" ]]; then
             session_id="${{matched_file##*[/\\\\]}}"
             session_id="${{session_id%.jsonl}}"
-            run_agent claude $claude_perms_flag --resume "$session_id" --name "$ai_name" "$resume_msg"
+            run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings{claude_flag_tokens} --resume "$session_id" --name "$ai_name" "$resume_msg"
           else
-            run_agent claude $claude_perms_flag --name "$ai_name" "$resume_msg"
+            run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings{claude_flag_tokens} --name "$ai_name" "$resume_msg"
           fi
         elif [[ "$engine" == "g" ]]; then
           _run_agy --prompt-interactive "$resume_msg"
@@ -2337,7 +2487,7 @@ with open(path, 'w') as f:
     # BEGIN RUN STATE pi-continue
           # Pi's --continue is scoped to the worktree and starts fresh when it holds no
           # session, so every launch continues; a relaunch is a new tmux session.
-          if true; then run_agent pi --continue --provider {shlex.quote(pi_provider)} --name "$ai_name"; else
+          if true; then run_agent pi --continue{pi_flag_tokens} --name "$ai_name"{pi_extra_tokens}; else
     # END RUN STATE
           if $first_run; then run_agent pi --provider {shlex.quote(pi_provider)} --name "$ai_name"
           else run_agent pi --continue --provider {shlex.quote(pi_provider)} --name "$ai_name"
@@ -2365,15 +2515,15 @@ with open(path, 'w') as f:
           elif [[ $resolve_status -eq 0 && -n "$matched_file" ]]; then
             session_id="${{matched_file##*[/\\\\]}}"
             session_id="${{session_id%.jsonl}}"
-            run_agent claude $claude_perms_flag --resume "$session_id" --name "$ai_name"
+            run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings{claude_flag_tokens} --resume "$session_id" --name "$ai_name"
           else
-            run_agent claude $claude_perms_flag --name "$ai_name"
+            run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings{claude_flag_tokens} --name "$ai_name"
           fi
         elif [[ "$engine" == "g" ]]; then
           _run_agy
         elif [[ "$engine" == "p" ]]; then
     # BEGIN RUN STATE pi-continue
-          if true; then run_agent pi --continue --provider {shlex.quote(pi_provider)} --name "$ai_name"; else
+          if true; then run_agent pi --continue{pi_flag_tokens} --name "$ai_name"{pi_extra_tokens}; else
     # END RUN STATE
           if $first_run; then run_agent pi --provider {shlex.quote(pi_provider)} --name "$ai_name"
           else run_agent pi --continue --provider {shlex.quote(pi_provider)} --name "$ai_name"
@@ -2389,6 +2539,14 @@ with open(path, 'w') as f:
       fi
     # END BACKGROUND ATTACH
 
+    # BEGIN RUN STATE maintenance-child-exit
+      # Stop before any restart window, continuation event or template refresh.
+      if [[ -n "{_full_exit_option}" ]] && ! $_ai_probe && [[ -n "${{AI_CLI_RUN_GENERATION:-}}" ]]; then
+        if ! _full_exit_decision=$({_full_exit_check} sessions _supervisor-full-exit "$tmux_session" "$AI_CLI_RUN_GENERATION") || [[ "$_full_exit_decision" != continue ]]; then
+          exit 77
+        fi
+      fi
+    # END RUN STATE
     # BEGIN SHELL RETURN interrupt-exit
       # Status 130 is a deliberate stop. So is a clean exit inside the startup
       # guard: a raw-mode TUI consumes an early Ctrl+C and exits 0, and treating
@@ -2417,21 +2575,23 @@ with open(path, 'w') as f:
       fi
     # END RUN STATE
       if (( _restart_window > 0 )); then
-        # Armed twice on purpose. The first write makes a Ctrl+C during the notice's
-        # Python start count as a stop, not as a first press that would only arm the
-        # double-press prompt. The second starts the full window once the notice is
-        # on screen, since rendering it can take seconds on a loaded host.
-        printf '%s\\n' "$(( $(date +%s) + _restart_window ))" > "$_child_int_escape_file"
+        # Arm once as "pending" before printing the notice and never overwrite it
+        # in place: a second `>` redirect after `_ai_emit` truncates the file to
+        # zero bytes right when a press lands, and foreground `date`/`sleep`
+        # calls can drop SIGINT in non-interactive bash. Use builtin SECONDS and
+        # backgrounded `sleep` + `wait` so SIGINT always invokes the INT trap.
+        printf '%s\\n' "pending" > "$_child_int_escape_file"
         _ai_emit info exit "Agent exited; restarting in ${{_restart_window}}s. Press Ctrl+C to stop."
-        _restart_window_deadline=$(( $(date +%s) + _restart_window ))
-        printf '%s\\n' "$_restart_window_deadline" > "$_child_int_escape_file"
-        # Poll rather than sleep the whole window: a press that lands before the wait
-        # starts has already recorded the stop, and must not wait out the window.
-        while [[ ! -f "$_child_int_exit_file" ]]; do
-          _restart_window_now=$(date +%s 2>/dev/null) || _restart_window_now=""
-          [[ "$_restart_window_now" =~ ^[0-9]+$ ]] || break
-          (( _restart_window_now <= _restart_window_deadline )) || break
-          sleep 0.2 2>/dev/null || true
+        _restart_window_deadline=$(( SECONDS + _restart_window ))
+        while [[ ! -f "$_child_int_exit_file" ]] && (( SECONDS <= _restart_window_deadline )); do
+          sleep 0.2 </dev/null >/dev/null 2>&1 &
+          _restart_window_sleep_pid=$!
+          wait "$_restart_window_sleep_pid" 2>/dev/null || true
+          if [[ -f "$_child_int_exit_file" ]]; then
+            kill "$_restart_window_sleep_pid" 2>/dev/null || true
+            wait "$_restart_window_sleep_pid" 2>/dev/null || true
+            break
+          fi
         done
         if [[ -f "$_child_int_exit_file" ]]; then
           _ai_final_manual_exit

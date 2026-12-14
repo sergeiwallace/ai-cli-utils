@@ -44,11 +44,11 @@ START_RESUME_ATTACH = (
         "left go into the launch log. To finish the migration instead, run the `ai migrate-session OLD NEW "
         "--finish` command the refusal prints",
     ),
-    ("ai cos -r", "Resume this machine's chief-of-staff session"),
+    ("ai c -F -r", "Resume this machine's firstmate session"),
     (
         "ai sessions",
-        "List running sessions within the machine profile's visibility limit. "
-        "Use `ai sessions list -a` to include other session states",
+        "List every session, active and inactive, within the machine profile's visibility limit. "
+        "Filter with `ai sessions list -t active -c codex` or `-F \"client = 'agy'\"`",
     ),
 )
 

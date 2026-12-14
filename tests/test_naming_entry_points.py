@@ -14,7 +14,7 @@ from test_session_auto_migrate import _launch as _migrate_launch
 from test_session_migrate import slot  # noqa: F401
 from test_session_naming import _planned_session, _write_aliases, real_alias_lookup  # noqa: F401
 
-from ai_cli import chief_of_staff, host_env, name_registry
+from ai_cli import firstmate, host_env, name_registry
 
 _REAL_RESOLVE_HOST_ENV = host_env.resolve_host_env
 
@@ -68,7 +68,7 @@ def chief_home(fresh_host, tmp_path, monkeypatch):
 
 def _chief(home, config=None):
     return run_cli(
-        ["ai", "cos", *NAME_ARGS, "--fm-home", str(home), "--dry-run"], config=with_environment_config(config)
+        ["ai", "c", "-F", *NAME_ARGS, "--fm-home", str(home), "--dry-run"], config=with_environment_config(config)
     )
 
 
@@ -76,7 +76,7 @@ def test_given_stale_host_when_chief_launches_then_current_alias_names_session(c
     code, out, err = _chief(chief_home)
     assert code == 0, err
     assert "myrepo-box-chief-ada" in out
-    assert not chief_of_staff.registration_path(chief_home).exists()
+    assert not firstmate.registration_path(chief_home).exists()
 
 
 @pytest.mark.parametrize(
@@ -95,7 +95,7 @@ def test_given_convention_mode_when_chief_launches_then_config_controls_name(chi
         assert expected in out
     else:
         assert "naming.alias_convention" in err and "naming.legacy_convention" in err
-    assert not chief_of_staff.registration_path(chief_home).exists()
+    assert not firstmate.registration_path(chief_home).exists()
 
 
 @pytest.mark.parametrize("legacy", ["full", "off", "reach"])
@@ -111,7 +111,7 @@ def test_given_unmapped_hosts_when_chief_launches_then_fallback_or_one_actionabl
         assert "new-host" in err and "old-host" in err and "naming.legacy_convention" in err
         assert err.count("Error:") == 1
         assert "Traceback" not in err
-    assert not chief_of_staff.registration_path(chief_home).exists()
+    assert not firstmate.registration_path(chief_home).exists()
 
 
 def test_given_stale_host_when_name_candidates_listed_then_current_alias_is_resolved(fresh_host):

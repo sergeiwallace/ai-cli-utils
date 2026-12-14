@@ -35,8 +35,17 @@ from pathlib import Path
 
 import portalocker
 
-from . import agy_confined_bridge, agy_control, config, output, tmux_binary
-from .atomic_file import replace_file
+from . import (
+    agy_confined_bridge,
+    agy_control,
+    config,
+    control_bridge,
+    output,
+    session_model,
+    slot_writer_recovery,
+    tmux_binary,
+)
+from .atomic_file import replace_file, write_private
 from .output import Untagged
 from .process_probe import StartTimeMatch, normalize_proc_start, probe_for
 from .session_clients import PRESENT, Antigravity, Gemini, Probe
@@ -218,9 +227,41 @@ def strip_api_keys(environ: dict[str, str] | os._Environ[str]) -> None:
         environ.pop(name, None)
 
 
+AGY_ENV_ALLOW = frozenset(
+    {
+        "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "OLDPWD", "SHLVL",
+        "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "NO_COLOR", "FORCE_COLOR",
+        "LANG", "LANGUAGE", "TZ", "TMPDIR", "TEMP", "TMP",
+        "EDITOR", "VISUAL", "PAGER", "BROWSER",
+        "DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK",
+        "TMUX", "TMUX_PANE",
+        "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
+        "SYSTEMROOT", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH",
+        "AI_HOST", "AI_MACHINE_ID", "AI_SESSION_NAME", "AI_TMUX_SESSION", "AI_HARNESS_CONFIG_HOME",
+        "CLAUDE_CODE_TASK_LIST_ID",
+    }
+)  # fmt: skip
+AGY_ENV_ALLOW_PREFIXES = ("LC_", "XDG_", "AI_CLI_", "AGY_")
+AGY_ENV_EXTRA_ENV = "AI_CLI_AGY_ENV_EXTRA"
+
+
+def restrict_env(environ: dict[str, str] | os._Environ[str]) -> None:
+    """Keep only allowlisted names in place and drop the metered API keys.
+
+    The launching shell carries the whole Doppler secret set, none of which an agent session reads.
+    """
+    extra = {n.strip().upper() for n in environ.get(AGY_ENV_EXTRA_ENV, "").split(",") if n.strip()}
+    strip_api_keys(environ)
+    for name in list(environ):
+        upper = name.upper()
+        if upper in AGY_ENV_ALLOW or upper in extra or name.startswith(AGY_ENV_ALLOW_PREFIXES):
+            continue
+        environ.pop(name, None)
+
+
 def _sanitized_env() -> dict[str, str]:
     env = dict(os.environ)
-    strip_api_keys(env)
+    restrict_env(env)
     return env
 
 
@@ -725,20 +766,29 @@ def _recorded_writer(launch: dict) -> tuple[dict, int, int | float]:
     return writer, pid, start
 
 
-def _check_writer(launch: dict) -> None:
-    """Return only on proven death/reuse; unreadable evidence never proves death."""
+def _check_writer(launch: dict, *, slot: str = "") -> None:
+    """Return on proven death/reuse or after retiring a proven-orphaned tmux writer."""
     writer, pid, start = _recorded_writer(launch)
+    slot_writer_recovery.check_or_recover_writer(
+        launch,
+        writer=writer,
+        pid=pid,
+        start=start,
+        client_label="Antigravity",
+        slot=slot,
+        error_cls=IdentityError,
+        probe=probe_for(),
+    )
+
+
+def _writer_proved_live(launch: dict) -> bool:
+    """Return True only when the recorded writer pid is live and its start time matches."""
+    _, pid, _ = _recorded_writer(launch)
     probe = probe_for()
-    if not probe.is_present(pid):
-        return
-    current = probe.capture_identity(pid)
-    if current is None or current.backend != writer["backend"]:
-        raise IdentityError("Antigravity writer identity unreadable or backend changed; launch refused")
-    match = probe.start_time_match(pid, start)
-    if match is StartTimeMatch.MATCH:
-        raise IdentityError("Antigravity writer is live; slot collision refused")
-    if match is not StartTimeMatch.UNPROVEN or current.marker == start:
-        raise IdentityError("Antigravity writer identity cannot be compared; launch refused")
+    return (
+        probe.is_present(pid)
+        and probe.start_time_match(pid, launch["writer"].get("start_time")) is StartTimeMatch.MATCH
+    )
 
 
 def _read(path: Path) -> dict:
@@ -800,7 +850,7 @@ def _read(path: Path) -> dict:
 
 def _write(path: Path, doc: dict) -> None:
     staged = path.with_suffix(".pending")
-    staged.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    write_private(staged, (json.dumps(doc, indent=2) + "\n").encode("utf-8"))
     replace_file(staged, path)
 
 
@@ -851,16 +901,6 @@ def _legacy_gemini_records(cwd: Path, home: Path | None = None) -> list:
         return []
 
 
-def _existing_agy_records(cwd: Path, home: Path | None = None) -> list:
-    client = Antigravity(home)
-    if client._root_problem() is not None:
-        return []
-    try:
-        return client.records_for(cwd)
-    except OSError:
-        return []
-
-
 def _probe_slot_conversation(client: Antigravity, cwd: Path, conversation_id: str, adopted_from: Path | None) -> Probe:
     proof = client.probe_conversation(cwd, conversation_id)
     if proof.state != PRESENT and adopted_from is not None and adopted_from != cwd:
@@ -891,6 +931,7 @@ def prepare(
     adopt_conversation: tuple[str, str] | None = None,
     adopted_from: Path | None = None,
     home: Path | None = None,
+    ai_name: str = "",
 ) -> tuple[str, str, str]:
     """Reserve this process's launch while preserving confirmed native identity.
 
@@ -928,111 +969,102 @@ def prepare(
         if doc is not None:
             if doc.get("slot") != slot or Path(doc["cwd"]).resolve() != resolved_cwd:
                 raise IdentityError("Antigravity slot identity does not match this launch")
-            _check_writer(doc["in_flight"])
-            if doc["phase"] == "confirmed":
-                if start_fresh is not None or adopt_conversation is not None:
-                    raise IdentityError(
-                        "recovery approval requires a missing or unconfirmed slot record; existing identity is preserved"
-                    )
-                recorded_source = Path(doc["adopted_from"]) if "adopted_from" in doc else None
-                probe = _probe_slot_conversation(agy_client, resolved_cwd, doc["conversation_id"], recorded_source)
-                if probe.state == PRESENT:
-                    if doc["result"] == "live-only":
-                        doc["result"] = "confirmed"
-                        doc["resumable"] = {
-                            "conversation_id": doc["conversation_id"],
-                            "transcript_path": doc["transcript_path"],
-                        }
-                    target = doc["conversation_id"]
-                elif doc["result"] == "confirmed":
-                    raise IdentityError(probe.reason)
-                elif doc["resumable"] is not None:
-                    saved = doc["resumable"]
-                    proof = agy_client.probe_conversation(resolved_cwd, saved["conversation_id"])
-                    if proof.state != PRESENT:
-                        raise IdentityError(proof.reason)
-                    target = saved["conversation_id"]
-                else:
-                    raise IdentityError(probe.reason)
-                _ensure_conversation_unowned(path, target)
-                decision = "resume-confirmed"
+            _check_writer(doc["in_flight"], slot=slot)
+        if (
+            doc is not None
+            and doc["phase"] == "confirmed"
+            and (start_fresh is not None or adopt_conversation is not None)
+        ):
+            raise IdentityError(
+                "recovery approval requires a missing or unconfirmed slot record; existing identity is preserved"
+            )
+        owned_cids = _owned_conversations(path)
+        adopt_id = None
+        if adopt_conversation is not None:
+            adopt_id = adopt_conversation[0]
+            _ensure_conversation_unowned(path, adopt_id)
+            proof = agy_client.probe_conversation(source or resolved_cwd, adopt_id)
+            if proof.state != PRESENT:
+                raise IdentityError(proof.reason)
+            if doc is not None:
+                decision = "adopt-confirmed"
+        elif start_fresh is None and (doc is None or "adopted_from" not in doc):
+            names = {slot, ai_name} if ai_name else {slot}
+            adopt_id = agy_client.newest_named_conversation(
+                resolved_cwd, names, owned=owned_cids, current=doc["conversation_id"] if doc is not None else None
+            )
+        if adopt_id is not None:
+            target = adopt_id
+            doc = {
+                "schema_version": SCHEMA_VERSION,
+                "slot": slot,
+                "cwd": str(resolved_cwd),
+                "phase": "confirmed",
+                "conversation_id": target,
+                "transcript_path": None,
+                "result": "confirmed",
+                "resumable": {"conversation_id": target, "transcript_path": None},
+                "client_version": client_version,
+                "execution_mode": "interactive",
+                "route": route,
+            }
+        elif doc is not None and doc["phase"] == "confirmed":
+            recorded_source = Path(doc["adopted_from"]) if "adopted_from" in doc else None
+            probe = _probe_slot_conversation(agy_client, resolved_cwd, doc["conversation_id"], recorded_source)
+            if probe.state == PRESENT:
+                if doc["result"] == "live-only":
+                    doc["result"] = "confirmed"
+                    doc["resumable"] = {
+                        "conversation_id": doc["conversation_id"],
+                        "transcript_path": doc["transcript_path"],
+                    }
+                target = doc["conversation_id"]
+            elif doc["result"] == "confirmed" or doc["resumable"] is None:
+                raise IdentityError(probe.reason)
             else:
-                if adopt_conversation is not None:
-                    adopt_id = adopt_conversation[0]
-                    _ensure_conversation_unowned(path, adopt_id)
-                    proof = agy_client.probe_conversation(source or resolved_cwd, adopt_id)
-                    if proof.state != PRESENT:
-                        raise IdentityError(proof.reason)
-                    doc.update(
-                        phase="confirmed",
-                        conversation_id=adopt_id,
-                        transcript_path=None,
-                        result="confirmed",
-                        resumable={"conversation_id": adopt_id, "transcript_path": None},
-                        client_version=client_version,
-                        route=route,
-                    )
-                    target = adopt_id
-                    decision = "adopt-confirmed"
-                elif not fresh and start_fresh is None:
-                    raise IdentityError(
-                        "Antigravity slot has an unconfirmed abandoned launch; refusing silent fresh start on resume. "
-                        "With owner approval, repeat prepare with --start-fresh SESSION or "
-                        "--adopt-conversation UUID SESSION naming this exact slot."
-                    )
-                else:
-                    decision = "abandoned-unconfirmed; start-fresh"
-        else:
-            if adopt_conversation is not None:
-                adopt_id = adopt_conversation[0]
-                _ensure_conversation_unowned(path, adopt_id)
-                proof = agy_client.probe_conversation(source or resolved_cwd, adopt_id)
+                saved = doc["resumable"]
+                proof = agy_client.probe_conversation(resolved_cwd, saved["conversation_id"])
                 if proof.state != PRESENT:
                     raise IdentityError(proof.reason)
-                doc = {
-                    "schema_version": SCHEMA_VERSION,
-                    "slot": slot,
-                    "cwd": str(resolved_cwd),
-                    "phase": "confirmed",
-                    "conversation_id": adopt_id,
-                    "transcript_path": None,
-                    "result": "confirmed",
-                    "resumable": {"conversation_id": adopt_id, "transcript_path": None},
-                    "client_version": client_version,
-                    "execution_mode": "interactive",
-                    "route": route,
-                }
-                target = adopt_id
-            else:
-                legacy_gemini = _legacy_gemini_records(resolved_cwd, home)
-                owned_cids = _owned_conversations(path)
-                existing_agy = [
-                    rec for rec in _existing_agy_records(resolved_cwd, home) if rec.session_id.lower() not in owned_cids
-                ]
-                if start_fresh is None and legacy_gemini:
-                    raise IdentityError(
-                        "Legacy Gemini CLI records exist in this worktree; refusing wrong-client reuse. "
-                        "With owner approval, repeat prepare with --start-fresh SESSION naming this exact slot."
-                    )
-                if start_fresh is None and (not fresh or existing_agy):
-                    raise IdentityError(
-                        "Antigravity slot has no client-confirmed conversation; refusing directory-based adoption. "
-                        "With owner approval, repeat prepare with --start-fresh SESSION or "
-                        "--adopt-conversation UUID SESSION naming this exact slot."
-                    )
-                doc = {
-                    "schema_version": SCHEMA_VERSION,
-                    "slot": slot,
-                    "cwd": str(resolved_cwd),
-                    "phase": "unconfirmed",
-                    "conversation_id": None,
-                    "transcript_path": None,
-                    "result": "unconfirmed",
-                    "resumable": None,
-                    "client_version": client_version,
-                    "execution_mode": "interactive",
-                    "route": route,
-                }
+                target = saved["conversation_id"]
+            _ensure_conversation_unowned(path, target)
+            decision = "resume-confirmed"
+        elif doc is not None:
+            if not fresh and start_fresh is None:
+                raise IdentityError(
+                    "Antigravity slot has an unconfirmed abandoned launch; refusing silent fresh start on resume. "
+                    "With owner approval, rerun ai g NAME with --start-fresh or "
+                    "--adopt-conversation UUID."
+                )
+            decision = "abandoned-unconfirmed; start-fresh"
+        else:
+            if start_fresh is None and _legacy_gemini_records(resolved_cwd, home):
+                raise IdentityError(
+                    "Legacy Gemini CLI records exist in this worktree; refusing wrong-client reuse. "
+                    "With owner approval, rerun ai g NAME with --start-fresh."
+                )
+            if start_fresh is None and any(
+                rec.session_id and rec.session_id.lower() not in owned_cids
+                for rec in agy_client.records_for(resolved_cwd)
+            ):
+                raise IdentityError(
+                    "Antigravity slot has no client-confirmed conversation; refusing directory-based adoption. "
+                    "With owner approval, rerun ai g NAME with --start-fresh or "
+                    "--adopt-conversation UUID."
+                )
+            doc = {
+                "schema_version": SCHEMA_VERSION,
+                "slot": slot,
+                "cwd": str(resolved_cwd),
+                "phase": "unconfirmed",
+                "conversation_id": None,
+                "transcript_path": None,
+                "result": "unconfirmed",
+                "resumable": None,
+                "client_version": client_version,
+                "execution_mode": "interactive",
+                "route": route,
+            }
         if source is not None and source != resolved_cwd:
             doc["adopted_from"] = str(source)
         doc["in_flight"] = {
@@ -1047,6 +1079,16 @@ def prepare(
         if decision:
             output.warning(output.Tag.SESSION, "session", f"Antigravity slot {slot}: abandoned launch; {decision}.")
         return target, str(path), doc["in_flight"]["token"]
+
+
+def _matches_slot_cwd(doc: dict, cwd: str, *, confined: bool = False) -> bool:
+    candidate = Path(cwd) if confined else Path(cwd).resolve()
+    if candidate == Path(doc["cwd"]).resolve():
+        return True
+    adopted_from = doc.get("adopted_from")
+    if isinstance(adopted_from, str) and _is_abs_path(adopted_from):
+        return candidate == Path(adopted_from).resolve()
+    return False
 
 
 def confirm(path: Path, token: str, event: object, *, confined: bool = False) -> None:
@@ -1072,7 +1114,9 @@ def confirm(path: Path, token: str, event: object, *, confined: bool = False) ->
         if resumed:
             valid_event = event.get("hookEventName") == "SessionStart" or is_first_pre_invocation
         else:
-            valid_event = event.get("hookEventName") == "SessionStart"
+            valid_event = event.get("hookEventName") == "SessionStart" or (
+                is_first_pre_invocation and _writer_proved_live(doc["in_flight"])
+            )
         if not valid_event:
             raise IdentityError("unsupported Antigravity confirmation event")
         conversation_id = event.get("conversationId")
@@ -1082,7 +1126,7 @@ def confirm(path: Path, token: str, event: object, *, confined: bool = False) ->
             not _is_uuid(conversation_id)
             or not isinstance(cwd, str)
             or not cwd
-            or (Path(cwd) if confined else Path(cwd).resolve()) != Path(doc["cwd"]).resolve()
+            or not _matches_slot_cwd(doc, cwd, confined=confined)
             or not (transcript_path is None or transcript_path == "" or _is_abs_path(transcript_path))
         ):
             raise IdentityError("Antigravity confirmation identity is incompatible with the launch")
@@ -1113,7 +1157,7 @@ def confirm(path: Path, token: str, event: object, *, confined: bool = False) ->
         # without needing another serialization or file write after rejection.
         with tempfile.TemporaryDirectory(prefix=".agy-confirm-", dir=resolved.parent) as root:
             rollback = Path(root) / resolved.name
-            rollback.write_bytes(resolved.read_bytes())
+            write_private(rollback, resolved.read_bytes())
             try:
                 _write(resolved, doc)
                 notify(resolved, token)
@@ -1221,17 +1265,22 @@ def _interactive_launcher() -> str:
 
 def _interactive_argv(launcher: str, cwd: Path, bridge: Path, native_args: list[str]) -> list[str]:
     argv = [launcher, "interactive", "-C", str(cwd), "--bridge-dir", str(bridge)]
+    explicit_model = False
     for index, arg in enumerate(native_args):
         if arg == "--":
             break
         if arg in ("-m", "--model") and index + 1 < len(native_args):
             argv.extend(["-m", native_args[index + 1]])
             native_args = native_args[:index] + native_args[index + 2 :]
+            explicit_model = True
             break
         if arg.startswith("--model="):
             argv.extend(["-m", arg.partition("=")[2]])
             native_args = native_args[:index] + native_args[index + 1 :]
+            explicit_model = True
             break
+    if not explicit_model:
+        argv.extend(session_model.agy_launch_flags(session_model.load_policy(), existing_args=native_args))
     return [*argv, "--", *native_args]
 
 
@@ -1269,6 +1318,7 @@ def launch_command(
     sandbox: bool = False,
     confined: bool = False,
     extra_args: Sequence[str] | None = None,
+    recovery_args: Sequence[str] = (),
 ) -> list[str]:
     """Build the shared trampoline argv for a managed Antigravity launch."""
     argv = [
@@ -1289,6 +1339,7 @@ def launch_command(
         argv.append("--sandbox")
     if confined:
         argv.append("--confined")
+    argv.extend(recovery_args)
     if extra_args:
         argv.append("--")
         argv.extend(extra_args)
@@ -1354,165 +1405,183 @@ def main(argv: list[str] | None = None) -> int:
     action = raw[0] if raw else ""
     bridge_child: subprocess.Popen[bytes] | None = None
     bridge: tuple[Path, str, Path] | None = None
-    try:
-        if action not in {"prepare", "launch"} or len(raw) < 7:
-            raise IdentityError("invalid Antigravity identity operation")
-        record_path = Path(raw[1])
-        cwd_path = Path(raw[2])
-        slot = raw[3]
-        ai_name = raw[4]
-        fresh = raw[5] == "true"
-        route = raw[6]
-        rest = raw[7:]
+    with slot_writer_recovery.trampoline_launch_log() as close_launch_log:
+        try:
+            if action not in {"prepare", "launch"} or len(raw) < 7:
+                raise IdentityError("invalid Antigravity identity operation")
+            record_path = Path(raw[1])
+            cwd_path = Path(raw[2])
+            slot = raw[3]
+            ai_name = raw[4]
+            fresh = raw[5] == "true"
+            route = raw[6]
+            rest = raw[7:]
 
-        command_str = "agy"
-        sandbox = False
-        confined = False
-        start_fresh: str | None = None
-        adopt_conversation: tuple[str, str] | None = None
-        extra_args: list[str] = []
+            command_str = "agy"
+            sandbox = False
+            confined = False
+            start_fresh: str | None = None
+            adopt_conversation: tuple[str, str] | None = None
+            extra_args: list[str] = []
 
-        idx = 0
-        while idx < len(rest):
-            tok = rest[idx]
-            if tok == "--":
-                extra_args.extend(rest[idx + 1 :])
-                break
-            if tok in ("-C", "--command") and idx + 1 < len(rest):
-                command_str = rest[idx + 1]
-                idx += 2
-            elif tok in ("-s", "--sandbox"):
-                sandbox = True
-                idx += 1
-            elif tok in ("-K", "--confined"):
-                confined = True
-                idx += 1
-            elif tok in ("-F", "--start-fresh") and idx + 1 < len(rest):
-                start_fresh = rest[idx + 1]
-                idx += 2
-            elif tok in ("-A", "--adopt-conversation") and idx + 2 < len(rest):
-                adopt_conversation = (rest[idx + 1], rest[idx + 2])
-                idx += 3
-            else:
-                raise IdentityError(f"unknown Antigravity launch option: {tok}")
+            idx = 0
+            while idx < len(rest):
+                tok = rest[idx]
+                if tok == "--":
+                    extra_args.extend(rest[idx + 1 :])
+                    break
+                if tok in ("-C", "--command") and idx + 1 < len(rest):
+                    command_str = rest[idx + 1]
+                    idx += 2
+                elif tok in ("-s", "--sandbox"):
+                    sandbox = True
+                    idx += 1
+                elif tok in ("-K", "--confined"):
+                    confined = True
+                    idx += 1
+                elif tok in ("-F", "--start-fresh") and idx + 1 < len(rest):
+                    start_fresh = rest[idx + 1]
+                    idx += 2
+                elif tok in ("-A", "--adopt-conversation") and idx + 2 < len(rest):
+                    adopt_conversation = (rest[idx + 1], rest[idx + 2])
+                    idx += 3
+                else:
+                    raise IdentityError(f"unknown Antigravity launch option: {tok}")
 
-        base_argv = shlex.split(command_str)
-        if not base_argv or not base_argv[0]:
-            raise IdentityError("empty Antigravity command")
+            base_argv = shlex.split(command_str)
+            if not base_argv or not base_argv[0]:
+                raise IdentityError("empty Antigravity command")
 
-        combined_args = [*base_argv[1:], *extra_args]
-        stdin_payload: str | None = None
-        print_launch = False
-        launcher = ""
-        if action == "launch":
-            refusal = subscription_refusal(executable=base_argv[0], allow_cached=True)
-            os.environ.pop(SIGN_IN_VERIFIED_ENV, None)
-            if refusal:
-                raise IdentityError(refusal)
-            validate_launch_args(combined_args)
-            print_launch = is_print_mode(combined_args)
-            if print_launch:
-                stdin_payload = validate_print_prompt_and_stdin(combined_args)
-            elif _confined_requested(confined):
-                launcher = _interactive_launcher()
+            combined_args = [*base_argv[1:], *extra_args]
+            stdin_payload: str | None = None
+            print_launch = False
+            launcher = ""
+            if action == "launch":
+                refusal = subscription_refusal(executable=base_argv[0], allow_cached=True)
+                os.environ.pop(SIGN_IN_VERIFIED_ENV, None)
+                if refusal:
+                    raise IdentityError(refusal)
+                validate_launch_args(combined_args)
+                print_launch = is_print_mode(combined_args)
+                if print_launch:
+                    stdin_payload = validate_print_prompt_and_stdin(combined_args)
+                elif _confined_requested(confined):
+                    launcher = _interactive_launcher()
 
-        client_version = _detect_version(base_argv[0])
+            client_version = _detect_version(base_argv[0])
 
-        if launcher:
-            cwd_path = cwd_path.resolve()
-            state = (config.get_xdg_state_home() / "sessions").resolve()
-            plugin = (Path.home() / PLUGIN_REL_DIR).resolve()
-            if any(
-                private.is_relative_to(mount)
-                for private in (state, record_path.resolve())
-                for mount in (cwd_path, plugin)
-            ):
-                raise IdentityError("a sandbox mount would expose host Antigravity session state")
-            strip_api_keys(os.environ)
-            try:
-                bridge_dir, bridge_ref = agy_confined_bridge.new_bridge(record_path)
-            except ValueError as exc:
-                raise IdentityError(str(exc)) from None
-            bridge = (bridge_dir, bridge_ref, state)
-            bridge_child = agy_confined_bridge.start_confined(bridge_dir, bridge_ref)
-
-        target, record, token = prepare(
-            record_path,
-            cwd_path,
-            slot,
-            fresh=fresh,
-            route=route,
-            client_version=client_version,
-            start_fresh=start_fresh,
-            adopt_conversation=adopt_conversation,
-        )
-        if action == "launch":
-            ensure_confirm_plugin()
-            if not print_launch:
-                from .trust import ensure_agy_workspace_trusted
-
-                ensure_agy_workspace_trusted(cwd_path)
-            strip_api_keys(os.environ)
-            os.environ["AI_SESSION_NAME"] = ai_name
-            os.environ["AI_CLI_SESSION_NAME"] = ai_name
-            os.environ["CLAUDE_CODE_TASK_LIST_ID"] = ai_name
-            os.environ[SLOT_RECORD_ENV] = record
-            os.environ[LAUNCH_TOKEN_ENV] = token
-            exec_argv = list(base_argv)
-            if sandbox and "--sandbox" not in exec_argv and "--sandbox" not in extra_args:
-                exec_argv.append("--sandbox")
-            if target != "new":
-                exec_argv.extend(["--conversation", target])
-            exec_argv.extend(extra_args)
-
-            if print_launch:
-                return _run_print_child(exec_argv, stdin_payload)
-
-            pane = (os.environ.get("TMUX_PANE") or None) if route != "bare" else None
-            if pane is not None:
-                agy_control.start(Path(record))
-            os.environ["AI_TMUX_SESSION"] = slot
             if launcher:
-                assert bridge is not None
-                assert bridge_child is not None
-                assert bridge_child.stdin is not None
-                bridge_dir, bridge_ref, state = bridge
-                pin = agy_confined_bridge.publish_pin(state / "peer-pins", ai_name, pane, token, bridge_child.pid)
-                bridge_child.stdin.write(json.dumps((record, pin, token)).encode())
-                bridge_child.stdin.close()
-                os.environ[SLOT_RECORD_ENV] = bridge_ref
-                os.environ["AGY_RUN_AGY_BIN"] = shutil.which(base_argv[0]) or base_argv[0]
-                exec_argv = _interactive_argv(launcher, cwd_path, bridge_dir, exec_argv[1:])
+                cwd_path = cwd_path.resolve()
+                state = (config.get_xdg_state_home() / "sessions").resolve()
+                plugin = (Path.home() / PLUGIN_REL_DIR).resolve()
+                if any(
+                    private.is_relative_to(mount)
+                    for private in (state, record_path.resolve())
+                    for mount in (cwd_path, plugin)
+                ):
+                    raise IdentityError("a sandbox mount would expose host Antigravity session state")
+                strip_api_keys(os.environ)
+                try:
+                    bridge_dir, bridge_ref = agy_confined_bridge.new_bridge(record_path)
+                except ValueError as exc:
+                    raise IdentityError(str(exc)) from None
+                bridge = (bridge_dir, bridge_ref, state)
+                try:
+                    bridge_child = agy_confined_bridge.start_confined(bridge_dir, bridge_ref)
+                except control_bridge.ControlBridgeUnavailableError as exc:
+                    raise IdentityError(str(exc)) from exc
 
-            from .main import _exec_handoff
+            target, record, token = prepare(
+                record_path,
+                cwd_path,
+                slot,
+                fresh=fresh,
+                route=route,
+                client_version=client_version,
+                start_fresh=start_fresh,
+                adopt_conversation=adopt_conversation,
+                ai_name=ai_name,
+            )
+            if action == "launch":
+                ensure_confirm_plugin()
+                if not print_launch:
+                    from .trust import ensure_agy_workspace_trusted
 
-            _exec_handoff(exec_argv[0], exec_argv)
+                    ensure_agy_workspace_trusted(cwd_path)
+                restrict_env(os.environ)
+                os.environ["AI_SESSION_NAME"] = ai_name
+                os.environ["AI_CLI_SESSION_NAME"] = ai_name
+                os.environ["CLAUDE_CODE_TASK_LIST_ID"] = ai_name
+                os.environ[SLOT_RECORD_ENV] = record
+                os.environ[LAUNCH_TOKEN_ENV] = token
+                exec_argv = list(base_argv)
+                if sandbox and "--sandbox" not in exec_argv and "--sandbox" not in extra_args:
+                    exec_argv.append("--sandbox")
+                if target != "new":
+                    output.emit(output.Tag.SESSION, "session", f"Resuming Antigravity conversation {target}", err=True)
+                    exec_argv.extend(["--conversation", target])
+                if not print_launch:
+                    default_agy_flags = session_model.agy_launch_flags(
+                        session_model.load_policy(), existing_args=[*exec_argv[1:], *extra_args]
+                    )
+                    if len(default_agy_flags) == 2 and default_agy_flags[0] == "-m":
+                        exec_argv.extend(["--model", default_agy_flags[1]])
+                exec_argv.extend(extra_args)
 
-        output.raw(Untagged.INTERNAL_REPLY, target)
-        output.raw(Untagged.INTERNAL_REPLY, record)
-        output.raw(Untagged.INTERNAL_REPLY, token)
-    except IdentityError as exc:
-        output.error(output.Tag.SESSION, "session", f"Antigravity identity unknown: {exc}")
-        return 76 if action == "launch" else 1
-    except (
-        OSError,
-        ValueError,
-        TypeError,
-        KeyError,
-        RuntimeError,
-        portalocker.LockException,
-        subprocess.CalledProcessError,
-        subprocess.TimeoutExpired,
-    ):
-        output.error(
-            output.Tag.SESSION,
-            "session",
-            "Antigravity identity unknown: launch/resume refused; keep a live pane attached or inspect the slot record.",
-        )
-        return 76 if action == "launch" else 1
-    finally:
-        if bridge_child is not None:
-            agy_confined_bridge.stop_confined(bridge_child)
+                if print_launch:
+                    return _run_print_child(exec_argv, stdin_payload)
+
+                pane = (os.environ.get("TMUX_PANE") or None) if route != "bare" else None
+                os.environ["AI_TMUX_SESSION"] = slot
+                if launcher:
+                    assert bridge is not None
+                    os.environ[SLOT_RECORD_ENV] = bridge[1]
+                if pane is not None:
+                    try:
+                        agy_control.start(Path(record))
+                    except control_bridge.ControlBridgeUnavailableError as exc:
+                        raise IdentityError(str(exc)) from exc
+                if launcher:
+                    assert bridge is not None
+                    assert bridge_child is not None
+                    assert bridge_child.stdin is not None
+                    bridge_dir, _bridge_ref, state = bridge
+                    pin = agy_confined_bridge.publish_pin(state / "peer-pins", ai_name, pane, token, bridge_child.pid)
+                    bridge_child.stdin.write(json.dumps((record, pin, token)).encode())
+                    bridge_child.stdin.close()
+                    os.environ["AGY_RUN_AGY_BIN"] = shutil.which(base_argv[0]) or base_argv[0]
+                    exec_argv = _interactive_argv(launcher, cwd_path, bridge_dir, exec_argv[1:])
+
+                from .session_launch.terminal import _exec_handoff
+
+                close_launch_log()
+                _exec_handoff(exec_argv[0], exec_argv)
+
+            output.raw(Untagged.INTERNAL_REPLY, target)
+            output.raw(Untagged.INTERNAL_REPLY, record)
+            output.raw(Untagged.INTERNAL_REPLY, token)
+        except IdentityError as exc:
+            output.error(output.Tag.SESSION, "session", f"Antigravity identity unknown: {exc}")
+            return 76 if action == "launch" else 1
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            RuntimeError,
+            portalocker.LockException,
+            subprocess.CalledProcessError,
+            subprocess.TimeoutExpired,
+        ):
+            output.error(
+                output.Tag.SESSION,
+                "session",
+                "Antigravity identity unknown: launch/resume refused; keep a live pane attached or inspect the slot record.",
+            )
+            return 76 if action == "launch" else 1
+        finally:
+            if bridge_child is not None:
+                agy_confined_bridge.stop_confined(bridge_child)
     return 0
 
 

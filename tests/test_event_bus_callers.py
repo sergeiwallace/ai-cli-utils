@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from process_ownership import spawn_owned
 
 from ai_cli.config import config_file_text, get_xdg_state_home
 
@@ -128,7 +129,7 @@ class TestLocalBackendEndToEnd:
         (memory / "MEMORY.md").write_text("# myproject\n", encoding="utf-8")
         env = _child_env(tmp_path)
 
-        watcher = subprocess.Popen(
+        watcher = spawn_owned(
             [sys.executable, "-c", CLI, "sync", "watch", "--verbose"],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

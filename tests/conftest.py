@@ -50,8 +50,16 @@ _CREDENTIAL_NAME = re.compile(
 
 
 def _credential_environment_names(environ) -> list[str]:
-    """Name the variables whose value is a credential, so none reaches a test process."""
-    return sorted(name for name in environ if _CREDENTIAL_NAME.search(name))
+    """Name the variables whose value is a credential, so none reaches a test process.
+
+    Git reads ``GIT_CONFIG_COUNT`` with its numbered ``GIT_CONFIG_KEY_<n>`` and ``GIT_CONFIG_VALUE_<n>``
+    as one set and refuses every command when a numbered entry is missing, so naming any member names them all.
+    """
+    git_environment_config = re.compile(r"^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$")
+    names = {name for name in environ if _CREDENTIAL_NAME.search(name)}
+    if any(git_environment_config.match(name) for name in names):
+        names.update(name for name in environ if git_environment_config.match(name))
+    return sorted(names)
 
 
 def _scrub_credential_environment() -> None:
@@ -247,7 +255,7 @@ sysconfig.get_config_vars()
 
 # Every test gets its own isolated tmux default server directory. A test path that
 # slips past its patches resolves tmux's DEFAULT socket, which is the operator's live
-# server, and the spawn guard lets read-only queries through by design: a chief-of-staff
+# server, and the spawn guard lets read-only queries through by design: a firstmate
 # test read the live server's version that way. The directory name carries the owning
 # worker's pid so a later run can tell a killed run's leftovers from a live run's.
 TMUX_ISOLATION_PREFIX = "aitmx-"
@@ -270,7 +278,7 @@ _TMUX_BINARY = shutil.which("tmux")
 # pytest run in this repo raised a real desktop notification, for weeks, and once
 # when tests wrote the real iTerm2 profile directory.
 #
-# ``osascript`` covers both, and on purpose: ``notifications.py`` uses it for the
+# ``osascript`` covers both, and on purpose: ``native_banner.py`` uses it for the
 # banner and ``iterm2.py:313`` uses it to script the running terminal, which is the
 # same kind of escape. ``notify-send`` is the non-macOS branch of the same function,
 # so it is reached on Linux AND Windows and is guarded everywhere rather than only
@@ -294,8 +302,8 @@ _PROTECTED_TEST_BINARIES = (
 # ban is the kind of rule that gets switched off or worked around. So a shell stays
 # allowed and its command string is inspected instead.
 #
-# Both the bare and ``.exe`` spellings, because ``_command_program`` returns a basename and
-# Windows argv carries the suffix.
+# Matched lowercased and without a ``.exe`` suffix, because Windows argv carries the suffix in
+# either case: the resolved Git Bash arrives as ``...\usr\bin\bash.EXE``.
 _SHELL_PROGRAMS = frozenset(
     {
         "sh",
@@ -401,7 +409,7 @@ def suite_temproot(tempdir: str) -> Path:
     ``<temp>/pytest-of-<user>/pytest-N/<test-name>/``, and several tests build a
     Claude Code project directory whose *name* is an entire absolute path with
     every non-alphanumeric byte replaced by ``-`` (see
-    ``ai_cli.main._cc_project_dir``, which must keep matching Claude Code's own
+    ``ai_cli.session_launch.claude_resume._cc_project_dir``, which must keep matching Claude Code's own
     slugify and so cannot be shortened).
 
     Because that slug embeds the temp path, shortening the root shortens the
@@ -605,7 +613,9 @@ def _tmux_argv_is_read_only(command) -> bool:
         return False
     if len(argv) < 2:
         return False
-    return argv[1] in {"-V", "display-message"}
+    if argv[1] in {"-V", "display-message", "list-panes"}:
+        return True
+    return argv[1] == "-S" and len(argv) >= 4 and argv[3] in {"display-message", "list-panes"}
 
 
 def filesystem_is_case_insensitive(path: Path) -> bool:
@@ -1151,7 +1161,7 @@ _PROCESS_CATEGORY_TMUX = frozenset({"tmux", "tmux.exe", "psmux", "psmux.exe", "p
 
 
 def _process_category(cmdline: Sequence[str]) -> str:
-    """Map *cmdline* to a fixed non-sensitive process label without echoing argv[0]."""
+    """Map *cmdline* to a fixed non-sensitive process label without echoing arbitrary argv[0]."""
     if not cmdline:
         return "process"
     base = Path(cmdline[0]).name.lower()
@@ -1161,7 +1171,77 @@ def _process_category(cmdline: Sequence[str]) -> str:
         return "tmux"
     if _is_python_executable(cmdline[0]):
         return "python"
+    tool = base.removesuffix(".exe")
+    if tool in {
+        "cat",
+        "direnv",
+        "dolt",
+        "git",
+        "mosh-client",
+        "mosh-server",
+        "script",
+        "sleep",
+        "socat",
+        "ssh",
+        "tail",
+        "timeout",
+        "uv",
+    }:
+        return tool
     return "process"
+
+
+def _sanitize_owner_test(raw: str | None) -> str | None:
+    """Return a validated, non-sensitive pytest nodeid from ``PYTEST_CURRENT_TEST``, or ``None``."""
+    if not isinstance(raw, str):
+        return None
+    candidate = raw.strip()
+    if not candidate or len(candidate) > 240:
+        return None
+    if ".." in candidate or "=" in candidate or "\\" in candidate:
+        return None
+    if candidate.startswith("/") or not re.match(
+        r"^[A-Za-z0-9_./-]+\.py::[A-Za-z0-9_.\[\]:,@/+ -]+(?: \((?:setup|call|teardown)\))?$",
+        candidate,
+    ):
+        return None
+    return candidate
+
+
+def _infer_owner_test_from_paths(cwd: str, cmdline: Sequence[str], normalized_roots: tuple[str, ...]) -> str | None:
+    """Extract a pytest ``tmp_path`` test-directory basename under *normalized_roots*, or ``None``."""
+    candidates: list[str] = []
+    if cwd:
+        candidates.append(cwd)
+    for token in cmdline:
+        if token and ("/" in token or "\\" in token):
+            candidates.append(token)
+    for raw_path in candidates:
+        try:
+            normalized = _normalize_guard_path(raw_path)
+        except (OSError, ValueError):
+            continue
+        for root in normalized_roots:
+            if normalized == root or not _path_under_roots(normalized, (root,)):
+                continue
+            try:
+                rel = Path(normalized).relative_to(Path(root))
+            except ValueError:
+                continue
+            for part in rel.parts:
+                if re.match(r"^test_[A-Za-z0-9_.-]{1,120}$", part):
+                    return f"tmp_dir:{part}"
+    return None
+
+
+def _resolve_owner_test(
+    env: dict[str, str], cwd: str, cmdline: Sequence[str], normalized_roots: tuple[str, ...]
+) -> str | None:
+    """Return the redacted test or fixture identifier that spawned a leaked process."""
+    from_env = _sanitize_owner_test(env.get("PYTEST_CURRENT_TEST"))
+    if from_env is not None:
+        return from_env
+    return _infer_owner_test_from_paths(cwd, cmdline, normalized_roots)
 
 
 def _configure_run_identity(config) -> None:
@@ -1225,17 +1305,32 @@ class LeakedProcess:
     process: psutil.Process | None = None
 
 
+def _make_leaked_process(
+    *,
+    pid: int,
+    create_time: float,
+    category: str,
+    reason: str,
+    process: psutil.Process | None = None,
+    owner_test: str | None = None,
+) -> LeakedProcess:
+    """Create a ``LeakedProcess`` carrying optional redacted test attribution."""
+    leak = LeakedProcess(pid=pid, create_time=create_time, category=category, reason=reason, process=process)
+    object.__setattr__(leak, "owner_test", owner_test)
+    return leak
+
+
 def _own_cmdline() -> list[str]:
     try:
         return list(psutil.Process(os.getpid()).cmdline() or [])
-    except (psutil.Error, OSError):
+    except (psutil.Error, OSError, SystemError):
         return []
 
 
 def _own_environ() -> dict[str, str]:
     try:
         return dict(psutil.Process(os.getpid()).environ() or {})
-    except (psutil.Error, OSError):
+    except (psutil.Error, OSError, SystemError):
         return {}
 
 
@@ -1267,7 +1362,7 @@ def _has_nested_pytest_runner_ancestor(
             break
         try:
             parent_cmdline = list(parent.cmdline() or [])
-        except (psutil.Error, OSError):
+        except (psutil.Error, OSError, SystemError):
             if fail_closed:
                 return True
             continue
@@ -1288,7 +1383,7 @@ def _descendant_is_owned(proc: psutil.Process, expected_run_id: str, stop_pids: 
     """Return whether *proc* is safe to signal as an owned descendant of a leaked root."""
     try:
         cmdline = list(proc.cmdline() or [])
-    except (psutil.Error, OSError):
+    except (psutil.Error, OSError, SystemError):
         return False
     if _cmdline_is_pytest_runner(cmdline):
         return False
@@ -1297,9 +1392,19 @@ def _descendant_is_owned(proc: psutil.Process, expected_run_id: str, stop_pids: 
         return False
     try:
         env = proc.environ()
-    except (psutil.Error, OSError):
+    except (psutil.Error, OSError, SystemError):
         return False
     return env.get(_PYTEST_RUN_MARKER_ENV) == expected_run_id
+
+
+def _process_snapshot(attrs: list[str]):
+    """Yield processes with ``info`` filled, skipping one whose read fails because it exited mid-read."""
+    for proc in psutil.process_iter():
+        try:
+            proc.info = proc.as_dict(attrs=attrs)
+        except (psutil.Error, OSError, SystemError):
+            continue
+        yield proc
 
 
 def find_surviving_pytest_processes(
@@ -1338,7 +1443,7 @@ def find_surviving_pytest_processes(
     own_ancestors = _ancestor_pids(own_pid)
     excluded = set(exclude_pids or ()) | own_ancestors
     matches: list[LeakedProcess] = []
-    iterator = processes if processes is not None else psutil.process_iter(["pid", "cmdline", "status", "create_time"])
+    iterator = processes if processes is not None else _process_snapshot(["pid", "cmdline", "status", "create_time"])
     for proc in iterator:
         try:
             if isinstance(proc, dict):
@@ -1367,7 +1472,7 @@ def find_surviving_pytest_processes(
                 create_time = float(raw_create) if isinstance(raw_create, (int, float)) else float(proc.create_time())
                 try:
                     env = proc.environ()
-                except (psutil.Error, OSError):
+                except (psutil.Error, OSError, SystemError):
                     env = {}
                 try:
                     cwd = proc.cwd() or ""
@@ -1428,21 +1533,25 @@ def find_surviving_pytest_processes(
         else:
             reason = "fork-child"
         matches.append(
-            LeakedProcess(
+            _make_leaked_process(
                 pid=pid,
                 create_time=create_time,
                 category=_process_category(cmdline),
                 reason=reason,
                 process=handle,
+                owner_test=_resolve_owner_test(env, cwd, cmdline, normalized_roots),
             )
         )
     if processes is None:
-        matches.extend(_unmatched_spawning_parents(matches, own_pid, excluded))
+        matches.extend(_unmatched_spawning_parents(matches, own_pid, excluded, normalized_roots))
     return sorted(matches, key=lambda item: item.pid)
 
 
 def _unmatched_spawning_parents(
-    matches: Sequence[LeakedProcess], own_pid: int, excluded: set[int]
+    matches: Sequence[LeakedProcess],
+    own_pid: int,
+    excluded: set[int],
+    normalized_roots: tuple[str, ...] = (),
 ) -> list[LeakedProcess]:
     """Return this run's spawned processes the scan missed that are parents of a matched leak.
 
@@ -1468,7 +1577,7 @@ def _unmatched_spawning_parents(
             try:
                 cmdline = list(parent.cmdline() or [])
                 create_time = float(parent.create_time())
-            except (psutil.Error, OSError):
+            except (psutil.Error, OSError, SystemError):
                 continue
             if (
                 _cmdline_is_pytest_runner(cmdline)
@@ -1476,14 +1585,26 @@ def _unmatched_spawning_parents(
                 or not _is_descendant_of(parent, own_pid)
             ):
                 break
+            try:
+                parent_env = parent.environ()
+            except (psutil.Error, OSError, SystemError):
+                parent_env = {}
+            try:
+                parent_cwd = parent.cwd() or ""
+            except (psutil.Error, OSError):
+                parent_cwd = ""
+            owner_test = _resolve_owner_test(parent_env, parent_cwd, cmdline, normalized_roots) or getattr(
+                leak, "owner_test", None
+            )
             known.add(parent.pid)
             found.append(
-                LeakedProcess(
+                _make_leaked_process(
                     pid=parent.pid,
                     create_time=create_time,
                     category=_process_category(cmdline),
                     reason="parent of a leaked process",
                     process=parent,
+                    owner_test=owner_test,
                 )
             )
     return found
@@ -1518,7 +1639,10 @@ def process_leak_failure_message(
         return None
     survivors = outcome.survivors if outcome is not None else []
     unconfirmed = outcome.unconfirmed if outcome is not None else []
-    lines = [f"  pid {leak.pid}: {leak.category} (matched via {leak.reason})" for leak in leaks]
+    lines = [
+        f"  pid {leak.pid}: {leak.category} (matched via {leak.reason}) [owner: {getattr(leak, 'owner_test', None) or 'unknown'}]"
+        for leak in leaks
+    ]
     if survivors:
         survivor_pids = ", ".join(str(proc.pid) for proc in survivors)
         lines.append(f"  survivors still alive after reap: {survivor_pids}")
@@ -1646,7 +1770,7 @@ def find_surviving_pytest_circusd(
     own_ancestors = _ancestor_pids(own_pid)
     expected_run_id = _SESSION_RUN_ID if run_id is None else run_id
     matches: list[tuple[int, list[str]]] = []
-    iterator = processes if processes is not None else psutil.process_iter(["pid", "cmdline", "create_time"])
+    iterator = processes if processes is not None else _process_snapshot(["pid", "cmdline", "create_time"])
     for proc in iterator:
         try:
             if isinstance(proc, dict):
@@ -1666,7 +1790,7 @@ def find_surviving_pytest_circusd(
                 has_env_field = True
                 try:
                     env = proc.environ()
-                except (psutil.Error, OSError):
+                except (psutil.Error, OSError, SystemError):
                     env = {}
                 dict_ancestor_cmdlines = []
                 handle = proc
@@ -1994,7 +2118,7 @@ def shell_payload_protected_binary(program, argv, allowed_binaries=frozenset()) 
     ``allowed_binaries`` is honoured exactly as it is for a direct spawn -- a ``real_tmux``
     test may drive tmux through a shell for the same reason it may drive it directly.
     """
-    if program not in _SHELL_PROGRAMS:
+    if program is None or program.lower().removesuffix(".exe") not in _SHELL_PROGRAMS:
         return None
     protected = _PROTECTED_TEST_BINARIES - allowed_binaries
     for payload in shell_command_payloads(argv):
@@ -2341,16 +2465,16 @@ def _reject_real_agent_processes(request, monkeypatch):
 def _windows_handoff_is_an_exec(monkeypatch):
     """Hand the launcher's Windows run-and-wait handoff to ``os.execvp``.
 
-    ``main._exec_handoff`` runs its program as a waited-for child on Windows, which
+    ``session_launch.terminal._exec_handoff`` runs its program as a waited-for child on Windows, which
     has no exec. The suite's launch tests intercept the handoff by patching
     ``os.execvp``, so this routes it there, and every such test intercepts it on
     Windows, or with ``sys.platform`` faked as Windows, too. Looked up at call time,
     so a test's own ``os.execvp`` patch applies. Tests of the Windows handoff itself
     put back the function they imported.
     """
-    from ai_cli import main
+    from ai_cli.session_launch import terminal as launch_terminal
 
-    monkeypatch.setattr(main, "_run_on_this_console", lambda file, args: os.execvp(file, args))
+    monkeypatch.setattr(launch_terminal, "_run_on_this_console", lambda file, args: os.execvp(file, args))
 
 
 @pytest.fixture(autouse=True)
@@ -2359,10 +2483,10 @@ def _installed_build_reads_this_migration_format(monkeypatch):
 
     A test of the probe or the update path replaces this with its own stub.
     """
-    from ai_cli import main
+    from ai_cli import session_migrate_cli
     from ai_cli.session_migrate import MIGRATION_FORMAT
 
-    monkeypatch.setattr(main, "_installed_migration_format", lambda: ("ai", MIGRATION_FORMAT))
+    monkeypatch.setattr(session_migrate_cli, "_installed_migration_format", lambda: ("ai", MIGRATION_FORMAT))
 
 
 @pytest.fixture
@@ -2991,9 +3115,9 @@ def _refuse_the_hosts_dolt_supervisor(monkeypatch):
     only on a developer's main tree. A supervisor a test planted under its own temp
     tree (``[dolt_server] script_path`` or a patched ``projects_dir``) still resolves.
     """
-    import ai_cli.main as _main_module
+    from ai_cli.session_cli import services as _services_module
 
-    real = _main_module._dolt_server_script
+    real = _services_module._dolt_server_script
 
     def hermetic():
         script = real()
@@ -3001,15 +3125,15 @@ def _refuse_the_hosts_dolt_supervisor(monkeypatch):
             return None
         return script
 
-    monkeypatch.setattr(_main_module, "_dolt_server_script", hermetic)
+    monkeypatch.setattr(_services_module, "_dolt_server_script", hermetic)
 
 
 @pytest.fixture(autouse=True)
 def _refuse_the_hosts_wake_sidecar(monkeypatch):
     """Never let a session-launch test discover the host's wake sidecar CLI."""
-    import ai_cli.main as _main_module
+    from ai_cli.session_launch import terminal as launch_terminal
 
-    real = _main_module._wake_sidecar_script
+    real = launch_terminal._wake_sidecar_script
 
     def hermetic():
         script = real()
@@ -3017,7 +3141,7 @@ def _refuse_the_hosts_wake_sidecar(monkeypatch):
             return None
         return script
 
-    monkeypatch.setattr(_main_module, "_wake_sidecar_script", hermetic)
+    monkeypatch.setattr(launch_terminal, "_wake_sidecar_script", hermetic)
 
 
 @pytest.fixture(autouse=True)
@@ -3055,7 +3179,7 @@ def _no_real_session_reaper_spawn(request, monkeypatch):
     package on PATH, not the code under test. The spawn guard above matches program names
     and ``ai`` is not one it refuses, so a chief-launch test left a real reaper start behind
     (measured: four "stale-session-reaper: failed to start" lines after
-    tests/test_chief_of_staff.py passed). Tests that drive the scheduler itself opt out
+    tests/test_firstmate.py passed). Tests that drive the scheduler itself opt out
     with the ``real_reaper_spawn`` marker and mock ``subprocess.Popen`` themselves.
 
     The no-op goes on the test's own monkeypatch stack, not a ``patch`` context. Earlier
@@ -3108,7 +3232,7 @@ def _suppress_auto_update():
     when the git HEAD doesn't match the last-update stamp file, causing
     FileNotFoundError in environments where 'ai' isn't on PATH (e.g. pre-push hook).
     """
-    with patch("ai_cli.main._auto_update_if_stale"):
+    with patch("ai_cli.self_update._auto_update_if_stale"):
         yield
 
 
@@ -3168,8 +3292,8 @@ def _run_cli_with_args(argv, config_override=None, capture_ssh_runner=False):
         patch("ai_cli.session.get_project_prefix", return_value="test-project"),
         patch("os.execvp", side_effect=SystemExit(0)) as mock_exec,
         patch("ai_cli.transport.run_ssh_with_reconnect", return_value=0) as mock_ssh_runner,
-        patch("ai_cli.main.trigger_background_update"),
-        patch("ai_cli.main._auto_update_if_stale"),
+        patch("ai_cli.session_cli.install.trigger_background_update"),
+        patch("ai_cli.self_update._auto_update_if_stale"),
         patch("ai_cli.main.subprocess.run", side_effect=remote_preflight),
     ):
         from ai_cli.main import cli
@@ -3181,18 +3305,16 @@ def _run_cli_with_args(argv, config_override=None, capture_ssh_runner=False):
         return mock_ssh_runner if capture_ssh_runner else mock_exec
 
 
-#: Placeholder values for the settings an environment supplies to ``ai cos`` and to the
+#: Placeholder values for the settings an environment supplies to ``ai c -F`` and to the
 #: worktree markers ``ai migrate-session`` rewrites. Nothing in the package defaults them, so
 #: a test that exercises one merges this into the config it hands the launcher.
 CHIEF_PROJECT = "myhub"
 ENVIRONMENT_CONFIG = {
-    "chief_of_staff": {
+    "firstmate": {
         "project": CHIEF_PROJECT,
         "session_name": "chief",
         "instance_key_prefix": "example-chief",
-        "homes_dir": f"{CHIEF_PROJECT}/chief-of-staff",
-        "command_aliases": ["mychief"],
-        "flag_aliases": ["mychief"],
+        "homes_dir": f"{CHIEF_PROJECT}/firstmate",
     },
     "worktree": {"marker_prefix": "hub"},
 }
@@ -3215,8 +3337,8 @@ def run_cli(argv, config=None, env=None):
     with (
         patch("sys.argv", argv),
         patch("ai_cli.config.load_config", return_value=_config),
-        patch("ai_cli.main.trigger_background_update"),
-        patch("ai_cli.main._auto_update_if_stale"),
+        patch("ai_cli.session_cli.install.trigger_background_update"),
+        patch("ai_cli.self_update._auto_update_if_stale"),
         patch.dict(os.environ, _env),
     ):
         stdout_cap = io.StringIO()
@@ -3241,7 +3363,7 @@ def make_subprocess_result(returncode=0, stdout="", stderr=""):
 
 def is_update_child(command) -> bool:
     """Whether ``command`` is the launch's `ai update` child: this interpreter running ``ai_cli.main update``."""
-    from ai_cli.main import _UPDATE_CHILD
+    from ai_cli.self_update import _UPDATE_CHILD
 
     return isinstance(command, (list, tuple)) and tuple(command[:4]) == _UPDATE_CHILD and command[4:5] == ["update"]
 

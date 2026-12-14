@@ -18,7 +18,8 @@ import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
 from ai_cli.config import ProjectPrefixError, resolve_project_prefix_by_name
-from ai_cli.main import _resolve_remote_project, cli
+from ai_cli.main import cli
+from ai_cli.session_launch.remote import _resolve_remote_project
 from ai_cli.transport import REMOTE_LAUNCH_REFUSED_EXIT
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
@@ -37,8 +38,8 @@ def launch_boundary():
     and none of them participates in resolving the project directory.
     """
     with (
-        patch("ai_cli.main.trigger_background_update"),
-        patch("ai_cli.main._auto_update_if_stale"),
+        patch("ai_cli.session_cli.install.trigger_background_update"),
+        patch("ai_cli.self_update._auto_update_if_stale"),
         patch("ai_cli.direnv_setup.ensure_direnv"),
         patch("ai_cli.config.detect_machine_profile", return_value=_HOST),
     ):
@@ -89,7 +90,10 @@ def test_given_a_remote_launch_when_the_project_dir_exists_then_it_chdirs_into_i
         patch("ai_cli.config.load_config", return_value=_BARE_CONFIG),
         patch("ai_cli.config.get_project_aliases", return_value={}),
         patch("ai_cli.config._find_project_dir", return_value=present),
-        patch("ai_cli.main._resolve_session_identity", return_value=("c-r-myproject-tst-1", "myproject-tst-1")),
+        patch(
+            "ai_cli.session_launch.identity._resolve_session_identity",
+            return_value=("c-r-myproject-tst-1", "myproject-tst-1"),
+        ),
         patch("os.chdir") as mock_chdir,
     ):
         with pytest.raises(SystemExit) as exc_info:
