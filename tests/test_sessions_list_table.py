@@ -304,6 +304,7 @@ def test_given_remote_launch_records_when_listed_then_all_running_peer_sessions_
         ("", "cx-session-2", "running"),
         ("", "g-session-3", "running"),
         ("host-c", "p-session-4", "running"),
+        ("", "c-session-5", "exited"),
     ]
 
 
