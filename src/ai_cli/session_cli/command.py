@@ -195,6 +195,9 @@ def _session_command(engine: str):
                 take_over=take_over,
                 firstmate=firstmate,
             )
+        except Exception as exc:
+            launch_log.record_exception(exc)
+            raise
         finally:
             _launch_reporter.activate(previous_reporter)
             _out.attach_file_sink(previous_file_sink)

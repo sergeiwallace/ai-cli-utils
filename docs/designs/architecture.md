@@ -134,6 +134,8 @@ The tool installs as a single `ai` command. There is no server component — all
 | `launch_imports.py` | Platform import capability map and actionable import-failure diagnostics |
 | `launch_lock.py` | One launch of a session at a time: an OS file lock held from the worktree sync to the tmux handoff, bounded by `[session] launch_lock_timeout_seconds` |
 | `launch_logging.py` | Persistent, bounded log files for session-launch and remote-attach diagnostics |
+| `launch_log_commands.py` | `ai show-launch-logs`: list and print a session's launch logs, found by the name the launch was given, the session name or its tmux session |
+| `migrate_session_help.py` | The help text of `ai migrate-session`, kept out of `main.py` so it stays inside its size ceiling |
 | `launch_permissions.py` | Permission mode and Antigravity option resolution for session launches |
 | `live_sessions.py` | Read-only census of launcher-managed Codex sessions |
 | `migrate_names.py` | Human-name migration (`ai migrate-session OLD --to-name`) and host sweeps |

@@ -125,6 +125,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai set-name-writes`](#ai-set-name-writes) | Session names: turn ordinary writes to the fleet's Dolt database on or off in one Dolt commit; turning them on refuses unless the policy is schema 2 on Dolt and the old ref still equals its frozen tip |
 | [`ai set-restart`](#ai-set-restart) | Set or clear a session's restart overrides. |
 | [`ai setup`](#ai-setup) | Install direnv, tmux and zsh for sessions; pick this clone's CLAUDE.md |
+| [`ai show-launch-logs`](#ai-show-launch-logs) | Print the newest launch log of SESSION, or list them all with -l/--list. |
 | [`ai show-name-config`](#ai-show-name-config) | Session names: print each naming setting, its value and the layer that set it |
 | [`ai ssh`](#ai-ssh) | Open an interactive SSH shell on ALIAS, or the configured default when omitted |
 | [`ai sync`](#ai-sync) | Sync CC session data (JSONL + memory files) across machines |
@@ -998,6 +999,8 @@ Every writing run ends with a read-only re-plan of the pair. Only a re-plan that
 A run that finishes then looks for references to OLD left behind. It runs the `[migrate_session] references_command` from config.toml, if one is set, with `--old OLD --new NEW`, and scans the repo's tracked files for OLD and its tmux session names as whole words. Each reference left is listed as file:line and the run reports `finished with leftovers` and exits 1; a path matching `references_allow` is not a leftover. Nothing in the scan is rewritten.
 
 -s/--status [NAME] lists, read-only, each migration this host records that is not verified finished or has an accepted kept hold (-a/--all: every one), re-planned as complete or partial with the parts left and the --finish command; NAME narrows it to one pair. It runs while NEW is live, writes nothing, and exits 1 if any pair is partial, 2 on a usage error. -R/--remote runs it on the default remote machine.
+
+A launch of NEW that a partial migration refuses names first the way back into the session, `ai c NEW -P` (-P/--allow-partial-migration; `ai sessions relaunch NAME -P` for a relaunch, `ai c NEW -R -P` for a remote launch), which starts it anyway and writes the parts left into its launch log, then the --finish command.
 
 -f/--finish -a/--all re-plans every recorded migration on this host, verified or not, and finishes each partial one whose sessions are stopped, so a migration recorded before a fix (or stuck on a refusal since fixed) needs no hand run. A live pair, or one it cannot plan, is skipped and named. It checks the installed `ai` once, lists what it would finish and asks unless -y is given, and with -n/--dry-run writes nothing. It prints one row per pair and exits 1 if any pair is left partial or skipped.
 
@@ -2106,6 +2109,26 @@ Install direnv, tmux and zsh for sessions; pick this clone's CLAUDE.md
 
 | Short | Long | Value | Description |
 |---|---|---|---|
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai show-launch-logs
+
+```text
+ai show-launch-logs [OPTIONS] [SESSION]
+```
+
+Print the newest launch log of SESSION, or list them all with -l/--list.
+
+Every launch attempt writes one log under the state directory's `launch-logs/`: what the launcher printed before tmux (refusals and crash tracebacks included), then the session script's own output inside tmux and the agent's exit, with its last lines when it exits early. A remote -R launch writes its log on the remote host, where the session runs. SESSION is the name the launch was given, the session's name or its tmux session; without it, the session this runs in (`AI_SESSION_NAME`). Inside a session, `AI_CLI_SESSION_LAUNCH_LOG` names the log of the launch that started it. Exits 1 when no log matches.
+
+Arguments:
+
+- `[SESSION]`
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-l` | `--list` |  | List every log, newest first, with its error count |
+| `-n` | `--number` | `INTEGER RANGE` | Print this many newest logs  [default: 1; x>=1] |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai show-name-config

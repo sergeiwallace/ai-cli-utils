@@ -84,6 +84,7 @@ def dispatch(collision, *, first_run, prompted, shell_name="bash", launches=1):
     helpers = ""
     if "# BEGIN CODEX THREAD" in script:
         helpers = script.split("# BEGIN CODEX THREAD", 1)[1].split("# END CODEX THREAD", 1)[0]
+    helpers = script.split("# BEGIN LAUNCH LOG child-stderr", 1)[1].split("# END LAUNCH LOG", 1)[0] + helpers
     body = script.split('      if [[ -f "$prompt_file" ]]; then\n        resume_msg=', 1)[1]
     body = (
         'if [[ -f "$prompt_file" ]]; then\n        resume_msg='

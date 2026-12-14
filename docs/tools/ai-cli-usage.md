@@ -20,6 +20,10 @@ arguments. It is generated from the command declarations and the internal action
 prints, and it includes the hidden commands and options other tools pass to `ai`. The generated
 [CLI reference](../reference/cli.md) holds the same commands, options and actions.
 
+The help runs to thousands of lines, so on a terminal it opens in a pager: `$PAGER` when set,
+else `less` or `more`. Search it with `/` in `less`, and quit with `q`. Piped or redirected
+(`ai c -h | grep -- -P`, `ai -h > help.txt`), it prints unchanged.
+
 ## Table of Contents
 
 - [Start, resume, attach](#start-resume-attach)
@@ -185,6 +189,7 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai set-name-writes`](../reference/cli.md#ai-set-name-writes) | Session names: turn ordinary writes to the fleet's Dolt database on or off in one Dolt commit; turning them on refuses unless the policy is schema 2 on Dolt and the old ref still equals its frozen tip |
 | [`ai set-restart`](../reference/cli.md#ai-set-restart) | Set or clear a session's restart overrides. |
 | [`ai setup`](../reference/cli.md#ai-setup) | Install direnv, tmux and zsh for sessions; pick this clone's CLAUDE.md |
+| [`ai show-launch-logs`](../reference/cli.md#ai-show-launch-logs) | Print the newest launch log of SESSION, or list them all with -l/--list. |
 | [`ai show-name-config`](../reference/cli.md#ai-show-name-config) | Session names: print each naming setting, its value and the layer that set it |
 | [`ai ssh`](../reference/cli.md#ai-ssh) | Open an interactive SSH shell on ALIAS, or the configured default when omitted |
 | [`ai sync`](../reference/cli.md#ai-sync) | Sync CC session data (JSONL + memory files) across machines |
@@ -305,6 +310,8 @@ Launch (or resume) a Claude Code session in a tmux worktree. The primary command
   after config and the tmux preflight, the worktree path and branch. It returns above
   every write, so it creates no worktree or branch, registers no workspace trust, reaps
   no stale sessions, and does not auto-update the CLI.
+- `-P`/`--allow-partial-migration` — start the session even though a recorded migration to
+  it is partial. See "A launch refused by a partial migration" below.
 - `-X`/`--restart-session [TARGET]` — restart an existing idle managed Claude Code
   session by title, conversation UUID or tmux session name; also available at the top level.
 - `-Y`/`--restart-check [TARGET]` — check the restart gates without acting.
@@ -319,6 +326,60 @@ Launch (or resume) a Claude Code session in a tmux worktree. The primary command
   and the existing remote `launch_id` or `null`. Birth times are Unix epoch seconds.
   Local and peer verification remain `UNVERIFIED`. Without this flag, the usual restart
   verification, output and exit codes apply. Remote `ai c -R -X -E` forwards the mode.
+
+**A launch refused by a partial migration.** Before it starts a session, `ai c` finishes
+any `ai migrate-session` this host recorded for the session's name. When something is
+still left over (a hook that refuses, a file still named after the old name), the launch
+is refused and starts nothing. Usually the session itself moved fine and is still usable,
+for example to fix the leftover. So the refusal names two commands, in this order:
+
+1. The way back into the session: the same launch with `-P`/`--allow-partial-migration`.
+   It starts the session anyway, prints one warning per partial migration and writes the
+   parts left into the launch log. The pair stays partial on the ledger.
+2. The command that finishes the migration: `ai migrate-session OLD NEW --finish -r REPO`.
+
+```text
+[launch] migrate: Error: refusing to launch myrepo-box-ada: the migration myrepo-3 -> myrepo-box-ada is partial; parts left: hook notes (failed: ...); to use myrepo-box-ada now, start it with `ai c myrepo-box-ada -P` (-P/--allow-partial-migration), which records the parts left in its launch log; or finish the migration with `ai migrate-session myrepo-3 myrepo-box-ada --finish -r /home/user/projects/myrepo`, then launch again
+```
+
+Which way back the refusal names depends on how the launch started:
+
+| Launch | Way back the refusal names |
+| --- | --- |
+| `ai c NAME` (also `ai g`, `ai p`, `ai cx`) | `ai c NAME -P` |
+| `ai sessions relaunch NAME`, or a boot relaunch | `ai sessions relaunch NAME -P` (detached) or `ai c NAME -P` |
+| `ai c NAME -R`, refused on the remote host | `ai c NAME -R -P`, run from the launching machine; the finish command runs on the remote host |
+
+`-P` is read only from that one command line, never from config, the environment or a
+boot recipe. It does not override the refusal for a migration ledger written by a newer
+`ai` (run `ai update --force`). `ai migrate-session -s NAME` lists what is left, read-only.
+Details: [Migrating a session that already has a slot](cc-session-adoption.md#migrating-a-session-that-already-has-a-slot-ai-migrate-session).
+
+**Launch logs.** Every launch attempt writes one log file, so a failed launch can be read
+afterwards, by you or by the session itself, without copying terminal output:
+
+- Where: `launch-logs/` under the state directory, `$XDG_STATE_HOME/ai-cli-utils` (by
+  default `~/.local/state/ai-cli-utils`) on Linux and macOS, `%LOCALAPPDATA%\ai-cli-utils`
+  on Windows. A file is named after what the launch was given, then its time and process
+  id (`ai c 3` writes `3-20260115T183000.000000Z-4242.log`), and the newest 20 per name
+  are kept. A remote `-R` session's log is on the remote host, where it runs.
+- Before tmux: every line the launcher prints, refusals included (a partial migration, a
+  worktree git error, a missing engine), and a crash's traceback as `[launch] crash:`
+  lines. Once the launch knows its session, it writes
+  `launch log for session NAME (tmux session TMUX)`. `ai sessions relaunch` and boot
+  relaunches write their own log the same way.
+- Inside tmux: the session script's records (its `.envrc` approval, resume lookup,
+  restarts), the stderr of the programs it runs that are not `ai` as `[session] stderr:`
+  lines, the agent's exit status, and the agent's last 12 lines when it exits within 15
+  seconds. The agent's own output otherwise goes only to the pane.
+
+`ai show-launch-logs [SESSION]` prints the newest log of SESSION; `-n/--number N` prints
+the N newest and `-l/--list` lists every one with its error and warning counts. SESSION is
+the name the launch was given, the session's name or its tmux session. Inside a session it
+needs no argument: it reads `AI_SESSION_NAME`, and `AI_CLI_SESSION_LAUNCH_LOG` holds the
+path of the log of the launch that started the session. So a session can be asked to
+"review your launch logs" and fix what they show. It exits 1, naming the directory, when no
+log matches.
 
 Session naming convention: the title is `{repo-alias}-{host-alias}-[{label}-]{N}`, or with
 human names `{repo-alias}-{host-alias}-[{label}-]{name}`; its tmux session is `c-<title>` (local) or

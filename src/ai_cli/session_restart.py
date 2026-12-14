@@ -1265,6 +1265,7 @@ _RE_BRACKETED_BLOCKS = re.compile(
 _RE_PROMOTION_STEP = re.compile(
     r"(?m)^(              && |          )_supervisor_run_promotion_step (python3 -c |sleep 0\.01$)"
 )
+_RE_AI_LOGGED = re.compile(r"_ai_logged (?=cd -- |:$|direnv export bash\))", re.M)
 _RE_RUN_CODEX = re.compile(r"(?m)^( *)_run_codex\n")
 _RE_ENGINE_G = re.compile(r"(?m)^    engine=g$")
 _RE_AGY_THREAD = re.compile(r"(?ms)^    # BEGIN AGY THREAD[^\n]*\n.*?^    # END AGY THREAD\n")
@@ -1315,6 +1316,7 @@ def _normalize_program(text: str) -> str:
         )
     text = _RE_BRACKETED_BLOCKS.sub("", text)
     text = _RE_PROMOTION_STEP.sub(r"\1\2", text)
+    text = _RE_AI_LOGGED.sub("", text)
     # Codex launches through the bracketed _run_codex function, which resolves the
     # exact native thread. Its call site stands for the pre-feature newest-thread
     # branch, so a program launched before the feature is still certified.

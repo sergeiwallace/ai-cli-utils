@@ -20,7 +20,8 @@ Which commits are checked:
 - With no range, it reads pre-commit's pre-push variables. ``PRE_COMMIT_FROM_REF``
   and ``PRE_COMMIT_TO_REF`` give the pushed range of an existing remote branch, and
   for a new branch pre-commit sets ``PRE_COMMIT_FROM_REF`` to the parent of the
-  first commit no remote has. When pre-commit sets no ``PRE_COMMIT_FROM_REF`` (a new
+  first commit no remote has. Commits already on ``-b/--base`` are left out of that range too,
+  so a branch that merged the base in is not charged with the base's history. When pre-commit sets no ``PRE_COMMIT_FROM_REF`` (a new
   branch whose history reaches a root commit), the commits of
   ``PRE_COMMIT_TO_REF`` not on ``-b/--base`` (default ``origin/main``) are checked.
   With neither variable set, ``HEAD`` stands in for ``PRE_COMMIT_TO_REF``.
@@ -134,6 +135,8 @@ def revisions_to_check(repo: Path, commit_range: str | None, base: str, env: dic
         return []
     from_ref = env.get("PRE_COMMIT_FROM_REF", "")
     if from_ref and not ZERO_SHA.match(from_ref):
+        if _ref_exists(repo, base):
+            return [f"{from_ref}..{to_ref}", "--not", base]
         return [f"{from_ref}..{to_ref}"]
     if _ref_exists(repo, base):
         return [to_ref, "--not", base]

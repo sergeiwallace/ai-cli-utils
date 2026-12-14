@@ -24,13 +24,36 @@ class PartialMigrationRefusal(SystemExit):
         self.reason = reason
 
 
+def _partial_migration_way_back(
+    engine: str, ai_name: str, *, replay_session: str | None = None, is_remote: bool = False
+) -> str:
+    """The command that starts ``ai_name`` past a partial migration, which every refusal names first.
+
+    A migration left partial most often belongs to a session that already moved and only
+    carries a leftover; the session is still usable, often to fix that leftover itself. A
+    recipe replay names its detached relaunch and the interactive launch; the remote side of
+    ``-R`` names the ``-R`` launch, since a local ``-P`` launch would start a session on the
+    launching machine instead.
+    """
+    flag = _session_identity.ALLOW_PARTIAL_MIGRATION_OPTS[0]
+    if replay_session:
+        return f"`ai sessions relaunch {replay_session} {flag}` (detached) or `ai {engine} {ai_name} {flag}`"
+    if is_remote:
+        return (
+            f"`ai {engine} {ai_name} -R {flag}` from the machine you launched from "
+            "(add -m ALIAS when this host is not its default remote machine)"
+        )
+    return f"`ai {engine} {ai_name} {flag}`"
+
+
 def _finish_recorded_migrations(
     ai_name: str,
     reporter: LaunchReporter,
     *,
     engine: str,
     allow_partial: bool = False,
-    offer_override: bool = True,
+    replay_session: str | None = None,
+    is_remote: bool = False,
     attaching_live: Callable[[], bool] = lambda: False,
 ) -> None:
     """Refuse the launch of ``ai_name`` while any migration to it this host recorded is partial.
@@ -42,10 +65,10 @@ def _finish_recorded_migrations(
     session may have stopped, and that finish's own re-plan is the verdict. An unverified
     ``finished`` pair is also finished if its slot exists and the launch is starting NEW.
     Otherwise that pair is checked read-only. A finish that
-    refuses, raises or leaves any part refuses the launch with the parts left and the
-    ``--finish`` command. With ``offer_override`` (an interactive launch) the refusal also
-    names the same ``ai ENGINE NAME`` launch with ``-P/--allow-partial-migration``; a
-    recipe replay such as a boot relaunch names only the finish. With ``allow_partial`` the
+    refuses, raises or leaves any part refuses the launch with the parts left. The refusal
+    names first the launch that starts the session anyway with ``-P/--allow-partial-migration``
+    (:func:`_partial_migration_way_back`: ``replay_session`` names a recipe replay's relaunch,
+    ``is_remote`` the ``-R`` launch), then the ``--finish`` command. With ``allow_partial`` the
     session starts and the parts left go into the launch log.
 
     A pending pair's finish still runs when ``ai_name`` is already live: it does every step
@@ -140,6 +163,8 @@ def _finish_recorded_migrations(
             left = {}
         if left:
             partial.append((old, repo, left))
+    way_back = _partial_migration_way_back(engine, ai_name, replay_session=replay_session, is_remote=is_remote)
+    where = " on this host" if is_remote and not replay_session else ""
     for old, repo, left in partial:
         named = "; ".join(f"{part} ({status})" for part, status in left.items())
         if allow_partial:
@@ -156,20 +181,18 @@ def _finish_recorded_migrations(
                 f"parts left: {named}; once {ai_name} exits, finish it with `{finish_command(old, ai_name, repo)}`",
             )
             continue
-        override = (
-            f"; or launch it anyway with `ai {engine} {ai_name} {_session_identity.ALLOW_PARTIAL_MIGRATION_OPTS[0]}` "
-            f"({'/'.join(_session_identity.ALLOW_PARTIAL_MIGRATION_OPTS)}), which records the parts left in the launch log"
-            if offer_override
-            else ""
-        )
         reporter.error(
             "migrate",
             f"refusing to launch {ai_name}: the migration {old} -> {ai_name} is partial; parts left: {named}; "
-            f"finish it with `{finish_command(old, ai_name, repo)}`, then launch again{override}",
+            f"to use {ai_name} now, start it with {way_back} "
+            f"({'/'.join(_session_identity.ALLOW_PARTIAL_MIGRATION_OPTS)}), "
+            f"which records the parts left in its launch log; or finish the migration{where} with "
+            f"`{finish_command(old, ai_name, repo)}`, then launch again",
         )
     if partial and not (allow_partial or live):
         raise PartialMigrationRefusal(
-            "; ".join(
+            f"to use {ai_name} now, start it with {way_back}; or finish{where}: "
+            + "; ".join(
                 f"migration {old} -> {ai_name} partial, run `{finish_command(old, ai_name, repo)}`"
                 for old, repo, _left in partial
             )
