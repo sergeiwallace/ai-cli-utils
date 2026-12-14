@@ -1888,16 +1888,33 @@ def _dead_run_owner(root: Path) -> str | None:
     return run_id
 
 
-def sweep_dead_run_roots(parent: Path, *, keep: tuple[str, ...] = ()) -> list[Path]:
+AGY_SCRATCH_PREFIX = ".agy-test-"
+
+
+def agy_scratch_base() -> Path | None:
+    """Where an agy bridge test makes its scratch: outside ``/tmp`` and ``/run``, which the bridge refuses."""
+    for base in (Path.cwd().resolve(), Path.home().resolve()):
+        if not (base.is_relative_to(Path("/tmp")) or base.is_relative_to(Path("/run"))):
+            return base
+    return None
+
+
+def record_run_owner(root: Path) -> None:
+    """Mark *root* as this process's, so the next run removes it if this one is killed first."""
+    _record_run_owner(root, _SESSION_RUN_ID)
+
+
+def sweep_dead_run_roots(parent: Path, *, keep: tuple[str, ...] = (), pattern: str = "ai-state-*") -> list[Path]:
     """Stop the circusd daemons a killed run left under its state root, then remove the root.
 
     A run that dies before session teardown never reaches its own leak guard, so the
     next run does the cleanup for it. Only a root whose owner record names an exited
-    process is touched; a root with no readable record is left alone.
+    process is touched; a root with no readable record is left alone. ``pattern`` picks
+    the roots: the state roots by default, or the agy bridge scratch a test made.
     """
     removed: list[Path] = []
     try:
-        candidates = sorted(parent.glob("ai-state-*"))
+        candidates = sorted(parent.glob(pattern))
     except OSError:
         return removed
     for root in candidates:
@@ -1924,6 +1941,9 @@ def pytest_sessionstart(session):
     if hasattr(session.config, "workerinput"):
         return
     removed = sweep_dead_run_roots(_SESSION_STATE_ROOT.parent, keep=_session_circusd_roots(session.config))
+    scratch_base = agy_scratch_base()
+    if scratch_base is not None:
+        removed += sweep_dead_run_roots(scratch_base, pattern=f"{AGY_SCRATCH_PREFIX}*")
     reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     if removed and reporter is not None:
         reporter.write_line(f"removed {len(removed)} state root(s) left by earlier runs that were killed")

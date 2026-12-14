@@ -24,6 +24,7 @@ from process_ownership import spawn_owned
 
 from ai_cli import agy_confined_bridge, agy_control, agy_session
 from ai_cli.agy_control import contract, request
+from tests import conftest as suite_conftest
 
 CONVERSATION = "11111111-2222-4333-8444-555555555555"
 
@@ -67,12 +68,11 @@ def test_given_volatile_runtime_state_when_bridge_is_created_then_refuses_before
 
 @pytest.fixture
 def bridge_tmp_path():
-    base = Path.cwd().resolve()
-    if base.is_relative_to(Path("/tmp")) or base.is_relative_to(Path("/run")):
-        base = Path.home().resolve()
-    if base.is_relative_to(Path("/tmp")) or base.is_relative_to(Path("/run")):
+    base = suite_conftest.agy_scratch_base()
+    if base is None:
         pytest.skip("The bridge test requires a directory outside volatile runtime paths")
-    with tempfile.TemporaryDirectory(prefix=".agy-test-", dir=base) as scratch:
+    with tempfile.TemporaryDirectory(prefix=suite_conftest.AGY_SCRATCH_PREFIX, dir=base) as scratch:
+        suite_conftest.record_run_owner(Path(scratch))
         yield Path(scratch)
 
 
