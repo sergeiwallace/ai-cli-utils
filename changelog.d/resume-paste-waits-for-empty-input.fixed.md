@@ -1,0 +1,1 @@
+- After `ai c` reattaches a background Claude Code session, the waiting resume prompt is pasted only when the input box is empty. Text a person typed there used to be submitted with the prompt appended. The paste now waits; ghost suggestions, hints and the cursor do not count as typed text, and a prompt the wait never delivers is kept beside the session as `.undelivered`.
