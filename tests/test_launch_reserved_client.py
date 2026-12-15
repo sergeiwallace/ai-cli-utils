@@ -6,7 +6,7 @@ import subprocess
 from itertools import permutations
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from conftest import run_cli
@@ -37,15 +37,19 @@ def launches(tmp_path, monkeypatch, register_repo):
     monkeypatch.setattr("ai_cli.agy_session.subscription_refusal", Mock(return_value=None))
     monkeypatch.setattr("ai_cli.agy_session.sign_in_cache_token", Mock(return_value=None))
     which = shutil.which
-    monkeypatch.setattr(shutil, "which", lambda tool: tool if tool in {"agy", "codex", "pi", "ssh"} else which(tool))
+    monkeypatch.setattr(
+        shutil, "which", lambda tool: tool if tool in {"agy", "codex", "pi", "ssh", "mosh"} else which(tool)
+    )
 
     started = Mock(side_effect=SystemExit(0))
     monkeypatch.setattr("ai_cli.session.create_worktree", started)
     handoff = Mock(return_value=0)
+    mosh_handoff = AsyncMock(return_value=0)
     process = Mock(side_effect=AssertionError("client process started"))
     monkeypatch.setattr("ai_cli.session_launch.terminal._exec_handoff", process)
     tmux_create = Mock(side_effect=AssertionError("tmux session created"))
     monkeypatch.setattr("ai_cli.transport.run_ssh_with_reconnect", handoff)
+    monkeypatch.setattr("ai_cli.transport._run_transport_loop", mosh_handoff)
     monkeypatch.setattr("ai_cli.iterm2._assign_iterm2_color_slot", Mock(return_value=None))
     monkeypatch.setattr("ai_cli.iterm2._emit_iterm2_profile_setup", Mock())
     config = {
@@ -64,7 +68,7 @@ def launches(tmp_path, monkeypatch, register_repo):
         if not isinstance(command, list) or command[0] != "ssh":
             return run(command, *args, **kwargs)
         wrapper = shlex.split(command[-1])[-1]
-        if "ai internal allocate-session-name " in wrapper:
+        if "ai internal allocate-session-name " in wrapper or "ai internal resolve-chief-session " in wrapper:
             argv = shlex.split(wrapper.split("; ", 1)[1])
             code, out, err = run_cli(argv, config)
             return subprocess.CompletedProcess(command, code, out, err)
@@ -76,6 +80,7 @@ def launches(tmp_path, monkeypatch, register_repo):
         config=config,
         started=started,
         handoff=handoff,
+        mosh_handoff=mosh_handoff,
         process=process,
         repo=repo,
         tmux_create=tmux_create,
@@ -162,6 +167,7 @@ def assert_refusal(launches, argv, *messages):
     launches.started.assert_not_called()
     launches.process.assert_not_called()
     launches.handoff.assert_not_called()
+    launches.mosh_handoff.assert_not_called()
     launches.tmux_create.assert_not_called()
     assert set(launches.repo.glob(".worktrees/*")) == worktrees
     assert (launches.fleet.tip(), name_registry.read_spool(), session_registry.load_registry()) == before
@@ -250,7 +256,8 @@ def test_given_a_missing_registry_when_resuming_a_worktree_then_it_refuses(launc
     assert_refusal(launches, ["ai", "cx", NAME, "-r", "-p", REPO, "-b", "-D"], "predates human session names")
 
 
-def test_given_another_clients_name_when_firstmate_is_requested_then_it_refuses(launches):
+@pytest.mark.parametrize("remote", [False, True])
+def test_given_another_clients_name_when_firstmate_is_requested_then_it_refuses(launches, remote):
     reserve(launches.fleet, NAME, "agy")
     home = launches.fleet.tmp / "chief-home"
     (home / "config").mkdir(parents=True)
@@ -258,8 +265,33 @@ def test_given_another_clients_name_when_firstmate_is_requested_then_it_refuses(
         '{"schema_version":1,"primary":"native","fallbacks":[]}', encoding="utf-8"
     )
     launches.config["firstmate"] = {"project": REPO, "session_name": "chief", "instance_key_prefix": "test"}
-    assert_refusal(launches, ["ai", "cx", "-F", "-H", str(home), "-N", NAME, "-b", "-D"], "reserved for agy", "codex")
+    assert_refusal(
+        launches,
+        ["ai", "cx", "-F", "-H", str(home), "-N", NAME, "-b", "-D", *(["-R"] if remote else [])],
+        "reserved for agy",
+        "codex",
+    )
     assert not (home / "registry.json").exists()
+
+
+@pytest.mark.parametrize("transport", ["ssh", "mosh"])
+def test_given_its_own_registered_name_when_resumed_remotely_then_it_uses_the_same_title(launches, transport):
+    reserve(launches.fleet, NAME, "pi")
+    title = f"{STEM}-{NAME}"
+    (launches.repo / ".worktrees" / title).mkdir(parents=True)
+    launches.config["remote"]["transport"] = transport
+    before = launches.fleet.tip()
+    code, out, err = run_cli(["ai", "p", NAME, "-r", "-R", "-p", REPO, "-D"], launches.config)
+    assert code == 0, out + err
+    if transport == "mosh":
+        launches.mosh_handoff.assert_awaited_once()
+        ssh_args, mosh_args = launches.mosh_handoff.call_args.args[:2]
+        assert f"p-r-{title}" in mosh_args[-1]
+    else:
+        ssh_args = launches.handoff.call_args.args[0]
+    assert f"p-r-{title}" in ssh_args[-1]
+    assert "--resume" in ssh_args[-1]
+    assert launches.fleet.tip() == before
 
 
 def test_given_another_clients_name_when_replayed_then_it_refuses(launches, monkeypatch):
