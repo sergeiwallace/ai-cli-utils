@@ -69,6 +69,53 @@ def _managed_process_state_writer():
         yield writer
 
 
+def test_given_process_still_in_exec_when_identity_written_then_it_waits_for_the_argv(tmp_path):
+    reads = {"n": 0}
+
+    class _ExecingProcess:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def create_time(self):
+            return 1.0
+
+        def exe(self):
+            return "/usr/bin/chrome"
+
+        def cmdline(self):
+            reads["n"] += 1
+            return [] if reads["n"] < 3 else ["/usr/bin/chrome", "--remote-debugging-port=9222"]
+
+    pid_file = tmp_path / "cdp.pid"
+    with patch("ai_cli.tunnel.psutil.Process", _ExecingProcess):
+        assert _REAL_WRITE_PROCESS_IDENTITY(pid_file, os.getpid(), 9222) is True
+
+    assert reads["n"] == 3
+    assert json.loads(pid_file.read_text())["command"] == ["/usr/bin/chrome", "--remote-debugging-port=9222"]
+
+
+def test_given_process_that_never_gets_an_argv_when_identity_written_then_it_gives_up(tmp_path):
+    class _NoArgv:
+        def __init__(self, pid):
+            pass
+
+        def create_time(self):
+            return 1.0
+
+        def exe(self):
+            return "/usr/bin/chrome"
+
+        def cmdline(self):
+            return []
+
+    with (
+        patch("ai_cli.tunnel.psutil.Process", _NoArgv),
+        patch("ai_cli.tunnel._IDENTITY_CAPTURE_WINDOW_SECONDS", 0.1),
+    ):
+        assert _REAL_WRITE_PROCESS_IDENTITY(tmp_path / "cdp.pid", os.getpid(), 9222) is False
+    assert not (tmp_path / "cdp.pid").exists()
+
+
 def test_given_cdp_identity_stub_when_compared_to_real_writer_then_shape_matches_and_reader_accepts_it(tmp_path):
     stub_path = tmp_path / "stub.pid"
     real_path = tmp_path / "real.pid"
