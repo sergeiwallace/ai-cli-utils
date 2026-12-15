@@ -4,6 +4,7 @@ The public entry point and Git repositories/worktrees are real. Only the Copier
 process and issue tracker are substituted; no service or user repository is used.
 """
 
+import json
 import re
 import shlex
 import subprocess
@@ -353,24 +354,26 @@ def test_given_anchor_push_fails_when_entry_runs_then_local_anchor_is_kept_and_t
     assert "local only" in out
 
 
-def test_given_repeat_conflicts_when_entry_runs_then_existing_issue_is_commented(recovery_project, monkeypatch):
+def test_given_repeat_conflicts_when_entry_runs_then_existing_issue_is_commented_once(recovery_project, monkeypatch):
     project, previous, current = recovery_project
     (project / ".beads").mkdir()
 
     existing = []
+    comments = []
     tracker_calls = []
 
     def bd(store, *args):
         assert store == project
         tracker_calls.append(args)
         if args[0] == "list":
-            import json
-
             return subprocess.CompletedProcess(args, 0, json.dumps(existing), "")
+        if args == ("comments", "issue-1", "--json"):
+            return subprocess.CompletedProcess(args, 0, json.dumps(comments), "")
         assert args[:3] == ("comments", "add", "issue-1")
         assert args[3] == "--file"
         body = Path(args[4]).read_text(encoding="utf-8")
         assert previous in body and current in body and "message.txt" in body
+        comments.append({"text": body})
         return subprocess.CompletedProcess(args, 0, "", "")
 
     def create(command, observed):
@@ -388,17 +391,105 @@ def test_given_repeat_conflicts_when_entry_runs_then_existing_issue_is_commented
 
     monkeypatch.setattr(session_migrate, "_bd", bd)
     first_snapshot = None
-    for _ in range(2):
+    for _ in range(3):
         code, _ = _run(project, current, inject=create)
         assert code == copier_update.EX_PARTIAL_MUTATION
         _assert_removed(project)
         (anchor,) = _anchors(project)
-        if first_snapshot is None:
-            first_snapshot = _git(project, "rev-parse", anchor).stdout.strip()
-        else:
+        if first_snapshot is not None:
             assert _git(project, "rev-parse", f"{anchor}^2").stdout.strip() == first_snapshot
+        first_snapshot = _git(project, "rev-parse", anchor).stdout.strip()
     assert len([call for call in tracker_calls if Path(call[0]).name == "bd-new"]) == 1
     assert len([call for call in tracker_calls if call[:2] == ("comments", "add")]) == 1
+    assert "Restore the backup" not in comments[0]["text"]
+
+
+@pytest.fixture
+def recovery_store(tmp_path, monkeypatch):
+    (tmp_path / ".beads").mkdir()
+    issues = [{"id": "issue-1", "title": f"[copier-update:{tmp_path.name}] Recover", "status": "open"}]
+    comments = []
+
+    def bd(store, *args):
+        assert store == tmp_path
+        if args == ("list", "--all", "--json", "--limit", "0"):
+            return subprocess.CompletedProcess(args, 0, json.dumps(issues), "")
+        if args == ("comments", "issue-1", "--json"):
+            return subprocess.CompletedProcess(args, 0, json.dumps(comments), "")
+        assert args[:4] == ("comments", "add", "issue-1", "--file")
+        comments.append({"text": Path(args[4]).read_text(encoding="utf-8")})
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(session_migrate, "_bd", bd)
+    return tmp_path, comments
+
+
+@pytest.mark.parametrize(
+    ("paths", "template_range", "new_comment"),
+    [
+        (["two.txt", "one.txt"], "1234567..abcdef1", False),
+        (["one.txt", "three.txt"], "1234567..abcdef1", True),
+        (["one.txt", "two.txt"], "1234567..abcdef2", True),
+    ],
+    ids=["same-set-new-anchor", "changed-paths", "changed-range"],
+)
+def test_given_legacy_conflict_comment_when_filing_then_only_new_conflicts_are_added(
+    recovery_store, paths, template_range, new_comment
+):
+    root, comments = recovery_store
+    old_comment = (
+        "Backup anchor: refs/backup/2026-01-01/copier-update/myproject-abcdef1\n"
+        "Conflicted paths: one.txt, two.txt\n"
+        "Template commit range: 1234567..abcdef1\n"
+        "Restore the backup in a separate worktree to resolve and validate the template update."
+    )
+    comments.extend([{"text": old_comment}, {"text": "Will investigate."}])
+    anchor = "refs/backup/2026-01-02/copier-update/myproject-abcdef2"
+    assert copier_recovery._file_recovery_issue(root, anchor, paths, template_range) == "issue-1"
+    assert len(comments) == 2 + new_comment
+    if new_comment:
+        body = comments[-1]["text"]
+        assert anchor in body and template_range in body
+        assert all(path in body for path in paths)
+
+
+def test_given_oversized_conflict_paths_when_filing_again_then_truncated_comment_still_deduplicates(
+    recovery_store,
+):
+    root, comments = recovery_store
+    anchor = "refs/backup/2026-01-02/copier-update/myproject-abcdef1"
+    paths = ["first.txt", *(f"folder/{n:04d}-{'é' * 40}.txt" for n in range(300)), "tail.txt"]
+    template_range = "1234567..abcdef1"
+    copier_recovery._file_recovery_issue(root, anchor, paths, template_range)
+    copier_recovery._file_recovery_issue(root, anchor, paths, template_range)
+    assert len(comments) == 1
+    copier_recovery._file_recovery_issue(root, anchor, paths[1:], template_range)
+    assert len(comments) == 2
+    for comment in comments:
+        body = comment["text"]
+        assert len(body.encode()) <= 20 * 1024
+        assert "bytes cut from the beginning" in body and "tail.txt" in body
+
+
+def test_given_unreadable_comment_history_when_update_repeats_then_no_comment_is_written(
+    recovery_project, monkeypatch, capsys
+):
+    project, _, current = recovery_project
+    (project / ".beads").mkdir()
+    issues = [{"id": "issue-1", "title": f"[copier-update:{project.name}] Recover", "status": "open"}]
+
+    def bd(store, *args):
+        assert store == project
+        if args == ("list", "--all", "--json", "--limit", "0"):
+            return subprocess.CompletedProcess(args, 0, json.dumps(issues), "")
+        assert args == ("comments", "issue-1", "--json")
+        return subprocess.CompletedProcess(args, 1, "", "test tracker is unavailable")
+
+    monkeypatch.setattr(session_migrate, "_bd", bd)
+    code, _ = _run(project, current)
+    assert code == copier_update.EX_PARTIAL_MUTATION
+    _assert_removed(project)
+    assert "could not read existing recovery comments (exit 1: test tracker is unavailable)" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("existing_issue", [False, True], ids=["create", "comment"])
