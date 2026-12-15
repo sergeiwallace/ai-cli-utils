@@ -803,6 +803,7 @@ class _Leftover:
     repo: Path
     slot: Path
     kept: str | None = None
+    registered: bool = True
 
 
 def _without_progress(reason: str) -> str:
@@ -843,6 +844,20 @@ def _migrated_home(repo_root: Path, old_wt: Path, new: str, home: Path, projects
     return None
 
 
+def _stray_slot(repo: Path, old: str) -> _Leftover | None:
+    """``<repo>/.worktrees/<old>`` when it is a folder git does not register: removable only while empty."""
+    slot = repo / ".worktrees" / old
+    if slot.is_symlink() or not slot.is_dir():
+        return None
+    item = _Leftover(repo, slot, registered=False)
+    if entries := sum(1 for _ in slot.iterdir()):
+        noun = "entry" if entries == 1 else "entries"
+        item.kept = f"not a registered worktree and holds {entries} {noun}; it is never deleted, so check it by hand"
+    elif (pid := _agents._holder(slot.resolve(), _process_cwds())) is not None:
+        item.kept = f"not a registered worktree; pid {pid} works in it"
+    return item
+
+
 def _plan_leftovers(
     old: str,
     new: str,
@@ -858,7 +873,8 @@ def _plan_leftovers(
 
     The proof is ``ai retire-session``'s own, run as a preview: no live owner, nothing
     uncommitted or untracked, and the checked-out commit contained in, or landed on, its
-    upstream or ``origin/main``. A live refusal for ``strict`` is raised instead of kept.
+    upstream or ``origin/main``. A live refusal for ``strict`` is raised instead of kept. A
+    folder git does not register is removable only while empty (:func:`_stray_slot`).
     """
     from .session_retire import RetireError, retire_session
 
@@ -866,6 +882,8 @@ def _plan_leftovers(
     for repo in repos:
         slot = _registered_slot(repo, old)
         if slot is None:
+            if (stray := _stray_slot(repo, old)) is not None:
+                found.append(stray)
             continue
         item = _Leftover(repo, slot)
         found.append(item)
@@ -894,7 +912,12 @@ def _describe_leftovers(leftovers: list[_Leftover], dry_run: bool) -> list[Plann
         PlannedMove(
             "leftover slot",
             str(item.slot),
-            item.kept or "tips anchored under refs/preserved/retire-session/",
+            item.kept
+            or (
+                "tips anchored under refs/preserved/retire-session/"
+                if item.registered
+                else "empty, not a registered worktree"
+            ),
             "kept" if item.kept else verb,
         )
         for item in leftovers
@@ -909,6 +932,12 @@ def _apply_leftovers(
 
     warnings: list[str] = []
     for item in [i for i in leftovers if i.kept is None]:
+        if not item.registered:
+            try:
+                item.slot.rmdir()
+            except OSError as exc:
+                item.kept = f"not a registered worktree; it could not be removed: {exc}"
+            continue
         try:
             done = retire_session(
                 item.repo,
@@ -2819,7 +2848,9 @@ def finish_session(
     moves = result.moves
     from .session_migrate_resume import apply_home, plan_home
 
-    home_plan = plan_home(repo_root, old_wt, new_wt, old, new, home, state, link_pairs=agent_plan.link_pairs)
+    with timed(progress, "resume", "planning resume logs, hand-offs and transcripts") as step:
+        home_plan = plan_home(repo_root, old_wt, new_wt, old, new, home, state, link_pairs=agent_plan.link_pairs)
+        step.outcome = "planned"
     moves += home_plan.moves
     markers = _session_home_markers(repo_root, old_wt.resolve(strict=False))
     home_renames = {f"wt-{old}": f"wt-{new}"} if any(move.kind == "branch" for move in home_plan.moves) else {}
@@ -2837,10 +2868,14 @@ def finish_session(
         old, new, old_wt.resolve(strict=False), new_wt, agent_plan, _agents._repos(projects, repo_root)
     )
     records_by_path = {}
-    for project in reversed(home_plan.projects):
-        for record in _plan_subagent_records(project, moved) + _plan_job_records(project, old_pd, new_pd, moved, home):
-            path = new_pd / record.path.relative_to(old_pd) if old_pd in record.path.parents else record.path
-            records_by_path[path] = record
+    with timed(progress, "transcript records", "scanning sub-agent and job records for old paths") as step:
+        for project in reversed(home_plan.projects):
+            for record in _plan_subagent_records(project, moved) + _plan_job_records(
+                project, old_pd, new_pd, moved, home
+            ):
+                path = new_pd / record.path.relative_to(old_pd) if old_pd in record.path.parents else record.path
+                records_by_path[path] = record
+        step.outcome = f"planned, {len(records_by_path)} to rewrite"
     records = list(records_by_path.values())
     moves += [record.planned() for record in records]
     memory_project = next((p for p in home_plan.projects if (p / "memory").is_dir()), home_plan.projects[0])

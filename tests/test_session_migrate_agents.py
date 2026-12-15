@@ -595,6 +595,60 @@ def test_given_the_live_new_session_works_in_the_old_slot_when_migrated_there_th
     assert snapshot_tree(leftover["second"]) == before
 
 
+@pytest.fixture
+def stray(tmp_path):
+    projects = tmp_path / "projects"
+    projects.mkdir()
+    home = _init_pushed(projects, "homerepo")
+    _git("worktree", "add", "-q", str(home / ".worktrees" / OLD), "-b", f"wt-{OLD}", cwd=home)
+    second = _init_pushed(projects, "secondrepo")
+    folder = second / ".worktrees" / OLD
+    folder.mkdir(parents=True)
+    return {"projects": projects, "home": home, "second": second, "folder": folder}
+
+
+def test_given_an_empty_unregistered_old_folder_in_another_repo_when_migrated_then_it_is_removed_and_named(stray):
+    code, out, err = _run_in(stray, stray["home"], "-y")
+
+    assert code == 0, out + err
+    assert not stray["folder"].exists()
+    assert f"leftover slot: {stray['folder']} (removed: empty, not a registered worktree)" in out
+    assert (stray["home"] / ".worktrees" / NEW).is_dir()
+
+
+def test_given_an_empty_unregistered_old_folder_in_another_repo_when_dry_run_then_it_is_listed_and_kept(stray):
+    before = snapshot_tree(stray["projects"])
+
+    code, out, err = _run_in(stray, stray["home"], "-n")
+
+    assert code == 0, out + err
+    assert f"leftover slot: {stray['folder']} (would be removed: empty, not a registered worktree)" in out
+    assert snapshot_tree(stray["projects"]) == before
+
+
+def test_given_an_unregistered_old_folder_with_content_when_migrated_then_it_is_kept_untouched_and_exits_1(stray):
+    folder = stray["folder"]
+    (folder / "notes.txt").write_text("mine\n")
+    (folder / "sub").mkdir()
+    before = snapshot_tree(folder)
+
+    code, out, err = _run_in(stray, stray["home"], "-y")
+
+    assert code == 1, out + err
+    assert snapshot_tree(folder) == before
+    assert f"leftover slot: {folder} (kept: not a registered worktree and holds 2 entries" in out
+
+
+def test_given_a_removed_unregistered_old_folder_when_finish_runs_again_then_nothing_is_left(stray):
+    code, out, err = _run_in(stray, stray["home"], "-y")
+    assert code == 0, out + err
+
+    code, out, err = _run_in(stray, stray["home"], "--finish", "-y")
+
+    assert code == 0, out + err
+    assert str(stray["folder"]) not in out
+
+
 # Every path that embeds the old session's agents container moves with it: a container named
 # ``<host>--<old>-agents`` as well as ``<old>-agents``, and the Claude Code project directory of
 # an agent whose worktree was reaped before the migration.

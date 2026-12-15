@@ -312,6 +312,13 @@ class DoltRegistry(reg.FleetRegistry):
                 f"could not fetch {self.dolt_ref} from {self.remote}", result.stderr or result.stdout
             )
 
+    def inspect(self) -> reg.Snapshot:
+        """Read the cached commit without cloning, syncing, or taking the writer lock."""
+        if not self.has_clone():
+            return reg.Snapshot(tip=None, policy_schemas=self.policy_schemas)
+        tables, tip = self._read("main")
+        return tables.snapshot(tip, fetched=False, policy_schemas=self.policy_schemas)
+
     def snapshot(self, *, fetch: bool = True) -> reg.Snapshot:
         with self.locked():
             if not fetch and not self.has_clone():

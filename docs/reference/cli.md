@@ -110,6 +110,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai sessions list`](#ai-sessions-list) | List sessions as a table grouped by host, active sessions first: every session in scope, active and inactive, unless a filter narrows it. |
 | [`ai sessions mark`](#ai-sessions-mark) | Record a session's run state in the registry: running, or exited with a cause (-c) and optional JSON evidence (-e) |
 | [`ai sessions policy`](#ai-sessions-policy) | Set a local session's boot relaunch policy as its owner's choice and queue publication. |
+| [`ai sessions prune`](#ai-sessions-prune) | Check this host's registered sessions against tmux, checkouts, transcripts, heartbeats and name holds. |
 | [`ai sessions publish`](#ai-sessions-publish) | Publish a session snapshot to the configured repo. |
 | [`ai sessions publish-timer`](#ai-sessions-publish-timer) | Manage the background publication timer |
 | [`ai sessions publish-timer install`](#ai-sessions-publish-timer-install) | Install and enable the background timer that publishes session state; removes it instead when no publication repo is configured |
@@ -987,7 +988,7 @@ For Codex CLI, desktop or app-server sessions, quit Codex and use -e cx with the
 
 For Pi (-e pi), exit the session and pass its ID, exact title or JSONL path as SELECTOR. Resume with `ai p FIRST_NAME -r` from the target repo.
 
-Afterwards it cleans up the old name in every other repo: a clean, landed `.worktrees/OLD` slot is retired (tips anchored, checkout removed) and an empty `OLD-agents` container removed; anything kept is named with its reason and the command exits 1. On a repo whose OLD slot is such a leftover, it does only that cleanup, even while NEW is live elsewhere.
+Afterwards it cleans up the old name in every other repo: a clean, landed `.worktrees/OLD` slot is retired (tips anchored, checkout removed), an empty `.worktrees/OLD` folder that git does not register is removed, and an empty `OLD-agents` container removed; anything kept is named with its reason and the command exits 1. On a repo whose OLD slot is such a leftover, it does only that cleanup, even while NEW is live elsewhere.
 
 Every Beads issue assigned to exactly OLD and not closed, in each store under the projects dir, is re-keyed to NEW with `bd --actor OLD update --if-assignee OLD` and a comment; a store bd cannot read is named and the command exits 1, and each changed store is named as needing its publish step. With --finish it re-keys only when this host records that OLD was migrated to NEW; --beads-only does just that re-key, and runs while NEW is live.
 
@@ -1811,7 +1812,7 @@ Arguments:
 ai sessions list [OPTIONS]
 ```
 
-List sessions as a table grouped by host, active sessions first: every session in scope, active and inactive, unless a filter narrows it. Personal profiles include their machine host group by default. Work, client and unclassified profiles show this host only. -t/--status, -c/--client, -H/--host and -n/--name keep matching rows; each repeats or takes comma-separated values, which are ORed, and different filters are ANDed. -F/--sql-filter takes an SQL WHERE body over host, client, name, status, cause, changed and relaunch, for example "client IN ('codex', 'agy') AND status = 'active'", and replaces the [sessions_list] filter. -a/--all drops the [sessions_list] filter. Peer snapshots older than seven days are marked stale. -S/--scope requests host, group or fleet within the machine profile's limit. -C/--columns sets the exact columns and their order; -C, -g/--group-by and -s/--sort-by override the [sessions_list] defaults in config.toml. A table wider than the terminal splits into column blocks, each holding SESSION. A running record from an earlier boot of this host that tmux and the process table prove gone shows as stale with cause host_reboot. -j/--json prints this host's records, each with earlier_boot_gone
+List sessions as a table grouped by host, active sessions first: every session in scope, active and inactive, unless a filter narrows it. Personal profiles include their machine host group by default. Work, client and unclassified profiles show this host only. -t/--status, -c/--client, -H/--host and -n/--name keep matching rows; each repeats or takes comma-separated values, which are ORed, and different filters are ANDed. -F/--sql-filter takes an SQL WHERE body over host, client, name, status, cause, changed and relaunch, for example "client IN ('codex', 'agy') AND status = 'active'", and replaces the [sessions_list] filter. -a/--all drops the [sessions_list] filter. Peer snapshots older than seven days are marked stale. -S/--scope requests host, group or fleet within the machine profile's limit. -C/--columns sets the exact columns and their order; -C, -g/--group-by and -s/--sort-by override the [sessions_list] defaults in config.toml. A table wider than the terminal splits into column blocks, each holding SESSION. A running record from an earlier boot of this host that tmux and the process table prove gone shows as stale with cause host_reboot. -j/--json prints this host's records, each with earlier_boot_gone. Rows proved gone are marked in the table
 
 | Short | Long | Value | Description |
 |---|---|---|---|
@@ -1866,6 +1867,20 @@ Arguments:
 
 | Short | Long | Value | Description |
 |---|---|---|---|
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai sessions prune
+
+```text
+ai sessions prune [OPTIONS]
+```
+
+Check this host's registered sessions against tmux, checkouts, transcripts, heartbeats and name holds. Preview by default. Apply archives inactive probe/test and gone rows before removing them from the list.
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-d` | `--dry-run` |  | Show the evidence without writing anything (default) |
+| `-a` | `--apply` |  | Archive and remove eligible local registry rows |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai sessions publish

@@ -31,6 +31,7 @@ from . import (
     session_list_filter,
     session_list_view,
     session_naming,
+    session_prune,
     session_publish_timer,
     session_reconcile,
     session_restart_policy,
@@ -41,7 +42,6 @@ from . import session_registry as registry
 from . import session_run_state as state
 from .cli_help import HelpGroup
 from .live_sessions import live_codex_sessions
-from .name_sqlite import SqliteRegistry
 from .output import Untagged
 from .process_probe import StartTimeMatch, normalize_proc_start, probe_for
 from .session_enrol import enrol, heal_live_sessions
@@ -437,6 +437,7 @@ def _snapshot_rows(host: str, doc: dict) -> list[session_list_view.Row]:
                 cause=str(fields.get("cause") or ""),
                 changed=str(fields.get("changed_at") or ""),
                 relaunch=str(fields.get("relaunch") or "auto"),
+                client_id=session_prune.client_for(str(name), fields),
             )
         )
     return rows
@@ -462,49 +463,125 @@ def _snapshot_note(host: str, published_at: object, now: datetime) -> str:
     return f"{host}: published snapshot from {published_at} ({elapsed} old{stale})"
 
 
-_SESSION_ENGINES = {"claude-code": "c", "codex": "cx", "pi": "p", "agy": "g", "gemini": "g"}
-
-
-def _canonical_rows(
-    here: session_naming.MachineIdentity, wanted: dict[str, bool] | None
-) -> list[session_list_view.Row]:
-    rows = []
+def _session_sources(*, refresh: bool):
+    worktrees, catalog, snapshot, notes = [], None, None, []
     try:
-        for name in sorted(canonical_worktrees.registered_session_names()):
-            rows.append(session_list_view.Row(here.host, name, "stopped", "", "", ""))
+        worktrees = canonical_worktrees.session_entries()
     except canonical_worktrees.CanonicalWorktreeRegistryError:
-        output.warning(output.Tag.SESSIONS, "list", "canonical worktree registry could not be read")
-
+        notes.append("canonical worktree registry could not be read")
     try:
         catalog = name_registry.discover().registry
-        if catalog is None:
-            return rows
-        try:
-            snapshot = catalog.inspect() if isinstance(catalog, SqliteRegistry) else catalog.snapshot()
-        except name_registry.RegistryUnreachableError:
-            snapshot = catalog.snapshot(fetch=False)
-            output.warning(output.Tag.SESSIONS, "list", "canonical session names could not be refreshed")
+        if catalog is not None:
+            try:
+                snapshot = session_prune.catalog_snapshot(catalog, refresh=refresh)
+            except name_registry.RegistryUnreachableError:
+                snapshot = session_prune.catalog_snapshot(catalog, refresh=False)
+                notes.append("canonical session names could not be refreshed")
     except (name_registry.RegistryError, OSError, ValueError):
-        output.warning(output.Tag.SESSIONS, "list", "canonical session names could not be read")
-        return rows
+        notes.append("canonical session names could not be read")
+    return worktrees, catalog, snapshot, notes
 
-    for entry in snapshot.rows.values():
-        if not isinstance(entry, dict) or entry.get("kind") not in ("session", "label"):
-            continue
-        host, title, client = entry.get("machine"), entry.get("title"), entry.get("client")
-        if not isinstance(host, str) or not isinstance(title, str) or not isinstance(client, str):
-            continue
-        if not host or not title or not client:
+
+def _canonical_rows(here, wanted, worktrees, snapshot) -> list[session_list_view.Row]:
+    rows = [
+        session_list_view.Row(here.host, name, "stopped", "", "", "", session_prune.client_for(name, entry))
+        for entry in worktrees
+        if isinstance(name := entry.get("session_name"), str) and name
+    ]
+    for entry in snapshot.rows.values() if snapshot is not None else ():
+        host, name = entry.get("machine"), session_prune.identity_name(entry)
+        if not isinstance(host, str) or not host or not name or entry.get("source") in name_registry.RETIREMENT_SOURCES:
             continue
         local = here.matches(host)
         if not local and wanted is not None and host not in wanted:
             continue
-        engine = _SESSION_ENGINES.get(client)
-        name = f"{engine}-{title}" if engine else title
         rows.append(
-            session_list_view.Row(here.host if local else host, name, "stopped" if local else "remote", "", "", "")
+            session_list_view.Row(
+                here.host if local else host,
+                name,
+                "stopped" if local else "remote",
+                "",
+                "",
+                "",
+                session_prune.client_for(name, entry),
+            )
         )
     return rows
+
+
+@sessions.command(
+    "prune",
+    help="Check this host's registered sessions against tmux, checkouts, transcripts, heartbeats and name holds. "
+    "Preview by default. Apply archives inactive probe/test and gone rows before removing them from the list.",
+)
+@click.option("-d", "--dry-run", is_flag=True, help="Show the evidence without writing anything (default)")
+@click.option("-a", "--apply", "apply_changes", is_flag=True, help="Archive and remove eligible local registry rows")
+@config.inspection_only()
+def prune_sessions(dry_run, apply_changes):
+    from .session_retire import RetireError
+
+    if dry_run and apply_changes:
+        raise click.UsageError("--dry-run and --apply are mutually exclusive")
+    cfg = config.load_config(read_only=True)
+    doc = registry.load_registry()
+    here = session_naming.machine_identity(_local_host(doc, cfg))
+    worktrees, catalog, snapshot, notes = _session_sources(refresh=apply_changes)
+    for note in notes:
+        output.warning(output.Tag.SESSIONS, "prune", note)
+    if not apply_changes and catalog is not None and snapshot is not None and not snapshot.fetched:
+        output.emit(output.Tag.SESSIONS, "prune", "Preview uses the last locally available name catalog")
+    inventory = session_prune.Inventory(here, cfg, doc["sessions"], worktrees, snapshot)
+    rows = []
+    candidates = []
+    for name, source in sorted(inventory.sources.items()):
+        evidence = inventory.evidence(name)
+        rows.append(
+            [
+                name,
+                evidence.client or "unknown",
+                evidence.classification,
+                evidence.tmux,
+                evidence.checkout,
+                evidence.transcript,
+                evidence.heartbeat,
+                evidence.identity,
+            ]
+        )
+        if evidence.classification in {"PROBE/TEST", "GONE"}:
+            candidates.append((name, source))
+    if rows:
+        output.table(
+            ["SESSION", "CLIENT", "CLASS", "TMUX", "CHECKOUT", "TRANSCRIPT", "HEARTBEAT", "IDENTITY"], [rows], repeat=0
+        )
+    else:
+        output.emit(output.Tag.SESSIONS, "prune", "no local sessions recorded")
+    if not apply_changes:
+        output.emit(
+            output.Tag.SESSIONS, "prune", "Preview only. --apply rechecks and archives PROBE/TEST and GONE rows"
+        )
+        return
+    if notes or catalog is None:
+        raise click.ClickException("a registry is unavailable; no rows were removed")
+    failures = 0
+    for name, source in candidates:
+        try:
+            session_prune.apply(name, source, cfg, catalog, here)
+        except (
+            RetireError,
+            OSError,
+            ValueError,
+            registry.RegistryError,
+            name_registry.RegistryError,
+            canonical_worktrees.CanonicalWorktreeRegistryError,
+            LockException,
+        ) as exc:
+            reason = str(exc) if isinstance(exc, RetireError) else "a registry or filesystem operation failed"
+            output.warning(output.Tag.SESSIONS, "prune", f"{name}: {reason}")
+            failures += 1
+        else:
+            output.emit(output.Tag.SESSIONS, "prune", f"Archived {name}")
+    if failures:
+        raise click.ClickException(f"{failures} candidate(s) could not be pruned")
 
 
 @sessions.command(
@@ -522,7 +599,7 @@ def _canonical_rows(
     "-s/--sort-by override the [sessions_list] defaults in config.toml. A table wider than the terminal "
     "splits into column blocks, each holding SESSION. A running record from an earlier boot of this host that tmux and the process "
     "table prove gone shows as stale with cause host_reboot. -j/--json prints this host's records, each with "
-    "earlier_boot_gone",
+    "earlier_boot_gone. Rows proved gone are marked in the table",
 )
 @click.option("-j", "--json", "as_json", is_flag=True, help="Print this host's registry records as JSON")
 @click.option(
@@ -638,20 +715,40 @@ def list_sessions(
         output.raw(Untagged.JSON, json.dumps(records))
         return
     local = _local_host(doc, cfg)
+    here = session_naming.machine_identity(local)
+    worktrees, _, snapshot, source_notes = _session_sources(refresh=True)
+    inventory = session_prune.Inventory(here, cfg, runtime_records, worktrees, snapshot, quick=True)
+    gone = {
+        name
+        for name, source in inventory.sources.items()
+        if not any(state.run_state(row) in session_list_view.ACTIVE for row in source.records)
+        and inventory.evidence(name).classification == "GONE"
+    }
     rows = []
     connections = []
     for record, r in zip(runtime_records, records, strict=True):
+        local_gone = (
+            r["name"] in gone and record.get("kind") == "local" and here.matches(record.get("owning_host") or local)
+        )
         row = session_list_view.Row(
             host=local,
             name=r["name"],
-            status=session_list_view.STALE if r["earlier_boot_gone"] else r["run_state"],
-            cause=session_list_view.STALE_CAUSE if r["earlier_boot_gone"] else r["cause"],
+            status=session_list_view.STALE if local_gone or r["earlier_boot_gone"] else r["run_state"],
+            cause=(
+                "no local session evidence"
+                if local_gone
+                else session_list_view.STALE_CAUSE
+                if r["earlier_boot_gone"]
+                else r["cause"]
+            ),
             changed=r["changed_at"],
             relaunch=r["relaunch"],
+            client_id=session_prune.client_for(r["name"], record),
         )
         (connections if record.get("kind") == "remote" else rows).append(row)
     notes = [narrowed] if narrowed else []
-    here = session_naming.machine_identity(local)
+    for note in source_notes:
+        output.warning(output.Tag.SESSIONS, "list", note)
     wanted: dict[str, bool] | None = {}
     if scope != "host":
         published_local = cfg.get("session_relaunch", {}).get("publish", {}).get("host") or local
@@ -691,7 +788,20 @@ def list_sessions(
                 notes.append(_snapshot_note(host, published.get("published_at"), now))
     group = group_by or view["group_by"]
     rows += connections
-    rows += _canonical_rows(here, wanted)
+    rows += [
+        session_list_view.Row(
+            row.host,
+            row.name,
+            session_list_view.STALE,
+            "no local session evidence",
+            row.changed,
+            row.relaunch,
+            row.client_id,
+        )
+        if here.matches(row.host) and row.name in gone
+        else row
+        for row in _canonical_rows(here, wanted, worktrees, snapshot)
+    ]
     by_name: dict[str, session_list_view.Row] = {}
     for row in rows:
         by_name.setdefault(row.name, row)

@@ -526,6 +526,8 @@ def test_given_a_pending_pair_when_migrate_session_finishes_it_then_each_slow_st
     assert _timed(err, "hook notes", "planned")
     assert len(_timed(err, "hook notes", "ran (exit 0)")) == 1
     assert _timed(err, f"beads store {stores['workspace']}", "read")
+    assert _timed(err, "resume", "planned")
+    assert _timed(err, "transcript records", "planned")
     assert len(_timed(err, f"re-plan {OLD} -> {NEW}", "nothing left")) == 1
 
 

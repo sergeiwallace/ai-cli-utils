@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
+from datetime import datetime
 from pathlib import Path
 
 JOURNAL = "session-migration-issues.jsonl"
+_ANY_NOTE = re.compile(r"Re-keyed from \S+ to \S+ by `ai migrate-session`\.")
 
 
 def _rows(state: Path, old: str, new: str) -> list[dict]:
@@ -73,6 +76,45 @@ def note(old: str, new: str) -> str:
     return f"Re-keyed from {old} to {new} by `ai migrate-session`."
 
 
+def _moment(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else None
+
+
+def _migrated_at(state: Path, old: str, new: str) -> datetime | None:
+    """When the ledger first recorded the pair's migration, or ``None`` if it records none."""
+    from .session_migrate import _ledger_rows, bookkeeping_row
+
+    times = [
+        moment
+        for row in _ledger_rows(state)
+        if (row.get("old"), row.get("new")) == (old, new) and not bookkeeping_row(row)
+        if (moment := _moment(row.get("time"))) is not None
+    ]
+    return min(times, default=None)
+
+
+def _noted(value: dict, old: str, new: str, since: datetime | None) -> bool:
+    """Whether a comment is this migration's re-key note.
+
+    A store-text scrub can rewrite the note's session names, so a note in the same form with
+    other names also counts, but only when the store dates it at or after the pair's first
+    ledger row: an earlier migration's note is older than that.
+    """
+    text = value.get("text")
+    if text == note(old, new):
+        return True
+    if since is None or not isinstance(text, str) or not _ANY_NOTE.fullmatch(text):
+        return False
+    created = _moment(value.get("created_at"))
+    return created is not None and created >= since
+
+
 def inspect_comments(store, old: str, new: str, intended: set[str]) -> None:
     """Only a recorded issue still held by NEW may have its missing comment finished.
 
@@ -90,6 +132,7 @@ def inspect_comments(store, old: str, new: str, intended: set[str]) -> None:
     if not isinstance(rows, list):
         raise ValueError("bd list printed no issue list")
     held = {str(row["id"]) for row in rows if isinstance(row, dict) and row.get("assignee") == new and row.get("id")}
+    since = _migrated_at(store.state, old, new) if store.state is not None else None
     for issue in sorted(missing):
         if issue not in held:
             store.completed.append(issue)
@@ -100,7 +143,7 @@ def inspect_comments(store, old: str, new: str, intended: set[str]) -> None:
         values = json.loads(comments.stdout)
         if not isinstance(values, list) or any(not isinstance(value, dict) for value in values):
             raise ValueError(f"bd comments printed no comment list for {issue}")
-        if any(value.get("text") == note(old, new) for value in values):
+        if any(_noted(value, old, new, since) for value in values):
             store.completed.append(issue)
         else:
             store.comments.append(issue)

@@ -21,6 +21,7 @@ from ai_cli.session_migrate import MigrationError, _plan_iterm2
 from ai_cli.stale_session_reaper import run_stale_session_reaper
 
 _LOCAL_SESSION_ALIVE = registry._local_session_alive
+_OTHER_PID = os.getpid() + 1000
 
 
 @pytest.fixture
@@ -147,7 +148,7 @@ def test_given_live_or_unprovable_run_when_migration_preflights_then_running_is_
     elif guard == "recent":
         assert state.mark_running("c-session-1")
     else:
-        monkeypatch.setattr(psutil, "process_iter", Mock(side_effect=psutil.AccessDenied(42)))
+        monkeypatch.setattr(psutil, "process_iter", Mock(side_effect=psutil.AccessDenied(_OTHER_PID)))
     before = registry.registry_path().read_bytes()
     blocker = {"tmux": "live tmux session", "agent": "live agent", "launcher": "live launcher pid"}.get(
         guard, "unprovable"
@@ -186,7 +187,7 @@ def test_given_earlier_boot_run_not_proved_gone_when_migration_preflights_then_i
     if guard in {"tmux", "unknown_tmux"}:
         monkeypatch.setattr(registry, "_local_session_alive", lambda _name: True if guard == "tmux" else None)
     elif guard == "process_table":
-        monkeypatch.setattr(psutil, "process_iter", Mock(side_effect=psutil.AccessDenied(42)))
+        monkeypatch.setattr(psutil, "process_iter", Mock(side_effect=psutil.AccessDenied(_OTHER_PID)))
     before = registry.registry_path().read_bytes()
     with pytest.raises(MigrationError, match=blocker):
         _plan_iterm2("session-1", "session-2", Path("/nonexistent/old-worktree"))
@@ -229,7 +230,7 @@ def test_given_running_record_not_proved_gone_when_listed_then_row_still_reads_r
     if guard in {"tmux", "unknown_tmux", "same_boot_live"}:
         monkeypatch.setattr(registry, "_local_session_alive", lambda _name: None if guard == "unknown_tmux" else True)
     elif guard == "process_table":
-        monkeypatch.setattr(psutil, "process_iter", Mock(side_effect=psutil.AccessDenied(42)))
+        monkeypatch.setattr(psutil, "process_iter", Mock(side_effect=psutil.AccessDenied(_OTHER_PID)))
     assert _listed_row("c-session-1")[0] == "running"
     [listed] = json.loads(CliRunner().invoke(_cli_group, ["sessions", "list", "-j"]).stdout)
     assert listed["run_state"] == "running"
@@ -258,11 +259,11 @@ def test_given_unreadable_process_table_when_listed_then_running_is_preserved(st
 
     def processes(*args, **kwargs):
         if failure == "iteration":
-            raise psutil.AccessDenied(42)
+            raise psutil.AccessDenied(_OTHER_PID)
         process = Mock()
-        process.info = {"pid": 42, "username": psutil.Process().username(), "status": "running"}
+        process.info = {"pid": _OTHER_PID, "username": psutil.Process().username(), "status": "running"}
         process.cmdline.return_value = ["claude"]
-        process.environ.side_effect = psutil.AccessDenied(42)
+        process.environ.side_effect = psutil.AccessDenied(_OTHER_PID)
         yield process
 
     monkeypatch.setattr(psutil, "process_iter", processes)
@@ -357,7 +358,7 @@ def test_given_helper_with_inherited_environment_when_listed_then_it_does_not_im
         ],
     }[command]
     process = Mock()
-    process.info = {"pid": 42, "username": psutil.Process().username(), "status": "running"}
+    process.info = {"pid": _OTHER_PID, "username": psutil.Process().username(), "status": "running"}
     process.cmdline.return_value = argv
     process.environ.return_value = {"AI_TMUX_SESSION": "c-session-1"}
     monkeypatch.setattr(psutil, "process_iter", lambda *a, **kw: iter([process]))
@@ -403,11 +404,11 @@ def test_unrelated_process_when_arguments_unavailable_then_dead_session_settles(
     import psutil
 
     process = Mock()
-    process.info = {"pid": 42, "username": psutil.Process().username(), "status": "running", "name": "helper"}
+    process.info = {"pid": _OTHER_PID, "username": psutil.Process().username(), "status": "running", "name": "helper"}
     if arguments == "empty":
         process.cmdline.return_value = []
     elif arguments == "unreadable":
-        process.cmdline.side_effect = psutil.AccessDenied(42)
+        process.cmdline.side_effect = psutil.AccessDenied(_OTHER_PID)
     else:
         process.cmdline.side_effect = SystemError(
             "<built-in function proc_cmdline> returned a result with an exception set"
@@ -445,7 +446,7 @@ def test_helper_when_session_markers_are_inherited_then_dead_session_settles(sta
     import psutil
 
     process = Mock()
-    process.info = {"pid": 42, "username": psutil.Process().username(), "status": "running", "name": executable}
+    process.info = {"pid": _OTHER_PID, "username": psutil.Process().username(), "status": "running", "name": executable}
     process.cmdline.return_value = [executable, "helper.py", "--name", "session-1"]
     process.environ.return_value = {"AI_TMUX_SESSION": "c-session-1", "CLAUDE_CODE_TASK_LIST_ID": "session-1"}
     monkeypatch.setattr(psutil, "process_iter", lambda *a, **kw: iter([process]))
@@ -458,8 +459,8 @@ def test_possible_agent_when_arguments_unreadable_then_liveness_remains_unknown(
     import psutil
 
     process = Mock()
-    process.info = {"pid": 42, "username": psutil.Process().username(), "status": "running", "name": executable}
-    process.cmdline.side_effect = psutil.AccessDenied(42)
+    process.info = {"pid": _OTHER_PID, "username": psutil.Process().username(), "status": "running", "name": executable}
+    process.cmdline.side_effect = psutil.AccessDenied(_OTHER_PID)
     monkeypatch.setattr(psutil, "process_iter", lambda *a, **kw: iter([process]))
     before = registry.registry_path().read_bytes()
     assert CliRunner().invoke(_cli_group, ["sessions", "list", "-j"]).exit_code == 0
@@ -473,7 +474,7 @@ def test_agent_entry_point_when_session_marker_matches_then_running_is_preserved
     import psutil
 
     process = Mock()
-    process.info = {"pid": 42, "username": psutil.Process().username(), "status": "running", "name": argv[0]}
+    process.info = {"pid": _OTHER_PID, "username": psutil.Process().username(), "status": "running", "name": argv[0]}
     process.cmdline.return_value = argv
     process.environ.return_value = {"AI_TMUX_SESSION": "c-session-1"}
     monkeypatch.setattr(psutil, "process_iter", lambda *a, **kw: iter([process]))
@@ -491,9 +492,14 @@ def test_given_missing_tmux_when_launcher_is_dead_then_absence_or_unknown_is_rep
     monkeypatch.setattr(registry, "_local_session_alive", _LOCAL_SESSION_ALIVE)
     monkeypatch.setattr(registry.subprocess, "run", Mock(side_effect=FileNotFoundError("tmux")))
     process = Mock()
-    process.info = {"pid": 42, "username": psutil.Process().username(), "status": "running", "name": "tmux: server"}
+    process.info = {
+        "pid": _OTHER_PID,
+        "username": psutil.Process().username(),
+        "status": "running",
+        "name": "tmux: server",
+    }
     if server is None:
-        monkeypatch.setattr(psutil, "process_iter", Mock(side_effect=psutil.AccessDenied(42)))
+        monkeypatch.setattr(psutil, "process_iter", Mock(side_effect=psutil.AccessDenied(_OTHER_PID)))
     else:
         monkeypatch.setattr(psutil, "process_iter", lambda *a, **kw: iter([process] if server else []))
     before = registry.registry_path().read_bytes()
@@ -546,7 +552,7 @@ def test_possible_session_process_when_arguments_are_empty_then_liveness_remains
     import psutil
 
     process = Mock()
-    process.info = {"pid": 42, "username": psutil.Process().username(), "status": "running", "name": executable}
+    process.info = {"pid": _OTHER_PID, "username": psutil.Process().username(), "status": "running", "name": executable}
     process.cmdline.return_value = []
     monkeypatch.setattr(psutil, "process_iter", lambda *a, **kw: iter([process]))
     before = registry.registry_path().read_bytes()

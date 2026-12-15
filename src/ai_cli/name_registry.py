@@ -592,6 +592,10 @@ class Registry:
         self.attempts = attempts
         self.last_claimants: dict[str, str] = {}
 
+    def inspect(self) -> Snapshot:
+        """Read the last local snapshot without fetching or creating a store."""
+        return self.snapshot(fetch=False)
+
     def snapshot(self, *, fetch: bool = True) -> Snapshot:
         raise NotImplementedError
 
