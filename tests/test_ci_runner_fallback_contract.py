@@ -65,7 +65,7 @@ EXPECTED_JOBS = {
         "test-windows": "ubuntu-latest",
     },
     "ci-macos.yml": {"plan": "ubuntu-latest", "test-macos-shard": "macos-latest", "test-macos": "ubuntu-latest"},
-    "publish.yml": {"publish": "ubuntu-latest", "release": "ubuntu-latest"},
+    "publish.yml": {"build": "ubuntu-latest", "publish": "ubuntu-latest", "release": "ubuntu-latest"},
     "wiki.yml": {"build": "ubuntu-latest", "publish": "ubuntu-latest"},
 }
 
@@ -819,6 +819,21 @@ def test_given_the_publish_job_when_routed_then_hosted_uses_the_pypi_action_and_
     assert re.search(r"^uv publish --trusted-publishing always$", _run_text(self_hosted), re.MULTILINE)
 
 
+@pytest.mark.parametrize("environment", ["github-hosted", "self-hosted"])
+def test_given_the_publish_workflow_when_routed_then_only_the_build_job_builds_and_it_attests_what_it_uploads(
+    environment: str,
+) -> None:
+    jobs = load_workflows()["publish.yml"]["jobs"]
+    build, publish = steps_that_run(jobs["build"], environment), steps_that_run(jobs["publish"], environment)
+
+    assert jobs["build"]["permissions"] == {"id-token": "write", "attestations": "write", "contents": "read"}
+    assert "uv build" in _run_text(build)
+    assert _uses(build)[-2:] == ["actions/attest-build-provenance", "actions/upload-artifact"]
+    assert jobs["publish"]["needs"] == ["build"]
+    assert "uv build" not in _run_text(publish)
+    assert "actions/download-artifact" in _uses(publish)
+
+
 # Parity: what a GitHub-hosted runner executes is what it executed before the contract.
 HOSTED_PARITY = {
     ("ci.yml", "lint"): {
@@ -863,10 +878,16 @@ HOSTED_PARITY = {
         "uses": ["actions/checkout", "astral-sh/setup-uv", "actions/download-artifact", "actions/upload-artifact"],
         "run": ["brew install tmux", "dolt-darwin-arm64.tar.gz", "--ci-shard=${{ matrix.shard }} "],
     },
-    ("publish.yml", "publish"): {
-        "uses": ["actions/checkout", "astral-sh/setup-uv", "pypa/gh-action-pypi-publish"],
+    ("publish.yml", "build"): {
+        "uses": [
+            "actions/checkout",
+            "astral-sh/setup-uv",
+            "actions/attest-build-provenance",
+            "actions/upload-artifact",
+        ],
         "run": ["uv build"],
     },
+    ("publish.yml", "publish"): {"uses": ["actions/download-artifact", "pypa/gh-action-pypi-publish"], "run": []},
     ("publish.yml", "release"): {"uses": ["actions/checkout", "softprops/action-gh-release"], "run": ["CHANGELOG.md"]},
     ("wiki.yml", "build"): {
         "uses": ["actions/checkout", "astral-sh/setup-uv", "actions/upload-artifact"],
