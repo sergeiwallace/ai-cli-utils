@@ -803,6 +803,7 @@ class _Leftover:
     repo: Path
     slot: Path
     kept: str | None = None
+    registered: bool = True
 
 
 def _without_progress(reason: str) -> str:
@@ -843,6 +844,20 @@ def _migrated_home(repo_root: Path, old_wt: Path, new: str, home: Path, projects
     return None
 
 
+def _stray_slot(repo: Path, old: str) -> _Leftover | None:
+    """``<repo>/.worktrees/<old>`` when it is a folder git does not register: removable only while empty."""
+    slot = repo / ".worktrees" / old
+    if slot.is_symlink() or not slot.is_dir():
+        return None
+    item = _Leftover(repo, slot, registered=False)
+    if entries := sum(1 for _ in slot.iterdir()):
+        noun = "entry" if entries == 1 else "entries"
+        item.kept = f"not a registered worktree and holds {entries} {noun}; it is never deleted, so check it by hand"
+    elif (pid := _agents._holder(slot.resolve(), _process_cwds())) is not None:
+        item.kept = f"not a registered worktree; pid {pid} works in it"
+    return item
+
+
 def _plan_leftovers(
     old: str,
     new: str,
@@ -858,7 +873,8 @@ def _plan_leftovers(
 
     The proof is ``ai retire-session``'s own, run as a preview: no live owner, nothing
     uncommitted or untracked, and the checked-out commit contained in, or landed on, its
-    upstream or ``origin/main``. A live refusal for ``strict`` is raised instead of kept.
+    upstream or ``origin/main``. A live refusal for ``strict`` is raised instead of kept. A
+    folder git does not register is removable only while empty (:func:`_stray_slot`).
     """
     from .session_retire import RetireError, retire_session
 
@@ -866,6 +882,8 @@ def _plan_leftovers(
     for repo in repos:
         slot = _registered_slot(repo, old)
         if slot is None:
+            if (stray := _stray_slot(repo, old)) is not None:
+                found.append(stray)
             continue
         item = _Leftover(repo, slot)
         found.append(item)
@@ -894,7 +912,12 @@ def _describe_leftovers(leftovers: list[_Leftover], dry_run: bool) -> list[Plann
         PlannedMove(
             "leftover slot",
             str(item.slot),
-            item.kept or "tips anchored under refs/preserved/retire-session/",
+            item.kept
+            or (
+                "tips anchored under refs/preserved/retire-session/"
+                if item.registered
+                else "empty, not a registered worktree"
+            ),
             "kept" if item.kept else verb,
         )
         for item in leftovers
@@ -909,6 +932,12 @@ def _apply_leftovers(
 
     warnings: list[str] = []
     for item in [i for i in leftovers if i.kept is None]:
+        if not item.registered:
+            try:
+                item.slot.rmdir()
+            except OSError as exc:
+                item.kept = f"not a registered worktree; it could not be removed: {exc}"
+            continue
         try:
             done = retire_session(
                 item.repo,
