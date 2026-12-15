@@ -223,7 +223,8 @@ def test_reports_tmp_path(tmp_path):
 """,
         encoding="utf-8",
     )
-    repository_root = Path(__file__).resolve().parents[1]
+    child_config = tmp_path / "pytest.ini"
+    child_config.write_text("[pytest]\n", encoding="utf-8")
     result = subprocess.run(
         [
             sys.executable,
@@ -231,13 +232,12 @@ def test_reports_tmp_path(tmp_path):
             "pytest",
             "-p",
             "no:fleet_testkit",
-            *_pytest_config_args(repository_root),
-            "-o",
-            "addopts=",
+            "-c",
+            str(child_config),
             "-rP",
             str(child_test),
         ],
-        cwd=repository_root,
+        cwd=tmp_path,
         env=_nested_pytest_env(tmp_path),
         capture_output=True,
         text=True,
