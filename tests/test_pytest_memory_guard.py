@@ -58,7 +58,7 @@ def memory_guard_mode(
 
 
 def _nested_pytest_env(tmp_path: Path) -> dict[str, str]:
-    """The caller's environment, with a scratch root and temp dir of the nested run's own.
+    """The caller's environment, with a scratch root, temp dir and pytest temp root of its own.
 
     A nested pytest controller that inherits the host's scratch root first sweeps every
     abandoned fleet-testkit run root on the host (walk, process scan, delete), so its
@@ -68,7 +68,9 @@ def _nested_pytest_env(tmp_path: Path) -> dict[str, str]:
     it takes 4 to 5 s, a 30 s bound killed one mid-run on a loaded shared host, and a bound
     scaled by a load sample taken before the run starts cannot cover a stall that begins
     after it (one child ran 270 s at a sampled scale of 2.25). A fixed cap well past any
-    stall still fails a hung child in bounded time.
+    stall still fails a hung child in bounded time. The nested run loads none of the suite's
+    conftest, so its pytest base dirs go under its own temp dir rather than the caller's shared
+    ``PYTEST_DEBUG_TEMPROOT``, where two runs ending together race on its ``pytest-current`` link.
     """
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
@@ -78,6 +80,7 @@ def _nested_pytest_env(tmp_path: Path) -> dict[str, str]:
     temp_dir.mkdir(exist_ok=True)
     env["FLEET_TESTKIT_SCRATCH_ROOT"] = str(scratch_root)
     env["TMPDIR"] = str(temp_dir)
+    env["PYTEST_DEBUG_TEMPROOT"] = str(temp_dir)
     return env
 
 
@@ -207,6 +210,46 @@ def _pytest_config_args(repository_root: Path) -> list[str]:
         if candidate.exists():
             return ["-c", str(candidate), *overrides]
     return overrides
+
+
+def test_given_a_nested_pytest_run_when_it_makes_tmp_path_then_it_is_under_the_callers_tmp_path(
+    tmp_path: Path,
+):
+    child_test = tmp_path / "test_synthetic_child_tmp_path.py"
+    child_test.write_text(
+        """
+def test_reports_tmp_path(tmp_path):
+    print("CHILD_TMP_PATH=" + str(tmp_path))
+""",
+        encoding="utf-8",
+    )
+    child_config = tmp_path / "pytest.ini"
+    child_config.write_text("[pytest]\n", encoding="utf-8")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "no:fleet_testkit",
+            "-c",
+            str(child_config),
+            "-rP",
+            str(child_test),
+        ],
+        cwd=tmp_path,
+        env=_nested_pytest_env(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=_CHILD_PYTEST_HANG_SECONDS,
+        check=False,
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    match = re.search(r"CHILD_TMP_PATH=(\S+)", output)
+    assert match is not None, output
+    assert Path(match.group(1)).resolve().is_relative_to(tmp_path.resolve()), output
 
 
 def test_plugin_import_does_not_require_portable_watchdog_dependency():
@@ -755,7 +798,7 @@ def test_report_malloc_large_cache():
     repository_root = Path(__file__).resolve().parents[1]
     mode = "watchdog" if sys.platform.startswith("linux") else "native"
 
-    default_env = os.environ.copy()
+    default_env = _nested_pytest_env(tmp_path)
     default_env.pop("MallocLargeCache", None)
     default_env.pop("PYTEST_WORKER_MEMORY_LIMIT_MB", None)
     guard_args = _memory_guard_args(tmp_path, mode, default_env)
