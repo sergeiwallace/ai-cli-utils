@@ -1836,15 +1836,16 @@ List sessions as a table grouped by host, active sessions first: every session i
 |---|---|---|---|
 | `-j` | `--json` |  | Print this host's registry records as JSON |
 | `-a` | `--all` |  | List every session in scope, dropping the [sessions_list] filter |
-| `-t` | `--status` | `STATUSES` | Keep these statuses: running, relaunched, stale, unknown, exited, stopped, remote, active, inactive |
+| `-t` | `--status` | `STATUSES` | Keep these statuses: running, relaunched, stale, exited, stopped, unknown, active, inactive |
 | `-c` | `--client` | `CLIENTS` | Keep these clients: claude-code (cc), codex (cx), antigravity (agy) or pi |
 | `-H` | `--host` | `GLOBS` | Keep hosts matching these IDs or globs |
+| `-r` | `--repo` | `GLOBS` | Keep repos matching these aliases or globs |
 | `-n` | `--name` | `GLOBS` | Keep session names matching these names or globs |
 | `-F` | `--sql-filter` | `EXPR` | Keep rows matching an SQL WHERE body; empty for none |
 | `-S` | `--scope` | `[host\|group\|fleet]` | Request this host, its machine host group, or the fleet within the profile's limit |
-| `-C` | `--columns` | `KEYS` | Comma-separated columns in display order: host, client, name, status, cause, changed, relaunch |
-| `-g` | `--group-by` | `[host\|status\|relaunch\|client\|none]` | Column to group rows by |
-| `-s` | `--sort-by` | `KEYS` | Comma-separated sort keys, first key first, each KEY or KEY:asc or KEY:desc: status, name, changed, host, relaunch, client, cause |
+| `-C` | `--columns` | `KEYS` | Comma-separated columns in display order: host, client, repo, name, status, cause, changed, relaunch |
+| `-g` | `--group-by` | `KEYS` | Comma-separated grouping keys, outer to inner: activity, host, status, relaunch, client, repo, none |
+| `-s` | `--sort-by` | `KEYS` | Comma-separated sort keys, first key first, each KEY or KEY:asc or KEY:desc: activity, host, client, status, repo, name, changed, relaunch, cause |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai sessions mark

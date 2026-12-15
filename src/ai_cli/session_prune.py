@@ -33,13 +33,35 @@ def _recipe(record: dict) -> dict:
     return recipe if isinstance(recipe, dict) else {}
 
 
+def _normalize_client_token(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    raw = value.strip().lower()
+    if not raw:
+        return ""
+    mapped = _CLIENTS.get(state.FAMILIES.get(raw, raw), raw)
+    if mapped == "agy":
+        return "antigravity"
+    if mapped in _ENGINES:
+        return mapped
+    for prefix, target in (
+        ("claude", "claude-code"),
+        ("codex", "codex"),
+        ("antigravity", "antigravity"),
+        ("agy", "antigravity"),
+        ("gemini", "antigravity"),
+        ("pi-", "pi"),
+    ):
+        if raw.startswith(prefix):
+            return target
+    return ""
+
+
 def client_for(name: str, record: dict) -> str:
     recipe = _recipe(record)
     for value in (record.get("client"), record.get("family"), record.get("engine"), recipe.get("engine")):
-        client = _CLIENTS.get(state.FAMILIES.get(value, value), value) if isinstance(value, str) else ""
-        if client == "agy":
-            client = "antigravity"
-        if client in _ENGINES:
+        client = _normalize_client_token(value)
+        if client:
             return client
     return _CLIENTS.get(state.family_for(name) or "", "")
 

@@ -997,7 +997,7 @@ def _render_table(
     for column in columns:
         grid.add_column(Text(headers[column]), overflow="fold", no_wrap=column == keep)
     for number, group in enumerate(groups):
-        if titles is not None:
+        if titles is not None and titles[number]:
             grid.add_row(Text(titles[number]), *(Text("") for _ in columns[1:]))
         for index, row in enumerate(group):
             grid.add_row(*(Text(row[column]) for column in columns), end_section=index == len(group) - 1)

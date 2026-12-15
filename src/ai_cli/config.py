@@ -1472,24 +1472,30 @@ host = ""
 ## How `ai sessions` and `ai sessions list` choose, group and order their rows. Read on
 ## every call; a flag on the command overrides each one. Reference:
 ## docs/reference/sessions-list-defaults.toml.
-## Column the table groups rows by: "host", "status", "relaunch", "client" or "none".
-group_by = "host"
-## Sort keys, first key first: "status" (running, relaunched, unknown, exited), "name",
-## "changed" (newest first), "host" (this host first), "relaunch", "client" and "cause".
+## Grouping keys, outer to inner (-g/--group-by): string or list of "activity", "host",
+## "status", "relaunch", "client", "repo", or "none".
+group_by = ["activity", "host"]
+## Sort keys, first key first: "activity", "host" (this host first), "client", "status",
+## "repo", "name", "changed" (newest first), "relaunch" and "cause".
 ## Add ":asc" or ":desc" to a key to set its direction (-s/--sort-by).
-sort_by = ["status", "name"]
+sort_by = ["host", "client", "status", "repo", "name"]
 ## Request "host", "group" or "fleet". The [machine] profile limits the effective scope.
 scope = "group"
 ## Fallback member ID or SSH alias when [machine] session_group_members is unset.
 ## Empty uses the default remote machine, when configured.
 group_host = ""
 ## Displayed columns, exactly these in this order (-C/--columns): "host", "client",
-## "name", "status", "cause", "changed" and "relaunch".
-columns = ["host", "client", "name", "status", "cause", "changed", "relaunch"]
+## "repo", "name", "status", "cause", "changed" and "relaunch".
+columns = ["host", "client", "repo", "name", "status", "cause", "changed", "relaunch"]
 ## An SQL WHERE body that rows must match; empty keeps every row, active and inactive.
 ## "status = 'active'" lists running sessions only (it replaces the retired show_all).
 ## -F/--sql-filter replaces it and -a/--all drops it.
 filter = ""
+
+[sessions_list.status_groups]
+## Ordered status-to-section mapping used by the "activity" group/sort key.
+active = ["running", "relaunched"]
+inactive = ["stale", "exited", "stopped", "unknown"]
 
 [stale_session_reaper]
 ## The independently supervised reaper evaluates candidates in observe mode by

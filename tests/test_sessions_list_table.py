@@ -129,13 +129,27 @@ def _table(text):
     for line in lines[at + 2 :]:
         if not line.strip():
             continue
+        if line.strip() in {"ACTIVE", "INACTIVE"} or re.match(r"^(ACTIVITY|HOST|CLIENT|REPO|STATUS|RELAUNCH): ", line):
+            continue
         if not line.startswith(" ") and line.split()[0] not in KNOWN_FIRST_CELLS:
             break
         body.append({name: line[a:b].strip() for name, (a, b) in zip(names, bounds, strict=True)})
     return header, body
 
 
-KNOWN_FIRST_CELLS = {LOCAL, "host-b", "host-c", "running", "relaunched", "unknown", "exited", "auto", "never"}
+KNOWN_FIRST_CELLS = {
+    LOCAL,
+    "host-b",
+    "host-c",
+    "running",
+    "relaunched",
+    "stale",
+    "stopped",
+    "unknown",
+    "exited",
+    "auto",
+    "never",
+}
 
 
 def _sessions(text):
@@ -147,7 +161,7 @@ def test_given_sessions_when_listed_then_one_aligned_table_has_headers_and_no_lo
     header, body = _table(out)
     lines = [line for line in out.splitlines() if "c-myproject" in line]
 
-    assert header.split() == ["HOST", "CLIENT", "SESSION", "STATUS", "CAUSE", "CHANGED", "RELAUNCH"]
+    assert header.split() == ["HOST", "CLIENT", "REPO", "SESSION", "STATUS", "CAUSE", "CHANGED", "RELAUNCH"]
     assert not any("[sessions]" in line for line in lines)
     assert len(body) == 4
     assert {line.index("c-myproject") for line in lines} == {header.index("SESSION")}
@@ -155,16 +169,18 @@ def test_given_sessions_when_listed_then_one_aligned_table_has_headers_and_no_lo
 
 
 def test_given_mixed_states_when_listed_with_all_then_active_rows_come_first_and_host_is_named_once(host):
-    _, body = _table(_run("sessions", "list", "-a"))
+    out = _run("sessions", "list", "-a")
+    _, body = _table(out)
 
     assert [row["SESSION"] for row in body] == [
         "c-myproject-1",
         "c-myproject-3",
-        "c-myproject-2",
         "c-myproject-4",
+        "c-myproject-2",
     ]
-    assert [row["STATUS"] for row in body] == ["running", "running", "unknown", "exited"]
-    assert [row["HOST"] for row in body] == [LOCAL, "", "", ""]
+    assert [row["STATUS"] for row in body] == ["running", "running", "exited", "unknown"]
+    assert [row["HOST"] for row in body] == [LOCAL, "", LOCAL, ""]
+    assert "ACTIVE" in out and "INACTIVE" in out
 
 
 def test_given_exited_sessions_when_bare_ai_sessions_runs_then_every_row_prints(host):
@@ -178,7 +194,7 @@ def test_given_exited_sessions_when_bare_ai_sessions_runs_then_every_row_prints(
 
 def test_given_a_sort_flag_when_listed_then_it_overrides_the_config_order(host):
     cfg, _ = host
-    cfg["sessions_list"] = {"sort_by": ["name"]}
+    cfg["sessions_list"] = {"group_by": "host", "sort_by": ["name"]}
     by_config = _sessions(_run("sessions", "list"))
     by_flag = _sessions(_run("sessions", "list", "-s", "changed"))
 
@@ -190,8 +206,8 @@ def test_given_group_by_status_in_config_when_a_flag_says_none_then_the_flag_win
     cfg, _ = host
     cfg["sessions_list"] = {"group_by": "status"}
     header, body = _table(_run("sessions", "list"))
-    assert header.split()[:4] == ["HOST", "CLIENT", "SESSION", "STATUS"]
-    assert [row["STATUS"] for row in body if row["STATUS"]] == ["running", "unknown", "exited"]
+    assert header.split()[:5] == ["HOST", "CLIENT", "REPO", "SESSION", "STATUS"]
+    assert [row["STATUS"] for row in body if row["STATUS"]] == ["running", "exited", "unknown"]
 
     _, body = _table(_run("sessions", "list", "--group-by", "none"))
     assert all(row["STATUS"] for row in body)
@@ -266,7 +282,7 @@ def test_given_group_settings_when_listed_then_the_members_rows_follow_this_host
     out = _run("sessions", "list", "-S", "group")
     _, body = _table(out)
 
-    assert [row["HOST"] for row in body if row["HOST"]] == [LOCAL, "host-b"]
+    assert [row["HOST"] for row in body if row["HOST"]] == [LOCAL, "host-b", LOCAL, "host-b"]
     assert "c-webapp-1" in out and "c-webapp-2" in out and "c-myapp-1" not in out
     assert "host-b: published snapshot from 2026-01-04T00:00:00Z" in out
     assert _run("sessions", "list") == out
@@ -299,11 +315,11 @@ def test_given_remote_launch_records_when_listed_then_all_running_peer_sessions_
 
     assert [(row["HOST"], row["SESSION"], row["STATUS"]) for row in body] == [
         (LOCAL, "c-session-0", "running"),
-        ("host-b", "c-session-1", "running"),
+        ("host-b", "g-session-3", "running"),
+        ("", "c-session-1", "running"),
         ("", "cx-session-2", "running"),
-        ("", "g-session-3", "running"),
         ("host-c", "p-session-4", "running"),
-        ("", "c-session-5", "exited"),
+        ("host-c", "c-session-5", "exited"),
     ]
 
 
@@ -475,7 +491,7 @@ def test_given_published_hosts_when_listed_with_fleet_scope_then_every_host_is_a
     out = _run("sessions", "list", "-S", "fleet", "-a")
     _, body = _table(out)
 
-    assert [row["HOST"] for row in body if row["HOST"]] == [LOCAL, "host-b", "host-c"]
+    assert [row["HOST"] for row in body if row["HOST"]] == [LOCAL, "host-b", "host-c", LOCAL, "host-b"]
     assert "c-webapp-2" in out and "c-myapp-1" in out
 
 
@@ -590,7 +606,8 @@ def test_given_canonical_sessions_without_runtime_rows_when_listed_then_both_hos
     rows = {row["SESSION"]: row for row in _table(out)[1]}
 
     assert rows["c-myproject-session-1"]["STATUS"] == "stopped"
-    assert rows["c-myproject-session-2"]["STATUS"] == "remote"
+    assert rows["c-myproject-session-2"]["STATUS"] == "stopped"
+    assert rows["c-myproject-session-2"]["CAUSE"] == "catalog only"
     assert rows["c-myproject-6"]["STATUS"] == "stopped"
     assert out.count("c-myproject-3") == 1
     assert rows["c-myproject-3"]["STATUS"] == "running"
@@ -624,5 +641,92 @@ def test_given_the_shipped_defaults_when_compared_then_reference_template_and_bu
 
     assert reference["sessions_list"] == session_list_view.DEFAULTS
     assert template["sessions_list"] == session_list_view.DEFAULTS
-    assert session_list_view.DEFAULTS["group_by"] == "host"
-    assert session_list_view.DEFAULTS["sort_by"][0] == "status"
+    assert session_list_view.DEFAULTS["group_by"] == ["activity", "host"]
+    assert session_list_view.DEFAULTS["sort_by"] == ["host", "client", "status", "repo", "name"]
+
+
+def test_given_hook_worktree_and_catalog_metadata_when_listed_then_client_repo_changed_backfill_and_dedupe(
+    configured_fleet, tmp_path
+):
+    repo = configured_fleet
+    policy = repo / name_registry.POLICY_MARKER
+    policy.parent.mkdir()
+    ref = "refs/heads/session-names"
+    policy.write_text(f'registry_ref = "{ref}"\n', encoding="utf-8")
+    remote = repo.parent / "remote.git"
+    publisher = publish.Publisher(
+        {
+            "repo": str(remote),
+            "remote": "origin",
+            "ref_prefix": "refs/heads/",
+            "host": "session-names",
+            "debounce_seconds": 600,
+        }
+    )
+    entries = {}
+    for token, title, machine, client, repo_alias, activated_at in (
+        ("alpha", "myproject-3", LOCAL, "claude-code", "myproj", "2026-01-01T12:00:00Z"),
+        ("beta", "myapp-peer", "host-c", "codex", "myapp", "2026-01-02T12:00:00Z"),
+    ):
+        row = {
+            "kind": "session",
+            "title": title,
+            "machine": machine,
+            "client": client,
+            "repo_alias": repo_alias,
+            "activated_at": activated_at,
+        }
+        entries[name_registry.row_path(token)] = publisher.git("hash-object", "-w", "--stdin", stdin=json.dumps(row))
+    tree = publisher.tree(entries)
+    commit = publisher.git("commit-tree", tree, "-m", "Register metadata test sessions")
+    publisher.git("update-ref", ref, commit)
+    wt_existing = tmp_path / "myproject" / ".worktrees" / "myproject-3"
+    wt_other = tmp_path / "otherrepo" / ".worktrees" / "other-only"
+    wt_existing.mkdir(parents=True)
+    wt_other.mkdir(parents=True)
+    register_canonical_worktree(wt_existing, engine="claude-session-start", session_name="myproject-3")
+    register_canonical_worktree(wt_other, engine="claude-session-start", session_name="other-only")
+
+    out = _run("sessions", "list", "-S", "fleet", "-a")
+    rows = {row["SESSION"]: row for row in _table(out)[1]}
+
+    assert "myproject-3" not in rows
+    assert rows["c-myproject-3"]["STATUS"] == "running"
+    assert rows["c-myproject-3"]["CAUSE"] == ""
+    assert rows["c-myproject-3"]["REPO"] == "myproj"
+    assert rows["other-only"]["CLIENT"] == "Claude Code"
+    assert rows["other-only"]["REPO"] == "otherrepo"
+    assert rows["other-only"]["CHANGED"].endswith("Z")
+    assert rows["cx-myapp-peer"]["STATUS"] == "stopped"
+    assert rows["cx-myapp-peer"]["CAUSE"] == "catalog only"
+    assert rows["cx-myapp-peer"]["REPO"] == "myapp"
+    assert rows["cx-myapp-peer"]["CHANGED"] == "2026-01-02T12:00:00Z"
+
+
+def test_given_custom_status_groups_in_config_when_listed_then_sections_follow_config(host):
+    cfg, _ = host
+    cfg["sessions_list"] = {
+        "group_by": ["activity", "host"],
+        "status_groups": {
+            "live": ["running", "relaunched"],
+            "review": ["unknown"],
+            "done": ["exited", "stopped", "stale"],
+        },
+    }
+    out = _run("sessions", "list", "-a")
+
+    assert out.index("LIVE") < out.index("REVIEW") < out.index("DONE")
+
+
+def test_given_repo_filter_when_listed_then_only_matching_repo_prints(configured_fleet, tmp_path):
+    wt_alpha = tmp_path / "alpha-repo" / ".worktrees" / "alpha-1"
+    wt_beta = tmp_path / "beta-repo" / ".worktrees" / "beta-1"
+    wt_alpha.mkdir(parents=True)
+    wt_beta.mkdir(parents=True)
+    register_canonical_worktree(wt_alpha, engine="claude-session-start", session_name="alpha-1")
+    register_canonical_worktree(wt_beta, engine="claude-session-start", session_name="beta-1")
+
+    out = _run("sessions", "list", "-r", "alpha*")
+    rows = {row["SESSION"]: row for row in _table(out)[1]}
+
+    assert list(rows) == ["alpha-1"]
