@@ -769,3 +769,26 @@ def test_given_backup_anchor_commit_on_head_when_pushing_then_refuses_to_push_to
     assert status == "pushfail"
     assert "Refusing to push a backup anchor commit to main" in str(detail)
     assert "Backup failed template update" not in _git(project, "log", "--format=%s", "origin/main").stdout
+
+
+def test_given_the_temp_worktree_removal_fails_when_an_update_lands_then_the_run_fails_naming_the_path(
+    recovery_project, capsys
+):
+    project, _, current = recovery_project
+    (project / "message.txt").write_text("original\n")
+    _git(project, "commit", "-qam", "Use template content before update")
+    _git(project, "push", "-q", "origin", "main")
+
+    def refuse_removal(command, observed):
+        if command[3:5] == ["worktree", "remove"]:
+            return subprocess.CompletedProcess(command, 1, b"", b"error: removal refused")
+        return None
+
+    code, _ = _run(project, current, mode="commit-fail", inject=refuse_removal)
+
+    assert code == copier_update.EX_PARTIAL_MUTATION
+    wt = project / ".worktrees" / "copier-update"
+    assert wt.is_dir()
+    output = capsys.readouterr().out
+    assert "RECOVERY FAILED" in output
+    assert f"{wt}: worktree or branch cleanup failed" in output

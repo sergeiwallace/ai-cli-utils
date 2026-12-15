@@ -1797,7 +1797,8 @@ def _update_one_isolated(
 ) -> tuple[str, str | list[str] | DeliveredUpdate | RecoveredPushFailure | RecoveredCommitFailure | PendingUpdatePR]:
     """Update one repo in an isolated temp worktree. Returns (status, detail).
 
-    On ok/nochange/failed/prpending the temp worktree is removed. Conflicts, semantic
+    On ok/nochange/failed/prpending the temp worktree is removed, and a removal that
+    leaves the worktree or its branch behind returns ``recoveryfail``. Conflicts, semantic
     failures, commit hook rejections, and rejected pushes are anchored and removed.
     Recovery failures keep the checkout and return ``recoveryfail``. A
     leftover from a prior run that is not provably disposable returns ``kept`` with
@@ -1967,9 +1968,12 @@ def _update_one_isolated(
     # Clean updates and transient failures retain their existing cleanup policy.
     if status in ("ok", "nochange", "failed", "prpending"):
         _cleanup_worktree(root, wt_dir, branch)
-        if status == "prpending" and not _worktree_removed(root, wt_dir, branch):
-            assert isinstance(detail, PendingUpdatePR)
-            return "recoveryfail", f"{detail.url}: worktree or branch cleanup failed"
+        if not _worktree_removed(root, wt_dir, branch):
+            if status == "prpending":
+                assert isinstance(detail, PendingUpdatePR)
+                return "recoveryfail", f"{detail.url}: worktree or branch cleanup failed"
+            after = f"a failed update: {detail}" if status == "failed" else f"an {status} update"
+            return "recoveryfail", f"{wt_dir}: worktree or branch cleanup failed after {after}"
 
     return status, detail
 
