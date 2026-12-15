@@ -52,7 +52,7 @@ from .process_probe import ProcessIdentity, StartTimeMatch, normalize_proc_start
 
 TAIL_LIMIT = 8 * 1024 * 1024
 CHUNK_SIZE = 64 * 1024
-LEDGER_SCHEMA = 2
+LEDGER_SCHEMA = 3
 BACKGROUND_MARKERS = (b"backgroundTaskId", b"async_launched", b"task-notification")
 _LEDGER_TASK_STATES = frozenset({(0, 0), (0, 1), (1, 0), (1, 1)})
 POLL_SECONDS = 0.2
@@ -295,6 +295,9 @@ def _background_events(row: dict) -> Iterator[tuple[str, bool]]:
     if isinstance(result, dict):
         if result.get("backgroundTaskId"):
             yield str(result["backgroundTaskId"]), False
+        stopped = result.get("task_id")
+        if stopped and str(result.get("message", "")).startswith(f"Successfully stopped task: {stopped} "):
+            yield str(stopped), True
         if result.get("status") == "async_launched":
             if not result.get("agentId"):
                 raise Refusal("background-work", "agent launch has no identity")
@@ -305,10 +308,13 @@ def _background_events(row: dict) -> Iterator[tuple[str, bool]]:
         else row.get("message", {}).get("content", [])
     )
     text = content if isinstance(content, str) else json.dumps(content)
-    if "task-notification" in text and re.search(r"<status>(completed|failed|killed)</status>", text):
+    if "task-notification" in text and re.search(r"<status>(completed|failed|killed|stopped)</status>", text):
         for task_id in re.findall(r"<task-id>([^<]+)</task-id>", text):
             yield task_id, True
-    if row.get("type") == "task-notification" and row.get("status") in ("completed", "failed", "killed"):
+    for block in re.findall(r"<task-notification>(.*?)</task-notification>", text, re.S):
+        if "<event>[Monitor expired after " in block:
+            yield from ((task_id, True) for task_id in re.findall(r"<task-id>([^<]+)</task-id>", block))
+    if row.get("type") == "task-notification" and row.get("status") in ("completed", "failed", "killed", "stopped"):
         yield str(row.get("taskId", "")), True
 
 
