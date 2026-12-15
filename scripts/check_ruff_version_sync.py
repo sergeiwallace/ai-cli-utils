@@ -41,6 +41,28 @@ PYPROJECT_FLOOR_RE = re.compile(r'"ruff(>=|>|~=|<=|<|!=)[0-9]')
 
 _UNSET = "<unset>"
 
+TABLE_HEADER_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+TABLE_KEY_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*=")
+SYNC_FLAG_BY_TABLE = {
+    "project.optional-dependencies": "--extra",
+    "dependency-groups": "--group",
+}
+
+
+def _sync_command(pyproject_text: str) -> str:
+    table = key = None
+    for line in pyproject_text.splitlines():
+        header = TABLE_HEADER_RE.match(line)
+        if header:
+            table, key = header.group(1).strip(), None
+            continue
+        entry = TABLE_KEY_RE.match(line)
+        if entry:
+            key = entry.group(1)
+        if PYPROJECT_PIN_RE.search(line) and key and table in SYNC_FLAG_BY_TABLE:
+            return f"uv sync {SYNC_FLAG_BY_TABLE[table]} {key}"
+    return "uv sync"
+
 
 def sync(root: Path) -> int:
     """Align the exact pin with the rendered hook and refresh an existing lock.
@@ -214,11 +236,13 @@ def check_installed_version(root: Path, installed: str | None = _UNSET) -> list[
     if not pyproject_path.exists():
         return []
 
-    pyproject_pin = PYPROJECT_PIN_RE.search(pyproject_path.read_text())
+    pyproject_text = pyproject_path.read_text()
+    pyproject_pin = PYPROJECT_PIN_RE.search(pyproject_text)
     if pyproject_pin is None:
         return []
 
     pin = pyproject_pin.group(1)
+    command = _sync_command(pyproject_text)
     if installed is _UNSET:
         installed = _installed_ruff_version(root)
 
@@ -226,7 +250,7 @@ def check_installed_version(root: Path, installed: str | None = _UNSET) -> list[
         return [
             (
                 f"ruff-version-sync: pyproject.toml pins ruff {pin} but ruff is "
-                "not installed in the project environment -- run `uv sync --dev`. "
+                f"not installed in the project environment -- run `{command}`. "
                 "Until then `ruff check` resolves to some other binary (or none), "
                 "so the hard gate's verdict says nothing about this repo."
             )
@@ -237,7 +261,7 @@ def check_installed_version(root: Path, installed: str | None = _UNSET) -> list[
             (
                 f"ruff-version-sync: pyproject.toml pins ruff {pin} but the "
                 f"project environment has ruff {installed} installed -- run "
-                "`uv sync --dev`. A stale venv makes the documented hard gate "
+                f"`{command}`. A stale venv makes the documented hard gate "
                 "report a different verdict than the pinned pre-commit hook, so "
                 "a green gate proves nothing about whether the commit survives."
             )

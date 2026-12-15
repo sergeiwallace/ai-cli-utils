@@ -1,4 +1,4 @@
-_commit: v1.18.0-350-g3e0998d
+_commit: v1.18.0-354-ge622fe2
 _src_path: git@github.com:sergeiwallace/project-template.git
 ci_mergify_queue_skip: false
 ci_runs_on: ubuntu-latest
@@ -20,6 +20,7 @@ project_name: ai-cli-utils
 project_vision: ''
 public_repo: true
 secrets_backend: keychain
+task_link_status: false
 tech_stack: python
 tmux_tag: ai-cli
 use_jira: false

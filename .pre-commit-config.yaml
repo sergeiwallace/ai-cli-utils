@@ -282,15 +282,6 @@ repos:
         stages: [pre-push]
         pass_filenames: false
         always_run: true
-
-      - id: pr-task-link
-        name: new wt/* branch names one real open Beads task
-        entry: scripts/pr_task_link_push.sh
-        language: system
-        stages: [pre-push]
-        pass_filenames: false
-        always_run: true
-
       - id: bd-precommit-validate
         name: bd dual-ID invariant (a staged .beads/issues.jsonl mirror, if tracked)
         entry: bd-precommit-validate
