@@ -339,6 +339,7 @@ after changing a command's help, never edit it by hand.
 | [`ai notifications log`](docs/reference/cli.md#ai-notifications-log) | Show notification history |
 | [`ai notifications send`](docs/reference/cli.md#ai-notifications-send) | Send a notification through the configured channels |
 | [`ai p`](docs/reference/cli.md#ai-p) | Launch a Pi session |
+| [`ai pr-sweep`](docs/reference/cli.md#ai-pr-sweep) | List open organization PRs past an age and route each to its repo's owner |
 | [`ai probe-transcripts`](docs/reference/cli.md#ai-probe-transcripts) | Session names: prove each installed client's transcript probe answers present, absent and unknown |
 | [`ai ps`](docs/reference/cli.md#ai-ps) | Process hygiene — show/kill stale ai-cli processes. |
 | [`ai ps clean`](docs/reference/cli.md#ai-ps-clean) | Kill orphaned processes after a confirmation prompt; suspect ones only with -f/--force |
