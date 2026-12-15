@@ -296,6 +296,18 @@ def test_given_a_retired_identity_with_live_activity_when_restored_then_it_is_re
 
 
 @pytest.mark.parametrize("session", [("claude-code", "c")], indirect=True)
+def test_given_a_retired_identity_without_a_run_state_record_when_restored_then_it_is_restored(session):
+    code, out, err = _retire()
+    assert code == 0, out + err
+    session_registry._mutate(lambda doc: doc.update(sessions=[]) or True, timeout=2)
+
+    code, out, err = _unretire()
+
+    assert code == 0 and f"restored: {TITLE}" in out, out + err
+    assert session.fleet.rows()[TOKEN]["source"] != name_registry.RETIRED
+
+
+@pytest.mark.parametrize("session", [("claude-code", "c")], indirect=True)
 def test_given_a_launch_lock_when_restoration_is_attempted_then_the_hold_stays_retired(session):
     code, out, err = _retire()
     assert code == 0, out + err
