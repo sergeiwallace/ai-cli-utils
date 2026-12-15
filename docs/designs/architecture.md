@@ -118,6 +118,7 @@ The tool installs as a single `ai` command. There is no server component — all
 | `control_bridge.py` | Shared readiness wait and diagnostics for POSIX slot control bridges |
 | `copier_mirror_lock.py` | Serialize Copier subprocesses sharing a git mirror cache |
 | `copier_pr.py` | Publish an isolated template update as a pull request |
+| `pr_sweep.py` | Open organization PRs past an age, routed to each repository's owning session |
 | `copier_recovery.py` | Verified local backup snapshots and recovery issue filing for failed template updates |
 | `direnv_exec.py` | Run an agent under a project's direnv environment across operating systems |
 | `event_bus.py` | Event-bus abstraction providing one interface for publishers and subscribers across backends |

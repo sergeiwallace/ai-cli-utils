@@ -1178,10 +1178,10 @@ List open organization PRs past an age and route each to its repo's owner
 
 | Short | Long | Value | Description |
 |---|---|---|---|
-|  | `--owner` | `TEXT` | GitHub organization to sweep  [default: iconosys] |
-|  | `--min-age-hours` | `INTEGER` | Only PRs open at least this long  [default: 24] |
-|  | `--alert-target` | `TEXT` | Session told about PRs no session owns  [default: aih-fw-fm-hal@fw-lnx] |
-|  | `--no-notify` |  | Print the sweep and send nothing |
+| `-o` | `--owner` | `TEXT` | GitHub organization to sweep  [default: iconosys] |
+| `-a` | `--min-age-hours` | `INTEGER` | Only PRs open at least this long  [default: 24] |
+| `-t` | `--alert-target` | `TEXT` | Session told about PRs no session owns  [default: aih-fw-fm-hal@fw-lnx] |
+| `-n` | `--no-notify` |  | Print the sweep and send nothing |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai probe-transcripts
