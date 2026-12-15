@@ -58,7 +58,7 @@ def memory_guard_mode(
 
 
 def _nested_pytest_env(tmp_path: Path) -> dict[str, str]:
-    """The caller's environment, with a scratch root, temp dir and pytest temp root of the nested run's own.
+    """The caller's environment, with a scratch root, temp dir and pytest temp root of its own.
 
     A nested pytest controller that inherits the host's scratch root first sweeps every
     abandoned fleet-testkit run root on the host (walk, process scan, delete), so its
@@ -212,7 +212,7 @@ def _pytest_config_args(repository_root: Path) -> list[str]:
     return overrides
 
 
-def test_given_a_nested_pytest_run_when_it_makes_tmp_path_then_its_base_dir_is_under_the_callers_tmp_path(
+def test_given_a_nested_pytest_run_when_it_makes_tmp_path_then_it_is_under_the_callers_tmp_path(
     tmp_path: Path,
 ):
     child_test = tmp_path / "test_synthetic_child_tmp_path.py"
