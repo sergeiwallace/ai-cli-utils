@@ -27,6 +27,7 @@ Note: the Gemini CLI was deprecated; `ai g` now launches the Antigravity CLI (ag
 
 ### Changed
 
+- A failed copier update now adds one short generic comment to its recovery issue instead of the multi-line anchor, path and range text, so the comment passes content checks when issues are published. The backup ref stays on the issue; repeat conflicts are still skipped by their fingerprint.
 - Session list configuration and scope use machine host group terminology; the old scope and host key are no longer accepted.
 
 ### Fixed

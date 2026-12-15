@@ -19,6 +19,9 @@ from . import config as _config
 from .git_repair import _git_env
 
 _RECOVERY_BODY_MAX_BYTES = 20 * 1024
+_COMMENT_NOTE = (
+    "Automated template-update conflict; backup ref and conflict details are in the backup ref named on the issue."
+)
 _RESTORE_NOTE = "Restore the backup in a separate worktree to resolve and validate the template update."
 _STDERR_EDGE = 300
 
@@ -302,7 +305,9 @@ def _open_issue_id(store: Path, marker: str) -> str | None:
     return None
 
 
-def _file_under_epic(root: Path, store: Path, template_commit: str, title: str, body: bytes) -> str:
+def _file_under_epic(
+    root: Path, store: Path, template_commit: str, title: str, body: bytes, comment: str | None = None
+) -> str:
     """File the failure as a child of the one epic for ``template_commit`` in the template's store.
 
     The epic is created by the first failing repository for that commit; a later one adds a child, or a comment on
@@ -331,6 +336,8 @@ def _file_under_epic(root: Path, store: Path, template_commit: str, title: str, 
         child_marker = f"[copier-update:{root.name}]"
         child = _open_issue_id(store, child_marker)
         if child is not None:
+            if comment is not None:
+                body_path.write_text(comment, encoding="utf-8")
             commented = _bd(store, "comments", "add", child, "--file", str(body_path))
             if commented.returncode != 0:
                 raise RuntimeError(_tracker_failure("could not comment on the existing recovery issue", commented))
@@ -377,7 +384,11 @@ def _has_conflict_comment(root: Path, issue: str, paths: list[str], template_ran
         if not isinstance(body, str):
             continue
         lines = body.splitlines()
-        if lines and lines[-1] == f"Conflict fingerprint: {fingerprint}" and lines[0].startswith("Backup anchor: "):
+        if (
+            lines
+            and lines[-1] == f"Conflict fingerprint: {fingerprint}"
+            and (lines[0] == _COMMENT_NOTE or lines[0].startswith("Backup anchor: "))
+        ):
             return True
         legacy = legacy_pattern.fullmatch(body)
         if legacy and set(legacy[1].split(", ")) == legacy_paths:
@@ -462,10 +473,16 @@ def _file_recovery_issue(
         tail = payload[start:].decode("utf-8", errors="ignore").encode("utf-8")
         payload = notice.format(len(payload) - len(tail)).encode("utf-8") + tail
 
+    short_comment = None
+    if not failure_output:
+        short_comment = (
+            "\n".join(filter(None, (_COMMENT_NOTE, footer if footer.startswith("Conflict fingerprint: ") else "")))
+            + "\n"
+        )
     template_commit = template_range.rpartition("..")[2]
     epic_store = _template_store(root)
     if epic_store is not None and template_commit:
-        return _file_under_epic(root, epic_store, template_commit, title, prefix + payload + suffix)
+        return _file_under_epic(root, epic_store, template_commit, title, prefix + payload + suffix, short_comment)
 
     if store is None:
         return _save_unfiled_recovery_issue(root, ref, title, prefix + payload + suffix)
@@ -473,6 +490,8 @@ def _file_recovery_issue(
         body_path = Path(directory).absolute() / "body.txt"
         body_path.write_bytes(prefix + payload + suffix)
         if issue:
+            if short_comment is not None:
+                body_path.write_text(short_comment, encoding="utf-8")
             commented = _bd(root, "comments", "add", issue, "--file", str(body_path))
             if commented.returncode != 0:
                 raise RuntimeError(_tracker_failure("could not comment on the existing recovery issue", commented))
