@@ -102,7 +102,7 @@ class TestConfiguredCommand:
         with patch("os.path.expanduser", side_effect=lambda path: path.replace("~", "/home/user", 1)):
             _notify("linux", {"command": ["~/bin/my-notifier", "{feature}"]})
 
-        assert spawns.argv == [["/home/user/bin/my-notifier", "general", "Title", "Body"]]
+        assert spawns.argv == [[str(Path("/home/user/bin/my-notifier")), "general", "Title", "Body"]]
 
     @pytest.mark.parametrize(("platform", "program"), [("darwin", "osascript"), ("linux", "notify-send")])
     def test_given_no_command_when_notifying_then_the_native_banner_fires_as_before(self, spawns, platform, program):
