@@ -830,7 +830,7 @@ def test_given_planned_reset_render_when_statusline_runs_then_zero_subprocesses_
 def test_given_third_party_bucket_sorting_first_when_rendered_then_primary_gemini_weekly_shows(
     tmp_path: Path, isolated_env: Path
 ):
-    """Frozen bug (AIH-5hzxer): live payloads carry 3p-* buckets at 0% that sort before gemini-*."""
+    """Frozen bug: live payloads carry 3p-* buckets at 0% that sort before gemini-*."""
     payload = _sample_payload(_ELAPSED_35_NOW, remaining_fraction=0.75)
     payload["quota"]["3p-weekly"] = {"remaining_fraction": 1.0}
     payload["quota"]["3p-5h"] = {"remaining_fraction": 1.0}
