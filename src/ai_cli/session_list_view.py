@@ -123,7 +123,7 @@ def status_group_for(status: str, status_groups: Mapping[str, Sequence[str]] | N
     for bucket, members in groups.items():
         if status in members:
             return bucket
-    return next(reversed(groups))
+    return list(groups)[-1]
 
 
 def _status_group_rank(bucket: str, status_groups: Mapping[str, Sequence[str]] | None = None) -> int:
