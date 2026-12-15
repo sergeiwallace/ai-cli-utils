@@ -1,0 +1,1 @@
+- `ai copier-update` now checks that each run's temp worktree and branch are gone after an update, a no-change run or a failed update. When the removal leaves either behind, the project reports `RECOVERY FAILED` with the worktree path and the run exits 3, instead of reporting success and stopping the next run on the leftover.
